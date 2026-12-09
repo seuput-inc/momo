@@ -2,7 +2,7 @@
  * This computer's saved sessions: the list (stock storage under omp's Bun, without a live tab), a session's GUI chat
  * label, deletion, moves, content search, and the change reports that keep the sidebar current.
  *
- * What reads the sessions tree by Momo's own rules is in the core process (`native/momo/crates/core/src/sessions`):
+ * What reads the sessions tree by Momo's own rules is in the core process (`native/momo/crates/agentctl/src/sessions`):
  * the one recursive watch of the tree with its settle, the legacy chat flag read from a session file's head once per
  * session id, which rows are kept, and search text and excerpts. Main asks stock for the list and applies tombstones
  * and the window's folder filter. The shared numbered copy uses the same order and diff as the page.

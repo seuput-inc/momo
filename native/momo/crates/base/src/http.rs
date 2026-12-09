@@ -648,6 +648,21 @@ pub async fn loopback_get_once(url: &Url) -> Result<hyper::Response<Incoming>, F
     .await
 }
 
+/// What a transport failure says, with nothing of the request in it.
+pub fn describe(failure: &Failure) -> String {
+    match failure {
+        Failure::Request => "the address cannot be fetched".to_owned(),
+        Failure::Connect => "could not connect".to_owned(),
+        Failure::Broken => "the connection ended".to_owned(),
+        Failure::TooLarge => "the answer is too large".to_owned(),
+        Failure::Tls(reason) => reason.clone(),
+        Failure::Redirect => "too many redirects".to_owned(),
+        Failure::Proxy => "the proxy refused or ended the connection".to_owned(),
+        Failure::ProxyUnsupported => "the proxy's scheme is not supported".to_owned(),
+        Failure::Insecure => "the address is not HTTPS".to_owned(),
+    }
+}
+
 /// What other groups' tests use from this module's tests: built in every test shard (`build.rs`), unlike `tests`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {

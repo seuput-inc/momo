@@ -2943,7 +2943,7 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	});
 	// `resume:cancel-wait`, `resume:stop`, `resume:continue`, `resume:dismiss` and `connectivity:report` route directly
-	// from tauri-shell to momo-core (`crates/core/src/resume/mod.rs`).
+	// from tauri-shell to momo-core (`crates/agent/src/resume/mod.rs`).
 	// A paired device's Cancel on the wait or scheduled retry of a window's tab it views: this computer's own tab.
 	sidecarPool.onCancelWait = tabId => turnResume.cancelWait(tabId);
 	// A paired device's Continue or Dismiss on the cut-off row of a window's tab it views.

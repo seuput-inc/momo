@@ -14,7 +14,7 @@ import type { AutoCloseTurn } from "./ipc-types";
 export const AGENT_CONTROL_PREF = "agentControl";
 
 /** The pref and version the core's one-time "every agent power on" migration stores once it ran
- * (`crates/core/src/prefs/powers.rs`); e2e seeds them to start a profile past it. */
+ * (`crates/agent/src/prefs/powers.rs`); e2e seeds them to start a profile past it. */
 export const AGENT_POWERS_MIGRATION_PREF = "agentPowersMigrated";
 export const AGENT_POWERS_MIGRATION_VERSION = 1;
 

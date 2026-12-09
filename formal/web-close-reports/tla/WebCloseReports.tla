@@ -87,7 +87,7 @@ Edits(t) ==
        ELSE IF reported # {} THEN "clean"
        ELSE "unreported"
 
-\* @code native/momo/crates/core/src/agentctl/rules/tab_close.rs:57-67 tab_close_step (looked/userTouched, and the in-use check, are outside this model)
+\* @code native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs:57-67 tab_close_step (looked/userTouched, and the in-use check, are outside this model)
 CloseStep(t) == IF Edits(t) = "dirty" THEN "keep" ELSE "release"
 
 \* A page whose current connection is live, greeted and has nothing in flight: main has its word.
@@ -163,7 +163,7 @@ Handle(c) ==
     /\ UNCHANGED <<edit, conn, live, greeted, q, deciding, passed, released, edits, bad, late, refused>>
 
 \* An agent's close reads the tab (its `webEdits` from the store) and decides.
-\* @code native/momo/crates/core/src/agentctl/service/sessions/stop.rs:211-245 close_tab: snapshot, tab_close_step, keep or start the release
+\* @code native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs:211-245 close_tab: snapshot, tab_close_step, keep or start the release
 CloseDecide(t) ==
     /\ t \notin released \cup deciding
     /\ IF CloseStep(t) = "release"

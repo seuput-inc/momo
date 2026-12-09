@@ -93,7 +93,7 @@ describe("a bot chat's prompt section", () => {
 
 	it("matches the Rust sidecar/bot_rules_cases.json fixture byte for byte", () => {
 		const cases = JSON.parse(
-			readFileSync(join(process.cwd(), "native/momo/crates/core/src/sidecar/bot_rules_cases.json"), "utf8"),
+			readFileSync(join(process.cwd(), "native/momo/crates/agentctl/src/sidecar/bot_rules_cases.json"), "utf8"),
 		) as { withSoul: string; noSoul: string; firstSoul: string };
 		const named = { id: "b1", name: "Ada {folder}", folder: "/x/ada", paused: false, firstRun: false };
 		const first = { id: "b1", name: "Ada", folder: "/x/ada", paused: false, firstRun: true };

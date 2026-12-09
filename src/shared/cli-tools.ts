@@ -1,6 +1,6 @@
 /**
  * The provider CLIs Momo's CLI accounts run (`claude`, `codex`, `agy`), installed when missing and kept current by
- * the core (`native/momo/crates/core/src/agent/cli_manager`). A missing CLI is installed from its vendor's official
+ * the core (`native/momo/crates/agent/src/agent/cli_manager`). A missing CLI is installed from its vendor's official
  * standalone build into Momo's data folder when a sign-in, a session, a model refresh or the Install button needs it;
  * "Keep tools up to date" (`toolsAutoUpdate`) lets the core check and update them in the background. An update never
  * replaces files under a running session: a managed copy gets a new version folder, and a CLI's own updater on the

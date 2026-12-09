@@ -30,7 +30,7 @@ import { controlEnv, withoutControlEnv } from "./env";
 import { startControlSocket } from "./index";
 import { ControlServer } from "./server";
 
-// The listener, connections, auth and limits are the core's (native/momo/crates/core/src/control): every case here
+// The listener, connections, auth and limits are the core's (native/momo/crates/agentctl/src/control): every case here
 // runs main's `startControlSocket` or `ControlServer` over the real core and a real socket or named pipe.
 
 const posix = process.platform !== "win32";

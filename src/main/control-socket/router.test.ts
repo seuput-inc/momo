@@ -6,7 +6,7 @@ import type { OutsideCaller } from "./backend";
 import { ControlRig, type LineClient, TestBackend } from "./control-test-rig";
 import type { ControlTuning } from "./server";
 
-// The requests and their waits are the core's (native/momo/crates/core/src/control/router.rs): every case sends a
+// The requests and their waits are the core's (native/momo/crates/agentctl/src/control/router.rs): every case sends a
 // real request over the socket and plays main through the backend. The core's timers run for real, shortened by the
 // server's tuning; where a case waits on time it is the time it names.
 //

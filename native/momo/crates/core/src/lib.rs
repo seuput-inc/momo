@@ -2,11 +2,7 @@
 //! stdio and speaks JSON lines to it (`wire`); each subsystem registers its methods (`server`). It is a library over
 //! any `AsyncRead`/`AsyncWrite`, so tests drive it in process; the binary serves stdio.
 
-pub mod accounts;
-pub mod agent;
-pub mod agentctl;
 pub mod clients;
-pub mod control;
 mod diagnostic_bundle;
 pub mod draft_pictures;
 pub mod emulator;
@@ -14,32 +10,22 @@ pub mod ext;
 pub mod hub;
 pub mod ipc;
 mod low_space;
+mod lower_hooks;
 pub mod mcp_hub;
-pub mod memory;
 pub mod models;
 pub mod notify_focus;
 pub mod omp;
 pub mod owner;
 pub mod pool;
-pub mod prefs;
-pub mod procs;
 mod restart;
-pub mod resume;
-pub mod routines;
-pub mod schedules;
 pub mod server;
-pub mod sessions;
 pub mod setup;
-pub mod sidecar;
 mod stats;
 // shortcut: the contract the units T2.2-T2.5 fill is unused until they land; drop this allow with the last of them.
 mod app_update;
 #[allow(dead_code)]
 mod tools;
-mod turn_edits;
 mod update_feed;
-pub mod usage;
-pub mod wsl_copy;
 
 pub use server::{registry, serve, serve_as};
 
@@ -54,6 +40,12 @@ pub use momo_base::{user_app, windows_executable};
 
 // The remote devices and the web edge (`crates/remote`), Autopilot (`crates/autopilot`) and the subsystems that stand
 // on those alone (`crates/services`), under the same names.
+// The agents, their accounts, processes, preferences and memory (`crates/agent`), under the same names; the hooks
+// they ask for are set in `server::registry`.
+pub use momo_agent::{accounts, agent, memory, prefs, procs, resume, usage};
+// Agent control, the sidecar lanes, the control socket, the session catalog, schedules and routines
+// (`crates/agentctl`), under the same names; the hooks they ask for are set in `server::registry` and `hub::install`.
+pub use momo_agentctl::{agentctl, control, routines, schedules, sessions, sidecar, wsl_copy};
 pub use momo_autopilot::autopilot;
 pub use momo_remote::{pages, remote, remotebytes, web};
 pub use momo_services::{

@@ -6,7 +6,7 @@ use std::time::Duration;
 use url::{Position, Url};
 
 use super::archives::Pages;
-use crate::http::{self, Failure, Request};
+use crate::http::{self, Request};
 
 /// The user agent every setup request sends.
 pub const USER_AGENT: &str = "momo-setup";
@@ -33,20 +33,7 @@ pub fn routed(url: &str, mirror: Option<&str>) -> String {
     }
 }
 
-/// What a transport failure says, with nothing of the request in it.
-pub fn describe(failure: &Failure) -> String {
-    match failure {
-        Failure::Request => "the address cannot be fetched".to_owned(),
-        Failure::Connect => "could not connect".to_owned(),
-        Failure::Broken => "the connection ended".to_owned(),
-        Failure::TooLarge => "the answer is too large".to_owned(),
-        Failure::Tls(reason) => reason.clone(),
-        Failure::Redirect => "too many redirects".to_owned(),
-        Failure::Proxy => "the proxy refused or ended the connection".to_owned(),
-        Failure::ProxyUnsupported => "the proxy's scheme is not supported".to_owned(),
-        Failure::Insecure => "the address is not HTTPS".to_owned(),
-    }
-}
+pub use crate::http::describe;
 
 /// `fetch(...).text()`: UTF-8, a leading byte order mark dropped, invalid bytes U+FFFD.
 fn text_of(body: &[u8]) -> String {

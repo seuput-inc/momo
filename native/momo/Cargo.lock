@@ -1333,6 +1333,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "momo-agent"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "flate2",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "icu_normalizer",
+ "momo-autopilot",
+ "momo-base",
+ "momo-checks",
+ "momo-services",
+ "momo-sysproxy",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "yaml-edit",
+]
+
+[[package]]
+name = "momo-agentctl"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "encoding_rs",
+ "futures-util",
+ "icu_properties",
+ "libc",
+ "momo-agent",
+ "momo-autopilot",
+ "momo-base",
+ "momo-checks",
+ "momo-remote",
+ "momo-services",
+ "notify",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "yawc",
+]
+
+[[package]]
 name = "momo-autopilot"
 version = "0.1.0"
 dependencies = [
@@ -1410,40 +1470,31 @@ dependencies = [
 name = "momo-core"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "base64 0.23.1",
- "encoding_rs",
  "flate2",
  "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
- "icu_normalizer",
- "icu_properties",
  "libc",
+ "momo-agent",
+ "momo-agentctl",
  "momo-autopilot",
  "momo-base",
  "momo-checks",
  "momo-remote",
  "momo-services",
  "momo-sysproxy",
- "notify",
- "rcgen",
- "rusqlite",
- "rustls",
  "serde",
  "serde_json",
  "sha1 0.11.0",
  "sha2",
  "subtle",
- "tar",
  "tempfile",
  "time",
  "tokio",
- "tokio-rustls",
  "url",
  "yaml-edit",
- "yawc",
  "zip",
 ]
 

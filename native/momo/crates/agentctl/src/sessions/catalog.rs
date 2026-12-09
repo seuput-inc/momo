@@ -1,0 +1,1045 @@
+//! A person's owner-scoped sidebar. The stock helper still owns stock parsing. Journal headers and
+//! live owner lanes add rows even when stock is unavailable. Only the host resolves a journal ref.
+use crate::agent::journal::{
+    JOURNAL_FORMAT_VERSION, JournalHeader, JournalStore,
+    conversation_messages_to_omp_transcript_with_timestamps, format_direct_resume_id,
+    validate_journal_id,
+};
+use crate::agent::registry::AdapterRegistry;
+use crate::agent::types::{BackendId, ResumeHandle};
+use crate::agentctl::journal::bots::{BotFolders, BotStorage};
+use crate::profiles::{Profiles, key};
+use crate::server::{Fault, Registry, Reply};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+const JOURNAL: &str = "momo-journal:";
+
+pub fn journal_ref(backend: BackendId, id: &str) -> String {
+    format!("{JOURNAL}{backend}:{id}")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Scope {
+    profile: PathBuf,
+    bots: BotStorage,
+}
+
+struct Audience {
+    accounts: HashMap<String, BackendId>,
+    managed: HashSet<String>,
+    foreign: Vec<PathBuf>,
+    bots: BotFolders,
+}
+
+impl Audience {
+    fn load(scope: Scope) -> Result<(Self, JournalStore), Fault> {
+        let bots = scope
+            .bots
+            .load()
+            .ok_or_else(|| unavailable("Bot registry unavailable"))?;
+        let foreign = Profiles::new(&scope.profile).foreign_folders()?;
+        let managed = crate::agentctl::service::paired_item::bound_sessions(&scope.profile)
+            .ok_or_else(|| unavailable("Worker registry unavailable"))?;
+        Ok((
+            Self {
+                accounts: crate::accounts::AccountRegistry::load_accounts_readonly(&scope.profile)
+                    .into_iter()
+                    .filter(|account| account.enabled)
+                    .map(|account| (account.id, account.backend))
+                    .collect(),
+                bots,
+                foreign,
+                managed,
+            },
+            JournalStore::new(scope.profile.join("agent-journals")),
+        ))
+    }
+
+    fn visible(&self, cwd: &str) -> bool {
+        let folder = PathBuf::from(key(cwd));
+        #[cfg(windows)]
+        if let Ok(real) = folder.canonicalize()
+            && self
+                .foreign
+                .iter()
+                .filter_map(|root| root.canonicalize().ok())
+                .any(|root| real.starts_with(root))
+        {
+            return false;
+        }
+        !self.foreign.iter().any(|root| folder.starts_with(root))
+    }
+
+    fn native_visible(&self, header: &JournalHeader, allow_bot: bool) -> bool {
+        if self.managed.iter().any(|id| {
+            AdapterRegistry::journal_id(header.backend, id).as_deref() == Some(&header.journal_id)
+        }) {
+            return false;
+        }
+        let native_id = match header.backend {
+            BackendId::DirectApi(_) => Some(format_direct_resume_id(&header.journal_id)),
+            _ => header.metadata.get("catalogNativeId").cloned(),
+        };
+        if super::deleted::has(
+            &format!("{JOURNAL}{}:{}", header.backend, header.journal_id),
+            None,
+        ) || native_id
+            .as_ref()
+            .is_some_and(|id| super::deleted::has_of(id, None, Some(header.backend)))
+        {
+            return false;
+        }
+
+        header.backend != BackendId::Omp
+            && header.cwd.as_deref().is_some_and(|p| {
+                #[cfg(windows)]
+                if !matches!(p.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::UNC(_,_)|std::path::Prefix::VerbatimDisk(_)|std::path::Prefix::VerbatimUNC(_,_))) {return false;}
+                p.is_absolute()
+                    && p.components()
+                        .all(|part| part != std::path::Component::ParentDir)
+                    && p.to_str().is_some_and(|cwd| {
+                        self.visible(cwd)
+                            && match self.bots.owner(cwd, native_id.as_deref(), None) {
+                                None => true,
+                                Some(Some(_)) => allow_bot,
+                                Some(None) => false,
+                            }
+                    })
+            })
+    }
+}
+
+fn unavailable(reason: &str) -> Fault {
+    Fault::new("session_unavailable", reason)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lane {
+    owner_ref: String,
+    tab_id: Option<String>,
+    cwd: String,
+    kind: String,
+    backend: Option<BackendId>,
+    session_path: Option<String>,
+    journal_id: Option<String>,
+    opened_by_session: Option<String>,
+    title: Option<String>,
+    stamp: i64,
+    status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct List {
+    #[serde(flatten)]
+    scope: Scope,
+    device: String,
+    stock: Option<Vec<Value>>,
+    stock_ready: Option<bool>,
+    lanes: Vec<Lane>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lookup {
+    #[serde(flatten)]
+    scope: Scope,
+    session_ref: String,
+    #[serde(default)]
+    hidden: Vec<String>,
+}
+
+fn resume(header: &JournalHeader, accounts: &HashMap<String, BackendId>) -> Option<ResumeHandle> {
+    let native = match header.backend {
+        BackendId::DirectApi(_) => format_direct_resume_id(&header.journal_id),
+        BackendId::ProviderCli(_) => header.metadata.get("catalogNativeId")?.clone(),
+        BackendId::Omp => return None,
+    };
+    if AdapterRegistry::journal_id(header.backend, &native).as_deref() != Some(&header.journal_id) {
+        return None;
+    }
+    // An older header may prove the conversation but not the owning account.
+    let account = header.metadata.get("accountId")?.clone();
+    if accounts.get(&account) != Some(&header.backend) {
+        return None;
+    }
+    let mut handle = ResumeHandle::new(header.backend, native);
+    handle.cwd.clone_from(&header.cwd);
+    handle.set_account_id(account);
+    Some(handle)
+}
+
+fn row(path: &str, cwd: &str, title: Option<&String>, stamp: i64) -> Value {
+    let stamp = crate::schedules::rules::iso(stamp);
+    json!({"path":path,"id":path,"cwd":cwd,"title":title,"created":stamp,"modified":stamp,
+        "size":0,"messageCount":0,"firstMessage":"","status":"unknown","sessionRef":path})
+}
+
+#[derive(Deserialize)]
+struct AgentFilter {
+    hidden: Vec<String>,
+    search: Option<JournalSearch>,
+}
+
+#[derive(Deserialize)]
+struct JournalSearch {
+    query: super::snippet::Query,
+    paths: HashSet<String>,
+}
+
+fn journal_match(
+    store: &JournalStore,
+    header: &JournalHeader,
+    tokens: &[super::snippet::Token],
+) -> Option<String> {
+    let first = tokens.first()?;
+    let history = store.catalog_history(&header.journal_id).ok()?;
+    if history.backend != Some(header.backend) || history.cwd != header.cwd {
+        return None;
+    }
+    let lines: Vec<_> = history
+        .messages
+        .iter()
+        .flat_map(|message| message.content.lines())
+        .map(|line| (line, super::snippet::lowercase(line)))
+        .collect();
+    if !tokens
+        .iter()
+        .all(|token| lines.iter().any(|(_, lower)| token.contains(lower)))
+    {
+        return None;
+    }
+    let (line, _) = lines.iter().find(|(_, lower)| first.contains(lower))?;
+    Some(line.chars().take(200).collect())
+}
+
+fn pending_alias(header: &JournalHeader) -> Option<(&str, String)> {
+    let pending = header.metadata.get("previousPendingId")?;
+    if !matches!(header.backend, BackendId::ProviderCli(_))
+        || !crate::agent::journal::is_pending_native_id(pending)
+    {
+        return None;
+    }
+    let old = crate::agent::journal::cli_journal_id(header.backend, pending);
+    (old != header.journal_id).then(|| (pending.as_str(), journal_ref(header.backend, &old)))
+}
+
+fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
+    let previous = pending_alias(header);
+    hidden.iter().any(|key| {
+        key == path
+            || previous
+                .as_ref()
+                .is_some_and(|(id, path)| key.as_str() == *id || key == path)
+            || AdapterRegistry::journal_id(header.backend, key).as_deref()
+                == Some(&header.journal_id)
+    })
+}
+
+struct NativeRows {
+    rows: BTreeMap<String, Value>,
+    ready: bool,
+    promoted: BTreeMap<String, String>,
+    titled: HashSet<String>,
+}
+
+fn native_rows(
+    profile: &Path,
+    audience: &Audience,
+    store: &JournalStore,
+    agent: Option<&AgentFilter>,
+) -> NativeRows {
+    let tokens = agent
+        .and_then(|filter| filter.search.as_ref())
+        .map(|search| search.query.tokens())
+        .unwrap_or_default();
+    let mut rows = BTreeMap::new();
+    let mut native_ready = true;
+    let mut promoted = BTreeMap::new();
+    let mut titled = HashSet::new();
+    match store.list_ids() {
+        Ok(ids) => {
+            for id in ids {
+                let (header, modified) = match store.catalog_header(&id) {
+                    Ok(Some(meta)) => meta,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        native_ready = false;
+                        continue;
+                    }
+                };
+                if !audience.native_visible(&header, false) {
+                    continue;
+                }
+                let path = journal_ref(header.backend, &id);
+                if let Some((_, old)) = pending_alias(&header) {
+                    promoted.insert(old, path.clone());
+                }
+                if header.assigned_title().is_some() {
+                    titled.insert(path.clone());
+                }
+                let cwd = header
+                    .cwd
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .unwrap_or_default();
+                let mut item = row(
+                    &path,
+                    cwd,
+                    header.display_title(),
+                    header.created_at_ms as i64,
+                );
+                item["modified"] = json!(crate::schedules::rules::iso(modified as i64));
+                // The launcher marks every quick chat in the existing profile kind store.
+                let native_id = header
+                    .metadata
+                    .get("catalogNativeId")
+                    .cloned()
+                    .unwrap_or_else(|| format_direct_resume_id(&id));
+                if super::kinds::which(
+                    Some(&profile.join("session-kinds.json")),
+                    &[&id, &native_id],
+                )
+                .contains(&true)
+                {
+                    item["kind"] = json!("chat");
+                }
+                item["catalogHistory"] = json!(true);
+                item["historyOnly"] = json!(resume(&header, &audience.accounts).is_none());
+                if let Some(agent) = agent {
+                    if journal_hidden(&agent.hidden, &path, &header) {
+                        if agent.search.is_some() {
+                            continue;
+                        }
+                        item["agentHidden"] = json!(true);
+                        item["title"] = Value::Null;
+                    } else if let Some(search) = &agent.search {
+                        if !search.paths.contains(&path) {
+                            continue;
+                        }
+                        let Some(snippet) = journal_match(store, &header, &tokens) else {
+                            continue;
+                        };
+                        item["snippet"] = json!(snippet);
+                    }
+                }
+                rows.insert(path, item);
+            }
+        }
+        Err(_) => native_ready = false,
+    }
+    // The CLI writes its confirmed journal before retiring the pending journal. Both hold the same turns.
+    for old in promoted.keys() {
+        rows.remove(old);
+    }
+    NativeRows {
+        rows,
+        ready: native_ready,
+        promoted,
+        titled,
+    }
+}
+
+fn list(input: List) -> Result<Reply, Fault> {
+    let catalog_key = (input.scope.profile.clone(), input.device.clone());
+    let (audience, store) = Audience::load(input.scope)?;
+    let stock_ready = input.stock_ready.unwrap_or(input.stock.is_some());
+    let mut rows = BTreeMap::new();
+    for mut item in input.stock.into_iter().flatten() {
+        let Some(path) = item["path"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        if audience.managed.contains(&path)
+            || !audience.visible(item["cwd"].as_str().unwrap_or_default())
+        {
+            continue;
+        }
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        fields.retain(|k, v| {
+            matches!(
+                k.as_str(),
+                "path"
+                    | "id"
+                    | "cwd"
+                    | "firstMessage"
+                    | "title"
+                    | "autoTitle"
+                    | "created"
+                    | "modified"
+                    | "size"
+                    | "messageCount"
+                    | "status"
+                    | "kind"
+                    | "parentSessionPath"
+                    | "promptOriginDevice"
+                    | "openedBySession"
+                    | "restoredFamily"
+                    | "personClosedChild"
+                    | "botChatId"
+                    | "botId"
+                    | "isBot"
+            ) && !v.is_object()
+                && !v.is_array()
+        });
+        item["sessionRef"] = json!(path);
+        rows.insert(path, item);
+    }
+    let native = native_rows(&catalog_key.0, &audience, &store, None);
+    rows.extend(native.rows);
+    let NativeRows {
+        ready: native_ready,
+        promoted,
+        titled,
+        ..
+    } = native;
+    for lane in input.lanes {
+        if lane.session_path.as_ref().is_some_and(|id| {
+            audience.managed.contains(id) || super::deleted::has_of(id, None, lane.backend)
+        }) || !audience.visible(&lane.cwd)
+            || audience
+                .bots
+                .owner(&lane.cwd, lane.session_path.as_deref(), None)
+                .is_some()
+        {
+            continue;
+        }
+        let saved = match lane.backend {
+            Some(backend) if backend != BackendId::Omp => lane
+                .journal_id
+                .or_else(|| {
+                    // Hosted lanes report their handle's session path, including its Momo-issued pending id.
+                    AdapterRegistry::journal_id(backend, lane.session_path.as_deref()?)
+                })
+                .map(|id| format!("{JOURNAL}{backend}:{id}")),
+            _ => lane.session_path.clone(),
+        };
+        // A backend id is not proof of a saved session. Until its source reports the
+        // row, only this running holder can resolve the ref.
+        let path = saved
+            .map(|path| promoted.get(&path).cloned().unwrap_or(path))
+            .filter(|path| rows.contains_key(path))
+            .unwrap_or_else(|| lane.owner_ref.clone());
+        let item = rows
+            .entry(path.clone())
+            .or_insert_with(|| row(&path, &lane.cwd, lane.title.as_ref(), lane.stamp));
+        item["liveRef"] = json!(lane.owner_ref);
+        item["sessionRef"] = json!(lane.owner_ref);
+        item["ownerTabId"] = json!(lane.tab_id);
+        if let Some(native) = lane.backend.filter(|b| *b != BackendId::Omp) {
+            item["viewPath"] = json!(lane.session_path);
+            item["backendKind"] = json!(native)["provider"].clone();
+        }
+        item["heldOnHost"] = json!(true);
+        item["ownerStatus"] = json!(lane.status);
+        item["historyOnly"] = json!(false);
+        if let Some(opener) = lane
+            .opened_by_session
+            .as_deref()
+            .filter(|opener| !opener.is_empty() && *opener != path)
+        {
+            item["openedBySession"] = json!(opener);
+        } else if item.get("personClosedChild") == Some(&json!(true))
+            && let Some(fields) = item.as_object_mut()
+        {
+            fields.remove("openedBySession");
+            fields.remove("personClosedChild");
+        }
+        if !titled.contains(&path)
+            && lane
+                .title
+                .as_ref()
+                .is_some_and(|title| !title.trim().is_empty())
+        {
+            item["title"] = json!(lane.title);
+        }
+        if lane.kind == "chat" {
+            item["kind"] = json!("chat");
+        }
+    }
+    // An owner can obtain a file after its first turn. Keep its first ref while the saved
+    // row exists. Attaching still resolves the current live holder, which may have changed.
+    #[derive(Default)]
+    struct OwnerRefs {
+        saved: BTreeMap<String, String>,
+        unsaved: HashSet<String>,
+    }
+    static REFS: LazyLock<Mutex<HashMap<(PathBuf, String), OwnerRefs>>> =
+        LazyLock::new(Default::default);
+    let mut catalogs = super::locked(&REFS);
+    let file = catalog_key.0.join("owner-session-refs.json");
+    let state = catalogs.entry(catalog_key).or_insert_with(|| OwnerRefs {
+        unsaved: HashSet::new(),
+        saved: file
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| super::open_checked(&p.join("owner-session-refs.json")))
+            .and_then(|f| serde_json::from_reader(f).ok())
+            .unwrap_or_default(),
+    });
+    let refs = &mut state.saved;
+    let mut changed = false;
+    for (old, new) in promoted {
+        if let Some(owner_ref) = refs.remove(&old) {
+            refs.insert(new, owner_ref);
+            changed = true;
+        }
+    }
+    let before = refs.len();
+    refs.retain(|path, _| {
+        rows.contains_key(path)
+            || if path.starts_with(JOURNAL) {
+                !native_ready
+            } else {
+                !stock_ready
+            }
+    });
+    changed |= refs.len() != before;
+    for (path, item) in &mut rows {
+        if path.starts_with("momo-live:") {
+            continue;
+        }
+        if let Some(live) = item["liveRef"].as_str()
+            && state.unsaved.contains(live)
+            && refs.get(path).is_none_or(|prev| prev != live)
+        {
+            refs.insert(path.clone(), live.into());
+            changed = true;
+        }
+        if !refs.contains_key(path) {
+            let session_ref = item["liveRef"].as_str().unwrap_or(path);
+            refs.insert(path.clone(), session_ref.to_owned());
+            changed |= session_ref != path;
+        }
+        if let Some(stable) = refs.get(path) {
+            item["sessionRef"] = json!(stable);
+        }
+    }
+    if changed {
+        let promoted: BTreeMap<_, _> = refs
+            .iter()
+            .filter(|(path, session_ref)| path != session_ref)
+            .collect();
+        let bytes = serde_json::to_vec(&promoted)
+            .map_err(|_| unavailable("Owner references unavailable"))?;
+        crate::disk::tree::write_atomic_if(&file, &bytes, Some(0o600), 0o700, &|| true)?;
+    }
+    state.unsaved = rows
+        .iter()
+        .filter(|(path, _)| path.starts_with("momo-live:"))
+        .filter_map(|(_, row)| row["liveRef"].as_str().map(str::to_owned))
+        .collect();
+    drop(catalogs);
+    let sessions: Vec<_> = rows
+        .into_values()
+        .map(|mut item| {
+            item["ownerDeviceId"] = json!(input.device);
+            item
+        })
+        .collect();
+    Reply::json(
+        &json!({"sessions":sessions, "sources":{"stock":stock_ready,"native":native_ready,"live":true}}),
+    )
+}
+
+fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fault> {
+    let missing = || unavailable("Saved conversation unavailable");
+    let (backend, id) = input
+        .session_ref
+        .strip_prefix(JOURNAL)
+        .and_then(|s| s.split_once(':'))
+        .ok_or_else(missing)?;
+    if validate_journal_id(id).ok() != Some(id) {
+        return Err(missing());
+    }
+    let (audience, store) = Audience::load(input.scope)?;
+    let header = store
+        .header(id)
+        .map_err(|_| missing())?
+        .filter(|h| {
+            h.version == JOURNAL_FORMAT_VERSION
+                && h.backend.canonical_name() == backend
+                && audience.native_visible(h, false)
+        })
+        .ok_or_else(missing)?;
+    if journal_hidden(&input.hidden, &input.session_ref, &header) {
+        return Err(missing());
+    }
+    Ok((audience, store, header))
+}
+
+fn lookup(input: Lookup, history: bool) -> Result<Reply, Fault> {
+    let missing = || unavailable("Saved conversation unavailable");
+    let (audience, store, header) = verified(input)?;
+    let id = &header.journal_id;
+    if history {
+        let snapshot = store.catalog_history(id).map_err(|_| missing())?;
+        if snapshot.backend != Some(header.backend) || snapshot.cwd != header.cwd {
+            return Err(missing());
+        }
+        return Reply::json(&conversation_messages_to_omp_transcript_with_timestamps(
+            snapshot.messages,
+            &snapshot.message_timestamps,
+        ));
+    }
+    Reply::json(
+        &resume(&header, &audience.accounts).map(
+            |handle| json!({"backend":header.backend,"resumeHandle":handle,"model":header.model}),
+        ),
+    )
+}
+
+/// An unattended wake has a native id, not a sidebar row. Reopen only one matching, owned journal.
+fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
+    let session = &input.session_ref;
+    if !crate::schedules::rules::native_session_id(session) {
+        return Err(unavailable("Invalid native wake session"));
+    }
+    let (audience, store) = Audience::load(input.scope)?;
+    let mut found = None;
+    for &backend in crate::agent::registry::DEFAULT_PREFERENCE_ORDER {
+        if matches!(backend, BackendId::DirectApi(_)) != session.starts_with("direct:") {
+            continue;
+        }
+        let Some(id) = AdapterRegistry::journal_id(backend, session) else {
+            continue;
+        };
+        if let Some(header) = store
+            .header(&id)
+            .map_err(|_| unavailable("Unreadable wake journal"))?
+            && header.backend == backend
+            && header.version == JOURNAL_FORMAT_VERSION
+            && audience.native_visible(&header, true)
+            && let Some(handle) = resume(&header, &audience.accounts)
+            && handle.native_id == *session
+            && found.replace(handle).is_some()
+        {
+            return Err(unavailable("Ambiguous native wake session"));
+        }
+    }
+    Reply::json(&found)
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry.add("sessions.wakeResume", |call| {
+        Box::pin(super::blocking(move || wake_resume(call.params()?)))
+    });
+    #[derive(Deserialize)]
+    struct Edit {
+        #[serde(flatten)]
+        lookup: Lookup,
+        #[serde(flatten)]
+        action: EditAction,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "camelCase")]
+    enum EditAction {
+        Rename { title: String },
+        Delete,
+    }
+    registry.add("sessions.editNativeJournal", |call| {
+        Box::pin(super::blocking(move || {
+            let Edit { lookup, action } = call.params()?;
+            let reference = lookup.session_ref.clone();
+            let (_, store, header) = verified(lookup)?;
+            match action {
+                EditAction::Rename { title } if !title.trim().is_empty() && title.len() <= 4096 => {
+                    store
+                        .set_catalog_title(&header.journal_id, header.backend, title.trim())
+                        .map_err(|_| unavailable("Journal rename failed"))?;
+                }
+                EditAction::Rename { .. } => return Err(unavailable("Invalid session title")),
+                EditAction::Delete => {
+                    store
+                        .delete(&header.journal_id, Some(header.backend))
+                        .map_err(|_| unavailable("Journal deletion failed"))?;
+                    super::deleted::add_of(&reference, None, None);
+                }
+            }
+            Reply::json(&Value::Null)
+        }))
+    });
+    #[derive(Deserialize)]
+    struct AgentRows {
+        #[serde(flatten)]
+        scope: Scope,
+        #[serde(flatten)]
+        filter: AgentFilter,
+    }
+    registry.add("sessions.agentNativeRows", |call| {
+        Box::pin(super::blocking(move || {
+            let AgentRows { scope, filter } = call.params()?;
+            let profile = scope.profile.clone();
+            let (audience, store) = Audience::load(scope)?;
+            let native = native_rows(&profile, &audience, &store, Some(&filter));
+            Reply::json(&native.rows.into_values().collect::<Vec<_>>())
+        }))
+    });
+    registry.add("sessions.ownerCatalog", |call| {
+        Box::pin(super::blocking(move || list(call.params()?)))
+    });
+    registry.add("sessions.nativeHistory", |call| {
+        Box::pin(super::blocking(move || lookup(call.params()?, true)))
+    });
+    registry.add("sessions.nativeResume", |call| {
+        Box::pin(super::blocking(move || lookup(call.params()?, false)))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::backends::direct_api::ConversationMessage;
+    use crate::agent::journal::{JournalEntry, cli_journal_id};
+    use crate::agent::types::{DirectApiProvider, ProviderCliKind};
+
+    fn scope(root: &Path) -> Value {
+        json!({"profile":root,"bots":{"root":root.join("bots"),"file":root.join("bots.json")}})
+    }
+
+    fn read(root: &Path, stock: Value, lanes: Value) -> Value {
+        let mut params = scope(root);
+        params["device"] = json!("test-host");
+        params["stock"] = stock;
+        params["lanes"] = lanes;
+        serde_json::from_str(
+            list(serde_json::from_value(params).unwrap())
+                .unwrap()
+                .result
+                .get(),
+        )
+        .unwrap()
+    }
+
+    fn journal(root: &Path, backend: BackendId, id: &str) -> JournalStore {
+        let store = JournalStore::new(root.join("agent-journals"));
+        let mut header = JournalHeader::new(id, backend);
+        header.cwd = Some(root.to_owned());
+        store.create_new(&header).unwrap();
+        store
+    }
+
+    fn message(store: &JournalStore, id: &str) {
+        store
+            .append_entry(
+                id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message: ConversationMessage::user(
+                        "Synthetic headline\nprivate fixture detail",
+                    ),
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn native_history_survives_unavailable_stock_and_requires_a_real_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let store = journal(root, backend, "first");
+        assert_eq!(read(root, Value::Null, json!([]))["sessions"], json!([]));
+        message(&store, "first");
+        let catalog = read(root, Value::Null, json!([]));
+        assert_eq!(
+            catalog["sources"],
+            json!({"stock":false,"live":true,"native":true})
+        );
+        let row = &catalog["sessions"][0];
+        assert_eq!(row["sessionRef"], "momo-journal:anthropic:first");
+        assert_eq!(row["historyOnly"], true);
+        assert_eq!(row["title"], "Synthetic headline");
+        assert_eq!(row["firstMessage"], "");
+        assert!(!catalog.to_string().contains("private fixture detail"));
+        let mut query = scope(root);
+        query["sessionRef"] = row["sessionRef"].clone();
+        let answer = lookup(serde_json::from_value(query.clone()).unwrap(), true).unwrap();
+        let messages: Value = serde_json::from_str(answer.result.get()).unwrap();
+        assert_eq!(messages[0]["role"], "user");
+        query["sessionRef"] = json!("momo-journal:../other");
+        assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+    }
+
+    #[test]
+    fn antigravity_first_prompt_without_provider_id_survives_error_restart_and_automatic_title() {
+        use crate::agent::journal::{
+            CliTranscriptJournal, TurnCheckpointOutcome, new_pending_handle,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let store = std::sync::Arc::new(JournalStore::new(root.join("agent-journals")));
+        let handle = new_pending_handle(backend).unwrap();
+        let journal_id = handle.journal_id().unwrap();
+        let mut recorder = CliTranscriptJournal::new(
+            backend,
+            root.into(),
+            None,
+            Some(store.clone()),
+            Some(&handle.native_id),
+        );
+        let mut lane = json!({"ownerRef":"momo-live:qa","journalId":journal_id,"backend":backend,"cwd":root,"kind":"agent","status":"running","stamp":1});
+        let only = |lanes: Value| {
+            let catalog = read(root, Value::Null, lanes);
+            let rows = catalog["sessions"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["firstMessage"], "");
+            assert_eq!(rows[0]["sessionRef"], "momo-live:qa");
+            rows[0].clone()
+        };
+        assert_eq!(only(json!([lane]))["path"], "momo-live:qa");
+        recorder
+            .record_user("QA catalog visibility", &[], None, Some(1))
+            .unwrap();
+        assert_eq!(only(json!([lane]))["title"], "QA catalog visibility");
+        recorder
+            .record_not_sent(
+                "Synthetic auth error",
+                TurnCheckpointOutcome::Error,
+                Some(1),
+            )
+            .unwrap();
+        lane["status"] = json!("ready");
+        let saved_path = format!("{JOURNAL}{backend}:{journal_id}");
+        assert_eq!(only(json!([lane]))["path"], saved_path);
+        let closed = only(json!([]));
+        assert_eq!(closed["title"], "QA catalog visibility");
+        assert_eq!(closed["historyOnly"], true);
+        store
+            .set_catalog_title(&journal_id, backend, "Generated title")
+            .unwrap();
+        lane["title"] = json!("QA catalog visibility");
+        assert_eq!(only(json!([lane]))["title"], "Generated title");
+        assert_eq!(only(json!([]))["title"], "Generated title");
+        // When the provider eventually names the same conversation, the copy and old journal can coexist.
+        recorder
+            .record_user("Second synthetic prompt", &[], None, Some(2))
+            .unwrap();
+        recorder.bind_native_id("confirmed-thread").unwrap();
+        assert_eq!(only(json!([lane]))["title"], "Generated title");
+        lane["journalId"] = json!(cli_journal_id(backend, "confirmed-thread"));
+        let confirmed = only(json!([lane]));
+        assert_ne!(confirmed["path"], saved_path);
+        assert_eq!(confirmed["title"], "Generated title");
+        // Hiding a pending conversation protects both references after the provider confirms its id.
+        let (audience, _) = Audience::load(serde_json::from_value(scope(root)).unwrap()).unwrap();
+        for hidden in [saved_path, handle.native_id] {
+            let filter = AgentFilter {
+                hidden: vec![hidden.clone()],
+                search: None,
+            };
+            let found = native_rows(root, &audience, &store, Some(&filter));
+            let row = &found.rows[confirmed["path"].as_str().unwrap()];
+            assert_eq!(row["agentHidden"], true);
+            assert_eq!(row["title"], Value::Null);
+            let mut query = scope(root);
+            query["sessionRef"] = confirmed["path"].clone();
+            query["hidden"] = json!([hidden]);
+            assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+        }
+        recorder
+            .record_not_sent("Synthetic cancel", TurnCheckpointOutcome::Aborted, Some(2))
+            .unwrap();
+        assert_eq!(only(json!([]))["path"], confirmed["path"]);
+    }
+
+    #[test]
+    fn a_started_owner_promotes_once_and_distinct_backends_keep_distinct_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let b = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let c = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut lane = json!({"ownerRef":"momo-live:once","tabId":"test-tab","cwd":root,"kind":"agent","backend":b,
+                              "stamp":0,"status":"running"});
+        assert_eq!(
+            read(root, json!([]), json!([lane]))["sessions"][0]["path"],
+            "momo-live:once"
+        );
+        lane["sessionPath"] = json!("not-yet-saved");
+        assert_eq!(
+            read(root, Value::Null, json!([lane]))["sessions"][0]["sessionRef"],
+            "momo-live:once"
+        );
+        assert!(
+            read(root, Value::Null, json!([]))["sessions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        lane["sessionPath"] = Value::Null;
+        for backend in [b, c] {
+            let id = cli_journal_id(backend, "same");
+            message(&journal(root, backend, &id), &id);
+        }
+        // Disk observation can precede the adapter confirming its native id.
+        let _ = read(root, json!([]), json!([lane]));
+        lane["sessionPath"] = json!("same");
+        let answer = read(root, json!([]), json!([lane]));
+        let rows = answer["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|s| s["sessionRef"] == "momo-live:once")
+                .count(),
+            1
+        );
+        let closed = read(root, json!([]), json!([]));
+        let closed = closed["sessions"].as_array().unwrap();
+        assert_eq!(closed.len(), 2);
+        assert!(
+            closed
+                .iter()
+                .any(|s| s["sessionRef"] == "momo-live:once" && s["heldOnHost"].is_null())
+        );
+    }
+
+    #[test]
+    fn resume_requires_the_enabled_owner_and_the_backend_specific_journal_id() {
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = cli_journal_id(backend, "sample-thread");
+        let mut header = JournalHeader::new(id, backend);
+        header
+            .metadata
+            .insert("catalogNativeId".into(), "sample-thread".into());
+        header.metadata.insert("accountId".into(), "fixture".into());
+        let owners = HashMap::from([("fixture".into(), backend)]);
+        assert!(resume(&header, &HashMap::new()).is_none());
+        assert_eq!(resume(&header, &owners).unwrap().native_id, "sample-thread");
+        header
+            .metadata
+            .insert("catalogNativeId".into(), "different-thread".into());
+        assert!(resume(&header, &owners).is_none());
+    }
+
+    #[test]
+    fn an_invalid_journal_does_not_hide_other_histories_and_renaming_preserves_messages() {
+        let d = tempfile::tempdir().unwrap();
+        let b = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let store = journal(d.path(), b, "valid");
+        message(&store, "valid");
+        store.set_catalog_title("valid", b, "Saved title").unwrap();
+        std::fs::write(store.path_for("broken").unwrap(), b"{}\n").unwrap();
+        let catalog = read(d.path(), Value::Null, json!([]));
+        assert_eq!(catalog["sources"]["native"], false);
+        assert_eq!(catalog["sessions"][0]["title"], "Saved title");
+        assert_eq!(store.catalog_history("valid").unwrap().messages.len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renaming_a_journal_retries_until_a_windows_reader_releases_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let store = journal(d.path(), backend, "held");
+        message(&store, "held");
+        let blocker = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ, without FILE_SHARE_DELETE.
+            .open(store.path_for("held").unwrap())
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(blocker);
+        });
+        store.set_catalog_title("held", backend, "Renamed").unwrap();
+        release.join().unwrap();
+        assert_eq!(
+            read(d.path(), Value::Null, json!([]))["sessions"][0]["title"],
+            "Renamed"
+        );
+        assert_eq!(store.catalog_history("held").unwrap().messages.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_never_follows_a_journal_or_root_link() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let original = journal(
+            outside.path(),
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            "outside",
+        );
+        message(&original, "outside");
+        let folder = d.path().join("agent-journals");
+        symlink(original.root(), &folder).unwrap();
+        let blocked = read(d.path(), json!([]), json!([]));
+        assert_eq!(blocked["sources"]["native"], false);
+        assert_eq!(blocked["sessions"], json!([]));
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        symlink(
+            original.path_for("outside").unwrap(),
+            folder.join("outside.jsonl"),
+        )
+        .unwrap();
+        assert_eq!(read(d.path(), json!([]), json!([]))["sessions"], json!([]));
+        let mut query = scope(d.path());
+        query["sessionRef"] = json!("momo-journal:openai:outside");
+        assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+    }
+
+    #[test]
+    fn live_lanes_preserve_opened_by_session_for_non_omp_and_unsaved_workers() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let worker_id = "agy-worker-1";
+        let journal_id = cli_journal_id(backend, worker_id);
+        let store = journal(root, backend, &journal_id);
+        message(&store, &journal_id);
+        let lanes = json!([
+            {
+                "ownerRef": "momo-live:w1",
+                "tabId": "tab-w1",
+                "cwd": root,
+                "kind": "agent",
+                "backend": backend,
+                "sessionPath": worker_id,
+                "journalId": journal_id,
+                "openedBySession": "agy-momo-home",
+                "title": "Worker 1",
+                "stamp": 10,
+                "status": "running"
+            },
+            {
+                "ownerRef": "momo-live:w2",
+                "tabId": "tab-w2",
+                "cwd": root,
+                "kind": "agent",
+                "backend": backend,
+                "sessionPath": Value::Null,
+                "journalId": Value::Null,
+                "openedBySession": "agy-momo-home",
+                "title": "Worker 2 unsaved",
+                "stamp": 20,
+                "status": "running"
+            }
+        ]);
+        let catalog = read(root, json!([]), lanes);
+        let rows = catalog["sessions"].as_array().unwrap();
+        let saved_row = rows
+            .iter()
+            .find(|r| r["ownerTabId"] == "tab-w1")
+            .expect("saved non-omp worker row");
+        assert_eq!(saved_row["viewPath"], worker_id);
+        assert_eq!(saved_row["openedBySession"], "agy-momo-home");
+        let unsaved_row = rows
+            .iter()
+            .find(|r| r["ownerTabId"] == "tab-w2")
+            .expect("unsaved worker row");
+        assert_eq!(unsaved_row["path"], "momo-live:w2");
+        assert_eq!(unsaved_row["openedBySession"], "agy-momo-home");
+    }
+}

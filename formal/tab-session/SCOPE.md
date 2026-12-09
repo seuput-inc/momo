@@ -8,7 +8,7 @@ When it breaks, a crash, machine setup, the desktop slot or an omp update puts t
 
 ## Modeled (in scope)
 
-- The session a spawn opens, `session_open` (`native/momo/crates/core/src/sidecar/launch.rs`), as the tab's lane builds it (`sidecar/lane.rs` `launch`; moved from `src/main/omp-launch.ts` and `src/main/sidecar.ts` with units 9b/9c).
+- The session a spawn opens, `session_open` (`native/momo/crates/agentctl/src/sidecar/launch.rs`), as the tab's lane builds it (`sidecar/lane.rs` `launch`; moved from `src/main/omp-launch.ts` and `src/main/sidecar.ts` with units 9b/9c).
 - `ready` (`handle_ready`), the ready status's `get_state` answer (`observe`; sent by `src/main/sidecar-factory.ts`), the child's exit and the crash restart (`attempt_restart`), `restart(cwd?, resumeSessionPath?)` in its three uses: no argument, a stored session, another folder.
 - The start gate's restart into a worktree (`#isNew = true; restart(cwd)`), `switch_session` and `new_session` inside the running omp (`#observeResponse`).
 - Stock writing a session's file at its first answer (environment), stock's `autoResume` when the spawn names no session (environment: any written session of the folder, or a new one).
@@ -44,4 +44,4 @@ When it breaks, a crash, machine setup, the desktop slot or an omp update puts t
 
 - Tool: TLA+ with TLC: an ordering question over a small state machine (choosing-tools.md).
 - Files: `tla/TabSession.tla`, `tla/MC*.cfg`, `tla/matrix.json`, `tla/mutations.json`, `Properties.md`, `CORRESPONDENCE.md`, `evidence/`.
-- Manifest id: `tab-session`; covers `native/momo/crates/core/src/sidecar/launch.rs` and `sidecar/lane.rs` (`launch`, `handle_ready`, `observe`, `restart`, `attempt_restart`).
+- Manifest id: `tab-session`; covers `native/momo/crates/agentctl/src/sidecar/launch.rs` and `sidecar/lane.rs` (`launch`, `handle_ready`, `observe`, `restart`, `attempt_restart`).

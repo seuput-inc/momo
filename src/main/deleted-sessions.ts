@@ -1,5 +1,5 @@
 /**
- * Sessions the user deleted: main's client of the core's tombstone record (`native/momo/crates/core/src/sessions/
+ * Sessions the user deleted: main's client of the core's tombstone record (`native/momo/crates/agentctl/src/sessions/
  * deleted.rs`, hub kind `deleted`). The core keeps and saves the record and answers the pool, the layout restore and
  * the turn resume itself; main asks it for the session index, a paired device and the agent tools. Every call is a
  * synchronous hub call, so a tombstone is there for the next line that asks.
