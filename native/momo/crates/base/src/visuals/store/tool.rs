@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Kind, Record};
+use super::{Input, Kind, Record};
 
 /// The schema main lists the tool with; the limits below must match it (pinned by the tests).
 #[cfg(test)]
@@ -20,17 +20,9 @@ const MAX_LABEL: usize = 120;
 /// The agent's call, checked as main's former zod schema did: strings trimmed where it trimmed them, unknown keys
 /// ignored.
 pub(super) enum Action {
-    Open {
-        target: Option<String>,
-        html: Option<String>,
-        label: Option<String>,
-        visual: Option<String>,
-    },
+    Open(Input),
     Check(String),
-    Choose {
-        visual: String,
-        seconds: u64,
-    },
+    Choose { visual: String, seconds: u64 },
     Close(String),
 }
 
@@ -58,7 +50,7 @@ impl Action {
                 .ok_or("visual is required".to_owned())
         };
         Ok(match text("action").ok().flatten() {
-            Some("open") => Action::Open {
+            Some("open") => Action::Open(Input {
                 target: bounded("target", MAX_TARGET)?,
                 html: match text("html")? {
                     Some("") => return Err("html must not be empty".into()),
@@ -66,7 +58,7 @@ impl Action {
                 },
                 label: bounded("label", MAX_LABEL)?,
                 visual: text("visual")?.map(str::to_owned),
-            },
+            }),
             Some("check") => Action::Check(visual()?),
             Some("close") => Action::Close(visual()?),
             Some("choose") => Action::Choose {
@@ -94,7 +86,7 @@ impl Action {
     /// The visual a call other than `open` names.
     pub(super) fn visual(&self) -> Option<&str> {
         match self {
-            Action::Open { .. } => None,
+            Action::Open(_) => None,
             Action::Check(id) | Action::Close(id) | Action::Choose { visual: id, .. } => Some(id),
         }
     }
@@ -181,7 +173,7 @@ pub(super) fn look(action: &Action) -> Option<Value> {
         Action::Choose { visual, seconds } => {
             Some(json!({ "choose": visual, "timeoutMs": seconds * 1000 }))
         }
-        Action::Open { .. } | Action::Close(_) => None,
+        Action::Open(_) | Action::Close(_) => None,
     }
 }
 
@@ -276,12 +268,12 @@ mod tests {
 
     #[test]
     fn arguments_are_checked_as_the_schema_says() {
-        let Ok(Action::Open {
+        let Ok(Action::Open(Input {
             target,
             label,
             html,
             visual,
-        }) = parse(
+        })) = parse(
             json!({ "action": "open", "target": "  a.html ", "label": " Chart ", "extra": 1 }),
         )
         else {
