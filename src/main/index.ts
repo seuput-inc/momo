@@ -23,7 +23,6 @@ import {
 	safeStorage,
 	session,
 	shell,
-	systemPreferences,
 } from "electron";
 import {
 	AUTO_TITLE_EVOLVE_PREF,
@@ -271,6 +270,7 @@ import {
 	desktopAway,
 	nativeMacPermission,
 	onDesktopAwayChange,
+	prefersReducedMotion,
 	safeStorageUnavailableReason,
 	screenRecordingGranted,
 	updateHost,
@@ -2260,10 +2260,7 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		display: async () => ({
 			rendering: (await softwareCompositing()) ? "software" : "hardware",
-			reducedMotion:
-				typeof systemPreferences.getAnimationSettings === "function"
-					? systemPreferences.getAnimationSettings().prefersReducedMotion
-					: null,
+			reducedMotion: await prefersReducedMotion().catch(() => null),
 		}),
 		cutOffCallers,
 	};

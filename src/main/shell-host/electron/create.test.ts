@@ -74,8 +74,7 @@ const FACTS: HostFacts = {
 		},
 	],
 	primaryDisplayId: 1,
-	theme: { dark: true, highContrast: false, inverted: false },
-	system: { reducedMotion: false, onBattery: false, online: true },
+	system: { onBattery: false, online: true },
 	versions: { chrome: "156.0.1", cef: "156.0.26", shell: "0.1.0" },
 	safeStorage: { unavailable: "test" },
 	nativeIpc: [],
@@ -119,6 +118,7 @@ function fakeShell(shell: ShellClient) {
 		"net.fetch",
 		"shell.openPath",
 		"theme.setSource",
+		"theme.facts",
 		"power.idleTime",
 		"power.desktopAway",
 		"notification.show",
@@ -1682,7 +1682,7 @@ describe("menus, dialogs and the small modules", () => {
 		expect(closed).toEqual(["Allow?", "Again?"]);
 	});
 
-	it("mirrors screen, theme and power state from the facts and the shell's pushes", async () => {
+	it("mirrors screen and power state from the facts and the shell's pushes, and asks for the theme", async () => {
 		const { screen, nativeTheme, powerMonitor, systemPreferences, powerSaveBlocker } = electron;
 		expect(screen.getPrimaryDisplay()).toMatchObject({
 			id: 1,
@@ -1700,13 +1700,21 @@ describe("menus, dialogs and the small modules", () => {
 		});
 		await settle();
 		expect(added).toEqual([3]);
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-		const updated: boolean[] = [];
-		nativeTheme.on("updated", () => updated.push(nativeTheme.shouldUseDarkColors));
-		await shell.event("theme.changed", { dark: false, highContrast: false, inverted: false, reducedMotion: true });
-		await settle();
-		expect(updated).toEqual([false]);
-		expect(systemPreferences.getAnimationSettings().prefersReducedMotion).toBe(true);
+		// The theme is the shell's: never mirrored, asked for (`theme.facts`) when main needs it.
+		expect(() => nativeTheme.shouldUseDarkColors).toThrow(/shouldUseDarkColorsAsync/);
+		expect(() => systemPreferences.getAnimationSettings()).toThrow(/getAnimationSettingsAsync/);
+		fake.answers.set("theme.facts", () => ({
+			dark: false,
+			highContrast: false,
+			inverted: false,
+			reducedMotion: true,
+		}));
+		const asks = nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> };
+		expect(await asks.shouldUseDarkColorsAsync()).toBe(false);
+		const animation = systemPreferences as unknown as {
+			getAnimationSettingsAsync(): Promise<{ prefersReducedMotion: boolean }>;
+		};
+		expect((await animation.getAnimationSettingsAsync()).prefersReducedMotion).toBe(true);
 		fake.answers.set("theme.setSource", () => ({ dark: true, highContrast: false, inverted: false }));
 		nativeTheme.themeSource = "dark";
 		expect(nativeTheme.themeSource).toBe("dark");
@@ -1743,33 +1751,6 @@ describe("menus, dialogs and the small modules", () => {
 		const id = powerSaveBlocker.start("prevent-app-suspension");
 		expect(powerSaveBlocker.isStarted(id)).toBe(true);
 		powerSaveBlocker.stop(id);
-	});
-
-	it("answers shouldUseDarkColors from the OS's own scheme the moment the source goes back to system", async () => {
-		const { nativeTheme } = electron;
-		const os = { dark: true, highContrast: false, inverted: false };
-		const answerWith = (effective: boolean, system?: typeof os) =>
-			fake.answers.set("theme.setSource", () => ({ ...os, dark: effective, ...(system ? { system } : {}) }));
-		const updated: boolean[] = [];
-		nativeTheme.on("updated", () => updated.push(nativeTheme.shouldUseDarkColors));
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-
-		answerWith(false, os);
-		nativeTheme.themeSource = "light";
-		expect(nativeTheme.shouldUseDarkColors).toBe(false);
-		await settle();
-		nativeTheme.themeSource = "system";
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-		expect(updated).toEqual([false, true]);
-
-		// The OS moves while a source forces light: the shell names it in `system`, the effective facts do not move.
-		answerWith(false, os);
-		nativeTheme.themeSource = "light";
-		await settle();
-		await shell.event("theme.changed", { ...os, dark: false, system: { ...os, dark: false } });
-		await settle();
-		nativeTheme.themeSource = "system";
-		expect(nativeTheme.shouldUseDarkColors).toBe(false);
 	});
 
 	it("shows a notification and routes its click back", async () => {

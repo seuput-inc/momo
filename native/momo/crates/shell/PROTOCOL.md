@@ -62,8 +62,7 @@ pushed event.
   argv: string[],               // the shell's own argv, exe first (what a second launch would send as `argv`)
   locale: { appLocale, systemLocale, preferredLanguages: string[] },
   displays: Display[], primaryDisplayId: number,
-  theme: { dark: boolean, highContrast: boolean, inverted: boolean },
-  system: { reducedMotion: boolean, onBattery: boolean, online: boolean },
+  system: { onBattery: boolean, online: boolean },
   versions: { chrome: string, cef: string, shell: string },
   safeStorage: { kind: "win-v10", key: base64(32 bytes) }
              | { kind: "mac-v10-lazy" }                      // macOS: no key at launch, see §11
@@ -353,8 +352,8 @@ when no item has that label; any other run answers `unsupported`.
 |---|---|---|---|
 | `screen.changed` (event) | shell→Node | `{displays: Display[], primaryDisplayId, reason: "added"\|"removed"\|"metrics"}` | mirrors `screen.*`; the first value is in `facts` |
 | `screen.cursorPoint` | Node | `{}` | `{x, y}` |
-| `theme.setSource` | Node | `{source: "system"\|"light"\|"dark"}` | `{dark, highContrast, inverted, system?}` — pushed again as `theme.changed` if the effective scheme moved |
-| `theme.changed` (event) | shell→Node | `{dark, highContrast, inverted, reducedMotion, system?}` | OS change or `setSource` effect; mirrors `nativeTheme.shouldUseDarkColors`, `systemPreferences.getAnimationSettings()`. `system?` is `{dark, highContrast, inverted}` as the OS itself reports (a forced source hides it from the effective facts): the shim answers `themeSource = "system"` from it at once. A shell that sends none is read as the OS's facts while the source is `system` |
+| `theme.setSource` | Node | `{source: "system"\|"light"\|"dark"}` | what `theme.facts` answers under the new source |
+| `theme.facts` | Node | `{}` | `{dark, highContrast, inverted, reducedMotion, system}`: the effective facts under the current source, `system` the OS's own `{dark, highContrast, inverted}` (a forced source hides it from the effective ones). Nothing pushes them (no `theme.changed` since H final's nineteenth unit): Node asks for `nativeTheme.shouldUseDarkColorsAsync()` and `systemPreferences.getAnimationSettingsAsync()` |
 | `power.event` (event) | shell→Node | `{name: "suspend"\|"resume"\|"lock-screen"\|"unlock-screen"\|"on-ac"\|"on-battery"\|"shutdown", onBattery?: boolean}` | `on-ac`/`on-battery` update the mirrored `isOnBatteryPower()` |
 | `power.idleTime` | Node | `{}` | `{seconds}` — idle input time (`GetLastInputInfo` / `CGEventSourceSecondsSinceLastEventType`) |
 | `power.desktopAway` | Node | `{}` | `{away}`: `true` the screen locked or no input for 180 s, `false` input within that time, `null` when the idle time cannot be read |
@@ -485,8 +484,7 @@ The shell ends every core it holds before it exits.
 | `app.getPath(name)`, `getLocale`, `getSystemLocale`, `getPreferredSystemLanguages`, `getAppPath`, `isPackaged`, `process.resourcesPath` | `facts` |
 | `app.getGPUFeatureStatus()` | last `app.getGPUInfo` answer (`{}` before) |
 | `screen.getPrimaryDisplay/getAllDisplays/getDisplayMatching/getDisplayNearestPoint` | `facts.displays` + `screen.changed` |
-| `nativeTheme.shouldUseDarkColors`, `…HighContrastColors`, `…InvertedColorScheme`, `themeSource` | `facts.theme` + `theme.changed`; `themeSource` is what Node last set |
-| `systemPreferences.getAnimationSettings().prefersReducedMotion` | `facts.system.reducedMotion` + `theme.changed` |
+| `nativeTheme.themeSource` | what Node last set (`nativeTheme.shouldUseDarkColors` and `systemPreferences.getAnimationSettings()` throw: their `…Async` forms ask `theme.facts`) |
 | `powerMonitor.isOnBatteryPower()` | `facts.system.onBattery` + `power.event` |
 | `net.isOnline()` | `facts.system.online` + `net.online` |
 | `BrowserWindow#getBounds/isMaximized/isMinimized/isVisible/isFocused/isFullScreen/getContentSize/getTitle/getOpacity` | `win.state` |
@@ -593,7 +591,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   context and every partition's, in force before a page loads (a page's `<head>` script reads `prefers-color-scheme`
   synchronously), plus CDP `Emulation.setEmulatedMedia` on each page as a second hold; it reaches
   native chrome: Windows sets `DWMWA_USE_IMMERSIVE_DARK_MODE` on every window (when the source changes, on window creation
-  and on `theme.changed`), macOS sets `NSApp.appearance` (UNVERIFIED).
+  and on an OS theme change), macOS sets `NSApp.appearance` (UNVERIFIED).
 - **`app.childProcessGone`**: CEF has no callback for a helper process ending, so a thread polls the shell's children once
   a second and reports a gone non-renderer, non-crashpad child. Windows: ToolHelp plus `--type=` from the command line, the
   exit code from the process handle; reasons come from the NTSTATUS table in `shell_core::childproc::reason` (exit code 1 is

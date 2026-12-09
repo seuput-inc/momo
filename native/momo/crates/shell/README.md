@@ -65,7 +65,7 @@ momo-shell(.exe)          the shell; also every CEF helper (same exe, `--type=â€
    `app.secondInstance` with only the selected URL, directory or focus request.
 4. Electron's `file://` Local Storage is exported once (`migrate/local_storage.rs`, read from a copy of the LevelDB);
    the injected preload copies it into the `app://momo` origin before any page script and the shell marks it done.
-5. Facts (paths, locale, displays, theme, `safeStorage` key) are read from the OS and answer `hello`; Node is started
+5. Facts (paths, locale, displays, `safeStorage` key) are read from the OS and answer `hello`; Node is started
    with `MOMO_SHELL_SOCKET` and `MOMO_SHELL_TOKEN`; `app.init` (switches, schemes) starts CEF and its answer
    is Node's `ready`.
 6. `app.exit {code}`: windows close without asking, CEF shuts down, the shell exits with the code (a pending

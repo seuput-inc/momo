@@ -2154,12 +2154,6 @@ mod node_owned {
             "session.ts: will-download listeners and their DownloadItems",
         ),
         (
-            "theme.changed",
-            Event,
-            All,
-            "desktop.ts: the nativeTheme mirror and its listeners",
-        ),
-        (
             "wc.cdp.detached",
             Event,
             All,
@@ -2324,7 +2318,7 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 10);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 15);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 14);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
