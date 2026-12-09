@@ -12,8 +12,8 @@ use objc2::runtime::{AnyObject, Bool, NSObject, Sel};
 use objc2::{AnyThread, class, define_class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
-use shell_core::accelerator::Accelerator;
-use shell_core::menu_model::{Entry, Hit, Item, ItemEntry, Mark, build_popup};
+use crate::accelerator::Accelerator;
+use crate::menu_model::{Entry, Hit, Item, ItemEntry, Mark, build_popup};
 
 /// Tags of application-menu items start here; a popup's are the plain command numbers.
 const APP_BASE: isize = 1 << 24;

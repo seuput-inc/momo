@@ -1,11 +1,11 @@
 //! `menu.*` (PROTOCOL.md §7): native popup menus and the application menu's accelerators. The platform code is
 //! `crate::sys::menu` (Win32) or `crate::sys_mac::menu` (AppKit); the template walking is
-//! `shell_core::menu_model`. Everything here runs on the UI thread.
+//! `crate::menu_model`. Everything here runs on the UI thread.
 
 use std::cell::Cell;
 
+use crate::menu_model::{self, Hit, Item};
 use serde_json::{Value, json};
-use shell_core::menu_model::{self, Hit, Item};
 
 use crate::host::{self, Call};
 use crate::ui;

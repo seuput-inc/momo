@@ -2271,7 +2271,6 @@ dependencies = [
  "cbc",
  "getrandom 0.4.3",
  "jpeg-encoder",
- "momo-sysproxy",
  "objc2",
  "objc2-foundation",
  "pbkdf2",
@@ -2299,13 +2298,6 @@ dependencies = [
 [[package]]
 name = "momo-shellenv"
 version = "0.1.0"
-
-[[package]]
-name = "momo-sysproxy"
-version = "0.1.0"
-dependencies = [
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "momo-tauri-shell"

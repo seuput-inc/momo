@@ -4,7 +4,9 @@
 
 use serde_json::Value;
 
-use crate::accelerator::{self, Accelerator, Mods};
+#[cfg(any(windows, test))]
+use crate::accelerator::Mods;
+use crate::accelerator::{self, Accelerator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -188,11 +190,13 @@ fn build_entries(items: &[Item], mac: bool, ids: &mut Vec<String>) -> Vec<Entry>
     entries
 }
 
+#[cfg(any(windows, test))]
 /// `label` as a Windows menu draws it: a literal `&` is doubled so it is not taken for a mnemonic.
 pub fn escape_mnemonics(label: &str) -> String {
     label.replace('&', "&&")
 }
 
+#[cfg(any(windows, test))]
 /// An accelerator of the application menu. Items that are hidden still fire, as in Electron.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
@@ -203,6 +207,7 @@ pub struct Binding {
     pub checked: bool,
 }
 
+#[cfg(any(windows, test))]
 pub fn collect_bindings(items: &[Item], mac: bool, out: &mut Vec<Binding>) {
     for item in items {
         match item.kind {
@@ -235,46 +240,12 @@ pub struct Hit {
     pub checked: Option<bool>,
 }
 
+#[cfg(any(windows, test))]
 /// The first enabled binding that is this key press.
 pub fn find_binding(bindings: &[Binding], vk: u16, held: Mods) -> Option<usize> {
     bindings
         .iter()
         .position(|b| b.enabled && b.accelerator.matches(vk, held))
-}
-
-/// What a click on item `id` of `items` did to its own state, as the shell must remember it: a checkbox flipped
-/// (`Some(Some(new state))`), a radio became the checked one of its consecutive group (`Some(Some(true))`), another
-/// item changed nothing (`Some(None)`); `None` when no item has that id.
-pub fn activate(items: &mut [Item], id: &str) -> Option<Option<bool>> {
-    if let Some(index) = items
-        .iter()
-        .position(|i| i.id == id && i.kind != Kind::Separator && i.kind != Kind::Submenu)
-    {
-        return Some(match items[index].kind {
-            Kind::Checkbox => {
-                items[index].checked = !items[index].checked;
-                Some(items[index].checked)
-            }
-            Kind::Radio => {
-                let mut start = index;
-                while start > 0 && items[start - 1].kind == Kind::Radio {
-                    start -= 1;
-                }
-                let mut end = index;
-                while end + 1 < items.len() && items[end + 1].kind == Kind::Radio {
-                    end += 1;
-                }
-                for (i, item) in items[start..=end].iter_mut().enumerate() {
-                    item.checked = start + i == index;
-                }
-                Some(true)
-            }
-            _ => None,
-        });
-    }
-    items
-        .iter_mut()
-        .find_map(|item| activate(&mut item.submenu, id))
 }
 
 #[cfg(test)]
@@ -466,40 +437,5 @@ mod tests {
             ),
             Some(1)
         );
-    }
-
-    #[test]
-    fn a_checkbox_flips_and_a_radio_takes_its_group() {
-        let mut items = vec![
-            item("box", Kind::Checkbox),
-            item("sep", Kind::Separator),
-            item("r1", Kind::Radio),
-            item("r2", Kind::Radio),
-            item("r3", Kind::Radio),
-            item("plain", Kind::Normal),
-        ];
-        items[3].checked = true;
-        assert_eq!(activate(&mut items, "box"), Some(Some(true)));
-        assert!(items[0].checked);
-        assert_eq!(activate(&mut items, "box"), Some(Some(false)));
-        assert_eq!(activate(&mut items, "r1"), Some(Some(true)));
-        assert_eq!(
-            [items[2].checked, items[3].checked, items[4].checked],
-            [true, false, false]
-        );
-        assert_eq!(activate(&mut items, "plain"), Some(None));
-        assert_eq!(activate(&mut items, "missing"), None);
-    }
-
-    #[test]
-    fn a_click_finds_items_in_submenus() {
-        let mut inner = item("inner", Kind::Checkbox);
-        inner.checked = true;
-        let mut menu = item("menu", Kind::Submenu);
-        menu.submenu = vec![inner];
-        let mut items = vec![menu];
-        assert_eq!(activate(&mut items, "inner"), Some(Some(false)));
-        assert!(!items[0].submenu[0].checked);
-        assert_eq!(activate(&mut items, "menu"), None);
     }
 }

@@ -1,11 +1,21 @@
 #![allow(dead_code)]
 
+#[path = "../src/accelerator.rs"]
+mod accelerator;
+#[path = "../src/clipboard_password.rs"]
+mod clipboard_password;
 #[path = "../src/host.rs"]
 mod host;
 #[path = "../src/log.rs"]
 mod log;
+#[path = "../src/menu_model.rs"]
+mod menu_model;
 #[path = "../src/native_chrome.rs"]
 mod native_chrome;
+#[path = "../src/native_ui.rs"]
+mod native_ui;
+#[path = "../src/notify_spec.rs"]
+mod notify_spec;
 #[cfg(windows)]
 #[path = "../src/sys.rs"]
 mod sys;
@@ -19,7 +29,7 @@ mod node_host {
 // `notification.*` hands a well-formed request to the shell's popup; these requests are refused before it.
 mod notification_popup {
     pub mod window {
-        pub fn show(_: &shell_core::notify_spec::ToastSpec) {}
+        pub fn show(_: &crate::notify_spec::ToastSpec) {}
         pub fn close(_: u64) -> bool {
             false
         }

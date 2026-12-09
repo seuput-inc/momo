@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod accelerator;
 mod app_menu;
 mod app_window;
 mod assets;
@@ -11,6 +12,7 @@ mod boot_paint;
 mod chrome_document;
 #[cfg(any(windows, test))]
 mod chrome_hit;
+mod clipboard_password;
 mod core_ipc;
 mod core_pages;
 mod cores;
@@ -27,13 +29,16 @@ mod last_close;
 mod launch_protection;
 #[cfg(any(target_os = "macos", test))]
 mod mac_drag;
+mod menu_model;
 mod migrate_watch;
 mod native_chrome;
 mod native_services;
 mod native_sink;
+mod native_ui;
 mod network;
 mod node_host;
 mod notification_popup;
+mod notify_spec;
 mod notify_triage;
 mod page_push;
 mod page_watch;
