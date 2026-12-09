@@ -64,9 +64,7 @@ pub(super) fn is_absolute(path: &str) -> bool {
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The git read's disk work panicked"))
+    crate::server::on_pool(work, "The git read's disk work panicked").await
 }
 
 /// Worktree top level of `cwd`, or none outside a repository.

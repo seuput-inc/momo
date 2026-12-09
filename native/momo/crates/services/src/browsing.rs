@@ -259,9 +259,7 @@ struct ClearParams {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The Preview history's disk work panicked"))?
+    crate::server::on_pool(work, "The Preview history's disk work panicked").await?
 }
 
 fn now_ms() -> f64 {

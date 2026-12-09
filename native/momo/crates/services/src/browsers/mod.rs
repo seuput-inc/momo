@@ -201,9 +201,7 @@ fn find(params: FindParams) -> Vec<Found> {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The browser read panicked"))
+    crate::server::on_pool(work, "The browser read panicked").await
 }
 
 #[derive(Deserialize)]

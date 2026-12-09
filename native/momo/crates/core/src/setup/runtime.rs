@@ -194,13 +194,6 @@ pub(super) async fn version_output(
     Err(fault)
 }
 
-#[derive(Deserialize)]
-struct Tool {
-    bin: String,
-    cwd: String,
-    env: BTreeMap<String, String>,
-}
-
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum ToolVersion<'a> {
@@ -208,12 +201,7 @@ enum ToolVersion<'a> {
     Broken { detail: &'a str },
 }
 
-pub(super) async fn tool_version(call: Call) -> Result<Reply, Fault> {
-    let Tool { bin, cwd, env } = call.params()?;
-    Reply::json(&tool_version_of(&bin, &cwd, &env, &call.scope).await?)
-}
-
-/// `setup.toolVersion` in process: `{kind: "present", version}` or `{kind: "broken", detail}`.
+/// A located tool's `--version`: `{kind: "present", version}` or `{kind: "broken", detail}`.
 pub(crate) async fn tool_version_of(
     bin: &str,
     cwd: &str,

@@ -656,6 +656,22 @@ struct CenterParams {
     log_timeout_ms: u64,
 }
 
+/// A method only a GitHub checkout answers: `$answer` once `github_only` passed, through the gh runner's answer.
+macro_rules! github_only {
+    ($registry:expr, $name:literal, $params:ident { $runners:ident, $cwd:ident $(, $field:ident)* }
+        => |$tools:ident| $answer:expr) => {
+        handle!($registry, $name, |call| async move {
+            let $params { $runners, $cwd $(, $field)* } = call.params()?;
+            let $tools = Tools::new($runners, call.scope);
+            let outcome = match github_only(&$tools, &$cwd).await {
+                Ok(()) => $answer.await,
+                Err(fault) => Err(fault),
+            };
+            $tools.gh.answer(outcome.and_then(|answer| Reply::json(&answer)))
+        })
+    };
+}
+
 pub fn register(registry: &mut Registry) {
     auth::register(registry);
     handle!(registry, "gh.run", |call| async move {
@@ -690,15 +706,7 @@ pub fn register(registry: &mut Registry) {
         let outcome = gh.text(&cwd, &args).await;
         gh.answer(outcome.and_then(|output| Reply::json(&output)))
     });
-    handle!(registry, "gh.repo", |call| async move {
-        let At { runners, cwd } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
-        let outcome = match github_only(&tools, &cwd).await {
-            Ok(()) => pr::repo(&tools, &cwd).await,
-            Err(fault) => Err(fault),
-        };
-        tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
-    });
+    github_only!(registry, "gh.repo", At { runners, cwd } => |tools| pr::repo(&tools, &cwd));
     handle!(registry, "gh.prRepo", |call| async move {
         let At { runners, cwd } = call.params()?;
         let (glab, scope) = (runners.glab.clone(), call.scope.clone());
@@ -781,88 +789,17 @@ pub fn register(registry: &mut Registry) {
         tools.gh.answer(outcome.and_then(|diff| Reply::json(&diff)))
     });
     draft::register(registry);
-    handle!(registry, "gh.prCreate", |call| async move {
-        let CreateParams {
-            runners,
-            cwd,
-            input,
-            timeout_ms,
-        } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
-        let outcome = match github_only(&tools, &cwd).await {
-            Ok(()) => pr::create(&tools, &cwd, &input, timeout_ms).await,
-            Err(fault) => Err(fault),
-        };
-        tools
-            .gh
-            .answer(outcome.and_then(|created| Reply::json(&created)))
-    });
-    handle!(registry, "gh.prMerge", |call| async move {
-        let MergeParams {
-            runners,
-            cwd,
-            number,
-            method,
-            delete_branch,
-            timeout_ms,
-        } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
-        let outcome = match github_only(&tools, &cwd).await {
-            Ok(()) => pr::merge(&tools, &cwd, number, method, delete_branch, timeout_ms).await,
-            Err(fault) => Err(fault),
-        };
-        tools
-            .gh
-            .answer(outcome.and_then(|merged| Reply::json(&merged)))
-    });
-    handle!(registry, "gh.prReview", |call| async move {
-        let ReviewParams {
-            runners,
-            cwd,
-            number,
-            event,
-            body,
-        } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
-        let outcome = match github_only(&tools, &cwd).await {
-            Ok(()) => pr::review(&tools, &cwd, number, event, &body).await,
-            Err(fault) => Err(fault),
-        };
-        tools
-            .gh
-            .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
-    });
-    handle!(registry, "gh.prComment", |call| async move {
-        let CommentParams {
-            runners,
-            cwd,
-            number,
-            body,
-        } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
-        let outcome = match github_only(&tools, &cwd).await {
-            Ok(()) => pr::comment(&tools, &cwd, number, &body).await,
-            Err(fault) => Err(fault),
-        };
-        tools
-            .gh
-            .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
-    });
-    handle!(registry, "gh.prComments", |call| async move {
-        let CommentsParams {
-            runners,
-            cwd,
-            number,
-        } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
-        let outcome = match github_only(&tools, &cwd).await {
-            Ok(()) => pr::comments(&tools, &cwd, number).await,
-            Err(fault) => Err(fault),
-        };
-        tools
-            .gh
-            .answer(outcome.and_then(|comments| Reply::json(&comments)))
-    });
+    github_only!(registry, "gh.prCreate", CreateParams { runners, cwd, input, timeout_ms }
+        => |tools| pr::create(&tools, &cwd, &input, timeout_ms));
+    github_only!(registry, "gh.prMerge",
+        MergeParams { runners, cwd, number, method, delete_branch, timeout_ms }
+        => |tools| pr::merge(&tools, &cwd, number, method, delete_branch, timeout_ms));
+    github_only!(registry, "gh.prReview", ReviewParams { runners, cwd, number, event, body }
+        => |tools| pr::review(&tools, &cwd, number, event, &body));
+    github_only!(registry, "gh.prComment", CommentParams { runners, cwd, number, body }
+        => |tools| pr::comment(&tools, &cwd, number, &body));
+    github_only!(registry, "gh.prComments", CommentsParams { runners, cwd, number }
+        => |tools| pr::comments(&tools, &cwd, number));
     handle!(registry, "gh.prEdit", |call| async move {
         let EditParams {
             runners,

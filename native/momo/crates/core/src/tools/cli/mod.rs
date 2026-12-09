@@ -205,7 +205,7 @@ pub fn offline(tools: &Tools) {
     tools.cli.borrow_mut().io = Rc::new(Offline);
 }
 
-/// `ext.updateRunning`'s params for a tool (`runningIn`).
+/// `ext::running::update_running`'s params for a tool (`runningIn`).
 fn running_params(detection: &Detection, owner: &Value, commands: Option<String>) -> Value {
     json!({
         "kind": "cli",
@@ -504,7 +504,7 @@ pub fn update_command(
     owner_update_command(owner, latest, tools)
 }
 
-/// Whether an update must wait while a process of the tool runs (`waitsForIdle`, `ext.cliWaitsForIdle`): npm and Bun
+/// Whether an update must wait while a process of the tool runs (`waitsForIdle`, `cli_defers`): npm and Bun
 /// replace the whole package dir and Homebrew removes the old keg, so a running Node CLI could load a file of the
 /// other version or find it missing; a single native binary keeps running from its old inode, and the vendors' own
 /// updaters install into a new versioned dir and switch a link.
