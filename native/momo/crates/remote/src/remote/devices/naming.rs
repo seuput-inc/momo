@@ -39,8 +39,8 @@ pub(super) const HOST_ENABLED_KEY: &str = "remote.hostEnabled";
 /// `MAX_DEVICE_NAME` (app-protocol.ts), in UTF-16 units.
 pub const MAX_DEVICE_NAME: usize = 64;
 /// Events on a link (`HOST_NAME_EVENT`, `DEVICE_RENAME_EVENT`); its name methods are `routes.rs`'.
-const HOST_NAME_EVENT: &str = "host.name";
-const DEVICE_RENAME_EVENT: &str = "device.rename";
+pub(super) const HOST_NAME_EVENT: &str = "host.name";
+pub(super) const DEVICE_RENAME_EVENT: &str = "device.rename";
 
 /// `DeviceNameSchema`: a string, trimmed, of 1 to 64 UTF-16 units.
 pub fn device_name(raw: &Value) -> Option<String> {
@@ -264,6 +264,33 @@ impl Devices {
             device.as_deref().unwrap_or("?"),
         );
         self.set_name(&Value::from(name)).await
+    }
+
+    /// Host `client` said a name on its link (was `RemoteDevices`' handler of both in `devices.ts`): `host.name` is its
+    /// new name, shown and stored in its record; `device.rename` renames this computer as Settings does, logged.
+    /// A name that is not a device name changes nothing.
+    pub(super) fn host_named(self: &Arc<Self>, client: &Client, event: &str, data: &Value) {
+        let Ok(name) = link_name(data) else {
+            return;
+        };
+        if event == HOST_NAME_EVENT {
+            client.host_renamed(&name);
+            self.tell();
+            return;
+        }
+        eprintln!(
+            "momo-core: [remote] {} renamed this computer to {name:?}",
+            client.host_name()
+        );
+        let devices = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(fault) = devices.set_name(&Value::from(name)).await {
+                eprintln!(
+                    "momo-core: [remote] could not rename this computer: {}",
+                    fault.message
+                );
+            }
+        });
     }
 
     /// `remote:dismiss-forgotten`: the person read which hosts were forgotten.

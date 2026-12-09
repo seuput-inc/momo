@@ -403,11 +403,6 @@ export class SharingCore {
 		return this.#call("remote.devices.removeHost", { deviceId });
 	}
 
-	/** This computer's name, stored and announced by the core (a host this computer uses renamed it). */
-	setName(name: string): Promise<void> {
-		return this.#call("remote.devices.setName", { arg: name });
-	}
-
 	configure(patch: Partial<Settings>): void {
 		Object.assign(this.#settings, patch);
 		this.#push("remote.devices.configure", patch);
