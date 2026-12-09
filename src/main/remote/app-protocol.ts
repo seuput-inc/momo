@@ -433,8 +433,10 @@ export const AutopilotNoticeEvent = z.object({
 export type AutopilotNoticeEvent = z.infer<typeof AutopilotNoticeEvent>;
 /** The host asks this connected device to rename itself (data: `{name}`). */
 export const DEVICE_RENAME_EVENT = "device.rename";
-/** Device-name requests the host serves itself: the device names itself, or renames the host. */
-export const NAME_METHODS = { peerName: "peer.name", hostRename: "host.rename" } as const;
+/*
+ * A device names itself (`peer.name`, `{name}`) or renames its host (`host.rename`, `{name}`) on the link: both are
+ * sent and answered by the cores (`devices/naming.rs`, `devices/routes.rs`), never by main.
+ */
 export const MAX_DEVICE_NAME = 64;
 /** Git the host runs for an agent of the device on the host's own checkouts (`host.git.*` above). */
 export const GIT_METHODS = {

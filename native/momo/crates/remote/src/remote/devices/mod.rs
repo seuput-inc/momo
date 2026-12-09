@@ -15,6 +15,7 @@ pub mod gate;
 pub mod host_call;
 pub mod naming;
 mod order;
+pub mod routes;
 pub mod section_order;
 pub mod tab;
 pub mod tabs;
@@ -1371,30 +1372,6 @@ async fn remove_host(call: Call) -> Result<Reply, Fault> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PeerNameParams {
-    devices: u64,
-    device_id: String,
-    name: String,
-}
-
-/// A connected device named itself (`peer.name`).
-async fn peer_name(call: Call) -> Result<Reply, Fault> {
-    let params: PeerNameParams = call.params()?;
-    let devices = instance_or_fault(params.devices)?;
-    let updated = devices
-        .peers
-        .relock()
-        .update(
-            &params.device_id,
-            vec![("name".into(), Some(Value::from(params.name)))],
-        )
-        .map_err(Fault::io)?;
-    devices.tell();
-    Reply::json(&updated)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ConfigureParams {
     devices: u64,
     loopback: Option<bool>,
@@ -1584,7 +1561,6 @@ pub fn register(registry: &mut Registry) {
     registry.add("remote.devices.removeHost", |call| {
         Box::pin(remove_host(call))
     });
-    registry.add("remote.devices.peerName", |call| Box::pin(peer_name(call)));
     naming::register(registry);
     section_order::register(registry);
     registry.add("remote.devices.dispose", |call| Box::pin(dispose(call)));

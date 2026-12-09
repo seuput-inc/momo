@@ -71,7 +71,7 @@ import { core } from "../core/process";
 import type { ModelWaitTracker } from "../model-wait-count";
 import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
-import type { WebBlocks } from "../web/blocks-store";
+import type { Visitor, WebBlocks } from "../web/blocks-store";
 import {
 	AUTOPILOT_NOTICE_EVENT,
 	AutopilotNoticeEvent,
@@ -288,10 +288,7 @@ export class RemoteDevices {
 			prefsFile: path.join(deps.userData, "prefs.json"),
 			hostName: localHostName(),
 			tailnet: deps.tailnet,
-			policy: who => ({
-				allowedUsers: deps.allowedUsers(),
-				blocked: Boolean(deps.blocks()?.check(who)),
-			}),
+			policy: who => this.#policy(who),
 			admit: (visitor, name) =>
 				deps.prefs.get(CONFIRM_KEY) !== true
 					? Promise.resolve(true)
@@ -429,7 +426,7 @@ export class RemoteDevices {
 		return (await this.#sharing).opened();
 	}
 
-	/** A host or a device that uses this computer renamed it: the core stores and announces the name. */
+	/** A host this computer uses renamed it (`device.rename`): the core stores and announces the name. */
 	async #renameSelf(name: string): Promise<void> {
 		await (await this.#sharing).setName(name);
 	}
@@ -439,28 +436,31 @@ export class RemoteDevices {
 		return this.#identity.deviceId;
 	}
 
+	/**
+	 * Mobile web's allowed accounts and whether `who`'s node (or login) is blocked: what the core asks its gate and a
+	 * device's order exchange against (`remote.ask` `policy`), and what the synchronous checks below read.
+	 */
+	#policy(who: Visitor): { allowedUsers: readonly string[]; blocked: boolean } {
+		return { allowedUsers: this.#deps.allowedUsers(), blocked: Boolean(this.#deps.blocks()?.check(who)) };
+	}
+
 	/** A device may still use this computer: paired here and its Tailscale node (or login) not blocked. */
 	allowsPeer(deviceId: string): boolean {
 		const peer = this.#peer(deviceId);
-		if (!peer) return false;
-		return !this.#deps.blocks()?.check({ nodeId: peer.nodeId, login: peer.login });
+		return !!peer && !this.#policy(peer).blocked;
 	}
 
+	/**
+	 * A device's connection may run managed items here: sharing is on, the blocks are read, the connection is the
+	 * pinned record's own (key, node and login), its login is allowed and it is not blocked.
+	 */
 	allowsItemPeer(peer: PeerInfo): boolean {
 		const pinned = this.#peer(peer.deviceId);
-		const blocks = this.#deps.blocks();
-		return (
-			!!pinned &&
-			this.#hostEnabled() &&
-			blocks !== null &&
-			!!peer.nodeId &&
-			!!peer.login &&
-			pinned.staticPub === peer.staticPub &&
-			pinned.nodeId === peer.nodeId &&
-			pinned.login === peer.login &&
-			allowedLogin(this.#deps.allowedUsers(), peer.login) &&
-			!blocks.check({ nodeId: peer.nodeId, login: peer.login })
-		);
+		if (!pinned || !this.#hostEnabled() || this.#deps.blocks() === null || !peer.nodeId || !peer.login) return false;
+		if (pinned.staticPub !== peer.staticPub || pinned.nodeId !== peer.nodeId || pinned.login !== peer.login)
+			return false;
+		const { allowedUsers, blocked } = this.#policy(peer);
+		return allowedLogin(allowedUsers, peer.login) && !blocked;
 	}
 
 	checkPeerItem(ask: PeerItemAsk): Promise<boolean> {
@@ -1028,10 +1028,6 @@ export class RemoteDevices {
 				appVersion: this.#deps.appVersion,
 				hello: this.#deps.machineInfo,
 				logLink: this.#deps.logLink,
-				renameSelf: (name, by) => {
-					console.info(`[remote] ${by.name} (${by.deviceId}) renamed this computer to "${name}"`);
-					return this.#renameSelf(name);
-				},
 			});
 			for (const event of ["peersChanged", "connectionsChanged"] as const) {
 				host.on(event, () => this.#broadcastState());
