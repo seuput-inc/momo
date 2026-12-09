@@ -1,6 +1,7 @@
 {
   "invoke": [
     "disk-full:get",
+    "editor:open-external",
     "models:config-open",
     "runtime:log-path",
     "runtime:log-tail",

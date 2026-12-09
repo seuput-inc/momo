@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use super::error::{Codes, NodeError};
 use crate::server::{Call, Fault, Reply};
 
 struct Pick {
@@ -20,8 +21,33 @@ struct Pick {
 static PICKS: Mutex<VecDeque<Pick>> = Mutex::new(VecDeque::new());
 const TTL: Duration = Duration::from_secs(300);
 
+/// `path` opened as a regular file, never through a link or reparse point put in its place.
+fn regular_file(path: &Path) -> Result<File, Fault> {
+    let io_fault =
+        |error, op| NodeError::new(&error, op, Some(&path.to_string_lossy())).fault(Codes::None);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let file = options.open(path).map_err(|e| io_fault(e, "open"))?;
+    let meta = file.metadata().map_err(|e| io_fault(e, "fstat"))?;
+    #[cfg(windows)]
+    let reparse = std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0;
+    #[cfg(not(windows))]
+    let reparse = meta.is_symlink();
+    if !meta.is_file() || reparse {
+        return Err(Fault::new("invalid_params", "Not a regular file"));
+    }
+    Ok(file)
+}
+
 pub fn offer(caller: &str, path: &Path) -> Result<String, Fault> {
-    let file = super::editor::regular_file(path)?;
+    let file = regular_file(path)?;
     let mut bytes = [0; 16];
     crate::sys::random(&mut bytes).map_err(Fault::io)?;
     let id = crate::hex(&bytes);
