@@ -25,8 +25,7 @@ use std::time::Duration;
 
 mod core_owner;
 mod wire;
-// The Node child: its stdin pipe, its exit watch and its stop. Kept at its path for formal/shell-exit-receipt.
-#[path = "../../shell/src/node.rs"]
+// The Node child: its stdin pipe, its exit watch and its stop (formal/shell-exit-receipt).
 mod process;
 
 /// A request from Node, answered exactly once (`host::Call`).

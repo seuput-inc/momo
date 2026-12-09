@@ -15,9 +15,9 @@ use shell_core::menu_model::{Hit, Item, Kind};
 use std::cell::RefCell;
 
 #[cfg(windows)]
-use shell_core::sys::menu as platform;
+use crate::sys::menu as platform;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::menu as platform;
+use crate::sys_mac::menu as platform;
 
 /// `PRODUCT_REPO_URL` (src/shared/product-repo.ts).
 const DOCUMENTATION: &str = "https://github.com/seuput-inc/momo";

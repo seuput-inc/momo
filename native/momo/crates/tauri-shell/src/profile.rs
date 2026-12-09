@@ -207,7 +207,7 @@ fn replace(temp: &Path, path: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 fn replace(temp: &Path, path: &Path) -> Result<(), String> {
-    shell_core::sys::file::replace_durable(temp, path)
+    crate::sys::file::replace_durable(temp, path)
         .map_err(|e| format!("Cannot replace migration journal: {e}"))
 }
 

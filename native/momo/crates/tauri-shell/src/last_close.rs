@@ -176,7 +176,7 @@ fn show_notice() {
         silent: false,
     };
     #[cfg(windows)]
-    if let Err(error) = shell_core::sys::toast::show(&spec, |_, _, _| {}) {
+    if let Err(error) = crate::sys::toast::show(&spec, |_, _, _| {}) {
         crate::log::log("closeToTray.notice_failed", json!({"error":error}));
     }
     #[cfg(not(windows))]

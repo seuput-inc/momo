@@ -95,7 +95,7 @@ pub fn handle(call: Call) {
             };
             match permission.as_deref() {
                 Some("microphone") => native::microphone_permission(request, reply),
-                Some("notifications") => shell_core::sys_mac::toast::permission(request, reply),
+                Some("notifications") => crate::sys_mac::toast::permission(request, reply),
                 _ => reply(None),
             }
         }

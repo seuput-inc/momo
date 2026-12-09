@@ -20,9 +20,9 @@ use crate::notification_popup::window as popup;
 use crate::ui;
 
 #[cfg(windows)]
-use shell_core::sys::toast as native;
+use crate::sys::toast as native;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::toast as native;
+use crate::sys_mac::toast as native;
 
 /// The banners still up about a tab, as (tab, notification id), oldest first.
 static BANNERS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
