@@ -1844,13 +1844,11 @@ const appStartup = app.whenReady().then(async () => {
 		};
 		return lidAwake ? lidAwake.wrap(blocker, label) : blocker;
 	};
-	const deviceOrderStore = prefsFile("sidebar-device-order");
 	const devices = new RemoteDevices({
 		userData: app.getPath("userData"),
 		identity: await remoteIdentity,
 		appVersion: app.getVersion(),
 		prefs: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value) },
-		deviceOrderStore,
 		broadcast: (channel, data) => {
 			for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(channel, data);
 			// A paired phone's page lists the hosts' sessions and projects too: what changed

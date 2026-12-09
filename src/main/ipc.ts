@@ -78,7 +78,6 @@ import type {
 	IpcFsUploadToHostPayload,
 	IpcFsUploadToHostResult,
 	IpcGetLaunchProfilePayload,
-	IpcGetSessionOwnerPayload,
 	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
@@ -92,7 +91,6 @@ import type {
 	IpcSessionHandOffResult,
 	IpcSessionLinksPayload,
 	IpcSessionOpenNewWindowPayload,
-	IpcSessionOwner,
 	IpcSessionsArtworkPayload,
 	IpcSessionsDeletePayload,
 	IpcSessionsHandOffPayload,
@@ -103,9 +101,7 @@ import type {
 	IpcSessionsRenamePayload,
 	IpcSessionsSearchPayload,
 	IpcSessionsTargetsPayload,
-	IpcSetActiveTabPayload,
 	IpcSetTabBackendPayload,
-	IpcSetTabViewPayload,
 	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
 	IpcStatsFetchPayload,
@@ -3306,16 +3302,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (!caller.win || !answer) return;
 			agentControl.answerClose(caller.win, answer);
 		},
-		// Move full event forwarding to the window's active tab (listeners move,
-		// never duplicate). The renderer calls this before hydrateSession().
-		setActive: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcSetActiveTabPayload;
-			const win = caller.win;
-			if (!win || typeof payload?.tabId !== "string") return false;
-			const switched = deps.sidecarPool.setActiveTab(win, payload.tabId);
-			if (switched) lookedAt(caller, [payload.tabId]);
-			return switched;
+		// `tab:set-active` and `tab:set-view` are the core pool's (`crates/core/src/ipc/tabs.rs`); once it shows the tabs,
+		// it asks here whether the person looks at that window (focus, page visibility): then they have seen them.
+		lookedAt: (call: CoreIpcPortCall) => {
+			const payload = call.args?.[0] as { tabIds?: unknown } | undefined;
+			const tabIds = Array.isArray(payload?.tabIds)
+				? payload.tabIds.filter((id): id is string => typeof id === "string")
+				: [];
+			lookedAt(callerFromPort(call), tabIds);
 		},
 		setBackend: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -3333,34 +3327,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				resolveAccountSelection: ref => deps.accountsBridge.resolveAccountSelection(ref),
 			});
 		},
-		setView: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcSetTabViewPayload;
-			const win = caller.win;
-			if (!win || typeof payload?.focusedTabId !== "string" || !Array.isArray(payload.visibleTabIds)) return false;
-			const shown = deps.sidecarPool.setTabView(
-				win,
-				payload.focusedTabId,
-				payload.visibleTabIds,
-				payload.split,
-				payload.rememberedSplits,
-			);
-			if (shown) lookedAt(caller, payload.visibleTabIds);
-			return shown;
-		},
-		// `tab:seen-since-run`, `tab:reorder` and `tab:get-all` are answered by the core's pool itself
-		// (`crates/core/src/ipc/tabs.rs`).
-		// F-OWN: which tab/window owns a session file, if any. The renderer
-		// belt-guards (open tab / open-in-new-window rows) consult this before
-		// attempting an attach.
-		getSessionOwner: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcGetSessionOwnerPayload;
-			if (typeof payload?.sessionPath !== "string") return null;
-			const device = deviceOf(payload.device);
-			const owner = deps.sidecarPool.sessionOwner(payload.sessionPath, device);
-			if (owner || device) return owner;
-			const held = hostedSessions().some(session => session.sessionPath === payload.sessionPath);
-			return held ? ({ tabId: "", winId: 0, hosted: true } satisfies IpcSessionOwner) : null;
+		// `tab:seen-since-run`, `tab:reorder`, `tab:get-all` and `tab:get-session-owner` are answered by the core's pool
+		// itself (`crates/core/src/ipc/tabs.rs`). F-OWN's hosted half stays here: whether a paired device's tab on this
+		// computer runs a file no tab of the pool owns (the core asks only for this computer's own files).
+		hostedHolds: (call: CoreIpcPortCall) => {
+			const payload = call.args?.[0] as { sessionPath?: unknown } | undefined;
+			const path = payload?.sessionPath;
+			return typeof path === "string" && hostedSessions().some(session => session.sessionPath === path);
 		},
 		openBotChat: (call: CoreIpcPortCall) => {
 			const win = callerFromPort(call).browserWindow;
@@ -4471,7 +4444,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Remote devices — this computer as a host, and the hosts it is paired with.
 	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
 	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
-	// (`devices/naming.rs`, answered with `getState` here), the rest ask main here.
+	// (`devices/naming.rs`, answered with `getState` here), the sidebar's device order is the core's alone
+	// (`devices/section_order.rs`), the rest ask main here.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -4482,7 +4456,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const argOf = (call: RemotePortCall): unknown => (call.hasArg ? call.arg : undefined);
 	bindCorePort("remote.ipcPort", {
 		getState: () => remoteDevices.state(),
-		setDeviceSectionOrder: (call: RemotePortCall) => remoteDevices.setDeviceSectionOrder(argOf(call)),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
 		revokePeer: (call: RemotePortCall) => remoteDevices.revokePeer(argOf(call)),
 		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
