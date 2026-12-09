@@ -21,9 +21,9 @@ pub use rules::{Activity, Step, Watch};
 
 use crate::registry::Identity;
 use crate::runtime;
+use crate::wire::WireError;
 use rules::Clock;
 use serde_json::json;
-use shell_core::wire::WireError;
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};

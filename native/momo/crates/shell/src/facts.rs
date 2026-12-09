@@ -1,5 +1,5 @@
 //! The facts `hello`'s answer carries (PROTOCOL.md §1): everything Node's shim serves synchronously (`app.getPath`,
-//! locale, displays, `safeStorage`'s key…), read from the OS before CEF exists.
+//! locale, displays, `safeStorage`'s key…), read from the OS before any window exists.
 
 use std::path::{Path, PathBuf};
 

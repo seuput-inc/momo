@@ -1,8 +1,8 @@
 use crate::preview_surface::{AxSnapshot, AxTarget, AxValue, Rect, TextQuery, TextReply};
 #[cfg(windows)]
 use crate::preview_surface::{TextRange, TextUnit};
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 
 use super::target::Target;
 

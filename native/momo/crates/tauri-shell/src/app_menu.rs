@@ -326,7 +326,7 @@ pub(super) fn popup(
     id: crate::Identity,
     window: &tauri::WebviewWindow,
     at: (f64, f64),
-) -> Result<(), shell_core::wire::WireError> {
+) -> Result<(), crate::wire::WireError> {
     let win = id.win.ok_or_else(|| crate::failed("no app window"))?;
     let mut choices = Vec::new();
     let items = build(tray::language(), template(false), &mut choices);

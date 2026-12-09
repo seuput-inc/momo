@@ -1,7 +1,7 @@
 use crate::preview_surface as native;
+use crate::{frame, tray_image, wire::WireError};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use shell_core::{frame, tray_image, wire::WireError};
 use shell_preview::Viewport;
 use std::sync::Arc;
 

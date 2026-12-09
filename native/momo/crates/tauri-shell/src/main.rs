@@ -13,6 +13,7 @@ mod chrome_document;
 #[cfg(any(windows, test))]
 mod chrome_hit;
 mod clipboard_password;
+mod conn;
 mod core_ipc;
 mod core_pages;
 mod cores;
@@ -22,6 +23,7 @@ mod evaluate;
 mod external_editor;
 mod external_open;
 mod folder_prompts;
+mod frame;
 mod gpu;
 mod js_date;
 mod labels;
@@ -35,6 +37,7 @@ mod native_chrome;
 mod native_services;
 mod native_sink;
 mod native_ui;
+mod netmap;
 mod network;
 mod node_host;
 mod notification_popup;
@@ -52,9 +55,12 @@ mod process_failed;
 mod profile;
 mod profile_file;
 mod quit_chain;
+mod range;
 mod registry;
 mod runtime_inputs;
 mod sessions;
+mod shell_args;
+mod spell;
 #[cfg(windows)]
 mod sys;
 #[cfg(target_os = "macos")]
@@ -64,6 +70,7 @@ mod system_info;
 mod termination;
 mod theme;
 mod tray;
+mod tray_image;
 mod ui;
 mod update_auth_files;
 mod update_commands;
@@ -85,6 +92,7 @@ mod window_control;
 mod window_state;
 #[cfg(windows)]
 mod windows_chrome;
+mod wire;
 use entry::shortcut;
 use native_services::diagnostic_logs::feedback_profile;
 use native_services::{power, screen, system};
@@ -113,10 +121,10 @@ pub mod lifecycle {
     pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 }
 
+use crate::wire::WireError;
 use registry::{Identity, Registry, plugin_frame_url, trusted_url};
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
-use shell_core::{conn, facts, startup};
+use shell_core::{facts, startup};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

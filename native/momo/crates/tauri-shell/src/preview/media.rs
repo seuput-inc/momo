@@ -1,4 +1,4 @@
-use shell_core::wire::WireError;
+use crate::wire::WireError;
 
 const ORIGINAL: &str = "momo-media://stream/";
 const WINDOWS: &str = "http://momo-media.localhost/stream/";

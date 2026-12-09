@@ -5,9 +5,9 @@
 //! asked, and the chain's next step tells Node it was asked (`asked`), so main logs no second asker and freezes for an
 //! approved one.
 
+use crate::wire::WireError;
 use crate::{log, native_sink};
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use std::sync::Mutex;
 
 #[derive(Debug, PartialEq)]

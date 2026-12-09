@@ -21,13 +21,13 @@ mod view;
 pub(crate) use profiles::profile_browser;
 
 use crate::preview_surface as native;
+use crate::wire::WireError;
 use crate::{
     native_sink, node_host,
     registry::{Identity, Kind},
     runtime, wc_event, wc_state,
 };
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use shell_preview::{
     AuthChallenge, Browser, Credentials, LaunchConfig, Navigation, NavigationHandler, Page,
     Viewport,
@@ -765,7 +765,7 @@ impl Evaluation {
                     log_navigation("preview.navigation.reply", wc, "committed", None);
                     return Ok(Answer::Json(Value::Null));
                 };
-                let code = shell_core::netmap::error_code(error);
+                let code = crate::netmap::error_code(error);
                 log_navigation("preview.navigation.reply", wc, "failed", code);
                 if let Some(code) = code {
                     let original = runtime().gateway.original_url(&entry.partition, &url).await;
@@ -2511,7 +2511,7 @@ async fn observe(
                 .observe(&event.method, &event.params, frame.as_deref())
         };
         if let Some(failure) = failure {
-            if let Some(code) = shell_core::netmap::error_code(&failure.error) {
+            if let Some(code) = crate::netmap::error_code(&failure.error) {
                 load_failure(
                     &entry,
                     route.wc,

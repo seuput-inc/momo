@@ -47,6 +47,7 @@ pub fn validate_external_url(url: &str) -> Result<&str, String> {
 }
 
 /// The shell takes backslashes; the app hands over `C:/x/y` as often as `C:\x\y`.
+#[cfg(any(windows, test))]
 pub fn windows_path(path: &str) -> String {
     path.replace('/', "\\")
 }

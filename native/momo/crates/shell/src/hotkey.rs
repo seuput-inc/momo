@@ -1,6 +1,6 @@
 //! Electron accelerator strings for *global* shortcuts (`CommandOrControl+Shift+K`), parsed into modifiers and a
 //! canonical key name, then mapped to a Windows virtual-key code or a macOS key code. Independent of the menu code's
-//! parser (`accelerator.rs`): it only serves `shortcut.register`.
+//! parser (tauri-shell `accelerator.rs`): it serves the shell's window shortcut (tauri-shell `entry.rs`) and the Preview's modifier keys.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Mods {
