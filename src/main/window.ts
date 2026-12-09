@@ -10,10 +10,9 @@
 import { join } from "node:path";
 import { BrowserWindow, Menu, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
-import { approveQuit, logQuitAsked } from "./app-quit";
 import { editableContextMenuTemplate } from "./editable-context-menu";
 import { editLabels } from "./i18n";
-import { publishWindowCwd, serveQuitAsks } from "./shell-host/electron/index";
+import { publishWindowCwd } from "./shell-host/electron/index";
 import type { WindowPresence } from "./shell-host/shell-calls";
 import type { ClientWindow } from "./web/client-window";
 
@@ -55,10 +54,6 @@ export class WindowManager {
 	subscribeWindowClosed(listener: (record: WindowRecord) => void): () => void {
 		this.#windowClosedListeners.add(listener);
 		return () => this.#windowClosedListeners.delete(listener);
-	}
-
-	constructor() {
-		serveQuitAsks((asker, ask, approved) => (approved ? approveQuit(asker, ask) : logQuitAsked(asker, ask)));
 	}
 
 	createWindow(opts: { cwd: string; page?: "board" }): BrowserWindow {

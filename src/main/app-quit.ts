@@ -2,7 +2,8 @@
  * Main's side of the quit. The shell owns the quit's order (ask, confirm, finalize, teardown, window closes,
  * `will-quit`, settle, exit) and calls the effects registered here through `app.quitHook`. Every quit main starts goes
  * through `requestQuit()` (already approved); the quits a person asks for in the shell (⌘Q, the app menu, the tray, the
- * last window) reach the shell's `confirm` first and are logged here (`logQuitAsked`). Without the ask, ⌘Q SIGTERMs
+ * last window) reach the shell's `confirm` first. The shell logs the asks it starts itself (the app menu, the tray, the
+ * last window, a restart dialog, a signal) and says so on the quit's next step (`asked`). Without the ask, ⌘Q SIGTERMs
  * every in-flight agent run with no word to the user; with Continue interrupted work on, those runs continue after the
  * next launch and the quit asks nothing.
  */
@@ -75,14 +76,9 @@ export function logQuitAsked(asker: QuitAsker, ask?: QuitAsk): void {
 
 /** Quit without asking about running work: the asker already did, or nobody can answer. A relaunch calls `app.relaunch()` first. */
 export function requestQuit(asker: QuitAsker, ask?: QuitAsk): void {
-	approveQuit(asker, ask);
-	shellApp.quit("approved");
-}
-
-/** An approved quit is logged and freezes the run's state; the shell approves a window's restart prompt itself. */
-export function approveQuit(asker: QuitAsker, ask?: QuitAsk): void {
 	logQuitAsked(asker, ask);
 	frozen = true;
+	shellApp.quit("approved");
 }
 
 /**
@@ -202,6 +198,11 @@ export function installQuitGuard(
 		askPending = false;
 	});
 	shellApp.setQuitEffects({
+		asked(before, approved) {
+			// The shell wrote who asked: this `before-quit` is not the shell's own.
+			if (before) askPending = true;
+			if (approved) frozen = true;
+		},
 		async confirm() {
 			const ok = await confirmQuit();
 			if (ok) frozen = true;

@@ -16,13 +16,13 @@ StartCEF ==
   /\ s.mode = "boot" /\ ~s.accepted /\ s.result = "none"
   /\ s' = [s EXCEPT !.mode = "cef"]
 
-\* @code src/main/shell-host/electron/app.ts:291-293 Relaunch is an earlier frame, if requested.
+\* @code src/main/shell-host/electron/app.ts:298-300 Relaunch is an earlier frame, if requested.
 QueueRelaunch ==
   /\ s.phase = "open" /\ s.node = "alive" /\ s.result = "none"
   /\ ~s.relaunchWanted
   /\ s' = [s EXCEPT !.relaunchWanted = TRUE, !.queue = Append(@, "relaunch")]
 
-\* @code src/main/shell-host/electron/app.ts:300-307 The quit guard is set before listeners and a reentrant exit does nothing.
+\* @code src/main/shell-host/electron/app.ts:307-314 The quit guard is set before listeners and a reentrant exit does nothing.
 \* @code src/main/shell-host/client.ts:141-151 The call writes the request before awaiting its result.
 \* @code src/main/shell-host/client.ts:154-158 Events use the same write path.
 \* @code src/main/shell-host/client.ts:179-189 Both frame types go to stream.write before waiting for drain.
@@ -51,7 +51,7 @@ DeliverAnswer ==
   /\ s.answer = "queued" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.answer = "received"]
 
-\* @code src/main/shell-host/electron/app.ts:308-317 NodeExit is the receipt path; the rejection path also exits.
+\* @code src/main/shell-host/electron/app.ts:315-324 NodeExit is the receipt path; the rejection path also exits.
 NodeExit ==
   /\ s.node = "alive" /\ s.answer = "received"
   /\ s' = [s EXCEPT !.node = "ended"]
@@ -64,7 +64,7 @@ BeginStop ==
   /\ s' = [s EXCEPT !.phase = "stopping",
                     !.stdin = IF KeepStdin THEN "open" ELSE "closed"]
 
-\* @code src/main/shell-host/electron/index.ts:167-186 EOF calls endMain, which exits with failure even if an answer is pending.
+\* @code src/main/shell-host/electron/index.ts:160-179 EOF calls endMain, which exits with failure even if an answer is pending.
 ObserveEOF ==
   /\ s.stdin = "closed" /\ s.node = "alive"
   /\ s' = [s EXCEPT !.node = "ended", !.prematureEOF = s.accepted /\ s.answer # "received"]
