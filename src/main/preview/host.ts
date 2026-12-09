@@ -1339,10 +1339,6 @@ export function registerPreviewHost(
 	/** `preview:profiles`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
 	const profiles = async (caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown> => {
 		const shell = shellProfiles();
-		const known = async (id: string) => {
-			if (!(await listProfiles()).some(profile => profile.id === id && !profile.deleting))
-				throw new Error("Unknown Preview profile");
-		};
 		switch (request.action) {
 			case "list":
 				return listProfiles() satisfies Promise<PreviewProfilesResults["list"]>;
@@ -1360,7 +1356,7 @@ export function registerPreviewHost(
 				return listProfiles();
 			}
 			case "pickExtension": {
-				await known(request.profile);
+				await profileRef(request.profile);
 				const win = caller.browserWindow;
 				if (!win) throw new Error("Persistent Preview profiles are only for this computer's own Momo window");
 				const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
