@@ -15,6 +15,7 @@
 //! A fault carries no token: the values of gh's token variables in either runner's environment read `***` in it,
 //! whether gh printed them on stderr or stdout.
 
+use crate::handle;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -475,71 +476,59 @@ impl Runs {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("gh.authCheck", |call| {
-        Box::pin(async move {
-            let runs = Runs::new(call.params()?, call.scope);
-            let outcome = check(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
-            runs.answer(outcome)
-        })
+    handle!(registry, "gh.authCheck", |call| async move {
+        let runs = Runs::new(call.params()?, call.scope);
+        let outcome = check(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
+        runs.answer(outcome)
     });
-    registry.add("gh.authIdentity", |call| {
-        Box::pin(async move {
-            let runs = Runs::new(call.params()?, call.scope);
-            let outcome =
-                fill_identity(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
-            runs.answer(outcome)
-        })
+    handle!(registry, "gh.authIdentity", |call| async move {
+        let runs = Runs::new(call.params()?, call.scope);
+        let outcome =
+            fill_identity(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
+        runs.answer(outcome)
     });
-    registry.add("gh.authLogout", |call| {
-        Box::pin(async move {
-            let LoginParams { tools, login } = call.params()?;
-            let runs = Runs::new(tools, call.scope);
-            let outcome = match runs.gh() {
-                Ok(gh) => logout(&gh, login.as_deref()).await,
-                Err(fault) => Err(fault),
-            };
-            runs.answer(outcome)
-        })
+    handle!(registry, "gh.authLogout", |call| async move {
+        let LoginParams { tools, login } = call.params()?;
+        let runs = Runs::new(tools, call.scope);
+        let outcome = match runs.gh() {
+            Ok(gh) => logout(&gh, login.as_deref()).await,
+            Err(fault) => Err(fault),
+        };
+        runs.answer(outcome)
     });
-    registry.add("gh.authSwitch", |call| {
-        Box::pin(async move {
-            let LoginParams { tools, login } = call.params()?;
-            let runs = Runs::new(tools, call.scope);
-            let outcome = match runs.gh() {
-                Ok(gh) => switch(&gh, login.as_deref().unwrap_or_default()).await,
-                Err(fault) => Err(fault),
-            };
-            runs.answer(outcome)
-        })
+    handle!(registry, "gh.authSwitch", |call| async move {
+        let LoginParams { tools, login } = call.params()?;
+        let runs = Runs::new(tools, call.scope);
+        let outcome = match runs.gh() {
+            Ok(gh) => switch(&gh, login.as_deref().unwrap_or_default()).await,
+            Err(fault) => Err(fault),
+        };
+        runs.answer(outcome)
     });
-    registry.add("gh.star", |call| {
-        Box::pin(async move {
-            let StarParams {
-                tools,
-                repo,
-                star: set,
-            } = call.params()?;
-            let runs = Runs::new(tools, call.scope);
-            let outcome = match runs.gh() {
-                Ok(gh) => star(&gh, &repo, set).await,
-                Err(fault) => Err(fault),
-            };
-            runs.answer(outcome)
-        })
+    handle!(registry, "gh.star", |call| async move {
+        let StarParams {
+            tools,
+            repo,
+            star: set,
+        } = call.params()?;
+        let runs = Runs::new(tools, call.scope);
+        let outcome = match runs.gh() {
+            Ok(gh) => star(&gh, &repo, set).await,
+            Err(fault) => Err(fault),
+        };
+        runs.answer(outcome)
     });
-    registry.add("gh.authPort", |call| {
-        Box::pin(async move {
-            let PortParams { port } = call.params()?;
-            let opened = Port::open(&call.events, port, Value::Null)?;
-            if let Some(prev) = AUTH_PORT
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .replace(opened)
-            {
-                prev.close();
-            }
-            Reply::json(&())
-        })
+    handle!(registry, "gh.authPort", |call| async move {
+        let PortParams { port } = call.params()?;
+        let opened = Port::open(&call.events, port, Value::Null)?;
+        if let Some(prev) = AUTH_PORT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(opened)
+        {
+            prev.close();
+        }
+        Reply::json(&())
     });
 }
 

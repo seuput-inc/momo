@@ -29,7 +29,6 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{HeaderName, HeaderValue, RANGE};
@@ -266,9 +265,7 @@ pub fn open(user_data: &Path) -> Arc<BlobStore> {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    momo_base::clock::wall_ms() as i64
 }
 
 /// A header list in the order it is written; setting a name that is there keeps its place.

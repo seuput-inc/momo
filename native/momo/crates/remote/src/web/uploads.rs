@@ -138,9 +138,7 @@ pub fn open(user_data: &Path) -> Arc<UploadStore> {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    momo_base::clock::wall_ms() as i64
 }
 
 /// `path.resolve`: against the working folder when relative, `.` and `..` folded away without touching the disk.

@@ -11,6 +11,7 @@
 //! those projects (`scope: "active"`, the person removed one; `"ended"`, it left by itself), so their owner lets go.
 //! Both are main's own steps on the hub: no page request reaches them (`Request` has no such action).
 
+use crate::handle;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -26,25 +27,19 @@ static PORT: IpcPort = IpcPort::new("profiles_unavailable", "Profiles service is
 
 pub fn register(registry: &mut Registry) {
     registry.add("profiles.ipcPort", |call| PORT.open_call(call));
-    registry.add("profiles.view", |call| {
-        Box::pin(async move {
-            let params: ViewParams = call.params()?;
-            blocking(move || {
-                Reply::json(
-                    &Profiles::new(&params.user_data).view(&params.paths, &params.worktrees)?,
-                )
-            })
-            .await
+    handle!(registry, "profiles.view", |call| async move {
+        let params: ViewParams = call.params()?;
+        blocking(move || {
+            Reply::json(&Profiles::new(&params.user_data).view(&params.paths, &params.worktrees)?)
         })
+        .await
     });
-    registry.add("profiles.release", |call| {
-        Box::pin(async move {
-            let params: ReleaseParams = call.params()?;
-            blocking(move || {
-                Reply::json(&Profiles::new(&params.user_data).release(&params.paths, params.scope)?)
-            })
-            .await
+    handle!(registry, "profiles.release", |call| async move {
+        let params: ReleaseParams = call.params()?;
+        blocking(move || {
+            Reply::json(&Profiles::new(&params.user_data).release(&params.paths, params.scope)?)
         })
+        .await
     });
 }
 

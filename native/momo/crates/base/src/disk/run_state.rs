@@ -1,3 +1,4 @@
+use crate::handle;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -45,22 +46,18 @@ fn save(profile: &Path, state: &RunState) -> Result<(), Fault> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("disk.readRunState", |call| {
-        Box::pin(async move {
-            let Location { profile } = call.params()?;
-            Reply::json(&blocking(move || read(&profile)).await?)
-        })
+    handle!(registry, "disk.readRunState", |call| async move {
+        let Location { profile } = call.params()?;
+        Reply::json(&blocking(move || read(&profile)).await?)
     });
-    registry.add("disk.saveRunState", |call| {
-        Box::pin(async move {
-            let Save { profile, state } = call.params()?;
-            blocking(move || {
-                super::tree::live(&call.scope)?;
-                save(&profile, &state)
-            })
-            .await??;
-            Reply::json(&())
+    handle!(registry, "disk.saveRunState", |call| async move {
+        let Save { profile, state } = call.params()?;
+        blocking(move || {
+            super::tree::live(&call.scope)?;
+            save(&profile, &state)
         })
+        .await??;
+        Reply::json(&())
     });
 }
 
