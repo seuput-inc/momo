@@ -8,7 +8,7 @@ import { journalFacts, promptFacts } from "../../../resources/gui-bridge/stock-h
 import { core } from "../core/process";
 import type { CreditSpendRun } from "../omp-launch";
 import { ompRunEnv, systemOmp } from "../omp-runtime";
-import { spawnPath } from "../shell-env";
+import { spawnPath } from "../spawn-env";
 import { stockHelperHost } from "../stock-helper";
 import { AiMemoryClient } from "./client";
 import type { DistillMessage, ModelResult, OmpLaunch } from "./distill-model";

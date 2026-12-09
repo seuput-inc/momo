@@ -265,13 +265,13 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "./session-targets";
-import { shellSpawnEnv } from "./shell-env";
 import { publishLanguage } from "./shell-host/electron/index";
 import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import { deviceLanguage } from "./sidecar-factory";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
+import { shellSpawnEnv } from "./spawn-env";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperRequest } from "./stock-helper";

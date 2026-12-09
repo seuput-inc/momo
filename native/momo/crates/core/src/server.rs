@@ -70,6 +70,7 @@ pub fn registry() -> Registry {
     crate::schedules::register(&mut registry);
     crate::sessions::register(&mut registry);
     crate::setup::register(&mut registry);
+    crate::tools::env::register(&mut registry);
     crate::control::register(&mut registry);
     crate::tailscale::register(&mut registry);
     crate::termhistory::register(&mut registry);

@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resetLoginShellEnvCache } from "../../shell-env";
+import { stopCore } from "../../core/process";
 import { resolveBin } from "./exec";
 
 const made: string[] = [];
@@ -11,7 +11,7 @@ afterEach(async () => {
 	delete process.env.MOMO_TEST_BREW_DIRS;
 	process.env.PATH = savedEnv.PATH;
 	process.env.SHELL = savedEnv.SHELL;
-	resetLoginShellEnvCache();
+	await stopCore();
 	await Promise.all(made.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
 });
 
@@ -32,7 +32,7 @@ describe.skipIf(process.platform !== "darwin")("a Homebrew gh outside the login 
 		});
 		process.env.SHELL = shell;
 		process.env.PATH = `${shellDir}:/usr/bin:/bin`;
-		resetLoginShellEnvCache();
+		await stopCore();
 
 		process.env.MOMO_TEST_BREW_DIRS = brewBin;
 		expect(await resolveBin("gh")).toBeNull();
