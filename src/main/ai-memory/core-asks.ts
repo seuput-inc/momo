@@ -7,8 +7,7 @@
 import { journalFacts, promptFacts } from "../../../resources/gui-bridge/stock-helper/memory";
 import { core } from "../core/process";
 import type { CreditSpendRun } from "../omp-launch";
-import { ompRunEnv, systemOmp } from "../omp-runtime";
-import { spawnPath } from "../spawn-env";
+import { systemOmp } from "../omp-runtime";
 import { stockHelperHost } from "../stock-helper";
 import { AiMemoryClient } from "./client";
 import type { DistillMessage, ModelResult, OmpLaunch } from "./distill-model";
@@ -86,14 +85,12 @@ export function configureModelRuns(run: () => CreditSpendRun): void {
 }
 
 /**
- * How the omp at `bin` starts: its binary, the environment it runs with (omp's own folders on `PATH`, telemetry off)
- * and the Credit use switch as it stands now.
+ * How the omp at `bin` starts: its binary, main's own variables (what it set since the core started; the core lays
+ * them over its spawn environment with omp's own folders on `PATH` and telemetry off, `omp_run_env`) and the Credit
+ * use switch as it stands now.
  */
-export async function ompLaunchOf(bin: string): Promise<OmpLaunch> {
-	const env: Record<string, string> = {};
-	for (const [name, value] of Object.entries(ompRunEnv(bin, await spawnPath()))) {
-		if (value !== undefined) env[name] = value;
-	}
+export function ompLaunchOf(bin: string): OmpLaunch {
+	const env = core().envSinceStart();
 	const run = modelRun?.();
 	return run ? { bin, env: { ...env, ...run.env }, args: run.args } : { bin, env };
 }

@@ -12,7 +12,6 @@ import {
 	ompCandidates,
 	ompPackageRoot,
 	ompPathEnv,
-	ompUpdateEnv,
 	parseOmpVersion,
 	parseUpdateCheck,
 	resolveOmp,
@@ -139,28 +138,6 @@ describe("omp lookup", () => {
 		expect(ompBunDefaults("win32")).toEqual({ BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" });
 		expect(ompBunDefaults("darwin")).toEqual({});
 		expect(ompBunDefaults("linux")).toEqual({});
-	});
-
-	it("points stock `omp update` at this omp: its folder first on PATH, and its own Bun root as BUN_INSTALL", async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-update-env-"));
-		try {
-			const bunRoot = path.join(root, "custom-bun");
-			const bin = path.join(bunRoot, "bin", "omp");
-			const other = path.join(root, "elsewhere", "bin");
-			const base = [other, "/usr/bin", path.dirname(bin)].join(path.delimiter);
-			// Not a `bun install -g` launcher (no package beside it): PATH only, BUN_INSTALL left to the caller.
-			expect(ompUpdateEnv(bin, base)).toEqual({
-				PATH: ompPathEnv(bin, [path.dirname(bin), other, "/usr/bin"].join(path.delimiter)),
-			});
-			const pkg = path.join(bunRoot, "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
-			await fs.mkdir(pkg, { recursive: true });
-			await fs.writeFile(path.join(pkg, "package.json"), '{"name":"@oh-my-pi/pi-coding-agent"}');
-			const env = ompUpdateEnv(bin, base);
-			expect(env.BUN_INSTALL).toBe(bunRoot);
-			expect(env.PATH.split(path.delimiter).slice(0, 3)).toEqual([path.dirname(bin), other, "/usr/bin"]);
-		} finally {
-			await fs.rm(root, RM_TEMP);
-		}
 	});
 
 	// Creating the symlink needs Developer Mode or admin rights on Windows.

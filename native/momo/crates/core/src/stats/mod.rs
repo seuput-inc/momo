@@ -22,12 +22,17 @@ use crate::restart::RestartBudget;
 use crate::server::{Call, Events, Fault, Registry, Reply, at_once};
 use crate::sidecar::{MAX_RESTART_ATTEMPTS, strip_vt_control_characters};
 
+/// The host's command. `env` is its whole environment, or with `omp` named only main's own variables (what it set
+/// since the core started, the package root): the core lays them over its spawn environment with that omp's folders on
+/// `PATH` at every start (`momo_base::run::omp_run_env`).
 #[derive(Deserialize)]
 struct Launch {
     id: u64,
     command: String,
     args: Vec<String>,
     env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    omp: Option<String>,
 }
 
 struct Endpoint {
@@ -215,8 +220,12 @@ async fn serving(host: &Host, input: ChildStdin, output: ChildStdout) -> io::Res
 
 async fn child(launch: &Launch, host: &Host, stop: &mut watch::Receiver<bool>) -> io::Result<bool> {
     let mut cmd = Command::new(&launch.command);
+    let env = match &launch.omp {
+        Some(bin) => std::borrow::Cow::Owned(crate::run::omp_run_env(bin, &launch.env).await),
+        None => std::borrow::Cow::Borrowed(&launch.env),
+    };
     cmd.args(&launch.args).env_clear();
-    crate::run::Runner::apply_environment(&launch.env, &mut cmd);
+    crate::run::Runner::apply_environment(&env, &mut cmd);
     cmd.env("PI_NOTIFICATIONS", "off")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
