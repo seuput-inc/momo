@@ -187,7 +187,7 @@ impl Backend for Live {
             "ipc.sendSync",
             json!({"wcId":wc,"frameUrl":frame_url,"channel":CHANNEL,"args":[question]}),
             None,
-            move |answer, _| {
+            move |answer| {
                 let _ = send.send(answer.ok().map(|answer| answer["value"].clone()));
             },
         );

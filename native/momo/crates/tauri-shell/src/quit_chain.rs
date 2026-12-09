@@ -343,7 +343,7 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
     if hook.step == Step::Teardown {
         crate::tray::remove();
     }
-    native_sink::request("app.quitHook", hook.params(), None, move |result, _| {
+    native_sink::request("app.quitHook", hook.params(), None, move |result| {
         let next = chain.lock().expect("quit chain").answer(ticket, result);
         send(chain, next);
     });
