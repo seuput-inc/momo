@@ -302,7 +302,7 @@ export class App extends EventEmitter {
 	/**
 	 * Ends the process without asking (no `before-quit`, no `will-quit`, windows closed by the shell). `quit` is
 	 * emitted, once, with the exit code, as Electron's `Browser::Shutdown` does for `exit()` and for a quit that ran
-	 * its course alike: electron-updater installs a downloaded update on it (`autoInstallOnAppQuit`, code 0 only).
+	 * its course alike.
 	 */
 	exit(code = 0): void {
 		if (this.#quitEmitted) return;

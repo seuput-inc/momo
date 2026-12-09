@@ -1,6 +1,6 @@
 /**
  * Builds the `electron` module object over a host connection and its facts: what `require("electron")` returns in
- * main and in electron-updater. `index.ts` makes the one real instance; tests make their own
+ * main. `index.ts` makes the one real instance; tests make their own
  * over a fake shell.
  */
 import type { HostFacts } from "../facts";
@@ -127,7 +127,6 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 		systemPreferences: desktop.systemPreferences,
 		powerMonitor: desktop.powerMonitor,
 		powerSaveBlocker: desktop.powerSaveBlocker,
-		autoUpdater: desktop.autoUpdater,
 		net: createNet(host),
 		nativeImage: {
 			createEmpty: NativeImage.createEmpty,
