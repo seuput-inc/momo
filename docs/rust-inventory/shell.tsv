@@ -8,7 +8,7 @@ src/main/shell-host/electron/binary-json.ts	native-client	Converts buffers at th
 src/main/shell-host/electron/browser-window.ts	mixed	Node owns window and view objects and reads their mirrored state synchronously. Move creation, close and view callers together; Tauri owns the OS windows.
 src/main/shell-host/electron/create.test.ts	exception	Integration cases for the shim. Retain behaviors as native host tests when the shim goes.
 src/main/shell-host/electron/create.ts	port	Constructs the Node host facade. Retire when index.ts no longer imports the shim.
-src/main/shell-host/electron/desktop.ts	mixed	OS operations use the native host; the window shortcut is the shell's (W2). Move display and notification listeners with their callers.
+src/main/shell-host/electron/desktop.ts	mixed	OS operations use the native host; the window shortcut is the shell's (W2); the theme is the shell's and nothing mirrors it (theme.facts, H final's nineteenth unit). Move display and notification listeners with their callers.
 src/main/shell-host/electron/host.ts	mixed	Tracks page records and preventable event dispatch in Node. Move with browser-window and web-contents to keep one owner.
 src/main/shell-host/electron/index.ts	port	Entry for imports aliased from electron by electron.vite.config.ts. Remove with its last importer, not when the Tauri executable builds.
 src/main/shell-host/electron/input-events.ts	port	Translates Preview stream input. Move with web/preview-input.ts and preview/host.ts; preserve wheel native scale, zoom and keyboard char events.
@@ -23,7 +23,7 @@ src/main/shell-host/electron/session.ts	mixed	Protocol, partition, download and 
 src/main/shell-host/electron/web-contents.ts	mixed	Owns page state and event callbacks in Node; navigation, capture and input ultimately run in the shell. Move with page callers.
 src/main/shell-host/facts.ts	exception	Wire types. PATH_NAMES supplies a type union but the shipped Node graph does not import the module at runtime.
 src/main/shell-host/image.ts	native-client	Adapts capture scaling and frame encoding to NativeImage. Remove with Preview's Node capture consumer.
-src/main/shell-host/shell-calls.ts	native-client	Clipboard, accessibility, idle and cache reads already use the host adapter. Move callers before retiring it.
+src/main/shell-host/shell-calls.ts	native-client	Clipboard, accessibility, idle, reduced motion and cache reads already use the host adapter. Move callers before retiring it.
 src/main/shell-host/update-bundle.ts	native-client	Typed shell staging and inspection replies, filesystem error translation and macOS bundle location.
 src/main/shell-host/wire.ts	native-client	Node end of the shell frame protocol. Remove with ShellClient, not before the last request consumer moves.
 src/preload/tauri.test.ts	exception	Vitest suite for the Tauri page preload script (caption-region resize coalescing, failure-retry cache invalidation, and binary/prototype decoding).
