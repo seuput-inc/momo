@@ -1,5 +1,5 @@
 //! Direct core IPC handlers for all host system, app-quit/remove, and resources channels
-//! (11 channels, H(c), routed `tauri-shell -> momo-core`).
+//! (10 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -45,10 +45,6 @@ pub fn ipc_system_reveal_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_optional_value("notify", ctx, args)
-}
-
-pub fn ipc_system_notify_test(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("notifyTest", ctx, args)
 }
 
 pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {

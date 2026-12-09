@@ -91,6 +91,14 @@ export const readDiagnosticLog: DiagnosticsDeps["readLog"] = selection => client
 
 export const admitNotification: AdmitNotification = report => client.call("app.admitNotification", report);
 
+/**
+ * Whether the system refused the last banner the shell showed (`app.bannersFailing`, notification_popup): every
+ * banner's `show` or `failed` decides it, main's and the shell's own. Unreadable reads as not refused.
+ */
+export function bannersFailing(): Promise<boolean> {
+	return client.call<boolean>("app.bannersFailing").catch(() => false);
+}
+
 /** The shell closes the desktop banners still up about `tabId` (`notification.closeTab`, notification.rs). */
 export function closeTabBanners(tabId: string): void {
 	client.call("notification.closeTab", { tab: tabId }).catch(() => undefined);

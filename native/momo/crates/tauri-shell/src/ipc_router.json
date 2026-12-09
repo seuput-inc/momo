@@ -9,6 +9,7 @@
     "system:desktop-away",
     "system:info",
     "system:notify-settings",
+    "system:notify-test",
     "system:open-dialog",
     "system:save-dialog",
     "system:save-image",

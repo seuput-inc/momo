@@ -191,6 +191,9 @@ fn handler(channel: &str) -> Option<Handler> {
         "session:consume-pending" => |_, _, _| Ok(Value::Null),
         "system:desktop-away" => |_, _, _| Ok(desktop_away()),
         "system:notify-settings" => |_, _, _| open_notify_settings(),
+        "system:notify-test" => {
+            |_, _, _| Ok(crate::notification_popup::window::notify_test().into())
+        }
         "system:save-dialog" => |_, caller, args| page_dialogs::save_dialog(caller, args),
         "system:open-dialog" => |_, caller, args| page_dialogs::open_dialog(caller, args),
         "system:save-image" => |_, caller, args| page_dialogs::save_image(caller, args),
