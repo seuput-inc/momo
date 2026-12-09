@@ -268,14 +268,6 @@ describe("app", () => {
 		]);
 	});
 
-	it("delivers a child process's end as Electron's child-process-gone", async () => {
-		const seen: unknown[] = [];
-		electron.app.on("child-process-gone", (_event, details) => seen.push(details));
-		await shell.event("app.childProcessGone", { type: "GPU", reason: "crashed" });
-		await settle();
-		expect(seen).toEqual([{ type: "GPU", reason: "crashed" }]);
-	});
-
 	it("keeps Node alive until the shell accepts the requested relaunch and exit", async () => {
 		const accepted = Promise.withResolvers<void>();
 		fake.answers.set("app.exit", () => accepted.promise);

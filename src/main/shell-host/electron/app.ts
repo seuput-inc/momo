@@ -133,9 +133,6 @@ export class App extends EventEmitter {
 			for (const waiter of this.#readyWaiters.splice(0)) waiter();
 		});
 		client.handle("app.quitHook", (hook: QuitHook) => this.#quitHook(hook));
-		client.on("app.childProcessGone", ({ launchDecision, ...details }: { launchDecision?: LaunchDecision }) => {
-			this.emit("child-process-gone", makeEvent({ launchDecision }), details);
-		});
 	}
 
 	startLaunchProtection(primary: boolean): Promise<LaunchStart> {

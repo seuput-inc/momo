@@ -179,6 +179,8 @@ fn wall_clock_ms() -> i64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
+/// WebView2's GPU process ended (`process_failed.rs`): the launch guard decides (`launch_protection`), and
+/// `native_sink`'s `app.childProcessGone` logs both and relaunches when the guard says so.
 #[cfg(windows)]
 fn gpu_process_gone(mut details: Value) {
     if let Some(launch) = LAUNCH.get() {
@@ -1476,6 +1478,19 @@ fn dispatch_ui(call: node_host::Call) {
         Ok(value) => call.ok(value),
         Err(error) => call.err(&error.code, error.message),
     }
+}
+/// The GPU fallback's relaunch (`native_sink`'s `app.childProcessGone`; main's `app.relaunch(); app.exit(0)` before):
+/// the shell starts again with its own arguments once it ended, and ends now with code 0 without asking (no quit
+/// hooks), as Node's `app.exit` did. An exit already under way keeps its course and only gains the relaunch.
+fn relaunch_now() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    log::log("relaunch.stored", json!({"args":args,"by":"gpu-fallback"}));
+    *runtime().relaunch.lock().expect("relaunch") = Some(args);
+    if lifecycle::EXITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    runtime().quit.lock().expect("quit chain").terminate();
+    exit_after_preview(0, None);
 }
 fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
     tauri::async_runtime::spawn(async move {

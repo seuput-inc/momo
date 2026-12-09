@@ -172,7 +172,7 @@ import { DraftPictures } from "./draft-pictures";
 import { EMPTY_APPLY_PLAN } from "./extension-reload";
 import { createGithubAuthService, registerGithubAuthIpc } from "./github-auth/ipc";
 import type { GithubAuthService } from "./github-auth/service";
-import { applyLaunchDecision, type LaunchDecision, softwareCompositing } from "./gpu-fallback";
+import { applyLaunchDecision, softwareCompositing } from "./gpu-fallback";
 import { installHangWatchdog, markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
 import { canGiveBack } from "./idle-release";
@@ -601,20 +601,6 @@ function installMainRuntimeLogging(): void {
 		});
 	}
 	installMainFailureLogging(process, report => writeRuntimeLog(report));
-	app.on("child-process-gone", (event: Electron.Event & { launchDecision?: LaunchDecision }, details) => {
-		writeRuntimeLog({
-			source: "child-process",
-			message: `${details.type} process exited: ${details.reason}`,
-			details: {
-				type: details.type,
-				reason: details.reason,
-				exitCode: details.exitCode,
-				serviceName: details.serviceName ?? null,
-				name: details.name ?? null,
-			},
-		});
-		applyLaunchDecision(event.launchDecision ?? null);
-	});
 }
 
 /**
