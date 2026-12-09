@@ -25,15 +25,22 @@ export interface AppDeps {
 }
 
 export interface QuitEffects {
+	/**
+	 * The shell asked for this quit itself (the app menu, the tray, the last window, a restart dialog, a signal) and
+	 * logged who did; `before`: the step is `before-quit`'s; `approved`: no confirmation follows.
+	 */
+	asked(before: boolean, approved: boolean): void;
 	confirm(): Promise<boolean>;
 	finalize(): Promise<void>;
 	teardown(update: boolean): void;
 	settle(): Promise<0 | 1>;
 }
 
-type QuitHook =
-	| { step: "before" | "confirm" | "finalize" | "teardown" | "close" | "will" | "settle"; update: boolean }
-	| { step: "exit"; update: boolean; code: number };
+/** `asked`: the shell asked for the quit itself since its last step (`quit_chain.rs`). */
+type QuitHook = { update: boolean; asked?: { approved: boolean } } & (
+	| { step: "before" | "confirm" | "finalize" | "teardown" | "close" | "will" | "settle" }
+	| { step: "exit"; code: number }
+);
 
 class CommandLine {
 	readonly #switches = new Map<string, string | null>();
@@ -330,6 +337,7 @@ export class App extends EventEmitter {
 	}
 
 	async #quitHook(hook: QuitHook): Promise<boolean | number | null> {
+		if (hook.asked) this.#quitEffects?.asked(hook.step === "before", hook.asked.approved);
 		switch (hook.step) {
 			case "before":
 				return emitPreventable(this, "before-quit");

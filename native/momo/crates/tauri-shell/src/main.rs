@@ -1522,12 +1522,15 @@ fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
         runtime().app.exit(code);
     });
 }
-/// A termination signal asks for the quit an approved Quit starts (`termination.rs`); Node logs `signal` as its asker.
+/// A termination signal asks for the quit an approved Quit starts (`termination.rs`), logged with `signal` as its asker.
 #[cfg(unix)]
 fn quit_on_signal(signal: &'static str) {
     log::log("signal.quit", json!({"signal":signal}));
-    node_host::signal_quit_asked(signal);
-    quit_chain::admit(&runtime().quit, quit_chain::Admission::Approved);
+    quit_chain::asked(
+        "signal",
+        &json!({"detail":signal}),
+        quit_chain::Admission::Approved,
+    );
 }
 /// The orderly quit did not end the process in time, or a second signal came: Preview's browsers, the cores and Node
 /// end here, before the process does.
