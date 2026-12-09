@@ -3,8 +3,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { stopCore } from "../core/process";
+import { PREVIEW_VISUALS, type PreviewVisualRecord } from "../../shared/preview";
+import { core, stopCore } from "../core/process";
 import { itWithFileSymlinks } from "../test-symlinks";
+import { IPC_POLICY } from "../web/ipc-policy";
 import { runVisualizeTool, VISUALIZE_DEFINITION, type VisualChoice, type VisualPages, VisualStore } from "./visuals";
 
 let root: string;
@@ -26,6 +28,22 @@ afterEach(async () => {
 	await fs.rm(root, { recursive: true, force: true });
 });
 afterAll(stopCore);
+
+/**
+ * "All visuals" as the window reads it: the core's own `preview:visuals` over `<root>/visuals`, the folder every store
+ * here is made with. The core is handed `root` as `<userData>` each time, since it may have restarted since.
+ */
+const list = async (): Promise<PreviewVisualRecord[]> => {
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: root });
+	const desktop = { key: "w1", window: 1, connId: null, deviceId: null };
+	const answer = await core().call<{ value: PreviewVisualRecord[] }>("ipc.call", {
+		caller: desktop,
+		channel: PREVIEW_VISUALS,
+		dir: "invoke",
+		args: [],
+	});
+	return answer.result.value;
+};
 
 const pages = (overrides: Partial<VisualPages> = {}): VisualPages => ({
 	close: () => {},
@@ -49,7 +67,7 @@ const open = async (
 	const step = await store.tool(tab, cwd, { action: "open", ...input });
 	if (!("text" in step) || step.isError || !step.check) throw new Error("text" in step ? step.text : "not an open");
 	const { visual, version } = step.check;
-	const record = (await store.list()).find(entry => entry.id === visual);
+	const record = (await list()).find(entry => entry.id === visual);
 	if (!record) throw new Error(`no record ${visual}`);
 	return { record, version, added: !step.text.includes("(unchanged)") };
 };
@@ -176,7 +194,7 @@ describe("VisualStore", () => {
 		const again = await open("tab", project, { target: "site/two.html" });
 		expect(again.record.id).toBe(first.record.id);
 		expect(again.added).toBe(false);
-		expect((await store.list()).length).toBe(1);
+		expect((await list()).length).toBe(1);
 
 		const web = await open("tab", project, { target: "https://example.com/a" });
 		const next = await open("tab", project, { target: "https://example.com/b", visual: web.record.id });
@@ -184,7 +202,7 @@ describe("VisualStore", () => {
 		expect(next.added).toBe(true);
 		expect(await store.show(web.record.id)).toMatchObject({ url: "https://example.com/b", session: "web" });
 		expect((await open("tab", project, { target: "https://example.com/b" })).record.id).toBe(web.record.id);
-		expect((await store.list()).length).toBe(2);
+		expect((await list()).length).toBe(2);
 	});
 
 	it("refuses files outside the working directory and other types", async () => {
@@ -255,7 +273,7 @@ describe("VisualStore", () => {
 		const reopened = new VisualStore(dir);
 		expect((await reopened.serve(`omp-visual://v1-${id}/index.html`)).status).toBe(404);
 		expect(await fs.readFile(path.join(folder, "v1.html"), "utf8")).toBe(html(1));
-		expect(await reopened.list()).toEqual([
+		expect(await list()).toEqual([
 			expect.objectContaining({ id, label, cwd: project, createdAt: 1, versions: 20 }),
 			expect.objectContaining({ id: referenced.record.id, label: "사용자가 연 파일" }),
 		]);
@@ -282,16 +300,16 @@ describe("VisualStore", () => {
 		// The core keeps which tab shows which for this launch only.
 		await stopCore();
 		const reloaded = new VisualStore(path.join(root, "visuals"));
-		const list = await reloaded.list();
-		expect(list.map(entry => entry.label)).toEqual(["example.com", "Chart"]);
-		expect(list[0]).toMatchObject({ kind: "url", versions: 1 });
+		const listed = await list();
+		expect(listed.map(entry => entry.label)).toEqual(["example.com", "Chart"]);
+		expect(listed[0]).toMatchObject({ kind: "url", versions: 1 });
 		expect(await view(reloaded, web.record.id, 999)).toEqual({
 			id: web.record.id,
 			label: "example.com",
 			version: 1,
 			versions: [],
 		});
-		expect(list[1]).toMatchObject({ kind: "inline", versions: 2 });
+		expect(listed[1]).toMatchObject({ kind: "inline", versions: 2 });
 		// A new launch knows the visuals but no tab shows them until one is opened again.
 		expect(await reloaded.forTab("tab")).toEqual([]);
 		expect(await reloaded.addToTab("tab", inline.record.id)).toBe(true);
