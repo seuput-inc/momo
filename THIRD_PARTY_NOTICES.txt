@@ -23498,7 +23498,7 @@ authors as stated in the repository listed above.
 
 Momo native binaries: statically linked Rust crates
 
-Cargo.lock SHA-256: ea433d8abd4722019b585c2d7afb9ab66a1771cbabaf72a9b326ea40461be3dd
+Cargo.lock SHA-256: 83790aae937b814931ef80f793e8b2a0ffda7f95f55ddc3375ac2b82ad54d875
 
 The binaries Momo builds from its own Rust source in native/momo (shipped under momo-bin/) link the
 crates below. Set: normal dependencies of every workspace crate for aarch64-apple-darwin and
@@ -37773,7 +37773,7 @@ authors as stated in the repository listed above.
 
 Momo's Tauri shell: statically linked Rust crates
 
-Cargo.lock SHA-256: b7fa30e749a763ebe55705bb3554b7355f6392dbf8a81673f2eeba474ea89ad3
+Cargo.lock SHA-256: 062bab93cbee169d87d2fa806e67ddbd99a4ead4aab5a87b06a819bedd424c08
 
 The Tauri 2 shell and rollback launcher Momo builds from native/momo/crates/tauri-shell link the
 crates below. The OS supplies WKWebView or WebView2; no CEF runtime is part of this shell.
