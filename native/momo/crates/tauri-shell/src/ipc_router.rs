@@ -92,6 +92,8 @@ pub(crate) struct Context<'a> {
     pub(crate) feedback_profile: &'a Path,
     /// `<appPath>/package.json`, which main's `app.getVersion()` read.
     pub(crate) app_package: &'a Path,
+    /// What `system:info` read at launch (system_info.rs).
+    pub(crate) system_info: &'a crate::system_info::Fixed,
 }
 
 /// Who made a call, as the handler sees it. `Page`: the shell's own app page, after the URL, registry and
@@ -180,6 +182,9 @@ fn handler(channel: &str) -> Option<Handler> {
         "runtime:log-path" => |ctx, _, _| Ok(FeedbackRead::Path.read(ctx.feedback_profile)),
         "runtime:log-tail" => {
             |ctx, _, args| Ok(FeedbackRead::tail(args).read(ctx.feedback_profile))
+        }
+        "system:info" => {
+            |ctx, _, _| Ok(crate::system_info::answer(ctx.app_package, ctx.system_info))
         }
         "updater:version" => |ctx, _, _| Ok(Value::String(app_version(ctx.app_package))),
         // A desktop window starts its tab on its session, so nothing is pending; a paired page reads its own link.

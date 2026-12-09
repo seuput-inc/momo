@@ -1,5 +1,5 @@
 //! Direct core IPC handlers for all host system, app-quit/remove, and resources channels
-//! (12 channels, H(c), routed `tauri-shell -> momo-core`).
+//! (11 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -29,10 +29,6 @@ pub fn ipc_app_quit(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("removeFromComputer", ctx, args)
-}
-
-pub fn ipc_system_info(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("systemInfo", ctx, args)
 }
 
 pub fn ipc_system_open_external(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -106,7 +102,7 @@ mod tests {
         PORT.replace(None);
 
         assert_eq!(
-            ipc_system_info(ctx(Some(1), None), vec![])
+            ipc_app_remove(ctx(Some(1), None), vec![])
                 .await
                 .err()
                 .unwrap()
@@ -117,21 +113,6 @@ mod tests {
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 93_003, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
-
-        let info = tokio::spawn(ipc_system_info(ctx(Some(1), None), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "systemInfo");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"platform":"win32","arch":"x64"}"#),
-        );
-        assert_eq!(
-            info.await.unwrap().unwrap(),
-            Some(json!({"platform": "win32", "arch": "x64"}))
-        );
 
         let remove = tokio::spawn(ipc_app_remove(ctx(Some(-1), Some("conn-r")), vec![]));
         let frame = frames.recv().await.unwrap();
