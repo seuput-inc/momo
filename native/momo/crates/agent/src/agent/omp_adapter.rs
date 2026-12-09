@@ -344,10 +344,7 @@ impl OmpAdapter {
             }
             exited_tx.send_replace(true);
             let _ = event_tx
-                .send(AgentEvent::SessionStateChanged {
-                    state: SessionLifecycleState::Stopped,
-                    detail: None,
-                })
+                .send(AgentEvent::state(SessionLifecycleState::Stopped))
                 .await;
             if let Ok(mut guard) = sessions_ref.lock()
                 && let Some(entry) = guard.get_mut(&session_id_for_wait)
@@ -490,10 +487,7 @@ impl AgentAdapter for OmpAdapter {
                     .unwrap_or_else(|| ResumeHandle::new(BackendId::Omp, session.id()))
             };
 
-            session.set_pid(None);
-            session.set_state(SessionLifecycleState::Hibernated);
-            session.set_resume_handle(handle.clone());
-            Ok(handle)
+            Ok(session.mark_hibernated(handle))
         })
     }
 
@@ -525,8 +519,7 @@ impl AgentAdapter for OmpAdapter {
                 let _ =
                     tokio::time::timeout(STOP_EXIT_WAIT, state.exited.wait_for(|gone| *gone)).await;
             }
-            session.set_pid(None);
-            session.set_state(SessionLifecycleState::Stopped);
+            session.mark_stopped();
             Ok(())
         })
     }

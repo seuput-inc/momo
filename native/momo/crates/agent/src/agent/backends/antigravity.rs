@@ -1581,10 +1581,7 @@ impl AntigravityStreamParser {
             kind,
             payload: Some(Box::new(Value::Object(obj.clone()))),
         });
-        events.push(AgentEvent::SessionStateChanged {
-            state: SessionLifecycleState::WaitingForApproval,
-            detail: None,
-        });
+        events.push(AgentEvent::state(SessionLifecycleState::WaitingForApproval));
     }
 }
 
@@ -2075,6 +2072,47 @@ struct AcpSessionHandle {
 }
 
 impl AcpSessionHandle {
+    /// `session/set_config_option` `config_id` = `value` on this session.
+    async fn set_config_option(
+        &self,
+        config_id: &str,
+        value: &str,
+    ) -> Result<Value, AcpRpcFailure> {
+        self.call(acp_session_set_config_option_frame(
+            self.lease.next_id(),
+            &self.session_id,
+            config_id,
+            value,
+        ))
+        .await
+    }
+
+    /// `session/set_model` on this session.
+    async fn set_model(&self, model_id: &str) -> Result<Value, AcpRpcFailure> {
+        self.call(acp_session_set_model_frame(
+            self.lease.next_id(),
+            &self.session_id,
+            model_id,
+        ))
+        .await
+    }
+
+    /// `session/set_mode` on this session.
+    async fn set_mode(&self, mode_id: &str) -> Result<Value, AcpRpcFailure> {
+        self.call(acp_session_set_mode_frame(
+            self.lease.next_id(),
+            &self.session_id,
+            mode_id,
+        ))
+        .await
+    }
+
+    async fn call(&self, frame: Value) -> Result<Value, AcpRpcFailure> {
+        self.lease
+            .rpc_call_timed(frame, AGY_ACP_HANDSHAKE_TIMEOUT)
+            .await
+    }
+
     fn refresh_config_options(&mut self, result: &Value) -> bool {
         if let Some(options) = parse_acp_config_options(result) {
             self.config_options = options;
@@ -2438,32 +2476,13 @@ async fn apply_acp_mode(
             capability: format!("agy acp session mode `{mode_id}`"),
         });
     }
-    let response = match handle
-        .lease
-        .rpc_call_timed(
-            acp_session_set_mode_frame(handle.lease.next_id(), &handle.session_id, mode_id),
-            AGY_ACP_HANDSHAKE_TIMEOUT,
-        )
-        .await
-    {
+    let response = match handle.set_mode(mode_id).await {
         Ok(res) => res,
         Err(err) if err.is_method_not_found() => {
             let config_id = find_mode_config_option(&handle.config_options)
                 .map(|opt| opt.id.as_str())
                 .unwrap_or("mode");
-            match handle
-                .lease
-                .rpc_call_timed(
-                    acp_session_set_config_option_frame(
-                        handle.lease.next_id(),
-                        &handle.session_id,
-                        config_id,
-                        mode_id,
-                    ),
-                    AGY_ACP_HANDSHAKE_TIMEOUT,
-                )
-                .await
-            {
+            match handle.set_config_option(config_id, mode_id).await {
                 Ok(res) => res,
                 Err(fallback_err) => {
                     handle.applied_mode = None;
@@ -2543,16 +2562,7 @@ async fn verify_strict_acp_permission_policy(
             && perm_opt.current_value.as_deref() != Some(target.as_str())
         {
             let res = handle
-                .lease
-                .rpc_call_timed(
-                    acp_session_set_config_option_frame(
-                        handle.lease.next_id(),
-                        &handle.session_id,
-                        &perm_opt.id,
-                        &target,
-                    ),
-                    AGY_ACP_HANDSHAKE_TIMEOUT,
-                )
+                .set_config_option(&perm_opt.id, &target)
                 .await
                 .map_err(AcpRpcFailure::into_agent_error)?;
             let refreshed = handle.refresh_config_options(&res);
@@ -2593,51 +2603,19 @@ async fn apply_acp_model(handle: &mut AcpSessionHandle, model: &str) -> Result<(
         .unwrap_or("model");
 
     let rpc_result = if prefer_config_option {
-        match handle
-            .lease
-            .rpc_call_timed(
-                acp_session_set_config_option_frame(
-                    handle.lease.next_id(),
-                    &handle.session_id,
-                    config_id,
-                    model,
-                ),
-                AGY_ACP_HANDSHAKE_TIMEOUT,
-            )
-            .await
-        {
+        match handle.set_config_option(config_id, model).await {
             Ok(res) => Ok(res),
             Err(err) if err.is_method_not_found() || err.is_invalid_params() => handle
-                .lease
-                .rpc_call_timed(
-                    acp_session_set_model_frame(handle.lease.next_id(), &handle.session_id, model),
-                    AGY_ACP_HANDSHAKE_TIMEOUT,
-                )
+                .set_model(model)
                 .await
                 .map_err(AcpRpcFailure::into_agent_error),
             Err(err) => Err(err.into_agent_error()),
         }
     } else {
-        match handle
-            .lease
-            .rpc_call_timed(
-                acp_session_set_model_frame(handle.lease.next_id(), &handle.session_id, model),
-                AGY_ACP_HANDSHAKE_TIMEOUT,
-            )
-            .await
-        {
+        match handle.set_model(model).await {
             Ok(res) => Ok(res),
             Err(err) if err.is_method_not_found() || err.is_invalid_params() => handle
-                .lease
-                .rpc_call_timed(
-                    acp_session_set_config_option_frame(
-                        handle.lease.next_id(),
-                        &handle.session_id,
-                        config_id,
-                        model,
-                    ),
-                    AGY_ACP_HANDSHAKE_TIMEOUT,
-                )
+                .set_config_option(config_id, model)
                 .await
                 .map_err(AcpRpcFailure::into_agent_error),
             Err(err) => Err(err.into_agent_error()),
@@ -2697,19 +2675,7 @@ async fn apply_acp_effort(handle: &mut AcpSessionHandle, effort: &str) -> Result
                 ),
             });
         }
-        let res = match handle
-            .lease
-            .rpc_call_timed(
-                acp_session_set_config_option_frame(
-                    handle.lease.next_id(),
-                    &handle.session_id,
-                    &opt.id,
-                    effort,
-                ),
-                AGY_ACP_HANDSHAKE_TIMEOUT,
-            )
-            .await
-        {
+        let res = match handle.set_config_option(&opt.id, effort).await {
             Ok(res) => res,
             Err(err) => {
                 handle.applied_effort = None;
@@ -2739,39 +2705,17 @@ async fn apply_acp_effort(handle: &mut AcpSessionHandle, effort: &str) -> Result
 
     // Server did not advertise `configOptions`: try `thought_level` (real `agy acp` / Item 151)
     // first, falling back to `thinking_level` only on invalid params. Never cache on error.
-    let res = match handle
-        .lease
-        .rpc_call_timed(
-            acp_session_set_config_option_frame(
-                handle.lease.next_id(),
-                &handle.session_id,
-                "thought_level",
-                effort,
-            ),
-            AGY_ACP_HANDSHAKE_TIMEOUT,
-        )
-        .await
-    {
+    let res = match handle.set_config_option("thought_level", effort).await {
         Ok(res) => res,
-        Err(err) if err.is_invalid_params() => match handle
-            .lease
-            .rpc_call_timed(
-                acp_session_set_config_option_frame(
-                    handle.lease.next_id(),
-                    &handle.session_id,
-                    "thinking_level",
-                    effort,
-                ),
-                AGY_ACP_HANDSHAKE_TIMEOUT,
-            )
-            .await
-        {
-            Ok(res) => res,
-            Err(fallback_err) => {
-                handle.applied_effort = None;
-                return Err(fallback_err.into_agent_error());
+        Err(err) if err.is_invalid_params() => {
+            match handle.set_config_option("thinking_level", effort).await {
+                Ok(res) => res,
+                Err(fallback_err) => {
+                    handle.applied_effort = None;
+                    return Err(fallback_err.into_agent_error());
+                }
             }
-        },
+        }
         Err(err) => {
             handle.applied_effort = None;
             return Err(err.into_agent_error());
@@ -3570,13 +3514,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             sessions.relock().insert(session.instance_id(), runtime);
 
             let _ = tx
-                .send((
-                    None,
-                    AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Ready,
-                        detail: None,
-                    },
-                ))
+                .send((None, AgentEvent::state(SessionLifecycleState::Ready)))
                 .await;
 
             Ok(session)
@@ -3960,13 +3898,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let _ = rt.cancel_active_turn();
                 rt.detach_acp(true, false).await;
                 sessions.relock().remove(&instance_id);
-                let _ = rt.event_tx.try_send((
-                    None,
-                    AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Hibernated,
-                        detail: None,
-                    },
-                ));
+                let _ = rt
+                    .event_tx
+                    .try_send((None, AgentEvent::state(SessionLifecycleState::Hibernated)));
                 handle
             } else {
                 let Some(handle) = session.resume_handle().cloned() else {
@@ -3978,29 +3912,16 @@ impl AgentAdapter for AntigravityCliAdapter {
                 handle
             };
 
-            session.set_pid(None);
-            session.set_state(SessionLifecycleState::Hibernated);
-            session.set_resume_handle(handle.clone());
-            Ok(handle)
+            Ok(session.mark_hibernated(handle))
         })
     }
 
     fn resume(
         &self,
         handle: ResumeHandle,
-        mut spec: SessionSpec,
+        spec: SessionSpec,
     ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        let expected = self.id();
-        if handle.backend != expected {
-            return Box::pin(async move {
-                Err(AgentError::InvalidResumeHandle {
-                    expected,
-                    found: handle.backend,
-                })
-            });
-        }
-        spec.resume = Some(handle);
-        self.start(spec)
+        crate::agent::adapter::resume_by_start(self, handle, spec)
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
@@ -4018,16 +3939,11 @@ impl AgentAdapter for AntigravityCliAdapter {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();
                 rt.detach_acp(true, false).await;
-                let _ = rt.event_tx.try_send((
-                    None,
-                    AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Stopped,
-                        detail: None,
-                    },
-                ));
+                let _ = rt
+                    .event_tx
+                    .try_send((None, AgentEvent::state(SessionLifecycleState::Stopped)));
             }
-            session.set_pid(None);
-            session.set_state(SessionLifecycleState::Stopped);
+            session.mark_stopped();
             Ok(())
         })
     }
