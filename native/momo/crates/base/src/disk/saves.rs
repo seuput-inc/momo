@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::json;
 
 use super::tree::write_atomic_if;
-use crate::server::{Events, Fault};
+use crate::server::{Events, Fault, Registry, Reply};
 
 /// Waits between tries while the disk stays full; the last one repeats.
 const RETRY_MS: [u64; 5] = [5_000, 10_000, 20_000, 40_000, 60_000];
@@ -286,6 +287,37 @@ pub fn attach(events: Events) {
     SAVES.attach(events);
 }
 
+#[derive(Deserialize)]
+struct WriteKept {
+    file: String,
+    text: String,
+}
+
+/// `disk.writeKept {file, text}`: another process's store file written through `write_kept`, so a full disk keeps the
+/// content, tries again here and tells main as the core's own stores do. The shell's `<userData>/window-state.json`
+/// (`tauri-shell/src/window_state.rs`). Owner-only file (0600). Answers whether it was written; a full disk is still
+/// the error, as for every store.
+fn write_text(file: &str, text: &str) -> Result<bool, Fault> {
+    let file = Path::new(file);
+    if !file.is_absolute() {
+        return Err(Fault::new(
+            "invalid_params",
+            "file must be an absolute path",
+        ));
+    }
+    write_kept(file, text.as_bytes(), Some(0o600), 0o777)
+}
+
+pub fn register(registry: &mut Registry) {
+    registry.add("disk.writeKept", |call| {
+        Box::pin(async move {
+            let WriteKept { file, text } = call.params()?;
+            let written = crate::git::read::blocking(move || write_text(&file, &text)).await??;
+            Reply::json(&written)
+        })
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -528,6 +560,24 @@ mod tests {
             "the other file waited for the slow save"
         );
         assert_eq!(fs::read_to_string(&slow).unwrap(), "slow");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_process_store_file_is_written_only_at_an_absolute_path() {
+        let dir = temp("write-text");
+        let file = dir.join("window-state.json");
+        assert!(write_text(file.to_str().unwrap(), "{\"a\":1}").unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":1}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let refused = write_text("window-state.json", "{}").unwrap_err();
+        assert_eq!(refused.code, "invalid_params");
+        assert!(!Path::new("window-state.json").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
