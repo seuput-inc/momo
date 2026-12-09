@@ -10,15 +10,16 @@ use crate::system;
 #[derive(Default)]
 struct State {
     source: ThemeSource,
-    last: Option<Value>,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
-/// The effective facts under `source`, and as `system` what the OS itself says: Node answers `shouldUseDarkColors` for
-/// a source set back to `system` from it, before the shell's answer arrives, and a forced source hides it otherwise.
+/// What `theme.facts` and `theme.setSource` answer: the effective facts under `source`, as `system` what the OS itself
+/// says (a forced source hides it from the effective ones), and whether the OS asks for reduced motion. Nothing pushes
+/// them: Node asks when it needs them (the diagnostics' Reduce motion line), and a window under no forced source
+/// follows the OS by itself.
 fn snapshot(source: ThemeSource) -> Value {
     let os = system::theme();
     let mut value = effective_theme(&os, source);
@@ -79,13 +80,6 @@ pub fn window_background() -> Option<tauri::window::Color> {
     hex(&background_hex()?)
 }
 
-pub fn init() {
-    STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        state.last = Some(snapshot(state.source));
-    });
-}
-
 fn apply() -> Result<(), String> {
     let theme = for_new_window();
     let app = &crate::runtime().app;
@@ -98,26 +92,20 @@ fn apply() -> Result<(), String> {
     Ok(())
 }
 
-pub fn refresh() {
-    let changed = STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let now = snapshot(state.source);
-        if state.last.as_ref() == Some(&now) {
-            None
-        } else {
-            state.last = Some(now.clone());
-            Some(now)
+pub fn handle(call: Call) {
+    match call.method.as_str() {
+        "theme.facts" => {
+            crate::ui::run(move || {
+                let source = STATE.with(|state| state.borrow().source);
+                call.ok(snapshot(source));
+            });
         }
-    });
-    if let Some(now) = changed {
-        crate::native_sink::emit("theme.changed", now);
+        "theme.setSource" => set_source(call),
+        _ => call.unsupported(),
     }
 }
 
-pub fn handle(call: Call) {
-    if call.method != "theme.setSource" {
-        return call.unsupported();
-    }
+fn set_source(call: Call) {
     let Some(source) = call.str("source").as_deref().and_then(ThemeSource::parse) else {
         return call.err(
             "invalid",
@@ -130,9 +118,7 @@ pub fn handle(call: Call) {
             call.err("failed", error);
             return;
         }
-        refresh();
-        let now = snapshot(source);
-        call.ok(json!({"dark": now["dark"], "highContrast": now["highContrast"], "inverted": now["inverted"], "system": now["system"]}));
+        call.ok(snapshot(source));
     });
 }
 
