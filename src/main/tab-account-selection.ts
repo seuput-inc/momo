@@ -16,9 +16,10 @@ import type { SidecarPool } from "./sidecar-pool";
 import type { ClientWindow } from "./web/client-window";
 import type { IpcCaller } from "./web/ipc-registry";
 
-export type TabSelectionPool = Pick<SidecarPool, "sidecarForTab" | "setTabBackend" | "tabInventory" | "resumeFacts"> & {
-	recordTabSelection?: SidecarPool["recordTabSelection"];
-};
+export type TabSelectionPool = Pick<
+	SidecarPool,
+	"sidecarForTab" | "recordTabSelection" | "tabInventory" | "resumeFacts"
+>;
 
 /** Fully resolved runtime selection binding a registered account, backend, model, and isolated env. */
 export interface ResolvedAccountSelection {
@@ -352,9 +353,7 @@ async function applyTabAccountSelectionInner(
 	const win = caller.win;
 	// R7/R8 P1-1 & R10 P1-5: Never roll back once a newer selection epoch has started or committed.
 	const rollbackPool = () => {
-		if (isCurrentEpoch() && sidecarPool.recordTabSelection) {
-			restorePoolSelection({ recordTabSelection: sidecarPool.recordTabSelection }, win, request.tabId, prev);
-		}
+		if (isCurrentEpoch()) restorePoolSelection(sidecarPool, win, request.tabId, prev);
 	};
 	const rollbackSidecar = (history: Array<{ role: string; content: string }>) => {
 		if (isCurrentEpoch()) restoreSidecarSelection(sidecar, prev, history, resolved.accountId);
@@ -377,21 +376,14 @@ async function applyTabAccountSelectionInner(
 		const initialHistory = snap.history;
 		// R5 P1-2: Validate & commit Rust pool busy/ownership FIRST via `recordTabSelection` BEFORE
 		// restarting Main's sidecar so a rejected switch NEVER tears down a live session!
-		if (sidecarPool.recordTabSelection) {
-			const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
-				accountId: resolved.accountId,
-				backend: resolved.backend,
-				modelId: resolved.modelId,
-				subProvider: resolved.subProvider,
-			});
-			if (!recorded) {
-				return { ok: false, error: "Tab selection rejected by pool" };
-			}
-		} else {
-			const switched = sidecarPool.setTabBackend(caller.win, request.tabId, resolved.backend);
-			if (!switched) {
-				return { ok: false, error: "Failed to switch tab backend" };
-			}
+		const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			modelId: resolved.modelId,
+			subProvider: resolved.subProvider,
+		});
+		if (!recorded) {
+			return { ok: false, error: "Tab selection rejected by pool" };
 		}
 		const laneReopened =
 			sidecar.applyAccountSelection?.({
@@ -428,16 +420,14 @@ async function applyTabAccountSelectionInner(
 	// R5 P1-1: Same backend, same account, live ready tab: validate & record pool ownership/idle
 	// BEFORE mutating live runtime model via `set_model`, rolling back pool if `set_model` rejects!
 	if (!accountChanged && !wasNeedsAccount && sidecar.status === "ready" && sidecar.rpcClient) {
-		if (sidecarPool.recordTabSelection) {
-			const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
-				accountId: resolved.accountId,
-				backend: resolved.backend,
-				modelId: resolved.modelId,
-				subProvider: resolved.subProvider,
-			});
-			if (!recorded) {
-				return { ok: false, error: "Tab selection rejected by pool" };
-			}
+		const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			modelId: resolved.modelId,
+			subProvider: resolved.subProvider,
+		});
+		if (!recorded) {
+			return { ok: false, error: "Tab selection rejected by pool" };
 		}
 		try {
 			const response = await sidecar.rpcClient.command({
@@ -483,17 +473,15 @@ async function applyTabAccountSelectionInner(
 	if (resumesOwnSession) sidecar.setPendingInitialHistory?.([]);
 
 	// Verify pool ownership/idle BEFORE reopening lane; roll back pool if sidecar refuses reopen.
-	if (sidecarPool.recordTabSelection) {
-		const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
-			accountId: resolved.accountId,
-			backend: resolved.backend,
-			modelId: resolved.modelId,
-			subProvider: resolved.subProvider,
-			...(resumesOwnSession ? { preserveResumeHandle: true } : {}),
-		});
-		if (!recorded) {
-			return { ok: false, error: "Tab selection rejected by pool" };
-		}
+	const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
+		accountId: resolved.accountId,
+		backend: resolved.backend,
+		modelId: resolved.modelId,
+		subProvider: resolved.subProvider,
+		...(resumesOwnSession ? { preserveResumeHandle: true } : {}),
+	});
+	if (!recorded) {
+		return { ok: false, error: "Tab selection rejected by pool" };
 	}
 
 	const laneReopened =

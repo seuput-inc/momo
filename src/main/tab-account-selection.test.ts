@@ -34,7 +34,6 @@ describe("tab account selection (Codex R11)", () => {
 			{
 				sidecarPool: {
 					sidecarForTab: () => sidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: () => true,
@@ -69,7 +68,6 @@ describe("tab account selection (Codex R11)", () => {
 			{
 				sidecarPool: {
 					sidecarForTab: () => sidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: (_w, _t, sel) => {
