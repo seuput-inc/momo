@@ -72,7 +72,6 @@ export type FallbackConfig = z.infer<typeof FallbackConfigSchema>;
 
 export const ROTATION_STRATEGIES = ["quota", "drain"] as const;
 export const RotationStrategySchema = z.enum(ROTATION_STRATEGIES);
-export type RotationStrategy = z.infer<typeof RotationStrategySchema>;
 
 export const OrchestrationConfigSchema = z.object({
 	rotateOnUsageLimit: z.optional(z.boolean()),
@@ -128,14 +127,6 @@ export type OrchestrationUpdateResponse = z.infer<typeof OrchestrationUpdateResp
 
 export function emptyOrchestrationConfig(): OrchestrationConfig {
 	return emptyConfig();
-}
-
-export function accountModelRefsEqual(
-	a: AccountModelRef | null | undefined,
-	b: AccountModelRef | null | undefined,
-): boolean {
-	if (!a || !b) return false;
-	return a.accountId === b.accountId && a.modelId === b.modelId && (a.subProvider ?? null) === (b.subProvider ?? null);
 }
 
 export function accountModelRefKey(ref: AccountModelRef): string {
