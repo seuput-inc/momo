@@ -7,8 +7,9 @@
  * shares. Deleting a profile closes its tabs and removes everything it kept. Extensions run only in the profile they
  * were added to.
  *
- * Only this computer's own Momo window manages them (`preview:profiles` is a `boundary` channel and main's host
- * policy refuses any paired device or web page); nothing here carries a path, a cookie or a password.
+ * Only this computer's own Momo window manages them (`preview:profiles` is a `boundary` channel, and the core refuses
+ * any paired device or web page and checks each request: `browsing.rs` `ipc_profiles`, its limits mirroring the ones
+ * here); nothing here carries a path, a cookie or a password.
  */
 
 import { SESSION_TAG_PATTERN } from "../../resources/gui-bridge/runtime-identifiers";
@@ -96,46 +97,4 @@ export function previewProfileName(value: unknown): string | null {
 	const name = value.trim();
 	if (!name || [...name].length > PREVIEW_PROFILE_NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name)) return null;
 	return name;
-}
-
-/** The request `raw` names when it is exactly one well-formed request, else null. */
-export function parsePreviewProfilesRequest(raw: unknown): PreviewProfilesRequest | null {
-	if (!raw || typeof raw !== "object") return null;
-	const request = raw as Record<string, unknown>;
-	const keys = Object.keys(request).sort().join(",");
-	switch (request.action) {
-		case "list":
-			return keys === "action" ? { action: "list" } : null;
-		case "create": {
-			const name = previewProfileName(request.name);
-			return keys === "action,name" && name ? { action: "create", name } : null;
-		}
-		case "delete":
-			return keys === "action,id" && isPreviewProfileKey(request.id) ? { action: "delete", id: request.id } : null;
-		case "pickExtension":
-			return keys === "action,profile" && isPreviewProfileKey(request.profile)
-				? { action: "pickExtension", profile: request.profile }
-				: null;
-		case "addExtension":
-			return keys === "action,consent,profile,token" &&
-				isPreviewProfileKey(request.profile) &&
-				isPreviewProfileKey(request.token) &&
-				typeof request.consent === "boolean"
-				? { action: "addExtension", profile: request.profile, token: request.token, consent: request.consent }
-				: null;
-		case "discardExtension":
-			return keys === "action,profile,token" &&
-				isPreviewProfileKey(request.profile) &&
-				isPreviewProfileKey(request.token)
-				? { action: "discardExtension", profile: request.profile, token: request.token }
-				: null;
-		case "revokeExtension":
-			return keys === "action,key,profile" &&
-				isPreviewProfileKey(request.profile) &&
-				isPreviewProfileKey(request.key)
-				? { action: "revokeExtension", profile: request.profile, key: request.key }
-				: null;
-		default:
-			return null;
-	}
 }

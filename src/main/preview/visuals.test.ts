@@ -253,7 +253,10 @@ describe("VisualStore", () => {
 		expect(store.url(web.record.id)).toBe("https://example.com/a");
 		expect(store.view(web.record.id)?.versions).toEqual([]);
 		await expect(store.open("tab", project, { target: "javascript:alert(1)" })).rejects.toThrow();
+		expect(await store.forTab("tab")).toEqual([inline.record.id, web.record.id]);
 
+		// The core keeps which tab shows which for this launch only.
+		await stopCore();
 		const reloaded = new VisualStore(path.join(root, "visuals"));
 		const list = await reloaded.list();
 		expect(list.map(entry => entry.label)).toEqual(["example.com", "Chart"]);
@@ -266,9 +269,9 @@ describe("VisualStore", () => {
 		});
 		expect(list[1]).toMatchObject({ kind: "inline", versions: 2 });
 		// A new launch knows the visuals but no tab shows them until one is opened again.
-		expect(reloaded.forTab("tab")).toEqual([]);
+		expect(await reloaded.forTab("tab")).toEqual([]);
 		expect(await reloaded.addToTab("tab", inline.record.id)).toBe(true);
-		expect(reloaded.forTab("tab")).toEqual([inline.record.id]);
+		expect(await reloaded.forTab("tab")).toEqual([inline.record.id]);
 	});
 });
 
@@ -316,7 +319,7 @@ describe("gui_visualize", () => {
 			isError: false,
 		});
 		expect(closed).toEqual([id]);
-		expect(store.forTab("tab")).toEqual([]);
+		expect(await store.forTab("tab")).toEqual([]);
 		expect((await runVisualizeTool(context, { action: "nope" })).isError).toBe(true);
 	});
 

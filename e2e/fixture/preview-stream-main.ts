@@ -158,7 +158,7 @@ async function main() {
 		url: () => null,
 		serve: async () => new Response("", { status: 404 }),
 		list: async () => [],
-		forTab: () => [],
+		forTab: async () => [],
 		addToTab: async () => false,
 	} as unknown as VisualStore;
 	registerPreviewHost(
