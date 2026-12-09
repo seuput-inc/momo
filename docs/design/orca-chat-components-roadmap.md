@@ -2,7 +2,7 @@
 
 **Branch:** `orca/chat-ui-orca-parity` (branched from `orca/design-overhaul-w1` at `4d046c604`)  
 **Reference (MIT, read-only):** Orca `src/renderer/src/components/native-chat/` and `src/shared/native-chat/`  
-**Scope guardrail:** Zero overlap with `#76` (DesktopChrome/titlebar), `#72` (BotItems/items-v2), `#11` (updater/hub), `#12` (Rust core memory/sidecar), and `#14` (`crates/core/src/agent/`). Wave A stays strictly inside `src/renderer/components/chat/`, `src/renderer/components/tools/`, `src/renderer/styles/`, `src/renderer/dev-harness/`, and `docs/design/`.
+**Scope guardrail:** Zero overlap with `#76` (DesktopChrome/titlebar), `#72` (BotItems/items-v2), `#11` (updater/hub), `#12` (Rust core memory/sidecar), and `#14` (`crates/agent/src/agent/`). Wave A stays strictly inside `src/renderer/components/chat/`, `src/renderer/components/tools/`, `src/renderer/styles/`, `src/renderer/dev-harness/`, and `docs/design/`.
 
 ---
 

@@ -1,7 +1,7 @@
 /**
  * The judge behind memory curation (`curate.ts`): are two durable pages a duplicate, does the newer one make the older
  * wrong, or are they about different things? Two model paths, each answering the whole batch, and the caller's code
- * rules when neither does. All of it is the core's (`native/momo/crates/core/src/care/judge.rs`):
+ * rules when neither does. All of it is the core's (`native/momo/crates/services/src/care/judge.rs`):
  * - Jev (stock's native judge, cheap): a one-shot `omp --mode rpc -e resources/gui-bridge/memory-judge-host.ts` in an
  *   empty folder asks stock's own `judge` role chain, only while `hasNativeJudge` says it resolves to a native model.
  *   No native judge, a switched-off pref (`MOMO_JUDGE_ASSIST=0`), an error or an unreadable answer → `null`.

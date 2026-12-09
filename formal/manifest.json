@@ -58,7 +58,7 @@
 				"src/main/shell-host/client.ts#dispatch",
 				"src/main/shell-host/client.ts#answer",
 				"native/momo/crates/shell/src/dispatch.rs:19-25",
-				"native/momo/crates/tauri-shell/src/main.rs:1738-1750",
+				"native/momo/crates/tauri-shell/src/main.rs:1451-1463",
 				"native/momo/crates/shell/src/dispatch.rs:55-62",
 				"native/momo/crates/shell/src/host.rs#spawn_writer",
 				"native/momo/crates/shell/src/host.rs#read_loop",
@@ -78,12 +78,12 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/resume/machine.rs",
-				"native/momo/crates/core/src/resume/ends.rs",
-				"native/momo/crates/core/src/resume/facts.rs",
-				"native/momo/crates/core/src/resume/connectivity.rs",
-				"native/momo/crates/core/src/resume/probe.rs",
-				"native/momo/crates/core/src/resume/hold-ends.json",
+				"native/momo/crates/agent/src/resume/machine.rs",
+				"native/momo/crates/agent/src/resume/ends.rs",
+				"native/momo/crates/agent/src/resume/facts.rs",
+				"native/momo/crates/agent/src/resume/connectivity.rs",
+				"native/momo/crates/agent/src/resume/probe.rs",
+				"native/momo/crates/agent/src/resume/hold-ends.json",
 				"native/momo/crates/core/src/pool/run.rs",
 				"native/momo/crates/core/src/pool/api.rs#note_stopped",
 				"native/momo/crates/core/src/pool/api.rs#note_counter",
@@ -128,11 +128,11 @@
 				"src/main/remote/client.ts#told",
 				"src/main/remote/client.ts#answered",
 				"src/main/remote/client.ts#onMessage",
-				"native/momo/crates/core/src/remote/devices/client.rs#route",
-				"native/momo/crates/core/src/remote/devices/client.rs#dropped",
+				"native/momo/crates/remote/src/remote/devices/client.rs#route",
+				"native/momo/crates/remote/src/remote/devices/client.rs#dropped",
 				"src/main/remote/wire.ts:161-166",
 				"src/main/core/process.ts#FrameReader.push",
-				"native/momo/crates/core/src/remote/link.rs:543-605",
+				"native/momo/crates/remote/src/remote/link.rs:543-605",
 				"src/main/remote/devices.ts#hostSessions",
 				"src/main/remote/devices.ts#listHostSessions",
 				"src/main/remote/devices.ts#hostSessionsStale",
@@ -157,16 +157,16 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/web/file_edits.rs",
-				"native/momo/crates/core/src/agentctl/rules/tab_close.rs",
+				"native/momo/crates/remote/src/web/file_edits.rs",
+				"native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs",
 				"src/renderer/web/FileEditReporter.tsx",
-				"native/momo/crates/core/src/web/router.rs#finish",
-				"native/momo/crates/core/src/web/router.rs#receive",
-				"native/momo/crates/core/src/web/router.rs#dispatch",
-				"native/momo/crates/core/src/web/router.rs#file_edit_report",
-				"native/momo/crates/core/src/web/router.rs#unless_dirty",
+				"native/momo/crates/remote/src/web/router.rs#finish",
+				"native/momo/crates/remote/src/web/router.rs#receive",
+				"native/momo/crates/remote/src/web/router.rs#dispatch",
+				"native/momo/crates/remote/src/web/router.rs#file_edit_report",
+				"native/momo/crates/remote/src/web/router.rs#unless_dirty",
 				"native/momo/crates/core/src/pool/windows.rs#release_entry",
-				"native/momo/crates/core/src/agentctl/service/sessions/stop.rs#close_tab",
+				"native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs#close_tab",
 				"src/main/tab-release.ts#closeWindowTab",
 				"src/main/agent-control/host.ts:1240-1247"
 			],
@@ -182,8 +182,8 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/sidecar/launch.rs",
-				"native/momo/crates/core/src/sidecar/lane.rs"
+				"native/momo/crates/agentctl/src/sidecar/launch.rs",
+				"native/momo/crates/agentctl/src/sidecar/lane.rs"
 			],
 			"syncCommit": "d0e83f711ce8443cce494bd736fa26b980403f5c",
 			"verifySkill": ".momo/skills/tab-session-verify/SKILL.md"
@@ -227,13 +227,13 @@
 				"native/momo/crates/core/src/clients.rs",
 				"src/main/serial-chain.ts",
 				"native/momo/crates/core/src/server.rs",
-				"native/momo/crates/core/src/run.rs",
-				"native/momo/crates/core/src/sys.rs",
+				"native/momo/crates/base/src/run.rs",
+				"native/momo/crates/base/src/sys.rs",
 				"native/momo/crates/core/src/main.rs",
-				"native/momo/crates/core/src/git/branches.rs:194-217",
-				"native/momo/crates/core/src/disk/tree.rs#live",
-				"native/momo/crates/core/src/disk/saved_records.rs#change",
-				"native/momo/crates/core/src/git/read.rs#blocking"
+				"native/momo/crates/base/src/git/branches.rs:194-217",
+				"native/momo/crates/base/src/disk/tree.rs#live",
+				"native/momo/crates/base/src/disk/saved_records.rs#change",
+				"native/momo/crates/base/src/git/read.rs#blocking"
 			],
 			"syncCommit": "668a27eeb5c3b5dad5077c1ef1d74c0ad1c911c4",
 			"verifySkill": ".momo/skills/repo-lock-core-verify/SKILL.md"
@@ -248,7 +248,7 @@
 			"mutations": "mutations.json",
 			"covers": [
 				"src/main/session-processes.ts",
-				"native/momo/crates/core/src/sidecar/lane.rs"
+				"native/momo/crates/agentctl/src/sidecar/lane.rs"
 			],
 			"syncCommit": "2b09c3dfbdf583027dbb69fc9693e3c0e82b27b5",
 			"verifySkill": ".momo/skills/session-processes-verify/SKILL.md"
@@ -262,7 +262,7 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/stock/mod.rs"
+				"native/momo/crates/services/src/stock/mod.rs"
 			],
 			"syncCommit": "abc106eacae6ff1553decb6db9a74add55ba5ea2",
 			"verifySkill": ".momo/skills/stock-lane-verify/SKILL.md"
@@ -295,9 +295,9 @@
 			"covers": [
 				"src/main/remote/host-services.ts",
 				"src/main/remote/kept-calls.ts",
-				"native/momo/crates/core/src/remote/kept_calls.rs",
-				"native/momo/crates/core/src/disk/tree.rs#write_atomic_if",
-				"native/momo/crates/core/src/disk/tree.rs#write_atomic_with_retries",
+				"native/momo/crates/remote/src/remote/kept_calls.rs",
+				"native/momo/crates/base/src/disk/tree.rs#write_atomic_if",
+				"native/momo/crates/base/src/disk/tree.rs#write_atomic_with_retries",
 				"src/main/ipc.ts:638-657"
 			],
 			"syncCommit": "2e392233c260a59a92dc597957ed08ea32630ae4"
@@ -311,9 +311,9 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/agentctl/service/sessions/open.rs",
-				"native/momo/crates/core/src/agentctl/journal/send_outbox.rs",
-				"native/momo/crates/core/src/agentctl/service/messages.rs:155-213"
+				"native/momo/crates/agentctl/src/agentctl/service/sessions/open.rs",
+				"native/momo/crates/agentctl/src/agentctl/journal/send_outbox.rs",
+				"native/momo/crates/agentctl/src/agentctl/service/messages.rs:155-213"
 			],
 			"syncCommit": "8c19dda90c71d408a50b0733e336064986263e9d"
 		},
@@ -362,8 +362,8 @@
 				"src/main/session-mutations.ts#settleHandOff",
 				"src/main/session-mutations.ts#finishHandOff",
 				"src/main/session-mutations.ts#reconcileHandOffs",
-				"native/momo/crates/core/src/remote/handoff.rs",
-				"native/momo/crates/core/src/sessions/deleted.rs"
+				"native/momo/crates/remote/src/remote/handoff.rs",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs"
 			],
 			"syncCommit": "8101704afaef5d721b2007215805d53b9b0132a9"
 		}

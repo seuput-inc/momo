@@ -1,6 +1,6 @@
 /**
  * The tables `momo_app` keeps in Rust against the captured TypeScript tables the core's tests replay
- * (`native/momo/crates/core/src/agentctl/app/captured/meta.json`, `agentctl::app::tests`), by name and order:
+ * (`native/momo/crates/agentctl/src/agentctl/app/captured/meta.json`, `agentctl::app::tests`), by name and order:
  * the channels, the panel tabs, view sheets and settings sections, the settings rows. A merge that puts a row in a
  * different place on one side fails `cargo test` on CI only, twenty minutes later; this reads the sources as text and
  * fails in a second, so the pre-push gate and `check:changed` run it when a change touches either side.
@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { withoutGitSelectors } from "../src/shared/git-env";
 
-const APP = "native/momo/crates/core/src/agentctl/app";
+const APP = "native/momo/crates/agentctl/src/agentctl/app";
 const META = `${APP}/captured/meta.json`;
 
 /** The files whose change can make the Rust tables and `meta.json` disagree. */

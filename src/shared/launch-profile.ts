@@ -1,7 +1,7 @@
 /**
  * Launch profiles: per-workspace agent CLI customisation configured in the
  * GUI (Settings → Launch Profile), persisted in GUI prefs under
- * `launchProfiles.<cwd>` by the core (`native/momo/crates/core/src/prefs/launch_profile.rs`,
+ * `launchProfiles.<cwd>` by the core (`native/momo/crates/agent/src/prefs/launch_profile.rs`,
  * which also parses them and maps them to a spawn's flags). This module is pure
  * mapping/preview, no I/O: the renderer's effective-command preview and the
  * spawn's denylist (`omp-launch.ts`). `profileToFlags` is the core's mapping

@@ -39,7 +39,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -49,46 +48,7 @@ use crate::server::Fault;
 use state::{Ctx, LevelKey, P, Pool, R};
 use windows::FileEditGuard;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HostCloseTurn {
-    pub omp: String,
-    pub turn: u64,
-}
-
-impl HostCloseTurn {
-    fn valid(&self) -> bool {
-        !self.omp.is_empty() && self.turn < (1 << 53)
-    }
-
-    fn from_payload(payload: &Value) -> Option<Self> {
-        let value = payload.get("hostTurn")?;
-        value.as_object()?;
-        Self::deserialize(value).ok().filter(Self::valid)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AutoCloseTurn {
-    pub pool: u64,
-    pub entry: u64,
-    pub turn: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<HostCloseTurn>,
-}
-
-impl AutoCloseTurn {
-    fn parse(value: &Value) -> Option<Self> {
-        value.as_object()?;
-        if let Some(host) = value.get("host") {
-            host.as_object()?;
-        }
-        Self::deserialize(value)
-            .ok()
-            .filter(|fence| fence.host.as_ref().is_none_or(HostCloseTurn::valid))
-    }
-}
+pub(crate) use momo_agentctl::close_turn::{AutoCloseTurn, HostCloseTurn};
 
 pub const KIND: Kind = Kind {
     name: "pool",
@@ -154,7 +114,7 @@ fn ctx_of(id: u64) -> Option<Ctx> {
     POOLS.with(|pools| pools.borrow().get(&id).cloned())
 }
 
-pub(crate) use page::{lane_ended, lane_event, main_copy, route, routed};
+pub(crate) use page::{lane_ended, lane_event, route, routed};
 
 /// A device's tab whose omp runs on a paired host feeds its pool from the core itself (R-D,
 /// `remote/devices/tabs.rs`), on the hub thread, each event after the last one's rules ran.
@@ -174,6 +134,17 @@ pub(crate) async fn feed_remote(
             fault.code, fault.message
         );
     }
+}
+
+/// [`feed_remote`] as `momo-remote`'s hook (`server::registry`).
+pub(crate) fn feed_remote_hook<'a>(
+    pool: u64,
+    tab: &'a str,
+    event: &'a str,
+    payload: &'a Value,
+    from_link: bool,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'a>> {
+    Box::pin(feed_remote(pool, tab, event, payload, from_link))
 }
 
 /// Whether main reads the tab's whole stream (a paired device views it, or main asked for it); a tab the pool does not

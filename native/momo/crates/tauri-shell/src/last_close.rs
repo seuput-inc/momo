@@ -4,7 +4,7 @@
 //! while Node is busy.
 
 use crate::labels::text;
-use crate::{entry, host, quit_chain, tray};
+use crate::{entry, quit_chain, tray};
 use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 
@@ -115,7 +115,7 @@ pub fn requested(win: u64) -> Action {
 /// Node writes `closeToTrayNoticeShown` (it owns the prefs file's writes until the core's prefs owner takes the
 /// shell's), then the notice shows.
 fn show_notice() {
-    host::event("app.closeToTrayNoticeShown", json!({}));
+    crate::native_sink::emit("app.closeToTrayNoticeShown", json!({}));
     let lang = tray::language();
     let spec = shell_core::notify_spec::ToastSpec {
         // Node numbers its notifications from 1; this one never meets them.

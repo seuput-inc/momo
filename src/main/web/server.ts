@@ -1,6 +1,6 @@
 /**
  * The mobile web server's client: the core process serves HTTP and WebSocket on `127.0.0.1` (`native/momo/crates/
- * core/src/web/`, native-rust ledger 8b): the static allowlist, the walls of every request, `/api/pair`,
+ * remote/src/web/`, native-rust ledger 8b): the static allowlist, the walls of every request, `/api/pair`,
  * `/api/session`, `/api/push`, `/upload`, `/blob/`, `/hooks/<id>` and the page's socket. Main keeps what the edge asks
  * for at each request (`web.ask`): the published address and the allowed logins (`RequestPolicy`, which Mobile web's
  * service configures), the desktop's say over a new device, `tailscale whois` and the schedule service's webhook. The

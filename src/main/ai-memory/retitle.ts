@@ -3,7 +3,7 @@
  * filed under `<momo-agent-message from="…">` or "Complete assignment thoroughly:", and the open handoffs a
  * subagent or an agent-opened session left for the next session of the folder.
  *
- * The repair is the core's (`native/momo/crates/core/src/upkeep/retitle.rs`): every read and write goes through
+ * The repair is the core's (`native/momo/crates/services/src/upkeep/retitle.rs`): every read and write goes through
  * the server's own paths (a page is rewritten with `/admin/write-page`, a handoff is discarded with
  * `memory_handoff_cancel`), and `dryRun` reads and plans only. This file is its client.
  */

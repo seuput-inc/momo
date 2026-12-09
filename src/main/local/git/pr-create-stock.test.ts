@@ -1,5 +1,5 @@
 /**
- * prCreate (pr.ts, run by the core process: crates/core/src/gh/pr.rs) against its stock counterpart,
+ * prCreate (pr.ts, run by the core process: crates/base/src/gh/pr.rs) against its stock counterpart,
  * tools/gh-pr-checkout.ts#executePrCreate: for the same input, both hand a recording `gh` the same flags with the same
  * body text, and read the same PR number from gh's output (stock's follow-up `gh pr view <n>` names it).
  */

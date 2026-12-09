@@ -453,7 +453,7 @@ const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)[^\s~^:?*[\\]+(?<![./])$/;
 
 /**
  * Why a draft cannot be saved, as a locale key suffix; null when it can. The core keeps a copy for the journal it
- * reads and the drafts it saves (`native/momo/crates/core/src/schedules/rules.rs`); `schedules.test.ts` holds this
+ * reads and the drafts it saves (`native/momo/crates/agentctl/src/schedules/rules.rs`); `schedules.test.ts` holds this
  * one to the same captured rows.
  */
 export function scheduleDraftProblem(

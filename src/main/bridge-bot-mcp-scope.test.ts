@@ -57,7 +57,7 @@ describe("a bot chat's host MCP scope", () => {
 		}
 		// The names are the ones Momo mounts: the memory root's entry and the computer-use pack's.
 		const root = path.join(__dirname, "../..");
-		const memory = readFileSync(path.join(root, "native/momo/crates/core/src/aimemory/service/root.rs"), "utf8");
+		const memory = readFileSync(path.join(root, "native/momo/crates/services/src/aimemory/service/root.rs"), "utf8");
 		const desktop = JSON.parse(
 			readFileSync(path.join(root, "resources/momo-builtin/agent-desktop/.mcp.json"), "utf8"),
 		) as {
@@ -126,8 +126,8 @@ describe("a bot chat's host MCP scope", () => {
 		expect(parseHostMcpSeed("{nope")).toEqual([]);
 		// The name the core sets (`BOT_HOST_MCP_ENV` of service/work/bots.rs).
 		const root = path.join(__dirname, "../..");
-		const core = readFileSync(path.join(root, "native/momo/crates/core/src/agentctl/service/work/bots.rs"), "utf8");
-		expect(/pub\(crate\) const BOT_HOST_MCP_ENV: &str = "([^"]+)";/.exec(core)?.[1]).toBe(BOT_HOST_MCP_ENV);
+		const core = readFileSync(path.join(root, "native/momo/crates/agentctl/src/agentctl/service/work/bots.rs"), "utf8");
+		expect(/pub(?:\(crate\))? const BOT_HOST_MCP_ENV: &str = "([^"]+)";/.exec(core)?.[1]).toBe(BOT_HOST_MCP_ENV);
 	});
 
 	it("holds a fresh omp to its spawn's scope until a payload says otherwise, and a journal's copy never overrides either", async () => {

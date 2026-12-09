@@ -1,5 +1,5 @@
 /**
- * `POST /upload`'s storage, run against the real core process (the store lives in `crates/core/src/web/uploads.rs`):
+ * `POST /upload`'s storage, run against the real core process (the store lives in `crates/remote/src/web/uploads.rs`):
  * names, the 25 MiB file cap, the 200 MiB daily cap, the 24 h TTL, 0600/0700 modes.
  *
  * Differences from the TypeScript suite, each forced by the move: `receive` was called with a node request and is now

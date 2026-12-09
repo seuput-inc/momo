@@ -1,6 +1,6 @@
 /**
  * `tailscale status --json`, reduced to what Mobile web and computer sharing decide on: the shape the core process
- * answers (`native/momo/crates/core/src/tailscale/status.rs` reads the document; only the keys it names count, so
+ * answers (`native/momo/crates/base/src/tailscale/status.rs` reads the document; only the keys it names count, so
  * a Tailscale that adds or reshapes fields keeps working). The text form of `status` is never parsed.
  */
 

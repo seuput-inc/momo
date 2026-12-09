@@ -1,5 +1,5 @@
 /**
- * Momo's own folders as every process names them (the core's `native/momo/crates/core/src/paths.rs` is their source;
+ * Momo's own folders as every process names them (the core's `native/momo/crates/base/src/paths.rs` is their source;
  * main resolves them under the home folder in `src/main/momo-paths.ts`). New bots go to `~/.momo/bots/<slug>`,
  * chats without a project work in `~/momo/chats` and worktrees go to `~/momo/workspaces/<repo>/<name>`; a bot, chat
  * or worktree an older Momo made in `~/.omp/bots`, `~/.omp/work` or `~/.omp/wt` stays where it is and is still

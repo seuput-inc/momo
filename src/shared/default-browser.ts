@@ -6,7 +6,7 @@
  * `default_browser_set` on change; the gui-bridge (resources/gui-bridge/modes/default-browser.ts) turns it into a
  * prompt section and, for an unverified browser, a per-session `browser.enabled` override. A tab on another backend
  * (no bridge) gets the same choice from its lane in the core, which reads the pref itself each turn
- * (native/momo/crates/core/src/sidecar/browser_rules.rs).
+ * (native/momo/crates/agentctl/src/sidecar/browser_rules.rs).
  */
 import { type AgentBrowser, DEFAULT_BROWSER_ENV } from "../../resources/gui-bridge/modes/default-browser-contracts";
 import BROWSER_SECTION from "../../resources/gui-bridge/modes/default-browser-section.json" with { type: "json" };

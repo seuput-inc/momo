@@ -1,5 +1,5 @@
 /**
- * The paired-device lists in the core (`crates/core/src/remote/store.rs`): the file's exact bytes and mode after what a
+ * The paired-device lists in the core (`crates/remote/src/remote/store.rs`): the file's exact bytes and mode after what a
  * test does through `test-stores.ts`, and a file an older Momo (the TypeScript stores) wrote loading unchanged.
  * Every case the TypeScript stores were captured on before they were deleted is replayed by the Rust tests
  * (`store-captured.json`); the files here are spelled as those stores wrote them, `JSON.stringify(value, null, "\t")`.

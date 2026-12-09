@@ -45,3 +45,30 @@ opt-level = "s"
 # release critical path to 25 min. Keeping `momo-core` at `opt-level = 0` while all CPU-bound dependencies stay
 # at `opt-level = "s"` cuts cold compile CPU by ~3.7x (~2-3 min on CI runners).
 opt-level = 0
+
+[profile.release.package.momo-base]
+# The core's lower layer, split out of `momo-core` (`crates/base`, #173), kept at the `opt-level = 0` it had there.
+opt-level = 0
+
+[profile.release.package.momo-remote]
+# The remote devices and the web edge, split out of `momo-core` (`crates/remote`): the same glue, kept at the same
+# `opt-level = 0` it had there.
+opt-level = 0
+
+[profile.release.package.momo-autopilot]
+# Autopilot's runs, split out of `momo-core` (`crates/autopilot`), kept at the `opt-level = 0` they had there.
+opt-level = 0
+
+[profile.release.package.momo-agent]
+# The agents, their accounts, processes, preferences and memory, split out of `momo-core` (`crates/agent`), kept at
+# the `opt-level = 0` they had there.
+opt-level = 0
+
+[profile.release.package.momo-agentctl]
+# Agent control, the sidecar lanes, the control socket, the session catalog, schedules and routines, split out of
+# `momo-core` (`crates/agentctl`), kept at the `opt-level = 0` they had there.
+opt-level = 0
+
+[profile.release.package.momo-services]
+# Subsystems split out of `momo-core` (`crates/services`), kept at the `opt-level = 0` they had there.
+opt-level = 0

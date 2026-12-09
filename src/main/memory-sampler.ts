@@ -3,7 +3,7 @@
  * and the footprint of each session's process tree (its omp and everything it started: tsc, vitest, Playwright's
  * browsers, a cargo build).
  *
- * The reads and their rules are the core process's (`native/momo/crates/core/src/memory/`): macOS one `sysctl`
+ * The reads and their rules are the core process's (`native/momo/crates/agent/src/memory/`): macOS one `sysctl`
  * for the kernel's pressure level, its free percentage, `hw.memsize` and the swap, and one `ps` for the processes;
  * Windows `GlobalMemoryStatusEx` with the share of RAM still available and the commit charge, its processor and disk
  * queues (PDH), and a Toolhelp32 snapshot with each process's working set and processor time. The watch also gets

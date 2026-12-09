@@ -1,5 +1,5 @@
 /**
- * What the core's memory upkeep and care ask of main (`native/momo/crates/core/src/upkeep/asks.rs`): the event
+ * What the core's memory upkeep and care ask of main (`native/momo/crates/services/src/upkeep/asks.rs`): the event
  * `upkeep.ask` `{service, ask, kind, params}` is answered with the request `upkeep.answer`, and the event `upkeep.log`
  * `{service, message, details}` is one runtime-log line. A client names its service (`serviceName()`) in every request
  * and lists, in the request's `asks`, the kinds it answers; production answers none but, when omp is asked for, `omp`.

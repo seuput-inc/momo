@@ -10,7 +10,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use shell_core::netmap::{self, Credentials, FetchParams, LoginAnswer, Redirect};
 
-use crate::host::{self, Call};
+use crate::native_sink;
+use crate::node_host::{self, Call};
 use session::ProxyMode;
 
 #[cfg(target_os = "macos")]
@@ -131,7 +132,7 @@ fn fetch(mut call: Call) {
         requests.insert(req_id, transfer.clone());
     }
     let cancelled = Arc::downgrade(&transfer);
-    host::on_cancel(call_id, move || {
+    node_host::on_cancel(call_id, move || {
         if let Some(transfer) = cancelled.upgrade() {
             transfer.abort();
         }
@@ -189,7 +190,7 @@ impl Transfer {
         let mut state = self.state.lock().unwrap();
         match std::mem::replace(&mut state.phase, Phase::Streaming) {
             Phase::AwaitingHead(call) => {
-                host::forget_cancel(call.id());
+                node_host::forget_cancel(call.id());
                 call.ok(netmap::head_json(
                     status,
                     "",
@@ -213,7 +214,7 @@ impl Transfer {
             return;
         }
         for chunk in bytes.chunks(MAX_CHUNK) {
-            host::event_bin("net.chunk", json!({"reqId": self.params.req_id}), chunk);
+            crate::native_sink::emit_bin("net.chunk", json!({"reqId": self.params.req_id}), chunk);
         }
     }
 
@@ -223,7 +224,7 @@ impl Transfer {
         match previous {
             Phase::Finished => return,
             Phase::AwaitingHead(call) => {
-                host::forget_cancel(call.id());
+                node_host::forget_cancel(call.id());
                 call.err(
                     "failed",
                     error
@@ -236,7 +237,7 @@ impl Transfer {
                     Some(error) => json!({"reqId": self.params.req_id, "error": error}),
                     None => json!({"reqId": self.params.req_id}),
                 };
-                host::event("net.end", data);
+                crate::native_sink::emit("net.end", data);
             }
         }
         let login = state.login.take();
@@ -276,7 +277,7 @@ impl Transfer {
             answer(LoginAnswer::Cancel);
         }
         let transfer = Arc::downgrade(self);
-        host::request(
+        native_sink::request(
             "net.login",
             netmap::login_params(self.params.req_id, &challenge),
             None,
@@ -354,7 +355,7 @@ fn resolve(call: Call) {
     let call_id = call.id();
     let slot = Arc::new(Mutex::new(Some(call)));
     let cancelled = slot.clone();
-    host::on_cancel(call_id, move || {
+    node_host::on_cancel(call_id, move || {
         if let Some(call) = cancelled.lock().unwrap().take() {
             call.err("cancelled", netmap::error_text(-3));
         }
@@ -366,7 +367,7 @@ fn resolve(call: Call) {
             let _ = send.send(netmap::resolve_system(&name));
         })
     {
-        host::forget_cancel(call_id);
+        node_host::forget_cancel(call_id);
         if let Some(call) = slot.lock().unwrap().take() {
             call.err("failed", error.to_string());
         }
@@ -379,7 +380,7 @@ fn resolve(call: Call) {
             let result = receive
                 .recv_timeout(Duration::from_secs(15))
                 .unwrap_or(Err(-105));
-            host::forget_cancel(call_id);
+            node_host::forget_cancel(call_id);
             let call = waiting.lock().unwrap().take();
             if let Some(call) = call {
                 match result {
@@ -389,7 +390,7 @@ fn resolve(call: Call) {
             }
         })
     {
-        host::forget_cancel(call_id);
+        node_host::forget_cancel(call_id);
         if let Some(call) = slot.lock().unwrap().take() {
             call.err("failed", error.to_string());
         }

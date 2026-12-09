@@ -30,9 +30,9 @@ describe("saved terminal commands", () => {
 		expect(commandsFor(all, undefined).map(command => command.id)).toEqual(["g"]);
 		expect(commandInput("cd src\nls\n\n")).toBe("cd src\rls\r");
 	});
-	it("reads whole exactly the lists the core's prefs write keeps (crates/core/src/prefs/terminal_commands.rs)", () => {
+	it("reads whole exactly the lists the core's prefs write keeps (crates/agent/src/prefs/terminal_commands.rs)", () => {
 		const cases: { whole: boolean; value: unknown }[] = JSON.parse(
-			readFileSync(join(__dirname, "../../native/momo/crates/core/src/prefs/terminal-commands-cases.json"), "utf8"),
+			readFileSync(join(__dirname, "../../native/momo/crates/agent/src/prefs/terminal-commands-cases.json"), "utf8"),
 		);
 		for (const { whole, value } of cases)
 			expect(

@@ -11,7 +11,7 @@
  * - `MOMO_SESSION_LEASE`: each process gets a fresh proof for host CLI calls;
  * - `MOMO_PROMPT_ORIGIN`: a paired device's tab journals its prompts as that device's (prompt-origin.ts).
  *
- * The omp is a real process now: the core's lane spawns it (`native/momo/crates/core/src/sidecar`), so the case's stand-in
+ * The omp is a real process now: the core's lane spawns it (`native/momo/crates/agentctl/src/sidecar`), so the case's stand-in
  * is a fake omp script that records how it was started (argv, environment, the session it is on) and answers `get_state`
  * like stock. The cases reached into the TypeScript spawn before (a mocked `node:child_process` with in-memory children
  * and a fake clock for the restart delay): they read the records, kill the process for a crash, and the lanes' restart

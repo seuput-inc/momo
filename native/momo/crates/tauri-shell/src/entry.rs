@@ -3,7 +3,7 @@
 //! (W3). The shell decides which window shows; a window it does not have it asks Node for (`session.spawnWindow`,
 //! `session.openPath`), which owns the windows' tabs and cwds.
 
-use crate::{host, log, page_push, registry::Identity, runtime};
+use crate::{log, native_sink, page_push, registry::Identity, runtime};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -317,7 +317,7 @@ fn on_ui<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T>
 }
 
 fn ask_node(method: &str, params: Value) -> Value {
-    host::request_blocking(method, params, NODE_WAIT).unwrap_or_else(|error| {
+    native_sink::request_blocking(method, params, NODE_WAIT).unwrap_or_else(|error| {
         log::log(
             "entry.node_failed",
             json!({"method":method,"code":error.code,"error":error.message}),

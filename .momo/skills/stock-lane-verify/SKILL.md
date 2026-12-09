@@ -1,6 +1,6 @@
 ---
 name: stock-lane-verify
-description: "Checks when a stock helper lane in the core ends its worker (hung, changed omp, idle, stop) and that no request is stranded and no worker forgotten. Use when changing native/momo/crates/core/src/stock/mod.rs, the stock.request/stock.launch/stock.stop wire in src/main/stock-helper.ts, or when asked whether a terminal's shells can die for a hung scan or an omp update, or whether a stock worker can outlive a stop."
+description: "Checks when a stock helper lane in the core ends its worker (hung, changed omp, idle, stop) and that no request is stranded and no worker forgotten. Use when changing native/momo/crates/services/src/stock/mod.rs, the stock.request/stock.launch/stock.stop wire in src/main/stock-helper.ts, or when asked whether a terminal's shells can die for a hung scan or an omp update, or whether a stock worker can outlive a stop."
 ---
 
 # Stock helper lane verification
@@ -13,7 +13,7 @@ A lane ends its worker only for a reason that holds at that moment: the terminal
 
 | Check id | Tool | Covers | Model |
 |---|---|---|---|
-| `stock-lane` | TLC 1.8.0 | `native/momo/crates/core/src/stock/mod.rs` (`Lane`, the `stock.request` handler) | `formal/stock-lane/tla/StockLane.tla`, `@code` tags on each action |
+| `stock-lane` | TLC 1.8.0 | `native/momo/crates/services/src/stock/mod.rs` (`Lane`, the `stock.request` handler) | `formal/stock-lane/tla/StockLane.tla`, `@code` tags on each action |
 
 Sync commit: see `syncCommit` of `stock-lane` in `formal/manifest.json` (the manifest wins).
 

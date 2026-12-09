@@ -1,6 +1,6 @@
 /**
  * Real deletion of Momo's persisted session journal for a single verified Provider CLI or Direct API session
- * under `<profileRoot>/agent-journals/` (`native/momo/crates/core/src/agent/journal.rs`).
+ * under `<profileRoot>/agent-journals/` (`native/momo/crates/agent/src/agent/journal.rs`).
  *
  * Security invariants:
  * 1. Exact single-backend ownership (B1): requires verified `(backend, resumeHandle)` matching Rust's
@@ -57,7 +57,7 @@ function isStrictlyInsideRoot(realTarget: string, realRoot: string): boolean {
 	return target.startsWith(prefix);
 }
 
-/** Matches Rust `cli_journal_id(backend, native_id)` (`native/momo/crates/core/src/agent/journal.rs`). */
+/** Matches Rust `cli_journal_id(backend, native_id)` (`native/momo/crates/agent/src/agent/journal.rs`). */
 export function cliJournalId(
 	backendName: "claude_code" | "codex" | "antigravity" | "generic_pty",
 	nativeId: string,
@@ -66,7 +66,7 @@ export function cliJournalId(
 	return `cli-${backendName}-${hex}`;
 }
 
-/** Matches Rust `parse_direct_journal_id(native_id)` (`native/momo/crates/core/src/agent/journal.rs`). */
+/** Matches Rust `parse_direct_journal_id(native_id)` (`native/momo/crates/agent/src/agent/journal.rs`). */
 export function parseDirectJournalId(nativeId: string): string {
 	return nativeId.startsWith("direct:") ? nativeId.slice("direct:".length) : nativeId;
 }
@@ -145,7 +145,7 @@ export function resolveNativeDeleteOwner(
 }
 
 /**
- * Matches Rust `AdapterRegistry::journal_id(backend, session)` (`native/momo/crates/core/src/agent/registry.rs:294`).
+ * Matches Rust `AdapterRegistry::journal_id(backend, session)` (`native/momo/crates/agent/src/agent/registry.rs:294`).
  * Produces the ONE deterministic journal stem for `(backend, nativeId)`.
  */
 export function nativeJournalStem(owner: VerifiedNativeSessionOwner): string {

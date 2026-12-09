@@ -5653,7 +5653,6 @@ export const en: Record<string, string> = {
 	"workRail.label": "Work at hand",
 	"workRail.needs": "Needs you {count}",
 	"workRail.reply": "Reply",
-	"workRail.replyMenu": "Reply to: {question}",
 	"workRail.running": "Running {count}",
 	"workRail.mergeReady": "To merge {count}",
 	"workRail.merge": "Merge",

@@ -1,7 +1,7 @@
 /**
  * Thin read-through mirror and runtime orchestration resolver backed 100% by Rust `momo-core`.
  *
- * Rust `momo-core` (`crates/core/src/accounts/**`, `Route::Core`) is the SOLE authoritative owner
+ * Rust `momo-core` (`crates/agent/src/accounts/**`, `Route::Core`) is the SOLE authoritative owner
  * of `accounts.json`, `orchestration.json`, encrypted secrets, and all 12 `accounts:*` /
  * `orchestration:*` / `tabs:set-selection` IPC channels.
  *
@@ -614,7 +614,7 @@ export class AccountsCoreBridge {
 	 * accounts the person adds in Settings › Accounts, never the host's `~/.omp` logins, signed-in
 	 * CLIs or API keys from the environment. The v0.1 upgrade migration that once registered an
 	 * "existing host" OMP account here is gone, and the core drops the accounts it left behind
-	 * (`ACCOUNTS_SCHEMA_VERSION` in `crates/core/src/accounts/store.rs`).
+	 * (`ACCOUNTS_SCHEMA_VERSION` in `crates/agent/src/accounts/store.rs`).
 	 */
 	async #initializeAccountsStore(coreClient: CoreAccountsClient, opts: AccountsStoreInitOptions): Promise<void> {
 		if (this.#accountsError || this.#accounts.length > 0) return;

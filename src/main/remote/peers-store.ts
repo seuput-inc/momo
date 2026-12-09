@@ -1,6 +1,6 @@
 /**
  * A device that uses this computer (B side), as `<userData>/remote-peers.json` holds it. The file is the core's
- * (`crates/core/src/remote/store.rs`, the devices instance's records); main reads its records from the devices
+ * (`crates/remote/src/remote/store.rs`, the devices instance's records); main reads its records from the devices
  * state (`sharing.ts`).
  */
 import type { PeerLimits } from "../../shared/ipc-types";

@@ -1679,7 +1679,7 @@ export function registerPreviewHost(
 		await writeFile(choice.filePath, await contents.printToPDF({ printBackground: true }));
 		return choice.filePath;
 	};
-	// `preview:visuals` (`crates/core/src/visuals/store.rs`) and `preview:device` (`crates/core/src/emulator.rs`) route
+	// `preview:visuals` (`crates/base/src/visuals/store.rs`) and `preview:device` (`crates/core/src/emulator.rs`) route
 	// directly from tauri-shell to momo-core.
 	const page = async (caller: IpcCaller, raw: unknown): Promise<unknown> => {
 		const request = pageRequestSchema.parse(raw);

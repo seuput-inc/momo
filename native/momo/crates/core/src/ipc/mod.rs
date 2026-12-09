@@ -16,7 +16,7 @@
 //!
 //! The web permission check of a paired page's call stays in main's `ws-router.ts` until the web router moves (8c).
 
-pub(crate) mod port;
+pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, port};
 mod rpc;
 mod runtime;
 mod sidecar;
@@ -25,7 +25,6 @@ mod updater;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -54,44 +53,6 @@ enum Dir {
     Send,
 }
 
-/// Who made a call, as the shell describes it.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Caller {
-    /// One per page that calls (`w<webContents id>`, `c<connId>`): the lane its calls are ordered in.
-    pub key: String,
-    /// The calling window's routing id; null when the page has none.
-    #[allow(dead_code)]
-    pub window: Option<i64>,
-    /// A paired page's connection.
-    #[allow(dead_code)]
-    pub conn_id: Option<String>,
-    /// A paired web device's id; None for this computer's own desktop windows.
-    #[serde(default)]
-    pub device_id: Option<String>,
-    /// Paired web page's scoped schedule reservation id, forwarded to `schedules:command`.
-    #[serde(default)]
-    pub schedule_reservation_id: Option<String>,
-    /// Explicitly `Some(false)` when a main-delegated caller (e.g. `momo_app`) has no native `BrowserWindow`.
-    #[serde(default)]
-    pub native_window: Option<bool>,
-}
-
-/// What a core IPC channel handler receives alongside its JSON arguments.
-#[derive(Clone, Debug)]
-pub struct IpcContext {
-    pub caller: Caller,
-    /// `<userData>`, passed by the shell in `ipc.start` for user-scoped stores.
-    pub user_data: Option<PathBuf>,
-}
-
-/// `Some(value)` serializes as `{"value": value}` (preserving JSON `null`), while `None` omits `"value"` so JS
-/// receives `undefined` (matching a `void` or missing-key Electron handler).
-pub(crate) type Handled = Pin<Box<dyn Future<Output = Result<Option<Value>, Fault>> + Send>>;
-/// Result of a binary-capable IPC handler: optional JSON value plus optional raw `bin` tail.
-pub(crate) type BinOutcome = Result<(Option<Value>, Option<Vec<u8>>), Fault>;
-/// Same as [`Handled`], with an optional raw `bin` tail carried beside the JSON reply (never base64 on the core wire).
-pub(crate) type HandledBin = Pin<Box<dyn Future<Output = BinOutcome> + Send>>;
 type JsonHandler = fn(IpcContext, Vec<Value>) -> Handled;
 type BinHandler = fn(IpcContext, Vec<Value>, Option<Vec<u8>>) -> HandledBin;
 
@@ -1453,7 +1414,7 @@ async fn recorded(caller: Caller) -> Result<Option<Value>, Fault> {
 }
 
 #[cfg(test)]
-pub(crate) static TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+pub(crate) use momo_agent::TEST_LOCK;
 
 /// Full `IPC_POLICY` map built from `channels.json` for tests that start the core's IPC table via `ipc.start`.
 #[cfg(test)]

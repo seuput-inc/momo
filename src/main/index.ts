@@ -477,7 +477,7 @@ async function resolveInitialCwd(): Promise<string> {
 // HTTPS_PROXY → ALL_PROXY). A Finder-launched app has no shell env, so a
 // proxy-only network (codex's chatgpt.com backend behind a firewall) would
 // silently hang every provider request. Resolution order per spawn, the core's
-// (`proxy.resolve`, crates/core/src/proxy.rs): explicit GUI pref → inherited env
+// (`proxy.resolve`, crates/base/src/proxy.rs): explicit GUI pref → inherited env
 // (terminal launch) → the system proxy (PAC included), bounded.
 
 /** How long the tabs of one core loss that have no omp are gathered before the one notification counts them. */
@@ -1391,7 +1391,7 @@ const appStartup = app.whenReady().then(async () => {
 		defaultWorkspace: () => sidebarWorkspace,
 		worktreeBindings: () => sidecarPool.worktreeBindings(),
 		scratchSessions: folder => sessionScratch.sessionsOf(folder),
-		// Which listed projects another local profile owns (the core's profile files, crates/core/src/profiles).
+		// Which listed projects another local profile owns (the core's profile files, crates/base/src/profiles).
 		profileView: async (paths, worktrees) =>
 			(
 				await core().call<{ foreign: string[] }>("profiles.view", {
@@ -2943,7 +2943,7 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	});
 	// `resume:cancel-wait`, `resume:stop`, `resume:continue`, `resume:dismiss` and `connectivity:report` route directly
-	// from tauri-shell to momo-core (`crates/core/src/resume/mod.rs`).
+	// from tauri-shell to momo-core (`crates/agent/src/resume/mod.rs`).
 	// A paired device's Cancel on the wait or scheduled retry of a window's tab it views: this computer's own tab.
 	sidecarPool.onCancelWait = tabId => turnResume.cancelWait(tabId);
 	// A paired device's Continue or Dismiss on the cut-off row of a window's tab it views.

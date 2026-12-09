@@ -1,6 +1,6 @@
 /**
  * Agents › GitHub › GitLab over the user's `glab` (contract `src/shared/gitlab.ts`). The runs happen in the core
- * (`native/momo/crates/core/src/glab`, `glab.request`); main keeps the check of what the page sent and hands the
+ * (`native/momo/crates/base/src/glab`, `glab.request`); main keeps the check of what the page sent and hands the
  * core how glab runs (`glabRunner`), `null` when glab is not installed.
  */
 import { z } from "zod";

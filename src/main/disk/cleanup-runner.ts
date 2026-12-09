@@ -3,7 +3,7 @@
  * `src/main/workspaces/cleanup/workspace-cleanup-runner.ts` and `workspace-cleanup-removal-step.ts` at d75eb51c, MIT;
  * re-implemented): 2 minutes after start, then hourly, 10 seconds after a settings change, or when the person presses
  * Run rules now. Each run first finishes removals an ended app left half done, then asks the core which workspaces the
- * rules match (`disk.cleanupPlan`: Orca's rules and protections, `crates/core/src/disk/rules.rs`), and removes each match
+ * rules match (`disk.cleanupPlan`: Orca's rules and protections, `crates/base/src/disk/rules.rs`), and removes each match
  * through the person's own removal path (`DiskCare.removeWorkspace`: the repository lock, the removal claim, the plan
  * read again for that one workspace right before, never forced). A removal is a real deletion: nothing is saved or
  * archived (the owner's rule, 1 Dec 2026); a merged branch goes with it, an unmerged one stays.

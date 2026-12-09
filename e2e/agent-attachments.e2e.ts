@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { exitApp, launchApp, readRecords, untilAnswered } from "./harness";
 
-// Attachments of the control tools (native/momo/crates/core/src/agentctl/service/attach.rs): a session sends another the picture the
+// Attachments of the control tools (native/momo/crates/agentctl/src/agentctl/service/attach.rs): a session sends another the picture the
 // person pasted into it ({image: 1}) and a text file ({path}). The picture reaches the target's stock `prompt` as an
 // inline image; the file lands in this computer's upload folder and the message names its path. The fake omp reads
 // both where the caller runs (`agent_control.attachment`) and records every command it receives.

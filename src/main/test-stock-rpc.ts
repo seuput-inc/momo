@@ -1,6 +1,6 @@
 /**
  * Test helper: commands to a stock omp that a test started itself (`spawn(OMP_COMMAND…)`), correlated by id with the
- * responses its stdout carries. The app does this in the core (`native/momo/crates/core/src/sidecar`); a test that
+ * responses its stdout carries. The app does this in the core (`native/momo/crates/agentctl/src/sidecar`); a test that
  * talks to a raw omp has no lane, so it keeps its own small correlation.
  */
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";

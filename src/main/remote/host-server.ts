@@ -2,7 +2,7 @@
  * The host side (B) of remote devices, as main holds it: the device links the core's host took in, and every
  * request and event on them, served through `HostServices`. No Electron imports. The listener on this computer's
  * tailnet addresses, its rebind, the handshake, who may connect (`gate`) and which device a node holds (`bind`) are
- * the core's devices instance's (`crates/core/src/remote/devices/`); main answers the device's hello (`open`), which
+ * the core's devices instance's (`crates/remote/src/remote/devices/`); main answers the device's hello (`open`), which
  * makes the link one of this host's connections.
  */
 import { randomUUID } from "node:crypto";

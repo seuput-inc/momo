@@ -218,7 +218,7 @@ jobs:
           ONLY=$(IFS=,; echo "${IDS[*]}")
           for pair in $FAKE_ENV; do
             [[ "$pair" =~ ^MOMO_[A-Z0-9_]+=[A-Za-z0-9_.,-]*$ ]] || { echo "::error::invalid GUI variable assignment"; exit 1; }
-            grep -Fxq "${pair%%=*}" native/momo/crates/core/src/vms/gui-env.txt || { echo "::error::unknown GUI variable"; exit 1; }
+            grep -Fxq "${pair%%=*}" native/momo/crates/services/src/vms/gui-env.txt || { echo "::error::unknown GUI variable"; exit 1; }
             export "$pair"
           done
           MOMO_PARITY="$PARITY_OUT" MOMO_PARITY_ONLY="$ONLY" \

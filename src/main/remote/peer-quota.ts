@@ -1,6 +1,6 @@
 /**
  * Per-device model-use limits on the host (D65): main's client of the core's `quota` hub instance
- * (`native/momo/crates/core/src/remote/quota.rs`), which keeps how many model requests (prompts, steers,
+ * (`native/momo/crates/remote/src/remote/quota.rs`), which keeps how many model requests (prompts, steers,
  * follow-ups, compactions…) and tokens a paired device may spend on this computer's models per day, counts them per
  * local calendar day. Reservations and refunds are written before the core answers.
  *

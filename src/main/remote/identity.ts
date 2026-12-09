@@ -1,6 +1,6 @@
 /**
  * This computer's remote identity: its device id and static X25519 public key. The core keeps the file
- * (`remote-identity.json`, 0600) and the private key (`crates/core/src/remote/identity.rs`); main holds the public
+ * (`remote-identity.json`, 0600) and the private key (`crates/remote/src/remote/identity.rs`); main holds the public
  * part, read once at launch, because the device id is read synchronously everywhere (the tab holders, memory's
  * origin, reviews).
  */

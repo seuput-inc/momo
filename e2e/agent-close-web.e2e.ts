@@ -2,7 +2,7 @@
  * An agent closes a child tab a paired phone page owns (`momo_session_stop {close:true}`, src/main/agent-control
  * `#closeTab`): main releases it itself, because the page's `AGENT_CONTROL_VIEW` is dropped while it has no socket.
  * It does so for any tab whose page did not report unsaved edits in it (`FileEditReporter` → `FILE_EDIT_REPORT`, kept
- * by the core's web router, `crates/core/src/web/file_edits.rs`): a page that is offline, or has said nothing since
+ * by the core's web router, `crates/remote/src/web/file_edits.rs`): a page that is offline, or has said nothing since
  * this launch, is released at once with one close note; only a tab the page's latest report names as holding unsaved
  * Files edits stays. The built app runs on the fake omp and the fake Tailscale CLI; the phone is the app's real
  * `web.html` in Chromium behind the fake serve (e2e/fixture/phone-serve.ts), the agent is the fake omp's

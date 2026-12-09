@@ -214,8 +214,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"On Windows a worktree removal outlasts what stock leaves holding the folder as its working folder (omp 18's project broker for 3 s; omp 19's per-user daemon, started by the first session's omp, for as long as any omp is connected): an empty folder git already dropped is written down and removed by disk care later.",
 		files: [
-			"native/momo/crates/core/src/git/worktree.rs",
-			"native/momo/crates/core/src/git/left_behind.rs",
+			"native/momo/crates/base/src/git/worktree.rs",
+			"native/momo/crates/base/src/git/left_behind.rs",
 			"src/main/worktree-orphans.ts",
 		],
 		stock: [
@@ -249,9 +249,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "launch",
 		contract: "public",
 		summary: "Reads an isolated registered account's available chat models and capabilities.",
-		files: ["native/momo/crates/core/src/accounts/live.rs"],
+		files: ["native/momo/crates/agent/src/accounts/live.rs"],
 		stock: ["omp models refresh --json --no-extensions"],
-		tests: ["native/momo/crates/core/src/accounts/tests.rs"],
+		tests: ["native/momo/crates/agent/src/accounts/tests.rs"],
 	},
 	{
 		id: "Q01",
@@ -259,9 +259,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"JSONL framing of the stdio RPC and v2 chunk reassembly (`ready`, `negotiate_protocol`, `rpc_chunk`; 1 MiB frames, 64 MiB messages, base64, correlated responses), implemented by the Rust sidecar lane.",
-		files: ["native/momo/crates/core/src/sidecar/frames.rs", "native/momo/crates/core/src/sidecar/lane.rs"],
+		files: ["native/momo/crates/agentctl/src/sidecar/frames.rs", "native/momo/crates/agentctl/src/sidecar/lane.rs"],
 		stock: ["omp://rpc.md", "ready", "negotiate_protocol", "rpc_chunk"],
-		tests: ["native/momo/crates/core/src/sidecar/tests.rs"],
+		tests: ["native/momo/crates/agentctl/src/sidecar/tests.rs"],
 	},
 	{
 		id: "Q02",
@@ -281,9 +281,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Prompt, steer, follow-up, abort and queue commands; the sidecar lane turns a GUI queue id into stock's text plus lane.",
 		files: [
 			"src/shared/rpc-types.ts",
-			"native/momo/crates/core/src/agent/omp_adapter.rs",
-			"native/momo/crates/core/src/sidecar/chips.rs",
-			"native/momo/crates/core/src/sidecar/queue_commands.rs",
+			"native/momo/crates/agent/src/agent/omp_adapter.rs",
+			"native/momo/crates/agentctl/src/sidecar/chips.rs",
+			"native/momo/crates/agentctl/src/sidecar/queue_commands.rs",
 			"src/main/local/slash.ts",
 			"src/main/local/misc.ts",
 		],
@@ -298,7 +298,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"remove_queued_message",
 			"promote_queued_message",
 		],
-		tests: ["src/main/local/queue.test.ts", "native/momo/crates/core/src/agent/omp_adapter.rs"],
+		tests: ["src/main/local/queue.test.ts", "native/momo/crates/agent/src/agent/omp_adapter.rs"],
 	},
 	{
 		id: "Q04",
@@ -330,7 +330,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"src/shared/rpc-types.ts",
 			"src/main/local/sessions.ts",
 			"src/main/local/session-extras.ts",
-			"native/momo/crates/core/src/sidecar/lane.rs",
+			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 			"native/momo/crates/core/src/omp/rename.rs",
 		],
 		stock: [
@@ -381,7 +381,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Extension UI and host tools: set_ask_dialog, extension_ui_request/response (select, confirm, input, editor, ask), set_host_tools and the host_tool_call/cancel/update/result frames.",
-		files: ["native/momo/crates/core/src/sidecar/lane.rs", "src/shared/rpc-types.ts"],
+		files: ["native/momo/crates/agentctl/src/sidecar/lane.rs", "src/shared/rpc-types.ts"],
 		stock: [
 			"omp://rpc.md#extension_ui_request",
 			"set_ask_dialog",
@@ -423,7 +423,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Agent event consumption and relay: agent/turn/message/tool lifecycle, retry, compaction, goal, queue, notices, prompt_result, session_settled, available_commands_update, command_output, session_info_update, config_update. agent_end may reference streamed messages instead of carrying the transcript.",
 		files: [
-			"native/momo/crates/core/src/sidecar/lane.rs",
+			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 			"src/renderer/hooks/use-rpc-events.ts",
 			"src/main/remote/link-events.ts",
 			"src/shared/rpc-types.ts",
@@ -1665,7 +1665,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Advisor spend and advisories read from stock's advisor stats and journal, bounded by the cost of reading.",
 		files: [
 			"resources/gui-bridge/advisor-stats.ts",
-			"native/momo/crates/core/src/sidecar/mod.rs",
+			"native/momo/crates/agentctl/src/sidecar/mod.rs",
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: ["advisor.enabled", "advisor stats journal"],
@@ -1766,7 +1766,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/agent-control.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"src/main/local/agent-control.ts",
-			"native/momo/crates/core/src/agentctl/service/messages.rs",
+			"native/momo/crates/agentctl/src/agentctl/service/messages.rs",
 		],
 		stock: ["AgentSession.prompt", "PromptOptions.streamingBehavior aside", "PromptOptions.onPromptAdmitted"],
 		tests: ["src/main/bridge-agent-send-stock.test.ts", "src/main/agent-control/service.test.ts"],
@@ -1930,7 +1930,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"src/main/stock-helper.ts",
 			"resources/gui-bridge/stock-helper/host.ts",
 			"resources/gui-bridge/stock-helper/dispatch.ts",
-			"native/momo/crates/core/src/stock/mod.rs",
+			"native/momo/crates/services/src/stock/mod.rs",
 		],
 		stock: [
 			"OMP_PACKAGE_ROOT",
@@ -1947,8 +1947,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Lists and deletes stored sessions through stock's session-listing (`listAllSessions`, `listSessionsReadOnly`) and `FileSessionStorage.deleteSessionWithArtifacts`.",
 		files: [
 			"resources/gui-bridge/stock-helper/sessions.ts",
-			"native/momo/crates/core/src/sessions/activity.rs",
-			"native/momo/crates/core/src/sessions/title.rs",
+			"native/momo/crates/agentctl/src/sessions/activity.rs",
+			"native/momo/crates/agentctl/src/sessions/title.rs",
 		],
 		stock: [
 			"@oh-my-pi/pi-coding-agent/session/session-listing",
@@ -2199,6 +2199,30 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: ["src/main/stock-helper-folder.test.ts", "src/main/sidecar-backend.test.ts"],
 	},
 	{
+		id: "H16",
+		area: "helper",
+		contract: "internal",
+		summary:
+			"MCP changes without a session, for a tab on another backend: stock's `addMCPServer`, the sign-in (`findMcpServerForAuth` + `reauthorizeMcpServer`, the browser through `openPath`), the auth state a row shows (`lookupMcpOAuthCredential`, `hasMcpAuthorizationHeader`) and a live test with `MCPManager.prepareConfig` (refreshes an expired token) and the MCP client.",
+		files: ["resources/gui-bridge/stock-helper/mcp.ts", "src/main/local/agent-host.ts"],
+		stock: [
+			"@oh-my-pi/pi-utils",
+			"@oh-my-pi/pi-coding-agent/sdk",
+			"@oh-my-pi/pi-coding-agent/config/settings",
+			"@oh-my-pi/pi-coding-agent/mcp/client",
+			"@oh-my-pi/pi-coding-agent/mcp/config-writer",
+			"@oh-my-pi/pi-coding-agent/mcp/manager",
+			"@oh-my-pi/pi-coding-agent/mcp/oauth-credentials",
+			"@oh-my-pi/pi-coding-agent/mcp/oauth-reauth",
+			"@oh-my-pi/pi-coding-agent/mcp/settings",
+			"@oh-my-pi/pi-coding-agent/utils/open",
+			"discoverAuthStorage",
+			"reauthorizeMcpServer",
+			"MCPManager.prepareConfig",
+		],
+		tests: ["src/main/stock-helper-mcp-stock.test.ts", "src/main/local/agent-host.test.ts"],
+	},
+	{
 		id: "U01",
 		area: "settings",
 		contract: "internal",
@@ -2320,12 +2344,12 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Direct edits of the global config.yml / config.yaml, keeping dotted keys as nested YAML; the power-settings migration resets those keys. Isolated accounts add Bedrock to stock’s effective disabledProviders on each launch unless the profile registered it.",
 		files: [
-			"native/momo/crates/core/src/prefs/powers.rs",
+			"native/momo/crates/agent/src/prefs/powers.rs",
 			"resources/gui-bridge/settings.ts",
-			"native/momo/crates/core/src/accounts/omp_policy.rs",
-			"native/momo/crates/core/src/agent/omp_adapter.rs",
-			"native/momo/crates/core/src/accounts/live.rs",
-			"native/momo/crates/core/src/sidecar/lane.rs",
+			"native/momo/crates/agent/src/accounts/omp_policy.rs",
+			"native/momo/crates/agent/src/agent/omp_adapter.rs",
+			"native/momo/crates/agent/src/accounts/live.rs",
+			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 		],
 		stock: [
 			"config.yml",
@@ -2338,8 +2362,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		tests: [
 			"src/main/agent-power-migration.test.ts",
-			"native/momo/crates/core/src/prefs/powers.rs",
-			"native/momo/crates/core/src/accounts/omp_policy.rs",
+			"native/momo/crates/agent/src/prefs/powers.rs",
+			"native/momo/crates/agent/src/accounts/omp_policy.rs",
 			"src/main/sidecar.test.ts",
 		],
 	},
@@ -2364,10 +2388,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Session JSONL files: title slot, session header and message, model_change, custom and title_change entries; Momo's own legacy `kind:chat` is not stock.",
 		files: [
-			"native/momo/crates/core/src/sessions/rules.rs",
-			"native/momo/crates/core/src/wsl_copy/wire.rs",
-			"native/momo/crates/core/src/sidecar/lane.rs",
-			"native/momo/crates/core/src/agent/ipc.rs",
+			"native/momo/crates/base/src/sessions/rules.rs",
+			"native/momo/crates/agentctl/src/wsl_copy/wire.rs",
+			"native/momo/crates/agentctl/src/sidecar/lane.rs",
+			"native/momo/crates/agent/src/agent/ipc.rs",
 			"src/main/session-index.ts",
 			"resources/gui-bridge/stock-helper/sessions.ts",
 			"resources/gui-bridge/wsl/checkpoint.ts",
@@ -2378,7 +2402,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"src/main/session-index-activity.test.ts",
 			"src/main/session-index-first-prompt.test.ts",
 			"scripts/wsl-checkpoint.test.ts",
-			"native/momo/crates/core/src/wsl_copy/tests.rs",
+			"native/momo/crates/agentctl/src/wsl_copy/tests.rs",
 		],
 	},
 	{
@@ -2387,9 +2411,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Fixed session discovery: `<project>/<session>.jsonl` and subagents up to three path segments, hidden lock and staging files excluded.",
-		files: ["native/momo/crates/core/src/sessions/rules.rs", "native/momo/crates/core/src/sessions/watch.rs"],
+		files: ["native/momo/crates/base/src/sessions/rules.rs", "native/momo/crates/agentctl/src/sessions/watch.rs"],
 		stock: ["session directory layout depth", "hidden lock and staging files"],
-		tests: ["native/momo/crates/core/src/sessions/captured.json"],
+		tests: ["native/momo/crates/agentctl/src/sessions/captured.json"],
 	},
 	{
 		id: "F06",
@@ -2720,7 +2744,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		},
 		summary:
 			"Copy of stock glab's non-interactive environment (`utils/gitlab.ts` `GLAB_SPEC`) and of `assertGitlabHostTrustedForEnvToken`, whose glab config hosts are read from `glab auth status`.",
-		files: ["src/main/local/git/exec.ts", "native/momo/crates/core/src/glab/mod.rs"],
+		files: ["src/main/local/git/exec.ts", "native/momo/crates/base/src/glab/mod.rs"],
 		stock: ["@oh-my-pi/pi-coding-agent/utils/gitlab", "@oh-my-pi/pi-coding-agent/tools/glab-mr"],
 		tests: [],
 	},

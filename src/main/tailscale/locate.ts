@@ -1,6 +1,6 @@
 /**
  * Finding the Tailscale CLI and telling which Tailscale it belongs to. The lookup is the core process's
- * (`native/momo/crates/core/src/tailscale/locate.rs`); this file is its client. Main names the platform whose
+ * (`native/momo/crates/base/src/tailscale/locate.rs`); this file is its client. Main names the platform whose
  * rules apply and hands over what only it knows: the override (env `MOMO_TAILSCALE`, which never falls through to
  * another install), the pref `mobileWeb.tailscaleBin`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, and the login
  * shell's PATH.
