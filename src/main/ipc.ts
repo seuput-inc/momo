@@ -26,7 +26,6 @@ import {
 } from "../../resources/gui-bridge/prompt-origin-contracts";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
 import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
-import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
 	AGENT_CONTROL_PREF,
@@ -78,11 +77,9 @@ import type {
 	IpcFsUploadToHostPayload,
 	IpcFsUploadToHostResult,
 	IpcGetLaunchProfilePayload,
-	IpcGetSessionOwnerPayload,
 	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
-	IpcNotifyTestResult,
 	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
 	IpcPrefsSetPayload,
@@ -93,7 +90,6 @@ import type {
 	IpcSessionHandOffResult,
 	IpcSessionLinksPayload,
 	IpcSessionOpenNewWindowPayload,
-	IpcSessionOwner,
 	IpcSessionsArtworkPayload,
 	IpcSessionsDeletePayload,
 	IpcSessionsHandOffPayload,
@@ -104,9 +100,7 @@ import type {
 	IpcSessionsRenamePayload,
 	IpcSessionsSearchPayload,
 	IpcSessionsTargetsPayload,
-	IpcSetActiveTabPayload,
 	IpcSetTabBackendPayload,
-	IpcSetTabViewPayload,
 	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
 	IpcStatsFetchPayload,
@@ -263,7 +257,7 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "./session-targets";
-import { publishLanguage } from "./shell-host/electron/index";
+import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
 import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
@@ -318,7 +312,7 @@ import {
 	statWorkspacePath,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
-import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
+import { readLiveLifecycleSettings, type WorktreeLifecycle, type WorktreePrompts } from "./worktree-lifecycle";
 import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -329,7 +323,6 @@ function agentCaller(win: ClientWindow): IpcCaller {
 export interface IpcDeps {
 	/** The backend a fresh worker tab would start on (`freshWorkerBackend`), for the control tools' pre-flight check. */
 	workerBackend?: (route?: WorkerRoute) => IpcAgentBackendId | undefined;
-	openPageExternal(url: string): Promise<void>;
 	/** "Remove Momo from this computer": asks the running-work guard, removes the launchers, starts the app's removal. */
 	removeFromComputer(): Promise<IpcRemoveFromComputerResult | null>;
 	admitNotification: AdmitNotification;
@@ -591,11 +584,6 @@ const liveNotifications = new Set<Notification>();
 const notifyBatchedWindows = new Set<number>();
 /** Options of a banner the shell closes once the person looks at its tab (`notification.closeTab`, notification.rs). */
 type TabBannerOptions = Electron.NotificationConstructorOptions & { tab?: string };
-/**
- * The system refused the last banner (Windows reports `failed`; macOS reports nothing, Electron has no read of its
- * permission): the next notify answers `blocked`, and the window says so once.
- */
-let bannersFailing = false;
 
 /**
  * One OS notification; one about a tab switches to it on click. A lone banner about a tab is the shell's to close once
@@ -607,12 +595,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 	const options: TabBannerOptions = { title: notice.title, body: notice.body };
 	if (win && tabId && !info?.summary) options.tab = tabId;
 	const notification = new Notification(options);
-	notification.on("failed", () => {
-		bannersFailing = true;
-	});
-	notification.on("show", () => {
-		bannersFailing = false;
-	});
 	if (win && tabId) {
 		// Held until clicked or dismissed: a collected Notification drops its click.
 		liveNotifications.add(notification);
@@ -738,7 +720,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
 				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
-				profiles: (call: CoreIpcPortCall) => handlers.profiles(callerFromPort(call), call.args?.[0]),
+				// The core refused every caller but this computer's own window and checked the request (`ipc_profiles`).
+				profiles: (call: CoreIpcPortCall) =>
+					handlers.profiles(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.profiles>[1]),
 			}),
 		(senderId, tabId) => {
 			const win = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId);
@@ -3289,26 +3273,36 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				payload?.background ? { ...payload, background: undefined } : payload,
 			);
 		},
-		// Release a tab's sidecar. The window falls back to its initial no-tab
-		// state when its last tab closes (welcome screen; handlers tolerate null).
-		// A tab owning a `worktree.onStart` worktree first re-reads `worktree.onExit`
-		// from its live session (stock reads it at shutdown); the pool's release
-		// then hands the exit to worktree-lifecycle.ts.
-		close: async (call: CoreIpcPortCall) => {
+		// `tab:close` is the core pool's (`crates/core/src/ipc/tabs.rs`): a viewer window's close and every refusal end
+		// there, and so does the release. The owner's close asks here first for what only main holds: a tab owning a
+		// `worktree.onStart` worktree re-reads `worktree.onExit` from its live session (stock reads it at shutdown; the
+		// pool's release then hands the exit to worktree-lifecycle.ts), and a paired host closes its own tab first (an
+		// automatic close's turn, or `rejectIfBusy`'s idle close: then `"hostClosed"`, the mirror's busy state no longer
+		// refuses). False refuses the close.
+		prepareClose: async (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
+			const win = callerFromPort(call).win;
+			const { tabId, expectedTurn, rejectIfBusy } = (call.args?.[0] ?? {}) as Partial<IpcCloseTabPayload>;
+			const pool = deps.sidecarPool;
+			const sidecar = win && typeof tabId === "string" ? pool.sidecarForTab(win, tabId) : null;
+			if (!win || !sidecar || typeof tabId !== "string") return false;
+			if (!pool.isHostedView(tabId)) {
+				await deps.worktreeLifecycle.refreshExitPolicy(tabId, () => readLiveLifecycleSettings(sidecar));
+			}
+			if (expectedTurn !== undefined) {
+				if (!sidecar.closeHostTurn) return true;
+				if (!pool.canReleaseTab(tabId, expectedTurn)) return false;
+				if (!(await sidecar.closeHostTurn(expectedTurn.host ?? null))) return false;
+				return pool.sidecarForTab(win, tabId) === sidecar;
+			}
+			if (rejectIfBusy !== true || !sidecar.closeHostIfIdle) return true;
+			if (!(await sidecar.closeHostIfIdle())) return false;
+			return pool.sidecarForTab(win, tabId) === sidecar && "hostClosed";
+		},
+		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
+		closed: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcCloseTabPayload;
-			const win = caller.win;
-			if (!win || typeof payload?.tabId !== "string") return false;
-			return closeWindowTab(
-				tabRelease,
-				win,
-				payload.tabId,
-				caller.sender.id,
-				undefined,
-				payload.expectedTurn,
-				undefined,
-				payload.rejectIfBusy === true,
-			);
+			const tabId = (call.args?.[0] as { tabId?: unknown } | undefined)?.tabId;
+			if (typeof tabId === "string") closeTabTerminals(caller.sender.id, tabId);
 		},
 		// A window's answer to an agent's close it was asked to make (`AgentControlViewEvent.closeId`).
 		agentCloseAnswer: (call: CoreIpcPortCall) => {
@@ -3317,24 +3311,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (!caller.win || !answer) return;
 			agentControl.answerClose(caller.win, answer);
 		},
-		// Move full event forwarding to the window's active tab (listeners move,
-		// never duplicate). The renderer calls this before hydrateSession().
-		setActive: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcSetActiveTabPayload;
-			const win = caller.win;
-			if (!win || typeof payload?.tabId !== "string") return false;
-			const switched = deps.sidecarPool.setActiveTab(win, payload.tabId);
-			if (switched) lookedAt(caller, [payload.tabId]);
-			return switched;
+		// `tab:set-active` and `tab:set-view` are the core pool's (`crates/core/src/ipc/tabs.rs`); once it shows the tabs,
+		// it asks here whether the person looks at that window (focus, page visibility): then they have seen them.
+		lookedAt: (call: CoreIpcPortCall) => {
+			const payload = call.args?.[0] as { tabIds?: unknown } | undefined;
+			const tabIds = Array.isArray(payload?.tabIds)
+				? payload.tabIds.filter((id): id is string => typeof id === "string")
+				: [];
+			lookedAt(callerFromPort(call), tabIds);
 		},
-		setBackend: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
+		// `tab:set-backend` is checked by the core pool (`crates/core/src/ipc/tabs.rs`): the payload, a tab the window does
+		// not show, a no-op, a turn in flight. Only a real switch comes here: the sidecar's history snapshot, the pool's
+		// switch that reopens it, and the wait for it to settle (or the rollback).
+		switchSidecar: (call: CoreIpcPortCall) => {
+			const win = callerFromPort(call).win;
 			const payload = call.args?.[0] as IpcSetTabBackendPayload;
-			const win = caller.win;
-			const backend = parseIpcAgentBackendId(payload?.backend);
-			if (!win || typeof payload?.tabId !== "string" || !backend) return false;
-			return applyTabBackend(win, payload.tabId, backend, deps.sidecarPool);
+			return win ? applyTabBackend(win, payload.tabId, payload.backend, deps.sidecarPool) : false;
 		},
 		setSelection: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -3344,39 +3336,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				resolveAccountSelection: ref => deps.accountsBridge.resolveAccountSelection(ref),
 			});
 		},
-		setView: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcSetTabViewPayload;
-			const win = caller.win;
-			if (!win || typeof payload?.focusedTabId !== "string" || !Array.isArray(payload.visibleTabIds)) return false;
-			const shown = deps.sidecarPool.setTabView(
-				win,
-				payload.focusedTabId,
-				payload.visibleTabIds,
-				payload.split,
-				payload.rememberedSplits,
-			);
-			if (shown) lookedAt(caller, payload.visibleTabIds);
-			return shown;
-		},
-		// `tab:seen-since-run` and `tab:reorder` are answered by the core's pool itself (`crates/core/src/ipc/tabs.rs`).
-		// Boot reconciliation: the window's tabs in acquisition order (the initial
-		// sidecar is tab 0 — main minted its tabId at acquire).
-		getAll: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? deps.sidecarPool.tabsForWindow(win) : [];
-		},
-		// F-OWN: which tab/window owns a session file, if any. The renderer
-		// belt-guards (open tab / open-in-new-window rows) consult this before
-		// attempting an attach.
-		getSessionOwner: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcGetSessionOwnerPayload;
-			if (typeof payload?.sessionPath !== "string") return null;
-			const device = deviceOf(payload.device);
-			const owner = deps.sidecarPool.sessionOwner(payload.sessionPath, device);
-			if (owner || device) return owner;
-			const held = hostedSessions().some(session => session.sessionPath === payload.sessionPath);
-			return held ? ({ tabId: "", winId: 0, hosted: true } satisfies IpcSessionOwner) : null;
+		// `tab:seen-since-run`, `tab:reorder`, `tab:get-all` and `tab:get-session-owner` are answered by the core's pool
+		// itself (`crates/core/src/ipc/tabs.rs`). F-OWN's hosted half stays here: whether a paired device's tab on this
+		// computer runs a file no tab of the pool owns (the core asks only for this computer's own files).
+		hostedHolds: (call: CoreIpcPortCall) => {
+			const payload = call.args?.[0] as { sessionPath?: unknown } | undefined;
+			const path = payload?.sessionPath;
+			return typeof path === "string" && hostedSessions().some(session => session.sessionPath === path);
 		},
 		openBotChat: (call: CoreIpcPortCall) => {
 			const win = callerFromPort(call).browserWindow;
@@ -3487,8 +3453,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		lastTurn: tabId => ({ cwd: sidecarPool.sidecarOf(tabId)?.cwd, reply: lastReplies.get(tabId) }),
 	});
 
-	// All system, editor, and app-quit/remove channels route directly from tauri-shell to momo-core
-	// (`crates/agent/src/procs/ipc.rs`).
+	// The system and app-quit/remove channels route directly from tauri-shell to momo-core
+	// (`crates/agent/src/procs/ipc.rs`); `system:open-external` is the shell's own (`tauri-shell/src/external_open.rs`).
 	bindCorePort("procs.systemIpcPort", {
 		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
 		// `window.close()`: closing the focused window only hides the rest of the
@@ -3501,10 +3467,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				throw new Error("Remove Momo from this computer runs on that computer's own window");
 			return deps.removeFromComputer();
 		},
-		openExternal: async (call: CoreIpcPortCall) => {
-			const url = call.args?.[0];
-			if (typeof url === "string") await deps.openPageExternal(url);
-		},
 		notify: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const args = call.args ?? [];
@@ -3513,7 +3475,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
 				// No banner can show at all; the window says so once and plays its sound.
 				if (!Notification.isSupported()) return "blocked";
-				const failing = bannersFailing;
+				// The system refused the last banner (the shell's `app.bannersFailing`): the window says so once.
+				const failing = await bannersFailing();
 				// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
 				if (!(await notifyHandler(caller, payload))) return "dropped";
 				if (failing) return "blocked";
@@ -3543,29 +3506,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (!("path" in local)) return local;
 			shell.showItemInFolder(local.path);
 			return { ok: true };
-		},
-		// Settings › General's test banner. Windows reports a refused banner (`failed`); macOS reports nothing and Electron
-		// cannot read its permission there, so no word within the wait reads as shown and the page points at the settings.
-		notifyTest: (): IpcNotifyTestResult | Promise<IpcNotifyTestResult> => {
-			if (!Notification.isSupported()) return "unsupported";
-			const notification = new Notification({ title: mainT("push.test.title"), body: mainT("push.test.body") });
-			const { promise, resolve } = Promise.withResolvers<IpcNotifyTestResult>();
-			// Held until it answers: a collected Notification drops its events.
-			liveNotifications.add(notification);
-			const timer = setTimeout(() => resolve("shown"), 1500);
-			notification.once("show", () => {
-				bannersFailing = false;
-				resolve("shown");
-			});
-			notification.once("failed", () => {
-				bannersFailing = true;
-				resolve("failed");
-			});
-			notification.show();
-			return promise.finally(() => {
-				clearTimeout(timer);
-				liveNotifications.delete(notification);
-			});
 		},
 	});
 	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/remote/src/web/ipc.rs`).
@@ -4512,7 +4452,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// ========================================================================
 	// Remote devices — this computer as a host, and the hosts it is paired with.
 	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
-	// and `remote:accounts` are answered there on the host's link, the rest ask main here.
+	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
+	// (`devices/naming.rs`, answered with `getState` here), the sidebar's device order is the core's alone
+	// (`devices/section_order.rs`), the rest ask main here.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -4523,14 +4465,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const argOf = (call: RemotePortCall): unknown => (call.hasArg ? call.arg : undefined);
 	bindCorePort("remote.ipcPort", {
 		getState: () => remoteDevices.state(),
-		setDeviceSectionOrder: (call: RemotePortCall) => remoteDevices.setDeviceSectionOrder(argOf(call)),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
-		setDeviceName: (call: RemotePortCall) => remoteDevices.setDeviceName(argOf(call)),
 		revokePeer: (call: RemotePortCall) => remoteDevices.revokePeer(argOf(call)),
 		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
 		setPeerLimits: (call: RemotePortCall) => remoteDevices.setPeerLimits(argOf(call)),
-		renameHost: (call: RemotePortCall) => remoteDevices.renameHost(argOf(call)),
-		renamePeer: (call: RemotePortCall) => remoteDevices.renamePeer(argOf(call)),
 		watchTailnet: (call: RemotePortCall) => {
 			const id = typeof call.window === "number" ? call.window : 0;
 			const on = argOf(call);
@@ -4551,7 +4489,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		connect: (call: RemotePortCall) => remoteDevices.connect(argOf(call)),
 		tailscaleAction: (call: RemotePortCall) => remoteDevices.tailscaleAction(argOf(call)),
-		dismissForgotten: () => remoteDevices.dismissForgotten(),
 		removeHost: (call: RemotePortCall) => remoteDevices.removeHost(argOf(call)),
 	});
 

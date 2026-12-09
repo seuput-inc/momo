@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::client::Client;
 use super::tab::LinkError;
-use super::{INSTANCES, text};
+use super::{Devices, INSTANCES, text};
 use crate::server::Fault;
 
 /// `remote:accounts`' deadline on the host (`pairedAccounts`: a sign-in or a model probe can take a while).
@@ -40,22 +40,53 @@ fn find(device: &str) -> Found {
         }
     }
     for devices in &instances {
-        let record = devices.hosts.relock().get(device);
-        if let Some(record) = record {
-            return Found::Offline(text(&record, "name").unwrap_or_default());
+        if let Found::Offline(name) = find_in(devices, device) {
+            return Found::Offline(name);
         }
     }
     Found::Unknown
 }
 
-/// `method` on host `device`; `timeout_ms` None: the client's default deadline.
+/// Host `device` as instance `devices` knows it.
+fn find_in(devices: &Devices, device: &str) -> Found {
+    let client = devices.inner().clients.get(device).cloned();
+    if let Some(client) = client {
+        return Found::Client(client, Arc::clone(&devices.known_codes));
+    }
+    match devices.hosts.relock().get(device) {
+        Some(record) => Found::Offline(text(&record, "name").unwrap_or_default()),
+        None => Found::Unknown,
+    }
+}
+
+/// `method` on host `device` of whichever instance holds it; `timeout_ms` None: the client's default deadline.
 pub async fn request(
     device: &str,
     method: &str,
     params: Value,
     timeout_ms: Option<u64>,
 ) -> Result<Value, Fault> {
-    let (client, known) = match find(device) {
+    on(find(device), method, params, timeout_ms).await
+}
+
+/// `method` on host `device` of instance `devices`.
+pub async fn request_in(
+    devices: &Devices,
+    device: &str,
+    method: &str,
+    params: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Fault> {
+    on(find_in(devices, device), method, params, timeout_ms).await
+}
+
+async fn on(
+    found: Found,
+    method: &str,
+    params: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Fault> {
+    let (client, known) = match found {
         Found::Client(client, known) => (client, known),
         Found::Offline(name) => {
             return Err(Fault::new("remote_offline", format!("{name} is offline")));

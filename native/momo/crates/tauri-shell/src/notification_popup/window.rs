@@ -150,10 +150,22 @@ pub(crate) fn show_native(id: u64, title: String, body: String) {
         return;
     }
     ui::run(move || {
-        if !show(&spec) {
-            banner(&spec);
-        }
+        show(&spec);
     });
+}
+
+/// `system:notify-test`: Settings › General's test banner, in the shell's UI language, through the route every
+/// notification takes. Blocks its thread up to `TEST_WAIT_MS`.
+pub(crate) fn notify_test() -> &'static str {
+    let lang = tray::language();
+    let id = crate::native_sink::native_id();
+    super::notify_test(id, || {
+        show_native(
+            id,
+            text(lang, "push.test.title").to_owned(),
+            text(lang, "push.test.body").to_owned(),
+        );
+    })
 }
 
 /// What a shell-originated notification opens when clicked (`show_native_opening`), by id: dropped at its click, close
@@ -176,8 +188,10 @@ pub(crate) fn show_native_opening(id: u64, title: String, body: String, url: &'s
     show_native(id, title, body);
 }
 
-/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open.
+/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open, and
+/// a show or failure decides `banners_failing`.
 fn emit(id: u64, name: &'static str, reason: Option<String>) {
+    super::heard(id, name);
     if matches!(name, "click" | "close" | "failed") {
         let opened = {
             let mut opens = opens();
@@ -210,18 +224,13 @@ fn open(url: &'static str) {
     }
     #[cfg(not(test))]
     ui::run(move || {
-        #[cfg(windows)]
-        use shell_core::sys::shellops::open_external;
-        #[cfg(target_os = "macos")]
-        use shell_core::sys_mac::shellops::open_external;
-        if let Err(error) = open_external(url) {
+        if let Err(error) = crate::external_open::open(url) {
             log("shell.open_external_failed", json!({"error": error}));
         }
     });
 }
 
-/// `notification::banner` whose events go through this module's `emit`, so a banner's click opens what it should too.
-/// UI thread.
+/// The OS banner, its events through this module's `emit`, so a banner's click opens what it should too. UI thread.
 fn banner(spec: &ToastSpec) {
     #[cfg(windows)]
     use shell_core::sys::toast as native;
@@ -247,7 +256,7 @@ fn mute_path() -> PathBuf {
     crate::runtime().user_data.join("notification-mute.json")
 }
 
-/// `notification::Popup` for this shell, and the mute a previous run left.
+/// The mute a previous run left.
 pub fn install() {
     if let Some(until) = std::fs::read_to_string(mute_path())
         .ok()
@@ -256,7 +265,6 @@ pub fn install() {
     {
         MUTE_UNTIL.store(until, Ordering::Relaxed);
     }
-    notification::set_popup(notification::Popup { show, close });
 }
 
 /// Whether the gear's mute holds now (also read by `app.admitNotification`). Any thread.
@@ -304,25 +312,30 @@ fn gate() -> Result<(), String> {
     Ok(())
 }
 
-/// Takes `spec` unless it belongs to the OS banner.
-fn show(spec: &ToastSpec) -> bool {
+/// `notification.show`: the popup's, or the OS banner through this module's `banner`, so every show and failure
+/// passes `emit`. UI thread.
+pub(crate) fn show(spec: &ToastSpec) {
     let (route, reason) = super::route(host(), muted(), gate);
     log(
         "notification.route",
         json!({"id": spec.id, "route": route.name(), "reason": reason}),
     );
     match route {
-        Route::Banner => return false,
+        Route::Banner => {
+            banner(spec);
+            return;
+        }
         Route::Muted => {
             emit(spec.id, "close", Some("muted".to_owned()));
-            return true;
+            return;
         }
         Route::Popup | Route::Hidden => {}
     }
     with(|state| state.hidden = route == Route::Hidden);
     if let Err(error) = ensure_window() {
         log("notification.popup.failed", json!({"error": error}));
-        return false;
+        banner(spec);
+        return;
     }
     if with(|state| state.ready) {
         admit(spec);
@@ -330,11 +343,10 @@ fn show(spec: &ToastSpec) -> bool {
         with(|state| state.early.push((spec.clone(), Instant::now())));
         ui::post_delayed(READY_MS as i64 + 50, give_up_waiting);
     }
-    true
 }
 
 /// Removes notification `id` if the popup holds it.
-fn close(id: u64) -> bool {
+pub(crate) fn close(id: u64) -> bool {
     let (removed, waited) = with(|state| {
         let before = state.early.len();
         state.early.retain(|(spec, _)| spec.id != id);

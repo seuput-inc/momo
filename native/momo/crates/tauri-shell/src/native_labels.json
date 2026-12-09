@@ -426,5 +426,13 @@
 	"folderAccess.body": {
 		"en": "Sessions read your Documents, Desktop or Downloads, so macOS asks for Momo each time. Click to turn on Full Disk Access for Momo and stop the dialogs.",
 		"ko": "세션이 문서·데스크탑·다운로드 폴더를 읽을 때마다 macOS가 Momo 이름으로 물어봐요. 눌러서 Momo에 전체 디스크 접근 권한을 켜면 더 이상 묻지 않아요."
+	},
+	"push.test.title": {
+		"en": "Momo",
+		"ko": "Momo"
+	},
+	"push.test.body": {
+		"en": "Test notification",
+		"ko": "테스트 알림"
 	}
 }
