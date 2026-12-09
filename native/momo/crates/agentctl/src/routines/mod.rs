@@ -154,7 +154,7 @@ pub fn register(registry: &mut Registry) {
             None => github::State::restore(params.mark.as_ref()),
         };
         // A trigger's read is never the person's own: it waits behind the GitHub gate (`gh/gate.rs`).
-        let gh = Gh::paced(params.gh, call.scope, true);
+        let gh = Gh::paced(params.gh, call.scope, true).await;
         let api = GhApi {
             gh: &gh,
             home: &params.home,

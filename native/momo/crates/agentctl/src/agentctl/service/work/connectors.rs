@@ -296,7 +296,7 @@ impl AgentControl {
                 let runner: Option<Runner> =
                     serde_json::from_value(credential["runner"].clone()).ok();
                 let home = credential["home"].as_str().unwrap_or_default();
-                let gh = Gh::new(runner, Scope::detached());
+                let gh = Gh::new(runner, Scope::detached()).await;
                 connectors::post_github(&gh, home, repo, *number, &body).await
             }
             Target::Linear { issue, .. } => {

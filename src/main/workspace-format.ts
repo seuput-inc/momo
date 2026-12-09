@@ -13,7 +13,7 @@ import {
 	type IpcFsFormatResult,
 } from "../shared/ipc-types";
 import { CoreError, core } from "./core/process";
-import { runnerEnv } from "./local/git/exec";
+import { ownEnv } from "./local/git/exec";
 import { resolveWithin } from "./workspace-fs";
 
 const CORE_FAILURES: Record<string, IpcFsFormatFailure> = {
@@ -120,7 +120,7 @@ export async function formatWorkspace(
 					root,
 					resolved: file,
 					digest: parsed.digest,
-					env: await runnerEnv({}),
+					env: ownEnv(),
 					maxBytes: FS_WRITE_MAX_BYTES,
 				},
 				Buffer.from(parsed.content, "utf8"),

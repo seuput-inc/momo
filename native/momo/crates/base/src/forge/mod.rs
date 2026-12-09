@@ -1099,7 +1099,10 @@ impl Repo {
                 provider: remote.provider(),
                 credential: credential(&remote, env),
             },
-            glab: glab.map(|runner| crate::glab::Glab::new(runner, scope, root.to_owned())),
+            glab: match glab {
+                Some(runner) => Some(crate::glab::Glab::new(runner, scope, root.to_owned()).await),
+                None => None,
+            },
             remote,
         }
     }
@@ -1268,7 +1271,7 @@ pub async fn is_gitea(remote: &Remote, env: &Env) -> bool {
 /// The project glab finds for the checkout (`glab repo view`), as a GitLab remote. Never while a GitLab token sits in
 /// glab's environment: glab would send it to whatever host the remote names (glab's own rule, `glab/mod.rs`).
 pub async fn glab_project(glab: Option<Runner>, scope: Scope, root: &str) -> Option<Remote> {
-    let runner = glab?;
+    let runner = glab?.resolved().await;
     let env = Env::of(Some(&runner));
     if crate::glab::TOKEN_VARIABLES
         .iter()
@@ -1276,7 +1279,7 @@ pub async fn glab_project(glab: Option<Runner>, scope: Scope, root: &str) -> Opt
     {
         return None;
     }
-    let glab = crate::glab::Glab::new(runner, scope, root.to_owned());
+    let glab = crate::glab::Glab::new(runner, scope, root.to_owned()).await;
     let project = glab.checkout_project().await?;
     let (host, path) = project.split_once('/')?;
     Some(Remote::Gitlab {
