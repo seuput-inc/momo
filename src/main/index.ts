@@ -2720,10 +2720,11 @@ const appStartup = app.whenReady().then(async () => {
 	logWatcher = new LogWatcher();
 
 	// Settings › General › Window: the shell decides what closing the last window does (tauri-shell/src/last_close.rs)
-	// from these prefs as stored, pushed now and on every change; it records its one-time tray notice itself.
-	const publishCloseToTray = serveCloseToTray({
-		read: () => ({ closeToTray: prefs.get(CLOSE_TO_TRAY_PREF), noticeShown: prefs.get(CLOSE_TO_TRAY_NOTICE_PREF) }),
-	});
+	// from these prefs, read from the core at its start and pushed here on every change.
+	const publishCloseToTray = serveCloseToTray(() => ({
+		closeToTray: prefs.get(CLOSE_TO_TRAY_PREF),
+		noticeShown: prefs.get(CLOSE_TO_TRAY_NOTICE_PREF),
+	}));
 	// This computer stays awake while any of its own tabs runs a turn.
 	const workAwake = new KeepAwakePolicy({
 		blocker: keepAwakeBlocker("work"),

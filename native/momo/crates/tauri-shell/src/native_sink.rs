@@ -285,7 +285,7 @@ fn restart_dialog(lang: crate::labels::Lang, working: &str, total: &str) -> Valu
 }
 
 /// `closeToTrayNoticeShown` (`src/shared/desktop-prefs.ts` `CLOSE_TO_TRAY_NOTICE_PREF`).
-const CLOSE_TO_TRAY_NOTICE_PREF: &str = "closeToTrayNoticeShown";
+pub(crate) const CLOSE_TO_TRAY_NOTICE_PREF: &str = "closeToTrayNoticeShown";
 
 /// Native `app.closeToTrayNoticeShown` handler (was main's `prefs.set(CLOSE_TO_TRAY_NOTICE_PREF, true)`,
 /// `serveCloseToTray`): the core stores it (`prefs.update` on `<userData>/prefs.json`) and tells main's open prefs
@@ -1705,18 +1705,6 @@ mod node_owned {
             "session.ts: will-download listeners and their DownloadItems",
         ),
         (
-            "store.saveFailed",
-            Event,
-            All,
-            "disk-full.ts and core-saves.ts: the waiting saves",
-        ),
-        (
-            "store.saved",
-            Event,
-            All,
-            "disk-full.ts and core-saves.ts: the waiting saves",
-        ),
-        (
             "theme.changed",
             Event,
             All,
@@ -1895,7 +1883,7 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 11);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 21);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 19);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
