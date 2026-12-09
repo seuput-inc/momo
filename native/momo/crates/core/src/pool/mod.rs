@@ -207,6 +207,62 @@ fn close(id: u64) {
     POOLS.with(|pools| pools.borrow_mut().remove(&id));
 }
 
+/// The pool main's `SidecarPool` opened (one per main; the latest when a test opened several), on the hub thread.
+fn main_pool() -> Option<Ctx> {
+    POOLS.with(|pools| {
+        pools
+            .borrow()
+            .iter()
+            .max_by_key(|(id, _)| **id)
+            .map(|(_, ctx)| ctx.clone())
+    })
+}
+
+/// Runs `work` on the hub thread against pool `id` (main's when `None`; `None` while there is none) and hands its
+/// answer back.
+async fn on_pool<T: Send + 'static>(
+    id: Option<u64>,
+    work: impl FnOnce(Option<Ctx>) -> std::pin::Pin<Box<dyn Future<Output = T>>> + Send + 'static,
+) -> Result<T, Fault> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    crate::hub::post(move || {
+        let task = work(id.map_or_else(main_pool, ctx_of));
+        crate::hub::spawn(async move {
+            let _ = tx.send(task.await);
+        });
+    });
+    rx.await
+        .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
+}
+
+/// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun` over `tabs.ipcPort`): the tabs a person
+/// looked at after their last run ended. No pool yet: none.
+pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {
+    on_pool(id, |ctx| {
+        Box::pin(async move { ctx.map_or_else(|| json!([]), |ctx| json!(ctx.seen_since_run())) })
+    })
+    .await
+}
+
+/// `tab:reorder` served by the core itself (was main's `reorderWindowTabs` over `tabs.ipcPort`): window `win`'s tabs
+/// in `order`, false unless it names exactly that window's tabs once each. The saved layout follows through main's
+/// `onWindowTabsChanged` hook, as before.
+pub(crate) async fn ipc_reorder_window_tabs(
+    id: Option<u64>,
+    win: i64,
+    order: Vec<String>,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => ctx.reorder_window_tabs(win, &order).await,
+                None => Ok(false),
+            }
+        })
+    })
+    .await?
+}
+
 fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     let Some(ctx) = POOLS.with(|pools| pools.borrow().get(&id).cloned()) else {
         return Outcome::fault("no_instance", format!("No pool {id}"));

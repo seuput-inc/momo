@@ -3364,15 +3364,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (shown) lookedAt(caller, payload.visibleTabIds);
 			return shown;
 		},
-		seenSinceRun: () => deps.sidecarPool.seenSinceRun(),
-		reorder: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { tabIds?: unknown } | undefined;
-			const win = caller.win;
-			const tabIds = payload?.tabIds;
-			if (!win || !Array.isArray(tabIds) || !tabIds.every(id => typeof id === "string")) return false;
-			return deps.sidecarPool.reorderWindowTabs(win, tabIds);
-		},
+		// `tab:seen-since-run` and `tab:reorder` are answered by the core's pool itself (`crates/core/src/ipc/tabs.rs`).
 		// Boot reconciliation: the window's tabs in acquisition order (the initial
 		// sidecar is tab 0 — main minted its tabId at acquire).
 		getAll: (call: CoreIpcPortCall) => {
