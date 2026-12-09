@@ -14,7 +14,6 @@ import {
 	extendClaudeKeyModels,
 	listModelsProviders,
 	modelsCatalog,
-	modelsPath,
 	readModelsText,
 	setModelOverride,
 	upsertModelsProvider,
@@ -26,6 +25,9 @@ import { stockHelperHost, stopStockHelper } from "./stock-helper";
 import { stockFixtureEnv } from "./test-bridge-probe";
 
 const stock = await systemOmp();
+/** The core's `models.path`: the models file the shell's `models:config-open` opens (`create` writes the skeleton). */
+const modelsPath = async (create = false): Promise<string> =>
+	(await core().call<{ path: string }>("models.path", { dir: process.env.PI_CODING_AGENT_DIR, create })).result.path;
 const available = stock.ok && ompPackageRoot(stock.runtime.bin) !== null;
 const minimal: CustomProviderInput = {
 	id: "test-provider",
@@ -593,10 +595,18 @@ providers:
 		expect(saved()).toEqual({ providers: {} });
 	});
 
+	test("the file to open is created with its skeleton when missing", async () => {
+		expect(await modelsPath(true)).toBe(file);
+		expect(readdirSync(dir)).toEqual(["models.yml"]);
+		expect(readFileSync(file, "utf8")).toBe("# Custom model providers.\nproviders: {}\n");
+	});
+
 	test("keeps writing models.yaml while only that exists", async () => {
 		const legacy = join(dir, "models.yaml");
 		writeFileSync(legacy, "providers: {}\n");
 		expect(await modelsPath()).toBe(legacy);
+		expect(await modelsPath(true)).toBe(legacy);
+		expect(readFileSync(legacy, "utf8")).toBe("providers: {}\n");
 		await upsertModelsProvider(minimal);
 		expect(readdirSync(dir)).toEqual(["models.yaml"]);
 		expect(parse(readFileSync(legacy, "utf8")).providers).toHaveProperty(minimal.id);

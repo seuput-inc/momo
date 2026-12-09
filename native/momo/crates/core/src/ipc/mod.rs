@@ -548,10 +548,6 @@ const OWNED: &[Owned] = &[
         handler: crate::stats::ipc::ipc_model_setup_status,
     },
     Owned {
-        channel: "models:config-open",
-        handler: crate::models::ipc::ipc_config_open,
-    },
-    Owned {
         channel: "models:override-set",
         handler: crate::models::ipc::ipc_override_set,
     },

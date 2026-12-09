@@ -36,11 +36,6 @@ async function call<T>(method: string, params: Record<string, unknown> = {}): Pr
 	}
 }
 
-/** The models file (`models.yml`, or `models.yaml` while only that exists); `create` writes a skeleton when missing. */
-export async function modelsPath(options: { create?: boolean } = {}): Promise<string> {
-	return (await call<{ path: string }>("models.path", { create: options.create === true })).path;
-}
-
 /** Configured providers (custom ones and overrides of built-ins), keys masked, with the form's option vocabularies
  * from the installed omp. */
 export function modelsCatalog(): Promise<CustomProvidersConfig> {
