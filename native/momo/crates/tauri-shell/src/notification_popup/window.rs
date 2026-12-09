@@ -233,9 +233,9 @@ fn open(url: &'static str) {
 /// The OS banner, its events through this module's `emit`, so a banner's click opens what it should too. UI thread.
 fn banner(spec: &ToastSpec) {
     #[cfg(windows)]
-    use shell_core::sys::toast as native;
+    use crate::sys::toast as native;
     #[cfg(target_os = "macos")]
-    use shell_core::sys_mac::toast as native;
+    use crate::sys_mac::toast as native;
     match native::show(spec, emit) {
         Ok(()) => emit(spec.id, "show", None),
         Err(why) => {
@@ -304,7 +304,7 @@ fn host() -> Host {
 
 #[cfg(windows)]
 fn gate() -> Result<(), String> {
-    shell_core::sys::toast::popup_gate()
+    crate::sys::toast::popup_gate()
 }
 
 #[cfg(not(windows))]
@@ -370,9 +370,9 @@ fn admit(spec: &ToastSpec) {
     emit(spec.id, "show", None);
     if !hidden && !spec.silent {
         #[cfg(windows)]
-        shell_core::sys::toast::play_default_sound();
+        crate::sys::toast::play_default_sound();
         #[cfg(target_os = "macos")]
-        shell_core::sys_mac::popup_panel::alert_sound();
+        crate::sys_mac::popup_panel::alert_sound();
     }
     render();
     if !hidden {
@@ -553,10 +553,10 @@ fn ensure_window() -> Result<(), String> {
     {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         // The styles the popup needs, whatever tao makes of `focusable(false)` and `skip_taskbar(true)`.
-        shell_core::sys::winops::set_focusable(hwnd, false);
-        shell_core::sys::winops::set_skip_taskbar(hwnd, true);
-        shell_core::sys::winops::set_round_corners(hwnd);
-        let (no_activate, tool_window, topmost) = shell_core::sys::winops::unobtrusive_flags(hwnd);
+        crate::sys::winops::set_focusable(hwnd, false);
+        crate::sys::winops::set_skip_taskbar(hwnd, true);
+        crate::sys::winops::set_round_corners(hwnd);
+        let (no_activate, tool_window, topmost) = crate::sys::winops::unobtrusive_flags(hwnd);
         log(
             "notification.popup.window",
             json!({"noActivate": no_activate, "toolWindow": tool_window, "topmost": topmost}),
@@ -570,7 +570,7 @@ fn ensure_window() -> Result<(), String> {
             .navigate("about:blank".parse().map_err(|e| format!("{e}"))?)
             .map_err(|e| e.to_string())?;
         let ns_window = window.ns_window().map_err(|e| e.to_string())? as isize;
-        let panel = shell_core::sys_mac::popup_panel::adopt(ns_window)?;
+        let panel = crate::sys_mac::popup_panel::adopt(ns_window)?;
         with(|state| state.panel = panel);
         log(
             "notification.popup.window",
@@ -645,20 +645,14 @@ fn surface_show(window: &WebviewWindow, size: (f64, f64)) {
         return;
     };
     if let Some(at) = super::place(&screens(), primary(), pointer(), size) {
-        shell_core::sys::winops::show_topmost_at(
-            hwnd,
-            at.x,
-            at.y,
-            at.width as i32,
-            at.height as i32,
-        );
+        crate::sys::winops::show_topmost_at(hwnd, at.x, at.y, at.width as i32, at.height as i32);
     }
 }
 
 #[cfg(windows)]
 fn surface_hide(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
-        shell_core::sys::winops::hide(hwnd.0 as isize);
+        crate::sys::winops::hide(hwnd.0 as isize);
     }
 }
 
@@ -678,7 +672,7 @@ fn hovered(window: &WebviewWindow) -> bool {
 
 #[cfg(target_os = "macos")]
 fn surface_show(_: &WebviewWindow, size: (f64, f64)) {
-    shell_core::sys_mac::popup_panel::show_top_right(
+    crate::sys_mac::popup_panel::show_top_right(
         with(|state| state.panel),
         size.0,
         size.1,
@@ -688,12 +682,12 @@ fn surface_show(_: &WebviewWindow, size: (f64, f64)) {
 
 #[cfg(target_os = "macos")]
 fn surface_hide(_: &WebviewWindow) {
-    shell_core::sys_mac::popup_panel::hide(with(|state| state.panel));
+    crate::sys_mac::popup_panel::hide(with(|state| state.panel));
 }
 
 #[cfg(target_os = "macos")]
 fn hovered(_: &WebviewWindow) -> bool {
-    shell_core::sys_mac::popup_panel::contains_mouse(with(|state| state.panel))
+    crate::sys_mac::popup_panel::contains_mouse(with(|state| state.panel))
 }
 
 #[cfg(windows)]

@@ -24,9 +24,9 @@ use std::time::Duration;
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconAttributes, TrayIconEvent};
 
 #[cfg(windows)]
-use shell_core::sys::menu as platform;
+use crate::sys::menu as platform;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::menu as platform;
+use crate::sys_mac::menu as platform;
 
 /// How long a finished check that found nothing keeps saying "up to date" before the item offers a check again.
 const UP_TO_DATE_MS: f64 = 30_000.0;

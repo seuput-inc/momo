@@ -50,6 +50,10 @@ mod quit_chain;
 mod registry;
 mod runtime_inputs;
 mod sessions;
+#[cfg(windows)]
+mod sys;
+#[cfg(target_os = "macos")]
+mod sys_mac;
 mod system_info;
 #[cfg(unix)]
 mod termination;
@@ -1095,7 +1099,7 @@ fn webview_args() -> Result<Option<String>, String> {
 /// without activation, as PROTOCOL.md says; one that can takes the focus.
 #[cfg(windows)]
 fn show(window: &WebviewWindow) -> tauri::Result<()> {
-    if shell_core::sys::winops::is_focusable(window.hwnd()?.0 as isize) {
+    if crate::sys::winops::is_focusable(window.hwnd()?.0 as isize) {
         window.show()
     } else {
         window_activation::show_inactive(window, "show")
@@ -1437,8 +1441,8 @@ fn dispatch_ui(call: node_host::Call) {
             {
                 return call.err("invalid", "not a downloaded update image");
             }
-            let _ = shell_core::sys_mac::shellops::show_item_in_folder(file);
-            match shell_core::sys_mac::shellops::open_path(file) {
+            let _ = crate::sys_mac::shellops::show_item_in_folder(file);
+            match crate::sys_mac::shellops::open_path(file) {
                 Ok(()) => call.ok(Value::Null),
                 Err(error) => call.err("failed", error),
             }
@@ -1917,12 +1921,11 @@ fn log_start(argv: &[String], relaunched_by: Option<&str>) {
     #[cfg(target_os = "macos")]
     let (parent_pid, parent) = {
         let ppid = std::os::unix::process::parent_id();
-        let exe =
-            shell_core::sys_mac::childproc::arguments(ppid).and_then(|a| a.into_iter().next());
+        let exe = crate::sys_mac::childproc::arguments(ppid).and_then(|a| a.into_iter().next());
         (Some(ppid), exe)
     };
     #[cfg(windows)]
-    let (parent_pid, parent) = match shell_core::sys::childproc::parent_of(std::process::id()) {
+    let (parent_pid, parent) = match crate::sys::childproc::parent_of(std::process::id()) {
         Some((ppid, exe)) => (Some(ppid), exe),
         None => (None, None),
     };
@@ -2254,7 +2257,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             #[cfg(windows)]
             log::log(
                 "toast.released",
-                json!({"held": shell_core::sys::toast::release_all()}),
+                json!({"held": crate::sys::toast::release_all()}),
             );
             node_host::stop(Duration::from_secs(5));
         }

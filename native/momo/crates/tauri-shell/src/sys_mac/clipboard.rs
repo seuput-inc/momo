@@ -7,7 +7,7 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSArray, NSString};
 
-use crate::clipboard_password::PasswordCopy;
+use shell_core::clipboard_password::PasswordCopy;
 
 const TEXT_TYPE: &str = "public.utf8-plain-text";
 

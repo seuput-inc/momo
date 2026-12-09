@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
-use crate::clipboard_password::PasswordCopy;
+use shell_core::clipboard_password::PasswordCopy;
 
 const OPEN_ATTEMPTS: u32 = 20;
 const OPEN_PAUSE: Duration = Duration::from_millis(10);
@@ -124,7 +124,7 @@ fn store_text(text: &str, owner: HWND) -> Result<(), String> {
 }
 
 pub fn write_password(text: &str) -> Result<PasswordCopy, String> {
-    let owner = super::desk::hwnd();
+    let owner = shell_core::sys::desk::hwnd();
     if owner.is_null() {
         return Err("the clipboard owner window is unavailable".into());
     }
@@ -142,7 +142,7 @@ pub fn expire(copy: PasswordCopy) {
     unsafe {
         let owner = GetClipboardOwner();
         let revision = GetClipboardSequenceNumber();
-        if !owner.is_null() && owner == super::desk::hwnd() && revision != 0 {
+        if !owner.is_null() && owner == shell_core::sys::desk::hwnd() && revision != 0 {
             copy.expire(i64::from(revision), || {
                 EmptyClipboard();
             });
