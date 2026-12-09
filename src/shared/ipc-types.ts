@@ -1597,10 +1597,6 @@ export interface NotificationClickPayload {
 	tabId: string;
 }
 
-export interface IpcPrefsGetPayload {
-	key?: string;
-}
-
 export interface IpcPrefsSetPayload {
 	key: string;
 	value: unknown;

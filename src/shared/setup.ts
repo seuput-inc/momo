@@ -44,10 +44,6 @@ export type GitShellProblem = { kind: "mandatory-aslr" } | { kind: "spawn-failed
 export type GitAslrAction = "fix" | "undo";
 export type GitAslrResult = { ok: true; images: number } | { ok: false; detail: string };
 
-export function isGitAslrAction(value: unknown): value is GitAslrAction {
-	return value === "fix" || value === "undo";
-}
-
 /**
  * What detection found. `path` is the executable (or install root) it found. `gitAslrOverride`: Windows holds a
  * Mandatory ASLR override for this Git's MSYS executables. `gitAslrUndoable`: Momo recorded what its Fix changed
