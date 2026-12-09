@@ -39,6 +39,12 @@ const pages = (overrides: Partial<VisualPages> = {}): VisualPages => ({
 /** What `VisualStore.show` answers, apart. */
 const view = async (from: VisualStore, id: string, version?: number) => (await from.show(id, version))?.view ?? null;
 const url = async (from: VisualStore, id: string, version?: number) => (await from.show(id, version))?.url ?? null;
+/** What an `omp-visual:` request gets (`VisualStore.serve`): the body and its type, or null on a 404. */
+const served = async (address: string | null) => {
+	const response = await store.serve(address ?? "");
+	if (response.status !== 200) return null;
+	return { type: response.headers.get("Content-Type")?.split(";")[0], text: await response.text() };
+};
 
 describe("VisualStore", () => {
 	it("keeps a version per change of a file, serves each version's snapshot and the folder's assets", async () => {
@@ -61,20 +67,16 @@ describe("VisualStore", () => {
 		const v1 = await url(store, id, 1);
 		expect(v1).toBe(`omp-visual://v1-${id}/site/index.html`);
 		expect((await store.show(id, 1))?.session).toBe("visual");
-		const snapshot = await store.resolve(v1 ?? "");
-		expect(snapshot?.type).toBe("text/html");
-		expect(await fs.readFile(snapshot?.file ?? "", "utf8")).toBe("<title>One</title>");
-		expect(await fs.readFile((await store.resolve((await url(store, id)) ?? ""))?.file ?? "", "utf8")).toBe(
-			"<title>Two</title>",
-		);
-		expect(await store.resolve(`omp-visual://v2-${id}/site/assets/app.css`)).toMatchObject({ type: "text/css" });
+		expect(await served(v1)).toEqual({ type: "text/html", text: "<title>One</title>" });
+		expect((await served(await url(store, id)))?.text).toBe("<title>Two</title>");
+		expect(await served(`omp-visual://v2-${id}/site/assets/app.css`)).toMatchObject({ type: "text/css" });
 	});
 
 	itWithFileSymlinks(
 		"never serves hidden files, unknown types, paths outside the folder or symlinks out of it",
 		async () => {
 			const { record } = await store.open("tab", project, { target: "site/index.html" });
-			const at = (relative: string) => store.resolve(`omp-visual://v1-${record.id}/${relative}`);
+			const at = (relative: string) => served(`omp-visual://v1-${record.id}/${relative}`);
 			expect(await at(".env")).toBeNull();
 			expect(await at("notes.bin")).toBeNull();
 			expect(await at("../outside.css")).toBeNull();
@@ -87,8 +89,8 @@ describe("VisualStore", () => {
 			const missing = await store.serve((await url(store, record.id)) ?? "");
 			expect(missing.status).toBe(404);
 			expect(await missing.text()).toBe("Not found");
-			expect(await store.resolve("omp-visual://v1-0000000000000000/site/index.html")).toBeNull();
-			expect(await store.resolve("https://example.com/")).toBeNull();
+			expect(await served("omp-visual://v1-0000000000000000/site/index.html")).toBeNull();
+			expect(await served("https://example.com/")).toBeNull();
 		},
 	);
 
@@ -99,7 +101,7 @@ describe("VisualStore", () => {
 		await fs.writeFile(path.join(project, "site", "data.json"), "{}");
 		await fs.writeFile(path.join(project, "home.html"), "<title>Home</title>");
 		const site = (await store.open("tab", project, { target: "site/index.html" })).record.id;
-		const at = (id: string, relative: string) => store.resolve(`omp-visual://v1-${id}/${relative}`);
+		const at = (id: string, relative: string) => served(`omp-visual://v1-${id}/${relative}`);
 		expect(await at(site, "site/data.json")).toMatchObject({ type: "application/json" });
 		expect(await at(site, "site/assets/app.css")).toMatchObject({ type: "text/css" });
 		// Siblings of the entry's folder stay out of reach, wherever the page asks for them.
@@ -252,7 +254,7 @@ describe("VisualStore", () => {
 		const inline2 = await store.open("tab", project, { html: "<p>b</p>", label: "Chart" });
 		expect(inline2.record.id).toBe(inline.record.id);
 		expect(inline2.version).toBe(2);
-		expect(await store.resolve(`omp-visual://v2-${inline.record.id}/assets/x.css`)).toBeNull();
+		expect(await served(`omp-visual://v2-${inline.record.id}/assets/x.css`)).toBeNull();
 		const web = await store.open("tab", project, { target: "https://example.com/a" });
 		expect(await url(store, web.record.id)).toBe("https://example.com/a");
 		expect((await view(store, web.record.id))?.versions).toEqual([]);
