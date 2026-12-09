@@ -477,6 +477,52 @@ pub(crate) fn write_runtime_line(report: Value) {
     });
 }
 
+/// A page's `runtime:error-report` send (`ipc_router.rs`; was main's `runtime.ipcPort.errorReport`, `src/main/ipc.ts`):
+/// the report written by the core (`logs.runtime`) with main's context plus the caller's window, its id and the cwd
+/// Node last told the shell (`app_window::cwd`, an app window's only). The core bounds the report as main's
+/// `normalizeRuntimeErrorReport` did; its details are made flat here first (`flat_details`), as main wrote a page's
+/// report (no `bridge-health` list from a page). Sent on the caller's thread; its answer is waited for off it and only
+/// logged.
+pub(crate) fn page_error_report(caller: &crate::ipc_router::Caller, report: &Value) -> Value {
+    use crate::ipc_router::Caller;
+    let window = match caller {
+        Caller::Page(identity) => i64::try_from(identity.wc).ok(),
+        Caller::Main { window, .. } => *window,
+    };
+    let mut context = runtime_log_context();
+    if let Some(window) = window {
+        context["windowId"] = json!(window);
+        if let Some(cwd) = u64::try_from(window).ok().and_then(crate::app_window::cwd) {
+            context["cwd"] = json!(cwd);
+        }
+    }
+    let mut report = report.clone();
+    if let Some(fields) = report.as_object_mut() {
+        match flat_details(fields.get("details")) {
+            Some(details) => fields.insert("details".into(), Value::Object(details)),
+            None => fields.remove("details"),
+        };
+    }
+    let written = write_runtime_log(context, report);
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+    Value::Null
+}
+
+/// Main's `details` of a page's report: the first 24 keys, a string, number, boolean or null each; anything nested is
+/// dropped (the core bounds the strings).
+fn flat_details(details: Option<&Value>) -> Option<serde_json::Map<String, Value>> {
+    let flat: serde_json::Map<String, Value> = details?
+        .as_object()?
+        .iter()
+        .take(24)
+        .filter(|(_, detail)| !detail.is_array() && !detail.is_object())
+        .map(|(key, detail)| (key.clone(), detail.clone()))
+        .collect();
+    (!flat.is_empty()).then_some(flat)
+}
+
 /// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
 /// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
 fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
@@ -1576,6 +1622,83 @@ mod tests {
         assert!(take().is_empty());
         crate::app_window::closed(90_001);
         assert_eq!(crate::app_window::cwd(90_001), None);
+    }
+
+    #[test]
+    fn a_pages_error_report_is_written_by_the_core_with_its_window_and_flat_details() {
+        use crate::ipc_router::Caller;
+        use crate::registry::Identity;
+        let _ = take();
+        let log = "/profile/logs/gui-runtime.jsonl";
+        // An id no other test uses: the cwds are the process's.
+        crate::app_window::set_cwd(90_011, "/work/project".into());
+        let report = json!({
+            "source": "bridge-health",
+            "message": "boom",
+            "stack": "at x",
+            "details": {"tab": "t1", "count": 2, "nested": {"a": 1}, "unavailable": ["omp"], "ok": null},
+        });
+        let page = Caller::Page(Identity {
+            win: Some(7),
+            wc: 90_011,
+            generation: 1,
+        });
+        let paired = Caller::Main {
+            key: "cconn".into(),
+            window: Some(-3),
+            conn_id: Some("conn".into()),
+            device_id: Some("dev".into()),
+            schedule_reservation_id: None,
+            native_window: None,
+        };
+        let ((), calls) = with_test_runtime_log_path(Some(log), || {
+            with_test_core(
+                None,
+                |_, _| Ok(Value::Null),
+                || {
+                    assert_eq!(page_error_report(&page, &report), Value::Null);
+                    assert_eq!(
+                        page_error_report(&paired, &json!("not a report")),
+                        Value::Null
+                    );
+                    assert_eq!(
+                        page_error_report(&paired, &json!({"message": "m", "details": {"x": [1]}})),
+                        Value::Null
+                    );
+                },
+            )
+        });
+        let mut page_context = runtime_log_context();
+        page_context["windowId"] = json!(90_011);
+        page_context["cwd"] = json!("/work/project");
+        let mut paired_context = runtime_log_context();
+        paired_context["windowId"] = json!(-3);
+        // main's `writeRuntimeLog(normalizeRuntimeErrorReport(report), {windowId, cwd})`: nested details (a page's
+        // `bridge-health` list too) dropped before the core bounds the rest.
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": page_context, "report": {
+                        "source": "bridge-health",
+                        "message": "boom",
+                        "stack": "at x",
+                        "details": {"tab": "t1", "count": 2, "ok": null},
+                    }}),
+                ),
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": paired_context, "report": "not a report"}),
+                ),
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": paired_context, "report": {"message": "m"}}),
+                ),
+            ]
+        );
+        assert!(take().is_empty());
+        crate::app_window::closed(90_011);
     }
 
     #[test]

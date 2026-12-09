@@ -192,6 +192,10 @@ fn handler(channel: &str) -> Option<Handler> {
         // The tray's hover text and the app icon's progress gather every window's pushes (tray.rs).
         "tray:state-push" => |_, caller, args| Ok(tray::state_push(caller, &args[0])),
         "progress:set" => |_, caller, args| Ok(tray::progress_push(caller, &args[0])),
+        // A page's error report, written to `gui-runtime.jsonl` through the core (native_sink.rs).
+        "runtime:error-report" => {
+            |_, caller, args| Ok(crate::native_sink::page_error_report(caller, &args[0]))
+        }
         _ => return None,
     })
 }
