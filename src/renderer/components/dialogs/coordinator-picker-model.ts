@@ -22,6 +22,7 @@ const OMP_PROVIDER_NAMES: Record<string, string> = {
 	openai: "OpenAI",
 	"openai-codex": "ChatGPT",
 	google: "Google",
+	"google-ai-ultra": "Gemini",
 	"google-gemini-cli": "Gemini",
 	"google-vertex": "Vertex",
 	openrouter: "OpenRouter",
