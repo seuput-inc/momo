@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { botFolderOf, botRowOwners, inBotRoot, orphanBotRow } from "./bot-row-owners";
-import { chatWorkspaces, isChatWorkspace, managedBotRoots } from "./momo-paths";
-import { isChatSession } from "./sidebar-rows";
+import { chatWorkspaces, isChatWorkspace, managedBotRoots, workspaceRepoName } from "./momo-paths";
+import { isChatSession, workspaceProjectOf } from "./sidebar-rows";
 
 describe("Momo's own folders", () => {
 	it("manage an older Momo's ~/.omp/bots beside the canonical ~/.momo/bots", () => {
@@ -47,5 +47,23 @@ describe("Momo's own folders", () => {
 		expect(isChatWorkspace("/home/ada/Momo/Chats", "/home/ada/momo/chats")).toBe(false);
 		// An older host names `~/.omp/work` itself.
 		expect(isChatSession({ cwd: "/home/ada/.omp/work" }, "/home/ada/.omp/work")).toBe(true);
+	});
+});
+
+describe("a worktree Momo put in ~/momo/workspaces", () => {
+	it("names its <repo> folder, in either slash style, and nothing for any other folder", () => {
+		expect(workspaceRepoName("/Users/ada/momo/workspaces/momo/agent-32822818")).toBe("momo");
+		expect(workspaceRepoName("C:\\Users\\ada\\Momo\\Workspaces\\app-1a2b3c4\\agent-1")).toBe("app-1a2b3c4");
+		expect(workspaceRepoName("/Users/ada/momo/workspaces/momo")).toBeNull();
+		expect(workspaceRepoName("/Users/ada/code/momo")).toBeNull();
+	});
+
+	it("is the one listed project its <repo> folder names", () => {
+		const projects = ["/Volumes/BACKUP/github/momo", "/Users/ada/code/app"];
+		expect(workspaceProjectOf("/Users/ada/momo/workspaces/momo/agent-1", projects)).toBe(projects[0]);
+		expect(workspaceProjectOf("/Users/ada/momo/workspaces/app-1a2b3c4/agent-1", projects)).toBe(projects[1]);
+		expect(workspaceProjectOf("/Users/ada/momo/workspaces/other/agent-1", projects)).toBeUndefined();
+		expect(workspaceProjectOf("/Users/ada/momo/workspaces/momo/agent-1", [...projects, "/x/momo"])).toBeUndefined();
+		expect(workspaceProjectOf("/Users/ada/code/momo", projects)).toBeUndefined();
 	});
 });

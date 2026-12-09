@@ -1048,3 +1048,120 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		expect(setThenUnsetWin.rows.rootOf.get(childPath)).toBeUndefined();
 	});
 });
+
+// The owner's report (#182, 9 Dec 2026): workers whose worktrees had landed and been removed (`agent-32822818`, …) each
+// stood as a top-level project folder of the Mac's section. Their folders had left the computer's `worktrees` map, so
+// nothing named the project they were cut from, and a viewer that still listed a row there (or a list that said
+// nothing of the folder) made the folder its own group. The same `sidebarRows` draws the local sidebar and a paired
+// device's section, so both are held here.
+describe("a removed Momo worktree whose computer names no project for it (#182)", () => {
+	const MOMO = "/Volumes/BACKUP/github/momo";
+	const WT = "/Users/kim/momo/workspaces/momo/agent-32822818";
+	const OTHER = "/Users/kim/momo/workspaces/momo/agent-ff497e50";
+	const worker = (path: string, cwd: string): SessionInfo => ({
+		...world([{ folder: "app", holder: "none", origin: "person", path }]).sessions[1]!,
+		cwd,
+		title: "Merged worker",
+	});
+	const removedWorld = (
+		over: Partial<SidebarFacts> & { gone?: boolean } = {},
+		sessions: SessionInfo[] = [worker("/s/w1", WT), worker("/s/w2", OTHER)],
+	): SidebarFacts => {
+		const { gone = true, ...rest } = over;
+		const base = world([]);
+		return {
+			...base,
+			sessions,
+			projects: [{ path: MOMO, addedAt: 1 }],
+			removed: [],
+			// Dropped from `worktrees`: no project, and `gone` as the local sidebar or the host's list says (or not at all).
+			folder: () => ({ gone }),
+			...rest,
+		};
+	};
+	const groupKeys = (rows: SidebarRows) => rows.allGroups.map(group => group.cwd);
+
+	it.each([
+		["the computer says gone", true],
+		["nothing says gone (a paired host's list dropped the folder)", false],
+	])("makes no top-level group of it when %s, and lists none of its sessions", (_case, gone) => {
+		const rows = sidebarRows(removedWorld({ gone }));
+		expect(groupKeys(rows)).toEqual([MOMO]);
+		expect(placements(rows).get("/s/w1")).toBeUndefined();
+		expect(placements(rows).get("/s/w2")).toBeUndefined();
+		expect(rows.folderMissing.size).toBe(0);
+	});
+
+	it("lists a session of it a tab still uses under the project its `<repo>` folder names", () => {
+		for (const gone of [true, false]) {
+			const rows = sidebarRows(removedWorld({ gone, usedThere: new Set(["/s/w1"]) }));
+			expect(groupKeys(rows)).toEqual([MOMO]);
+			expect(placements(rows).get("/s/w1")).toEqual([`group:${MOMO}`]);
+			expect(placements(rows).get("/s/w2")).toBeUndefined();
+		}
+	});
+
+	it("reads a `<repo>-<hash7>` folder as that repository's, and an ambiguous name as none", () => {
+		const hashed = "/Users/kim/momo/workspaces/momo-1a2b3c4/agent-32822818";
+		const used = { usedThere: new Set(["/s/w1"]) };
+		const one = sidebarRows(removedWorld(used, [worker("/s/w1", hashed)]));
+		expect(placements(one).get("/s/w1")).toEqual([`group:${MOMO}`]);
+		const twice = sidebarRows(
+			removedWorld(
+				{
+					...used,
+					projects: [
+						{ path: MOMO, addedAt: 1 },
+						{ path: "/Users/kim/forks/momo", addedAt: 2 },
+					],
+				},
+				[worker("/s/w1", WT)],
+			),
+		);
+		// No project to place it under: still never a folder of its own.
+		expect(groupKeys(twice)).not.toContain(WT);
+		expect(placements(twice).get("/s/w1")).toBeUndefined();
+	});
+
+	it("is never a group with no listed project of its repository, whoever holds the session", () => {
+		for (const gone of [true, false]) {
+			const rows = sidebarRows(removedWorld({ gone, projects: [], usedThere: new Set(["/s/w1", "/s/w2"]) }));
+			expect(groupKeys(rows)).toEqual([]);
+		}
+	});
+
+	it("opens no group for an empty tab there, nor for the folder left on the project list", () => {
+		const base = removedWorld();
+		const tab: RowTab = {
+			id: "t:new",
+			cwd: WT,
+			kind: "agent",
+			title: null,
+			status: "ready",
+			unstarted: true,
+			seenAt: "2026-12-09T00:00:00Z",
+		};
+		const rows = sidebarRows({
+			...base,
+			tabs: [tab],
+			projects: [...base.projects, { path: OTHER, addedAt: 2, missing: true }],
+		});
+		expect(groupKeys(rows)).toEqual([MOMO]);
+	});
+
+	it("keeps a session of it an opener's row lists under that opener, and only there", () => {
+		// Git has not answered for a child's live worktree yet: its opener's family still lists it.
+		const kid = { ...worker("/s/w1", WT), openedBySession: BOSS };
+		const rows = sidebarRows(
+			removedWorld({ gone: false, sessions: [...world([]).sessions, kid], usedThere: new Set() }),
+		);
+		expect(placements(rows).get("/s/w1")).toEqual(["child"]);
+		expect(groupKeys(rows)).not.toContain(WT);
+	});
+
+	it("still lists a live worktree's sessions under the project its computer names", () => {
+		const rows = sidebarRows(removedWorld({ folder: () => ({ project: MOMO, kind: "agent", gone: false }) }));
+		expect(groupKeys(rows)).toEqual([MOMO]);
+		expect(placements(rows).get("/s/w1")).toEqual([`folded:${MOMO}`]);
+	});
+});
