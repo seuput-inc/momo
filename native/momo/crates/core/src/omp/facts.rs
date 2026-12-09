@@ -169,8 +169,22 @@ fn update_available(versions: &Versions<'_>) -> bool {
     crate::tools::omp::is_newer(versions.latest_version, versions.current_version)
 }
 
+/// Points stock `omp update --check` at `launch`'s own install (`ompUpdateEnv`, main's until it stopped reading the
+/// spawn PATH for it): stock checks the first `omp` on `PATH`, and calls it a Bun install only under `BUN_INSTALL`'s
+/// `bin`, so the launcher's folder goes first and a `bun install -g` launcher gets its Bun root.
+fn at_own_install(launch: &mut cli::Launch) {
+    let base = launch.env.get("PATH").cloned().unwrap_or_default();
+    let bun_install = crate::run::bun_install_dir(&launch.env);
+    let (path, root) = crate::tools::setup::paths::omp_update_env(&launch.bin, &base, &bun_install);
+    launch.env.insert("PATH".to_owned(), path);
+    if let Some(root) = root {
+        launch.env.insert("BUN_INSTALL".to_owned(), root);
+    }
+}
+
 pub(super) async fn check_update(call: Call) -> Result<Reply, Fault> {
-    let launch = call.params()?;
+    let mut launch = call.params()?;
+    at_own_install(&mut launch);
     let output = cli::run(&launch, ["update", "--check"], call.scope, TIMEOUT).await?;
     if output.code == 0 {
         let text = String::from_utf8_lossy(&output.stdout);
@@ -191,6 +205,45 @@ pub(super) async fn check_update(call: Call) -> Result<Reply, Fault> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_update_check_points_stock_at_this_omp_its_folder_first_and_its_bun_root() {
+        use crate::fs::path::DELIMITER;
+        let root = std::env::temp_dir().join(format!("momo-update-env-{}", std::process::id()));
+        let bun_root = root.join("custom-bun");
+        let own = bun_root.join("bin").to_string_lossy().into_owned();
+        let bin = bun_root
+            .join("bin")
+            .join("omp")
+            .to_string_lossy()
+            .into_owned();
+        let other = root.join("elsewhere").to_string_lossy().into_owned();
+        let base = [other.as_str(), "/usr/bin", own.as_str()].join(&DELIMITER.to_string());
+        let launch = |base: &str| {
+            let mut launch = cli::Launch {
+                bin: bin.clone(),
+                env: [("PATH".to_owned(), base.to_owned())].into(),
+                cwd: ".".to_owned(),
+            };
+            at_own_install(&mut launch);
+            launch.env
+        };
+        // Not a `bun install -g` launcher (no package beside it): PATH only.
+        let env = launch(&base);
+        let path: Vec<&str> = env["PATH"].split(DELIMITER).collect();
+        assert_eq!(path[..3], [own.as_str(), other.as_str(), "/usr/bin"]);
+        assert!(!env.contains_key("BUN_INSTALL"));
+        let pkg = bun_root.join("install/global/node_modules/@oh-my-pi/pi-coding-agent");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"@oh-my-pi/pi-coding-agent"}"#,
+        )
+        .unwrap();
+        let env = launch(&base);
+        assert_eq!(env["BUN_INSTALL"], bun_root.to_string_lossy());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn counts_only_immediate_array_values_after_duplicate_keys_resolve() {
