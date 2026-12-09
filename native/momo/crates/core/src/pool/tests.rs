@@ -3151,3 +3151,84 @@ fn the_quit_risk_counts_only_in_flight_tabs_and_the_windows_holding_them() {
         json!({"workingTabs": 0, "totalTabs": 0, "workingWindows": 0})
     );
 }
+
+#[tokio::test]
+async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, true).await;
+    main.acquire("b", 1, None, true).await;
+    main.call("attachViewer", json!({"win": 2, "tab": "a"}))
+        .await;
+    let instance = main.instance;
+    macro_rules! run {
+        ($future:expr) => {{
+            let task = tokio::spawn($future);
+            while !task.is_finished() {
+                main.request("hub.sync", json!({})).await;
+                tokio::task::yield_now().await;
+            }
+            task.await.unwrap().unwrap()
+        }};
+    }
+    let plan = |win: i64, tab: &str, expected: Option<Value>| {
+        crate::pool::ipc_close_plan(Some(instance), win, tab.to_string(), expected)
+    };
+    use crate::pool::TabClose;
+
+    // Another window's tab, an unknown tab, or an automatic close's turn from a viewer or unreadable: refused.
+    assert_eq!(run!(plan(2, "b", None)), TabClose::Refused);
+    assert_eq!(run!(plan(1, "nope", None)), TabClose::Refused);
+    let turn = json!({"pool": 0, "entry": 0, "turn": 0});
+    assert_eq!(run!(plan(2, "a", Some(turn.clone()))), TabClose::Refused);
+    assert_eq!(run!(plan(1, "a", Some(json!("x")))), TabClose::Refused);
+    // The owner's automatic close goes on to the release, which then checks the turn itself.
+    assert_eq!(run!(plan(1, "a", Some(turn.clone()))), TabClose::Release);
+    assert!(!run!(crate::pool::ipc_release_tab(
+        Some(instance),
+        "a".into(),
+        Some(turn),
+        false
+    )));
+    // A viewer's close only leaves the tab there; the owner's releases it.
+    assert_eq!(run!(plan(2, "a", None)), TabClose::Left);
+    assert_eq!(
+        main.call("windowsShowingTab", json!({"tab": "a"})).await,
+        json!([1])
+    );
+    assert_eq!(run!(plan(1, "a", None)), TabClose::Release);
+    assert!(run!(crate::pool::ipc_release_tab(
+        Some(instance),
+        "a".into(),
+        None,
+        true
+    )));
+    assert_eq!(run!(plan(1, "a", None)), TabClose::Refused);
+
+    // A backend switch: refused for a tab the window does not show, a no-op on the backend it runs, else main's.
+    let omp = crate::agent::BackendId::Omp;
+    let codex: crate::agent::BackendId =
+        serde_json::from_value(json!({"kind": "provider_cli", "provider": "codex"})).unwrap();
+    let backend = |win: i64, tab: &str, backend| {
+        crate::pool::ipc_backend_plan(Some(instance), win, tab.to_string(), backend)
+    };
+    assert_eq!(run!(backend(2, "b", codex)), Some(false));
+    assert_eq!(run!(backend(1, "b", omp)), Some(true));
+    assert_eq!(run!(backend(1, "b", codex)), None);
+    assert!(
+        main.asked.iter().all(|(q, _)| q != "switchBackend"),
+        "a plan never switches"
+    );
+    // A pool main never opened refuses both.
+    assert_eq!(
+        crate::pool::ipc_close_plan(Some(u64::MAX), 1, "b".into(), None)
+            .await
+            .unwrap(),
+        TabClose::Refused
+    );
+    assert_eq!(
+        crate::pool::ipc_backend_plan(Some(u64::MAX), 1, "b".into(), codex)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+}
