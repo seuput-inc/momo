@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.13.1] - 2026-12-09
+
+Claude Code·Codex·Antigravity·Direct API 탭에서도 Mobbin 같은 원격 OAuth MCP 서버를 추가·로그인해 쓸 수 있게 되었고, 봇 채팅의 질문을 채팅 위 카드에서 하나씩 답할 수 있으며, 워커 정체 알림 오탐과 기기 간 사이드바 세션 불일치를 근본 수정했습니다.
+
+- **비OMP 백엔드의 MCP**: Antigravity·Claude Code·Codex·Direct API 탭에서 원격 OAuth MCP 서버(Mobbin 등)를 추가하고 로그인할 수 있고, 사용자가 omp에 설치·로그인한 MCP 서버의 도구를 Claude Code·Antigravity·Codex 세션에서도 씁니다.
+- **봇 질문 카드**: 봇 홈의 `확인할 것`이 한 줄로 접힌 목록이 되고, 봇 채팅의 질문은 입력창 위 카드에서 하나씩 답합니다.
+- **워커 · 메일 안정성**: 빌드·테스트 중인 자식 프로세스가 있거나 무거운 슬롯을 잡은 조용한 워커에는 정체 알림을 띄우지 않고, `NO_REPLY` 뒤 백그라운드 `momo-mail` 응답과 깨움 행이 실시간·다시 불러오기 모두에서 순서와 경계를 지킵니다. `momo_session_open`이 역할 풀을 건너뛰고 모델을 직접 지정하면 경고합니다.
+- **기기 간 사이드바**: 다른 기기에서 `이 기기에는 아직 세션이 없어요.`가 뜨거나 제거된 프로젝트의 실행 중 봇 워커가 빠지던 문제를 고쳤습니다.
+- **기타**: 창 알림(멈춤·충돌·트레이로 닫기 안내)을 네이티브 셸이 직접 처리하고, Rust 코어를 7개 크레이트로 나눠 빌드 산출물을 줄였으며, 릴리즈 파이프라인과 Linux·Node 테스트 플레이크를 정리했습니다.
+
+<!-- en -->
+
+Claude Code, Codex, Antigravity and Direct API tabs can now add and sign in to remote OAuth MCP servers such as Mobbin, a bot chat's questions are answered one at a time in a card above the composer, and false worker stall notices and sidebar session mismatches between devices are fixed at the root.
+
+- **MCP on non-OMP backends**: Antigravity, Claude Code, Codex and Direct API tabs add and sign in to remote OAuth MCP servers (Mobbin and others), and Claude Code, Antigravity and Codex sessions get the tools of the MCP servers the person installed and signed in to in omp.
+- **Bot questions card**: A bot home's `needs you` list folds to one line each, and a bot chat's questions are answered one at a time in a card above the composer.
+- **Worker and mail reliability**: A silent worker whose child process still builds or tests, or that holds a heavy slot, no longer gets a stall notice; background `momo-mail` replies and wakes after `NO_REPLY` keep their order and boundaries live and after a reload; `momo_session_open` warns when it bypasses the role pool with a raw model id.
+- **Sidebar across devices**: Another device no longer shows `No sessions on this device yet.` by mistake, and a removed project's running bot workers stay listed.
+- **Also**: The native shell handles window notices (hang, crash, close-to-tray) itself, the Rust core is split into seven crates for much smaller build output, and the release pipeline and Linux and Node test flakes are cleaned up.
+
 ## [0.13.0] - 2026-12-09
 
 비OMP 백엔드에서도 컨텍스트 사용량·호스트 도구·봇 둘러보기를 쓸 수 있게 되었고, 워커가 계정 한도 여유와 실행 부하를 따져 모델에 자동 분배되며, 원격 봇 세션 열기와 사이드바·탭바의 세션 표시 문제를 근본 수정했습니다.
