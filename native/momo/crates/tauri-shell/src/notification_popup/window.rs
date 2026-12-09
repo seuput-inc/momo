@@ -10,8 +10,8 @@
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use base64::Engine;
@@ -23,7 +23,7 @@ use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use super::{Action, CARD_HEIGHT, Card, Host, Pointer, READY_MS, Route, Stack, WIDTH};
 use crate::labels::{Lang, fill, text};
 use crate::log::log;
-use crate::native_chrome::notification::{self, emit};
+use crate::native_chrome::notification;
 use crate::{entry, system, theme, tray, ui};
 
 pub const LABEL: &str = "notification-popup";
@@ -151,9 +151,92 @@ pub(crate) fn show_native(id: u64, title: String, body: String) {
     }
     ui::run(move || {
         if !show(&spec) {
-            notification::banner(&spec);
+            banner(&spec);
         }
     });
+}
+
+/// What a shell-originated notification opens when clicked (`show_native_opening`), by id: dropped at its click, close
+/// or failure.
+static OPENS: Mutex<Vec<(u64, &'static str)>> = Mutex::new(Vec::new());
+
+fn opens() -> MutexGuard<'static, Vec<(u64, &'static str)>> {
+    OPENS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `show_native` whose click opens `url` in the system (a System Settings pane, …), as Node's `notice.on("click",
+/// () => shell.openExternal(url))` did. Node still hears the notification's events, of an id it never made.
+pub(crate) fn show_native_opening(id: u64, title: String, body: String, url: &'static str) {
+    if current_policy() == NotifyIconPolicy::Off {
+        return;
+    }
+    opens().push((id, url));
+    show_native(id, title, body);
+}
+
+/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open.
+fn emit(id: u64, name: &'static str, reason: Option<String>) {
+    if matches!(name, "click" | "close" | "failed") {
+        let opened = {
+            let mut opens = opens();
+            let at = opens.iter().position(|(shown, _)| *shown == id);
+            at.map(|at| opens.remove(at).1)
+        };
+        if let Some(url) = opened.filter(|_| name == "click") {
+            open(url);
+        }
+    }
+    notification::emit(id, name, reason);
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_OPENED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Clicks notification `id` as the popup or the banner does; answers what the click opened.
+#[cfg(test)]
+pub(crate) fn test_click(id: u64) -> Vec<&'static str> {
+    emit(id, "click", None);
+    TEST_OPENED.with(|opened| std::mem::take(&mut *opened.borrow_mut()))
+}
+
+fn open(url: &'static str) {
+    #[cfg(test)]
+    {
+        TEST_OPENED.with(|opened| opened.borrow_mut().push(url));
+    }
+    #[cfg(not(test))]
+    ui::run(move || {
+        #[cfg(windows)]
+        use shell_core::sys::shellops::open_external;
+        #[cfg(target_os = "macos")]
+        use shell_core::sys_mac::shellops::open_external;
+        if let Err(error) = open_external(url) {
+            log("shell.open_external_failed", json!({"error": error}));
+        }
+    });
+}
+
+/// `notification::banner` whose events go through this module's `emit`, so a banner's click opens what it should too.
+/// UI thread.
+fn banner(spec: &ToastSpec) {
+    #[cfg(windows)]
+    use shell_core::sys::toast as native;
+    #[cfg(target_os = "macos")]
+    use shell_core::sys_mac::toast as native;
+    match native::show(spec, emit) {
+        Ok(()) => emit(spec.id, "show", None),
+        Err(why) => {
+            log(
+                "notification.failed",
+                json!({ "id": spec.id, "error": why }),
+            );
+            emit(spec.id, "failed", Some(why));
+        }
+    }
 }
 
 fn with<R>(work: impl FnOnce(&mut State) -> R) -> R {
@@ -301,7 +384,7 @@ fn give_up_waiting() {
     });
     for (spec, _) in late {
         log("notification.popup.not_ready", json!({"id": spec.id}));
-        notification::banner(&spec);
+        banner(&spec);
     }
 }
 
