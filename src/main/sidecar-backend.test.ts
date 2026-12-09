@@ -25,8 +25,12 @@ const coreState = vi.hoisted(() => {
 	/** What a core method answers instead of `{}` (by method name). */
 	const answers = new Map<string, unknown>();
 	/** A real momo-core the prompt history methods go to, when a test starts one. */
-	const real: { core: { call(method: string, params: unknown, options?: CoreCallOptions): Promise<unknown> } | null } =
-		{ core: null };
+	const real: {
+		core: {
+			call(method: string, params: unknown, options?: CoreCallOptions): Promise<unknown>;
+			envSinceStart?(): Record<string, string>;
+		} | null;
+	} = { core: null };
 	const mockCore = {
 		generation: 1,
 		stops: 0,
@@ -50,6 +54,8 @@ const coreState = vi.hoisted(() => {
 			return Promise.resolve({ result: answers.has(method) ? answers.get(method) : {} });
 		}),
 		push: vi.fn((_method: string, _params?: Record<string, unknown>, _bin?: Uint8Array) => {}),
+		/** `CoreProcess.envSinceStart`, which a git runner main builds (`local/git/exec.ts` `ownEnv`) reads. */
+		envSinceStart: (): Record<string, string> => real.core?.envSinceStart?.() ?? {},
 		emit(event: string, data: unknown, bin: Uint8Array | null = null, generation = 1) {
 			for (const listener of listeners.get(event) ?? []) {
 				listener(data, bin, generation);

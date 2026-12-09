@@ -828,6 +828,9 @@ export function LiveStepPeek({
 		const Renderer = entry ? getToolRenderer(entry.toolName) : null;
 		const Icon = header?.icon ?? Brain;
 		const kind = header?.tool ?? "thinking";
+		const headingLabel = header?.labelKey
+			? t(header.labelKey, header.labelParams)
+			: (header?.tool ?? t("chat.thinking.live"));
 		const calmWait = kind === "wait" && !entry?.isError && entry?.status !== "error" && entry?.status !== "aborted";
 		const isPartial = entry?.status === "pending" || entry?.status === "running";
 		// A command that has printed nothing keeps the stage calm: its command line and clock sit at the top of the
@@ -858,10 +861,8 @@ export function LiveStepPeek({
 			<div className="omp-work-surface" data-tool={kind}>
 				<div className="omp-live-work-heading">
 					<Icon aria-hidden className="omp-live-step-icon" />
-					<span className="shrink-0">
-						{header?.labelKey
-							? t(header.labelKey, header.labelParams)
-							: (header?.tool ?? t("chat.thinking.live"))}
+					<span className="omp-live-work-label min-w-0 max-w-[60%] shrink-0 truncate" title={headingLabel}>
+						{headingLabel}
 					</span>
 					{header?.path ? (
 						<ToolPathTarget path={header.path} />

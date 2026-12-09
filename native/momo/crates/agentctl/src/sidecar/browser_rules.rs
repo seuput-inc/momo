@@ -134,7 +134,7 @@ mod tests {
             AgentBrowser::Builtin
         );
         let text = section(&AgentBrowser::Builtin);
-        assert!(text.contains("only omp chats have"), "{text}");
+        assert!(text.contains("which this chat doesn't have"), "{text}");
         assert!(text.contains("ego-browser"), "{text}");
     }
 
@@ -176,7 +176,7 @@ mod tests {
             json!("builtin"),
         )
         .unwrap();
-        assert!(current_section(&file).contains("only omp chats have"));
+        assert!(current_section(&file).contains("which this chat doesn't have"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
