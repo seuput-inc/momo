@@ -183,7 +183,10 @@ export class ItemFeed {
 				patched = true;
 			}
 		}
+		if (structure) this.indexRows();
+		let drift = false;
 		for (const [bot, next] of Object.entries(delta.counts)) {
+			if ((this.byBot.get(bot)?.rows.length ?? 0) !== next.openCount) drift = true;
 			const prev = this.counts[bot];
 			if (
 				prev &&
@@ -195,13 +198,18 @@ export class ItemFeed {
 			this.counts[bot] = next;
 			this.revisions.set(bot, revision);
 			this.linkRevisions.set(bot, revision);
-			if (!structure) {
+			if (!structure && !drift) {
 				snapshots().write("panel", snapshotNs(this.device), `${key}:count:${this.base}:${bot}`, next);
 				patched = true;
 			}
 		}
+		if (drift) {
+			// The local open-row map disagrees with the host's authoritative open count: clear the version so the
+			// caller (and any retry after a failed recovery) fetches a full seed instead of persisting drifted rows.
+			this.version = undefined;
+			return { structure, facts, inbox, drift: true };
+		}
 		if (structure) {
-			this.indexRows();
 			const open = this.rows.map(({ device: _device, ...summary }) => summary);
 			this.cacheSeed({
 				protocol: 2,
@@ -219,6 +227,6 @@ export class ItemFeed {
 			// (#139): rewrite the head after them, or the next launch paints this host's items without its bots.
 			snapshots().write("panel", snapshotNs(this.device), key, this.head);
 		}
-		return { structure, facts, inbox };
+		return { structure, facts, inbox, drift: false };
 	}
 }

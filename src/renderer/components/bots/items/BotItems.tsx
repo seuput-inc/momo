@@ -23,7 +23,7 @@ import { activityAt } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { cx, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../../stores/bots";
+import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../../stores/bots";
 import {
 	Button,
 	Checkbox,
@@ -214,15 +214,16 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 	const moves = useItemMoves(() => setSelected(new Set()));
 	const now = Date.now();
 	const items = bots.flatMap(bot => listedBotItems(state, bot.device, bot.id));
-	const shown = filterItems(items, filter);
 	const botOf = (item: ListedItem) => bots.find(bot => bot.id === item.bot && bot.device === item.device);
 	const seenOf = (item: ListedItem) =>
 		seen?.get(botPageKey(item.bot, item.device)) ??
 		(item.device && hosts?.some(host => host.device === item.device && !host.online)
 			? (botOf(item)?.itemsSeen ?? 0)
 			: Number.POSITIVE_INFINITY);
-	let closedTotal = shown.filter(item => isClosed(item.status)).length;
-	let closedFresh = shown.filter(item => isClosed(item.status) && isUnseen(item, seenOf(item))).length;
+	const archiveRows: ListedItem[] = [];
+	const closedPlaces = new Set<string>();
+	let closedTotal = 0;
+	let closedFresh = 0;
 	let allCount = items.length;
 	let unreadKnown = true;
 	let totalKnown = true;
@@ -242,7 +243,10 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 		const loaded = pages[botKey];
 		if (loaded?.source !== source || loaded.page.unreadTotal === undefined) unreadKnown = false;
 		if (loaded?.source === source) {
-			shown.push(...loaded.page.rows);
+			for (const row of loaded.page.rows) {
+				archiveRows.push(row);
+				closedPlaces.add(rowPlace(row));
+			}
 			closedFresh += loaded.page.unreadTotal ?? 0;
 			error ??= loaded.page.error;
 		}
@@ -260,6 +264,37 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 			/>
 		);
 	});
+	// Re-read each host's feed when the Items tab is active so a missed push never leaves stale open rows behind (#233).
+	const hostKey = JSON.stringify(
+		[...new Set(bots.map(bot => bot.device ?? null))].sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+	);
+	useEffect(() => {
+		if (!active) return;
+		for (const device of JSON.parse(hostKey) as (string | null)[]) syncBotFeed(device, false);
+	}, [active, hostKey]);
+	// Never render the same item simultaneously in open and closed when `itemsPage` is ahead of a stale `itemsFeed`,
+	// and trigger a forced full seed for each affected host to heal `useBotsStore` (#233).
+	const staleOpen = closedPlaces.size
+		? items.filter(item => !isClosed(item.status) && closedPlaces.has(rowPlace(item)))
+		: [];
+	allCount = Math.max(0, allCount - staleOpen.length);
+	const staleKey = staleOpen.length ? JSON.stringify(staleOpen.map(rowPlace).sort()) : null;
+	const staleDevicesKey = staleOpen.length
+		? JSON.stringify(
+				[...new Set(staleOpen.map(item => item.device ?? null))].sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+			)
+		: null;
+	const lastFeedHeal = useRef<string | null>(null);
+	useEffect(() => {
+		if (!staleKey || !staleDevicesKey || lastFeedHeal.current === staleKey) return;
+		lastFeedHeal.current = staleKey;
+		for (const device of JSON.parse(staleDevicesKey) as (string | null)[]) syncBotFeed(device, true);
+	}, [staleDevicesKey, staleKey]);
+	const openItems = closedPlaces.size ? items.filter(item => !closedPlaces.has(rowPlace(item))) : items;
+	const filteredOpen = filterItems(openItems, filter);
+	closedTotal += filteredOpen.filter(item => isClosed(item.status)).length;
+	closedFresh += filteredOpen.filter(item => isClosed(item.status) && isUnseen(item, seenOf(item))).length;
+	const shown = [...filteredOpen, ...archiveRows];
 	const groups = groupItems(shown, seenOf, now);
 	const order = ITEM_GROUPS.flatMap(id => groups[id]);
 	const orderKeys = order.map(rowPlace);
@@ -289,7 +324,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 		});
 		setAnchor(rowPlace(item));
 	};
-	const needsYou = items.filter(item => item.status === "needs_you").length;
+	const needsYou = openItems.filter(item => item.status === "needs_you").length;
 	const staleDays = bots.length === 1 ? bots[0]?.staleDays : null;
 	const staleReason = staleDays
 		? t("bots.items.stale.reason", { count: staleDays })
@@ -303,7 +338,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 						label: bot.name,
 						hint: String(
 							counts[index]?.openCount ??
-								items.filter(
+								openItems.filter(
 									item => item.bot === bot.id && item.device === bot.device && !isClosed(item.status),
 								).length,
 						),
