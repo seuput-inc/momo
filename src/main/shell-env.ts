@@ -7,7 +7,6 @@
  *   - PATH entries → MCP servers / CLI tools spawned by bare name die ENOENT
  *   - provider API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) → providers
  *     show as unauthenticated
- *   - $VISUAL/$EDITOR → the external-editor round trip is "unavailable"
  * v0.3.1 fixed this class for proxy vars; this module fixes it for the rest
  * of the shell environment.
  *
@@ -59,11 +58,9 @@ export interface LoginShellEnv {
 	env: Record<string, string>;
 	/** PATH exactly as the login shell computes it; null when the probe failed. */
 	path: string | null;
-	/** $VISUAL || $EDITOR from the login shell; null when unset or probe failed. */
-	editor: string | null;
 }
 
-const PROBE_FAILED: LoginShellEnv = { env: {}, path: null, editor: null };
+const PROBE_FAILED: LoginShellEnv = { env: {}, path: null };
 
 /** The probe, shared from its start: callers that ask while it runs wait for the same shell. */
 let cached: Promise<LoginShellEnv> | undefined;
@@ -98,12 +95,7 @@ export function resolveLoginShellEnv(platform: NodeJS.Platform = process.platfor
 			env[line.slice(0, eq)] = line.slice(eq + 1);
 		}
 		const path = env.PATH?.trim() ?? "";
-		const editor = env.VISUAL?.trim() || env.EDITOR?.trim() || "";
-		resolve({
-			env,
-			path: path.length > 0 ? path : null,
-			editor: editor.length > 0 ? editor : null,
-		});
+		resolve({ env, path: path.length > 0 ? path : null });
 	});
 	return promise;
 }
@@ -216,13 +208,4 @@ export async function shellSpawnEnv(
 	}
 	overlay.PATH = await spawnPath(platform);
 	return overlay;
-}
-
-/** Editor command from process env, falling back to the login shell's $VISUAL/$EDITOR. */
-export async function resolveEditorCommand(platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
-	const configured = process.env.VISUAL?.trim() || process.env.EDITOR?.trim();
-	if (configured) return configured;
-	if (platform === "win32") return "notepad";
-	const probed = await resolveLoginShellEnv(platform);
-	return probed.editor ?? undefined;
 }

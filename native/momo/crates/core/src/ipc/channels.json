@@ -67,7 +67,6 @@
 		"draft-pictures:put",
 		"draft-pictures:read",
 		"draft-pictures:remove",
-		"editor:open-external",
 		"extension-ui:open",
 		"extension-ui:respond",
 		"extension-ui:state",

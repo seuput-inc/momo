@@ -202,7 +202,6 @@ import { deliverOnce } from "./delivery-ledger";
 import { DesktopSlotHost } from "./desktop-slot-host";
 import { worktreeProvenance } from "./disk/cleanup-runner";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
-import { openInExternalEditor } from "./editor";
 import { getMainLanguage, mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
 import { ghRunner, resolveBin } from "./local/git/exec";
@@ -266,7 +265,7 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "./session-targets";
-import { resolveEditorCommand, shellSpawnEnv } from "./shell-env";
+import { shellSpawnEnv } from "./shell-env";
 import { publishLanguage } from "./shell-host/electron/index";
 import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
@@ -3591,32 +3590,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				liveNotifications.delete(notification);
 			});
 		},
-		// External-editor round trip ($VISUAL/$EDITOR, temp file, exit-0 read-back)
-		// for the composer editor dialog. Result shape carries availability +
-		// cancellation so the renderer never has to catch.
-		openExternalEditor: async (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as { content?: string } | undefined;
-			if (!(await resolveEditorCommand())) {
-				return {
-					ok: false,
-					unavailable: true as const,
-					text: null,
-					error: "Set $VISUAL or $EDITOR to use an external editor",
-					code: "editor_unset" as const,
-				};
-			}
-			try {
-				const { text } = await openInExternalEditor(typeof payload?.content === "string" ? payload.content : "");
-				return { ok: true, unavailable: false as const, text };
-			} catch (err) {
-				return {
-					ok: false,
-					unavailable: false as const,
-					text: null,
-					error: err instanceof Error ? err.message : String(err),
-				};
-			}
-		},
 	});
 	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/remote/src/web/ipc.rs`).
 	bindCorePort("web.pushIpcPort", {
@@ -4609,7 +4582,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// `editor:open-external` routes through `procs.systemIpcPort` above.
+	// `editor:open-external` is the shell's (`tauri-shell/src/external_editor.rs`), outside the core's process group.
 }
 
 function broadcast(windowManager: WindowManager, channel: string, data: unknown): void {
