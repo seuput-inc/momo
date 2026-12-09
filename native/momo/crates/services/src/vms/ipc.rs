@@ -6,6 +6,7 @@
 //! for (an agent's `momo_app`, `nativeWindow: false`) are refused here as well as by the page policy (`mode:
 //! "boundary"` in `ipc-policy.ts`), so nothing but the person at this computer runs a recipe's commands.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -30,9 +31,7 @@ pub fn register(registry: &mut Registry) {
 
 /// The service of `user_data`, opened (and its ledger reconciled) on first use.
 fn service(user_data: &Path) -> Result<Arc<Vms>, Fault> {
-    let mut services = SERVICES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut services = SERVICES.relock();
     if let Some(vms) = services.get(user_data) {
         return Ok(Arc::clone(vms));
     }
@@ -145,7 +144,7 @@ pub fn ipc_vms_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .ok_or_else(|| Fault::new("vms_unavailable", "No userData for VMs"))?;
         let request: Request =
             serde_json::from_value(args.into_iter().next().unwrap_or(Value::Null))
-                .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+                .map_err(Fault::invalid_params)?;
         let vms = service(&user_data)?;
         tokio::task::spawn_blocking(move || run(&vms, request))
             .await

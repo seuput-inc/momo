@@ -3,6 +3,7 @@
 //! against the allowed ones; the device cookie, the one-time tokens (tickets, proof nonces) and a device's P-256 proof.
 //! The order of the checks is the contract: the matrix (`matrix.json`) pins it.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -452,7 +453,7 @@ impl<T> OneTimeTokens<T> {
 
     /// A token for `value` and when it expires.
     pub fn issue(&self, value: T, now: i64) -> (String, i64) {
-        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = self.live.relock();
         live.retain(|_, (_, expires)| *expires > now);
         let mut bytes = [0u8; 24];
         // The generator failing leaves no safe token: stop the request rather than hand out a guessable one.
@@ -465,11 +466,7 @@ impl<T> OneTimeTokens<T> {
 
     /// The value a token was issued for; the token is spent whether or not it was still valid.
     pub fn redeem(&self, token: &str, now: i64) -> Option<T> {
-        let (value, expires) = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(token)?;
+        let (value, expires) = self.live.relock().remove(token)?;
         (expires > now).then_some(value)
     }
 }

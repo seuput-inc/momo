@@ -27,6 +27,7 @@
 //! A refusal (`Wait::fault`) is the fault `gh_paused` whose message ends with `paused until <ISO time>`; the page and
 //! main read that time. Only the shared reading is kept on disk: a new core starts with an open gate.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
@@ -98,9 +99,7 @@ struct Host {
 static HOSTS: LazyLock<Mutex<HashMap<String, Host>>> = LazyLock::new(Mutex::default);
 
 fn with_host<T>(host: &str, f: impl FnOnce(&mut Host) -> T) -> T {
-    let mut hosts = HOSTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut hosts = HOSTS.relock();
     f(hosts.entry(host.to_owned()).or_default())
 }
 

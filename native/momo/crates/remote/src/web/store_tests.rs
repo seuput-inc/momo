@@ -634,13 +634,13 @@ mod devices_store {
                 .unwrap()
         };
         assert_eq!(seen(&dir), 1_000);
-        let before = locked(&devices.state).lane.saved;
+        let before = devices.state.relock().lane.saved;
         devices.authenticate(&cookie, 1_000 + 61_000);
         devices.authenticate(&cookie, 1_000 + 100_000);
         devices.flush().await.unwrap();
         assert_eq!(seen(&dir), 62_000);
         assert_eq!(
-            locked(&devices.state).lane.saved,
+            devices.state.relock().lane.saved,
             before + 1,
             "the second request wrote nothing"
         );
@@ -753,7 +753,7 @@ mod devices_store {
         assert_eq!(sent[0].1["devices"][0]["name"], "Kitchen");
         assert_eq!(sent[2].1["devices"][0]["uiPrefs"], json!({"theme": "dark"}));
         assert_eq!(
-            locked(&devices.state).lane.saved,
+            devices.state.relock().lane.saved,
             4,
             "a change that changed nothing wrote nothing"
         );

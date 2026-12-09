@@ -9,9 +9,10 @@
 
 mod ledger;
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -29,7 +30,7 @@ pub const KIND: Kind = Kind {
     open,
     call,
     close: |id| {
-        locked(&INSTANCES).remove(&id);
+        INSTANCES.relock().remove(&id);
     },
 };
 
@@ -44,10 +45,6 @@ enum Records {
 }
 
 static INSTANCES: LazyLock<Mutex<HashMap<u64, Arc<Quota>>>> = LazyLock::new(Mutex::default);
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|p| p.into_inner())
-}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,7 +71,9 @@ struct Opts {
 
 fn open(id: u64, opts: &RawValue, _: crate::hub::Out) -> Result<(), Fault> {
     let opts: Opts = params(opts)?;
-    locked(&INSTANCES).insert(id, Arc::new(Quota::new(opts.store, &opts.user_data)));
+    INSTANCES
+        .relock()
+        .insert(id, Arc::new(Quota::new(opts.store, &opts.user_data)));
     Ok(())
 }
 
@@ -176,7 +175,7 @@ impl Quota {
         };
         let result = match &self.records {
             Records::Peers(peers) => {
-                let result = locked(peers).edit_quota(device, apply)?;
+                let result = peers.relock().edit_quota(device, apply)?;
                 if result.as_ref().is_some_and(|(_, changed)| *changed) {
                     store::save_later(peers);
                 }
@@ -291,7 +290,8 @@ fn required_id<'a>(id: Option<&'a str>, name: &str) -> Result<&'a str, Fault> {
 
 fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
     let run = || -> Result<Value, Fault> {
-        let quota = locked(&INSTANCES)
+        let quota = INSTANCES
+            .relock()
             .get(&id)
             .cloned()
             .ok_or_else(|| Fault::new("no_instance", "No such quota instance"))?;

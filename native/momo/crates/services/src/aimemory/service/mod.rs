@@ -44,12 +44,13 @@ pub mod text;
 mod unit;
 
 use momo_base::handle;
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value, json};
@@ -64,16 +65,8 @@ use binary::{Builds, BuiltAsset};
 /// A future a part takes from its caller (a command run, a signature check), sendable across the runtime's threads.
 pub type Boxed<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 fn system_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    momo_base::clock::wall_ms() as i64
 }
 
 /// Why a step or one of its parts did not go on.
@@ -263,22 +256,22 @@ fn server_from_state(state: &State) -> Server {
 }
 
 fn set_current_server(name: &str, state: &State) {
-    *locked(&CURRENT_SERVER) = Some((name.to_owned(), server_from_state(state)));
+    *CURRENT_SERVER.relock() = Some((name.to_owned(), server_from_state(state)));
 }
 
 fn set_current_service(name: &str, service: &Arc<Service>) {
-    *locked(&CURRENT_SERVICE) = Some((name.to_owned(), Arc::clone(service)));
+    *CURRENT_SERVICE.relock() = Some((name.to_owned(), Arc::clone(service)));
 }
 
 fn clear_current_server(name: &str) {
-    let mut slot = locked(&CURRENT_SERVER);
+    let mut slot = CURRENT_SERVER.relock();
     if slot.as_ref().is_some_and(|(active, _)| active == name) {
         *slot = None;
     }
 }
 
 fn clear_current_service(name: &str) {
-    let mut slot = locked(&CURRENT_SERVICE);
+    let mut slot = CURRENT_SERVICE.relock();
     if slot.as_ref().is_some_and(|(active, _)| active == name) {
         *slot = None;
     }
@@ -286,7 +279,8 @@ fn clear_current_service(name: &str) {
 
 /// The active ai-memory server endpoint, matching `AiMemoryService`'s `#client` fallback when not yet wired.
 pub fn current_server() -> Server {
-    locked(&CURRENT_SERVER)
+    CURRENT_SERVER
+        .relock()
         .as_ref()
         .map(|(_, server)| server.clone())
         .unwrap_or_else(|| Server {
@@ -297,7 +291,8 @@ pub fn current_server() -> Server {
 
 /// The active ai-memory service instance, if one has been opened by main.
 pub fn current_service() -> Option<Arc<Service>> {
-    locked(&CURRENT_SERVICE)
+    CURRENT_SERVICE
+        .relock()
         .as_ref()
         .map(|(_, service)| Arc::clone(service))
 }
@@ -339,7 +334,7 @@ impl RecallFile {
                 }
                 if write_atomic_if(&file, text.as_bytes(), Some(0o600), 0o777, &|| true).is_err() {
                     // The next state writes it again.
-                    locked(&failed).take();
+                    failed.relock().take();
                 }
             }
         });
@@ -351,7 +346,7 @@ impl RecallFile {
             return;
         }
         let text = env.to_string();
-        let mut written = locked(&self.written);
+        let mut written = self.written.relock();
         if written.as_deref() == Some(text.as_str()) {
             return;
         }
@@ -380,7 +375,7 @@ impl Drop for Pending<'_> {
         if self.answered {
             return;
         }
-        locked(&self.service.asks).remove(&self.ask);
+        self.service.asks.relock().remove(&self.ask);
         if self.cancels {
             self.service
                 .tell("aimemory.service.cancel", json!({ "ask": self.ask }));
@@ -397,7 +392,7 @@ struct Timer<'a> {
 
 impl Drop for Timer<'_> {
     fn drop(&mut self) {
-        locked(&self.service.timers).remove(&self.id);
+        self.service.timers.relock().remove(&self.id);
         self.service
             .tell("aimemory.service.clearTimer", json!({ "timer": self.id }));
     }
@@ -415,12 +410,12 @@ impl Service {
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        locked(&self.inner)
+        self.inner.relock()
     }
 
     fn now(&self) -> i64 {
         if self.deps.manual {
-            *locked(&self.now)
+            *self.now.relock()
         } else {
             system_now()
         }
@@ -429,7 +424,7 @@ impl Service {
     fn manual_timer(&self, ms: u64, repeat: bool) -> Timer<'_> {
         let id = self.next_timer.fetch_add(1, Ordering::Relaxed);
         let (fire, fired) = mpsc::unbounded_channel();
-        locked(&self.timers).insert(id, fire);
+        self.timers.relock().insert(id, fire);
         self.tell(
             "aimemory.service.timer",
             json!({ "timer": id, "ms": ms, "repeat": repeat }),
@@ -476,7 +471,7 @@ impl Service {
     async fn ask(&self, what: &str, cancels: bool, params: Value) -> Result<Value, Failure> {
         let ask = self.next_ask.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
-        locked(&self.asks).insert(ask, answer);
+        self.asks.relock().insert(ask, answer);
         let mut pending = Pending {
             service: self,
             ask,
@@ -650,13 +645,13 @@ impl Service {
             }
             (inner.retry.take(), inner.poll.take())
         };
-        let worker = locked(&self.worker).take();
+        let worker = self.worker.relock().take();
         for task in [retry, poll, worker].into_iter().flatten() {
             task.abort();
         }
         // Whatever a check still waits for will not come.
-        locked(&self.asks).clear();
-        locked(&self.timers).clear();
+        self.asks.relock().clear();
+        self.timers.relock().clear();
         clear_current_server(&self.name);
         clear_current_service(&self.name);
         self.closed.send_replace(true);
@@ -699,7 +694,8 @@ fn span(ms: u64) -> String {
 }
 
 fn service(name: &str) -> Result<Arc<Service>, Fault> {
-    locked(&SERVICES)
+    SERVICES
+        .relock()
         .get(name)
         .cloned()
         .ok_or_else(|| Fault::new("memory_service_closed", "Memory's service is not open"))
@@ -709,7 +705,7 @@ fn service(name: &str) -> Result<Arc<Service>, Fault> {
 /// ended): its timers and asks go, and the request main holds open on it ends.
 pub fn close_all(events: &Events) {
     let ending: Vec<Arc<Service>> = {
-        let mut services = locked(&SERVICES);
+        let mut services = SERVICES.relock();
         let names: Vec<String> = services
             .iter()
             .filter(|(_, service)| !service.events.reaches_another(events))
@@ -736,7 +732,7 @@ fn asked(call: &Call) -> Result<Arc<Service>, Fault> {
     let at: At = call.params()?;
     let service = service(&at.service)?;
     if let (true, Some(now)) = (service.deps.manual, at.now) {
-        *locked(&service.now) = now as i64;
+        *service.now.relock() = now as i64;
     }
     Ok(service)
 }
@@ -798,7 +794,7 @@ fn open(call: &Call) -> Result<Reply, Fault> {
         closed: watch::channel(false).0,
     });
     {
-        let mut services = locked(&SERVICES);
+        let mut services = SERVICES.relock();
         if services.contains_key(&name) {
             return Err(Fault::new(
                 "invalid_params",
@@ -811,7 +807,7 @@ fn open(call: &Call) -> Result<Reply, Fault> {
     let state = service.state();
     set_current_server(&name, &state);
     set_current_service(&name, &service);
-    *locked(&service.worker) = Some(tokio::spawn(work(Arc::clone(&service), queued)));
+    *service.worker.relock() = Some(tokio::spawn(work(Arc::clone(&service), queued)));
     Reply::json(&state)
 }
 
@@ -870,7 +866,7 @@ pub fn open_for_ipc_test(
         events,
     })
     .unwrap();
-    let svc = locked(&SERVICES).get(name).cloned().unwrap();
+    let svc = SERVICES.relock().get(name).cloned().unwrap();
     if let Some(server) = server {
         svc.patch(|state| {
             state.server_url = server.url.clone();
@@ -882,7 +878,7 @@ pub fn open_for_ipc_test(
 
 #[cfg(test)]
 pub fn close_for_ipc_test(name: &str) {
-    if let Some(svc) = locked(&SERVICES).remove(name) {
+    if let Some(svc) = SERVICES.relock().remove(name) {
         svc.close();
     }
 }
@@ -933,7 +929,7 @@ fn queue(call: &Call) -> Result<Reply, Fault> {
     };
     let step = service.next_step.fetch_add(1, Ordering::Relaxed);
     let (done, ended) = oneshot::channel();
-    locked(&service.outcomes).insert(step, ended);
+    service.outcomes.relock().insert(step, ended);
     service.enqueue(op, Some(done));
     Reply::json(&step)
 }
@@ -946,7 +942,9 @@ struct StepParams {
 async fn outcome(call: Call) -> Result<Reply, Fault> {
     let service = asked(&call)?;
     let StepParams { step } = call.params()?;
-    let ended = locked(&service.outcomes)
+    let ended = service
+        .outcomes
+        .relock()
         .remove(&step)
         .ok_or_else(|| Fault::new("invalid_params", "No such step"))?;
     drop(service);
@@ -977,7 +975,7 @@ fn answer(call: &Call) -> Result<Reply, Fault> {
     let service = asked(call)?;
     let AnswerParams { ask, value, error } = call.params()?;
     // An ask nobody waits for any more (its step was stopped) is dropped.
-    if let Some(waiting) = locked(&service.asks).remove(&ask) {
+    if let Some(waiting) = service.asks.relock().remove(&ask) {
         let _ = waiting.send(match error {
             Some(AnswerError { message, stack }) => Err(Failure::Error { message, stack }),
             None => Ok(value),
@@ -994,7 +992,7 @@ struct FireParams {
 fn fire(call: &Call) -> Result<Reply, Fault> {
     let service = asked(call)?;
     let FireParams { timer } = call.params()?;
-    if let Some(fire) = locked(&service.timers).get(&timer) {
+    if let Some(fire) = service.timers.relock().get(&timer) {
         let _ = fire.send(());
     }
     Reply::json(&())
@@ -1060,7 +1058,7 @@ pub fn register(registry: &mut Registry) {
     });
     handle!(registry, "aimemory.service.close", |call| async move {
         let at: At = call.params()?;
-        if let Some(service) = locked(&SERVICES).remove(&at.service) {
+        if let Some(service) = SERVICES.relock().remove(&at.service) {
             service.close();
         }
         Reply::json(&())

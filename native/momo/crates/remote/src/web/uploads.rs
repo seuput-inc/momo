@@ -10,6 +10,7 @@
 //! and `web.uploads.receive` (the body of a `POST /upload`, as `bin`; what the edge's `Uploads::receive` does, for the
 //! parity tests). A refusal is the fault `upload_<status>`.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write as _};
@@ -117,9 +118,7 @@ pub struct UploadStore {
 static STORES: LazyLock<Mutex<HashMap<PathBuf, Arc<UploadStore>>>> = LazyLock::new(Mutex::default);
 
 fn stores() -> MutexGuard<'static, HashMap<PathBuf, Arc<UploadStore>>> {
-    STORES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STORES.relock()
 }
 
 /// The one store of this `userData` in the process.
@@ -233,12 +232,6 @@ fn mtime_ms(path: &Path) -> Option<f64> {
     })
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// What an upload in flight has reserved of its device's day, given back when it ends.
 struct Reserved {
     inner: Arc<Inner>,
@@ -248,7 +241,7 @@ struct Reserved {
 
 impl Drop for Reserved {
     fn drop(&mut self) {
-        let mut pending = lock(&self.inner.pending);
+        let mut pending = self.inner.pending.relock();
         self.inner.released.fetch_add(1, Ordering::SeqCst);
         let left = pending
             .get(&self.device)
@@ -438,7 +431,7 @@ impl UploadStore {
             let inner = Arc::clone(&self.inner);
             let name = device.to_owned();
             let live = blocking(move || inner.live_bytes(&name, now, limits.ttl_ms)).await;
-            let pending = lock(&self.inner.pending);
+            let pending = self.inner.pending.relock();
             if self.inner.released.load(Ordering::SeqCst) == seen {
                 break (pending, live);
             }

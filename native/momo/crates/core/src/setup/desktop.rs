@@ -1,3 +1,4 @@
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -84,8 +85,7 @@ async fn managed(input: Managed, scope: &Scope) -> Result<Option<Copy>, Fault> {
     .map_err(|e| Fault::new("io_error", e.to_string()))?;
     let Some(id) = id else { return Ok(None) };
     let cached = VERSIONS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .relock()
         .get(&file)
         .filter(|entry| entry.0 == id)
         .map(|entry| entry.1.clone());
@@ -102,10 +102,7 @@ async fn managed(input: Managed, scope: &Scope) -> Result<Option<Copy>, Fault> {
             let Some(v) = version_in(&text) else {
                 return Ok(None);
             };
-            VERSIONS
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(file, (id, v.into()));
+            VERSIONS.relock().insert(file, (id, v.into()));
             v.to_owned()
         }
     };

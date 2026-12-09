@@ -441,7 +441,7 @@ struct Params {
 }
 
 async fn command(glab: &Glab, request: &Value) -> Result<Reply, Fault> {
-    let invalid = |error: serde_json::Error| Fault::new("invalid_params", error.to_string());
+    let invalid = |error: serde_json::Error| Fault::invalid_params(error);
     let op = Op::deserialize(request).map_err(invalid)?;
     let named = request.get("project").and_then(Value::as_str);
     match op {

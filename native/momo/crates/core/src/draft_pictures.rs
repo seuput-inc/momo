@@ -11,6 +11,7 @@
 //! directly from `tauri-shell` via H(c)) and as `draftPictures.*` core RPC methods (for `DraftPictures.removeDevice`
 //! on device revocation and `draft-pictures.test.ts`).
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -153,9 +154,7 @@ static LANES: LazyLock<Mutex<HashMap<PathBuf, mpsc::UnboundedSender<Task>>>> =
     LazyLock::new(Mutex::default);
 
 fn lanes() -> MutexGuard<'static, HashMap<PathBuf, mpsc::UnboundedSender<Task>>> {
-    LANES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    LANES.relock()
 }
 
 /// Enqueues `op` onto `dir`'s FIFO lane synchronously so later calls for the same owner folder never overtake it.

@@ -14,7 +14,7 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use serde::{Deserialize, Serialize};
 
-use crate::fs::order::{is_js_space, js_trim};
+use crate::fs::order::js_trim;
 use crate::git::parse::js_number;
 use crate::json::utf16_prefix;
 
@@ -260,17 +260,7 @@ pub fn person_prompts(observations: &[PromptObservation<'_>]) -> Vec<DigestPromp
     prompts
 }
 
-/// `text.replaceAll(/\s+/g, " ").trim()`.
-fn one_line(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for word in text.split(is_js_space).filter(|word| !word.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out
-}
+use crate::aimemory::value::one_line;
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
@@ -944,97 +934,7 @@ pub fn proposal_markdown(proposal: &Proposal, session_id: &str, replaces: Option
     lines.join("\n")
 }
 
-/// `Date.parse(text)` for the ECMAScript date-time format (`YYYY[-MM[-DD]][THH:mm[:ss[.s…]]][Z|±HH:mm]`, a year of six
-/// digits with its sign), which is what ai-memory writes. A day up to 31 is taken in any month, as V8 takes it. A
-/// date-time with no offset reads as UTC (JavaScript reads it as local time), and any other spelling is none (V8
-/// guessed at some).
-pub fn date_parse(text: &str) -> Option<i64> {
-    fn digits(bytes: &[u8], count: usize) -> Option<(i64, &[u8])> {
-        let (head, rest) = bytes.split_at_checked(count)?;
-        let mut value = 0;
-        for byte in head {
-            if !byte.is_ascii_digit() {
-                return None;
-            }
-            value = value * 10 + i64::from(byte - b'0');
-        }
-        Some((value, rest))
-    }
-    /// Days since 1970-01-01 of a civil date (month 1-12, any day count from the month's first).
-    fn days(year: i64, month: i64, day: i64) -> i64 {
-        let year = if month <= 2 { year - 1 } else { year };
-        let era = year.div_euclid(400);
-        let year_of_era = year.rem_euclid(400);
-        let shifted = (month + 9) % 12;
-        let day_of_year = (153 * shifted + 2) / 5;
-        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-        era * 146_097 + day_of_era - 719_468 + day - 1
-    }
-    let bytes = text.as_bytes();
-    let (year, rest) = match bytes.first()? {
-        sign @ (b'+' | b'-') => {
-            let (year, rest) = digits(&bytes[1..], 6)?;
-            if *sign == b'-' && year == 0 {
-                return None;
-            }
-            (if *sign == b'-' { -year } else { year }, rest)
-        }
-        _ => digits(bytes, 4)?,
-    };
-    let (mut month, mut day) = (1, 1);
-    let mut rest = rest;
-    if let Some(after) = rest.strip_prefix(b"-") {
-        (month, rest) = digits(after, 2)?;
-        if let Some(after) = rest.strip_prefix(b"-") {
-            (day, rest) = digits(after, 2)?;
-        }
-    }
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let date = days(year, month, day) * 86_400_000;
-    let clip = |ms: i64| (ms.abs() <= 8_640_000_000_000_000).then_some(ms);
-    let Some(after) = rest.strip_prefix(b"T").or_else(|| rest.strip_prefix(b"t")) else {
-        return if rest.is_empty() { clip(date) } else { None };
-    };
-    let (hour, after) = digits(after, 2)?;
-    let (minute, mut rest) = digits(after.strip_prefix(b":")?, 2)?;
-    let (mut second, mut milli) = (0, 0);
-    if let Some(after) = rest.strip_prefix(b":") {
-        (second, rest) = digits(after, 2)?;
-        if let Some(after) = rest.strip_prefix(b".") {
-            let count = after
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-            if count == 0 {
-                return None;
-            }
-            let (fraction, _) = digits(after, count.min(3))?;
-            milli = fraction * 10_i64.pow(3 - count.min(3) as u32);
-            rest = &after[count..];
-        }
-    }
-    let whole_day = hour == 24 && minute == 0 && second == 0 && milli == 0;
-    if !(hour < 24 || whole_day) || minute > 59 || second > 59 {
-        return None;
-    }
-    let local = date + ((hour * 60 + minute) * 60 + second) * 1000 + milli;
-    let offset = match rest {
-        b"" | b"Z" | b"z" => 0,
-        [sign @ (b'+' | b'-'), offset @ ..] => {
-            let (hours, after) = digits(offset, 2)?;
-            let (minutes, after) = digits(after.strip_prefix(b":").unwrap_or(after), 2)?;
-            if !after.is_empty() || hours > 23 || minutes > 59 {
-                return None;
-            }
-            let ahead = (hours * 60 + minutes) * 60_000;
-            if *sign == b'+' { -ahead } else { ahead }
-        }
-        _ => return None,
-    };
-    clip(local + offset)
-}
+pub use crate::care::date_parse;
 
 #[cfg(test)]
 mod tests {

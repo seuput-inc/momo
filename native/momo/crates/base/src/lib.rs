@@ -25,6 +25,7 @@ pub mod procs;
 pub mod profiles;
 pub mod proxy;
 pub mod redact;
+pub mod relock;
 pub mod repo_images;
 pub mod routines;
 pub mod run;

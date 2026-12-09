@@ -11,6 +11,7 @@
 //! chunk, `formal/session-listing` A1/F7), and a link's end after its `offline`. Each `tab.event` goes to the
 //! device's tab in the core (`tabs.rs`); every other event goes to main as `remote.message`.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -231,7 +232,7 @@ impl Client {
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+        self.inner.relock()
     }
 
     fn this(&self) -> Arc<Client> {
@@ -271,7 +272,7 @@ impl Client {
 
     /// The client's tabs hear each transition after this one's lock is let go, in the order they were made.
     fn tell_tabs(&self, state: LinkState) {
-        let mut states = self.states.lock().unwrap_or_else(|p| p.into_inner());
+        let mut states = self.states.relock();
         if states
             .as_ref()
             .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed)
@@ -318,7 +319,7 @@ impl Client {
         let Some(store) = &self.store else {
             return;
         };
-        let mut store = store.lock().unwrap_or_else(|p| p.into_inner());
+        let mut store = store.relock();
         if let Some(address) = address {
             let _ = store.remember_address(&self.device_id, address);
         }
@@ -555,12 +556,7 @@ impl Client {
     fn pinned(&self, inner: &Inner) -> Map<String, Value> {
         self.store
             .as_ref()
-            .and_then(|store| {
-                store
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .get(&self.device_id)
-            })
+            .and_then(|store| store.relock().get(&self.device_id))
             .unwrap_or_else(|| inner.host.clone())
     }
 
@@ -779,7 +775,7 @@ impl Client {
 
 impl Client {
     fn requests(&self) -> MutexGuard<'_, Requests> {
-        self.requests.lock().unwrap_or_else(|p| p.into_inner())
+        self.requests.relock()
     }
 
     /// The link `link` ended (None: whichever it is): every request on it fails `remote_offline`, the core's now and
@@ -1056,10 +1052,7 @@ pub async fn connect_first(
     node_id: &str,
     capabilities: &Map<String, Value>,
 ) -> Result<Map<String, Value>, Failure> {
-    let pinned = store
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .by_node(node_id);
+    let pinned = store.relock().by_node(node_id);
     let (address, stream) =
         dial::first_to_connect(&[address.to_owned()], dial::CONNECT_TIMEOUT, None)
             .await
@@ -1080,7 +1073,7 @@ pub async fn connect_first(
     )
     .await?;
     conn.close().await;
-    let mut store = store.lock().unwrap_or_else(|p| p.into_inner());
+    let mut store = store.relock();
     let previous = store.get(&host.device_id);
     if previous
         .as_ref()

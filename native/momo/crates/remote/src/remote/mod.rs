@@ -33,6 +33,7 @@ pub mod traffic;
 mod upload_parts;
 
 use momo_base::handle;
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -70,9 +71,7 @@ struct State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
 fn state() -> MutexGuard<'static, State> {
-    STATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STATE.relock()
 }
 
 pub fn next_id() -> u64 {
@@ -215,11 +214,7 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "remote.ipcPort", |call| async move {
         let IpcPortParams { port } = call.params()?;
         let opened = Port::open(&call.events, port, Value::Null)?;
-        if let Some(prev) = IPC_PORT
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .replace(opened)
-        {
+        if let Some(prev) = IPC_PORT.relock().replace(opened) {
             prev.close();
         }
         Reply::json(&Value::Null)
@@ -246,7 +241,7 @@ struct IpcPortParams {
 static IPC_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
 
 async fn ask_ipc(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Result<Value, Fault> {
-    let port = IPC_PORT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let port = IPC_PORT.relock().clone();
     let Some(port) = port else {
         return Err(Fault::new(
             "remote_unavailable",
@@ -271,7 +266,7 @@ async fn ask_ipc(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Res
 /// An account or orchestration channel on the paired computer `device` (its id), as the Settings device strip sends it
 /// (`remote:accounts` → `host.accounts`): `momo_app`'s `orchestration.*` actions with `device`.
 pub async fn paired_accounts(device: &str, channel: &str, args: &[Value]) -> Result<Value, Fault> {
-    let port = IPC_PORT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let port = IPC_PORT.relock().clone();
     let Some(port) = port else {
         return Err(Fault::new(
             "remote_unavailable",
@@ -395,8 +390,8 @@ async fn load_identity(call: Call) -> Result<Reply, Fault> {
     let params: IdentityParams = call.params()?;
     let loaded = tokio::task::spawn_blocking(move || identity::load_or_create(&params.user_data))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?
-        .map_err(|error| Fault::new("io", error.to_string()))?;
+        .map_err(Fault::internal)?
+        .map_err(Fault::io)?;
     let reply = json!({"deviceId": loaded.device_id, "publicKey": loaded.keys.public});
     state()
         .identities

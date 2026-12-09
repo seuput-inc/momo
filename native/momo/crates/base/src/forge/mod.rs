@@ -29,6 +29,7 @@ mod gitea;
 mod gitlab;
 
 use crate::json::pointer_text as text;
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -1242,17 +1243,14 @@ type Probes = HashMap<String, (Instant, Option<Remote>)>;
 static PROBED: LazyLock<Mutex<Probes>> = LazyLock::new(Default::default);
 
 pub fn probed(remote_url: &str) -> Option<Option<Remote>> {
-    let mut probed = PROBED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut probed = PROBED.relock();
     probed.retain(|_, (at, _)| at.elapsed() < PROBE_REUSE);
     probed.get(remote_url).map(|(_, found)| found.clone())
 }
 
 pub fn remember(remote_url: &str, found: Option<Remote>) {
     PROBED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .relock()
         .insert(remote_url.to_owned(), (Instant::now(), found));
 }
 

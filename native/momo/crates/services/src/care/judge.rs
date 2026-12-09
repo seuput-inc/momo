@@ -597,7 +597,7 @@ pub async fn jev(
     let started = Instant::now();
     let dir = tokio::task::spawn_blocking(|| make_temp_dir("momo-memory-judge-"))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?
+        .map_err(Fault::internal)?
         .map_err(|error| error.fault(Codes::None))?;
     let _scratch = Scratch(dir.clone());
     let (input, output) = (dir.join("in.json"), dir.join("out.json"));
@@ -700,7 +700,7 @@ pub async fn production(
         let folder = cwd.clone();
         tokio::task::spawn_blocking(move || std::fs::create_dir_all(&folder))
             .await
-            .map_err(|error| Fault::new("internal", error.to_string()))?
+            .map_err(Fault::internal)?
             .map_err(|error| {
                 NodeError::new(&error, "mkdir", Some(&config.cwd)).fault(Codes::None)
             })?;

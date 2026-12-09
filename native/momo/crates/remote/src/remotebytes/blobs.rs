@@ -8,6 +8,7 @@
 //! are checked against their address before they are kept or shown, so a host can never put another picture under
 //! a reference. Files: `<64 hex>`, the picture's bytes. Concurrent reads of one blob share one request.
 
+use momo_base::relock::Relock;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -117,8 +118,7 @@ impl Drop for Loading<'_> {
         let waiters = self
             .folder
             .loading
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .relock()
             .remove(self.reference)
             .unwrap_or_default();
         for waiter in waiters {
@@ -139,7 +139,7 @@ where
     R: Future<Output = Option<String>>,
 {
     let waiting = {
-        let mut loading = folder.loading.lock().unwrap_or_else(|p| p.into_inner());
+        let mut loading = folder.loading.relock();
         match loading.get_mut(&reference) {
             Some(waiters) => {
                 let (sender, receiver) = tokio::sync::oneshot::channel();

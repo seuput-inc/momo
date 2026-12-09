@@ -39,8 +39,7 @@ struct Line<'a> {
 }
 
 pub(super) fn request_line(id: u64, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-    let search: Search<'_> = serde_json::from_slice(bytes)
-        .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+    let search: Search<'_> = serde_json::from_slice(bytes).map_err(Fault::invalid_params)?;
     let frame = Line {
         id,
         method: "search.text",
@@ -58,8 +57,7 @@ pub(super) fn request_line(id: u64, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
         },
     };
     let mut line = Vec::with_capacity(bytes.len() + 160);
-    serde_json::to_writer(&mut line, &frame)
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+    serde_json::to_writer(&mut line, &frame).map_err(Fault::internal)?;
     line.push(b'\n');
     Ok(line)
 }

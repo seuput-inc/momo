@@ -3,9 +3,10 @@
 mod checkpoint;
 mod tail;
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{LazyLock, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -39,12 +40,12 @@ struct Feed {
 
 fn feeds() -> MutexGuard<'static, HashMap<u64, Feed>> {
     static FEEDS: LazyLock<Mutex<HashMap<u64, Feed>>> = LazyLock::new(Default::default);
-    FEEDS.lock().unwrap_or_else(PoisonError::into_inner)
+    FEEDS.relock()
 }
 
 fn active_watcher() -> MutexGuard<'static, Option<u64>> {
     static ACTIVE: LazyLock<Mutex<Option<u64>>> = LazyLock::new(Default::default);
-    ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
+    ACTIVE.relock()
 }
 
 #[derive(Deserialize)]
@@ -247,10 +248,7 @@ fn run(
                     let _ = tx.send(Reply::json(&snapshot));
                 }
                 SnapshotReply::Value(tx) => {
-                    let _ = tx.send(
-                        serde_json::to_value(&snapshot)
-                            .map_err(|error| Fault::new("internal", error.to_string())),
-                    );
+                    let _ = tx.send(serde_json::to_value(&snapshot).map_err(Fault::internal));
                 }
             }
         }
@@ -311,10 +309,7 @@ fn run(
                 snapshots.push(SnapshotReply::Value(reply))
             }
             Ok(Input::SnapshotValue(reply)) => {
-                let _ = reply.send(
-                    serde_json::to_value(tail.snapshot())
-                        .map_err(|error| Fault::new("internal", error.to_string())),
-                );
+                let _ = reply.send(serde_json::to_value(tail.snapshot()).map_err(Fault::internal));
             }
             Ok(Input::Close(reply)) => {
                 drop(source);
