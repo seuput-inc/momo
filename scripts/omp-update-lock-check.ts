@@ -345,7 +345,6 @@ async function check(root: string): Promise<void> {
 				cwd: process.cwd(),
 			},
 			asks: {
-				env: () => ({ ...process.env }),
 				ompResolution: () => resolveOmp(),
 				ompReady: () => {},
 				firstTab: async () => {},

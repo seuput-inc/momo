@@ -173,6 +173,7 @@ impl How {
             env: self.env.clone(),
             timeout_ms: self.timeout_ms,
             max_bytes: MAX_OUTPUT,
+            spawn_env: false,
         }
     }
 }

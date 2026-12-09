@@ -242,7 +242,7 @@ import { listTaggedProcesses, SESSION_PROCESSES_FILE, SessionProcesses } from ".
 import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./session-scratch";
 import { SessionSummaries, type SummarySource } from "./session-summaries";
 import { SettleWatch } from "./settle-watch";
-import { applyManagedToolEnv, bunInstallDir, managedToolsDir, refreshPath, setupPlatform } from "./setup/paths";
+import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
 import { findBun } from "./setup/supervisor";
 import {
 	admitNotification,
@@ -928,17 +928,10 @@ const appStartup = app.whenReady().then(async () => {
 	// reach every process spawned from here on, sidecars included.
 	const platform = setupPlatform();
 	const toolsDir = managedToolsDir(platform, process.env, homedir(), app.getPath("userData"));
+	// Main's own environment, which the core starts with and the few spawns that inherit it read. A tool the person
+	// installs outside Momo while it runs reaches every spawn through the core's spawn environment, which reads the
+	// Windows registry's PATH again at most once a minute (`tools/env.rs`).
 	applyManagedToolEnv(toolsDir, platform);
-	// Windows: a tool the person installed outside Momo lands in the registry's PATH, merged into this process's
-	// when a window gains focus (at most once a minute), so the next spawn finds it without a restart.
-	if (platform === "win32") {
-		let pathReadAt = Date.now();
-		app.on("browser-window-focus", () => {
-			if (Date.now() - pathReadAt < 60_000) return;
-			pathReadAt = Date.now();
-			void refreshPath(platform, toolsDir);
-		});
-	}
 
 	const bridgeDir = join(process.resourcesPath, "gui-bridge");
 	// Memory's own model calls (the core's `omp -p`, the judge's host) follow the Credit use switch as a tab does.

@@ -258,7 +258,7 @@ Stays until the core no longer has to repair itself (4c) or until 9a:
 | `setup/plans.ts` | 685 | synchronous builders of `SetupService` |
 | `setup/detect.ts` | 331 | first-launch detection (4c), `refreshSystemOmp` |
 | `setup/git-aslr.ts` | 217 | the Windows registry read and the elevated script, part of setup's flow |
-| `setup/paths.ts` | 185 | `applyManagedToolEnv` changes `process.env` for every later spawn; `refreshPath` (4c) |
+| `setup/paths.ts` (`refreshPath` deleted: the core's spawn environment reads the registry, H final 33) | 138 | `applyManagedToolEnv` changes `process.env` for every later spawn (4c) |
 | `setup/compiled-launcher.ts` | 73 | moves a compiled omp out of Bun's launcher path (4c) |
 | `setup/ipc.ts` | 35 | IPC |
 | `cli-tools/updater.ts` | 397 | `CliUpdater`: schedule and row state, like `ExtensionUpdater`, which 4c kept; `registerCliUpdateIpc` |

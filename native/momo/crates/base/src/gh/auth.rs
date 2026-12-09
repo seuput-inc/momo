@@ -800,6 +800,7 @@ mod tests {
             env: BTreeMap::from([(name.to_owned(), TOKEN.to_owned())]),
             timeout_ms: 1_000,
             max_bytes: 1_024,
+            spawn_env: false,
         };
         for (gh, git) in [
             (Some(runner("GH_TOKEN")), None),

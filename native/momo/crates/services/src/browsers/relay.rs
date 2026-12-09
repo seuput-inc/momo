@@ -52,6 +52,7 @@ pub async fn install(params: InstallParams, scope: Scope) -> Result<String, Faul
         env: params.omp.env,
         timeout_ms: INSTALL_TIMEOUT_MS,
         max_bytes: OMP_OUTPUT_KEPT,
+        spawn_env: false,
     };
     let ended = Exec::new(runner, scope, "omp")
         .run_kept(

@@ -29,7 +29,7 @@ pub(super) fn register(registry: &mut Registry) {
             base,
             head,
         } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let outcome = draft(&tools, &cwd, base, head).await;
         tools.gh.answer(outcome)
     });
@@ -195,7 +195,8 @@ mod tests {
                 background: false,
             },
             crate::server::Scope::detached(),
-        );
+        )
+        .await;
         let fault = draft(&tools, checkout.to_str().unwrap(), None, None)
             .await
             .err()

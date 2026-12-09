@@ -1,13 +1,13 @@
 /**
  * Where setup installs things, and how the processes Momo spawns find
  * them: the managed tools directory (Node and gh archives on macOS without
- * Homebrew, PortableGit on Windows), the Windows registry PATH that installers
- * change while the app runs, and Git Bash discovery on Windows.
+ * Homebrew, PortableGit on Windows) and Git Bash discovery on Windows. The
+ * Windows registry PATH installers change while the app runs is read again by
+ * the core's spawn environment (`tools/env.rs`), which every spawn reads.
  */
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SetupPlatform } from "../../shared/setup";
-import { core } from "../core/process";
 
 export type Exists = (file: string) => boolean;
 
@@ -135,28 +135,4 @@ export function findGitBash(env: NodeJS.ProcessEnv, exists: Exists = existsSync)
 		if (exists(bash)) return bash;
 	}
 	return null;
-}
-
-type RegistryPathPart = string | { name: string };
-
-/**
- * Windows: merge the registry's machine and user PATH into this process's PATH (winget and Bun's script write them
- * there), then re-apply the managed tools, for the starts that inherit main's own environment. The spawn environment
- * main asks the core for (`spawn-env.ts`) reads the registry and the login shell itself.
- */
-export async function refreshPath(platform: SetupPlatform, toolsDir: string): Promise<void> {
-	if (platform === "win32") {
-		// A failed registry read never prevents reapplying the managed tools.
-		const parts = await core()
-			.call<RegistryPathPart[]>("setup.registryPath", { cwd: process.cwd(), env: process.env })
-			.then(({ result }) => result)
-			.catch(() => []);
-		// An installer or another refresh may have changed main's environment while reg.exe was running.
-		const env = new Map(Object.entries(process.env).map(([key, value]) => [key.toLowerCase(), value]));
-		const addition = parts
-			.map(part => (typeof part === "string" ? part : (env.get(part.name.toLowerCase()) ?? `%${part.name}%`)))
-			.join("");
-		process.env.PATH = mergePathLists(process.env.PATH ?? "", [addition], platform);
-	}
-	applyManagedToolEnv(toolsDir, platform);
 }
