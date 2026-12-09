@@ -28,8 +28,6 @@ export const WEB_HOST_CHANNELS = {
 	MODELS_CONFIG_WRITE: "web:models.config.write",
 } as const;
 
-export type WebHostChannel = (typeof WEB_HOST_CHANNELS)[keyof typeof WEB_HOST_CHANNELS];
-
 export const WEB_DEVICE_CHANNELS = {
 	/** → this device's own interface preferences (`Record<string, unknown>`, src/shared/device-prefs.ts). */
 	UI_PREFS_GET: "web:device.uiPrefs.get",

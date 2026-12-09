@@ -103,7 +103,6 @@ export interface AiMemoryPageRef extends AiMemoryProjectRef {
 
 /** The kinds the Pages list groups by, in display order. */
 export const AI_MEMORY_KINDS = ["rule", "decision", "gotcha", "procedure", "session", "note"] as const;
-export type AiMemoryKind = (typeof AI_MEMORY_KINDS)[number];
 
 export interface AiMemoryHandoff extends AiMemoryProjectRef {
 	id: string;
