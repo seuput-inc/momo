@@ -6350,3 +6350,127 @@ async fn a_non_omp_tab_runs_the_gui_tools_through_main_for_its_own_tab_alone() {
     );
     assert_eq!(asks(), 1);
 }
+
+/// #185: a worker a relaunch restored is handed its next dispatch, and its backend ends that turn before taking the
+/// message (Claude Code's `--resume` told a stopped background task's notice first). The previous answer is never
+/// told as the new dispatch's: the opener hears that the turn ended without replying. A turn that did reply is told
+/// with its own answer.
+#[tokio::test]
+async fn a_restored_worker_s_turn_that_never_took_its_dispatch_is_told_as_a_problem_not_the_old_answer()
+ {
+    let page = Arc::new(Mutex::new(json!([
+        {
+            "role": "user",
+            "attribution": "agent",
+            "content": "<momo-agent-message from=\"Boss\">\nFix bug #59\n</momo-agent-message>"
+        },
+        {
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "Old answer of d1." }],
+            "stopReason": "stop"
+        },
+    ])));
+    let last = Arc::new(Mutex::new("Old answer of d1.".to_owned()));
+    let (page_read, last_read) = (page.clone(), last.clone());
+    let (control, asked) = rig(
+        silent_family(json!({ "restored": true, "lastRun": null, "closeTurn": null })),
+        Caps::default(),
+        main_of(move |method, args| match method {
+            "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
+                Some("get_state") => Some(json!({
+                    "success": true,
+                    "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+                })),
+                Some("get_last_assistant_text") => Some(json!({
+                    "success": true,
+                    "data": { "text": last_read.lock().unwrap().clone() }
+                })),
+                Some("get_transcript_page") => {
+                    let messages = page_read.lock().unwrap().clone();
+                    Some(json!({
+                        "success": true,
+                        "data": { "totalMessages": messages.as_array().unwrap().len(), "messages": messages }
+                    }))
+                }
+                Some("prompt") => Some(json!({ "success": true })),
+                _ => None,
+            },
+            "landing" => Some(json!({ "hasWork": true, "landed": false, "clean": true })),
+            "branchFacts" => Some(facts("omp/agent/kid", 0)),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    control.mailbox.seed("kid00001", 1);
+    let told = |asked: &Asked| -> Vec<String> {
+        mails_to(asked, "main0001")
+            .into_iter()
+            .filter_map(|m| m["content"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    let (sent, is_error) = run(
+        &control,
+        "momo_session_send",
+        json!({ "session": "kid00001", "message": "Run the checks and report." }),
+    )
+    .await;
+    assert!(!is_error, "{sent}");
+    assert_eq!(control.mailbox.current("kid00001").as_deref(), Some("d2"));
+    page.lock().unwrap().as_array_mut().unwrap().push(json!({
+        "role": "user",
+        "attribution": "agent",
+        "content": "<momo-agent-message from=\"Boss\">\nRun the checks and report.\n\n[momo dispatch d2: report with momo_report, dispatch \"d2\"]\n</momo-agent-message>"
+    }));
+
+    // Its backend ended the turn before taking the message: nothing after it in the transcript.
+    let mut ended = silent_family(json!({ "restored": true }));
+    ended["tabs"][1]["lastRun"] = json!({ "id": 1, "stopReason": "stop" });
+    ended["tabs"][1]["closeTurn"] = json!({ "pool": 1, "entry": 1, "turn": 1 });
+    crate::ports::apply_state(control.host.port(), 1, &ended.to_string()).unwrap();
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+    let mails = told(&asked);
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert!(
+        !mails[0].contains("Old answer of d1."),
+        "the previous answer told as d2's: {}",
+        mails[0]
+    );
+    assert!(mails[0].contains("dispatch=\"d2\""), "{}", mails[0]);
+    assert!(
+        mails[0].contains("ended without replying") && mails[0].contains("Result: problem"),
+        "{}",
+        mails[0]
+    );
+
+    // Sent again, its next turn replies: the opener hears that answer.
+    let (sent, is_error) = run(
+        &control,
+        "momo_session_send",
+        json!({ "session": "kid00001", "message": "Run the checks again and report." }),
+    )
+    .await;
+    assert!(!is_error, "{sent}");
+    assert_eq!(control.mailbox.current("kid00001").as_deref(), Some("d3"));
+    page.lock().unwrap().as_array_mut().unwrap().push(json!({
+        "role": "user",
+        "attribution": "agent",
+        "content": "<momo-agent-message from=\"Boss\">\nRun the checks again and report.\n</momo-agent-message>"
+    }));
+    page.lock().unwrap().as_array_mut().unwrap().push(json!({
+        "role": "assistant",
+        "content": [{ "type": "text", "text": "Checks pass.\nResult: ok" }],
+        "stopReason": "stop"
+    }));
+    *last.lock().unwrap() = "Checks pass.\nResult: ok".to_owned();
+    let mut replied = silent_family(json!({ "restored": true }));
+    replied["tabs"][1]["lastRun"] = json!({ "id": 2, "stopReason": "stop" });
+    replied["tabs"][1]["closeTurn"] = json!({ "pool": 1, "entry": 1, "turn": 2 });
+    crate::ports::apply_state(control.host.port(), 2, &replied.to_string()).unwrap();
+    control.auto_close("main0001").await.unwrap();
+    let mails = told(&asked);
+    assert_eq!(mails.len(), 2, "{mails:?}");
+    assert!(mails[1].contains("Checks pass."), "{}", mails[1]);
+    assert!(mails[1].contains("dispatch=\"d3\""), "{}", mails[1]);
+}
