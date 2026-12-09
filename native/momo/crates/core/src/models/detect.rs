@@ -19,6 +19,7 @@
 //! made entry is written before the ledger claims it (a crash leaves an entry nobody owns), a removed one leaves the
 //! ledger first (never a "the person deleted it" tombstone for an engine that merely went away).
 
+use momo_base::relock::Relock;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
-use super::{engines, file, locked};
+use super::{engines, file};
 use crate::prefs;
 use crate::server::{Answer, Call, Events, Fault, Registry, Reply, at_once};
 
@@ -43,7 +44,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add("models.localEngines.open", open);
     registry.add("models.localEngines.set", set);
     registry.add("models.localEngines.close", |_| {
-        locked(&OPEN).take();
+        OPEN.relock().take();
         at_once(Reply::json(&json!({})))
     });
 }
@@ -83,13 +84,13 @@ fn open(call: Call) -> Answer {
     };
     let number = OPENS.fetch_add(1, Ordering::Relaxed);
     // The detector opened before, if any, loses its handle and ends.
-    *locked(&OPEN) = Some((number, handle));
+    *OPEN.relock() = Some((number, handle));
     let scope = call.scope.clone();
     Box::pin(async move {
         tokio::select! {
             _ = actor => {}
             () = scope.on_cancel() => {
-                let mut open = locked(&OPEN);
+                let mut open = OPEN.relock();
                 if open.as_ref().is_some_and(|(mine, _)| *mine == number) {
                     open.take();
                 }
@@ -105,7 +106,7 @@ fn set(call: Call) -> Answer {
         enabled: bool,
     }
     let asked = call.params::<Params>().and_then(|Params { enabled }| {
-        let open = locked(&OPEN);
+        let open = OPEN.relock();
         let (_, handle) = open
             .as_ref()
             .ok_or_else(|| Fault::new("no_detector", "The local engine detector is not open"))?;

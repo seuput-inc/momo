@@ -4,6 +4,7 @@
 //! supervisor swept it), because ending ssh.exe alone would leave what it started. It never outlives the core: the
 //! core's job object (Windows), its process group (POSIX, which main kills) and `kill_on_drop` see to that.
 
+use momo_base::relock::Relock;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::Stdio;
@@ -207,7 +208,7 @@ async fn keep_end(mut pipe: impl AsyncRead + Unpin, kept: &Mutex<Vec<u8>>) {
     while let Ok(read) = pipe.read(&mut chunk).await
         && read > 0
     {
-        let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut kept = kept.relock();
         kept.extend_from_slice(&chunk[..read]);
         let over = kept.len().saturating_sub(STDERR_KEPT);
         kept.drain(..over);

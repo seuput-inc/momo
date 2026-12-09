@@ -64,7 +64,7 @@ async fn gql(
     variables: Value,
 ) -> Result<(Value, Vec<Value>), Fault> {
     let body = serde_json::to_vec(&json!({ "query": query, "variables": variables }))
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        .map_err(Fault::internal)?;
     let answer = send(
         ctx,
         Exchange {

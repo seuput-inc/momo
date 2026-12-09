@@ -10,6 +10,7 @@
 //! sweeps leftover `.stage-*`/`.old-*` folders, all under one process-wide lock (the app holds a single-instance
 //! lock, so no other process installs into the same `<userData>`).
 
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -271,9 +272,7 @@ fn is_symlink_or_missing_dir(path: &Path) -> bool {
 }
 
 fn install_lock() -> MutexGuard<'static, ()> {
-    INSTALL_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    INSTALL_LOCK.relock()
 }
 
 /// True when `managed` should supersede `bundled`: strictly newer version, or same version with a newer

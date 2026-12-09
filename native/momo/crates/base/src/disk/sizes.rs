@@ -16,6 +16,7 @@
 //! A reading (`open`, `bytes` per target, `save`) lives in this process between requests, keyed by an id main holds;
 //! opening a reading of a file drops any earlier reading of it, so at most one per file is kept.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -169,7 +170,7 @@ static SLOTS: LazyLock<Slots> = LazyLock::new(|| Slots {
 
 /// Runs `call` holding one of the process's slots.
 pub(super) fn slot<T>(call: impl FnOnce() -> T) -> T {
-    let mut free = SLOTS.free.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut free = SLOTS.free.relock();
     while *free == 0 {
         free = SLOTS
             .freed
@@ -179,7 +180,7 @@ pub(super) fn slot<T>(call: impl FnOnce() -> T) -> T {
     *free -= 1;
     drop(free);
     let result = call();
-    *SLOTS.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    *SLOTS.free.relock() += 1;
     SLOTS.freed.notify_one();
     result
 }
@@ -299,7 +300,7 @@ pub fn measure(
             threads.spawn(|| {
                 loop {
                     let (index, path, old) = {
-                        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut state = shared.relock();
                         loop {
                             if state.failed.is_some() {
                                 return;
@@ -316,7 +317,7 @@ pub fn measure(
                         }
                     };
                     let visited = visit(&path, old, read_before, scope, &lstats, &readdirs);
-                    let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut state = shared.relock();
                     state.active -= 1;
                     match visited {
                         Ok((done, children)) => {
@@ -496,7 +497,7 @@ static READINGS: LazyLock<Mutex<HashMap<u64, Arc<Reading>>>> = LazyLock::new(Mut
 static NEXT_READING: AtomicU64 = AtomicU64::new(1);
 
 fn readings() -> std::sync::MutexGuard<'static, HashMap<u64, Arc<Reading>>> {
-    READINGS.lock().unwrap_or_else(PoisonError::into_inner)
+    READINGS.relock()
 }
 
 fn wall_ms() -> f64 {
@@ -570,11 +571,7 @@ pub fn bytes(id: Option<u64>, target: &str, reuse: bool, scope: &Scope) -> Resul
         Root::Bytes(_) => Vec::new(),
     };
     if let Some(reading) = reading.filter(|_| reuse) {
-        reading
-            .next
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(target.to_owned(), root);
+        reading.next.relock().insert(target.to_owned(), root);
     }
     Ok(Measured {
         bytes,
@@ -587,7 +584,7 @@ pub fn bytes(id: Option<u64>, target: &str, reuse: bool, scope: &Scope) -> Resul
 /// cancel) and ends the reading.
 pub fn save(id: u64, now: f64, scope: &Scope) -> Result<(), Fault> {
     let reading = reading(id)?;
-    let roots = std::mem::take(&mut *reading.next.lock().unwrap_or_else(PoisonError::into_inner));
+    let roots = std::mem::take(&mut *reading.next.relock());
     let data = SizesFile {
         v: Some(1.0),
         full_at: Some(if reading.reusing {
@@ -598,8 +595,7 @@ pub fn save(id: u64, now: f64, scope: &Scope) -> Result<(), Fault> {
         read_at: Some(reading.read_at),
         roots,
     };
-    let json =
-        serde_json::to_vec(&data).map_err(|error| Fault::new("internal", error.to_string()))?;
+    let json = serde_json::to_vec(&data).map_err(Fault::internal)?;
     write_atomic(&reading.file, &json, 0o600, 0o700, scope)?;
     readings().remove(&id);
     Ok(())

@@ -19,7 +19,7 @@ struct Grant {
 }
 
 fn io_fault(e: io::Error) -> Fault {
-    Fault::new("io", e.to_string())
+    Fault::io(e)
 }
 
 fn hex_id(value: &str) -> bool {

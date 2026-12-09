@@ -23,6 +23,7 @@
 //! `{stream, bytes}` reported consumed, and stops the stream on `web.media.cancel` `{stream}` (the client went). The
 //! event `web.media.drop` `{userData, token}` says an entry is gone (released, expired, pushed out).
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -135,18 +136,7 @@ pub fn parse_range(header: Option<&str>, size: u64) -> Range {
     }
 }
 
-/// `encodeURIComponent`.
-fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+use momo_base::http::encode_uri_component;
 
 fn content_disposition(name: &str, attachment: bool) -> String {
     // Per UTF-16 unit, as the regex read it: a character past U+FFFF becomes two.
@@ -253,9 +243,7 @@ static STORES: LazyLock<Mutex<HashMap<PathBuf, Arc<BlobStore>>>> = LazyLock::new
 
 /// The one store of this `userData` in the process.
 pub fn open(user_data: &Path) -> Arc<BlobStore> {
-    let mut stores = STORES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut stores = STORES.relock();
     Arc::clone(stores.entry(user_data.to_path_buf()).or_insert_with(|| {
         Arc::new(BlobStore::new(
             user_data.to_string_lossy().into_owned(),
@@ -368,9 +356,7 @@ impl BlobStore {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.relock()
     }
 
     /// Where `web.media.drop` goes: set by the first request that carries an `Events`.
@@ -786,9 +772,7 @@ static STREAMS: LazyLock<Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>> =
 static NEXT_STREAM: AtomicU64 = AtomicU64::new(1);
 
 fn streams() -> MutexGuard<'static, HashMap<u64, mpsc::UnboundedSender<Message>>> {
-    STREAMS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STREAMS.relock()
 }
 
 /// A media stream main was asked to open: gone from the table when dropped, and main told to stop unless it ended.

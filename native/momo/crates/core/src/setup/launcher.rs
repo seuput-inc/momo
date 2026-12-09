@@ -58,7 +58,7 @@ fn launcher_io(work: impl FnOnce() -> Result<Reply, Fault> + Send + 'static) -> 
     Box::pin(async move {
         tokio::task::spawn_blocking(work)
             .await
-            .map_err(|error| Fault::new("internal", error.to_string()))?
+            .map_err(Fault::internal)?
     })
 }
 

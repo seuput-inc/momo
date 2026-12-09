@@ -57,7 +57,7 @@ fn settled(q: &Quota) {
     let Records::Peers(store) = &q.records else {
         unreachable!()
     };
-    locked(store).flush().unwrap();
+    store.relock().flush().unwrap();
 }
 
 fn seed(dir: &Path, which: Which, extra: Value) {
@@ -102,7 +102,7 @@ fn reopens_committed_receipts_after_a_process_exits_without_flushing_its_device_
             }
             "refund" => {
                 let projected = match &q.records {
-                    Records::Peers(store) => Value::Object(locked(store).get("laptop").unwrap()),
+                    Records::Peers(store) => Value::Object(store.relock().get("laptop").unwrap()),
                     Records::Web(store) => store.get("laptop").unwrap().to_record(),
                 };
                 assert_eq!(
@@ -372,12 +372,13 @@ fn an_old_day_or_an_old_pairing_cannot_refund_new_usage_and_an_unknown_device_cr
     let Records::Peers(store) = &q.records else {
         unreachable!()
     };
-    locked(store).remove("laptop").unwrap();
+    store.relock().remove("laptop").unwrap();
     assert_eq!(
         q.run("laptop", request, NEXT).unwrap_err().code,
         "unknown_device"
     );
-    locked(store)
+    store
+        .relock()
         .put(laptop(json!({"pairedAt":1})).as_object().unwrap().clone())
         .unwrap();
     assert_eq!(usage(&q, NEXT)["requests"], 0);
@@ -407,7 +408,8 @@ fn tokens_limits_and_pairing_edits_survive_projection_writes() {
             DAY,
         )
         .unwrap();
-        locked(store)
+        store
+            .relock()
             .update("laptop", vec![("lastSeenAt".into(), Some(json!(seen)))])
             .unwrap();
     }

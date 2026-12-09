@@ -5,6 +5,7 @@
 //! under the repository lock; the folders open sessions use (`realFolder` of each); the removal claim, which states
 //! are removable and the refusals' words. Nothing is saved before a removal: ignored files no other copy holds keep it.
 
+use crate::relock::Relock;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -383,9 +384,7 @@ async fn reader(git: &Git, primary: &str, pool: &Pool<'_>) {
         };
         match inspect_one(git, primary, candidate).await {
             Ok(orphan) => {
-                pool.read
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(orphan);
+                pool.read.relock()[index] = Some(orphan);
             }
             Err(fault) if fault.code == "cancelled" => {
                 pool.cancelled.store(true, Ordering::Relaxed)

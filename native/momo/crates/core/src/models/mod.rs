@@ -33,9 +33,10 @@ pub(crate) mod ipc;
 mod release_dates;
 mod stream;
 
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -70,12 +71,6 @@ pub fn register(registry: &mut Registry) {
     registry.add("models.setupStop", |call| {
         Box::pin(async move { setup_stop(&call) })
     });
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Why a run was asked to end before its outcome.
@@ -117,7 +112,7 @@ fn setup_run(call: &Call) -> Result<Reply, Fault> {
     let timeout = Duration::from_millis(params.timeout_ms);
     let run = params.run.clone();
     {
-        let mut runs = locked(&RUNS);
+        let mut runs = RUNS.relock();
         if runs.contains_key(&run) {
             return Err(Fault::new(
                 "invalid_params",
@@ -129,7 +124,7 @@ fn setup_run(call: &Call) -> Result<Reply, Fault> {
     let research = match Research::start(params) {
         Ok(research) => research,
         Err(fault) => {
-            locked(&RUNS).remove(&run);
+            RUNS.relock().remove(&run);
             return Err(fault);
         }
     };
@@ -150,9 +145,9 @@ struct Stopped {
 /// Asks a run to end; `stopped` is false when its outcome is already known (or the core never had it).
 fn setup_stop(call: &Call) -> Result<Reply, Fault> {
     let StopParams { run } = call.params()?;
-    let control = locked(&RUNS).get(&run).cloned();
+    let control = RUNS.relock().get(&run).cloned();
     if let Some(control) = &control {
-        *locked(&control.asked) = Some(Asked::Cancelled);
+        *control.asked.relock() = Some(Asked::Cancelled);
         control.stop.notify_one();
     }
     Reply::json(&Stopped {
@@ -202,8 +197,7 @@ struct Research {
 
 impl Research {
     fn start(params: RunParams) -> Result<Research, Fault> {
-        let input = stream::input(&params.prompt)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let input = stream::input(&params.prompt).map_err(Fault::internal)?;
         let runner = Runner {
             bin: params.bin,
             args: Vec::new(),
@@ -278,7 +272,7 @@ impl Research {
         let ended = self.until_ended(&control, timeout, told).await;
         // Told before the run leaves the table: a stop that finds no run finds its outcome already sent.
         events.send("models.setupDone", &Done { run: &run, ended });
-        locked(&RUNS).remove(&run);
+        RUNS.relock().remove(&run);
         self.leave().await;
     }
 
@@ -297,7 +291,7 @@ impl Research {
     }
 
     fn stderr_text(&self) -> Option<String> {
-        let kept = locked(&self.stderr);
+        let kept = self.stderr.relock();
         let text = String::from_utf8_lossy(&kept);
         let text = js_trim(&text);
         (!text.is_empty()).then(|| text.to_owned())
@@ -358,7 +352,7 @@ impl Research {
                 }
                 () = &mut deadline, if !timed_out => {
                     timed_out = true;
-                    *locked(&control.asked) = Some(Asked::TimedOut);
+                    *control.asked.relock() = Some(Asked::TimedOut);
                     if !asked && exit.is_none() {
                         asked = true;
                         kill_at = Some(self.ask_to_end());
@@ -389,7 +383,7 @@ impl Research {
             {
                 let _ = tokio::time::timeout_at(read_until, &mut self.stderr_read).await;
                 let stderr = self.stderr_text();
-                let why = *locked(&control.asked);
+                let why = *control.asked.relock();
                 return match why {
                     Some(Asked::Cancelled) => Ended::Failed {
                         error: "Research cancelled".to_owned(),
@@ -471,7 +465,7 @@ async fn keep_start(mut pipe: impl AsyncRead + Unpin, kept: Arc<Mutex<Vec<u8>>>)
     while let Ok(read) = pipe.read(&mut chunk).await
         && read > 0
     {
-        let mut kept = locked(&kept);
+        let mut kept = kept.relock();
         let room = STDERR_KEPT - kept.len();
         kept.extend_from_slice(&chunk[..read.min(room)]);
     }

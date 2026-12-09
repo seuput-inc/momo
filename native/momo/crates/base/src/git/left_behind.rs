@@ -6,6 +6,7 @@
 //! removal claim of main's for the path, calls `git.leftBehindRemove`, which deletes only an empty folder git still
 //! does not list.
 
+use crate::relock::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -45,9 +46,7 @@ pub fn list(file: &Path) -> Vec<Entry> {
 }
 
 fn change(file: &Path, edit: impl FnOnce(&mut Vec<Entry>)) -> Result<(), String> {
-    let _held = FILE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _held = FILE_LOCK.relock();
     let mut entries = list(file);
     edit(&mut entries);
     let text = serde_json::to_string(&entries).map_err(|error| error.to_string())?;

@@ -5,6 +5,7 @@
 //! (`relay.rs`, `router.rs`). The edge reads the paired devices, the blocks, the uploads, the blob tokens and the kept builds from
 //! the core's own stores of that `userData`, the very objects main's clients change.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -23,9 +24,7 @@ use crate::server::{Answer, Call, Fault, Registry, Reply, at_once};
 static RUNNING: LazyLock<Mutex<HashMap<u64, Running>>> = LazyLock::new(Mutex::default);
 
 fn running() -> MutexGuard<'static, HashMap<u64, Running>> {
-    RUNNING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    RUNNING.relock()
 }
 
 /// The built renderer main named at the start, and the builds kept beside it.

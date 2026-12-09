@@ -116,7 +116,7 @@ async fn with_catalog<T: Send + 'static>(
         op(catalog)
     })
     .await
-    .map_err(|e| Fault::new("internal", e.to_string()))?
+    .map_err(Fault::internal)?
 }
 
 #[derive(Deserialize)]
@@ -372,8 +372,7 @@ impl Catalog {
             }
         }
         self.records[0].retired = retired;
-        let bytes =
-            serde_json::to_vec(&self.records).map_err(|e| Fault::new("internal", e.to_string()))?;
+        let bytes = serde_json::to_vec(&self.records).map_err(Fault::internal)?;
         if save(&self.dir.join("history.json"), &bytes)? {
             self.prune();
         }
@@ -569,8 +568,7 @@ pub fn ipc_visuals(ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
             .ok_or_else(|| Fault::new("internal", "userData is not known"))?;
         let dir = user_data.join("visuals");
         let list = with_catalog(dir, |c| {
-            serde_json::to_value(display::Summaries(&c.records))
-                .map_err(|e| Fault::new("internal", e.to_string()))
+            serde_json::to_value(display::Summaries(&c.records)).map_err(Fault::internal)
         })
         .await?;
         Ok(Some(list))

@@ -49,7 +49,7 @@ pub async fn blocking<T: Send + 'static>(
 ) -> Result<T, Fault> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))
+        .map_err(Fault::internal)
 }
 
 /// How JavaScript reads a JSON value's type, on its raw text (serde keeps no `undefined`, so a key present with

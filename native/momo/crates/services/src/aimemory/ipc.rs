@@ -875,7 +875,7 @@ mod tests {
         // Write a recent change into <userData>/ai-memory/care.json.
         let care_dir = user_data.path().join("ai-memory");
         std::fs::create_dir_all(&care_dir).unwrap();
-        let now_iso = crate::care::Clock::new(None).iso();
+        let now_iso = crate::care::Clock(None).iso();
         std::fs::write(
             care_dir.join("care.json"),
             json!({

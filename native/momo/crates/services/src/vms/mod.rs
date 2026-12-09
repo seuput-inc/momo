@@ -37,6 +37,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -618,18 +619,12 @@ struct Done {
 
 impl Done {
     fn finish(&self) {
-        *self
-            .finished
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        *self.finished.relock() = true;
         self.changed.notify_all();
     }
 
     fn wait(&self, within: Duration) -> bool {
-        let guard = self
-            .finished
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = self.finished.relock();
         let (guard, _) = self
             .changed
             .wait_timeout_while(guard, within, |finished| !*finished)
@@ -732,9 +727,7 @@ impl Vms {
     }
 
     fn lock(&self) -> MutexGuard<'_, Ledger> {
-        self.ledger
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.ledger.relock()
     }
 
     pub fn state(&self) -> VmsState {
@@ -746,12 +739,12 @@ impl Vms {
             version: VERSION,
             recipes: ledger.recipes.clone(),
         })
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        .map_err(Fault::internal)?;
         let instances = serde_json::to_vec_pretty(&InstancesFile {
             version: VERSION,
             instances: ledger.instances.clone(),
         })
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        .map_err(Fault::internal)?;
         refuse_link(&self.dir)?;
         for (name, bytes) in [(RECIPES, recipes), (INSTANCES, instances)] {
             let file = self.dir.join(name);

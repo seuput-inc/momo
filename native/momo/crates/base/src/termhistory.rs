@@ -14,6 +14,7 @@
 //! Request: `terminalHistory.list` `{userData, session}` → `[record]` of that session, oldest terminal first.
 
 use crate::handle;
+use crate::relock::Relock;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -105,14 +106,11 @@ fn remove_id(dir: &Path, id: &str, keep: Option<&Path>) -> Result<(), Fault> {
 
 /// Writes each record, and removes the same terminal's file under another session (its tab moved to another one).
 pub fn save(dir: &Path, records: &[Record]) -> Result<(), Fault> {
-    let _turn = TURNS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = TURNS.relock();
     for record in records {
         let id = checked_id(&record.id)?;
         let file = dir.join(format!("{}-{id}.json", session_key(&record.session)));
-        let text = serde_json::to_string(record)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let text = serde_json::to_string(record).map_err(Fault::internal)?;
         // A full disk keeps the content and writes it when there is room: the save is not refused for it.
         if let Err(fault) = write_kept(&file, text.as_bytes(), Some(0o600), 0o700)
             && !crate::disk::saves::disk_full(&fault)
@@ -216,9 +214,7 @@ pub fn sweep(dir: &Path, sessions: Option<&[String]>, now: SystemTime) -> Swept 
         if live.contains(&session_key(&record.session)) {
             continue;
         }
-        let _turn = TURNS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = TURNS.relock();
         // A write still waiting for space, or one that landed since it was looked at, keeps it.
         if crate::disk::saves::waiting_content(&path).is_some() {
             continue;

@@ -12,6 +12,7 @@
 mod cache;
 mod cache_policy;
 mod cleanup;
+use crate::relock::Relock;
 pub use cleanup::holds as cleanup_holds;
 mod facts;
 pub mod history_usage;
@@ -263,11 +264,7 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "disk.carePort", |call| async move {
         let CarePortParams { port } = call.params()?;
         let opened = Port::open(&call.events, port, Value::Null)?;
-        if let Some(prev) = CARE_PORT
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .replace(opened)
-        {
+        if let Some(prev) = CARE_PORT.relock().replace(opened) {
             prev.close();
         }
         Reply::json(&())
@@ -282,7 +279,7 @@ struct CarePortParams {
 static CARE_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
 
 async fn ask_care(method: &str) -> Result<Option<Value>, Fault> {
-    let port = CARE_PORT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let port = CARE_PORT.relock().clone();
     let Some(port) = port else {
         return Err(Fault::new(
             "disk_care_unavailable",

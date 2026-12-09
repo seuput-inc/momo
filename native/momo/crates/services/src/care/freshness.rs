@@ -649,7 +649,7 @@ pub async fn check_freshness(
                 "paths": items.paths,
                 "symbols": items.symbols,
             }))
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+            .map_err(Fault::internal)?;
             let before = state
                 .as_ref()
                 .and_then(|state| serde_json::from_value::<State>(state.clone()).ok());
@@ -662,8 +662,8 @@ pub async fn check_freshness(
                 GIT_TIMEOUT_MS,
             )
             .await;
-            let verdict: Verdict = serde_json::from_value(json!(judged))
-                .map_err(|error| Fault::new("internal", error.to_string()))?;
+            let verdict: Verdict =
+                serde_json::from_value(json!(judged)).map_err(Fault::internal)?;
             state = Some(verdict.state);
             if verdict.action == "leave" {
                 return Ok::<_, Fault>(());
