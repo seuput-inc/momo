@@ -859,7 +859,7 @@ pub fn listening_ports(pids: &[u32]) -> std::collections::HashMap<u32, Vec<u16>>
 
 /// `lsof -Fn`: a `p<pid>` line starts each process, an `n<address>:<port>` line names each socket (`*:3000`,
 /// `127.0.0.1:3000`, `[::1]:3000`). Each port once per process.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
 pub fn parse_lsof_ports(text: &str) -> std::collections::HashMap<u32, Vec<u16>> {
     let mut ports: std::collections::HashMap<u32, Vec<u16>> = std::collections::HashMap::new();
     let mut pid = None;
@@ -2751,6 +2751,7 @@ mod dir_changes {
 
         /// Blocks until something under the folder changed or the watch was stopped. An error ends the watch: the
         /// folder is gone (access denied, as the system says it) or the system refused the read.
+        #[allow(clippy::should_implement_trait)]
         pub fn next(&mut self) -> io::Result<DirChange> {
             // The stop first: of two signalled events the wait names the first, and a stopped watch is done even
             // while changes keep coming.
