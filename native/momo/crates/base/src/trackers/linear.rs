@@ -6,6 +6,7 @@
 //! only the span every unfinished workspace has covered. An account whose read failed is named in `errors` while the
 //! others answer; when the person picked that one account its failure is the request's.
 
+use crate::json::pointer_text as text;
 use std::time::Instant;
 
 use futures_util::future::join_all;
@@ -121,14 +122,6 @@ async fn gql(
         return Err(Fault::new("tracker_failed", message));
     }
     Ok((data, errors))
-}
-
-fn text(value: &Value, path: &str) -> String {
-    value
-        .pointer(path)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 fn category(kind: &str) -> Category {

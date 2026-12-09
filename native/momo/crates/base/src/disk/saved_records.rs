@@ -2,6 +2,7 @@
 //! and archive go once every archived file came back). Nothing adds a record any more. Main runs the repository hook
 //! before finishing a restore.
 
+use crate::handle;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -276,29 +277,21 @@ fn worktree_blob(p: Blob, scope: &Scope) -> Result<Reply, Fault> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("disk.savedWorktrees", |call| {
-        Box::pin(async move {
-            let p = call.params()?;
-            blocking(move || Reply::json(&list(p, &call.scope)?)).await?
-        })
+    handle!(registry, "disk.savedWorktrees", |call| async move {
+        let p = call.params()?;
+        blocking(move || Reply::json(&list(p, &call.scope)?)).await?
     });
-    registry.add("disk.findSavedWorktree", |call| {
-        Box::pin(async move {
-            let p = call.params()?;
-            blocking(move || Reply::json(&find(p, &call.scope)?)).await?
-        })
+    handle!(registry, "disk.findSavedWorktree", |call| async move {
+        let p = call.params()?;
+        blocking(move || Reply::json(&find(p, &call.scope)?)).await?
     });
-    registry.add("disk.worktreeBlob", |call| {
-        Box::pin(async move {
-            let p = call.params()?;
-            blocking(move || worktree_blob(p, &call.scope)).await?
-        })
+    handle!(registry, "disk.worktreeBlob", |call| async move {
+        let p = call.params()?;
+        blocking(move || worktree_blob(p, &call.scope)).await?
     });
-    registry.add("disk.finishRestore", |call| {
-        Box::pin(async move {
-            let p = call.params()?;
-            blocking(move || Reply::json(&finish_restore(p, &call.scope)?)).await?
-        })
+    handle!(registry, "disk.finishRestore", |call| async move {
+        let p = call.params()?;
+        blocking(move || Reply::json(&finish_restore(p, &call.scope)?)).await?
     });
 }
 

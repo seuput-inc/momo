@@ -12,6 +12,7 @@
 //! anything new appeared meanwhile: no recursive walk. Nothing is kept of what goes. (A setup command's log,
 //! `momo-isolated-<uuid>.log`, is not swept: whether its command still runs cannot be told.)
 
+use crate::handle;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -106,14 +107,12 @@ pub fn sweep(temp: &Path, now: SystemTime) -> Swept {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("disk.sweepTemp", |call| {
-        Box::pin(async move {
-            let _ = call;
-            let swept =
-                crate::git::read::blocking(move || sweep(&std::env::temp_dir(), SystemTime::now()))
-                    .await?;
-            Reply::json(&swept)
-        })
+    handle!(registry, "disk.sweepTemp", |call| async move {
+        let _ = call;
+        let swept =
+            crate::git::read::blocking(move || sweep(&std::env::temp_dir(), SystemTime::now()))
+                .await?;
+        Reply::json(&swept)
     });
 }
 

@@ -35,7 +35,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -73,9 +72,7 @@ fn refusal(code: &'static str, message: impl Into<String>) -> Fault {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    crate::clock::wall_ms() as i64
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

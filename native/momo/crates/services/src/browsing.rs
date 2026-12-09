@@ -264,9 +264,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |since| since.as_millis() as f64)
+    momo_base::clock::wall_ms() as f64
 }
 
 async fn add(call: Call) -> Result<Reply, Fault> {
