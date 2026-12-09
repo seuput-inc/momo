@@ -392,10 +392,10 @@ pub(crate) async fn ipc_close_plan(
     .await?
 }
 
-/// `tab:close`'s release (was main's `releaseTab` call): only the same idle entry and turn for an automatic close,
-/// refused atomically while a turn or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a
-/// paired page's tab): refused while a live connection of that page names the tab dirty, checked in the step that
-/// removes it; a guard the core cannot read keeps the tab. No pool yet: false.
+/// `tab:close`'s release: only the same idle entry and turn for an automatic close, refused atomically while a turn
+/// or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a paired page's tab): refused while a
+/// live connection of that page names the tab dirty, checked in the step that removes it; a guard the core cannot
+/// read keeps the tab. No pool yet: false.
 pub(crate) async fn ipc_release_tab(
     id: Option<u64>,
     tab: String,
@@ -408,25 +408,38 @@ pub(crate) async fn ipc_release_tab(
             let Some(ctx) = ctx else {
                 return Ok(false);
             };
-            let expected = match expected_turn {
-                None => None,
-                Some(value) => match AutoCloseTurn::parse(&value) {
-                    Some(turn) => Some(turn),
-                    None => return Ok(false),
-                },
-            };
-            let guard = match unless_dirty {
-                None => None,
-                Some(value) => match FileEditGuard::parse(&value) {
-                    Some(guard) => Some(guard),
-                    None => return Ok(false),
-                },
-            };
-            ctx.release_tab(&tab, expected, guard.as_ref(), reject_if_busy)
-                .await
+            release_wire(
+                &ctx,
+                &tab,
+                expected_turn.as_ref(),
+                unless_dirty.as_ref(),
+                reject_if_busy,
+            )
+            .await
         })
     })
     .await?
+}
+
+/// One release as the wire names it (`tab:close`'s and main's `releaseTab`): a turn or guard the core cannot read
+/// keeps the tab.
+async fn release_wire(
+    ctx: &Ctx,
+    tab: &str,
+    expected_turn: Option<&Value>,
+    unless_dirty: Option<&Value>,
+    reject_if_busy: bool,
+) -> R<bool> {
+    let expected = match expected_turn.map(AutoCloseTurn::parse) {
+        Some(None) => return Ok(false),
+        parsed => parsed.flatten(),
+    };
+    let guard = match unless_dirty.map(FileEditGuard::parse) {
+        Some(None) => return Ok(false),
+        parsed => parsed.flatten(),
+    };
+    ctx.release_tab(tab, expected, guard.as_ref(), reject_if_busy)
+        .await
 }
 
 /// Window `win` hears that its tab `tab` was closed for it (an agent's close: the window did not ask), as it hears a
@@ -796,17 +809,11 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             AutoCloseTurn::parse(&p.0["expectedTurn"])
                 .is_some_and(|expected| pool.can_release(entry, &expected))
         }))),
+        // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {
-            let expected = match p.0.get("expectedTurn") {
-                None => None,
-                Some(value) => match AutoCloseTurn::parse(value) {
-                    Some(turn) => Some(turn),
-                    None => return Ok(Value::Bool(false)),
-                },
-            };
-            Ok(Value::from(
-                ctx.release_tab(&p.s("tab")?, expected, None, false).await?,
-            ))
+            let released =
+                release_wire(&ctx, &p.s("tab")?, p.0.get("expectedTurn"), None, false).await?;
+            Ok(Value::from(released))
         }),
         // What a paired page's live connections report of one of its tabs' Files edits (`FileEditReports.edits`).
         "fileEdits" => now(Value::from(
