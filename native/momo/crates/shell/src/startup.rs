@@ -1,4 +1,4 @@
-//! What the shell decides before CEF starts, as pure functions: the user-data folder, the single-instance name, where
+//! What the shell decides before any window exists, as pure functions: the user-data folder, the single-instance name, where
 //! the app and Node are, which of the shell's own arguments are Chromium switches, and how it was started.
 
 use std::path::{Component, Path, PathBuf};
@@ -94,28 +94,15 @@ pub fn host_socket_path(user_data: &Path, pid: u32) -> PathBuf {
     unix_socket_path(user_data, &std::env::temp_dir(), &format!("host-{pid}"))
 }
 
-/// The helper app every CEF helper process starts from, named after the app, not after this executable.
-pub const MAC_HELPER_NAME: &str = "Momo Helper";
-
-/// macOS: for the executable `exe` inside an app bundle (`<bundle>/Contents/MacOS/<name>`), the bundle and the helper
-/// executable `<bundle>/Contents/Frameworks/Momo Helper.app/Contents/MacOS/Momo Helper`. CEF names its helpers
-/// after the running executable, and the launcher layout runs the shell as `momo-shell`, which would look for
-/// `momo-shell Helper (GPU).app`: `main_bundle_path` and `browser_subprocess_path` name them explicitly. None for an
+/// macOS: the app bundle of the executable `exe` inside it (`<bundle>/Contents/MacOS/<name>`). None for an
 /// executable that is not inside a bundle (an unpackaged build).
-pub fn mac_bundle_paths(exe: &Path) -> Option<(PathBuf, PathBuf)> {
+pub fn mac_bundle_path(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
         return None;
     }
-    let bundle = contents.parent()?;
-    let helper = contents
-        .join("Frameworks")
-        .join(format!("{MAC_HELPER_NAME}.app"))
-        .join("Contents")
-        .join("MacOS")
-        .join(MAC_HELPER_NAME);
-    Some((bundle.to_path_buf(), helper))
+    Some(contents.parent()?.to_path_buf())
 }
 
 /// The page script the shell injects into every app page, relative to an app folder. The shell recognises an app
@@ -588,23 +575,18 @@ mod tests {
     }
 
     #[test]
-    fn the_mac_helper_is_named_after_the_app_not_the_executable() {
-        let (bundle, helper) = mac_bundle_paths(Path::new(
-            "/Applications/Momo.app/Contents/MacOS/momo-shell",
-        ))
-        .unwrap();
-        assert_eq!(bundle, Path::new("/Applications/Momo.app"));
+    fn the_mac_bundle_is_the_folder_above_contents() {
         assert_eq!(
-            helper,
-            Path::new(
-                "/Applications/Momo.app/Contents/Frameworks/Momo Helper.app/Contents/MacOS/Momo Helper"
-            )
+            mac_bundle_path(Path::new(
+                "/Applications/Momo.app/Contents/MacOS/momo-shell"
+            )),
+            Some(PathBuf::from("/Applications/Momo.app"))
         );
         assert_eq!(
-            mac_bundle_paths(Path::new("/work/target/release/momo-shell")),
+            mac_bundle_path(Path::new("/work/target/release/momo-shell")),
             None
         );
-        assert_eq!(mac_bundle_paths(Path::new("momo-shell")), None);
+        assert_eq!(mac_bundle_path(Path::new("momo-shell")), None);
     }
 
     #[test]

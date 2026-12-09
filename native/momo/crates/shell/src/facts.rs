@@ -1,14 +1,12 @@
 //! The facts `hello`'s answer carries (PROTOCOL.md §1): everything Node's shim serves synchronously (`app.getPath`,
-//! locale, displays, `safeStorage`'s key…), read from the OS before any window exists.
+//! locale, displays, `safeStorage`'s key…), read from the OS before any window exists. `versions` is the host's
+//! (`tauri-shell` adds it: the shell, Tauri and the system WebView).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::migrate::safe_storage;
-
-pub const CEF_VERSION: &str = "156.0.26";
-pub const CHROME_VERSION: &str = "156.0.8078.88";
 
 /// Where the shell and the app it hosts live.
 pub struct Launch {
@@ -114,7 +112,6 @@ pub fn collect(launch: &Launch, log: &mut dyn FnMut(&str, Value)) -> Value {
         "displays": displays,
         "primaryDisplayId": primary,
         "system": { "onBattery": system::on_battery(), "online": system::online() },
-        "versions": { "chrome": CHROME_VERSION, "cef": CEF_VERSION, "shell": env!("CARGO_PKG_VERSION") },
         "safeStorage": safe_storage::facts(&launch.user_data, log),
     })
 }
@@ -155,7 +152,6 @@ pub fn collect(launch: &Launch, log: &mut dyn FnMut(&str, Value)) -> Value {
         "displays": displays,
         "primaryDisplayId": primary,
         "system": { "onBattery": crate::sys_mac::on_battery(), "online": true },
-        "versions": { "chrome": CHROME_VERSION, "cef": CEF_VERSION, "shell": env!("CARGO_PKG_VERSION") },
         "safeStorage": safe_storage::facts(&launch.user_data, log),
     })
 }

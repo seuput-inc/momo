@@ -1,5 +1,5 @@
 //! The shell's log: one JSON object per line on stderr (the e2e harness and a developer read it there) and in
-//! `<userData>/shell-webview/shell.log.jsonl` once that folder is known. `{"t": <ms since start>, "event": …, …}`.
+//! `<userData>/tauri-shell.jsonl` once that folder is known. `{"t": <ms since start>, "event": …, …}`.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
