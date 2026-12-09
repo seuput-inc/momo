@@ -20,6 +20,7 @@ export * from "./session-hydration";
 
 import { useEffect } from "react";
 import type { IpcSidecarStatusPayload } from "../../shared/ipc-types";
+import { isNativeSessionId } from "../../shared/native-session";
 import { notificationSummary } from "../../shared/notification-summary";
 import {
 	type AgentSessionEvent,
@@ -401,6 +402,18 @@ function awaitsLiveRows(tabId: string): boolean {
  * `heartbeatMs` is the liveness-probe cadence; tests shorten it to observe the
  * idle refresh it also drives.
  */
+/**
+ * Whether a window's "open in new window" session cannot be switched to in place on its boot lane: a Provider CLI /
+ * Direct API conversation (`momo-journal:` / `momo-live:` ref or a native id) that stock omp cannot load, or a non-OMP
+ * lane, which has no `switch_session` (the core answers "only available on the OMP backend").
+ */
+async function opensBesideBootLane(pending: string, command: TabCommand): Promise<boolean> {
+	if (/^momo-(?:journal|live):/.test(pending) || isNativeSessionId(pending)) return true;
+	const state = await command({ type: "get_state", brief: true }).catch(() => null);
+	const backend = state?.success ? (state.data as RpcSessionState | undefined)?.backend : undefined;
+	return Boolean(backend && backend.kind !== "omp");
+}
+
 export function useRpcEvents(heartbeatMs = 15_000): void {
 	useEffect(() => {
 		installPanelAutoOpen();
@@ -954,7 +967,13 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 						// switches to it BEFORE hydrating, so the first transcript
 						// it pulls is the target session, not the fresh empty one.
 						const pending = isFocused() ? await window.omp.sessions.consumePendingOpen() : null;
-						if (pending) {
+						if (pending && (await opensBesideBootLane(pending, command))) {
+							// A Provider CLI / Direct API lane has no `switch_session` ("only available on the OMP backend"),
+							// and stock omp cannot load a non-OMP conversation: the session opens as its own tab, where main
+							// resumes it on the backend it belongs to.
+							const kind = useTabsStore.getState().tabs.find(tab => tab.id === statusTabId)?.kind;
+							void useTabsStore.getState().openTab({ sessionPath: pending, ...(kind ? { kind } : {}) });
+						} else if (pending) {
 							switched = true;
 							const sw = await command({ type: "switch_session", sessionPath: pending });
 							if (!sw.success) toastError({ title: translate("events.sessionOpenFailed"), error: sw });
@@ -969,7 +988,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							withSessionRuntime(statusTabId, () => useSessionStore.getState().clearSidecarError());
 							if (runtime) {
 								// A pending open just switched sessions: never join a fetch started before it.
-								void (pending ? hydrateTabSession(statusTabId) : attachTabSession(statusTabId));
+								void (switched ? hydrateTabSession(statusTabId) : attachTabSession(statusTabId));
 							} else {
 								const wire = res.data as RpcSessionState;
 								applySessionState(wire);

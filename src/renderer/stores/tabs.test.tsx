@@ -2690,6 +2690,49 @@ describe("useSessionTabs hook", () => {
 		expect(useTabsStore.getState().tabs[0]?.pendingSessionPath).toBeUndefined();
 	});
 
+	it("never sends switch_session to a Claude Code tab opened on a saved conversation (#196)", async () => {
+		useToastStore.setState({ toasts: [] });
+		useTabsStore.setState({
+			tabs: [
+				{
+					kind: "agent",
+					id: "t1",
+					cwd: "/beta",
+					status: "starting",
+					unreadDone: false,
+					pendingSessionPath: "momo-journal:claude_code:abc-123",
+				},
+			],
+			activeTabId: "t1",
+			bundles: new Map(),
+		});
+		// Main spawned it on the conversation's resume handle: get_state names the native id, not the catalog ref.
+		omp.rpc.getState.mockResolvedValue(
+			ok(serverState({ sessionFile: "abc-123", backend: { kind: "provider_cli", provider: "claude_code" } })),
+		);
+		omp.rpc.switchSession.mockResolvedValue({
+			type: "response",
+			command: "switch_session",
+			success: false,
+			error: "Command `switch_session` is only available on the OMP backend (active backend: claude_code)",
+		});
+		await mount();
+
+		await act(async () => {
+			emitTabStatus({ kind: "agent", tabId: "t1", cwd: "/beta", status: "ready" });
+		});
+		await act(async () => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			setTimeout(resolve, 0);
+			await promise;
+		});
+
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		expect(omp.rpc.getTranscriptPage).toHaveBeenCalled();
+		expect(useTabsStore.getState().tabs[0]?.pendingSessionPath).toBeUndefined();
+		expect(useToastStore.getState().toasts.some(toast => toast.variant === "error")).toBe(false);
+	});
+
 	it("does not switch the session for a background tab's pending path", async () => {
 		useTabsStore.setState({
 			tabs: [

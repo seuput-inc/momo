@@ -498,6 +498,83 @@ describe("switchSessionNow F-OWN owner guard", () => {
 		);
 	});
 
+	it("opens a saved session in its own tab, never switch_session, when the active tab runs on Claude Code (#196)", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{
+					kind: "agent",
+					id: "t0",
+					cwd: "/alpha",
+					status: "ready",
+					unreadDone: false,
+					backend: { kind: "provider_cli", provider: "claude_code" },
+				},
+			],
+			activeTabId: "t0",
+			bundles: new Map(),
+		});
+		omp.rpc.switchSession.mockResolvedValue({
+			type: "response",
+			command: "switch_session",
+			success: false,
+			error: "Command `switch_session` is only available on the OMP backend (active backend: claude_code)",
+		});
+
+		const result = await switchSessionNow(session("/sessions/agent.jsonl"));
+
+		expect(result).toBe(true);
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionPath: "/sessions/agent.jsonl", kind: "agent" }),
+		);
+		expect(useToastStore.getState().toasts.some(toast => toast.variant === "error")).toBe(false);
+	});
+
+	it.each([
+		["codex", { kind: "provider_cli", provider: "codex" }],
+		["antigravity", { kind: "provider_cli", provider: "antigravity" }],
+		["direct_api", { kind: "direct_api", provider: "anthropic" }],
+	] as const)("opens a saved session in its own tab when the active tab runs on %s", async (_name, backend) => {
+		useTabsStore.setState({
+			tabs: [{ kind: "agent", id: "t0", cwd: "/alpha", status: "ready", unreadDone: false, backend }],
+			activeTabId: "t0",
+			bundles: new Map(),
+		});
+
+		await expect(switchSessionNow(session("/sessions/agent.jsonl"))).resolves.toBe(true);
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).toHaveBeenCalledWith(expect.objectContaining({ sessionPath: "/sessions/agent.jsonl" }));
+	});
+
+	it("opens a Claude Code conversation from an OMP tab in its own tab instead of switch_session", async () => {
+		seedTabs();
+
+		await expect(switchSessionNow(session("momo-journal:claude_code:abc-123"))).resolves.toBe(true);
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionPath: "momo-journal:claude_code:abc-123", kind: "agent" }),
+		);
+	});
+
+	it("does not ask to abort a busy Claude Code tab: the pick opens beside it", () => {
+		useTabsStore.setState({
+			tabs: [
+				{
+					kind: "agent",
+					id: "t0",
+					cwd: "/alpha",
+					status: "ready",
+					unreadDone: false,
+					backend: { kind: "provider_cli", provider: "claude_code" },
+				},
+			],
+			activeTabId: "t0",
+			bundles: new Map(),
+		});
+
+		expect(opensInOwnTab(session("/sessions/agent.jsonl"))).toBe(true);
+	});
+
 	it("offers the model-restore dialog instead of a toast when the saved model is unavailable", async () => {
 		seedTabs();
 		omp.rpc.switchSession.mockResolvedValue({
