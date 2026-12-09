@@ -275,7 +275,7 @@ import {
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
-import { closeWindowTab, type TabReleaseDeps } from "./tab-release";
+import { closeAgentTab, prepareTabClose, type TabReleaseDeps } from "./tab-release";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import {
@@ -312,7 +312,7 @@ import {
 	statWorkspacePath,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
-import { readLiveLifecycleSettings, type WorktreeLifecycle, type WorktreePrompts } from "./worktree-lifecycle";
+import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
 import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -2554,19 +2554,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				released: (owner: string) => ledger.released(owner),
 			};
 		})(),
-		releaseTab: async (win, tabId, unlessDirty, expectedTurn, stillUnsaved) => {
-			const released = await closeWindowTab(
-				tabRelease,
-				win,
-				tabId,
-				win.webContents.id,
-				unlessDirty,
-				expectedTurn,
-				stillUnsaved,
-			);
-			if (released) sidecarPool.announceClosed(win, tabId);
-			return released;
-		},
+		releaseTab: (win, tabId, unlessDirty, expectedTurn, stillUnsaved) =>
+			closeAgentTab(tabRelease, win, tabId, unlessDirty, expectedTurn, stillUnsaved),
 		isStopping: callerTabId => autopilot.isStopping(callerTabId),
 		beforeFirstPrompt: child => autopilot.beforeFirstPrompt(child),
 		isAutopilotRun: tabId => autopilot.runRootOf(tabId) !== undefined,
@@ -3274,29 +3263,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			);
 		},
 		// `tab:close` is the core pool's (`crates/core/src/ipc/tabs.rs`): a viewer window's close and every refusal end
-		// there, and so does the release. The owner's close asks here first for what only main holds: a tab owning a
-		// `worktree.onStart` worktree re-reads `worktree.onExit` from its live session (stock reads it at shutdown; the
-		// pool's release then hands the exit to worktree-lifecycle.ts), and a paired host closes its own tab first (an
-		// automatic close's turn, or `rejectIfBusy`'s idle close: then `"hostClosed"`, the mirror's busy state no longer
-		// refuses). False refuses the close.
-		prepareClose: async (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
+		// there, and so does the release. The owner's close asks here first for what only main holds, the step an
+		// agent's close takes too (`prepareTabClose`: the `worktree.onExit` re-read, a paired host's close). False
+		// refuses the close.
+		prepareClose: (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
 			const win = callerFromPort(call).win;
 			const { tabId, expectedTurn, rejectIfBusy } = (call.args?.[0] ?? {}) as Partial<IpcCloseTabPayload>;
-			const pool = deps.sidecarPool;
-			const sidecar = win && typeof tabId === "string" ? pool.sidecarForTab(win, tabId) : null;
-			if (!win || !sidecar || typeof tabId !== "string") return false;
-			if (!pool.isHostedView(tabId)) {
-				await deps.worktreeLifecycle.refreshExitPolicy(tabId, () => readLiveLifecycleSettings(sidecar));
-			}
-			if (expectedTurn !== undefined) {
-				if (!sidecar.closeHostTurn) return true;
-				if (!pool.canReleaseTab(tabId, expectedTurn)) return false;
-				if (!(await sidecar.closeHostTurn(expectedTurn.host ?? null))) return false;
-				return pool.sidecarForTab(win, tabId) === sidecar;
-			}
-			if (rejectIfBusy !== true || !sidecar.closeHostIfIdle) return true;
-			if (!(await sidecar.closeHostIfIdle())) return false;
-			return pool.sidecarForTab(win, tabId) === sidecar && "hostClosed";
+			if (!win || typeof tabId !== "string") return Promise.resolve(false);
+			return prepareTabClose(tabRelease, win, tabId, { expectedTurn, rejectIfBusy });
 		},
 		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
 		closed: (call: CoreIpcPortCall) => {
