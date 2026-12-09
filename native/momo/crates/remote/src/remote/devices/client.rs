@@ -10,7 +10,9 @@
 //! a reply's answer is told in the drain, before the frames behind it (as main's `#onMessage` resolved it within one
 //! chunk, `formal/session-listing` A1/F7), and a link's end after its `offline`. Each `tab.event` goes to the
 //! device's tab in the core (`tabs.rs`), the host's names (`host.name`, `device.rename`) to the devices instance
-//! (`naming.rs`); every other event goes to main as `remote.message`.
+//! (`naming.rs`), the tabs its sessions opened on paired devices and its Mobile web address to the client's own view
+//! of it (`host_view.rs`, read again as the link comes up and told with its state); every other event goes to main as
+//! `remote.message`.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -29,6 +31,7 @@ use super::super::identity::Identity;
 use super::super::link::{self as wire, Command, Conn, LinkOptions, Liveness, Reason};
 use super::super::store::Store;
 use super::Devices;
+use super::host_view::{HostView, Part};
 use super::naming::{DEVICE_RENAME_EVENT, HOST_NAME_EVENT};
 use super::section_order::CHANGED as ORDER_CHANGED;
 use super::tab::LinkError;
@@ -139,6 +142,8 @@ struct Inner {
     gate_probe: u64,
     online_at: Option<u64>,
     outage: Option<Outage>,
+    /// What the host told of itself on the link that is up (`host_view.rs`); emptied as it goes down.
+    view: HostView,
 }
 
 type Answer = Result<Value, LinkError>;
@@ -235,6 +240,7 @@ impl Client {
                 gate_probe: GATE_PROBE_MIN_MS,
                 online_at: None,
                 outage: None,
+                view: HostView::default(),
             }),
             me: me.clone(),
         })
@@ -266,8 +272,10 @@ impl Client {
         );
     }
 
-    /// What main mirrors: the state, why the last attempt failed, the last hello, the record, and the link it holds.
+    /// What main mirrors: the state, why the last attempt failed, the last hello, the record, the link it holds, and
+    /// while online what the host told of itself (`remoteOpened`, `webUrl`; null when it told none).
     fn tell(&self, inner: &Inner) {
+        let online = inner.state == LinkState::Online;
         self.events.send(
             "remote.client.state",
             &json!({
@@ -276,7 +284,9 @@ impl Client {
                 "error": inner.error,
                 "hello": inner.hello,
                 "host": inner.host,
-                "link": if inner.state == LinkState::Online { inner.link.map(Value::from) } else { None },
+                "link": if online { inner.link.map(Value::from) } else { None },
+                "remoteOpened": if online { inner.view.remote_opened.clone() } else { None },
+                "webUrl": if online { inner.view.web_url.clone() } else { None },
             }),
         );
     }
@@ -286,6 +296,9 @@ impl Client {
             return;
         }
         inner.state = state;
+        if state != LinkState::Online {
+            inner.view = HostView::default();
+        }
         self.tell(inner);
         self.tell_tabs(state);
     }
@@ -648,6 +661,33 @@ impl Client {
                 .is_some_and(|client| client.route(id, kind, json))
         })));
         self.exchange_order();
+        self.read_view(id);
+    }
+
+    /// The host's view of itself as link `link` comes up (was `#readRemoteOpened`, `#readWebLink`); an older host does
+    /// not know the methods, and a link that dropped meanwhile is told again by the next one.
+    fn read_view(&self, link: u64) {
+        let client = self.this();
+        for part in [Part::RemoteOpened, Part::WebLink] {
+            let read = client.request(part.method(), json!({}), None);
+            let client = client.clone();
+            tokio::spawn(async move {
+                if let Ok(data) = read.await {
+                    client.viewed(link, part, &data);
+                }
+            });
+        }
+    }
+
+    /// The host told link `link` of itself (an event, or a read's answer): kept and told while that link is up.
+    fn viewed(&self, link: u64, part: Part, data: &Value) {
+        let mut inner = self.inner();
+        if inner.link != Some(link) || inner.state != LinkState::Online {
+            return;
+        }
+        if inner.view.take(part, data, &self.identity.device_id) {
+            self.tell(&inner);
+        }
     }
 
     fn dropped(&self, link: u64, reason: Reason) {
@@ -957,7 +997,7 @@ impl Client {
     }
 
     /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab, the host's names
-    /// and order changes to the devices instance. False: main's.
+    /// and order changes to the devices instance, its opened tabs and web address to the client's view. False: main's.
     fn route(&self, link: u64, kind: &str, json: &[u8]) -> bool {
         match kind {
             "res" => {
@@ -1006,6 +1046,12 @@ impl Client {
                         && let Ok(frame) = serde_json::from_slice::<Value>(json)
                     {
                         devices.host_named(self, &head.event, &frame["data"]);
+                    }
+                    return true;
+                }
+                if let Some(part) = Part::of_event(&head.event) {
+                    if let Ok(frame) = serde_json::from_slice::<Value>(json) {
+                        self.viewed(link, part, &frame["data"]);
                     }
                     return true;
                 }
@@ -1465,6 +1511,43 @@ mod tests {
         assert!(client.route(1, "evt", event(DEVICE_RENAME_EVENT).as_bytes()));
         assert!(!client.route(1, "req", b"{}"));
         client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn keeps_what_the_host_tells_of_itself_while_its_link_is_up() {
+        use super::super::host_view::{MOBILE_WEB_LINK_EVENT, REMOTE_OPENED_EVENT};
+        let (client, _commands, dir, mut heard) = online_client_told("view");
+        let me = client.identity.device_id.clone();
+        let event =
+            |name: &str, data: Value| json!({"t": "evt", "event": name, "data": data}).to_string();
+        let tab = json!({
+            "tabId": "t1", "device": me, "sessionPath": "/s.jsonl", "cwd": "/w", "kind": "agent",
+            "openedBySession": "/o.jsonl", "status": "idle",
+        });
+        let opened = event(REMOTE_OPENED_EVENT, json!({"tabs": [tab]}));
+        assert!(client.route(1, "evt", opened.as_bytes()));
+        let url = "https://studio.tail1234.ts.net:8443";
+        let web = event(MOBILE_WEB_LINK_EVENT, json!({"url": url}));
+        assert!(client.route(1, "evt", web.as_bytes()));
+        // Another link's word, and the same address again, tell nothing.
+        let stale = event(MOBILE_WEB_LINK_EVENT, json!({"url": null}));
+        assert!(client.route(2, "evt", stale.as_bytes()));
+        assert!(client.route(1, "evt", web.as_bytes()));
+        let states = told_now(&mut heard);
+        assert_eq!(states.len(), 2, "{states:?}");
+        let last = &states[1].1;
+        assert_eq!(last["remoteOpened"][0]["here"], json!(true));
+        assert_eq!(last["webUrl"], json!(url));
+        client.close();
+        let offline = told_now(&mut heard);
+        assert!(told(&offline[0], "offline"), "{offline:?}");
+        assert_eq!(offline[0].1["remoteOpened"], Value::Null);
+        assert_eq!(offline[0].1["webUrl"], Value::Null);
+        assert!(
+            client.inner().view.web_url.is_none(),
+            "emptied with the link"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
