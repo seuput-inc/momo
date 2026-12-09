@@ -50,12 +50,28 @@ use serde_json::{Map, Value, json};
 
 use crate::disk::saves::{disk_full, waiting_content, write_kept};
 use crate::hub::{Kind, Out, Outcome, params, post};
-use crate::server::{Fault, Registry};
+use crate::server::{Fault, Registry, Reply};
 
 pub use path::{Part, parts_of};
 
 pub fn register(registry: &mut Registry) {
     ipc::register(registry);
+    registry.add("prefs.update", |call| {
+        let set = call
+            .params::<Write>()
+            .and_then(|Write { file, key, value }| set_if_changed(&file, &key, value));
+        Box::pin(async move { Reply::json(&json!({ "value": set? })) })
+    });
+}
+
+/// `prefs.update {file, key, value}` (the shell's `client: "shell"` connection, `tauri-shell/src/native_sink.rs`):
+/// stores `value` at `key` through [`update`], so main's open prefs instances hear `changed` and drop their copies, as
+/// they do for any change main did not make. A value already held is left alone (no write, nothing told). Answers the
+/// value now held.
+fn set_if_changed(file: &str, key: &str, value: Value) -> Result<Option<Value>, Fault> {
+    update(file, key, |current| {
+        (current != Some(&value)).then_some(value)
+    })
 }
 
 /// A file's length and change time, to tell that someone else wrote it.

@@ -1998,8 +1998,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     open_start_log()?;
     // The native router is every request's and event's sink from here on (`native_sink.rs`): its own methods in Rust,
     // the rest to Node's host unchanged. Before any event or request, so it is the one the shell keeps.
-    native_sink::set_runtime_log_path(feedback_profile.join("logs").join("gui-runtime.jsonl"));
-    native_sink::install();
+    native_sink::install(feedback_profile.join("logs").join("gui-runtime.jsonl"));
     let exe_dir = exe.parent().ok_or("executable has no parent")?;
     let packaged_resources = if cfg!(target_os = "macos") {
         exe_dir.join("../Resources")
