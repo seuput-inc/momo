@@ -388,34 +388,21 @@ export const SummaryDeltaSchema = z.object({
 });
 /**
  * The tabs this computer's windows hold on a paired device that a session of this computer opened changed (data:
- * {@link RemoteOpenedReply}), sent to every connected device, so its section of this computer nests each under its
+ * `{ tabs: RemoteOpenedTab[] }`), sent to every connected device, so its section of this computer nests each under its
  * opener as this computer's own window does. `sessions.remoteOpened {}` answers the same list. An older device drops
- * the name; an older host answers `unsupported`.
+ * the name; an older host answers `unsupported`. A device's core reads and checks it (`devices/host_view.rs`).
  */
 export const REMOTE_OPENED_EVENT = "host.remoteOpened";
 export const REMOTE_OPENED_METHOD = "sessions.remoteOpened";
-/** One `RemoteOpenedTab` as it crosses the link: the fields a family row needs, the rest kept as sent. */
-export const RemoteOpenedTabSchema = z
-	.object({
-		tabId: z.string().min(1),
-		device: z.string().min(1),
-		sessionPath: z.string().min(1),
-		cwd: z.string(),
-		kind: z.enum(["agent", "chat"]),
-		openedBySession: z.string().min(1),
-		status: z.string(),
-	})
-	.passthrough();
-export const RemoteOpenedReply = z.object({ tabs: z.array(z.unknown()) });
 /**
- * This computer's Mobile web address (data: {@link MobileWebLinkReply}): `https://<MagicDNS name>:<port>` while it serves
- * phones, else null. A paired device shows it to its own phone page, so a phone can go to this computer's page directly
- * (the address holds no secret: serve adds its path itself, and Tailscale identity still decides who gets in).
+ * This computer's Mobile web address (data: `{ url: string | null }`, read by a device's core in `devices/host_view.rs`):
+ * `https://<MagicDNS name>:<port>` while it serves phones, else null. A paired device shows it to its own phone page, so
+ * a phone can go to this computer's page directly (the address holds no secret: serve adds its path itself, and
+ * Tailscale identity still decides who gets in).
  * `host.mobileWeb.link {}` answers it as the link comes up; the event tells every connected device of a change.
  */
 export const MOBILE_WEB_LINK_EVENT = "host.mobileWeb.changed";
 export const MOBILE_WEB_LINK_METHOD = "host.mobileWeb.link";
-export const MobileWebLinkReply = z.object({ url: z.string().url().startsWith("https://").nullable() });
 /**
  * An Autopilot run of the host stopped, ended or released (data: {@link AutopilotNoticeEvent}): sent to the device that
  * started it and to every device with a tab on the run's session, so its person hears of it like of the host's own.

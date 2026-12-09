@@ -13,6 +13,7 @@
 pub mod client;
 pub mod gate;
 pub mod host_call;
+pub mod host_view;
 pub mod naming;
 mod order;
 pub mod routes;
