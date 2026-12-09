@@ -202,7 +202,7 @@ describe("the side panel's bot Home", () => {
 			"identity",
 		]);
 		const listed = [...document.querySelectorAll("[data-inspector-open-item]")];
-		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["work-2", "p", "w"]);
+		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["work-2", "w", "p"]);
 		// The section's head is its name alone: no item count, no done count.
 		expect(document.querySelector('[data-panel-section="items"] h3')?.parentElement?.textContent).toBe("Items");
 		expect(document.querySelector("[data-inspector-done]")).toBeNull();
@@ -213,7 +213,7 @@ describe("the side panel's bot Home", () => {
 		expect(document.querySelector("[data-inspector-needs] [data-choice]")).toBeNull();
 	});
 
-	it("orders items in progress, waiting, then done: every open one, the three latest done, the earlier ones folded into a list that scrolls in itself (#76)", async () => {
+	it("orders items in progress, waiting, planned, then done: every open one, the three latest done, the earlier ones folded into a list that scrolls in itself (#76)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		// More open items than any cut would keep, given out of order; 58 done over two archive pages, canceled between.
 		const opened = Array.from({ length: 12 }, (_, i) =>
@@ -242,21 +242,24 @@ describe("the side panel's bot Home", () => {
 		const ids = (selector: string, attribute: string) =>
 			[...doc.querySelectorAll(selector)].map(row => row.getAttribute(attribute));
 
-		// In progress first, then the waiting ones (planned, waiting) as the feed gives them; none is cut.
-		const working = opened.filter(row => row.status === "working").map(row => row.id);
-		const waiting = opened.filter(row => row.status !== "working").map(row => row.id);
-		expect(ids("[data-inspector-open-item]", "data-inspector-open-item")).toEqual([...working, ...waiting]);
-		expect(working).toHaveLength(4);
-		expect(waiting).toHaveLength(8);
+		// In progress first, then waiting, then planned, each by title (#234); none is cut.
+		const byStatus = (status: Item["status"]) => opened.filter(row => row.status === status).map(row => row.id);
+		expect(ids("[data-inspector-open-item]", "data-inspector-open-item")).toEqual([
+			...byStatus("working"),
+			...byStatus("waiting"),
+			...byStatus("planned"),
+		]);
+		expect(byStatus("working")).toHaveLength(4);
+		expect(byStatus("waiting")).toHaveLength(4);
+		expect(byStatus("planned")).toHaveLength(4);
 		// The question stays under Needs you, never among them.
 		expect(doc.querySelector('[data-inspector-open-item="ask-3"]')).toBeNull();
 
-		// Under them the three latest done; a canceled one (closed-54, closed-43, …) is never listed.
+		// Under them the three latest done, by title; a canceled one (closed-54, closed-43, …) is never listed.
 		const done = closed.filter(row => row.status === "done").reverse();
 		expect(done).toHaveLength(59);
-		expect(ids("[data-inspector-done-item]", "data-inspector-done-item")).toEqual(
-			done.slice(0, 3).map(row => row.id),
-		);
+		const recent = done.slice(0, 3).reverse();
+		expect(ids("[data-inspector-done-item]", "data-inspector-done-item")).toEqual(recent.map(row => row.id));
 		const section = doc.querySelector('[data-panel-section="items"]');
 		const marks = [...(section?.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]") ?? [])];
 		expect(marks.map(row => row.hasAttribute("data-inspector-done-item"))).toEqual([
@@ -268,7 +271,7 @@ describe("the side panel's bot Home", () => {
 		expect(doc.querySelector("[data-inspector-done]")).toBeNull();
 		// A done row says so by its mark alone: no status word, no line through its title.
 		const row = doc.querySelector("[data-inspector-done-item]");
-		expect(row?.textContent).toBe(`#${done[0].number} ${done[0].title}`);
+		expect(row?.textContent).toBe(`#${recent[0].number} ${recent[0].title}`);
 		expect(row?.innerHTML).not.toContain("line-through");
 
 		// The earlier ones wait behind one line.
@@ -277,13 +280,16 @@ describe("the side panel's bot Home", () => {
 		expect(more?.getAttribute("aria-expanded")).toBe("false");
 		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
 
-		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), newest first.
+		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), by title.
 		await click("[data-inspector-done-more]");
 		const earlier = doc.querySelector("[data-inspector-done-earlier]");
 		expect(earlier?.getAttribute("class")).toMatch(/(^| )max-h-\S+/);
 		expect(earlier?.getAttribute("class")).toMatch(/(^| )overflow-y-auto( |$)/);
 		expect(ids("[data-inspector-done-earlier] [data-inspector-done-item]", "data-inspector-done-item")).toEqual(
-			done.slice(3).map(row => row.id),
+			done
+				.slice(3)
+				.reverse()
+				.map(row => row.id),
 		);
 		expect(doc.querySelectorAll("[data-inspector-done-items] [data-inspector-done-item]")).toHaveLength(3);
 		expect(doc.querySelector("[data-inspector-done-more]")?.getAttribute("aria-expanded")).toBe("true");
@@ -320,8 +326,68 @@ describe("the side panel's bot Home", () => {
 		const rows = [...doc.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]")];
 		expect(
 			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
-		).toEqual(["work-2", "p", "d-2", "d-1", "d-0"]);
+		).toEqual(["work-2", "p", "d-0", "d-1", "d-2"]);
 		expect(doc.querySelector("[data-inspector-done-more]")).toBeNull();
+	});
+
+	it("orders the open items by status, then by title in natural order, and each side of the done fold by title (#234)", async () => {
+		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
+		const closed = (id: string, number: number, title: string, minute: number, status: Item["status"] = "done") =>
+			item(id, number, { title, status, closedAt: stamp(minute), updatedAt: stamp(minute) });
+		// Given in an order no rule would produce; a snoozed question is no Needs you row and leads the list.
+		const items = [
+			item("plan-b", 30, { title: "나 계획", status: "planned" }),
+			closed("done-old-b", 40, "Beta notes", 1),
+			item("wait-10", 21, { title: "Deploy 10", status: "waiting" }),
+			item("work-b", 11, { title: "banana", status: "working" }),
+			closed("gone", 50, "Abandoned", 9, "canceled"),
+			item("plan-a", 31, { title: "가 계획", status: "planned" }),
+			item("snoozed", 60, { title: "Zebra", status: "needs_you", snoozedUntil: "2999-01-01T00:00:00Z" }),
+			closed("done-new-z", 41, "Zulu", 5),
+			item("wait-2", 20, { title: "Deploy 2", status: "waiting" }),
+			item("work-a2", 13, { title: "Apple", status: "working" }),
+			closed("done-old-a", 42, "alpha notes", 0),
+			item("work-a1", 12, { title: "apple", status: "working" }),
+			closed("done-new-m", 43, "Mike", 4),
+			closed("done-new-a", 44, "Able", 3),
+			asking,
+		];
+		useBotsStore.setState({ state: { bots: [bot], items } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		await click("[data-inspector-done-more]");
+		const rows = [
+			...doc.querySelectorAll(
+				'[data-panel-section="items"] [data-inspector-open-item], [data-panel-section="items"] [data-inspector-done-item]',
+			),
+		];
+		expect(
+			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
+		).toEqual([
+			"snoozed",
+			// Equal titles apart from case fall back to the number.
+			"work-a1",
+			"work-a2",
+			"work-b",
+			"wait-2",
+			"wait-10",
+			"plan-a",
+			"plan-b",
+			// The three latest done, then the earlier ones behind the fold.
+			"done-new-a",
+			"done-new-m",
+			"done-new-z",
+			"done-old-a",
+			"done-old-b",
+		]);
+		expect(doc.querySelector("[data-inspector-needs] [data-inspector-needs-you]")).not.toBeNull();
+		expect(doc.body.textContent).not.toContain("Abandoned");
 	});
 
 	it("lists the bot's questions under Needs you one line each and opens one over the chat's composer", async () => {
