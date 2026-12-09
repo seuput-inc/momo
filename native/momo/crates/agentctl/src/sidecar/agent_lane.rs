@@ -651,7 +651,7 @@ impl AgentTranscriptBridge {
                 let stale = || {
                     Fault::new(
                         "stale_cursor",
-                        "The non-OMP transcript has changed since this cursor was issued.",
+                        "The transcript has changed since this cursor was issued.",
                     )
                 };
                 let mut parts = raw.split(':');
@@ -5100,7 +5100,7 @@ impl AgentBackend {
                     return Err(Fault::new(
                         "unsupported_backend_command",
                         format!(
-                            "Setting `{path}` is only available on the OMP backend (active backend: {})",
+                            "Setting `{path}` isn't supported in the current session (agent: {})",
                             self.backend
                         ),
                     ));
@@ -5351,7 +5351,7 @@ impl AgentBackend {
             other => Err(Fault::new(
                 "unsupported_backend_command",
                 format!(
-                    "Command `{other}` is only available on the OMP backend (active backend: {})",
+                    "Command `{other}` isn't supported in the current session (agent: {})",
                     self.backend
                 ),
             )),
