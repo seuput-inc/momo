@@ -38,7 +38,7 @@ type Completion = (Option<AfterPush>, Result<Option<Value>, Value>);
 type Reply = mpsc::Sender<Completion>;
 
 /// What a call sends: a page channel through `ipc.call`, or one of the core's own methods the shell asks itself
-/// (`call_method`: `prefs.update`, `pool.quitRisk`).
+/// (`call_method`: `prefs.update`, `prefs.read`, `pool.quitRisk`, `disk.writeKept`).
 enum Outbound {
     Ipc {
         caller: Value,
@@ -1043,6 +1043,7 @@ static GLOBAL_ORDER: LazyLock<Arc<DispatchOrder>> = LazyLock::new(DispatchOrder:
 
 pub(crate) fn set_policy(policy: Value, user_data: &Path) {
     GLOBAL.set_policy(policy, user_data);
+    crate::last_close::load();
 }
 
 pub(crate) fn starting(generation: u64) {
@@ -1051,6 +1052,7 @@ pub(crate) fn starting(generation: u64) {
 
 pub(crate) fn started(generation: u64, address: String, token: String) {
     GLOBAL.started(generation, address, token);
+    crate::last_close::load();
 }
 
 pub(crate) fn ended(generation: u64) {

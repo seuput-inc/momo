@@ -2604,6 +2604,27 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(menuItemLabels()).toContain(translate("common.delete"));
 	});
 
+	// #182: a landed worker's removed worktree, dropped from main's `worktrees` and not yet read by git, stood as a
+	// top-level project folder named after it (`agent-32822818`).
+	it("makes no project of a removed Momo worktree nothing names a project for", async () => {
+		const WT = "/Users/me/momo/workspaces/alpha/agent-32822818";
+		const omp = installMockOmp([...LIST, session("/wt/merged.jsonl", WT, { title: "Merged worker" })]);
+		// git has not answered for the folder; main's list names neither its project nor that it is gone.
+		(omp as unknown as Record<string, unknown>).projectOrigins = { get: vi.fn(() => new Promise(() => {})) };
+		omp.sidebarProjects.lists.local = {
+			projects: [{ path: "/work/alpha", addedAt: 1 }],
+			removed: [],
+			worktrees: {},
+		};
+		seedStores();
+		await mount(<Sidebar />);
+		expect(container.querySelector(`[data-session-group="${WT}"]`)).toBeNull();
+		expect(container.querySelector(`[data-workspace-group="${WT}"]`)).toBeNull();
+		expect(container.textContent).not.toContain("agent-32822818");
+		expect(container.textContent).not.toContain("Merged worker");
+		expect(container.querySelector('[data-session-group="/work/alpha"]')).not.toBeNull();
+	});
+
 	it("marks a session whose folder is gone, keeps it listed and opens the missing-folder sheet instead of resuming", async () => {
 		const omp = installMockOmp(LIST);
 		omp.sidebarProjects.lists.local = {
@@ -6377,6 +6398,34 @@ describe("Sidebar device sections", () => {
 		expect(section?.textContent).toContain("Remote fix");
 	});
 
+	// #182: the host's list had dropped a landed worker's removed worktree (neither `worktrees` nor `gone` named it)
+	// while the device still listed a session there: it stood as a top-level folder of the host's section.
+	it("makes no project of a removed Momo worktree the host's list no longer names", async () => {
+		const omp = installWithRemote();
+		const WT = "/Users/kim/momo/workspaces/app/agent-32822818";
+		omp.sessions.list.mockImplementation(async (_scope, device) =>
+			device === "dev-studio"
+				? [
+						...REMOTE,
+						session("/Users/kim/.omp/agent/sessions/wt/merged.jsonl", WT, { title: "Merged worker", device }),
+					]
+				: LIST,
+		);
+		omp.sidebarProjects.lists["dev-studio"] = {
+			projects: [{ path: "/Users/kim/code/app", addedAt: 1 }],
+			removed: [],
+			worktrees: {},
+		};
+		seedStores();
+		pairHost("online");
+		await mount(<Sidebar />);
+		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
+		expect(section?.querySelector(`[data-device-group="${WT}"]`)).toBeNull();
+		expect(section?.textContent).not.toContain("agent-32822818");
+		expect(section?.textContent).not.toContain("Merged worker");
+		expect(section?.textContent).toContain("Remote fix");
+	});
+
 	it("marks a host session whose folder is gone there and opens the sheet for that device", async () => {
 		const omp = installWithRemote();
 		const APP = "/Users/kim/code/app";
@@ -8485,13 +8534,48 @@ describe("Sidebar worktree sessions", () => {
 				),
 			),
 		};
+		// Main's list keeps naming the project a removed worktree was cut from.
+		omp.sidebarProjects.lists.local = {
+			projects: [{ path: "/work/alpha", addedAt: 1 }],
+			removed: [],
+			worktrees: { [DISCARDED]: "/work/alpha" },
+			gone: [DISCARDED],
+		};
 		seedStores();
 		openTab("tl", DISCARDED, "/wt/local.jsonl");
 		setSummaries([summary("/wt/hosted.jsonl", { cwd: DISCARDED, status: "exited", openFor: "Mac" })]);
 		await mount(<Sidebar />);
-		const rows = [...container.querySelectorAll(".omp-sidebar-session-row")].map(row => row.textContent ?? "");
+		const rows = rowsOf("/work/alpha").map(row => row.text);
 		expect(rows.some(text => text.includes("Held by the device"))).toBe(true);
 		expect(rows.some(text => text.includes("Held here"))).toBe(true);
+		// Never a project of its own (#182).
+		expect(container.querySelector(`[data-workspace-group="${DISCARDED}"]`)).toBeNull();
+	});
+
+	// #182: with nothing naming its project, a removed worktree's session a tab holds stays off the sidebar (its tab
+	// still shows it) rather than standing as a top-level folder named after the worktree.
+	it("makes no group of a discarded worktree nothing names a project for, even while a tab holds its session", async () => {
+		const DISCARDED = "/home/me/.omp/wt/h1/gui-agent-c3d4e5-0a1b2c3";
+		const omp = installMockOmp([
+			session("/wt/local.jsonl", DISCARDED, { title: "Held here", created: "2026-02-01T00:00:00Z" }),
+			...LIST,
+		]);
+		(omp as unknown as Record<string, unknown>).projectOrigins = {
+			get: vi.fn(async (cwds: string[]) =>
+				Object.fromEntries(
+					cwds.map(cwd => [
+						cwd,
+						cwd === "/work/alpha" ? { project: "alpha", root: "/work/alpha", worktree: null } : null,
+					]),
+				),
+			),
+		};
+		seedStores();
+		openTab("tl", DISCARDED, "/wt/local.jsonl");
+		await mount(<Sidebar />);
+		expect(container.querySelector(`[data-workspace-group="${DISCARDED}"]`)).toBeNull();
+		expect(container.querySelector(`[data-session-group="${DISCARDED}"]`)).toBeNull();
+		expect(container.querySelector('[data-workspace-group="/work/alpha"]')).not.toBeNull();
 	});
 
 	it("lists a held session of a removed worktree under the project main still names for it, as a paired device does", async () => {
@@ -8599,15 +8683,17 @@ describe("Sidebar worktree sessions", () => {
 		).toEqual([expect.stringContaining("Own row"), expect.stringContaining("Cycle 3")]);
 	});
 
-	it("shows the folder without its gui-…-hash dressing while git has not answered", async () => {
+	// #182: a Momo worktree is never a project of its own, so while git has not answered and main's list names no
+	// project for it, its folder stands as no group (it once did, named without its gui-…-hash dressing).
+	it("makes no group of a worktree folder while git has not answered and nothing names its project", async () => {
 		const omp = installMockOmp([session("/wt/auto.jsonl", AUTOPILOT, { title: "Cycle 3" })]);
 		(omp as unknown as Record<string, unknown>).projectOrigins = {
 			get: vi.fn(() => Promise.withResolvers().promise),
 		};
 		seedStores();
 		await mount(<Sidebar />);
-		const header = container.querySelector(`[data-workspace-group="${AUTOPILOT}"]`);
-		expect(header?.textContent?.trim()).toBe("2026-10-17");
+		expect(container.querySelector(`[data-workspace-group="${AUTOPILOT}"]`)).toBeNull();
+		expect(container.textContent).not.toContain("2026-10-17");
 	});
 
 	it("nests an Autopilot run's children under the run's row with their task, never as groups of their own", async () => {
