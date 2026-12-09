@@ -1078,12 +1078,12 @@ fn session_mcp_text(session: &Map<String, Value>) -> String {
             "its sign-in ran out (Momo refreshes it while the tab runs; else sign in again)"
         }
         "credential_sealed" => {
-            "its sign-in is sealed by omp's credential vault, which only an omp session opens"
+            "its sign-in is sealed by omp's credential vault, which this session can't open"
         }
         "not_allowed" => "not allowed for this bot",
         "disabled" => "turned off",
         "reserved" => "its name is Momo's own server's",
-        "command_value" => "a value of it runs a command, which only omp does",
+        "command_value" => "a value of it runs a command, which this session can't run",
         "invalid" => "its config has no command or url",
         _ => "this backend cannot reach it (its transport, its working folder or its name)",
     };

@@ -786,7 +786,7 @@ const OpenParams = z
 			params.sessionPath.endsWith(".jsonl") ||
 			(params.backend === undefined && params.resumeHandle === undefined) ||
 			nativeOpen(params) !== null,
-		"a non-OMP conversation id comes with its own resume handle, or with none",
+		"a conversation id that is not a session file comes with its own resume handle, or with none",
 	)
 	.refine(
 		params => (params.sessionTitle === undefined) === (params.sessionTitleSource === undefined),
