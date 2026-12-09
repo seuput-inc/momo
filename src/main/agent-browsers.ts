@@ -16,8 +16,6 @@ import {
 } from "../shared/default-browser";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
-import { ompRunEnv } from "./omp-runtime";
-import { spawnPath } from "./spawn-env";
 
 let egoRequest: Promise<string | null> | null = null;
 
@@ -136,7 +134,8 @@ export async function installRelayExtension(
 			`omp does not register a native messaging host for ${CHROMIUM_BROWSER_NAMES[id]} on this platform`,
 		);
 	}
-	const params = { omp: { bin: omp.bin, env: ompRunEnv(omp.bin, await spawnPath()) }, id, home };
+	// The core runs it over its spawn environment with omp's folders on PATH (`omp_run_env`).
+	const params = { omp: { bin: omp.bin, env: core().envSinceStart() }, id, home };
 	// Stock's install has 30 s.
 	return (await core().call<string>("browsers.installRelay", params, { timeoutMs: 37_000 })).result;
 }

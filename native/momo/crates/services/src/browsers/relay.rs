@@ -26,11 +26,13 @@ pub fn extension_dir(home: &str, id: Id) -> PathBuf {
         .join(format!("extension-{}", id.name()))
 }
 
-/// How main runs omp: its binary (a `.cmd` shim goes through cmd.exe, as std runs one) and its whole environment
-/// (`ompRunEnv`: main's, the spawn PATH with omp's own folders, telemetry off).
+/// Which omp runs: its binary (a `.cmd` shim goes through cmd.exe, as std runs one) and what main set since the core
+/// started; the core lays that over its spawn environment with omp's own folders on `PATH`, telemetry off
+/// (`momo_base::run::omp_run_env`).
 #[derive(Deserialize)]
 pub struct Omp {
     bin: String,
+    #[serde(default)]
     env: BTreeMap<String, String>,
 }
 
@@ -46,10 +48,11 @@ pub struct InstallParams {
 pub async fn install(params: InstallParams, scope: Scope) -> Result<String, Fault> {
     let dir = extension_dir(&params.home, params.id);
     let dir = dir.to_string_lossy().into_owned();
+    let env = crate::run::omp_run_env(&params.omp.bin, &params.omp.env).await;
     let runner = Runner {
         bin: params.omp.bin,
         args: Vec::new(),
-        env: params.omp.env,
+        env,
         timeout_ms: INSTALL_TIMEOUT_MS,
         max_bytes: OMP_OUTPUT_KEPT,
         ..Default::default()
