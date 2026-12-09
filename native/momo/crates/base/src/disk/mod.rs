@@ -129,6 +129,7 @@ struct CheckoutParams {
 
 pub fn register(registry: &mut Registry) {
     run_state::register(registry);
+    saves::register(registry);
     registry.add("disk.usage", |call| Box::pin(usage::handle(call)));
     registry.add("disk.spaceScan", |call| Box::pin(space::scan(call)));
     registry.add("disk.cleanupScan", |call| Box::pin(cleanup::handle(call)));

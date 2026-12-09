@@ -2225,6 +2225,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             }
         }
         RunEvent::Exit => {
+            // The geometry of a window the quit closed reaches the disk before the core and Node go.
+            window_state::flush(Duration::from_secs(2));
             // The UI thread's toasts go before the process does (`toast::release_all`).
             #[cfg(windows)]
             log::log(
