@@ -84,7 +84,7 @@ static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
 /// would load its own in between.
 #[cfg(test)]
 static CATALOG_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// The last `visual.open` in line: each open waits for the one before it to end (main's former `VisualStore.#opening`
+/// The last open in line: each open waits for the one before it to end (main's former `VisualStore.#opening`
 /// queue). Taken in the handler's synchronous part, which the server runs in the order the requests came.
 static OPEN_TAIL: Mutex<Option<tokio::sync::oneshot::Receiver<()>>> = Mutex::new(None);
 
@@ -152,8 +152,7 @@ async fn with_catalog<T: Send + 'static>(
 }
 
 /// What an open shows, as the agent gave it: `target` (a file path, relative to the working directory, or an http(s)
-/// address) or inline HTML (the request's `bin` tail), exactly one of them.
-#[derive(Deserialize)]
+/// address) or inline HTML (the `html` argument), exactly one of them.
 struct Input {
     target: Option<String>,
 }
@@ -236,8 +235,6 @@ fn web(raw: &str) -> bool {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Open {
     cwd: String,
     label: Option<String>,
@@ -654,21 +651,13 @@ pub fn register(registry: &mut Registry) {
         })
         .await
     });
-    #[derive(Deserialize)]
-    struct Request {
-        dir: PathBuf,
-        #[serde(flatten)]
-        input: Input,
-        #[serde(flatten)]
-        open: Open,
-    }
-    /// Which visuals a tab shows: `list` its ids, `add` one from "All visuals" (false when unknown), `remove` one.
+    /// Which visuals a tab shows: `list` its ids, `add` one from "All visuals" (false when unknown). The agent's
+    /// `close` (`visual.tool`) is what takes one away.
     #[derive(Deserialize)]
     #[serde(tag = "action", rename_all = "lowercase")]
     enum TabAction {
         List,
         Add { id: String },
-        Remove { id: String },
     }
     #[derive(Deserialize)]
     struct TabRequest {
@@ -682,24 +671,12 @@ pub fn register(registry: &mut Registry) {
         with_catalog(p.dir, move |c| match p.action {
             TabAction::List => Reply::json(&c.shown(&p.tab)),
             TabAction::Add { id } => Reply::json(&c.show(p.tab, id)),
-            TabAction::Remove { id } => {
-                c.hide(&p.tab, &id);
-                Reply::json(&None::<()>)
-            }
         })
         .await
     });
-    registry.add("visual.open", |call| {
-        // Opens run one at a time in the order they came, reading the file included: a second open of the same
-        // target finds the first's visual in the tab and adds a version to it instead of a visual of its own.
-        let turn = open_turn();
-        Box::pin(async move {
-            let p: Request = call.params()?;
-            open_in_turn(turn, p.dir, p.input, p.open, call.bin, display::opened).await
-        })
-    });
-    /// One step of a `gui_visualize` call (`runVisualizeTool`): `args` as the agent gave them and, once main looked
-    /// where a step asked, what it `seen`.
+    /// One step of a `gui_visualize` call (`runVisualizeTool`, and a person's "Open in Preview", `preview:open-file`,
+    /// as an `open` of the file): `args` as the agent gave them and, once main looked where a step asked, what it
+    /// `seen`.
     #[derive(Deserialize)]
     struct ToolCall {
         dir: PathBuf,
@@ -713,7 +690,9 @@ pub fn register(registry: &mut Registry) {
             let action = tool::Action::parse(&p.args);
             (p, action)
         });
-        // An open takes its place in the line of opens here, in the order the calls came.
+        // Opens run one at a time in the order they came, reading the file included: a second open of the same target
+        // finds the first's visual in the tab and adds a version to it instead of a visual of its own. An open takes
+        // its place in that line here, in the order the calls came.
         let turn = matches!(parsed, Ok((_, Ok(tool::Action::Open { .. })))).then(open_turn);
         Box::pin(async move {
             let (p, action) = parsed?;
@@ -751,7 +730,6 @@ pub fn register(registry: &mut Registry) {
                 visual,
                 tab: p.tab,
             };
-            let answer = |r: &Record, added| Reply::json(&tool::opened(r, added));
             let turn = turn.unwrap_or_else(open_turn);
             open_in_turn(
                 turn,
@@ -759,7 +737,6 @@ pub fn register(registry: &mut Registry) {
                 Input { target },
                 open,
                 html.map(String::into_bytes),
-                answer,
             )
             .await
         })
@@ -767,7 +744,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Runs one open in its `turn` (`open_turn`, taken when the request came): waits for the open before it, reads the page
-/// and adds it to the catalog; `answer` words the record it shows and whether its version is new.
+/// and adds it to the catalog; the agent's text names the record it shows and whether its version is new.
 async fn open_in_turn(
     (before, _turn): (
         Option<tokio::sync::oneshot::Receiver<()>>,
@@ -777,7 +754,6 @@ async fn open_in_turn(
     input: Input,
     open: Open,
     bin: Option<Vec<u8>>,
-    answer: fn(&Record, bool) -> Result<Reply, Fault>,
 ) -> Result<Reply, Fault> {
     if let Some(before) = before {
         let _ = before.await;
@@ -787,7 +763,7 @@ async fn open_in_turn(
         let added = c.add(open, page, |file, bytes| {
             write_kept(file, bytes, None, 0o777)
         })?;
-        answer(&c.records[0], added)
+        Reply::json(&tool::opened(&c.records[0], added))
     })
     .await
 }
