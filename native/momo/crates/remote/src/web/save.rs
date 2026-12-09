@@ -1,5 +1,6 @@
 //! Host file saves from paired devices. Check uploads against the authenticated device's store before copying.
 
+use momo_base::handle;
 #[cfg(test)]
 use std::fs;
 use std::fs::File;
@@ -118,12 +119,10 @@ fn save(call: Call) -> Result<Reply, Fault> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("web.host.save", |call| {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || save(call))
-                .await
-                .map_err(|_| Fault::new("internal", "The file system call panicked"))?
-        })
+    handle!(registry, "web.host.save", |call| async move {
+        tokio::task::spawn_blocking(move || save(call))
+            .await
+            .map_err(|_| Fault::new("internal", "The file system call panicked"))?
     });
 }
 

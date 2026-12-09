@@ -10,6 +10,7 @@
 //! back-to-back writes from the same window/connection execute and reach Node strictly in arrival order even
 //! across independently spawned `Dir::Invoke` tasks.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -36,9 +37,7 @@ static WRITE_LANES: LazyLock<Mutex<HashMap<String, mpsc::UnboundedSender<WriteJo
     LazyLock::new(Mutex::default);
 
 fn write_lanes() -> MutexGuard<'static, HashMap<String, mpsc::UnboundedSender<WriteJob>>> {
-    WRITE_LANES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    WRITE_LANES.relock()
 }
 
 /// Enqueues a preference write synchronously on `caller_key`'s FIFO lane so arrival order is preserved before

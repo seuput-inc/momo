@@ -15,6 +15,7 @@
 //! `TypeError` in V8's words.
 
 pub use crate::aimemory::value::encode_uri_component;
+use crate::relock::Relock;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -185,12 +186,7 @@ impl Filters {
 
     /// Who asked without being in `from` (a bot's connector only), each once, since the last call.
     pub fn take_refused(&self) -> Vec<connectors::AccessAsk> {
-        std::mem::take(
-            &mut *self
-                .refused
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()),
-        )
+        std::mem::take(&mut *self.refused.relock())
     }
 
     /// The line a bot's connector run is told of a new row it passed (`ask`): GitHub's place and link and where to
@@ -293,10 +289,7 @@ impl Filters {
                 Kind::PullRequest => "a new pull request",
                 _ => "a new issue",
             };
-            let mut refused = self
-                .refused
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
+            let mut refused = self.refused.relock();
             refused.push(connectors::AccessAsk {
                 name: format!("@{login}"),
                 person: login,

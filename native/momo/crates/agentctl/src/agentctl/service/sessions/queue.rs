@@ -3,6 +3,7 @@
 //! worker finishes or memory pressure eases; `after` successors whose predecessor finished wake their bot in one mail
 //! per bot, held while the host has no slot free. The budget itself is `resources::HostWorkerBudget`.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -12,9 +13,9 @@ use momo_checks::heavy::MemoryPressure;
 
 use crate::agentctl::resources::HostWorkerBudget;
 use crate::agentctl::rules::mail::{Mail, MailKind};
+use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::types::{ControlTab, OpenOne};
-use crate::agentctl::service::{AgentControl, lock};
 
 /// How often a waiting queue looks at the host again when nothing woke it sooner (a worker settling wakes it at once).
 const RECHECK: Duration = Duration::from_secs(3);
@@ -195,7 +196,7 @@ pub fn set_test_budget(budget: Option<HostWorkerBudget>) {
 /// Drops any queued opens and held wakes owned by a closing `AgentControl`, so a closed instance never lingers in the
 /// process-wide queue.
 pub fn clear_for(control: &AgentControl) {
-    let mut guard = lock(&QUEUE);
+    let mut guard = QUEUE.relock();
     let queue = &mut *guard;
     for items in queue.lanes.values_mut() {
         items.retain(|queued| !std::sync::Arc::ptr_eq(&queued.control.0, &control.0));
@@ -309,7 +310,7 @@ impl AgentControl {
             .map_or_else(|| format!("tab:{}", caller.tab_id), |bot| bot.id);
         // Read before the queue is locked: the items lock is taken under others' (`bot_context`), never under it.
         let labels: Vec<String> = opens.iter().map(|open| what(open, self)).collect();
-        let mut queue = lock(&QUEUE);
+        let mut queue = QUEUE.relock();
         let mut queued_any = false;
         let admissions = opens
             .iter()
@@ -362,7 +363,7 @@ impl AgentControl {
     pub(in crate::agentctl::service) async fn wake_ready(&self, session: &str, items: Vec<String>) {
         let budget = self.host_budget();
         let now = {
-            let mut queue = lock(&QUEUE);
+            let mut queue = QUEUE.relock();
             let free = budget.free() > 0
                 && budget.pressure == MemoryPressure::Normal
                 && queue.waiting() == 0
@@ -528,7 +529,7 @@ async fn drain() {
     loop {
         let base = host_budget();
         let (opens, wakes) = {
-            let mut queue = lock(&QUEUE);
+            let mut queue = QUEUE.relock();
             let mut opens = Vec::new();
             let mut admitted = 0usize;
             while let Some(next) = queue.pop_with(|queued| {
@@ -596,7 +597,8 @@ static HOST_LINE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 /// turn digest carry (`bot_context`), as `refresh_host_line` last read it. Takes no lock but its own: `bot_context`
 /// runs under the items lock.
 pub fn host_line() -> String {
-    lock(&HOST_LINE)
+    HOST_LINE
+        .relock()
         .as_ref()
         .map(|(_, line)| line.clone())
         .unwrap_or_default()
@@ -605,7 +607,8 @@ pub fn host_line() -> String {
 /// Reads the host line again when it is older than `HOST_LINE_TTL` (the heavy pool's status reads files and disks).
 /// Called with no lock held, before a bot pass hands out contexts.
 pub fn refresh_host_line() {
-    if lock(&HOST_LINE)
+    if HOST_LINE
+        .relock()
         .as_ref()
         .is_some_and(|(at, _)| at.elapsed() < HOST_LINE_TTL)
     {
@@ -623,9 +626,9 @@ pub fn refresh_host_line() {
             (held, status.size)
         })
         .unwrap_or((0, 0));
-    let queued = lock(&QUEUE).waiting();
+    let queued = QUEUE.relock().waiting();
     let line = render_host_line(&budget, queued, held, size);
-    *lock(&HOST_LINE) = Some((Instant::now(), line));
+    *HOST_LINE.relock() = Some((Instant::now(), line));
 }
 
 fn render_host_line(budget: &HostWorkerBudget, queued: usize, held: usize, size: usize) -> String {

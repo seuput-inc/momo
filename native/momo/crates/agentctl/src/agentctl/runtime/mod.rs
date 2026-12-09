@@ -29,6 +29,7 @@ mod wake;
 #[cfg(test)]
 mod tests;
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
@@ -51,7 +52,7 @@ pub use bot_chat::{
 /// The owning registry decides even before the chat's first turn or after its Home rotated.
 pub fn native_bot_home(cwd: &str, handle: Option<&crate::agent::ResumeHandle>) -> bool {
     let Some(handle) = handle else { return false };
-    let runtimes: Vec<_> = lock(&RUNTIMES).values().cloned().collect();
+    let runtimes: Vec<_> = RUNTIMES.relock().values().cloned().collect();
     runtimes.iter().any(|rt| {
         rt.control.bots().all().iter().any(|bot| {
             bot.home.as_ref() == Some(&handle.native_id)
@@ -67,7 +68,7 @@ pub fn native_bot_home(cwd: &str, handle: Option<&crate::agent::ResumeHandle>) -
 /// A CLI replaced its provisional id. Only the host record that still holds that exact
 /// provisional conversation can move, so an older tab cannot undo a Home rotation.
 pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandle) {
-    let runtimes: Vec<_> = lock(&RUNTIMES).values().cloned().collect();
+    let runtimes: Vec<_> = RUNTIMES.relock().values().cloned().collect();
     for rt in runtimes {
         let mut bots = rt.control.bots();
         let mut owners = bots
@@ -177,12 +178,6 @@ pub struct Runtime {
 
 static RUNTIMES: LazyLock<Mutex<HashMap<u64, Arc<Runtime>>>> = LazyLock::new(Default::default);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// What no owed message names is swept from the attachment store this often.
 const ATTACHMENT_SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -194,7 +189,7 @@ pub fn start(control: AgentControl, port: u64, config: RuntimeConfig) -> Arc<Run
         config,
         rt: Mutex::new(Rt::default()),
     });
-    lock(&RUNTIMES).insert(port, runtime.clone());
+    RUNTIMES.relock().insert(port, runtime.clone());
     let timer = runtime.clone();
     tokio::spawn(async move {
         let every = timer.config.sweep_ms;
@@ -234,14 +229,16 @@ pub fn start(control: AgentControl, port: u64, config: RuntimeConfig) -> Arc<Run
             ended.await;
         }
         timer.stop();
-        lock(&RUNTIMES).retain(|_, current| !Arc::ptr_eq(current, &timer));
+        RUNTIMES
+            .relock()
+            .retain(|_, current| !Arc::ptr_eq(current, &timer));
     });
     runtime
 }
 
 impl Runtime {
     fn rt(&self) -> MutexGuard<'_, Rt> {
-        lock(&self.rt)
+        self.rt.relock()
     }
 
     fn host(&self) -> &Host {
@@ -440,7 +437,7 @@ impl Runtime {
 // ---- the wire ---------------------------------------------------------------------------------------------------------
 
 fn runtime_of(port: u64) -> Result<Arc<Runtime>, Fault> {
-    lock(&RUNTIMES).get(&port).cloned().ok_or_else(|| {
+    RUNTIMES.relock().get(&port).cloned().ok_or_else(|| {
         Fault::new(
             "no_runtime",
             format!("no agent-control runtime on port {port}"),

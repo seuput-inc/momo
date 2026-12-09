@@ -7,8 +7,9 @@
 //! closer than `MIN_GAP_MS` (the board and the popover reading at once) keep one point. `memory.series` answers
 //! what is kept.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +96,7 @@ static SERIES: LazyLock<Mutex<Series>> = LazyLock::new(Mutex::default);
 
 /// The process's series.
 pub fn series() -> std::sync::MutexGuard<'static, Series> {
-    SERIES.lock().unwrap_or_else(PoisonError::into_inner)
+    SERIES.relock()
 }
 
 #[derive(Deserialize)]
@@ -112,24 +113,22 @@ struct Answer {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("memory.series", |call| {
-        Box::pin(async move {
-            let Params { keys } = call.params()?;
-            let now = crate::clock::now_ms();
-            let kept = series();
-            let keys = keys.unwrap_or_else(|| kept.keys());
-            let answer = Answer {
-                capacity: CAPACITY,
-                series: keys
-                    .into_iter()
-                    .map(|key| {
-                        let values = kept.read(&key, now);
-                        (key, values)
-                    })
-                    .collect(),
-            };
-            Reply::json(&answer)
-        })
+    momo_base::handle!(registry, "memory.series", |call| async move {
+        let Params { keys } = call.params()?;
+        let now = crate::clock::now_ms();
+        let kept = series();
+        let keys = keys.unwrap_or_else(|| kept.keys());
+        let answer = Answer {
+            capacity: CAPACITY,
+            series: keys
+                .into_iter()
+                .map(|key| {
+                    let values = kept.read(&key, now);
+                    (key, values)
+                })
+                .collect(),
+        };
+        Reply::json(&answer)
     });
 }
 

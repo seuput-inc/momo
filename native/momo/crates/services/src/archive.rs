@@ -1,5 +1,6 @@
 //! Private destinations for a stock bridge's redacted session ZIP. The receipt lives on disk, not in the core process.
 
+use momo_base::handle;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -132,27 +133,23 @@ fn discard(grant: &Grant) -> Result<bool, Fault> {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("archive.prepare", |call| {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let grant = prepare()?;
-                if call.scope.cancelled() {
-                    discard(&grant)?;
-                    return Err(Fault::cancelled());
-                }
-                Reply::json(&grant)
-            })
-            .await
-            .map_err(|_| Fault::new("internal", "Archive preparation panicked"))?
+    handle!(registry, "archive.prepare", |call| async move {
+        tokio::task::spawn_blocking(move || {
+            let grant = prepare()?;
+            if call.scope.cancelled() {
+                discard(&grant)?;
+                return Err(Fault::cancelled());
+            }
+            Reply::json(&grant)
         })
+        .await
+        .map_err(|_| Fault::new("internal", "Archive preparation panicked"))?
     });
-    registry.add("archive.discard", |call| {
-        Box::pin(async move {
-            let grant = call.params()?;
-            tokio::task::spawn_blocking(move || Reply::json(&json!({"removed": discard(&grant)?})))
-                .await
-                .map_err(|_| Fault::new("internal", "Archive discard panicked"))?
-        })
+    handle!(registry, "archive.discard", |call| async move {
+        let grant = call.params()?;
+        tokio::task::spawn_blocking(move || Reply::json(&json!({"removed": discard(&grant)?})))
+            .await
+            .map_err(|_| Fault::new("internal", "Archive discard panicked"))?
     });
 }
 

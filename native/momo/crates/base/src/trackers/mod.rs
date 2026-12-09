@@ -18,9 +18,10 @@ mod adf;
 mod jira;
 mod linear;
 
+use crate::handle;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde::{Deserialize, Serialize};
@@ -70,11 +71,7 @@ static PAUSED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::de
 type ProxyPick = (String, Instant, Option<String>);
 static PROXY: LazyLock<Mutex<Option<ProxyPick>>> = LazyLock::new(Default::default);
 
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
-}
+pub use crate::clock::wall_ms as now_ms;
 
 /// An account as main hands it over: its id and name, where its API is and the header that signs in.
 #[derive(Deserialize)]
@@ -612,19 +609,17 @@ pub async fn linear_asks(account: &Account, keyword: &str, since: &str) -> Resul
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("trackers.request", |call| {
-        Box::pin(async move {
-            let params: Value = call.params()?;
-            let op = Op::deserialize(&params)
-                .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
-            let ctx = Ctx {
-                proxy: proxy(params.get("proxyPref").unwrap_or(&Value::Null)).await,
-            };
-            tokio::select! {
-                outcome = run(op, &ctx) => outcome,
-                () = call.scope.on_cancel() => Err(Fault::cancelled()),
-            }
-        })
+    handle!(registry, "trackers.request", |call| async move {
+        let params: Value = call.params()?;
+        let op = Op::deserialize(&params)
+            .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        let ctx = Ctx {
+            proxy: proxy(params.get("proxyPref").unwrap_or(&Value::Null)).await,
+        };
+        tokio::select! {
+            outcome = run(op, &ctx) => outcome,
+            () = call.scope.on_cancel() => Err(Fault::cancelled()),
+        }
     });
 }
 

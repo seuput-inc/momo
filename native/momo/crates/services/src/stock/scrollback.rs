@@ -3,6 +3,7 @@
 //! (`crate::termhistory`) are written here too, from the scrollback this reader keeps, in the worker's order.
 mod text;
 
+use momo_base::handle;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -95,16 +96,14 @@ struct Row<'a> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("terminal.projectLegacy", |call| {
-        Box::pin(async move {
-            let input = call
-                .bin
-                .as_deref()
-                .ok_or_else(|| Fault::new("invalid_params", "Missing legacy terminal rows"))?;
-            let result = text::legacy(input)
-                .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
-            Ok(Reply::json(&())?.with_bin(result))
-        })
+    handle!(registry, "terminal.projectLegacy", |call| async move {
+        let input = call
+            .bin
+            .as_deref()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing legacy terminal rows"))?;
+        let result =
+            text::legacy(input).map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        Ok(Reply::json(&())?.with_bin(result))
     });
 }
 

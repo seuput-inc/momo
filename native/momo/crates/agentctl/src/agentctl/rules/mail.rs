@@ -10,6 +10,7 @@
 //! one for its sender and receiver (a generation number, so a replaced timer wakes and does nothing; a flush already
 //! delivering is never cancelled, as in the TypeScript).
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -350,9 +351,7 @@ struct Inner {
 
 impl Inner {
     fn tables(&self) -> std::sync::MutexGuard<'_, Tables> {
-        self.tables
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.tables.relock()
     }
 }
 

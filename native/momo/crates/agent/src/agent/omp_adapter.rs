@@ -6,6 +6,7 @@
 //! preserves durable session paths in [`ResumeHandle`], and gracefully flushes stdin on
 //! `hibernate` / `stop` so stock `omp` emits `session_shutdown`.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -119,13 +120,7 @@ pub async fn pump_omp_stream<R: AsyncBufRead + Unpin>(
             }
             Ok(OmpFrameTranslation::Passthrough(_) | OmpFrameTranslation::Ignored) => {}
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }
@@ -231,10 +226,7 @@ impl OmpAdapter {
 
     fn send_json_line(&self, session_id: &str, line: Vec<u8>) -> Result<(), AgentError> {
         let stdin_tx = {
-            let guard = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = self.sessions.relock();
             guard
                 .get(session_id)
                 .and_then(|state| state.stdin_tx.clone())
@@ -334,9 +326,7 @@ impl OmpAdapter {
                 if let Ok(Some(handle)) =
                     pump_omp_stream(reader, &mut contract_state, &event_tx_clone).await
                 {
-                    *handle_slot
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+                    *handle_slot.relock() = Some(handle);
                 }
             }
         });
@@ -375,8 +365,7 @@ impl OmpAdapter {
             exited,
         };
         self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .insert(spec.session_id.clone(), session_state);
 
         let mut session = AgentSession::new(
@@ -478,11 +467,7 @@ impl AgentAdapter for OmpAdapter {
         session: &'a mut AgentSession,
     ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
         Box::pin(async move {
-            let removed = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(session.id());
+            let removed = self.sessions.relock().remove(session.id());
 
             let handle = if let Some(mut state) = removed {
                 // Dropping stdin first gives OMP a chance to flush session_shutdown cleanly.
@@ -490,11 +475,7 @@ impl AgentAdapter for OmpAdapter {
                 if let Some(kill_tx) = state.kill_tx.take() {
                     let _ = kill_tx.send(());
                 }
-                let observed = state
-                    .resume_handle
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone();
+                let observed = state.resume_handle.relock().clone();
                 observed
                     .or_else(|| session.resume_handle().cloned())
                     .unwrap_or_else(|| {
@@ -534,11 +515,7 @@ impl AgentAdapter for OmpAdapter {
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            let removed = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(session.id());
+            let removed = self.sessions.relock().remove(session.id());
             if let Some(mut state) = removed {
                 state.stdin_tx.take();
                 if let Some(kill_tx) = state.kill_tx.take() {

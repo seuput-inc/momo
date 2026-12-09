@@ -1,12 +1,14 @@
 //! Protocol 2 reads are scoped to exactly one host. Neither the local store nor this host's
 //! version chain contains a paired host's rows.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::js::{one_line, trim};
@@ -15,7 +17,6 @@ use super::super::types::{
     ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, SchedulesState,
 };
 use super::super::util::join;
-use super::super::{AgentControl, lock};
 use super::bots::{
     BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab,
 };
@@ -971,7 +972,7 @@ impl AgentControl {
     }
 
     fn items_feed(&self, since: Option<&str>, peer: bool) -> R<Value> {
-        let mut views = lock(&self.items_feed);
+        let mut views = self.items_feed.relock();
         let state = self.host.state();
         let state = state.as_ref();
         let now = self.now();
@@ -1051,7 +1052,7 @@ impl AgentControl {
     }
 
     pub(super) fn items_sources_changed(&self) {
-        lock(&self.items_feed).local.stamp = None;
+        self.items_feed.relock().local.stamp = None;
         self.host
             .port()
             .tell("itemsV2Changed", &json!({"localOnly":true}));
@@ -1059,7 +1060,7 @@ impl AgentControl {
 
     pub(super) fn items_v2_changed(&self, metadata: bool, bot_homes: bool) {
         if metadata {
-            let mut views = lock(&self.items_feed);
+            let mut views = self.items_feed.relock();
             views.local.stamp = None;
             views.peer.stamp = None;
         }
@@ -1072,7 +1073,7 @@ impl AgentControl {
     }
 
     pub(super) fn observe_items_v2(&self, state: &HostState) {
-        let mut views = lock(&self.items_feed);
+        let mut views = self.items_feed.relock();
         if views.local.stamp.is_none() && views.peer.stamp.is_none() {
             return;
         }

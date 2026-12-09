@@ -16,7 +16,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -158,9 +158,7 @@ pub async fn code_requirement_problem(file: &str, requirement: &str) -> Option<S
 }
 
 fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis())
+    u128::from(momo_base::clock::wall_ms())
 }
 
 /// Verify the shipped binary and copy it into `<tools>/ai-memory/<stage key>/` (atomically: a temp folder's copy

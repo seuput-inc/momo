@@ -43,6 +43,7 @@ mod search;
 mod shells;
 mod terminal;
 
+use momo_base::handle;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -80,12 +81,10 @@ pub fn register(registry: &mut Registry) {
     scrollback::register(registry);
     registry.add("stock.request", enqueue);
     registry.add("terminal.viewerSeen", viewer_seen);
-    registry.add("stock.launched", |call| {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || launched(&call))
-                .await
-                .map_err(|err| Fault::new("internal", err.to_string()))?
-        })
+    handle!(registry, "stock.launched", |call| async move {
+        tokio::task::spawn_blocking(move || launched(&call))
+            .await
+            .map_err(|err| Fault::new("internal", err.to_string()))?
     });
     registry.add("stock.stop", |call| Box::pin(stop(call)));
 }

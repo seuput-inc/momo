@@ -41,12 +41,8 @@ pub enum TabClose {
 /// The id of the next close a window is asked to make: unique across a core's restarts too, because main keeps a
 /// window's last answer while a new core starts counting (ids start from the clock).
 fn next_close_id() -> u64 {
-    static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| {
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
-        AtomicU64::new(ms * 1000)
-    });
+    static NEXT: LazyLock<AtomicU64> =
+        LazyLock::new(|| AtomicU64::new(crate::clock::wall_ms() * 1000));
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 

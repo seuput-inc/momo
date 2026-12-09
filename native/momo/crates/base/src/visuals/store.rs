@@ -2,6 +2,7 @@
 mod display;
 #[cfg(test)]
 mod tests;
+use crate::handle;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -534,13 +535,11 @@ pub fn register(registry: &mut Registry) {
     struct Directory {
         dir: PathBuf,
     }
-    registry.add("visual.history", |call| {
-        Box::pin(async move {
-            with_catalog(call.params::<Directory>()?.dir, |c| {
-                Reply::json(&display::History(&c.records))
-            })
-            .await
+    handle!(registry, "visual.history", |call| async move {
+        with_catalog(call.params::<Directory>()?.dir, |c| {
+            Reply::json(&display::History(&c.records))
         })
+        .await
     });
     #[derive(Deserialize)]
     struct Request {
@@ -549,17 +548,15 @@ pub fn register(registry: &mut Registry) {
         #[serde(flatten)]
         open: Open,
     }
-    registry.add("visual.open", |call| {
-        Box::pin(async move {
-            let p: Request = call.params()?;
-            let page = p.input.prepare(&p.open.cwd, call.bin).await?;
-            with_catalog(p.dir, move |c| {
-                c.open(p.open, page, |file, bytes| {
-                    write_kept(file, bytes, None, 0o777)
-                })
+    handle!(registry, "visual.open", |call| async move {
+        let p: Request = call.params()?;
+        let page = p.input.prepare(&p.open.cwd, call.bin).await?;
+        with_catalog(p.dir, move |c| {
+            c.open(p.open, page, |file, bytes| {
+                write_kept(file, bytes, None, 0o777)
             })
-            .await
         })
+        .await
     });
 }
 

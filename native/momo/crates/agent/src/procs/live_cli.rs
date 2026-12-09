@@ -4,6 +4,7 @@
 //! main's `SidecarManager` lane id, not the tab id), so `procs.workspaceFootprints` counts that process tree under the
 //! chat row of the tab whose sidecar runs that lane (`laneTab` of `pool.memoryTabs`) instead of under Momo itself.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -25,9 +26,7 @@ pub struct LiveCli {
 pub fn register(lane: &str, pid: Option<u32>) -> LiveCli {
     let token = pid.map(|pid| {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
-        LIVE.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(token, (lane.to_owned(), pid));
+        LIVE.relock().insert(token, (lane.to_owned(), pid));
         token
     });
     LiveCli { token }
@@ -40,17 +39,14 @@ impl Drop for LiveCli {
         let Some(token) = self.token else {
             return;
         };
-        LIVE.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&token);
+        LIVE.relock().remove(&token);
     }
 }
 
 /// The running provider CLI children of `lane`.
 pub fn of_lane(lane: &str) -> Vec<u32> {
     let mut pids: Vec<u32> = LIVE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .relock()
         .values()
         .filter(|(owner, _)| owner.as_str() == lane)
         .map(|(_, pid)| *pid)
@@ -63,8 +59,7 @@ pub fn of_lane(lane: &str) -> Vec<u32> {
 /// Distinct local lanes currently holding a running provider CLI child process.
 pub fn live_lane_count() -> usize {
     let lanes: std::collections::HashSet<String> = LIVE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .relock()
         .values()
         .map(|(owner, _)| owner.clone())
         .collect();

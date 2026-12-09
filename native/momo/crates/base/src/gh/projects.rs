@@ -14,6 +14,7 @@
 //! Not read: an issue's parent, sub-issue progress and linked pull requests (Orca's optional selections and their
 //! capability cache, `project-view-cache.ts:36-97`); nothing here shows them.
 
+use crate::json::pointer_text as text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -68,14 +69,6 @@ async fn graphql(
     })?;
     let answer = json::parse(&text)?;
     Ok(answer.get("data").cloned().unwrap_or(Value::Null))
-}
-
-fn text(value: &Value, path: &str) -> String {
-    value
-        .pointer(path)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[derive(Serialize)]

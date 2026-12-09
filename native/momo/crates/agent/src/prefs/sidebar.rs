@@ -9,8 +9,6 @@
 //! what the page showed. Keys keep their insertion order; JavaScript would list an array-index key first, which no
 //! key here is (they are folders, session files and device-qualified folders).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -597,9 +595,7 @@ pub fn patch(state: &Map<String, Value>, change: &Change, now: f64) -> Map<Strin
 }
 
 fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |since| since.as_millis() as f64)
+    crate::clock::wall_ms() as f64
 }
 
 /// What `change` did: the change as applied and its runtime-log line, or nothing when it moved nothing.

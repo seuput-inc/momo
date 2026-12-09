@@ -7,6 +7,7 @@
 //! `kinds`, a synchronous call, so a new chat is labelled before the next list is read. Saved through `write_kept`: on a
 //! full disk the mark stays in memory and is saved when there is room.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -53,9 +54,7 @@ impl Chats {
 static FILES: LazyLock<Mutex<HashMap<PathBuf, Chats>>> = LazyLock::new(Default::default);
 
 fn files() -> MutexGuard<'static, HashMap<PathBuf, Chats>> {
-    FILES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    FILES.relock()
 }
 
 fn with<T>(file: &Path, work: impl FnOnce(&mut Chats) -> T) -> T {

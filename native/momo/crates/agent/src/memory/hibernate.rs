@@ -13,9 +13,9 @@
 //! 3. **Proactive Idle Window**: hibernates quiet hidden tabs past `proactiveQuietMs` even while
 //!    RAM is plentiful, preventing unbounded background sidecar accumulation across long workdays.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -760,15 +760,7 @@ static ENGINE: LazyLock<Mutex<HibernateEngine>> =
     LazyLock::new(|| Mutex::new(HibernateEngine::default()));
 
 fn engine() -> MutexGuard<'static, HibernateEngine> {
-    ENGINE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    ENGINE.relock()
 }
 
 #[derive(Deserialize)]
@@ -828,63 +820,59 @@ fn default_evict_reason() -> EvictReason {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("memory.hibernateConfigure", |call| {
-        Box::pin(async move {
-            let policy: HibernatePolicy = call.params()?;
-            let applied = engine().configure(policy);
-            Reply::json(&applied)
-        })
+    momo_base::handle!(registry, "memory.hibernateConfigure", |call| async move {
+        let policy: HibernatePolicy = call.params()?;
+        let applied = engine().configure(policy);
+        Reply::json(&applied)
     });
     registry.add("memory.hibernateEvaluate", |call| {
         Box::pin(evaluate_rpc(call))
     });
-    registry.add("memory.hibernateStatus", |_call| {
-        Box::pin(async move { Reply::json(&engine().status()) })
+    momo_base::handle!(registry, "memory.hibernateStatus", |_call| async move {
+        Reply::json(&engine().status())
     });
-    registry.add("memory.hibernateMark", |call| {
-        Box::pin(async move {
-            let params: MarkParams = call.params()?;
-            let mut guard = engine();
-            match params {
-                MarkParams::Hibernated {
+    momo_base::handle!(registry, "memory.hibernateMark", |call| async move {
+        let params: MarkParams = call.params()?;
+        let mut guard = engine();
+        match params {
+            MarkParams::Hibernated {
+                tab_id,
+                session_path,
+                cwd,
+                label,
+                hibernated_at_ms,
+                freed_bytes,
+                reason,
+                backend,
+                resume_handle,
+            } => {
+                let meta = HibernatedTab {
                     tab_id,
                     session_path,
                     cwd,
                     label,
-                    hibernated_at_ms,
+                    hibernated_at_ms: hibernated_at_ms.unwrap_or_else(crate::clock::wall_ms),
                     freed_bytes,
                     reason,
                     backend,
                     resume_handle,
-                } => {
-                    let meta = HibernatedTab {
-                        tab_id,
-                        session_path,
-                        cwd,
-                        label,
-                        hibernated_at_ms: hibernated_at_ms.unwrap_or_else(now_epoch_ms),
-                        freed_bytes,
-                        reason,
-                        backend,
-                        resume_handle,
-                    };
-                    guard.mark_hibernated(meta.clone());
-                    Reply::json(&meta)
-                }
-                MarkParams::Woken { tab_id, now_ms } => {
-                    let prev = guard.mark_woken(&tab_id, now_ms.unwrap_or_else(now_epoch_ms));
-                    Reply::json(&prev)
-                }
-                MarkParams::Forget { tab_id } => {
-                    guard.forget(&tab_id);
-                    Reply::json(&serde_json::json!({ "ok": true }))
-                }
-                MarkParams::Reset => {
-                    guard.reset();
-                    Reply::json(&serde_json::json!({ "ok": true }))
-                }
+                };
+                guard.mark_hibernated(meta.clone());
+                Reply::json(&meta)
             }
-        })
+            MarkParams::Woken { tab_id, now_ms } => {
+                let prev = guard.mark_woken(&tab_id, now_ms.unwrap_or_else(crate::clock::wall_ms));
+                Reply::json(&prev)
+            }
+            MarkParams::Forget { tab_id } => {
+                guard.forget(&tab_id);
+                Reply::json(&serde_json::json!({ "ok": true }))
+            }
+            MarkParams::Reset => {
+                guard.reset();
+                Reply::json(&serde_json::json!({ "ok": true }))
+            }
+        }
     });
 }
 
@@ -919,7 +907,7 @@ async fn evaluate_rpc(call: Call) -> Result<Reply, Fault> {
                 .unwrap_or_default();
         }
     }
-    let now_ms = params.now_ms.unwrap_or_else(now_epoch_ms);
+    let now_ms = params.now_ms.unwrap_or_else(crate::clock::wall_ms);
     let pass = engine().evaluate(now_ms, reading.as_ref(), &params.tabs, &sample);
     Reply::json(&pass)
 }

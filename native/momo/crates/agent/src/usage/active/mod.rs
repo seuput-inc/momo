@@ -30,6 +30,7 @@ pub mod oauth;
 #[cfg(test)]
 mod tests;
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -263,10 +264,7 @@ struct InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         let _ = self.tx.send(true);
-        IN_FLIGHT
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.key);
+        IN_FLIGHT.relock().remove(&self.key);
     }
 }
 
@@ -282,7 +280,7 @@ pub fn clear_account_pace(user_data: &Path, account_id: &str) {
 }
 
 fn pace() -> std::sync::MutexGuard<'static, Pace> {
-    PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    PACE.relock()
 }
 
 /// What `usage:refresh` was asked.
@@ -544,9 +542,7 @@ where
     let mut joined_waiters = Vec::new();
 
     {
-        let mut inflight = IN_FLIGHT
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut inflight = IN_FLIGHT.relock();
         for target in candidates {
             let key = (user_data.clone(), target.account_id.clone());
             if let Some(rx) = inflight.get(&key) {

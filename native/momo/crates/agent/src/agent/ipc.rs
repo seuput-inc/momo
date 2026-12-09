@@ -5,6 +5,7 @@
 //! main hop), plus matching core RPC methods (`agent.listBackends`, `agent.detectBackends`,
 //! `agent.resolveBackend`, `agent.healthCheck`).
 
+use crate::relock::{Relock, RelockRw};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -30,24 +31,16 @@ pub fn configure_profile_dir(user_data: &Path) {
     let service = Arc::new(AgentBackendService::new(Arc::new(
         AdapterRegistry::with_local_tools_in(user_data.join("agent-journals")),
     )));
-    let mut guard = SERVICE
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = SERVICE.rewrite();
     *guard = Some(service);
 }
 
 /// Shared process-wide [`AgentBackendService`] backed by all concrete adapters.
 pub fn shared_service() -> Arc<AgentBackendService> {
-    if let Some(existing) = SERVICE
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
+    if let Some(existing) = SERVICE.reread().as_ref() {
         return Arc::clone(existing);
     }
-    let mut guard = SERVICE
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = SERVICE.rewrite();
     Arc::clone(guard.get_or_insert_with(|| {
         Arc::new(AgentBackendService::new(Arc::new(
             AdapterRegistry::with_local_tools(),
@@ -90,10 +83,7 @@ fn rpc_keep_saved_session(call: Call) -> Answer {
 
 pub fn keep_saved_session(path: String) {
     if path.ends_with(".jsonl") {
-        SAVED_SESSIONS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(path);
+        SAVED_SESSIONS.relock().insert(path);
     }
 }
 
@@ -102,8 +92,7 @@ pub fn keep_saved_session(path: String) {
 pub fn keep_saved_sessions_under(dir: &Path) {
     let canonical = dir.canonicalize().ok();
     let inside: Vec<String> = SAVED_SESSIONS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .relock()
         .iter()
         .filter(|path| {
             let path = Path::new(path.as_str());
@@ -116,20 +105,13 @@ pub fn keep_saved_sessions_under(dir: &Path) {
         .collect();
     for path in inside {
         let tail = crate::agent::stock_tail::stock_session_tail(&path);
-        REMOVED_SESSIONS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(path, tail);
+        REMOVED_SESSIONS.relock().insert(path, tail);
     }
 }
 
 /// A saved stock session's trailing messages: as kept when its account was removed, else from its file.
 pub fn saved_session_messages(path: &str) -> Vec<Value> {
-    if let Some(kept) = REMOVED_SESSIONS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(path)
-    {
+    if let Some(kept) = REMOVED_SESSIONS.relock().get(path) {
         return kept.clone();
     }
     crate::agent::stock_tail::stock_session_tail(path)
@@ -146,11 +128,10 @@ struct PersistedHistoryRequest {
 }
 
 fn rpc_persisted_history(call: Call) -> Answer {
-    let request: PersistedHistoryRequest = match call.params::<Option<PersistedHistoryRequest>>() {
-        Ok(req) => req.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request: PersistedHistoryRequest = call
+            .params::<Option<PersistedHistoryRequest>>()?
+            .unwrap_or_default();
         let registry = Arc::clone(shared_service().registry());
         let messages = tokio::task::spawn_blocking(move || {
             if let Some(handle) = request
@@ -268,22 +249,20 @@ fn rpc_list_backends(_call: Call) -> Answer {
 }
 
 fn rpc_detect_backends(call: Call) -> Answer {
-    let request: DetectBackendsRequest = match call.params::<Option<DetectBackendsRequest>>() {
-        Ok(req) => req.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request: DetectBackendsRequest = call
+            .params::<Option<DetectBackendsRequest>>()?
+            .unwrap_or_default();
         let response = shared_service().detect_backends_with(&request).await;
         Reply::json(&response)
     })
 }
 
 fn rpc_resolve_backend(call: Call) -> Answer {
-    let request: ResolveBackendRequest = match call.params::<Option<ResolveBackendRequest>>() {
-        Ok(req) => req.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request: ResolveBackendRequest = call
+            .params::<Option<ResolveBackendRequest>>()?
+            .unwrap_or_default();
         let response = shared_service()
             .resolve_backend(&request)
             .await
@@ -293,12 +272,8 @@ fn rpc_resolve_backend(call: Call) -> Answer {
 }
 
 fn rpc_health_check(call: Call) -> Answer {
-    let arg: HealthCheckArg = match call.params() {
-        Ok(arg) => arg,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
-    let backend = arg.into_backend();
     Box::pin(async move {
+        let backend = call.params::<HealthCheckArg>()?.into_backend();
         let response = shared_service()
             .health_check(backend)
             .await

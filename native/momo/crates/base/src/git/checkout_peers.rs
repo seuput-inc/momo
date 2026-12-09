@@ -1,3 +1,4 @@
+use crate::handle;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -34,24 +35,20 @@ async fn place(git: &Git, cwd: &str, timeout_ms: u64) -> Option<Place> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("git.checkoutPlace", |call| {
-        Box::pin(async move {
-            let OriginParams {
-                git,
-                cwd,
-                timeout_ms,
-            } = call.params()?;
-            Reply::json(&place(&Git::new(git, call.scope), &cwd, timeout_ms).await)
-        })
+    handle!(registry, "git.checkoutPlace", |call| async move {
+        let OriginParams {
+            git,
+            cwd,
+            timeout_ms,
+        } = call.params()?;
+        Reply::json(&place(&Git::new(git, call.scope), &cwd, timeout_ms).await)
     });
-    registry.add("git.checkoutAliasDirs", |call| {
-        Box::pin(async move {
-            let AliasDirs { dirs } = call.params()?;
-            read::blocking(move || {
-                let physical: Vec<_> = dirs.iter().map(|dir| worktree::real(dir).ok()).collect();
-                Reply::json(&physical)
-            })
-            .await?
+    handle!(registry, "git.checkoutAliasDirs", |call| async move {
+        let AliasDirs { dirs } = call.params()?;
+        read::blocking(move || {
+            let physical: Vec<_> = dirs.iter().map(|dir| worktree::real(dir).ok()).collect();
+            Reply::json(&physical)
         })
+        .await?
     });
 }
