@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resetLoginShellEnvCache } from "../../shell-env";
+import { stopCore } from "../../core/process";
 import { repoRoot } from "./changes";
 import { developerGit, ghText, gitRunner, resolveBin, runnerEnv } from "./exec";
 
@@ -13,7 +13,7 @@ afterEach(async () => {
 	delete process.env.MOMO_TEST_BREW_DIRS;
 	process.env.PATH = savedEnv.PATH;
 	process.env.SHELL = savedEnv.SHELL;
-	resetLoginShellEnvCache();
+	await stopCore();
 	await Promise.all(made.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
 });
 
@@ -45,14 +45,14 @@ describe.skipIf(process.platform === "win32")("resolveBin", () => {
 		// Not the developer's own Homebrew: a brew-installed gh would answer before setup does.
 		process.env.MOMO_TEST_BREW_DIRS = "";
 		process.env.PATH = before;
-		resetLoginShellEnvCache();
+		await stopCore();
 		expect(await resolveBin("gh")).toBeNull();
 
-		// What setup does after an install: the gh lands in the managed tools dir, and refreshPath
-		// appends that dir to this process's PATH and drops the login-shell probe.
+		// A gh that lands on a PATH dir after the first lookup missed it: the core, started again on the new PATH
+		// (it inherits main's environment at each start, its login-shell probe with it), finds it.
 		await fs.writeFile(path.join(managed, "gh"), "#!/bin/sh\necho gh\n", { mode: 0o755 });
 		process.env.PATH = `${process.env.PATH}:${managed}`;
-		resetLoginShellEnvCache();
+		await stopCore();
 		expect(await resolveBin("gh")).toBe(path.join(managed, "gh"));
 	});
 });

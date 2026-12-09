@@ -26,8 +26,8 @@
 //! - [`installed_omp`]`(tools) -> Option<String>` and [`omp_present`]`(tools) -> bool`, read in the same tick.
 //!
 //! The spawn environment is the core's own ([`Tools::base_env`], `tools/env.rs`). What only main has is asked:
-//! `ompResolution {fresh}` (main's omp resolution, refreshed after an install: `OmpResolution`), `refreshPath` (main's
-//! PATH after an install; the core refreshes its own first, [`Tools::refresh_env`]), `ompReady` (omp became usable), `firstTab`. `log` items carry the `setup` lines and, for an omp install of
+//! `ompResolution {fresh}` (main's omp resolution, refreshed after an install: `OmpResolution`), `ompReady` (omp became
+//! usable), `firstTab`; after an install the core refreshes its spawn environment itself ([`Tools::refresh_env`]). `log` items carry the `setup` lines and, for an omp install of
 //! setup's own, the `omp-update` lines with `path: "setup"`.
 
 mod detect;

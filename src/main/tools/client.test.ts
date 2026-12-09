@@ -30,7 +30,6 @@ afterAll(() => {
 });
 
 const asks = {
-	refreshPath: async () => {},
 	ompResolution: async () => ({
 		ok: false as const,
 		error: "omp was not found",

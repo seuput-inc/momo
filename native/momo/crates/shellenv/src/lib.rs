@@ -1,5 +1,5 @@
-//! The login shell's environment for the programs Momo starts (main's `src/main/shell-env.ts`), linked by the core
-//! (the tools' spawn environment) and the shells (the external editor).
+//! The login shell's environment for the programs Momo starts (was main's `src/main/shell-env.ts`), linked by the core
+//! (the spawn environment of the tools and of main's spawns, `tools.spawnEnv`) and the shells (the external editor).
 //!
 //! A Finder-launched app inherits launchd's bare environment (`PATH=/usr/bin:/bin:/usr/sbin:/sbin`, none of the rc
 //! files' exports): `$VISUAL`/`$EDITOR` and the person's tool folders are missing. `$SHELL -ilc` dumps the login shell's
@@ -405,6 +405,60 @@ mod tests {
             merge_spawn_path(&["/", "//"], &["/a"], false),
             vec!["/", "//", "/a"]
         );
+    }
+
+    #[test]
+    fn a_gui_launch_gets_the_login_shells_order_and_a_terminal_launch_keeps_its_own() {
+        // #189, the person's own login shell: mise, ~/.local/bin and Homebrew ahead of launchd's defaults.
+        let login = [
+            "/Users/me/.local/share/mise/shims",
+            "/Users/me/.local/bin",
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ];
+        let shims = [
+            "/Users/me/.cache/momo/shims",
+            "/Users/me/.local/share/antigravity-cli/bin",
+        ];
+        let finder: Vec<&str> = shims
+            .iter()
+            .chain(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter())
+            .copied()
+            .collect();
+        let expected: Vec<&str> = shims.iter().chain(login.iter()).copied().collect();
+        assert_eq!(merge_spawn_path(&finder, &login, false), expected);
+        // A terminal launch's own exports stay ahead of the shell's, in their order.
+        let terminal = [
+            "/custom/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+        ];
+        assert_eq!(
+            merge_spawn_path(&terminal, &login, false),
+            vec![
+                "/custom/bin",
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/Users/me/.local/share/mise/shims",
+                "/Users/me/.local/bin",
+                "/opt/homebrew/sbin",
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin"
+            ]
+        );
+        // A failed probe on Windows (always) takes the per-user tool folders after the inherited PATH, never a shell's.
+        let failed = LoginShellEnv::default();
+        let path = spawn_path_with("C:\\Windows;C:\\x", &failed, true);
+        assert!(path.starts_with("C:\\Windows;C:\\x"));
     }
 
     #[test]

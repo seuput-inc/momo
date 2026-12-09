@@ -46,10 +46,10 @@
 //! `manual` instance `timer {timer, ms}` / `clearTimer {timer}`.
 //!
 //! **The spawn environment** is the core's own ([`env`]: its variables, the managed tools, the login shell's; main's
-//! `env` answer is gone), [`Tools::spawn_env`] adds the proxy.
+//! `env` answer is gone), [`Tools::spawn_env`] adds the proxy. Main's own spawns read it too (`tools.spawnEnv`,
+//! [`env::register`]); after an install only the core refreshes it (main's `refreshPath` question is gone).
 //!
-//! **Questions** to main ([`Main::ask`], answered later): `refreshPath` (main's PATH and login-shell cache after an
-//! install, for the spawns main still makes; the core refreshes its own first); `ompResolution {fresh}` (main's omp resolution, resolved again when `fresh`); `ompReady` (omp became
+//! **Questions** to main ([`Main::ask`], answered later): `ompResolution {fresh}` (main's omp resolution, resolved again when `fresh`); `ompReady` (omp became
 //! usable: main restarts the tabs that failed for lack of it, the stats server); `firstTab` (answers once the first
 //! tab is ready or 30 s passed; setup's optional installs wait for it); `releaseHelpers` (main stops the stats server
 //! and the stock helper before omp is replaced); `resume {updated}` (and starts them again; the tabs restart on a new
@@ -424,13 +424,10 @@ impl Tools {
             .unwrap_or_default()
     }
 
-    /// After an install: the core's spawn environment reads the shell or the registry again, and main its own PATH and
-    /// login-shell cache (`refreshPath`) for the spawns it still makes.
+    /// After an install: the core's spawn environment reads the shell or the registry again; main's spawns read it
+    /// through `tools.spawnEnv` ([`env::register`]).
     pub async fn refresh_env(&self) {
-        let (_, _) = tokio::join!(
-            self.main.refresh_env(self.place()),
-            self.ask("refreshPath", json!({}))
-        );
+        self.main.refresh_env(self.place()).await;
     }
 
     /// The environment an install or a check runs with: [`Tools::base_env`] plus the proxy the core picks

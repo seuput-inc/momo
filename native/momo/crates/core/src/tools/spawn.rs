@@ -1,7 +1,7 @@
 //! Finding and starting a command-line tool the way each platform runs it, and the package managers' own checks and
 //! updates, shared by the tool CLI updater (`cli`), the extension updater's MCP binaries (`ext`) and setup's plans.
 //! The Rust of `src/main/spawn.ts` (`findOnPath`, `launcherNames`, `executableName`, `spawnCommand`/`spawnArgs`/
-//! `needsShell`), `shell-env.ts` `brewBinDirs`, `cli-tools/detect.ts` (`findBrew`, `probeOutput`, `readInstall`),
+//! `needsShell`), `local/git/exec.ts` `brewBinDirs`, `cli-tools/detect.ts` (`findBrew`, `probeOutput`, `readInstall`),
 //! `cli-tools/plans.ts` (`command`, `NPM_BIN`, `bunView`, `npmFor`, `ownerCheckCommand`, `ownerUpdateCommand`,
 //! `parseLatest`), the CLI updater's `runCheckProcess` and `src/shared/version.ts` `isNewer`/`parseOmpVersion`.
 //!

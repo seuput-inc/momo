@@ -75,11 +75,6 @@ export type ToolsItem =
 /** What the core asks main, until the owners of these move into the core; each may answer with a promise. */
 export interface ToolsAsks {
 	/**
-	 * After an install: main's PATH and its login-shell cache again, for the spawns main still makes (the core computes
-	 * its own spawn environment and refreshes it itself, `crates/core/src/tools/env.rs`).
-	 */
-	refreshPath(): Promise<void>;
-	/**
 	 * Setup's detection of omp: main's resolution (`systemOmp()`), resolved again (`refreshSystemOmp()`) when `fresh`
 	 * (every detection after the launch's first, which follows an install or an update).
 	 */
@@ -113,8 +108,6 @@ export interface ToolsClientDeps {
 
 function answer(asks: ToolsAsks, q: string, item: HubItem): unknown {
 	switch (q) {
-		case "refreshPath":
-			return asks.refreshPath();
 		case "ompResolution":
 			return asks.ompResolution(item.fresh === true);
 		case "ompReady":

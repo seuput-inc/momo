@@ -3,15 +3,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkLandCandidate } from "./autopilot-ship-test-rig";
+import { stopCore } from "./core/process";
 import { gitSync, initRepo } from "./local/git/test-repos";
-import { resetLoginShellEnvCache } from "./shell-env";
 
 describe("checkLandCandidate", () => {
 	const saved = { PATH: process.env.PATH, SHELL: process.env.SHELL };
-	afterEach(() => {
+	afterEach(async () => {
 		process.env.PATH = saved.PATH;
 		process.env.SHELL = saved.SHELL;
-		resetLoginShellEnvCache();
+		await stopCore();
 	});
 
 	// The land waits on this: a check that outlives its bound is stopped and reported timed out, never waited for.
@@ -62,7 +62,7 @@ describe("checkLandCandidate", () => {
 				const sha = gitSync(repo, "rev-parse", "HEAD").trim();
 				process.env.SHELL = shell;
 				process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-				resetLoginShellEnvCache();
+				await stopCore();
 				const result = await checkLandCandidate({ root: repo, primary: repo, sha, command: "landtool" });
 				expect(result.tail).toContain("landtool-ran");
 				expect(result.ok).toBe(true);

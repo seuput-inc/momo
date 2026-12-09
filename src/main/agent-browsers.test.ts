@@ -24,7 +24,7 @@ import { type BrowserPlaces, findChromiumBrowsers, installRelayExtension, resolv
 import * as coreProcess from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
-import * as shellEnv from "./shell-env";
+import * as shellEnv from "./spawn-env";
 import { OMP_COMMAND, stockSource } from "./test-bridge-probe";
 
 const { CoreProcess } = coreProcess;

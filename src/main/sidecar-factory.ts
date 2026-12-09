@@ -38,9 +38,9 @@ import { systemOmp } from "./omp-runtime";
 import { writeRuntimeLog } from "./runtime-log";
 import type { SessionKindStore } from "./session-kinds";
 import type { SessionProcesses } from "./session-processes";
-import { shellSpawnEnv } from "./shell-env";
 import { type RecoveryStuck, SidecarManager, type SidecarOptions } from "./sidecar";
 import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
+import { shellSpawnEnv } from "./spawn-env";
 import { markStartup } from "./startup-timing";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 import { turnStagesReport } from "./turn-stages-log";
@@ -573,7 +573,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			promptOrigin: origin,
 			controlEnv,
 			proxyEnv: deps.proxyEnv,
-			shellEnv: () => shellSpawnEnv(process.platform, true),
+			shellEnv: () => shellSpawnEnv(true),
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),
 			replyLanguage: () => resolveReplyLanguage(deps.replyLanguagePref(), replyLanguageName(deviceLanguage())),
 			...(deps.defaultBrowserPref
