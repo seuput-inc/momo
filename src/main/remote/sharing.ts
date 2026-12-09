@@ -403,11 +403,7 @@ export class SharingCore {
 		return this.#call("remote.devices.removeHost", { deviceId });
 	}
 
-	peerName(deviceId: string, name: string): Promise<PeerInfo | null> {
-		return this.#call("remote.devices.peerName", { deviceId, name });
-	}
-
-	/** This computer's name, stored and announced by the core (a host or a device that uses it renamed it). */
+	/** This computer's name, stored and announced by the core (a host this computer uses renamed it). */
 	setName(name: string): Promise<void> {
 		return this.#call("remote.devices.setName", { arg: name });
 	}
