@@ -7,6 +7,7 @@
 //! tool calls and tool results across Anthropic Messages, OpenAI Responses, and OpenRouter /
 //! OpenAI-compatible Chat Completions.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
@@ -1593,20 +1594,14 @@ struct DirectSessionRuntime {
 
 impl DirectSessionRuntime {
     fn current_approval_mode(&self) -> ApprovalMode {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.approval_mode.relock()
     }
 
     fn set_approval_policy_values(&self, mode: ApprovalMode, allow_session_grants: bool) {
         let prev_mode = self.current_approval_mode();
         let prev_allow = self.allow_session_grants.load(Ordering::SeqCst);
         let effective_allow = allow_session_grants && mode != ApprovalMode::ReadOnly;
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        *self.approval_mode.relock() = mode;
         self.allow_session_grants
             .store(effective_allow, Ordering::SeqCst);
         if ApprovalMode::is_downgrade(prev_mode, prev_allow, mode, effective_allow)
@@ -1620,36 +1615,25 @@ impl DirectSessionRuntime {
     fn hold_approval(&self, request_id: &str) -> oneshot::Receiver<ApprovalDecision> {
         let (tx, rx) = oneshot::channel();
         self.pending_approvals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .insert(request_id.to_owned(), tx);
         rx
     }
 
     /// Hands the person's answer to the held call; an id no longer held (answered, its turn ended) is ignored.
     fn answer_approval(&self, request_id: &str, decision: ApprovalDecision) {
-        let held = self
-            .pending_approvals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(request_id);
+        let held = self.pending_approvals.relock().remove(request_id);
         if let Some(tx) = held {
             let _ = tx.send(decision);
         }
     }
 
     fn holds_approval(&self, request_id: &str) -> bool {
-        self.pending_approvals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(request_id)
+        self.pending_approvals.relock().contains_key(request_id)
     }
 
     fn drop_approval(&self, request_id: &str) {
-        self.pending_approvals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(request_id);
+        self.pending_approvals.relock().remove(request_id);
     }
 
     fn next_journal_seq(&self) -> u64 {
@@ -1673,10 +1657,7 @@ impl DirectSessionRuntime {
             store.append_entry(&self.journal_id, &entry)?;
         }
         let snapshot = {
-            let mut history = self
-                .history
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut history = self.history.relock();
             history.push(message);
             history.clone()
         };
@@ -1697,10 +1678,7 @@ impl DirectSessionRuntime {
                 store.append_entry(&self.journal_id, &entry)?;
             }
         }
-        let mut total = self
-            .total_usage
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut total = self.total_usage.relock();
         for usage in usage_records {
             accumulate_usage(&mut total, usage);
         }
@@ -1711,16 +1689,8 @@ impl DirectSessionRuntime {
         let Some(store) = &self.journal_store else {
             return Ok(());
         };
-        let message_count = self
-            .history
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len();
-        let total_usage = self
-            .total_usage
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let message_count = self.history.relock().len();
+        let total_usage = self.total_usage.relock().clone();
         let entry = JournalEntry::Checkpoint {
             seq: self.next_journal_seq(),
             timestamp_ms: now_unix_ms(),
@@ -1734,12 +1704,7 @@ impl DirectSessionRuntime {
     /// Answers every tool call of the conversation that has no result with `text` (an error result), in the history
     /// and the journal (the message and its `ToolResult` record).
     fn close_unanswered_tool_calls(&self, text: &str) -> Result<(), AgentError> {
-        let unanswered = unanswered_tool_calls(
-            &self
-                .history
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
+        let unanswered = unanswered_tool_calls(&self.history.relock());
         for (call_id, name) in unanswered {
             self.record_message(ConversationMessage::tool_result(
                 call_id.clone(),
@@ -1762,11 +1727,7 @@ impl DirectSessionRuntime {
         let Some(store) = &self.journal_store else {
             return Ok(());
         };
-        let message_count = self
-            .history
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len();
+        let message_count = self.history.relock().len();
         let entry = JournalEntry::Checkpoint {
             seq: self.next_journal_seq(),
             timestamp_ms: now_unix_ms(),
@@ -1832,26 +1793,15 @@ impl DirectSessionRuntime {
         if trimmed.is_empty() {
             return;
         }
-        let mut handle = self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut handle = self.resume_handle.relock();
         handle
             .metadata
             .insert("lastProviderResponseId".to_owned(), trimmed.to_owned());
     }
 
     fn snapshot_resume_handle(&self) -> ResumeHandle {
-        let count = self
-            .history
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len();
-        let mut handle = self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let count = self.history.relock().len();
+        let mut handle = self.resume_handle.relock().clone();
         handle.checkpoint_cursor = Some(count.to_string());
         if handle.cwd.is_none() {
             handle.cwd = Some(self.spec.cwd.clone());
@@ -1980,18 +1930,12 @@ impl DirectApiAdapter {
     pub fn session_history(&self, session_id: &str) -> Option<Vec<ConversationMessage>> {
         let rt = self
             .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .iter()
             .filter(|(_, rt)| rt.spec.session_id == session_id)
             .max_by_key(|(id, _)| **id)
             .map(|(_, rt)| Arc::clone(rt))?;
-        Some(
-            rt.history
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
-        )
+        Some(rt.history.relock().clone())
     }
 
     /// Resolves the API key explicitly from the registered account's encrypted secret store
@@ -2031,8 +1975,7 @@ impl DirectApiAdapter {
 
     fn lookup_session(&self, instance_id: u64) -> Result<Arc<DirectSessionRuntime>, AgentError> {
         self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .get(&instance_id)
             .cloned()
             .ok_or(AgentError::SessionNotReady {
@@ -2193,10 +2136,7 @@ impl AgentAdapter for DirectApiAdapter {
             let mut session =
                 AgentSession::new_tagged(session_id, backend, caps, rx).with_resume_handle(handle);
             session.track_runtime(&runtime);
-            sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session.instance_id(), runtime);
+            sessions.relock().insert(session.instance_id(), runtime);
 
             let _ = tx
                 .send((
@@ -2327,11 +2267,7 @@ impl AgentAdapter for DirectApiAdapter {
                     let http_req = match next_req.take() {
                         Some(req) => req,
                         None => {
-                            let snapshot = runtime_bg
-                                .history
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .clone();
+                            let snapshot = runtime_bg.history.relock().clone();
                             match build_http_request_with_sub_provider(
                                 provider,
                                 &turn_spec,
@@ -2867,8 +2803,7 @@ impl AgentAdapter for DirectApiAdapter {
     fn offers_session_approval(&self, session_id: &str, request_id: &str) -> bool {
         // Sessions are keyed by instance: the newest one of this session id is the live one.
         self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .iter()
             .filter(|(_, runtime)| runtime.spec.session_id == session_id)
             .max_by_key(|(instance, _)| **instance)
@@ -2903,19 +2838,12 @@ impl AgentAdapter for DirectApiAdapter {
         let session_id = session.id().to_owned();
         let backend = self.id();
         let sessions = Arc::clone(&self.sessions);
-        let runtime = sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&instance_id)
-            .cloned();
+        let runtime = sessions.relock().get(&instance_id).cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();
                 rt.flush_checkpoint()?;
-                sessions
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&instance_id);
+                sessions.relock().remove(&instance_id);
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -2984,11 +2912,7 @@ impl AgentAdapter for DirectApiAdapter {
             .lookup_session(session.instance_id())
             .ok()
             .map(|rt| {
-                let history = rt
-                    .history
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone();
+                let history = rt.history.relock().clone();
                 let timestamps = rt
                     .journal_store
                     .as_ref()
@@ -3009,11 +2933,7 @@ impl AgentAdapter for DirectApiAdapter {
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         let instance_id = session.instance_id();
-        let runtime = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&instance_id);
+        let runtime = self.sessions.relock().remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();
@@ -3110,10 +3030,7 @@ pub mod test_support {
         }
 
         pub fn captured(&self) -> Vec<DirectApiHttpRequest> {
-            self.captured_requests
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone()
+            self.captured_requests.relock().clone()
         }
     }
 
@@ -3125,16 +3042,8 @@ pub mod test_support {
             round: u32,
             tx: &'a mpsc::Sender<AgentEvent>,
         ) -> BoxFuture<'a, Result<RoundOutcome, AgentError>> {
-            self.captured_requests
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(request.clone());
-            let sse = self
-                .rounds
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .pop_front()
-                .unwrap_or_default();
+            self.captured_requests.relock().push(request.clone());
+            let sse = self.rounds.relock().pop_front().unwrap_or_default();
             Box::pin(async move {
                 let mut parser = DirectSseParser::new(provider);
                 let chunks: Vec<Vec<u8>> = sse.as_bytes().chunks(31).map(<[u8]>::to_vec).collect();

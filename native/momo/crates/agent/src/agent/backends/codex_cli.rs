@@ -12,6 +12,7 @@
 //! keeps the policy of the mode it ran in before. Verified against Codex CLI
 //! [`CODEX_VERIFIED_VERSIONS`].
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1635,17 +1636,11 @@ impl CodexSessionRuntime {
     }
 
     fn current_transport_mode(&self) -> CodexTransportMode {
-        *self
-            .mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.mode.relock()
     }
 
     fn current_approval_mode(&self) -> ApprovalMode {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.approval_mode.relock()
     }
 
     fn allows_session_grants(&self) -> bool {
@@ -1658,14 +1653,8 @@ impl CodexSessionRuntime {
         transport_mode: CodexTransportMode,
         allow_session_grants: bool,
     ) {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = approval_mode;
-        *self
-            .mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = transport_mode;
+        *self.approval_mode.relock() = approval_mode;
+        *self.mode.relock() = transport_mode;
         self.allow_session_grants.store(
             allow_session_grants && approval_mode != ApprovalMode::ReadOnly,
             Ordering::SeqCst,
@@ -1675,27 +1664,18 @@ impl CodexSessionRuntime {
     /// The handed-off history a failed first turn did not deliver: staged again for the next one.
     fn restore_handoff(&self, handoff: Vec<crate::agent::types::HistoryMessage>) {
         if !handoff.is_empty() {
-            *self
-                .pending_handoff_history
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = handoff;
+            *self.pending_handoff_history.relock() = handoff;
         }
     }
 
     fn thread_id(&self) -> Option<String> {
-        self.thread_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.thread_id.relock().clone()
     }
 
     /// A turn of this thread started (its `turn/start` answer or `turn/started`): it is the one
     /// a Stop interrupts, and a Stop that came before its id is sent now.
     fn note_turn(&self, turn_id: &str) {
-        *self
-            .active_turn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(turn_id.to_owned());
+        *self.active_turn.relock() = Some(turn_id.to_owned());
         if self.interrupt_pending.swap(false, Ordering::SeqCst) {
             self.send_interrupt(turn_id);
         }
@@ -1713,19 +1693,10 @@ impl CodexSessionRuntime {
     /// has not arrived yet is interrupted when it does.
     fn interrupt_app_server_turn(&self) {
         self.decline_server_requests();
-        let turn = self
-            .active_turn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let turn = self.active_turn.relock().clone();
         match turn {
             Some(turn) => self.send_interrupt(&turn),
-            None if self
-                .app_server_turns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .has_pending() =>
-            {
+            None if self.app_server_turns.relock().has_pending() => {
                 self.interrupt_pending.store(true, Ordering::SeqCst);
             }
             None => {}
@@ -1734,19 +1705,11 @@ impl CodexSessionRuntime {
 
     /// Ends the resources view's count of the leased server under this lane.
     fn forget_app_server_pid(&self) {
-        drop(
-            self.app_server_live
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take(),
-        );
+        drop(self.app_server_live.relock().take());
     }
 
     fn current_lease(&self) -> Option<Arc<CodexServerLease>> {
-        self.app_server_lease
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.app_server_lease.relock().clone()
     }
 
     fn next_id(&self) -> u64 {
@@ -1758,8 +1721,7 @@ impl CodexSessionRuntime {
             lease.register_turn_rpc(rpc_id);
         }
         self.app_server_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .enqueue(rpc_id, turn_gen, turn_id);
     }
 
@@ -1767,10 +1729,7 @@ impl CodexSessionRuntime {
         if let Some(lease) = self.current_lease() {
             lease.cancel_turn_rpc(rpc_id);
         }
-        self.app_server_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .cancel_rpc(rpc_id);
+        self.app_server_turns.relock().cancel_rpc(rpc_id);
     }
 
     /// Everything a raw `app-server` line routed to this lease means besides the parser's events:
@@ -1796,10 +1755,7 @@ impl CodexSessionRuntime {
                     }
                 }
                 None if method == "turn/completed" => {
-                    let mut active = self
-                        .active_turn
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut active = self.active_turn.relock();
                     let ended = obj
                         .get("params")
                         .and_then(Value::as_object)
@@ -1810,10 +1766,7 @@ impl CodexSessionRuntime {
                 }
                 None if method == "serverRequest/resolved" => {
                     if let Some(id) = obj.get("params").and_then(|p| p.get("requestId")) {
-                        self.server_requests
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .remove(&codex_request_key(id));
+                        self.server_requests.relock().remove(&codex_request_key(id));
                     }
                 }
                 None => {}
@@ -1828,27 +1781,21 @@ impl CodexSessionRuntime {
         {
             self.note_turn(&turn);
         }
-        self.app_server_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_raw_line(raw_line)
+        self.app_server_turns.relock().observe_raw_line(raw_line)
     }
 
     fn on_server_request(&self, id: &Value, method: &str, params: Option<&Value>) {
         let request = CodexServerRequest::from_method(method);
         if request.approval_kind().is_some() {
             let key = codex_request_key(id);
-            self.server_requests
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    key.clone(),
-                    PendingServerRequest {
-                        id: id.clone(),
-                        request,
-                        params: params.cloned().unwrap_or(Value::Null),
-                    },
-                );
+            self.server_requests.relock().insert(
+                key.clone(),
+                PendingServerRequest {
+                    id: id.clone(),
+                    request,
+                    params: params.cloned().unwrap_or(Value::Null),
+                },
+            );
             // A session whose model may use no tool (`SessionSpec::disable_tools`) refuses at once: nobody answers.
             if self.spec.disable_tools {
                 let _ = self.answer_server_request(
@@ -1870,11 +1817,7 @@ impl CodexSessionRuntime {
         key: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), AgentError> {
-        let pending = self
-            .server_requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(key);
+        let pending = self.server_requests.relock().remove(key);
         let Some(pending) = pending else {
             return Ok(());
         };
@@ -1905,13 +1848,7 @@ impl CodexSessionRuntime {
 
     /// Declines every held approval: the session is going away and nobody can answer it.
     fn decline_server_requests(&self) {
-        let keys: Vec<String> = self
-            .server_requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .keys()
-            .cloned()
-            .collect();
+        let keys: Vec<String> = self.server_requests.relock().keys().cloned().collect();
         let deny = ApprovalDecision::Deny {
             reason: Some("Momo could not deliver the decision".to_owned()),
         };
@@ -1927,29 +1864,14 @@ impl CodexSessionRuntime {
         if self.app_server_gen.load(Ordering::SeqCst) != server_gen {
             return Vec::new();
         }
-        let _ = self
-            .app_server_lease
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let _ = self.app_server_lease.relock().take();
         self.forget_app_server_pid();
-        *self
-            .thread_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        self.server_requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-        let active_turn_id = self
-            .active_turn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        *self.thread_id.relock() = None;
+        self.server_requests.relock().clear();
+        let active_turn_id = self.active_turn.relock().take();
         self.interrupt_pending.store(false, Ordering::SeqCst);
         self.app_server_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .drain_unfinished(active_turn_id)
     }
 
@@ -1963,34 +1885,20 @@ impl CodexSessionRuntime {
         self.interrupt_app_server_turn();
         // Take the lease BEFORE `on_app_server_exit` clears the slot so we can explicitly drain
         // the server (when requested) and wait for its shutdown if this was the last lease.
-        let lease = self
-            .app_server_lease
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let lease = self.app_server_lease.relock().take();
         self.forget_app_server_pid();
         let my_gen = self.app_server_gen.load(Ordering::SeqCst);
         let aborted_turns = if abort_as_interrupted {
             self.on_app_server_exit(my_gen)
         } else {
-            self.server_requests
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clear();
-            let _ = self
-                .active_turn
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            self.server_requests.relock().clear();
+            let _ = self.active_turn.relock().take();
             self.interrupt_pending.store(false, Ordering::SeqCst);
             Vec::new()
         };
         // Advance generation so the exiting delivery task never races with a subsequent attach.
         self.app_server_gen.fetch_add(1, Ordering::SeqCst);
-        *self
-            .thread_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.thread_id.relock() = None;
         if let Some(lease) = lease {
             if drain_server {
                 lease.drain_server();
@@ -1999,11 +1907,7 @@ impl CodexSessionRuntime {
                 let _ = lease.release();
             }
         }
-        let task = self
-            .app_server_task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let task = self.app_server_task.relock().take();
         if let Some(handle) = task {
             let _ = handle.await;
         }
@@ -2032,11 +1936,7 @@ impl CodexSessionRuntime {
 
     async fn cancel_exec_turn_and_wait(&self) {
         let _ = self.cancel_active_process();
-        let task = self
-            .exec_turn_task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let task = self.exec_turn_task.relock().take();
         if let Some(handle) = task {
             let _ = handle.await;
         }
@@ -2097,16 +1997,10 @@ impl CodexSessionRuntime {
             });
         }
         lease.bind_thread(&thread_id);
-        *self
-            .thread_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
+        *self.thread_id.relock() = Some(thread_id);
         // codex-cli 0.173.0 answers `thread/resume` without applying changed `developerInstructions`: only a new
         // thread is known to hold them, and a resumed one gets them with its next turn's message.
-        *self
-            .thread_instructions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = instructions
+        *self.thread_instructions.relock() = instructions
             .filter(|_| existing_resume.is_none())
             .map(str::to_owned);
         let handle = existing_resume;
@@ -2122,11 +2016,7 @@ impl CodexSessionRuntime {
     /// changed `developerInstructions`): they are returned for the turn to carry ahead of its message. Nothing when
     /// the thread already holds these.
     async fn instruct_app_server_thread(&self, text: &str) -> Result<Option<String>, AgentError> {
-        let current = self
-            .thread_instructions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let current = self.thread_instructions.relock().clone();
         if current.as_deref() == Some(text) {
             return Ok(None);
         }
@@ -2156,23 +2046,14 @@ impl CodexSessionRuntime {
             lease.unbind_thread(old);
         }
         lease.bind_thread(&thread_id);
-        *self
-            .thread_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
-        *self
-            .thread_instructions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text.to_owned());
+        *self.thread_id.relock() = Some(thread_id);
+        *self.thread_instructions.relock() = Some(text.to_owned());
         Ok(None)
     }
 
     /// Stages the instructions the next `turn/start` carries ahead of its message (`None` clears them).
     fn stage_inline_instructions(&self, text: Option<String>) {
-        *self
-            .inline_instructions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = text;
+        *self.inline_instructions.relock() = text;
     }
 
     /// The sandbox Codex puts `workspace-write` under on this computer, read from an ephemeral
@@ -2210,16 +2091,12 @@ impl CodexSessionRuntime {
 
     fn resolve_app_server_turn_gen(&self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
         self.app_server_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .resolve_event(raw_line, event)
     }
 
     fn exit_app_server_turn_gen(&self) -> Option<u64> {
-        self.app_server_turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .exit_turn_gen()
+        self.app_server_turns.relock().exit_turn_gen()
     }
 
     fn cancel_active_process(&self) -> bool {
@@ -2234,49 +2111,33 @@ impl CodexSessionRuntime {
     }
 
     fn current_resume_handle(&self) -> Option<ResumeHandle> {
-        self.resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.resume_handle.relock().clone()
     }
 
     fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
         if let Some(acct) = &self.spec.account_id {
             handle.set_account_id(acct.clone());
         }
-        *self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .bind_native_id(&handle.native_id)
+        *self.resume_handle.relock() = Some(handle.clone());
+        self.transcript.relock().bind_native_id(&handle.native_id)
     }
 
     fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
         self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .flush_checkpoint(&handle.native_id)?;
-        *self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+        *self.resume_handle.relock() = Some(handle.clone());
         Ok(())
     }
 
     /// Records the turn's input: the message, and the record that the turn began (crash recovery).
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record_user(
-                &input.prompt,
-                &input.attachments,
-                input.turn_id.as_deref(),
-                input.turn_gen,
-            )
+        self.transcript.relock().record_user(
+            &input.prompt,
+            &input.attachments,
+            input.turn_id.as_deref(),
+            input.turn_gen,
+        )
     }
 
     /// Ends the turn of generation `turn_gen` whose message Codex never got, with `notice` saying why.
@@ -2287,37 +2148,23 @@ impl CodexSessionRuntime {
         turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
         self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .record_not_sent(notice, outcome, turn_gen)
     }
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
         if let AgentEvent::TurnFinished { reason, .. } = event {
-            let carried = self
-                .inline_instructions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            let carried = self.inline_instructions.relock().take();
             if let Some(text) = carried.filter(|_| reason.delivered()) {
-                *self
-                    .thread_instructions
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text);
+                *self.thread_instructions.relock() = Some(text);
             }
         }
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_event(event, turn_gen)
+        self.transcript.relock().observe_event(event, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .omp_messages()
+        self.transcript.relock().omp_messages()
     }
 
     /// The error event for a CLI that exited non-zero (see [`describe_codex_exit`]).
@@ -2505,8 +2352,7 @@ impl CodexCliAdapter {
 
     fn lookup_session(&self, instance_id: u64) -> Result<Arc<CodexSessionRuntime>, AgentError> {
         self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .get(&instance_id)
             .cloned()
             .ok_or(AgentError::SessionNotReady {
@@ -2538,17 +2384,11 @@ async fn acquire_and_attach_app_server(
 fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexServerLease>) {
     let my_server_gen = runtime.app_server_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let queue = lease.queue();
-    *runtime
-        .app_server_live
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(crate::procs::live_cli::register(
+    *runtime.app_server_live.relock() = Some(crate::procs::live_cli::register(
         &runtime.spec.session_id,
         lease.pid(),
     ));
-    *runtime
-        .app_server_lease
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(lease);
+    *runtime.app_server_lease.relock() = Some(lease);
 
     let runtime_bg = Arc::clone(runtime);
     let task_handle = tokio::spawn(async move {
@@ -2694,10 +2534,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
             }
         }
     });
-    *runtime
-        .app_server_task
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task_handle);
+    *runtime.app_server_task.relock() = Some(task_handle);
 }
 
 /// AutoApprove promises work inside the project folder without asking. Where Codex would run
@@ -2840,10 +2677,7 @@ impl AgentAdapter for CodexCliAdapter {
                 tx.clone(),
                 transcript,
             ));
-            *runtime
-                .cli_hold
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = cli_hold;
+            *runtime.cli_hold.relock() = cli_hold;
 
             if runtime.spec.approval_mode == ApprovalMode::AutoApprove {
                 check_auto_approve_sandbox(&runtime, &shared_pool).await?;
@@ -2908,10 +2742,7 @@ impl AgentAdapter for CodexCliAdapter {
                 session.set_resume_handle(handle);
             }
             session.track_runtime(&runtime);
-            sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session.instance_id(), runtime);
+            sessions.relock().insert(session.instance_id(), runtime);
 
             let _ = tx
                 .send((
@@ -2989,12 +2820,7 @@ impl AgentAdapter for CodexCliAdapter {
             let my_gen = input.turn_gen;
             runtime.record_user(&input)?;
             let launched = async {
-                let handoff = std::mem::take(
-                    &mut *runtime
-                        .pending_handoff_history
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                );
+                let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
                 let effective_prompt =
                     crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
                 if transport_mode == CodexTransportMode::AppServer {
@@ -3075,11 +2901,7 @@ impl AgentAdapter for CodexCliAdapter {
                 {
                     Some(text) => {
                         runtime.stage_inline_instructions(Some(text.to_owned()));
-                        let held = runtime
-                            .thread_instructions
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .clone();
+                        let held = runtime.thread_instructions.relock().clone();
                         if resume_id.is_some() && held.as_deref() != Some(text) {
                             format!("{text}\n\n{effective_prompt}")
                         } else {
@@ -3267,10 +3089,7 @@ impl AgentAdapter for CodexCliAdapter {
                     }
                     runtime_bg.active_cancel.finish(turn_gen);
                 });
-                *runtime
-                    .exec_turn_task
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(exec_handle);
+                *runtime.exec_turn_task.relock() = Some(exec_handle);
 
                 Ok(())
             }
@@ -3309,8 +3128,7 @@ impl AgentAdapter for CodexCliAdapter {
         // Sessions are keyed by instance (R9): the newest one of this session id is the live one.
         let Some(runtime) = self
             .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .iter()
             .filter(|(_, runtime)| runtime.spec.session_id == session_id)
             .max_by_key(|(instance, _)| **instance)
@@ -3323,10 +3141,7 @@ impl AgentAdapter for CodexCliAdapter {
         {
             return false;
         }
-        let held = runtime
-            .server_requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = runtime.server_requests.relock();
         held.get(request_id)
             .is_some_and(|pending| match pending.request {
                 CodexServerRequest::CommandApproval | CodexServerRequest::FileChangeApproval => {
@@ -3460,11 +3275,7 @@ impl AgentAdapter for CodexCliAdapter {
     ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
         let instance_id = session.instance_id();
         let sessions = Arc::clone(&self.sessions);
-        let runtime = sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&instance_id)
-            .cloned();
+        let runtime = sessions.relock().get(&instance_id).cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let found = rt
@@ -3480,10 +3291,7 @@ impl AgentAdapter for CodexCliAdapter {
                 rt.flush_checkpoint(&handle)?;
                 rt.detach_app_server_and_wait(false, false).await;
                 let _ = rt.cancel_active_process();
-                sessions
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&instance_id);
+                sessions.relock().remove(&instance_id);
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -3537,11 +3345,7 @@ impl AgentAdapter for CodexCliAdapter {
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         let instance_id = session.instance_id();
-        let runtime = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&instance_id);
+        let runtime = self.sessions.relock().remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
                 rt.detach_app_server_and_wait(false, false).await;
@@ -5495,10 +5299,7 @@ after restart"
             runtime.enqueue_app_server_turn(i, Some(i), Some(format!("turn-{i}")));
         }
         {
-            let guard = runtime
-                .app_server_turns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = runtime.app_server_turns.relock();
             assert_eq!(guard.pending_rpcs.len(), 64);
             assert_eq!(guard.pending_turns.len(), 64);
             assert!(!guard.pending_rpcs.contains_key(&1));
@@ -5530,10 +5331,7 @@ after restart"
         .unwrap();
         assert!(saw_turn_finished);
         {
-            let guard = runtime
-                .app_server_turns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = runtime.app_server_turns.relock();
             assert!(!guard.pending_rpcs.contains_key(&65));
             assert!(guard.pending_turns.iter().all(|t| t.rpc_id != 65));
         }

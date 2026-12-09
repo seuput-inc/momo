@@ -13,6 +13,7 @@
 //! supervisor in it would die before it ended omp's tree. On Windows it is in this process's job, and omp's tree in
 //! a job that ends with the supervisor.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -22,7 +23,6 @@ use std::sync::{LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 use tokio::process::{ChildStdin, Command};
 
-use super::locked;
 use crate::fs::error::uv_code;
 use crate::run::Runner;
 use crate::server::{Call, Fault, Registry, Reply};
@@ -142,11 +142,11 @@ fn launch(call: &Call) -> Result<Reply, Fault> {
         }
     };
     if let Some(stdin) = child.stdin.take() {
-        locked(&RUNS).insert(run.clone(), stdin);
+        RUNS.relock().insert(run.clone(), stdin);
     }
     tokio::spawn(async move {
         let status = child.wait().await;
-        locked(&RUNS).remove(&run);
+        RUNS.relock().remove(&run);
         let code = status.ok().and_then(|status| status.code());
         events.send(
             "schedules.launchEnded",
@@ -276,7 +276,7 @@ pub fn register(registry: &mut Registry) {
         Box::pin(async move {
             let StopParams { run } = call.params()?;
             // The supervisor ends omp's tree as its stdin closes; a run that ended already has none.
-            Reply::json(&(locked(&RUNS).remove(&run).is_some() || super::agent_run::stop(&run)))
+            Reply::json(&(RUNS.relock().remove(&run).is_some() || super::agent_run::stop(&run)))
         })
     });
 }

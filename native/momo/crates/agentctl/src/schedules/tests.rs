@@ -3,6 +3,7 @@
 //! journal it left; its loads are journals as a launch finds them. Each is replayed here on the engine alone, with
 //! this file standing in for main (the charge, the run, its stop) and for the host (the run's files).
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -804,7 +805,7 @@ async fn an_interrupted_routine_install_replays_from_both_real_journals() {
             bin: None, scope: Scope::detached(), events: crate::server::test_events(&frames),
         }).unwrap();
     };
-    let close = || super::locked(&super::SERVICES).remove(&name).unwrap();
+    let close = || super::SERVICES.relock().remove(&name).unwrap();
     let bot: BotRecord = serde_json::from_value(json!({
         "id":"bot","name":"Ada","folder":dir,"home":dir.join("home.jsonl"),
         "creationReceipt":{"device":"peer","key":"made"},

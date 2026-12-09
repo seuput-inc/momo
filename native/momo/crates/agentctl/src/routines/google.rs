@@ -14,6 +14,7 @@
 //!
 //! Nothing here logs a token or a code; a failure names Google's error code or a kind.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -51,9 +52,7 @@ struct Flow {
 static FLOWS: LazyLock<Mutex<HashMap<String, Flow>>> = LazyLock::new(Mutex::default);
 
 fn flows() -> std::sync::MutexGuard<'static, HashMap<String, Flow>> {
-    FLOWS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    FLOWS.relock()
 }
 
 fn random_url_safe(bytes: usize) -> String {

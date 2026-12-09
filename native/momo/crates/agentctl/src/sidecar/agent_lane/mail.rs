@@ -1,6 +1,7 @@
 //! A non-stock lane receives worker mail through its own adapter and journal.
 use super::*;
 use crate::agent::journal::{JournalEntry, SessionMail};
+use crate::relock::Relock;
 use sha2::{Digest, Sha256};
 
 fn fault(error: impl std::fmt::Display) -> Fault {
@@ -444,7 +445,7 @@ impl AgentBackend {
             self.mail_notes.push(mail.clone());
         }
         if !journaled {
-            let running = self.turn_state.lock().unwrap_or_else(|p| p.into_inner());
+            let running = self.turn_state.relock();
             let already_running =
                 running.active_turn_in_flight && running.active_turn_id.as_ref() == Some(&key);
             drop(running);

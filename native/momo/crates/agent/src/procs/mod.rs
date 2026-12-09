@@ -1263,11 +1263,7 @@ async fn scan(
         scope,
     )
     .await?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        });
+    let now_ms = crate::clock::wall_ms();
     let env = env.to_owned();
     blocking(move || {
         let mut reader = Reader::default();

@@ -3,6 +3,7 @@
 //! it with the account registry, so only accounts the person registered and left enabled are shown, and a reading of an
 //! account that is gone is dropped (Account-First, #58).
 
+use crate::relock::{Relock, RelockRw};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
@@ -68,18 +69,13 @@ static BOOKS: LazyLock<RwLock<HashMap<PathBuf, Arc<UsageBook>>>> =
 
 /// The book of `<userData>`, one per directory however many callers hold it.
 pub fn book_for_dir(user_data: &Path) -> Arc<UsageBook> {
-    if let Some(book) = BOOKS
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(user_data)
-    {
+    if let Some(book) = BOOKS.reread().get(user_data) {
         return Arc::clone(book);
     }
     // Kept for the process: the passive feeders (a CLI's stream) find it by directory at any time.
     Arc::clone(
         BOOKS
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .rewrite()
             .entry(user_data.to_path_buf())
             .or_insert_with(|| {
                 Arc::new(UsageBook {
@@ -102,10 +98,7 @@ pub fn omp_key(account_id: &str, provider: &str, credential: Option<&str>) -> St
 
 impl UsageBook {
     fn lock(&self) -> MutexGuard<'_, Option<BookDoc>> {
-        let mut guard = self
-            .doc
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.doc.relock();
         if guard.is_none() {
             // A missing or unreadable book starts empty: it only holds what the next reads measure again.
             *guard = Some(

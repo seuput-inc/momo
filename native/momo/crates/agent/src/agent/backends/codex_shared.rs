@@ -20,6 +20,7 @@
 //!   RPC waiters, notifies every attached lease, and allows subsequent turns/starts to spawn a
 //!   fresh server automatically.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -193,10 +194,7 @@ impl CodexSharedServer {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        *self
-            .pid
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.pid.relock()
     }
 
     pub fn next_id(&self) -> u64 {
@@ -204,24 +202,17 @@ impl CodexSharedServer {
     }
 
     pub fn is_alive(&self) -> bool {
-        let lc = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lc = self.lifecycle.relock();
         !lc.dead
             && self
                 .stdin_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .relock()
                 .as_ref()
                 .is_some_and(|tx| !tx.is_closed())
     }
 
     fn try_add_lease(&self) -> bool {
-        let mut lc = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut lc = self.lifecycle.relock();
         if lc.dead || lc.draining {
             return false;
         }
@@ -231,17 +222,11 @@ impl CodexSharedServer {
     }
 
     fn active_leases(&self) -> usize {
-        self.lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_leases
+        self.lifecycle.relock().active_leases
     }
 
     fn mark_draining(&self) -> bool {
-        let mut lc = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut lc = self.lifecycle.relock();
         lc.draining = true;
         lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
         lc.active_leases == 0
@@ -249,19 +234,13 @@ impl CodexSharedServer {
 
     fn initiate_shutdown(&self) {
         let shutdown_tx = {
-            let mut lc = self
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lc = self.lifecycle.relock();
             lc.dead = true;
             lc.draining = true;
             lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
             lc.shutdown_tx.take()
         };
-        self.stdin_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        self.stdin_tx.relock().take();
         if let Some(tx) = shutdown_tx {
             let _ = tx.send(());
         }
@@ -297,8 +276,7 @@ impl CodexSharedServer {
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
         let tx = self
             .stdin_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .clone()
             .ok_or_else(|| AgentError::Transport {
                 message: "codex app-server stdin channel closed".to_owned(),
@@ -316,15 +294,9 @@ impl CodexSharedServer {
         })?;
         let method = frame["method"].as_str().unwrap_or("request").to_owned();
         let (tx, rx) = oneshot::channel();
-        self.rpc_waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, tx);
+        self.rpc_waiters.relock().insert(id, tx);
         if let Err(error) = self.send_frame(&frame) {
-            self.rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
+            self.rpc_waiters.relock().remove(&id);
             return Err(error);
         }
         match tokio::time::timeout(APP_SERVER_HANDSHAKE_TIMEOUT, rx).await {
@@ -333,10 +305,7 @@ impl CodexSharedServer {
                 message: format!("codex app-server ended before answering {method}"),
             }),
             Err(_) => {
-                self.rpc_waiters
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&id);
+                self.rpc_waiters.relock().remove(&id);
                 Err(AgentError::Timeout {
                     operation: format!("codex app-server {method}"),
                 })
@@ -345,19 +314,12 @@ impl CodexSharedServer {
     }
 
     fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<CodexLeaseEvent>>) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .leases
-            .insert(lease_id, queue);
+        self.routes.relock().leases.insert(lease_id, queue);
     }
 
     fn unregister_lease(&self, lease_id: u64) {
         let (queue, orphaned_reqs) = {
-            let mut routes = self
-                .routes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut routes = self.routes.relock();
             routes
                 .by_thread_id
                 .retain(|_, &mut owner| owner != lease_id);
@@ -389,45 +351,29 @@ impl CodexSharedServer {
     }
 
     pub fn clear_server_req(&self, key: &str) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .by_server_req
-            .remove(key);
+        self.routes.relock().by_server_req.remove(key);
     }
 
     fn bind_thread(&self, lease_id: u64, thread_id: &str) {
         self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .by_thread_id
             .insert(thread_id.to_owned(), lease_id);
     }
 
     fn unbind_thread(&self, lease_id: u64, thread_id: &str) {
-        let mut routes = self
-            .routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut routes = self.routes.relock();
         if routes.by_thread_id.get(thread_id).copied() == Some(lease_id) {
             routes.by_thread_id.remove(thread_id);
         }
     }
 
     fn register_turn_rpc(&self, lease_id: u64, rpc_id: u64) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .by_turn_rpc
-            .insert(rpc_id, lease_id);
+        self.routes.relock().by_turn_rpc.insert(rpc_id, lease_id);
     }
 
     fn cancel_turn_rpc(&self, rpc_id: u64) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .by_turn_rpc
-            .remove(&rpc_id);
+        self.routes.relock().by_turn_rpc.remove(&rpc_id);
     }
 
     fn open_stream(
@@ -452,10 +398,7 @@ impl CodexSharedServer {
                 )?;
                 let stderr = spawn_bounded_stderr(child.stderr.take());
                 let pid = child.id();
-                *self
-                    .pid
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = pid;
+                *self.pid.relock() = pid;
                 let stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
                     message: "codex app-server stdin pipe unavailable".to_owned(),
                 })?;
@@ -494,10 +437,7 @@ impl CodexSharedServer {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        *self
-            .stdin_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stdin_tx);
+        *self.stdin_tx.relock() = Some(stdin_tx);
 
         let writer_task = tokio::spawn(async move {
             while let Some(line) = stdin_rx.recv().await {
@@ -510,10 +450,7 @@ impl CodexSharedServer {
         });
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-        self.lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .shutdown_tx = Some(shutdown_tx);
+        self.lifecycle.relock().shutdown_tx = Some(shutdown_tx);
 
         let server = Arc::clone(self);
         tokio::spawn(async move {
@@ -581,19 +518,12 @@ impl CodexSharedServer {
             };
 
             {
-                let mut lc = server
-                    .lifecycle
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut lc = server.lifecycle.relock();
                 lc.dead = true;
                 lc.draining = true;
                 lc.shutdown_tx = None;
             }
-            server
-                .stdin_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            server.stdin_tx.relock().take();
 
             if let Some(pool) = pool.upgrade() {
                 pool.evict_server(server.server_id);
@@ -612,8 +542,7 @@ impl CodexSharedServer {
             // Fail every pending RPC waiter.
             let waiters: Vec<oneshot::Sender<Result<Value, AgentError>>> = server
                 .rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .relock()
                 .drain()
                 .map(|(_, waiter)| waiter)
                 .collect();
@@ -624,10 +553,7 @@ impl CodexSharedServer {
             // Notify every still-attached lease unless shutdown was an intentional idle/drop stop
             // with 0 leases. Even when cancelled with active leases, notify them cleanly.
             let queues: Vec<Arc<LeaseQueue<CodexLeaseEvent>>> = {
-                let mut routes = server
-                    .routes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut routes = server.routes.relock();
                 routes.by_thread_id.clear();
                 routes.by_turn_rpc.clear();
                 routes.by_server_req.clear();
@@ -675,11 +601,7 @@ impl CodexSharedServer {
         // 1. JSON-RPC response (`id` without `method`).
         if !obj.contains_key("method") {
             if let Some(rpc_id) = obj.get("id").and_then(Value::as_u64) {
-                let waiter = self
-                    .rpc_waiters
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&rpc_id);
+                let waiter = self.rpc_waiters.relock().remove(&rpc_id);
                 if let Some(waiter) = waiter {
                     let answer = match obj.get("error").filter(|error| !error.is_null()) {
                         Some(error) => {
@@ -694,10 +616,7 @@ impl CodexSharedServer {
                     return;
                 }
                 let target = {
-                    let mut routes = self
-                        .routes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut routes = self.routes.relock();
                     let lease_id = routes.by_turn_rpc.remove(&rpc_id).or_else(|| {
                         (obj.get("error").is_some_and(|e| !e.is_null()) && routes.leases.len() == 1)
                             .then(|| *routes.leases.keys().next().unwrap())
@@ -746,10 +665,7 @@ impl CodexSharedServer {
             }
             let key = codex_request_key(id);
             let target = {
-                let mut routes = self
-                    .routes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut routes = self.routes.relock();
                 let lease_id = resolve_lease_id(&routes, thread_id.as_deref(), None);
                 if let Some(lid) = lease_id {
                     routes.by_server_req.insert(
@@ -799,10 +715,7 @@ impl CodexSharedServer {
             .flatten();
 
         let target = {
-            let mut routes = self
-                .routes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut routes = self.routes.relock();
             let lease_id =
                 resolve_lease_id(&routes, thread_id.as_deref(), resolved_req_key.as_deref());
             if let Some(req_key) = resolved_req_key.as_deref() {
@@ -996,11 +909,7 @@ impl CodexServerLease {
         if let Some(pool) = self.pool.upgrade() {
             pool.release_server_lease(&self.server)
         } else {
-            let mut lc = self
-                .server
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lc = self.server.lifecycle.relock();
             lc.active_leases = lc.active_leases.saturating_sub(1);
             let should_shutdown = lc.active_leases == 0;
             drop(lc);
@@ -1071,10 +980,7 @@ impl CodexSharedServerPool {
         cli_version: Option<String>,
     ) -> Result<Arc<CodexServerLease>, AgentError> {
         let (server, is_creator) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             if let Some(existing) = state.active.get(&key).cloned() {
                 if existing.try_add_lease() {
                     (existing, false)
@@ -1142,10 +1048,7 @@ impl CodexSharedServerPool {
     fn release_server_lease(self: &Arc<Self>, server: &Arc<CodexSharedServer>) -> bool {
         let still_initializing = matches!(*server.init_rx.borrow(), InitState::Pending);
         let (shut_down_now, idle_arm) = {
-            let mut lc = server
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lc = server.lifecycle.relock();
             lc.active_leases = lc.active_leases.saturating_sub(1);
             if lc.active_leases > 0 {
                 (false, None)
@@ -1175,10 +1078,7 @@ impl CodexSharedServerPool {
                     return;
                 };
                 let should_stop = {
-                    let mut lc = server
-                        .lifecycle
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut lc = server.lifecycle.relock();
                     if lc.active_leases == 0 && lc.idle_epoch == expected_epoch && !lc.dead {
                         lc.draining = true;
                         true
@@ -1199,10 +1099,7 @@ impl CodexSharedServerPool {
 
     pub fn drain_server(&self, server: &Arc<CodexSharedServer>) {
         let shut_down_now = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             if state
                 .active
                 .get(&server.key)
@@ -1230,10 +1127,7 @@ impl CodexSharedServerPool {
     /// Marks every active server bound to `account_id` as draining; idle ones shut down at once.
     pub fn drain_account(&self, account_id: &str) {
         let to_shutdown: Vec<Arc<CodexSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let matching_keys: Vec<CodexServerKey> = state
                 .active
                 .keys()
@@ -1262,10 +1156,7 @@ impl CodexSharedServerPool {
     pub fn bump_revision_and_drain_all(&self) -> u64 {
         let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
         let to_shutdown: Vec<Arc<CodexSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let drained: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
             let mut immediate = Vec::new();
             for server in drained {
@@ -1284,20 +1175,14 @@ impl CodexSharedServerPool {
     }
 
     fn evict_server(&self, server_id: u64) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.state.relock();
         state.active.retain(|_, s| s.server_id() != server_id);
         state.draining.retain(|s| s.server_id() != server_id);
     }
 
     fn shutdown_all(&self) {
         let servers: Vec<Arc<CodexSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let mut all: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
             all.append(&mut state.draining);
             all
@@ -1309,10 +1194,7 @@ impl CodexSharedServerPool {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn stats(&self) -> (usize, usize) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self.state.relock();
         (state.active.len(), state.draining.len())
     }
 }

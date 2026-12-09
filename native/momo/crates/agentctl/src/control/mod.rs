@@ -31,6 +31,7 @@ mod terminals;
 #[cfg(test)]
 mod tests;
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
@@ -203,9 +204,7 @@ static SERVERS: LazyLock<Mutex<HashMap<u64, Server>>> = LazyLock::new(Default::d
 static START_FAILURE: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
 
 fn servers() -> MutexGuard<'static, HashMap<u64, Server>> {
-    SERVERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    SERVERS.relock()
 }
 
 #[derive(Deserialize)]
@@ -216,10 +215,7 @@ struct SetFailureParams {
 /// Direct core IPC `control-socket:failure`: returns the latest startup failure message or `null`.
 pub fn ipc_start_failure(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
-        let value = START_FAILURE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let value = START_FAILURE.relock().clone();
         Ok(Some(match value {
             Some(message) => serde_json::Value::String(message),
             None => serde_json::Value::Null,
@@ -231,9 +227,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("control.setFailure", |call| {
         Box::pin(async move {
             let SetFailureParams { failure } = call.params()?;
-            *START_FAILURE
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = failure;
+            *START_FAILURE.relock() = failure;
             Reply::json(&serde_json::Value::Null)
         })
     });

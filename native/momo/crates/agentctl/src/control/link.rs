@@ -13,6 +13,7 @@
 //!   core projects them into public `View`s. Each waiting request sees every moment in order (`Glance`), including
 //!   a state that held only between two steps.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -209,9 +210,7 @@ impl Link {
 
     /// The request journal, which no await may hold.
     pub fn requests(&self) -> MutexGuard<'_, Requests> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.requests.relock()
     }
 
     /// Keeps the request journal in `requests` (the listener's control folder) from now on.
@@ -220,9 +219,7 @@ impl Link {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.relock()
     }
 
     /// Tells main to watch or to stop when the need changed, and keeps the subscribers' poll going. Called with the

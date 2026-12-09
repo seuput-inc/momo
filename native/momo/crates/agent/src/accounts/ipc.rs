@@ -1,6 +1,7 @@
 //! Direct `Route::Core` IPC and core JSON-RPC handlers for all 12 accounts,
 //! orchestration, and tab selection channels.
 
+use crate::relock::Relock;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -14,13 +15,8 @@ static MAIN_EVENTS: Mutex<Option<Events>> = Mutex::new(None);
 
 /// Unique per-process identifier for this `momo-core` instance so Main and Renderer can distinguish
 /// a genuine Core restart (fresh `rev 0`) from an in-process stale replay.
-static CORE_INSTANCE_ID: LazyLock<String> = LazyLock::new(|| {
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("core-{}-{ms}", std::process::id())
-});
+static CORE_INSTANCE_ID: LazyLock<String> =
+    LazyLock::new(|| format!("core-{}-{}", std::process::id(), crate::clock::wall_ms()));
 
 pub fn core_instance_id() -> &'static str {
     CORE_INSTANCE_ID.as_str()
@@ -28,9 +24,7 @@ pub fn core_instance_id() -> &'static str {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn clear_main_events_for_test() {
-    *MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *MAIN_EVENTS.relock() = None;
 }
 
 /// Emits an `accounts.changed` event to the subscribed Node Main process so all open desktop
@@ -54,11 +48,7 @@ pub fn notify_accounts_changed(
     if let Some(id) = removed_account_id {
         payload["removedAccountId"] = json!(id);
     }
-    if let Some(events) = MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
+    if let Some(events) = MAIN_EVENTS.relock().as_ref() {
         events.send("accounts.changed", &payload);
     }
 }
@@ -73,11 +63,7 @@ pub fn notify_orchestration_changed(reg: &AccountRegistry) {
         "config": orch.config,
         "revision": orch.revision,
     });
-    if let Some(events) = MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
+    if let Some(events) = MAIN_EVENTS.relock().as_ref() {
         events.send("orchestration.changed", &payload);
     }
 }
@@ -86,11 +72,7 @@ pub fn notify_orchestration_changed(reg: &AccountRegistry) {
 /// profile's `UsageBook` changes (readings, cooldowns, or LRU rotation assignments), so Main's
 /// worker/new-session account selection always sees fresh headroom and cooldown state.
 pub fn notify_usage_changed_for_file(book_file: &Path) {
-    let Some(events) = MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    else {
+    let Some(events) = MAIN_EVENTS.relock().clone() else {
         return;
     };
     let reg = super::shared_registry();
@@ -927,9 +909,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
         .unwrap_or(SubscribeParams { user_data: None });
     let events = call.events.clone();
     Box::pin(async move {
-        *MAIN_EVENTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(events);
+        *MAIN_EVENTS.relock() = Some(events);
         let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
             Some(dir) => {
                 super::configure_profile_dir(Path::new(dir));

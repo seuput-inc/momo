@@ -13,6 +13,7 @@
 //! those). The outbox is internally locked (`&self` methods) so a delivery may hold it across its awaits; `lane` runs
 //! work for one receiver at a time (a `tokio` mutex per key, first come first served).
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -297,9 +298,7 @@ impl SendOutbox {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.relock()
     }
 
     /// Keep a message about to be handed over (the same marker to the same receiver replaces its entry).
@@ -421,20 +420,14 @@ impl SendOutbox {
     /// Run `work` alone for one receiver session (deliveries to it never overlap).
     pub async fn lane<T>(&self, key: &str, work: impl Future<Output = T>) -> T {
         let lane = {
-            let mut lanes = self
-                .lanes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lanes = self.lanes.relock();
             lanes.entry(key.to_owned()).or_default().clone()
         };
         let result = {
             let _alone = lane.lock().await;
             work.await
         };
-        let mut lanes = self
-            .lanes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut lanes = self.lanes.relock();
         // Ours and the map's are the only handles left: nobody waits on it.
         if Arc::strong_count(&lane) == 2 {
             lanes.remove(key);

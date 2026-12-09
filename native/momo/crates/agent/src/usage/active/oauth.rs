@@ -1,6 +1,7 @@
 //! Shared serialized OAuth credential locking, refresh state machine, HTTP transport, and
 //! 401-refresh-retry usage fetch helpers for Claude Code and Codex.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -43,9 +44,7 @@ type LockMap = HashMap<(&'static str, String), Arc<tokio::sync::Mutex<()>>>;
 static ACCOUNT_LOCKS: LazyLock<StdMutex<LockMap>> = LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 pub fn account_mutex(namespace: &'static str, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let mut map = ACCOUNT_LOCKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = ACCOUNT_LOCKS.relock();
     Arc::clone(
         map.entry((namespace, key.to_owned()))
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),

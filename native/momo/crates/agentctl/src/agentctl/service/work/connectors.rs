@@ -7,6 +7,7 @@
 //! (`/hooks/<id>`) stays the same. A reply goes only through a connector of the bot that asks, with the credential main
 //! hands over for that one post (`connectorCredential`), never to the bot.
 
+use crate::relock::Relock;
 use serde_json::Value;
 
 use super::super::AgentControl;
@@ -81,10 +82,7 @@ fn asked_in(handle: &str, run: &ScheduleRun) -> bool {
 }
 
 fn lock_replies(control: &AgentControl) -> std::sync::MutexGuard<'_, ConnectorReplies> {
-    control
-        .replies
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    control.replies.relock()
 }
 
 impl AgentControl {

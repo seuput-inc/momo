@@ -7,6 +7,7 @@
 //! - Follows the user-install-first rule: user `PATH` and well-known user directories always take
 //!   precedence over managed copies.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -1224,10 +1225,7 @@ impl TurnCancelSlot {
     pub fn begin(&self) -> (u64, oneshot::Receiver<()>) {
         let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.active.relock();
         if let Some((_, previous)) = guard.replace((generation, tx)) {
             let _ = previous.send(());
         }
@@ -1236,11 +1234,7 @@ impl TurnCancelSlot {
 
     /// Cancels whichever turn is currently active, returning `true` if one existed.
     pub fn cancel(&self) -> bool {
-        let prev = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let prev = self.active.relock().take();
         if let Some((_, tx)) = prev {
             let _ = tx.send(());
             true
@@ -1251,10 +1245,7 @@ impl TurnCancelSlot {
 
     /// Clears the active handle ONLY when its generation matches `generation`.
     pub fn finish(&self, generation: u64) -> bool {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.active.relock();
         if guard
             .as_ref()
             .is_some_and(|(gen_id, _)| *gen_id == generation)
@@ -1324,26 +1315,17 @@ static ACTIVE_CLI_PGIDS: std::sync::LazyLock<std::sync::Mutex<std::collections::
 
 #[cfg(any(unix, test))]
 pub fn register_active_pgid(pgid: u32) {
-    ACTIVE_CLI_PGIDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(pgid);
+    ACTIVE_CLI_PGIDS.relock().insert(pgid);
 }
 
 #[cfg(any(unix, test))]
 pub fn unregister_active_pgid(pgid: u32) {
-    ACTIVE_CLI_PGIDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&pgid);
+    ACTIVE_CLI_PGIDS.relock().remove(&pgid);
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn is_active_pgid_registered(pgid: u32) -> bool {
-    ACTIVE_CLI_PGIDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&pgid)
+    ACTIVE_CLI_PGIDS.relock().contains(&pgid)
 }
 
 /// Terminates all tracked POSIX CLI process groups during core shutdown/cleanup so no CLI
@@ -1351,11 +1333,7 @@ pub fn is_active_pgid_registered(pgid: u32) -> bool {
 pub fn terminate_all_cli_process_groups() {
     #[cfg(any(unix, test))]
     {
-        let pgids: Vec<u32> = ACTIVE_CLI_PGIDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain()
-            .collect();
+        let pgids: Vec<u32> = ACTIVE_CLI_PGIDS.relock().drain().collect();
         #[cfg(unix)]
         {
             for pgid in &pgids {

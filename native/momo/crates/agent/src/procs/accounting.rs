@@ -7,7 +7,6 @@
 //! child trees and memory-budget spikes, and bounds per-session process rows without leaking argv.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -146,12 +145,6 @@ pub(super) fn register(registry: &mut Registry) {
     });
 }
 
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 async fn session_footprints(call: Call) -> Result<Reply, Fault> {
     let params: FootprintsParams = call.params()?;
     let env = params.env.as_deref().unwrap_or(SESSION_TAG_ENV);
@@ -196,7 +189,7 @@ async fn session_footprints(call: Call) -> Result<Reply, Fault> {
         params.include_orphans,
         params.spike_bytes,
         top_per_session,
-        now_epoch_ms(),
+        crate::clock::wall_ms(),
     );
     Reply::json(&report)
 }
