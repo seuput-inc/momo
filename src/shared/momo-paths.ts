@@ -21,11 +21,19 @@ export const WORKSPACE_REPO_MARK = ".momo-repo";
 export const LEGACY_WORKTREES_FOLDER = ".omp/wt";
 
 /** A folder Momo made a worktree in: `…/momo/workspaces/<repo>/<name>` (either slash, any case on Windows). */
-const WORKSPACE_WORKTREE = /[\\/]momo[\\/]workspaces[\\/][^\\/]+[\\/][^\\/]+[\\/]?$/;
+const WORKSPACE_WORKTREE = /[\\/]momo[\\/]workspaces[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/;
 
 /** Whether `folder` is named like a worktree Momo puts in `~/momo/workspaces` (`<repo>/<name>` below it). */
 export function isWorkspaceWorktreeFolder(folder: string): boolean {
 	return canonical(WORKSPACE_WORKTREE, folder) !== null;
+}
+
+/**
+ * The `<repo>` folder a worktree Momo put in `~/momo/workspaces` is in: the main checkout's folder name, or
+ * `<repo>-<hash7>` on a name clash (the core's `paths::repo_workspace_names`). Null for any other folder.
+ */
+export function workspaceRepoName(folder: string): string | null {
+	return canonical(WORKSPACE_WORKTREE, folder)?.[1] ?? null;
 }
 
 const CANONICAL_BOTS = /^(.*?)([\\/])\.momo[\\/]bots[\\/]?$/;

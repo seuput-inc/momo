@@ -8,8 +8,8 @@
 import { agentMessageSender } from "./agent-control";
 import { type BotRowOwners, botChatFolder, botFolderOf, orphanBotRow } from "./bot-row-owners";
 import type { SessionInfo, SessionKind } from "./ipc-types";
-import { isChatWorkspace } from "./momo-paths";
-import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import { isChatWorkspace, workspaceRepoName } from "./momo-paths";
+import { isMomoWorktreeFolder, pathBaseName, type WorktreeKind } from "./project-origin";
 import {
 	findSessionTab,
 	isWindowsDrivePath,
@@ -437,6 +437,25 @@ function byCreated(a: RowSession, b: RowSession): number {
 }
 
 /**
+ * The listed project a Momo worktree folder (`~/momo/workspaces/<repo>/<name>`) was cut from, by its `<repo>` folder's
+ * name (the main checkout's folder name, or `<name>-<hash7>` on a clash): for a worktree its computer names no project
+ * for any more (removed with its `.momo-repo` reading, dropped from a paired host's list). Undefined unless exactly one
+ * listed project carries that name.
+ */
+export function workspaceProjectOf(cwd: string, projects: readonly string[]): string | undefined {
+	const repo = workspaceRepoName(cwd);
+	if (repo === null) return undefined;
+	const named = (match: (name: string) => boolean) => {
+		const found = projects.filter(project => match(pathBaseName(project)));
+		return found.length === 1 ? found[0] : undefined;
+	};
+	return (
+		named(name => name === repo) ??
+		named(name => repo.startsWith(`${name}-`) && /^[0-9a-f]{7}$/.test(repo.slice(name.length + 1)))
+	);
+}
+
+/**
  * The rows of one computer's sessions for one viewer.
  *
  * - A file stock wrote before the first message is no conversation yet, and lists nowhere; an open tab that owns it
@@ -449,6 +468,9 @@ function byCreated(a: RowSession, b: RowSession): number {
  *   (`closed`), one an agent's brief opened, or one in an agent's worktree.
  * - A session whose Momo worktree is gone is finished: no row anywhere, neither a project's nor a family's, unless
  *   a tab the person uses holds it; then it is a row of the project the worktree was cut from.
+ * - A Momo worktree folder is never a project of its own (#182): a session in one its computer names no project for
+ *   is a row only under its opener, unless a tab the person uses holds it; then it is a row of the listed project its
+ *   `<repo>` folder names (`workspaceProjectOf`), and with none still only under its opener.
  * - Any other gone folder is still a project (dimmed) with its sessions; a project the person removed takes its
  *   sessions with it, unless any tab holds one.
  */
@@ -471,6 +493,25 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		usedKeys.has(session.path) ||
 		usedKeys.has(session.id) ||
 		(session.liveTabId !== undefined && usedKeys.has(session.liveTabId));
+	// A Momo worktree folder is never a project (`isMomoWorktreeFolder`), whatever its computer says of it (#182): one it
+	// names no project for (removed, so git and `.momo-repo` say nothing; dropped from a paired host's list while the
+	// viewer still lists a row there; or git has not answered yet) makes no group of its own. A session there a tab uses
+	// is a row of the listed project its `<repo>` folder names; any other is only a row under its opener, if any.
+	const listedProjects = facts.projects.filter(project => !project.missing).map(project => project.path);
+	const unnamed = (cwd: string) =>
+		isMomoWorktreeFolder(cwd) && facts.folder(cwd).project === undefined && !listedProjects.includes(cwd);
+	const projectOfFolder = new Map<string, string | undefined>();
+	const projectOf = (cwd: string): string | undefined => {
+		if (projectOfFolder.has(cwd)) return projectOfFolder.get(cwd);
+		const project = unnamed(cwd) ? workspaceProjectOf(cwd, listedProjects) : facts.folder(cwd).project;
+		projectOfFolder.set(cwd, project);
+		return project;
+	};
+	const strayFolder = (cwd: string) => unnamed(cwd) && projectOf(cwd) === undefined;
+	const stray = (session: RowSession) => {
+		const cwd = runParent.get(session.path) ?? session.cwd;
+		return unnamed(cwd) && (!inUse(session) || projectOf(cwd) === undefined);
+	};
 	const finished = (session: RowSession) =>
 		facts.folder(session.cwd).gone && isMomoWorktreeFolder(session.cwd) && !inUse(session);
 
@@ -590,7 +631,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const groupOf = (session: RowSession): string => {
 		const botFolder = botFolderOf(facts.botRows, session, facts.botsRoot);
 		if (botFolder !== undefined) return botFolder;
-		const project = facts.folder(runParent.get(session.path) ?? session.cwd).project;
+		const project = projectOf(runParent.get(session.path) ?? session.cwd);
 		return project === undefined ? session.cwd : keyOf(project);
 	};
 
@@ -603,7 +644,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			botChatFolder(facts.botRows, session.path) !== undefined ||
 			facts.botWorkers?.has(session.path) ||
 			runParent.has(session.path) ||
-			finished(session)
+			finished(session) ||
+			stray(session)
 		)
 			continue;
 		const failed = session.status === "error" || session.status === "aborted";
@@ -617,7 +659,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			(briefed.has(session.path) && agentMessageSender(session.firstMessage) !== null) ||
 			folder.kind === "agent"
 		)
-			foldedRoot.set(session.path, keyOf(folder.project ?? folder.root ?? session.cwd));
+			foldedRoot.set(session.path, keyOf(projectOf(session.cwd) ?? folder.root ?? session.cwd));
 	}
 
 	const children = new Map<string, RowSession[]>();
@@ -691,7 +733,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		return draft;
 	};
 	for (const session of code) {
-		if (foldedRoot.has(session.path) || finished(session)) continue;
+		if (foldedRoot.has(session.path) || finished(session) || stray(session)) continue;
 		const key = groupOf(session);
 		// Nested under its opener: a row of its own project too, unless that is its opener's.
 		const root = rootOf.get(session.path);
@@ -711,8 +753,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const open = new Set<string>();
 	for (const tab of facts.tabs) {
 		if (tab.unstarted !== true || tab.placeholder === true || facts.nested.has(tab.id)) continue;
-		if (isChatSession(tab, facts.workspace)) continue;
-		const project = facts.folder(tab.cwd).project;
+		if (isChatSession(tab, facts.workspace) || strayFolder(tab.cwd)) continue;
+		const project = projectOf(tab.cwd);
 		const key = project === undefined ? tab.cwd : keyOf(project);
 		if (removed.has(key)) continue;
 		open.add(key);
@@ -721,6 +763,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const addedAt = new Map<string, number>();
 	const missing = new Set<string>();
 	for (const project of facts.projects) {
+		// A Momo worktree folder that is gone was a worktree, never a project (main drops it; an older host may not).
+		if (isMomoWorktreeFolder(project.path) && (project.missing || facts.folder(project.path).gone)) continue;
 		const key = keyOf(project.path);
 		addedAt.set(key, project.addedAt);
 		if (project.missing) missing.add(key);
