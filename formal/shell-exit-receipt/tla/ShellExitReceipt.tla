@@ -31,7 +31,7 @@ RequestExit(c) ==
   /\ s' = [s EXCEPT !.phase = "requested", !.code = c,
                     !.queue = Append(@, "exit")]
 
-\* @code native/momo/crates/shell/src/host.rs:249-272 The reader dispatches requests and events in FIFO order.
+\* @code native/momo/crates/shell/src/host.rs:250-273 The reader dispatches requests and events in FIFO order.
 \* @code native/momo/crates/shell/src/dispatch.rs:55-62 The relaunch event updates the lifecycle state.
 ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
@@ -44,7 +44,7 @@ AcceptExit ==
   /\ s.queue # <<>> /\ Head(s.queue) = "exit" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.accepted = TRUE, !.answer = "queued"]
 
-\* @code native/momo/crates/shell/src/host.rs:232-247 The writer may deliver the queued answer later.
+\* @code native/momo/crates/shell/src/host.rs:233-248 The writer may deliver the queued answer later.
 \* @code src/main/shell-host/client.ts:207-208 The dispatcher passes the answer to #answer.
 \* @code src/main/shell-host/client.ts:227-243 The answer settles the pending call.
 DeliverAnswer ==

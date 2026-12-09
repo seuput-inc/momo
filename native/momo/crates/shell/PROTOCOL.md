@@ -14,8 +14,10 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
 - one JSON object per line, UTF-8, `\n` (a trailing `\r` is tolerated on read);
 - request `{"id": n, "method": "...", "params": {...}}`, answer `{"id": n, "ok": true, "result": ...}` or
   `{"id": n, "ok": false, "error": {"code": "...", "message": "..."}}`, event `{"event": "...", "data": {...}}`;
-- `"bin": n` on a request or an answer either way, or on an event Node sends (`protocol.chunk`): exactly `n` raw
-  bytes follow the newline and belong to that frame; the shell's events to Node are JSON only (`wire::event`);
+- `"bin": n` on a request either way (Node's `app.setDockIcon`/`updateAuth.save`, the shell's `protocol.request`
+  body), on the shell's answer (`wc.frame`, `updateAuth.read`) or on an event Node sends (`protocol.chunk`): exactly
+  `n` raw bytes follow the newline and belong to that frame. The shell's events and Node's answers are JSON only
+  (`wire::event`; `host::request`'s callback takes no tail, and a tail Node would send is read and dropped);
 - `{"cancel": id}`: the sender no longer waits for request `id` (a `protocol.request` the page
   dropped); the other side may stop work and need not answer;
 - **both sides send requests**; ids are per direction (the shell's ids and Node's ids are independent counters). One
