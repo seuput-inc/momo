@@ -1,7 +1,7 @@
 use super::{frame_scope, target::Target};
 use crate::preview_surface::SurfaceKey;
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use shell_preview::{Browser, CommandReply, Page};
 
 fn invalid(message: impl Into<String>) -> WireError {

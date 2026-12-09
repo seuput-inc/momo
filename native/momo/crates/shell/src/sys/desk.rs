@@ -151,7 +151,8 @@ pub fn init(handler: fn(Msg)) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn hwnd() -> HWND {
+/// The hidden message window (null before `init`); `tauri-shell`'s clipboard owns its copies with it.
+pub fn hwnd() -> HWND {
     WINDOW.load(Ordering::Acquire) as HWND
 }
 

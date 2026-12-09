@@ -31,7 +31,7 @@ RequestExit(c) ==
   /\ s' = [s EXCEPT !.phase = "requested", !.code = c,
                     !.queue = Append(@, "exit")]
 
-\* @code native/momo/crates/shell/src/host.rs:250-273 The reader dispatches requests and events in FIFO order.
+\* @code native/momo/crates/tauri-shell/src/host.rs:250-273 The reader dispatches requests and events in FIFO order.
 \* @code native/momo/crates/shell/src/dispatch.rs:55-62 The relaunch event updates the lifecycle state.
 ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
@@ -44,7 +44,7 @@ AcceptExit ==
   /\ s.queue # <<>> /\ Head(s.queue) = "exit" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.accepted = TRUE, !.answer = "queued"]
 
-\* @code native/momo/crates/shell/src/host.rs:233-248 The writer may deliver the queued answer later.
+\* @code native/momo/crates/tauri-shell/src/host.rs:233-248 The writer may deliver the queued answer later.
 \* @code src/main/shell-host/client.ts:207-208 The dispatcher passes the answer to #answer.
 \* @code src/main/shell-host/client.ts:227-243 The answer settles the pending call.
 DeliverAnswer ==
@@ -58,7 +58,7 @@ NodeExit ==
 
 \* @code native/momo/crates/shell/src/main.rs:344-346 BootExit calls finish_exit.
 \* @code native/momo/crates/shell/src/main.rs:362-368 The CEF return calls the same finalizer, which stops Node.
-\* @code native/momo/crates/shell/src/node.rs:122-139 Accepted exit holds stdin during the wait.
+\* @code native/momo/crates/tauri-shell/src/node_host/process.rs:122-139 Accepted exit holds stdin during the wait.
 BeginStop ==
   /\ s.accepted /\ s.phase = "requested" /\ s.result = "none"
   /\ s' = [s EXCEPT !.phase = "stopping",
@@ -74,7 +74,7 @@ UnexpectedDeath ==
   /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.node = "ended", !.result = IF s.accepted THEN "none" ELSE "failure"]
 
-\* @code native/momo/crates/shell/src/node.rs:132-146 A grace timeout kills and waits for Node.
+\* @code native/momo/crates/tauri-shell/src/node_host/process.rs:132-146 A grace timeout kills and waits for Node.
 TimeoutKill ==
   /\ s.phase = "stopping" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.node = "ended"]

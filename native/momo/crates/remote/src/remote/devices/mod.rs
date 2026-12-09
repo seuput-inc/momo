@@ -13,7 +13,12 @@
 pub mod client;
 pub mod gate;
 pub mod host_call;
+pub mod host_view;
+pub mod naming;
+pub mod notices;
 mod order;
+pub mod routes;
+pub mod section_order;
 pub mod tab;
 pub mod tabs;
 
@@ -39,6 +44,7 @@ use super::tailnet;
 use crate::clock;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply};
 use client::{Addresses, Client, ClientOptions, Stored};
+use naming::HOST_ENABLED_KEY;
 
 /// Tailscale's side is read this often.
 pub const TAILNET_POLL_MS: u64 = 15_000;
@@ -90,10 +96,17 @@ impl HostRole {
 }
 
 struct Inner {
+    /// This computer's one device name (`naming`): the stored one, else its tailnet name, else its host name.
     name: String,
+    /// Pref `remote.deviceName`, as stored.
+    stored_name: Option<String>,
+    /// Pref `remote.forgottenHosts`: the code-paired hosts the migration did not find, until the person read it.
+    forgotten: Vec<String>,
     loopback: bool,
     keep_awake_enabled: bool,
     running_tabs: bool,
+    /// Pref `remote.hostEnabled`: sharing is on (main starts its host from it at launch and after a core exit).
+    host_enabled: bool,
     migrated_at: Option<f64>,
     disposed: bool,
     phase: &'static str,
@@ -121,10 +134,16 @@ pub struct Devices {
     liveness: Option<Liveness>,
     traffic: bool,
     traffic_ms: Option<u64>,
+    /// Main's `prefs.json`, where this computer's name and the forgotten hosts are kept (`naming`).
+    prefs_file: Option<String>,
+    /// The computer's host name without `.local`: its name while it has neither a stored nor a tailnet one.
+    host_name: String,
     source: Source,
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
     hosts: Arc<Mutex<Store>>,
+    /// `<userData>/sidebar-device-order.json`, where the order's ranks are kept (`section_order`).
+    order_file: String,
     order: Mutex<order::Order>,
     order_write: tokio::sync::Mutex<()>,
     /// The codes `isIpcErrorCode` knows (`IPC_ERROR_CODES`, ipc-error-codes.ts), handed in by main: a host's failure
@@ -300,6 +319,9 @@ impl Devices {
                 "peers": peers,
                 "hosts": hosts,
                 "deviceSectionOrder": order,
+                "name": inner.name,
+                "forgotten": inner.forgotten,
+                "hostEnabled": inner.host_enabled,
         })
     }
 
@@ -341,6 +363,7 @@ impl Devices {
             }
             if let Some(name) = status.get("selfName").and_then(Value::as_str) {
                 self.inner().tailnet_name = Some(name.to_owned());
+                self.renamed();
             }
             let this = self.this();
             let status = status.clone();
@@ -470,7 +493,7 @@ impl Devices {
             removed.push(device);
         }
         let at = clock::now_ms();
-        self.inner().migrated_at = Some(at as f64);
+        self.migrated(at, forgotten.clone());
         self.events.send(
             "remote.devices.migrated",
             &json!({"devices": self.id, "at": at, "forgotten": forgotten, "removed": removed}),
@@ -1074,7 +1097,9 @@ struct OpenParams {
     identity: String,
     user_data: PathBuf,
     app_version: String,
-    name: String,
+    prefs_file: Option<String>,
+    #[serde(default)]
+    host_name: String,
     #[serde(default)]
     loopback: bool,
     port: Option<u32>,
@@ -1091,10 +1116,6 @@ struct OpenParams {
     keep_awake: Option<u64>,
     #[serde(default)]
     keep_awake_enabled: bool,
-    /// Pref `remote.tailnetMigratedAt`; absent: code-paired hosts are matched on the first poll.
-    migrated_at: Option<f64>,
-    #[serde(default)]
-    order_rows: Value,
     #[serde(default)]
     known_codes: Vec<String>,
 }
@@ -1103,7 +1124,16 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let params: OpenParams = call.params()?;
     let identity = super::identity(&params.identity)?;
     let id = super::next_id();
-    let order = order::Order::new(&identity.device_id, &params.order_rows)?;
+    let order_file = params
+        .user_data
+        .join(section_order::ORDER_FILE)
+        .to_string_lossy()
+        .into_owned();
+    let (order, legacy_order) = section_order::stored(
+        &identity.device_id,
+        &order_file,
+        params.prefs_file.as_deref(),
+    )?;
     let devices = Arc::new_cyclic(|me| Devices {
         id,
         events: call.events.clone(),
@@ -1115,19 +1145,25 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         liveness: params.liveness,
         traffic: params.traffic,
         traffic_ms: params.traffic_ms,
+        prefs_file: params.prefs_file,
+        host_name: params.host_name,
         source: params.tailnet.map_or(Source::Main, Source::Core),
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
         hosts: store::open(&params.user_data, Kind::Hosts),
+        order_file,
         order: Mutex::new(order),
         order_write: tokio::sync::Mutex::const_new(()),
         known_codes: Arc::new(params.known_codes.into_iter().collect()),
         inner: Mutex::new(Inner {
-            name: params.name,
+            name: String::new(),
+            stored_name: None,
+            forgotten: Vec::new(),
             loopback: params.loopback,
             keep_awake_enabled: params.keep_awake_enabled,
             running_tabs: false,
-            migrated_at: params.migrated_at,
+            host_enabled: false,
+            migrated_at: None,
             disposed: false,
             phase: "not-running",
             tailnet_name: None,
@@ -1145,10 +1181,12 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         scanning: Pass::default(),
         me: me.clone(),
     });
+    devices.read_prefs();
+    if let Some(legacy) = legacy_order {
+        devices.import_order(&legacy).await;
+    }
     INSTANCES.relock().insert(id, Arc::clone(&devices));
-    Reply::json(
-        &json!({"devices": id, "state": devices.snapshot(), "orderRows": devices.order.relock().wire()}),
-    )
+    Reply::json(&json!({"devices": id, "state": devices.snapshot()}))
 }
 
 fn host_ids(hosts: &[Map<String, Value>]) -> Vec<String> {
@@ -1156,65 +1194,6 @@ fn host_ids(hosts: &[Map<String, Value>]) -> Vec<String> {
         .iter()
         .filter_map(|host| text(host, "deviceId"))
         .collect()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum OrderEdit {
-    Set,
-    Merge,
-    Migrate,
-}
-
-#[derive(Deserialize)]
-struct OrderRequest {
-    devices: u64,
-    ticket: u64,
-    op: OrderEdit,
-    #[serde(default)]
-    value: Value,
-}
-
-async fn edit_order(call: Call) -> Result<Reply, Fault> {
-    let req: OrderRequest = call.params()?;
-    let devices = instance_or_fault(req.devices)?;
-    let _writer = devices.order_write.lock().await;
-    let mut next = devices.order.relock().clone();
-    let changed = match req.op {
-        OrderEdit::Merge => next.merge(&req.value),
-        op => {
-            let hosts = host_ids(&devices.hosts.relock().list());
-            match op {
-                OrderEdit::Set => next.set(&req.value, &hosts)?,
-                OrderEdit::Migrate => next.migrate(&req.value, &hosts),
-                OrderEdit::Merge => unreachable!(),
-            }
-        }
-    };
-    if !changed {
-        return Reply::json(&false);
-    }
-    let rows = next.wire();
-    // SafeStore owns both the published file and the newest value waiting for disk space.
-    // A failed set must not advance the visible clock or spread the rejected order.
-    let saved = super::ask(
-        &call.events,
-        "saveOrder",
-        json!({"devices": devices.id, "ticket": req.ticket, "rows": rows}),
-    )
-    .await;
-    if saved != Some(Value::Bool(true)) {
-        return Err(Fault::new(
-            "io",
-            saved
-                .as_ref()
-                .and_then(Value::as_str)
-                .unwrap_or("The sidebar device order could not be saved"),
-        ));
-    }
-    *devices.order.relock() = next;
-    devices.tell();
-    Reply::json(&true)
 }
 
 #[derive(Deserialize)]
@@ -1259,9 +1238,13 @@ struct SetHostParams {
     enabled: bool,
 }
 
+/// Sharing on or off (`remote:set-host-enabled`, after main made or dropped its host): pref `remote.hostEnabled` is
+/// stored first (a write that fails changes nothing), then the host listens or stops.
 async fn set_host(call: Call) -> Result<Reply, Fault> {
     let params: SetHostParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
+    devices.set_pref(HOST_ENABLED_KEY, Value::Bool(params.enabled))?;
+    devices.inner().host_enabled = params.enabled;
     if params.enabled {
         devices.start_host().await;
     } else {
@@ -1391,33 +1374,8 @@ async fn remove_host(call: Call) -> Result<Reply, Fault> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PeerNameParams {
-    devices: u64,
-    device_id: String,
-    name: String,
-}
-
-/// A connected device named itself (`peer.name`).
-async fn peer_name(call: Call) -> Result<Reply, Fault> {
-    let params: PeerNameParams = call.params()?;
-    let devices = instance_or_fault(params.devices)?;
-    let updated = devices
-        .peers
-        .relock()
-        .update(
-            &params.device_id,
-            vec![("name".into(), Some(Value::from(params.name)))],
-        )
-        .map_err(Fault::io)?;
-    devices.tell();
-    Reply::json(&updated)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ConfigureParams {
     devices: u64,
-    name: Option<String>,
     loopback: Option<bool>,
     keep_awake_enabled: Option<bool>,
     running: Option<bool>,
@@ -1430,7 +1388,7 @@ fn configure(push: PushCall) {
     let Some(devices) = instance(params.devices) else {
         return;
     };
-    let clients: Vec<Arc<Client>> = {
+    {
         let mut inner = devices.inner();
         if let Some(loopback) = params.loopback {
             inner.loopback = loopback;
@@ -1440,18 +1398,6 @@ fn configure(push: PushCall) {
         }
         if let Some(running) = params.running {
             inner.running_tabs = running;
-        }
-        match &params.name {
-            Some(name) => {
-                inner.name = name.clone();
-                inner.clients.values().cloned().collect()
-            }
-            None => Vec::new(),
-        }
-    };
-    if let Some(name) = &params.name {
-        for client in clients {
-            client.set_name(name);
         }
     }
     devices.keep_awake();
@@ -1518,6 +1464,7 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
         liveness: params.liveness.unwrap_or_default(),
         store,
         addresses,
+        devices: devices.as_ref().map(Arc::downgrade),
     });
     CLIENTS.relock().insert(client.id, Arc::clone(&client));
     if let Some(devices) = devices {
@@ -1537,7 +1484,6 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
 struct ClientPush {
     client: u64,
     trigger: Option<String>,
-    name: Option<String>,
 }
 
 fn on_client(push: &PushCall, act: impl FnOnce(&Arc<Client>, &ClientPush)) {
@@ -1606,9 +1552,6 @@ async fn connect_first(call: Call) -> Result<Reply, Fault> {
 pub fn register(registry: &mut Registry) {
     tabs::register(registry);
     registry.add("remote.devices.open", |call| Box::pin(open(call)));
-    registry.add("remote.devices.editOrder", |call| {
-        Box::pin(edit_order(call))
-    });
     registry.add("remote.devices.start", |call| Box::pin(start(call)));
     registry.add("remote.devices.poll", |call| Box::pin(poll(call)));
     registry.add("remote.devices.setHost", |call| Box::pin(set_host(call)));
@@ -1619,7 +1562,8 @@ pub fn register(registry: &mut Registry) {
     registry.add("remote.devices.removeHost", |call| {
         Box::pin(remove_host(call))
     });
-    registry.add("remote.devices.peerName", |call| Box::pin(peer_name(call)));
+    naming::register(registry);
+    section_order::register(registry);
     registry.add("remote.devices.dispose", |call| Box::pin(dispose(call)));
     registry.add_push("remote.devices.configure", configure);
     registry.add_push("remote.devices.wake", wake_push);
@@ -1634,13 +1578,6 @@ pub fn register(registry: &mut Registry) {
         });
     });
     registry.add_push("remote.client.close", client_close);
-    registry.add_push("remote.client.hostRenamed", |push| {
-        on_client(&push, |client, params| {
-            if let Some(name) = &params.name {
-                client.host_renamed(name);
-            }
-        });
-    });
 }
 
 #[cfg(test)]

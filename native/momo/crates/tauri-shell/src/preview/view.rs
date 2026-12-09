@@ -1,7 +1,7 @@
 use super::{Entry, Pages, ViewLayout, native, runtime, surface};
 use crate::registry::{Kind, PageState};
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use shell_preview::Viewport;
 use std::sync::Arc;
 

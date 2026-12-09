@@ -26,8 +26,8 @@
 //! nothing here is Node's side of the wire.
 
 use crate::log;
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -574,9 +574,9 @@ fn open_or_reveal(file: String) -> bool {
     let (done, opened) = mpsc::channel();
     crate::ui::run(move || {
         #[cfg(windows)]
-        use shell_core::sys::shellops as native;
+        use crate::sys::shellops as native;
         #[cfg(target_os = "macos")]
-        use shell_core::sys_mac::shellops as native;
+        use crate::sys_mac::shellops as native;
         #[cfg(any(target_os = "macos", windows))]
         let ok = native::open_path(&file)
             .inspect_err(|_| {
@@ -713,7 +713,7 @@ const ROUTES: Routes = Routes {
 const NATIVE_ID: u64 = 1 << 63;
 static NEXT_NATIVE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn native_id() -> u64 {
+pub(crate) fn native_id() -> u64 {
     NATIVE_ID | NEXT_NATIVE_ID.fetch_add(1, Ordering::Relaxed)
 }
 

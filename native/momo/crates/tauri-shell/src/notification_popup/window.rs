@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use crate::notify_spec::ToastSpec;
 use base64::Engine;
 use serde_json::{Value, json};
-use shell_core::notify_spec::ToastSpec;
 use tauri::webview::NewWindowResponse;
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use super::{Action, CARD_HEIGHT, Card, Host, Pointer, READY_MS, Route, Stack, WIDTH};
+use super::{Action, CARD_HEIGHT, Card, Host, Landing, Pointer, READY_MS, Route, Stack, WIDTH};
 use crate::labels::{Lang, fill, text};
 use crate::log::log;
 use crate::native_chrome::notification;
@@ -150,10 +150,22 @@ pub(crate) fn show_native(id: u64, title: String, body: String) {
         return;
     }
     ui::run(move || {
-        if !show(&spec) {
-            banner(&spec);
-        }
+        show(&spec);
     });
+}
+
+/// `system:notify-test`: Settings › General's test banner, in the shell's UI language, through the route every
+/// notification takes. Blocks its thread up to `TEST_WAIT_MS`.
+pub(crate) fn notify_test() -> &'static str {
+    let lang = tray::language();
+    let id = crate::native_sink::native_id();
+    super::notify_test(id, || {
+        show_native(
+            id,
+            text(lang, "push.test.title").to_owned(),
+            text(lang, "push.test.body").to_owned(),
+        );
+    })
 }
 
 /// What a shell-originated notification opens when clicked (`show_native_opening`), by id: dropped at its click, close
@@ -176,8 +188,10 @@ pub(crate) fn show_native_opening(id: u64, title: String, body: String, url: &'s
     show_native(id, title, body);
 }
 
-/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open.
+/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open, and
+/// a show or failure decides `banners_failing`.
 fn emit(id: u64, name: &'static str, reason: Option<String>) {
+    super::heard(id, name);
     if matches!(name, "click" | "close" | "failed") {
         let opened = {
             let mut opens = opens();
@@ -210,23 +224,18 @@ fn open(url: &'static str) {
     }
     #[cfg(not(test))]
     ui::run(move || {
-        #[cfg(windows)]
-        use shell_core::sys::shellops::open_external;
-        #[cfg(target_os = "macos")]
-        use shell_core::sys_mac::shellops::open_external;
-        if let Err(error) = open_external(url) {
+        if let Err(error) = crate::external_open::open(url) {
             log("shell.open_external_failed", json!({"error": error}));
         }
     });
 }
 
-/// `notification::banner` whose events go through this module's `emit`, so a banner's click opens what it should too.
-/// UI thread.
+/// The OS banner, its events through this module's `emit`, so a banner's click opens what it should too. UI thread.
 fn banner(spec: &ToastSpec) {
     #[cfg(windows)]
-    use shell_core::sys::toast as native;
+    use crate::sys::toast as native;
     #[cfg(target_os = "macos")]
-    use shell_core::sys_mac::toast as native;
+    use crate::sys_mac::toast as native;
     match native::show(spec, emit) {
         Ok(()) => emit(spec.id, "show", None),
         Err(why) => {
@@ -247,7 +256,7 @@ fn mute_path() -> PathBuf {
     crate::runtime().user_data.join("notification-mute.json")
 }
 
-/// `notification::Popup` for this shell, and the mute a previous run left.
+/// The mute a previous run left.
 pub fn install() {
     if let Some(until) = std::fs::read_to_string(mute_path())
         .ok()
@@ -256,7 +265,6 @@ pub fn install() {
     {
         MUTE_UNTIL.store(until, Ordering::Relaxed);
     }
-    notification::set_popup(notification::Popup { show, close });
 }
 
 /// Whether the gear's mute holds now (also read by `app.admitNotification`). Any thread.
@@ -296,7 +304,7 @@ fn host() -> Host {
 
 #[cfg(windows)]
 fn gate() -> Result<(), String> {
-    shell_core::sys::toast::popup_gate()
+    crate::sys::toast::popup_gate()
 }
 
 #[cfg(not(windows))]
@@ -304,37 +312,39 @@ fn gate() -> Result<(), String> {
     Ok(())
 }
 
-/// Takes `spec` unless it belongs to the OS banner.
-fn show(spec: &ToastSpec) -> bool {
+/// `notification.show`: the popup's, or the OS banner through this module's `banner`, so every show and failure
+/// passes `emit`. UI thread.
+pub(crate) fn show(spec: &ToastSpec) {
     let (route, reason) = super::route(host(), muted(), gate);
     log(
         "notification.route",
         json!({"id": spec.id, "route": route.name(), "reason": reason}),
     );
-    match route {
-        Route::Banner => return false,
-        Route::Muted => {
-            emit(spec.id, "close", Some("muted".to_owned()));
-            return true;
+    let landing = super::land(
+        route,
+        || {
+            with(|state| state.hidden = route == Route::Hidden);
+            ensure_window()
+        },
+        || with(|state| state.ready),
+    );
+    match landing {
+        Landing::Muted => emit(spec.id, "close", Some("muted".to_owned())),
+        Landing::Banner => banner(spec),
+        Landing::NoWindow(error) => {
+            log("notification.popup.failed", json!({"error": error}));
+            banner(spec);
         }
-        Route::Popup | Route::Hidden => {}
+        Landing::Card => admit(spec),
+        Landing::Wait => {
+            with(|state| state.early.push((spec.clone(), Instant::now())));
+            ui::post_delayed(READY_MS as i64 + 50, give_up_waiting);
+        }
     }
-    with(|state| state.hidden = route == Route::Hidden);
-    if let Err(error) = ensure_window() {
-        log("notification.popup.failed", json!({"error": error}));
-        return false;
-    }
-    if with(|state| state.ready) {
-        admit(spec);
-    } else {
-        with(|state| state.early.push((spec.clone(), Instant::now())));
-        ui::post_delayed(READY_MS as i64 + 50, give_up_waiting);
-    }
-    true
 }
 
 /// Removes notification `id` if the popup holds it.
-fn close(id: u64) -> bool {
+pub(crate) fn close(id: u64) -> bool {
     let (removed, waited) = with(|state| {
         let before = state.early.len();
         state.early.retain(|(spec, _)| spec.id != id);
@@ -360,9 +370,9 @@ fn admit(spec: &ToastSpec) {
     emit(spec.id, "show", None);
     if !hidden && !spec.silent {
         #[cfg(windows)]
-        shell_core::sys::toast::play_default_sound();
+        crate::sys::toast::play_default_sound();
         #[cfg(target_os = "macos")]
-        shell_core::sys_mac::popup_panel::alert_sound();
+        crate::sys_mac::popup_panel::alert_sound();
     }
     render();
     if !hidden {
@@ -373,16 +383,15 @@ fn admit(spec: &ToastSpec) {
 /// The cards still waiting for a page that never got ready go to the OS banner.
 fn give_up_waiting() {
     let late = with(|state| {
-        if state.ready {
-            return Vec::new();
-        }
-        let (late, keep) = std::mem::take(&mut state.early)
-            .into_iter()
-            .partition::<Vec<_>, _>(|(_, at)| at.elapsed().as_millis() as u64 >= READY_MS);
+        let (late, keep) = super::overdue(
+            state.ready,
+            std::mem::take(&mut state.early),
+            Instant::now(),
+        );
         state.early = keep;
         late
     });
-    for (spec, _) in late {
+    for spec in late {
         log("notification.popup.not_ready", json!({"id": spec.id}));
         banner(&spec);
     }
@@ -544,10 +553,10 @@ fn ensure_window() -> Result<(), String> {
     {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         // The styles the popup needs, whatever tao makes of `focusable(false)` and `skip_taskbar(true)`.
-        shell_core::sys::winops::set_focusable(hwnd, false);
-        shell_core::sys::winops::set_skip_taskbar(hwnd, true);
-        shell_core::sys::winops::set_round_corners(hwnd);
-        let (no_activate, tool_window, topmost) = shell_core::sys::winops::unobtrusive_flags(hwnd);
+        crate::sys::winops::set_focusable(hwnd, false);
+        crate::sys::winops::set_skip_taskbar(hwnd, true);
+        crate::sys::winops::set_round_corners(hwnd);
+        let (no_activate, tool_window, topmost) = crate::sys::winops::unobtrusive_flags(hwnd);
         log(
             "notification.popup.window",
             json!({"noActivate": no_activate, "toolWindow": tool_window, "topmost": topmost}),
@@ -561,7 +570,7 @@ fn ensure_window() -> Result<(), String> {
             .navigate("about:blank".parse().map_err(|e| format!("{e}"))?)
             .map_err(|e| e.to_string())?;
         let ns_window = window.ns_window().map_err(|e| e.to_string())? as isize;
-        let panel = shell_core::sys_mac::popup_panel::adopt(ns_window)?;
+        let panel = crate::sys_mac::popup_panel::adopt(ns_window)?;
         with(|state| state.panel = panel);
         log(
             "notification.popup.window",
@@ -636,20 +645,14 @@ fn surface_show(window: &WebviewWindow, size: (f64, f64)) {
         return;
     };
     if let Some(at) = super::place(&screens(), primary(), pointer(), size) {
-        shell_core::sys::winops::show_topmost_at(
-            hwnd,
-            at.x,
-            at.y,
-            at.width as i32,
-            at.height as i32,
-        );
+        crate::sys::winops::show_topmost_at(hwnd, at.x, at.y, at.width as i32, at.height as i32);
     }
 }
 
 #[cfg(windows)]
 fn surface_hide(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
-        shell_core::sys::winops::hide(hwnd.0 as isize);
+        crate::sys::winops::hide(hwnd.0 as isize);
     }
 }
 
@@ -669,7 +672,7 @@ fn hovered(window: &WebviewWindow) -> bool {
 
 #[cfg(target_os = "macos")]
 fn surface_show(_: &WebviewWindow, size: (f64, f64)) {
-    shell_core::sys_mac::popup_panel::show_top_right(
+    crate::sys_mac::popup_panel::show_top_right(
         with(|state| state.panel),
         size.0,
         size.1,
@@ -679,12 +682,12 @@ fn surface_show(_: &WebviewWindow, size: (f64, f64)) {
 
 #[cfg(target_os = "macos")]
 fn surface_hide(_: &WebviewWindow) {
-    shell_core::sys_mac::popup_panel::hide(with(|state| state.panel));
+    crate::sys_mac::popup_panel::hide(with(|state| state.panel));
 }
 
 #[cfg(target_os = "macos")]
 fn hovered(_: &WebviewWindow) -> bool {
-    shell_core::sys_mac::popup_panel::contains_mouse(with(|state| state.panel))
+    crate::sys_mac::popup_panel::contains_mouse(with(|state| state.panel))
 }
 
 #[cfg(windows)]

@@ -28,6 +28,8 @@ export const RECOMMENDED_PROVIDER_IDS: readonly string[] = RECOMMENDED_PROVIDERS
  */
 export const STARTER_PROVIDERS: readonly ProviderInfo[] = [
 	...RECOMMENDED_PROVIDERS,
+	["google-ai-ultra", "Sign in with Google (AI Ultra)"] as const,
+	["google", "Gemini API key"] as const,
 	["xai-oauth", "xAI Grok OAuth"] as const,
 	["xai", "xAI API"] as const,
 ].map(([id, name]) => ({
@@ -42,9 +44,11 @@ export const STARTER_PROVIDERS: readonly ProviderInfo[] = [
 /**
  * The providers the sign-in pickers put on top as their own group, in this order. Ids and login
  * kinds are stock's (pi-catalog `auth/*.kdl`, `/login` roster): `openai-codex` and `anthropic` are
- * subscription OAuth, `openrouter` yields a durable API key (browser sign-in or paste), and Grok has
- * both: `xai-oauth` (device-code sign-in, primary) and `xai` (API key). Google has no card: omp 19.2
- * dropped the `google-gemini-cli` login, and its plain `google` has none. A card's name is
+ * subscription OAuth, `openrouter` yields a durable API key (browser sign-in or paste), and Google
+ * and Grok have both: `google-ai-ultra` (omp 19.4.10+, browser sign-in to the Google AI Ultra plan,
+ * primary) with `google` (Gemini API key), and `xai-oauth` (device-code sign-in, primary) with `xai`
+ * (API key). An omp older than 19.4.10 lists no `google-ai-ultra`, so its card falls back to the
+ * key login alone (its kind then reads as an API key). A card's name is
  * `providerLabel` of stock's live provider row: Momo writes no plan or tier wording of its own,
  * so a plan renamed in stock's catalog shows here after an omp update. `kind` picks the one-line description.
  */
@@ -56,6 +60,7 @@ export const FEATURED_PROVIDERS: readonly {
 }[] = [
 	{ id: "openai-codex", kind: "subscription" },
 	{ id: "anthropic", kind: "subscription" },
+	{ id: "google-ai-ultra", kind: "subscription", apiKeyId: "google" },
 	{ id: "openrouter", kind: "apiKey" },
 	{ id: "xai-oauth", kind: "subscription", apiKeyId: "xai" },
 ];

@@ -8,16 +8,16 @@
 //! The menu's own chords are `NATIVE_CHORDS` (src/shared/hotkeys.ts), which the keymap reads as reserved.
 
 use crate::labels::{Lang, text};
+use crate::menu_model::{Hit, Item, Kind};
 use crate::node_host::Call;
 use crate::{entry, log, quit_chain, runtime, tray};
 use serde_json::json;
-use shell_core::menu_model::{Hit, Item, Kind};
 use std::cell::RefCell;
 
 #[cfg(windows)]
-use shell_core::sys::menu as platform;
+use crate::sys::menu as platform;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::menu as platform;
+use crate::sys_mac::menu as platform;
 
 /// `PRODUCT_REPO_URL` (src/shared/product-repo.ts).
 const DOCUMENTATION: &str = "https://github.com/seuput-inc/momo";
@@ -326,11 +326,11 @@ pub(super) fn popup(
     id: crate::Identity,
     window: &tauri::WebviewWindow,
     at: (f64, f64),
-) -> Result<(), shell_core::wire::WireError> {
+) -> Result<(), crate::wire::WireError> {
     let win = id.win.ok_or_else(|| crate::failed("no app window"))?;
     let mut choices = Vec::new();
     let items = build(tray::language(), template(false), &mut choices);
-    let popup = shell_core::menu_model::build_popup(&items, false);
+    let popup = crate::menu_model::build_popup(&items, false);
     let chosen = platform::popup(
         window.hwnd().map_err(crate::failed)?.0 as isize,
         &popup.entries,
@@ -412,11 +412,7 @@ fn perform(action: Action) {
 }
 
 fn open_documentation() {
-    #[cfg(windows)]
-    use shell_core::sys::shellops::open_external;
-    #[cfg(target_os = "macos")]
-    use shell_core::sys_mac::shellops::open_external;
-    if let Err(error) = open_external(DOCUMENTATION) {
+    if let Err(error) = crate::external_open::open(DOCUMENTATION) {
         log::log("shell.open_external_failed", json!({"error":error}));
     }
 }

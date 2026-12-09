@@ -1,16 +1,11 @@
 use crate::node_host::Call;
 
-#[path = "../../shell/src/clipboard.rs"]
 pub mod clipboard;
 #[path = "diagnostic_logs/mod.rs"]
 pub mod diagnostic_logs;
-#[path = "../../shell/src/power.rs"]
 pub mod power;
-#[path = "../../shell/src/screen.rs"]
 pub mod screen;
-#[path = "../../shell/src/shellops.rs"]
 pub mod shellops;
-#[path = "../../shell/src/system.rs"]
 pub mod system;
 #[path = "watchdog/mod.rs"]
 pub mod watchdog;

@@ -6,7 +6,9 @@
 //! answer) and every request and event on a link, which it holds by the link's number.
 //!
 //! The `remote:*` window channels: `remote:list-dirs` and `remote:accounts` go to a known host from here
-//! (`devices::host_call`); the rest still ask main through `remote.ipcPort`, which holds the state they read.
+//! (`devices::host_call`); `remote:set-device-name`, `remote:rename-host`, `remote:rename-peer` and
+//! `remote:dismiss-forgotten` are done here (`devices::naming`) and answer with the state main builds; the rest still
+//! ask main through `remote.ipcPort`, which holds the state they read.
 //!
 //! Methods: `remote.identity`, `remote.connect` and `remote.handshake` (one handshake, cancellable: the
 //! cross-implementation tests'), `remote.probe`, `remote.probeHost`, `remote.answer` (main's answer to an ask),
@@ -294,14 +296,26 @@ pub fn ipc_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move { Ok(Some(devices::host_call::accounts(&first_arg(args)).await?)) })
 }
 
+/// A change `devices::naming` makes on this core's instance, answered with the state main builds after it (the
+/// instance told main what changed before it asks).
+fn ipc_naming(op: devices::naming::Op, ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let devices = devices::naming::sole()?;
+        devices::naming::run(&devices, op, &first_arg(args)).await?;
+        Ok(Some(ask_ipc("getState", ctx, Vec::new()).await?))
+    })
+}
+
 /// A channel's one argument (`undefined` when it sent none).
 fn first_arg(args: Vec<Value>) -> Value {
     args.into_iter().next().unwrap_or(Value::Null)
 }
 
-pub fn ipc_set_device_section_order(ctx: IpcContext, args: Vec<Value>) -> Handled {
+/// `devices::section_order` stores the window's order on this core's instance and spreads it.
+pub fn ipc_set_device_section_order(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let _ = ask_ipc("setDeviceSectionOrder", ctx, args).await?;
+        let devices = devices::naming::sole()?;
+        devices.set_section_order(&first_arg(args)).await?;
         Ok(None)
     })
 }
@@ -311,7 +325,7 @@ pub fn ipc_set_host_enabled(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_set_device_name(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("setDeviceName", ctx, args)
+    ipc_naming(devices::naming::Op::SetName, ctx, args)
 }
 
 pub fn ipc_revoke_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -327,11 +341,11 @@ pub fn ipc_set_peer_limits(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_rename_host(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("renameHost", ctx, args)
+    ipc_naming(devices::naming::Op::RenameHost, ctx, args)
 }
 
 pub fn ipc_rename_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("renamePeer", ctx, args)
+    ipc_naming(devices::naming::Op::RenamePeer, ctx, args)
 }
 
 pub fn ipc_watch_tailnet(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -347,7 +361,7 @@ pub fn ipc_tailscale_action(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_dismiss_forgotten(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("dismissForgotten", ctx, args)
+    ipc_naming(devices::naming::Op::DismissForgotten, ctx, args)
 }
 
 pub fn ipc_remove_host(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -627,7 +641,7 @@ mod ipc_tests {
     }
 
     #[tokio::test]
-    async fn ipc_remote_forwards_get_state_void_and_window_id_over_port() {
+    async fn ipc_remote_forwards_get_state_and_window_id_over_port() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         if let Some(prev) = IPC_PORT.lock().unwrap().take() {
             prev.close();
@@ -654,18 +668,6 @@ mod ipc_tests {
             get_state.await.unwrap().unwrap(),
             Some(json!({"enabled": true}))
         );
-
-        let set_order = tokio::spawn(ipc_set_device_section_order(
-            ctx(Some(7)),
-            vec![json!(["a", "b"])],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "setDeviceSectionOrder");
-        assert_eq!(parsed["data"]["args"]["hasArg"], true);
-        assert_eq!(parsed["data"]["args"]["arg"], json!(["a", "b"]));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(set_order.await.unwrap().unwrap(), None);
 
         let watch = tokio::spawn(ipc_watch_tailnet(ctx(Some(-3)), vec![json!(true)]));
         let frame = frames.recv().await.unwrap();

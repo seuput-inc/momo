@@ -1,9 +1,9 @@
 //! Window-scoped page calls. The key is handed to this window's top-frame preload only, not to
 //! `ready` callers (Tauri's Webview command argument identifies a WebView, not its calling frame).
 use crate::chrome_document::{Document, permits};
+use crate::wire::WireError;
 use crate::{failed, registry, registry::Identity, runtime, window_for_wc};
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 
 pub(super) async fn run(
     id: Identity,

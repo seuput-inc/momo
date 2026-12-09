@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import type { RpcSessionState } from "../src/shared/rpc-types";
-import { exitApp, openDestination } from "./harness";
+import { exitApp, openDestination, watchExternalOpens } from "./harness";
 
 test("system omp persists settings and sessions and serves every stats route", async () => {
 	test.setTimeout(180_000);
@@ -116,10 +116,11 @@ test("system omp persists settings and sessions and serves every stats route", a
 		await expect(setup.getByRole("searchbox", { name: "Search providers" })).toBeVisible();
 		// The popular providers are their own group on top, each with stock's own login id, and the rest follow.
 		const featured = setup.locator("[data-featured-provider]");
-		await expect(featured).toHaveCount(4);
+		// Google's card is the AI Ultra sign-in on omp 19.4.10+, the Gemini API key alone before it.
+		await expect(featured).toHaveCount(5);
 		expect(
 			await featured.evaluateAll(items => items.map(item => item.getAttribute("data-featured-provider"))),
-		).toEqual(["openai-codex", "anthropic", "openrouter", "xai-oauth"]);
+		).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
 		await expect(setup.locator('button[data-provider-connect="openai-codex"]')).toBeVisible();
 		await expect(setup.locator('button[data-provider-connect="anthropic"]')).toBeVisible();
 		await expect(setup.getByRole("heading", { name: "Other providers", exact: true })).toBeVisible();
@@ -410,7 +411,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 
 // The browser sign-in on the installed omp (MOMO_TEST_APP: the packaged app),
 // with no credentials and no real login: stock's loopback callback binds where
-// the app spawns omp, the panel hands the default browser (shell.openExternal,
+// the app spawns omp, the panel hands the default browser (recorded by the test host,
 // never the in-app preview) the launch page, which redirects to the provider
 // with that callback as redirect_uri. Cancel ends stock's `login` through the
 // callback's denial; omp's serial command queue answers again at once and the
@@ -452,13 +453,7 @@ test("system omp's browser sign-in: loopback callback, default browser, cancel t
 		const page = await app.firstWindow();
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await app.evaluate(({ shell }) => {
-			const opened: string[] = [];
-			Object.assign(globalThis, { openedUrls: opened });
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
-		});
+		const opened = await watchExternalOpens(app);
 		await expect
 			.poll(() => page.evaluate(() => window.omp.sidecar.getStatus()), { timeout: 60_000 })
 			.toMatchObject({ status: "ready" });
@@ -478,8 +473,8 @@ test("system omp's browser sign-in: loopback callback, default browser, cancel t
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
 
 		// A first-run browser sign-in opens the browser by itself.
-		await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toHaveLength(1);
-		const [launchUrl] = (await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))) as string[];
+		await expect.poll(opened).toHaveLength(1);
+		const [launchUrl] = await opened();
 		expect(launchUrl).toMatch(/^http:\/\/localhost:\d+\/launch$/);
 		const launch = await fetch(launchUrl ?? "", { redirect: "manual" });
 		expect(launch.status).toBe(302);

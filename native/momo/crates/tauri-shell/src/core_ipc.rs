@@ -17,10 +17,10 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::wire::AfterPush;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
-use shell_core::wire::AfterPush;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
@@ -1125,8 +1125,8 @@ pub(crate) fn start_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conn;
     use crate::registry::Identity;
-    use shell_core::conn;
     use std::io::{BufRead as _, BufReader as StdBufReader, Read as _, Write as _};
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -849,7 +849,7 @@ const appStartup = app.whenReady().then(async () => {
 			const corePid = core().pid;
 			return {
 				main: process.pid,
-				// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/shell/src/node.rs).
+				// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/tauri-shell/src/node_host/process.rs).
 				...(process.env.MOMO_SHELL_SOCKET ? { host: process.ppid } : {}),
 				...(corePid === null ? {} : { core: corePid }),
 			};
@@ -1844,13 +1844,11 @@ const appStartup = app.whenReady().then(async () => {
 		};
 		return lidAwake ? lidAwake.wrap(blocker, label) : blocker;
 	};
-	const deviceOrderStore = prefsFile("sidebar-device-order");
 	const devices = new RemoteDevices({
 		userData: app.getPath("userData"),
 		identity: await remoteIdentity,
 		appVersion: app.getVersion(),
 		prefs: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value) },
-		deviceOrderStore,
 		broadcast: (channel, data) => {
 			for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(channel, data);
 			// A paired phone's page lists the hosts' sessions and projects too: what changed
@@ -2929,7 +2927,7 @@ const appStartup = app.whenReady().then(async () => {
 				const corePid = core().pid;
 				return [
 					{ pid: process.pid, role: "main" },
-					// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/shell/src/node.rs).
+					// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/tauri-shell/src/node_host/process.rs).
 					...(process.env.MOMO_SHELL_SOCKET ? [{ pid: process.ppid, role: "host" }] : []),
 					...(corePid === null ? [] : [{ pid: corePid, role: "core" }]),
 				];
@@ -3121,7 +3119,6 @@ const appStartup = app.whenReady().then(async () => {
 		accountsBridge,
 		onAccountsChanged: syncOmpServices,
 		workerBackend: route => freshWorkerBackend(backendSelection, route),
-		openPageExternal,
 		removeFromComputer,
 		admitNotification,
 		fileEditReports,

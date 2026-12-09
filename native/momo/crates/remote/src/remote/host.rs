@@ -320,6 +320,10 @@ async fn connection(stream: tokio::net::TcpStream, link: u64, config: Arc<Config
                             LinkOptions {
                                 listen: true,
                                 traffic: config.traffic.map(|every| TrafficOptions { every }),
+                                router: Some(super::devices::routes::host_router(
+                                    config.host,
+                                    link,
+                                )),
                             },
                             queued,
                         );

@@ -1,5 +1,5 @@
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use shell_preview::Browser;
 
 pub(super) struct Target<'a> {

@@ -78,25 +78,11 @@ impl Devices {
         let (Some(node_id), Some(login)) = (field("nodeId"), field("login")) else {
             return Err("no_identity".into());
         };
-        // Main's answer, or a refusal: no answer, or one that is not a list and a verdict, is a gate that failed
-        // (`protocol`, as a gate that threw in main was), never an unset list or an unblocked node.
-        let policy = super::super::ask(
-            &self.events,
-            "policy",
-            json!({"devices": self.id, "nodeId": node_id, "login": login}),
-        )
-        .await
-        .unwrap_or(Value::Null);
-        let (Some(users), Some(blocked)) = (
-            policy.get("allowedUsers").and_then(Value::as_array),
-            policy.get("blocked").and_then(Value::as_bool),
-        ) else {
+        // No answer, or one that is not a list and a verdict, is a gate that failed (`protocol`, as a gate that
+        // threw in main was), never an unset list or an unblocked node.
+        let Some((listed, blocked)) = self.policy(&json!(node_id), &login).await else {
             return Err("protocol".into());
         };
-        let listed: Vec<String> = users
-            .iter()
-            .filter_map(|user| user.as_str().map(str::to_owned))
-            .collect();
         // Unset list: this computer's own account, as Mobile web reads it (its poll may not have stored it yet).
         let users = if listed.is_empty() {
             vec![
@@ -113,13 +99,7 @@ impl Devices {
         } else {
             listed
         };
-        let lower = |text: &str| js_trim(text).to_lowercase();
-        let wanted = lower(&login);
-        if !users
-            .iter()
-            .map(|user| lower(user))
-            .any(|user| !user.is_empty() && user == wanted)
-        {
+        if !allowed_login(&users, &login) {
             return Err("not_allowed".into());
         }
         if blocked {
@@ -131,6 +111,24 @@ impl Devices {
             "nodeName": peer.as_ref().and_then(|peer| peer.get("nodeName")).cloned().unwrap_or(Value::Null),
             "ip": ip,
         }))
+    }
+
+    /// Main's Mobile web policy for a node and login (`remote.ask` `policy`): the allowed accounts as listed (empty:
+    /// unset) and whether the node is blocked. None: no answer, or one that is not a list and a verdict.
+    pub(super) async fn policy(&self, node_id: &Value, login: &str) -> Option<(Vec<String>, bool)> {
+        let policy = super::super::ask(
+            &self.events,
+            "policy",
+            json!({"devices": self.id, "nodeId": node_id, "login": login}),
+        )
+        .await?;
+        let users = policy.get("allowedUsers")?.as_array()?;
+        let blocked = policy.get("blocked")?.as_bool()?;
+        let listed = users
+            .iter()
+            .filter_map(|user| user.as_str().map(str::to_owned))
+            .collect();
+        Some((listed, blocked))
     }
 
     /// Pinned per node: a node already holding another device or key is refused until that record is removed, so
@@ -211,4 +209,11 @@ impl Devices {
         self.tell();
         Ok(peer)
     }
+}
+
+/// `login` is on `allowed`, case and surrounding space aside (`allowedLogin`, mobile-web.ts).
+pub(super) fn allowed_login(allowed: &[String], login: &str) -> bool {
+    let lower = |text: &str| js_trim(text).to_lowercase();
+    let wanted = lower(login);
+    !wanted.is_empty() && allowed.iter().any(|user| lower(user) == wanted)
 }

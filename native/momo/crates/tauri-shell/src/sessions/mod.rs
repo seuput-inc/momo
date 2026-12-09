@@ -478,7 +478,7 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let normalized = shell_core::spell::normalize(&requested);
+            let normalized = crate::spell::normalize(&requested);
             updated.spell_languages = Some(normalized);
             Some(native::Operation::SetSpellLanguages)
         }
