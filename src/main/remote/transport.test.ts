@@ -183,7 +183,7 @@ async function startHost(
 		identity: b.identity,
 		userData: b.dir,
 		appVersion: APP_VERSION,
-		name: "Studio",
+		hostName: "Studio",
 		loopback: true,
 		port,
 		traffic: logLink !== undefined,

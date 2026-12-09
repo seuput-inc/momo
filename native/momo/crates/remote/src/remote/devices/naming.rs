@@ -1,0 +1,319 @@
+//! This computer's one device name and the hosts the migration forgot (was `RemoteDevices`' `deviceName`,
+//! `setDeviceName`, `renameHost`, `renamePeer` and `dismissForgotten` in `src/main/remote/devices.ts`, reached through
+//! main's `remote.ipcPort`). The instance keeps prefs `remote.deviceName` and `remote.forgottenHosts` (main's
+//! `prefs.json`, through `hooks`) and tells both in its state; main shows what it is told.
+//!
+//! - The name is the stored one, else the computer's tailnet name, else its host name. A new one is stored, carried
+//!   by each known host's next hello, announced to every device connected here (`host.name`) and to every host this
+//!   computer is connected to (`peer.name`); offline ones learn it from the next hello.
+//! - A known host is renamed by asking it to rename itself (`host.rename`); a device that uses this computer is asked
+//!   to rename itself (`device.rename`), so it must be connected.
+//!
+//! Methods (each `{devices, arg}`, `arg` the window's payload): `remote.devices.setName`, `remote.devices.renameHost`,
+//! `remote.devices.renamePeer`, `remote.devices.dismissForgotten`. The window channels (`remote:set-device-name`,
+//! `remote:rename-host`, `remote:rename-peer`, `remote:dismiss-forgotten`) run them on this core's one instance and
+//! answer with the state main builds.
+
+use std::sync::Arc;
+
+use momo_base::relock::Relock;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::client::{Client, LinkState};
+use super::{Devices, INSTANCES, host_call, instance_or_fault};
+use crate::server::{Call, Fault, Registry, Reply};
+
+/// Pref: the name the person gave this computer.
+const NAME_KEY: &str = "remote.deviceName";
+/// Pref: names of code-paired hosts that were not found on the tailnet and were forgotten.
+const FORGOTTEN_KEY: &str = "remote.forgottenHosts";
+/// `MAX_DEVICE_NAME` (app-protocol.ts), in UTF-16 units.
+pub const MAX_DEVICE_NAME: usize = 64;
+/// Events and methods on a link (`HOST_NAME_EVENT`, `DEVICE_RENAME_EVENT`, `NAME_METHODS`).
+const HOST_NAME_EVENT: &str = "host.name";
+const DEVICE_RENAME_EVENT: &str = "device.rename";
+const PEER_NAME: &str = "peer.name";
+const HOST_RENAME: &str = "host.rename";
+
+/// `DeviceNameSchema`: a string, trimmed, of 1 to 64 UTF-16 units.
+pub fn device_name(raw: &Value) -> Option<String> {
+    let name = crate::fs::order::js_trim(raw.as_str()?);
+    let units = name.encode_utf16().count();
+    (1..=MAX_DEVICE_NAME)
+        .contains(&units)
+        .then(|| name.to_owned())
+}
+
+fn invalid_name() -> Fault {
+    Fault::new("invalid_name", "Invalid device name")
+}
+
+/// `parseRename`: `{deviceId, name}`, the name a valid device name.
+fn parse_rename(payload: &Value) -> Result<(String, String), Fault> {
+    let invalid = || Fault::new("remote_unknown_device", "Invalid rename");
+    let device = payload
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .filter(|device| !device.is_empty())
+        .ok_or_else(invalid)?;
+    let name = payload
+        .get("name")
+        .filter(|name| name.is_string())
+        .ok_or_else(invalid)?;
+    Ok((
+        device.to_owned(),
+        device_name(name).ok_or_else(invalid_name)?,
+    ))
+}
+
+impl Devices {
+    /// Reads the stored name and the forgotten hosts at open.
+    pub(super) fn read_prefs(&self) {
+        let (stored, forgotten) = match &self.prefs_file {
+            Some(file) => (
+                crate::hooks::pref(file, NAME_KEY),
+                crate::hooks::pref(file, FORGOTTEN_KEY),
+            ),
+            None => (None, None),
+        };
+        {
+            let mut inner = self.inner();
+            inner.stored_name = stored.and_then(|stored| stored.as_str().map(str::to_owned));
+            inner.forgotten = match forgotten {
+                Some(Value::Array(names)) => names
+                    .into_iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect(),
+                _ => Vec::new(),
+            };
+        }
+        self.renamed();
+    }
+
+    fn set_pref(&self, key: &str, value: Value) -> Result<(), Fault> {
+        match &self.prefs_file {
+            Some(file) => crate::hooks::set_pref(file, key, value),
+            None => Ok(()),
+        }
+    }
+
+    /// The name is worked out again (the stored one, the tailnet's, the host's); a new one goes in every known host's
+    /// next hello. True when it changed.
+    pub(super) fn renamed(&self) -> bool {
+        let (name, clients) = {
+            let mut inner = self.inner();
+            let name = inner
+                .stored_name
+                .clone()
+                .filter(|stored| !crate::fs::order::js_trim(stored).is_empty())
+                .or_else(|| inner.tailnet_name.clone())
+                .unwrap_or_else(|| self.host_name.clone());
+            if name == inner.name {
+                return false;
+            }
+            inner.name.clone_from(&name);
+            let clients: Vec<Arc<Client>> = inner.clients.values().cloned().collect();
+            (name, clients)
+        };
+        for client in clients {
+            client.set_name(&name);
+        }
+        true
+    }
+
+    /// The migration forgot these code-paired hosts: named once, until the person read it.
+    pub(super) fn forget_hosts(&self, names: Vec<String>) {
+        let _ = self.set_pref(FORGOTTEN_KEY, json!(names));
+        self.inner().forgotten = names;
+    }
+
+    /// Sends event `event` on every link of device `device` that uses this computer (each, when `device` is None).
+    /// How many links it went on.
+    fn announce(&self, device: Option<&str>, event: &str, data: Value) -> usize {
+        let links: Vec<u64> = self
+            .inner()
+            .host
+            .links
+            .iter()
+            .filter(|(_, linked)| device.is_none_or(|device| *linked == device))
+            .map(|(link, _)| *link)
+            .collect();
+        let Ok(frame) = serde_json::to_vec(&json!({"t": "evt", "event": event, "data": data}))
+        else {
+            return 0;
+        };
+        let state = super::super::state();
+        links
+            .iter()
+            .filter_map(|link| state.links.get(link))
+            .map(|handle| handle.command(super::super::link::Command::Send(frame.clone())))
+            .count()
+    }
+
+    /// `remote:set-device-name`: this computer's one name, stored and announced.
+    pub async fn set_name(&self, raw: &Value) -> Result<(), Fault> {
+        let next = device_name(raw).ok_or_else(invalid_name)?;
+        if next != self.name() {
+            self.set_pref(NAME_KEY, Value::from(next.as_str()))?;
+            self.inner().stored_name = Some(next.clone());
+            self.renamed();
+            self.announce(None, HOST_NAME_EVENT, json!({"name": next}));
+            let online: Vec<Arc<Client>> = self
+                .inner()
+                .clients
+                .values()
+                .filter(|client| client.state() == LinkState::Online)
+                .cloned()
+                .collect();
+            for client in online {
+                let asked = client.request(PEER_NAME, json!({"name": next}), None);
+                tokio::spawn(async move {
+                    let _ = asked.await;
+                });
+            }
+        }
+        self.tell();
+        Ok(())
+    }
+
+    /// `remote:rename-host`: a known host sets its own name (`host.rename`) and announces it back.
+    pub async fn rename_host(&self, payload: &Value) -> Result<(), Fault> {
+        let (device, name) = parse_rename(payload)?;
+        host_call::request_in(self, &device, HOST_RENAME, json!({"name": name}), None).await?;
+        let client = self.inner().clients.get(&device).cloned();
+        if let Some(client) = client {
+            client.host_renamed(&name);
+        }
+        self.tell();
+        Ok(())
+    }
+
+    /// `remote:rename-peer`: a device that uses this computer is asked to rename itself.
+    pub fn rename_peer(&self, payload: &Value) -> Result<(), Fault> {
+        let (device, name) = parse_rename(payload)?;
+        if self.peers.relock().get(&device).is_none() {
+            return Err(Fault::new("remote_unknown_device", "Unknown device"));
+        }
+        if self.announce(Some(&device), DEVICE_RENAME_EVENT, json!({"name": name})) == 0 {
+            return Err(Fault::new(
+                "remote_offline",
+                "The device must be connected to rename it",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `remote:dismiss-forgotten`: the person read which hosts were forgotten.
+    pub fn dismiss_forgotten(&self) -> Result<(), Fault> {
+        self.set_pref(FORGOTTEN_KEY, json!([]))?;
+        self.inner().forgotten.clear();
+        self.tell();
+        Ok(())
+    }
+}
+
+/// The one devices instance this core runs for its main, which a window's channel reaches.
+pub fn sole() -> Result<Arc<Devices>, Fault> {
+    let instances = INSTANCES.relock();
+    let mut open = instances.values();
+    match (open.next(), open.next()) {
+        (Some(devices), None) => Ok(Arc::clone(devices)),
+        _ => Err(Fault::new(
+            "remote_unavailable",
+            "Remote devices service is not connected",
+        )),
+    }
+}
+
+/// What a window asked of the instance.
+#[derive(Clone, Copy)]
+pub enum Op {
+    SetName,
+    RenameHost,
+    RenamePeer,
+    DismissForgotten,
+}
+
+/// Runs `op` with the window's payload `arg` on `devices`.
+pub async fn run(devices: &Devices, op: Op, arg: &Value) -> Result<(), Fault> {
+    match op {
+        Op::SetName => devices.set_name(arg).await,
+        Op::RenameHost => devices.rename_host(arg).await,
+        Op::RenamePeer => devices.rename_peer(arg),
+        Op::DismissForgotten => devices.dismiss_forgotten(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpParams {
+    devices: u64,
+    #[serde(default)]
+    arg: Value,
+}
+
+async fn method(call: Call, op: Op) -> Result<Reply, Fault> {
+    let params: OpParams = call.params()?;
+    let devices = instance_or_fault(params.devices)?;
+    run(&devices, op, &params.arg).await?;
+    Reply::json(&Value::Null)
+}
+
+pub fn register(registry: &mut Registry) {
+    registry.add("remote.devices.setName", |call| {
+        Box::pin(method(call, Op::SetName))
+    });
+    registry.add("remote.devices.renameHost", |call| {
+        Box::pin(method(call, Op::RenameHost))
+    });
+    registry.add("remote.devices.renamePeer", |call| {
+        Box::pin(method(call, Op::RenamePeer))
+    });
+    registry.add("remote.devices.dismissForgotten", |call| {
+        Box::pin(method(call, Op::DismissForgotten))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_name_is_trimmed_and_holds_one_to_sixty_four_utf16_units() {
+        assert_eq!(device_name(&json!("  Big desk  ")), Some("Big desk".into()));
+        assert_eq!(
+            device_name(&json!("\u{a0}Desk\u{feff}")),
+            Some("Desk".into())
+        );
+        assert_eq!(device_name(&json!("   ")), None);
+        assert_eq!(device_name(&json!("")), None);
+        assert_eq!(device_name(&json!(42)), None);
+        assert_eq!(device_name(&Value::Null), None);
+        assert!(device_name(&json!("a".repeat(64))).is_some());
+        assert_eq!(device_name(&json!("a".repeat(65))), None);
+        // An emoji is two UTF-16 units, as zod counts it.
+        assert!(device_name(&json!("😀".repeat(32))).is_some());
+        assert_eq!(device_name(&json!("😀".repeat(33))), None);
+    }
+
+    #[test]
+    fn a_rename_names_a_device_and_a_valid_name() {
+        let parse = |payload: Value| {
+            parse_rename(&payload).map_err(|fault| (fault.code.into_owned(), fault.message))
+        };
+        assert_eq!(
+            parse(json!({"deviceId": "d", "name": " Den "})),
+            Ok(("d".into(), "Den".into()))
+        );
+        let invalid = Err(("remote_unknown_device".into(), "Invalid rename".into()));
+        assert_eq!(parse(json!({"deviceId": "", "name": "Den"})), invalid);
+        assert_eq!(parse(json!({"name": "Den"})), invalid);
+        assert_eq!(parse(json!({"deviceId": "d"})), invalid);
+        assert_eq!(parse(json!({"deviceId": "d", "name": 1})), invalid);
+        assert_eq!(parse(Value::Null), invalid);
+        assert_eq!(
+            parse(json!({"deviceId": "d", "name": "  "})),
+            Err(("invalid_name".into(), "Invalid device name".into()))
+        );
+    }
+}

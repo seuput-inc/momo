@@ -1,6 +1,6 @@
 /**
  * Test-only rig: RemoteDevices on 127.0.0.1 with a fake Tailscale per computer (what `status --json` and `whois`
- * would say), each with its own userData and prefs. Loopback counts as the tailnet (`loopback: true`, as the e2e
+ * would say), each with its own userData and prefs (a `prefs.json` there, the core's as the app's). Loopback counts as the tailnet (`loopback: true`, as the e2e
  * harness's `MOMO_TEST_REMOTE_LOOPBACK`), so a host and a device in one process share through real sockets.
  */
 import * as fs from "node:fs/promises";
@@ -8,6 +8,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { vi } from "vitest";
 import type { RemoteState, RemoteTailnetPhase, TailnetComputer } from "../../shared/ipc-types";
+import { core } from "../core/process";
+import { PrefsStore } from "../prefs-store";
 import type { TailnetNode, TailscaleStatus } from "../tailscale/status";
 import type { TailnetPeer } from "../tailscale/whois";
 import { WebBlocks } from "../web/blocks-store";
@@ -73,8 +75,10 @@ export interface Computer {
 	tailnet: { pushed: TailnetComputer[] };
 	/** Every other push to this computer's windows (the host events a device broadcasts), in order. */
 	broadcasts: { channel: string; data: unknown }[];
-	prefs: Map<string, unknown>;
+	prefs: PrefsStore;
 	userData: string;
+	/** A change the core makes on this computer's devices instance (`remote.devices.<method>`, `devices/naming.rs`). */
+	naming: (method: "setName" | "renameHost" | "renamePeer" | "dismissForgotten", arg?: unknown) => Promise<void>;
 	fake: FakeTailnet;
 	blocks: WebBlocks;
 	/** The person's answer to "approve new devices", and who was asked about. */
@@ -102,11 +106,12 @@ export class DevicesRig {
 	async computer(
 		name: string,
 		fake: FakeTailnet,
-		options: { userData?: string; prefs?: Map<string, unknown> } & HostOptions = {},
+		options: { userData?: string; seedPrefs?: Record<string, unknown> } & HostOptions = {},
 	): Promise<Computer> {
 		const dir = options.userData ?? (await fs.mkdtemp(path.join(os.tmpdir(), "momo-devices-")));
 		if (!options.userData) this.#dirs.push(dir);
-		const prefs = options.prefs ?? new Map<string, unknown>();
+		const prefs = new PrefsStore(path.join(dir, "prefs.json"));
+		for (const [key, value] of Object.entries(options.seedPrefs ?? {})) prefs.set(key, value);
 		if (!prefs.has("remote.deviceName")) prefs.set("remote.deviceName", name);
 		const listeners = new Set<() => void>();
 		const tailnet = { pushed: [] as TailnetComputer[] };
@@ -172,6 +177,9 @@ export class DevicesRig {
 			broadcasts,
 			prefs,
 			userData: dir,
+			naming: async (method, arg) => {
+				await core().call(`remote.devices.${method}`, { devices: await devices.coreInstance(), arg });
+			},
 			fake,
 			blocks,
 			confirm,

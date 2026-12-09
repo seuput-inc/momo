@@ -32,8 +32,10 @@ export interface SharingOptions {
 	appVersion: string;
 	orderStore?: { get(key: string): unknown; set(key: string, value: unknown): void };
 	legacyOrder?: unknown;
-	/** This computer's device name now; later ones through `configure`. */
-	name: string;
+	/** Main's `prefs.json`: the core keeps this computer's name and the forgotten hosts there (`devices/naming.rs`). */
+	prefsFile?: string;
+	/** The computer's host name without `.local`: its name while it has neither a stored nor a tailnet one. */
+	hostName: string;
 	tailnet: TailnetAccess;
 	/** Mobile web's allowed accounts and whether a node (or its login) is blocked; asked at each connection. */
 	policy: (who: { nodeId: string; login: string }) => { allowedUsers: readonly string[]; blocked: boolean };
@@ -72,6 +74,10 @@ export interface SharingSnapshot {
 	peers: PeerInfo[];
 	hosts: PairedHost[];
 	deviceSectionOrder: string[];
+	/** This computer's one device name. */
+	name: string;
+	/** Code-paired hosts the migration did not find, until the person read it. */
+	forgotten: string[];
 }
 
 const EMPTY: SharingSnapshot = {
@@ -81,6 +87,8 @@ const EMPTY: SharingSnapshot = {
 	peers: [],
 	hosts: [],
 	deviceSectionOrder: [],
+	name: "",
+	forgotten: [],
 };
 
 const instances = new Map<number, SharingCore>();
@@ -161,7 +169,6 @@ interface OpenedAnswer {
 
 /** What a devices instance was told since it opened: a core that opens it again is brought to the same. */
 interface Settings {
-	name: string;
 	loopback: boolean;
 	keepAwakeEnabled: boolean;
 	running?: boolean;
@@ -194,7 +201,6 @@ export class SharingCore {
 	private constructor(options: SharingOptions) {
 		this.options = options;
 		this.#settings = {
-			name: options.name,
 			loopback: options.loopback === true,
 			keepAwakeEnabled: options.keepAwakeEnabled === true,
 		};
@@ -296,7 +302,8 @@ export class SharingCore {
 			userData: options.userData,
 			orderRows: options.orderStore?.get("rows") ?? null,
 			appVersion: options.appVersion,
-			name: this.#settings.name,
+			...(options.prefsFile ? { prefsFile: options.prefsFile } : {}),
+			hostName: options.hostName,
 			loopback: this.#settings.loopback,
 			portSetting: process.env.MOMO_REMOTE_PORT,
 			traffic: options.traffic === true,
@@ -464,6 +471,11 @@ export class SharingCore {
 
 	peerName(deviceId: string, name: string): Promise<PeerInfo | null> {
 		return this.#call("remote.devices.peerName", { deviceId, name });
+	}
+
+	/** This computer's name, stored and announced by the core (a host or a device that uses it renamed it). */
+	setName(name: string): Promise<void> {
+		return this.#call("remote.devices.setName", { arg: name });
 	}
 
 	configure(patch: Partial<Settings>): void {
