@@ -113,24 +113,22 @@ struct Answer {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("memory.series", |call| {
-        Box::pin(async move {
-            let Params { keys } = call.params()?;
-            let now = crate::clock::now_ms();
-            let kept = series();
-            let keys = keys.unwrap_or_else(|| kept.keys());
-            let answer = Answer {
-                capacity: CAPACITY,
-                series: keys
-                    .into_iter()
-                    .map(|key| {
-                        let values = kept.read(&key, now);
-                        (key, values)
-                    })
-                    .collect(),
-            };
-            Reply::json(&answer)
-        })
+    momo_base::handle!(registry, "memory.series", |call| async move {
+        let Params { keys } = call.params()?;
+        let now = crate::clock::now_ms();
+        let kept = series();
+        let keys = keys.unwrap_or_else(|| kept.keys());
+        let answer = Answer {
+            capacity: CAPACITY,
+            series: keys
+                .into_iter()
+                .map(|key| {
+                    let values = kept.read(&key, now);
+                    (key, values)
+                })
+                .collect(),
+        };
+        Reply::json(&answer)
     });
 }
 

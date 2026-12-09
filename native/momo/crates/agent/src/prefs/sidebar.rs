@@ -9,7 +9,6 @@
 //! what the page showed. Keys keep their insertion order; JavaScript would list an array-index key first, which no
 //! key here is (they are folders, session files and device-qualified folders).
 
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

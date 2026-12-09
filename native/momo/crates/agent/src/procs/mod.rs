@@ -230,47 +230,39 @@ pub fn register(registry: &mut Registry) {
     pressure_record::register(registry);
     workspaces::register(registry);
     leftovers::register(registry);
-    registry.add("procs.list", |call| {
-        Box::pin(async move {
-            let params: ListParams = call.params()?;
-            Reply::json(&list(params, call.scope).await?)
-        })
+    momo_base::handle!(registry, "procs.list", |call| async move {
+        let params: ListParams = call.params()?;
+        Reply::json(&list(params, call.scope).await?)
     });
-    registry.add("procs.end", |call| {
-        Box::pin(async move {
-            let params: EndParams = call.params()?;
-            Reply::json(&end(params, call.scope).await?)
-        })
+    momo_base::handle!(registry, "procs.end", |call| async move {
+        let params: EndParams = call.params()?;
+        Reply::json(&end(params, call.scope).await?)
     });
     #[cfg(windows)]
-    registry.add("procs.consoles", |call| {
-        Box::pin(async move {
-            let params: ConsolesParams = call.params()?;
-            Reply::json(&consoles(params).await?)
-        })
+    momo_base::handle!(registry, "procs.consoles", |call| async move {
+        let params: ConsolesParams = call.params()?;
+        Reply::json(&consoles(params).await?)
     });
-    registry.add("procs.ports", |call| {
-        Box::pin(async move {
-            let params: PortsParams = call.params()?;
-            check_env(&params.env)?;
-            if params.keep_arg.as_deref() == Some("") {
-                return Err(Fault::new(
-                    "invalid_params",
-                    "keepArg is empty, which every argument starts with",
-                ));
-            }
-            Reply::json(
-                &listeners(
-                    &params.env,
-                    &params.tags,
-                    params.keep_arg.as_deref(),
-                    &params.exclude,
-                    params.timeout_ms,
-                    call.scope,
-                )
-                .await?,
+    momo_base::handle!(registry, "procs.ports", |call| async move {
+        let params: PortsParams = call.params()?;
+        check_env(&params.env)?;
+        if params.keep_arg.as_deref() == Some("") {
+            return Err(Fault::new(
+                "invalid_params",
+                "keepArg is empty, which every argument starts with",
+            ));
+        }
+        Reply::json(
+            &listeners(
+                &params.env,
+                &params.tags,
+                params.keep_arg.as_deref(),
+                &params.exclude,
+                params.timeout_ms,
+                call.scope,
             )
-        })
+            .await?,
+        )
     });
 }
 

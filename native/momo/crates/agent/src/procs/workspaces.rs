@@ -162,31 +162,29 @@ pub struct Group {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("procs.closePty", |call| {
-        Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Target {
-                host: String,
-                id: String,
-                incarnation: String,
-            }
-            let target: Target = call.params()?;
-            if !crate::stock::pty_registry::matches(&target.host, &target.id, &target.incarnation) {
-                return Err(Fault::new(
-                    "terminal_changed",
-                    "Terminal ended or restarted",
-                ));
-            }
-            crate::stock::request_in_process(
-                &call.events,
-                &target.host,
-                "terminal.closeResource",
-                &serde_json::json!({"id":target.id,"incarnation":target.incarnation}),
-                std::time::Duration::from_secs(10),
-            )
-            .await?;
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "procs.closePty", |call| async move {
+        #[derive(Deserialize)]
+        struct Target {
+            host: String,
+            id: String,
+            incarnation: String,
+        }
+        let target: Target = call.params()?;
+        if !crate::stock::pty_registry::matches(&target.host, &target.id, &target.incarnation) {
+            return Err(Fault::new(
+                "terminal_changed",
+                "Terminal ended or restarted",
+            ));
+        }
+        crate::stock::request_in_process(
+            &call.events,
+            &target.host,
+            "terminal.closeResource",
+            &serde_json::json!({"id":target.id,"incarnation":target.incarnation}),
+            std::time::Duration::from_secs(10),
+        )
+        .await?;
+        Reply::json(&())
     });
     registry.add("procs.workspaceFootprints", |call| {
         Box::pin(workspace_footprints(call))

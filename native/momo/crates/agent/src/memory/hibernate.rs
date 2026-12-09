@@ -820,64 +820,59 @@ fn default_evict_reason() -> EvictReason {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("memory.hibernateConfigure", |call| {
-        Box::pin(async move {
-            let policy: HibernatePolicy = call.params()?;
-            let applied = engine().configure(policy);
-            Reply::json(&applied)
-        })
+    momo_base::handle!(registry, "memory.hibernateConfigure", |call| async move {
+        let policy: HibernatePolicy = call.params()?;
+        let applied = engine().configure(policy);
+        Reply::json(&applied)
     });
     registry.add("memory.hibernateEvaluate", |call| {
         Box::pin(evaluate_rpc(call))
     });
-    registry.add("memory.hibernateStatus", |_call| {
-        Box::pin(async move { Reply::json(&engine().status()) })
+    momo_base::handle!(registry, "memory.hibernateStatus", |_call| async move {
+        Reply::json(&engine().status())
     });
-    registry.add("memory.hibernateMark", |call| {
-        Box::pin(async move {
-            let params: MarkParams = call.params()?;
-            let mut guard = engine();
-            match params {
-                MarkParams::Hibernated {
+    momo_base::handle!(registry, "memory.hibernateMark", |call| async move {
+        let params: MarkParams = call.params()?;
+        let mut guard = engine();
+        match params {
+            MarkParams::Hibernated {
+                tab_id,
+                session_path,
+                cwd,
+                label,
+                hibernated_at_ms,
+                freed_bytes,
+                reason,
+                backend,
+                resume_handle,
+            } => {
+                let meta = HibernatedTab {
                     tab_id,
                     session_path,
                     cwd,
                     label,
-                    hibernated_at_ms,
+                    hibernated_at_ms: hibernated_at_ms.unwrap_or_else(crate::clock::wall_ms),
                     freed_bytes,
                     reason,
                     backend,
                     resume_handle,
-                } => {
-                    let meta = HibernatedTab {
-                        tab_id,
-                        session_path,
-                        cwd,
-                        label,
-                        hibernated_at_ms: hibernated_at_ms.unwrap_or_else(crate::clock::wall_ms),
-                        freed_bytes,
-                        reason,
-                        backend,
-                        resume_handle,
-                    };
-                    guard.mark_hibernated(meta.clone());
-                    Reply::json(&meta)
-                }
-                MarkParams::Woken { tab_id, now_ms } => {
-                    let prev =
-                        guard.mark_woken(&tab_id, now_ms.unwrap_or_else(crate::clock::wall_ms));
-                    Reply::json(&prev)
-                }
-                MarkParams::Forget { tab_id } => {
-                    guard.forget(&tab_id);
-                    Reply::json(&serde_json::json!({ "ok": true }))
-                }
-                MarkParams::Reset => {
-                    guard.reset();
-                    Reply::json(&serde_json::json!({ "ok": true }))
-                }
+                };
+                guard.mark_hibernated(meta.clone());
+                Reply::json(&meta)
             }
-        })
+            MarkParams::Woken { tab_id, now_ms } => {
+                let prev = guard.mark_woken(&tab_id, now_ms.unwrap_or_else(crate::clock::wall_ms));
+                Reply::json(&prev)
+            }
+            MarkParams::Forget { tab_id } => {
+                guard.forget(&tab_id);
+                Reply::json(&serde_json::json!({ "ok": true }))
+            }
+            MarkParams::Reset => {
+                guard.reset();
+                Reply::json(&serde_json::json!({ "ok": true }))
+            }
+        }
     });
 }
 
