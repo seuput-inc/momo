@@ -41,7 +41,7 @@ use super::detect::{
     spawn_cli_child,
 };
 use super::shared_server::{
-    LeaseQueue, account_revision, register_drain_hook, register_profile_evict_hook,
+    LeaseQueue, Lifecycle, PooledServer, SharedPool, account_revision, register_profile_evict_hook,
     sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::non_empty_str;
@@ -150,14 +150,6 @@ struct AcpRoutes {
     by_perm_req: HashMap<String, HeldAcpPermReq>,
 }
 
-struct AcpLifecycle {
-    active_leases: usize,
-    idle_epoch: u64,
-    draining: bool,
-    dead: bool,
-    shutdown_tx: Option<oneshot::Sender<()>>,
-}
-
 /// One shared `agy acp` process serving 0..N concurrent leased ACP sessions.
 pub struct AcpSharedServer {
     server_id: u64,
@@ -167,11 +159,41 @@ pub struct AcpSharedServer {
     stdin_tx: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     rpc_waiters: StdMutex<HashMap<u64, AcpRpcWaiter>>,
     routes: StdMutex<AcpRoutes>,
-    lifecycle: StdMutex<AcpLifecycle>,
+    lifecycle: StdMutex<Lifecycle>,
     init_tx: watch::Sender<AcpInitState>,
     init_rx: watch::Receiver<AcpInitState>,
     exited_tx: watch::Sender<bool>,
     exited_rx: watch::Receiver<bool>,
+}
+
+impl PooledServer for AcpSharedServer {
+    type Key = AcpServerKey;
+    type Io = ();
+    fn account_of(key: &Self::Key) -> Option<&str> {
+        key.account_id.as_deref()
+    }
+    fn key(&self) -> &Self::Key {
+        &self.key
+    }
+    fn id(&self) -> u64 {
+        self.server_id
+    }
+    fn lifecycle(&self) -> &StdMutex<Lifecycle> {
+        &self.lifecycle
+    }
+    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>> {
+        &self.stdin_tx
+    }
+    fn exited(&self) -> &watch::Receiver<bool> {
+        &self.exited_rx
+    }
+    fn initializing(&self) -> bool {
+        matches!(*self.init_rx.borrow(), AcpInitState::Pending)
+    }
+    fn fail_init(&self, err: AgentError) {
+        let _ = self.init_tx.send(AcpInitState::Failed(err));
+        let _ = self.exited_tx.send(true);
+    }
 }
 
 impl AcpSharedServer {
@@ -186,13 +208,7 @@ impl AcpSharedServer {
             stdin_tx: StdMutex::new(None),
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(AcpRoutes::default()),
-            lifecycle: StdMutex::new(AcpLifecycle {
-                active_leases: 1,
-                idle_epoch: 0,
-                draining: false,
-                dead: false,
-                shutdown_tx: None,
-            }),
+            lifecycle: Lifecycle::new(),
             init_tx,
             init_rx,
             exited_tx,
@@ -210,60 +226,6 @@ impl AcpSharedServer {
 
     pub fn next_id(&self) -> u64 {
         self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    pub fn is_alive(&self) -> bool {
-        let lc = self.lifecycle.relock();
-        !lc.dead
-            && self
-                .stdin_tx
-                .relock()
-                .as_ref()
-                .is_some_and(|tx| !tx.is_closed())
-    }
-
-    fn try_add_lease(&self) -> bool {
-        let mut lc = self.lifecycle.relock();
-        if lc.dead || lc.draining {
-            return false;
-        }
-        lc.active_leases += 1;
-        lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-        true
-    }
-
-    fn active_leases(&self) -> usize {
-        self.lifecycle.relock().active_leases
-    }
-
-    fn mark_draining(&self) -> bool {
-        let mut lc = self.lifecycle.relock();
-        lc.draining = true;
-        lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-        lc.active_leases == 0
-    }
-
-    fn initiate_shutdown(&self) {
-        let shutdown_tx = {
-            let mut lc = self.lifecycle.relock();
-            lc.dead = true;
-            lc.draining = true;
-            lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-            lc.shutdown_tx.take()
-        };
-        self.stdin_tx.relock().take();
-        if let Some(tx) = shutdown_tx {
-            let _ = tx.send(());
-        }
-    }
-
-    async fn wait_exited(&self) {
-        let mut rx = self.exited_rx.clone();
-        while !*rx.borrow() {
-            if rx.changed().await.is_err() {
-                break;
-            }
-        }
     }
 
     async fn wait_initialized(&self) -> Result<AcpServerCaps, AgentError> {
@@ -492,13 +454,7 @@ impl AcpSharedServer {
             // `ACTIVE_LOGINS` cleared as soon as `wait_exited*` returns.
             drop(_ephemeral_auth_guard);
 
-            {
-                let mut lc = server.lifecycle.relock();
-                lc.dead = true;
-                lc.draining = true;
-                lc.shutdown_tx = None;
-            }
-            server.stdin_tx.relock().take();
+            server.mark_exited();
 
             if let Some(pool) = pool.upgrade() {
                 pool.evict_server(server.server_id);
@@ -861,11 +817,7 @@ impl AcpServerLease {
     }
 
     pub fn drain_server(&self) {
-        if let Some(pool) = self.pool.upgrade() {
-            pool.drain_server(&self.server);
-        } else if self.server.mark_draining() {
-            self.server.initiate_shutdown();
-        }
+        SharedPool::drain_lease(&self.pool, &self.server);
     }
 
     pub fn release(&self) -> bool {
@@ -873,18 +825,7 @@ impl AcpServerLease {
             return false;
         }
         self.server.unregister_lease(self.lease_id);
-        if let Some(pool) = self.pool.upgrade() {
-            pool.release_server_lease(&self.server)
-        } else {
-            let mut lc = self.server.lifecycle.relock();
-            lc.active_leases = lc.active_leases.saturating_sub(1);
-            let should_shutdown = lc.active_leases == 0;
-            drop(lc);
-            if should_shutdown {
-                self.server.initiate_shutdown();
-            }
-            should_shutdown
-        }
+        SharedPool::release_lease(&self.pool, &self.server)
     }
 
     pub async fn release_and_wait_if_shutting_down(&self) {
@@ -900,44 +841,18 @@ impl Drop for AcpServerLease {
     }
 }
 
-#[derive(Default)]
-struct AcpPoolState {
-    active: HashMap<AcpServerKey, Arc<AcpSharedServer>>,
-    draining: Vec<Arc<AcpSharedServer>>,
-}
-
 /// Process pool multiplexing `agy acp` instances across sessions and workers.
-pub struct AcpSharedServerPool {
-    idle_timeout: Duration,
-    revision: AtomicU64,
-    state: StdMutex<AcpPoolState>,
-}
+pub type AcpSharedServerPool = SharedPool<AcpSharedServer>;
 
-impl AcpSharedServerPool {
+impl SharedPool<AcpSharedServer> {
     pub fn new(idle_timeout: Duration) -> Arc<Self> {
-        let pool = Arc::new(Self {
-            idle_timeout,
-            revision: AtomicU64::new(0),
-            state: StdMutex::new(AcpPoolState::default()),
-        });
-        let weak_drain = Arc::downgrade(&pool);
-        register_drain_hook(move |account_id| {
-            let Some(pool) = weak_drain.upgrade() else {
-                return false;
-            };
-            pool.drain_account(account_id);
-            true
-        });
+        let pool = Self::create((), idle_timeout);
         let weak_evict = Arc::downgrade(&pool);
         register_profile_evict_hook(move |profile_dir| {
             let pool = weak_evict.upgrade()?;
-            Some(pool.evict_idle_for_profile(profile_dir))
+            Some(pool.evict_idle_where(|key| key.matches_profile_dir(profile_dir)))
         });
         pool
-    }
-
-    pub fn pool_revision(&self) -> u64 {
-        self.revision.load(Ordering::SeqCst)
     }
 
     /// Acquires a lease on a live shared `agy acp` server matching `key`, spawning and
@@ -946,28 +861,7 @@ impl AcpSharedServerPool {
         self: &Arc<Self>,
         key: AcpServerKey,
     ) -> Result<Arc<AcpServerLease>, AgentError> {
-        let (server, is_creator) = {
-            let mut state = self.state.relock();
-            if let Some(existing) = state.active.get(&key).cloned() {
-                if existing.try_add_lease() {
-                    (existing, false)
-                } else {
-                    state.active.remove(&key);
-                    if existing.active_leases() > 0 {
-                        state.draining.push(existing);
-                    } else {
-                        existing.initiate_shutdown();
-                    }
-                    let created = AcpSharedServer::new(key.clone());
-                    state.active.insert(key, Arc::clone(&created));
-                    (created, true)
-                }
-            } else {
-                let created = AcpSharedServer::new(key.clone());
-                state.active.insert(key, Arc::clone(&created));
-                (created, true)
-            }
-        };
+        let (server, is_creator) = self.checkout(key, AcpSharedServer::new);
 
         let lease_id = NEXT_ACP_LEASE_ID.fetch_add(1, Ordering::Relaxed);
         let queue = LeaseQueue::new();
@@ -998,23 +892,10 @@ impl AcpSharedServerPool {
         };
 
         if is_creator {
-            if let Err(err) = server.spawn_process(Arc::downgrade(self)) {
-                let _ = server.init_tx.send(AcpInitState::Failed(err.clone()));
-                let _ = server.exited_tx.send(true);
-                self.evict_server(server.server_id());
-                server.initiate_shutdown();
-                return Err(err);
-            }
-            let init_server = Arc::clone(&server);
-            let init_pool = Arc::downgrade(self);
-            tokio::spawn(async move {
-                if init_server.run_initialize().await.is_err() {
-                    if let Some(pool) = init_pool.upgrade() {
-                        pool.evict_server(init_server.server_id());
-                    }
-                    init_server.initiate_shutdown();
-                }
-            });
+            let opened = server.spawn_process(Arc::downgrade(self));
+            self.launch(&server, opened, |server| async move {
+                server.run_initialize().await.map(drop)
+            })?;
         }
 
         let caps = server.wait_initialized().await?;
@@ -1027,196 +908,5 @@ impl AcpSharedServerPool {
             queue,
             released: AtomicBool::new(false),
         }))
-    }
-
-    fn release_server_lease(self: &Arc<Self>, server: &Arc<AcpSharedServer>) -> bool {
-        let still_initializing = matches!(*server.init_rx.borrow(), AcpInitState::Pending);
-        let (shut_down_now, idle_arm) = {
-            let mut lc = server.lifecycle.relock();
-            lc.active_leases = lc.active_leases.saturating_sub(1);
-            if lc.active_leases > 0 {
-                (false, None)
-            } else if lc.draining || lc.dead || still_initializing || self.idle_timeout.is_zero() {
-                lc.draining = true;
-                lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-                (true, None)
-            } else {
-                lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-                (false, Some(lc.idle_epoch))
-            }
-        };
-
-        if shut_down_now {
-            self.evict_server(server.server_id());
-            server.initiate_shutdown();
-            return true;
-        }
-
-        if let Some(expected_epoch) = idle_arm {
-            let pool_weak = Arc::downgrade(self);
-            let server_weak = Arc::downgrade(server);
-            let delay = self.idle_timeout;
-            tokio::spawn(async move {
-                tokio::time::sleep(delay).await;
-                let Some(server) = server_weak.upgrade() else {
-                    return;
-                };
-                let should_stop = {
-                    let mut lc = server.lifecycle.relock();
-                    if lc.active_leases == 0 && lc.idle_epoch == expected_epoch && !lc.dead {
-                        lc.draining = true;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if should_stop {
-                    if let Some(pool) = pool_weak.upgrade() {
-                        pool.evict_server(server.server_id());
-                    }
-                    server.initiate_shutdown();
-                }
-            });
-        }
-        false
-    }
-
-    pub fn drain_server(&self, server: &Arc<AcpSharedServer>) {
-        let shut_down_now = {
-            let mut state = self.state.relock();
-            if state
-                .active
-                .get(&server.key)
-                .is_some_and(|s| s.server_id() == server.server_id())
-            {
-                state.active.remove(&server.key);
-            }
-            let immediate = server.mark_draining();
-            if !immediate
-                && !state
-                    .draining
-                    .iter()
-                    .any(|s| s.server_id() == server.server_id())
-            {
-                state.draining.push(Arc::clone(server));
-            }
-            immediate
-        };
-        if shut_down_now {
-            self.evict_server(server.server_id());
-            server.initiate_shutdown();
-        }
-    }
-
-    /// Marks every active server bound to `account_id` as draining; idle ones shut down at once.
-    pub fn drain_account(&self, account_id: &str) {
-        let to_shutdown: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self.state.relock();
-            let matching_keys: Vec<AcpServerKey> = state
-                .active
-                .keys()
-                .filter(|k| k.account_id.as_deref() == Some(account_id))
-                .cloned()
-                .collect();
-            let mut immediate = Vec::new();
-            for key in matching_keys {
-                if let Some(server) = state.active.remove(&key) {
-                    if server.mark_draining() {
-                        immediate.push(server);
-                    } else {
-                        state.draining.push(server);
-                    }
-                }
-            }
-            immediate
-        };
-        for server in to_shutdown {
-            server.initiate_shutdown();
-        }
-    }
-
-    /// Immediately shuts down any idle (0-lease) servers holding an auth profile under
-    /// `profile_dir` and returns their exit watches so re-authentication can await cleanup.
-    fn evict_idle_for_profile(&self, profile_dir: &Path) -> Vec<watch::Receiver<bool>> {
-        let to_shutdown: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self.state.relock();
-            let matching_keys: Vec<AcpServerKey> = state
-                .active
-                .keys()
-                .filter(|k| k.matches_profile_dir(profile_dir))
-                .cloned()
-                .collect();
-            let mut immediate = Vec::new();
-            for key in matching_keys {
-                let is_idle = state
-                    .active
-                    .get(&key)
-                    .is_some_and(|s| s.active_leases() == 0);
-                if is_idle && let Some(server) = state.active.remove(&key) {
-                    let _ = server.mark_draining();
-                    immediate.push(server);
-                }
-            }
-            immediate
-        };
-        let mut waiters = Vec::with_capacity(to_shutdown.len());
-        for server in to_shutdown {
-            waiters.push(server.exited_rx.clone());
-            server.initiate_shutdown();
-        }
-        waiters
-    }
-
-    /// Bumps the pool's revision and drains all active servers.
-    pub fn bump_revision_and_drain_all(&self) -> u64 {
-        let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        let to_shutdown: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self.state.relock();
-            let drained: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
-            let mut immediate = Vec::new();
-            for server in drained {
-                if server.mark_draining() {
-                    immediate.push(server);
-                } else {
-                    state.draining.push(server);
-                }
-            }
-            immediate
-        };
-        for server in to_shutdown {
-            server.initiate_shutdown();
-        }
-        next
-    }
-
-    fn evict_server(&self, server_id: u64) {
-        let mut state = self.state.relock();
-        state.active.retain(|_, s| s.server_id() != server_id);
-        state.draining.retain(|s| s.server_id() != server_id);
-    }
-
-    fn shutdown_all(&self) {
-        let servers: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self.state.relock();
-            let mut all: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
-            all.append(&mut state.draining);
-            all
-        };
-        for server in servers {
-            server.initiate_shutdown();
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
-    pub fn stats(&self) -> (usize, usize) {
-        let state = self.state.relock();
-        (state.active.len(), state.draining.len())
-    }
-}
-
-impl Drop for AcpSharedServerPool {
-    fn drop(&mut self) {
-        self.shutdown_all();
     }
 }
