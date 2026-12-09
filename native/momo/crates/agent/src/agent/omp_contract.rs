@@ -250,10 +250,7 @@ pub fn translate_omp_frame(
                     resume_handle: state.resume_handle().map(Box::new),
                 }])
             } else {
-                OmpFrameTranslation::Events(vec![AgentEvent::SessionStateChanged {
-                    state: SessionLifecycleState::Running,
-                    detail: None,
-                }])
+                OmpFrameTranslation::Events(vec![AgentEvent::state(SessionLifecycleState::Running)])
             }
         }
         Some("message_update") => translate_message_update(obj, state),
