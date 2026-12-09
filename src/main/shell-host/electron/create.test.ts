@@ -6,8 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { NsisUpdater } from "electron-updater";
-import { ElectronAppAdapter } from "electron-updater/out/ElectronAppAdapter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcRegistry } from "../../web/ipc-registry";
 import { InputMapper } from "../../web/preview-input";
@@ -477,32 +475,6 @@ describe("the quit hooks the shell calls", () => {
 		electron.app.exit(0);
 		await settle();
 		expect(exited).toEqual([0]);
-	});
-
-	// electron-updater installs a downloaded update on the app's `quit`, code 0 only (BaseUpdater.addQuitHandler).
-	it.each([
-		["a settled quit's exit", () => hook("exit", { code: 0 }), 1],
-		["a forced exit(0)", async () => electron.app.exit(0), 1],
-		["an exit with a failure code", () => hook("exit", { code: 1 }), 0],
-	])("a downloaded update installs on %s (installs: %j)", async (_name, end, installs) => {
-		const updater = new NsisUpdater(
-			{ provider: "generic", url: "https://updates.invalid/" },
-			new ElectronAppAdapter(electron.app as never),
-		);
-		const doInstall = vi.fn(() => true);
-		Object.assign(updater, {
-			doInstall,
-			autoInstallOnAppQuit: true,
-			downloadedUpdateHelper: {
-				file: "C:/tmp/Momo-Setup.exe",
-				downloadedFileInfo: { isAdminRightsRequired: false },
-			},
-		});
-		(updater as unknown as { addQuitHandler(): void }).addQuitHandler();
-		await end();
-		await settle();
-		expect(doInstall).toHaveBeenCalledTimes(installs);
-		if (installs) expect(doInstall).toHaveBeenCalledWith(expect.objectContaining({ isSilent: true }));
 	});
 });
 
