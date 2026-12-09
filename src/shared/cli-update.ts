@@ -22,10 +22,6 @@ export const CLI_TOOLS = [
 ] as const;
 export type CliToolId = (typeof CLI_TOOLS)[number];
 
-export function isCliToolId(value: unknown): value is CliToolId {
-	return typeof value === "string" && (CLI_TOOLS as readonly string[]).includes(value);
-}
-
 /** Product names: never translated. */
 export const CLI_TOOL_NAMES: Record<CliToolId, string> = {
 	claude: "Claude Code",

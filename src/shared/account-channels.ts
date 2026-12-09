@@ -67,8 +67,6 @@ export function pairedAccountRequest(raw: unknown): { channel: string; args: unk
 	return { channel: raw.channel, args: raw.args };
 }
 
-export const ACCOUNT_IPC_EVENTS = [ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED] as const;
-
 export type AccountRuntimeKind = "provider_cli" | "direct_api" | "omp";
 
 /** Stable string key for an `IpcAgentBackendId` without importing `agent-backends.ts`. */
@@ -107,10 +105,6 @@ export function ipcBackendProviderMarkId(id: IpcAgentBackendId): string | null {
 /** Human-readable backend display name (zero-dependency mirror of `BACKEND_DISPLAY_META`). */
 export function ipcBackendDisplayName(id: IpcAgentBackendId): string {
 	return id.kind === "omp" ? "OMP" : (DISPLAY_NAME_MAP[id.provider] ?? "OpenAI-Compatible API");
-}
-
-export function ipcBackendRuntimeKind(id: IpcAgentBackendId): AccountRuntimeKind {
-	return id.kind;
 }
 
 export function ipcBackendsEqual(

@@ -13,7 +13,6 @@ export type BackendKind = z.infer<typeof BackendKindSchema>;
 
 export const PROVIDER_CLI_KINDS = ["claude_code", "codex", "antigravity", "generic_pty"] as const;
 export const ProviderCliKindSchema = z.enum(PROVIDER_CLI_KINDS);
-export type ProviderCliKind = z.infer<typeof ProviderCliKindSchema>;
 
 /**
  * Serde `#[serde(rename_all = "snake_case")]` wire values for Rust `DirectApiProvider`
@@ -91,7 +90,6 @@ export type DiscoverySource = z.infer<typeof DiscoverySourceSchema>;
 
 export const INSTALL_STATUSES = ["available", "version_too_old", "missing", "unauthenticated", "broken"] as const;
 export const InstallStatusSchema = z.enum(INSTALL_STATUSES);
-export type InstallStatus = z.infer<typeof InstallStatusSchema>;
 
 export const AUTH_READINESS_VALUES = [
 	"ready",
@@ -101,11 +99,9 @@ export const AUTH_READINESS_VALUES = [
 	"unknown",
 ] as const;
 export const AuthReadinessSchema = z.enum(AUTH_READINESS_VALUES);
-export type AuthReadiness = z.infer<typeof AuthReadinessSchema>;
 
 export const HEALTH_STATUSES = ["healthy", "degraded", "unauthenticated", "unavailable"] as const;
 export const HealthStatusSchema = z.enum(HEALTH_STATUSES);
-export type HealthStatus = z.infer<typeof HealthStatusSchema>;
 
 export const APPROVAL_MODES = ["ask", "auto_approve", "read_only", "full_access"] as const;
 export const ApprovalModeSchema = z.enum(APPROVAL_MODES);
@@ -123,7 +119,6 @@ export const SESSION_LIFECYCLE_STATES = [
 	"error",
 ] as const;
 export const SessionLifecycleStateSchema = z.enum(SESSION_LIFECYCLE_STATES);
-export type SessionLifecycleState = z.infer<typeof SessionLifecycleStateSchema>;
 
 export const ResumeHandleSchema = z.object({
 	backend: BackendIdSchema,
@@ -392,10 +387,6 @@ export function backendKey(id: BackendId): CanonicalBackendName {
 					return "openai_compatible";
 			}
 	}
-}
-
-export function backendKindOf(id: BackendId): BackendKind {
-	return id.kind;
 }
 
 export function backendIdsEqual(a: BackendId | null | undefined, b: BackendId | null | undefined): boolean {

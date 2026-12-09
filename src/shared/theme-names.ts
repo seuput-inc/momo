@@ -55,10 +55,6 @@ export function isLightThemeName(value: unknown): value is LightThemeName {
 	return typeof value === "string" && (LIGHT_THEME_NAMES as readonly string[]).includes(value);
 }
 
-export function isDarkThemeName(value: unknown): value is DarkThemeName {
-	return typeof value === "string" && (DARK_THEME_NAMES as readonly string[]).includes(value);
-}
-
 export function schemeOfTheme(name: ThemeName): ThemeScheme {
 	return isLightThemeName(name) ? "light" : "dark";
 }
