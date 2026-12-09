@@ -161,6 +161,44 @@ describe("McpServerCard reason line", () => {
 	});
 });
 
+describe("McpServerCard on a tab of another backend (#186)", () => {
+	it("says why the tab's own agent does not get a server, and nothing for one it gets", async () => {
+		await mount(
+			server({
+				transport: "stdio",
+				command: "aws-mcp",
+				session: { name: "docs", passed: false, reason: "unsupported", backend: "antigravity" },
+			}),
+		);
+		expect(note()?.textContent).toContain("Not given to this Antigravity session: this backend can't reach it");
+		await act(async () => root?.unmount());
+		root = null;
+		while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+
+		await mount(
+			server({
+				status: "connected",
+				toolCount: 4,
+				authState: "authorized",
+				session: { name: "docs", passed: true, transport: "http", backend: "antigravity" },
+			}),
+		);
+		expect(note()).toBeNull();
+		expect(document.body.textContent).toContain("4");
+	});
+
+	it("leaves a missing or expired sign-in to the sign-in note", async () => {
+		await mount(
+			server({
+				authState: "expired",
+				session: { name: "docs", passed: false, reason: "sign_in_expired", backend: "codex" },
+			}),
+		);
+		expect(note()?.textContent).toContain("Sign-in expired");
+		expect(note()?.textContent).not.toContain("Codex session");
+	});
+});
+
 describe("McpServerCard sign-in", () => {
 	it("shows the state and a Sign in button for a server that needs a login, and fires reauth", async () => {
 		const onMenuAction = await mount(server({ authState: "required", lastError: "HTTP 401: Unauthorized" }));

@@ -83,9 +83,9 @@ pub const SETTINGS_SECTIONS: [&str; 16] = [
 
 /// How long `extensions.mcp_sign_in` waits for an early answer (a refusal, a server needing no sign-in).
 const MCP_SIGN_IN_EARLY: Duration = Duration::from_millis(3000);
-/// What an agent is told after a change to MCP servers: no tab needs a restart.
-const MCP_LIVE_NOTE: &str =
-    "Every open session picks the change up (a session in a turn when its turn ends), no restart.";
+/// What an agent is told after a change to MCP servers: no tab needs a restart. A Claude Code, Codex or Antigravity
+/// session gets the person's servers from its backend's launch, so it takes a change at its next turn (#186).
+const MCP_LIVE_NOTE: &str = "Every open session picks the change up with no restart: an omp session at once (one in a turn when its turn ends), a Claude Code, Codex or Antigravity session from its next turn.";
 /// Models one provider lists in the default answer; a longer catalog (an aggregator with an account) names how to see the rest.
 const MODELS_SHORT_LIST: usize = 40;
 /// Past this many matches of an `omp_settings.get` query, the rest are counted, not listed.
@@ -242,8 +242,8 @@ pub fn shipped<P: AppPorts>() -> Registry<P> {
         action("extensions.install_mcp", "extensions", r##"Add an MCP server (stdio: it starts a program; http/sse: it reaches a service). The user sees the exact command or url first. No env or headers: secrets are never set by an agent."##, json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":80},"transport":{"type":"string","enum":["stdio","http","sse"]},"command":{"type":"string","minLength":1,"maxLength":500},"args":{"type":"array","items":{"type":"string","maxLength":500},"maxItems":30},"url":{"type":"string","minLength":8,"maxLength":1000},"scope":{"type":"string","enum":["user","project"]}},"required":["name","transport"],"additionalProperties":false}), Tier::Sensitive, |ctx, args| Box::pin(h_extensions_install_mcp(ctx, args)))
             .manage(Manage::Always { reason: r##"an MCP server is arbitrary code (stdio) or a network reach (http/sse) for every session"##, when: None })
             .describe(describe_extensions_install_mcp),
-        action("extensions.mcp_servers", "extensions", r##"List the MCP servers this session's omp knows: connected or not, tool count, whether it needs a sign-in, and why one is off (turned off, found only in another tool's config, …)."##, json!({"type":"object","properties":{},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_extensions_mcp_servers(ctx, args))),
-        action("extensions.mcp_sign_in", "extensions", r##"Start the sign-in of an MCP server that needs one (OAuth: a browser page the person completes). Once it succeeds the server connects in every open session, no restart. Only starts the existing sign-in flow (a browser page or a code the person completes); it never reads or stores a credential."##, json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":80}},"required":["name"],"additionalProperties":false}), Tier::Sensitive, |ctx, args| Box::pin(h_extensions_mcp_sign_in(ctx, args)))
+        action("extensions.mcp_servers", "extensions", r##"List the person's MCP servers (omp's config, used by every session): connected or not and tool count by a live test, whether it needs a sign-in, why one is off (turned off, found only in another tool's config, …), and in a Claude Code, Codex or Antigravity session whether that session gets it."##, json!({"type":"object","properties":{},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_extensions_mcp_servers(ctx, args))),
+        action("extensions.mcp_sign_in", "extensions", r##"Start the sign-in of an MCP server that needs one (OAuth: a browser page the person completes). Once it succeeds it is tested at once, and every open session gets it with no restart (a Claude Code, Codex or Antigravity session from its next turn). Only starts the existing sign-in flow (a browser page or a code the person completes); it never reads or stores a credential."##, json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":80}},"required":["name"],"additionalProperties":false}), Tier::Sensitive, |ctx, args| Box::pin(h_extensions_mcp_sign_in(ctx, args)))
             .manage(Manage::Always { reason: r##"signing in connects the person's account (a credential)"##, when: None }),
         action("extensions.mcp_use", "extensions", r##"Use an MCP server that only another tool's user config declares (Codex, Claude Code, Cursor, …; extensions.mcp_servers says 'found in <tool>'): copies that one server's definition into omp's user mcp.json. The tool's other servers, skills and rules stay unused."##, json!({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":80}},"required":["name"],"additionalProperties":false}), Tier::Sensitive, |ctx, args| Box::pin(h_extensions_mcp_use(ctx, args)))
             .manage(Manage::Always { reason: r##"an MCP server is arbitrary code (stdio) or a network reach (http/sse) for every session"##, when: None })
@@ -1055,7 +1055,39 @@ fn mcp_server_line(server: &Map<String, Value>) -> String {
             js_string(server.get("alsoIn"))
         ));
     }
+    if let Some(session) = server.get("session").and_then(Value::as_object) {
+        parts.push(session_mcp_text(session));
+    }
     parts.join(", ")
+}
+
+/// Whether a Claude Code, Codex or Antigravity session's agent gets the server (the lane's `get_session_mcp`).
+fn session_mcp_text(session: &Map<String, Value>) -> String {
+    let backend = match text_of(session.get("backend")) {
+        "claude_code" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "this backend",
+    };
+    if truthy(session.get("passed")) {
+        return format!("given to this {backend} session (from its next turn if just changed)");
+    }
+    let why = match text_of(session.get("reason")) {
+        "sign_in_needed" => "it needs a sign-in",
+        "sign_in_expired" => {
+            "its sign-in ran out (Momo refreshes it while the tab runs; else sign in again)"
+        }
+        "credential_sealed" => {
+            "its sign-in is sealed by omp's credential vault, which only an omp session opens"
+        }
+        "not_allowed" => "not allowed for this bot",
+        "disabled" => "turned off",
+        "reserved" => "its name is Momo's own server's",
+        "command_value" => "a value of it runs a command, which only omp does",
+        "invalid" => "its config has no command or url",
+        _ => "this backend cannot reach it (its transport, its working folder or its name)",
+    };
+    format!("not in this {backend} session: {why}")
 }
 
 fn mcp_sign_in_next(name: &str) -> String {
@@ -2655,10 +2687,20 @@ async fn h_extensions_mcp_sign_in<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
         Err(_) => {
             // The handle is dropped: the login runs on and nobody waits for it.
             return Ok(ActionResult::text(format!(
-                "Sign-in for MCP server {name} started: the person finishes it in the browser page shown in this session. When it succeeds the server connects in every open session; check with extensions.mcp_servers."
+                "Sign-in for MCP server {name} started: the person finishes it in the browser page that opened. When it succeeds the server is tested and every open session gets it (a Claude Code, Codex or Antigravity session from its next turn); check with extensions.mcp_servers."
             )));
         }
         Ok(joined) => joined.map_err(|error| Fault::new("task_failed", error.to_string()))??,
+    };
+    let tested = match (early.get("connected"), early.get("toolCount")) {
+        (Some(Value::Bool(true)), count) => {
+            format!(" It connects with {} tools.", js_string(count))
+        }
+        (Some(Value::Bool(false)), _) => format!(
+            " A test connection right after failed: {}.",
+            js_string(early.get("connectError"))
+        ),
+        _ => String::new(),
     };
     if early.get("ok") == Some(&Value::Bool(false)) {
         let error = match early.get("error") {
@@ -2670,7 +2712,7 @@ async fn h_extensions_mcp_sign_in<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
         )));
     }
     Ok(ActionResult::text(format!(
-        "Signed in to MCP server {name}. {MCP_LIVE_NOTE}"
+        "Signed in to MCP server {name}.{tested} {MCP_LIVE_NOTE}"
     )))
 }
 

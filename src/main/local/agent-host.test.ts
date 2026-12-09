@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { onMcpChange } from "../mcp-live";
 import { setTranscriptionTargets } from "../transcription-target";
-import { type AgentHostContext, agentHostCommand, registeredProviders } from "./agent-host";
+import { type AgentHostContext, agentHostCommand, registeredProviders, withSessionMcp } from "./agent-host";
 
 /** A tab on another backend's host context: `ompTab` is a ready omp tab of this computer, or none. */
 function hostCtx(ompTab: { command: ReturnType<typeof vi.fn> } | null = null) {
@@ -210,5 +210,85 @@ describe("agentHostCommand's MCP changes on a tab with no omp", () => {
 			"mcp.test",
 			{ cwd: "/repo", name: "mobbin", config: undefined },
 		]);
+	});
+	it("lists the folder's servers with what this tab's own backend gets of each, from disk or beside an omp tab (#186)", async () => {
+		const mobbin = {
+			name: "mobbin",
+			transport: "http",
+			status: "connected",
+			toolCount: 1,
+			enabled: true,
+			authed: true,
+		};
+		const aws = {
+			name: "aws-mcp",
+			transport: "stdio",
+			status: "disconnected",
+			toolCount: 0,
+			enabled: true,
+			authed: false,
+		};
+		const own = {
+			backend: "antigravity",
+			servers: [
+				{ name: "mobbin", passed: true, transport: "http" },
+				{ name: "aws-mcp", passed: false, reason: "unsupported" },
+			],
+		};
+		const { ctx, stock } = helper({ "folder.mcpServers": { servers: [mobbin, aws] } });
+		const lane = vi.fn(
+			async (command: RpcCommand) =>
+				({ type: "response", command: command.type, success: true, data: own }) as RpcResponse,
+		);
+		ctx.lane = lane;
+		const listed = await agentHostCommand({ id: "12", type: "get_mcp_servers" } as RpcCommand, ctx);
+		expect(stock).toHaveBeenCalledWith("folder.mcpServers", { cwd: "/repo" });
+		expect(lane.mock.calls[0][0]).toEqual({ type: "get_session_mcp" });
+		expect(listed).toMatchObject({
+			success: true,
+			data: {
+				servers: [
+					{ ...mobbin, session: { name: "mobbin", passed: true, transport: "http", backend: "antigravity" } },
+					{ ...aws, session: { name: "aws-mcp", passed: false, reason: "unsupported", backend: "antigravity" } },
+				],
+			},
+		});
+
+		// Beside an omp tab in the folder its list (that session's connections) still says what this tab gets.
+		const tab = {
+			command: vi.fn(
+				async (command: RpcCommand) =>
+					({ type: "response", command: command.type, success: true, data: { servers: [mobbin] } }) as RpcResponse,
+			),
+		};
+		ctx.ompTab = () => tab as never;
+		expect(await agentHostCommand({ id: "13", type: "get_mcp_servers" } as RpcCommand, ctx)).toMatchObject({
+			data: { servers: [{ name: "mobbin", session: { passed: true, backend: "antigravity" } }] },
+		});
+
+		// A lane that cannot say (an older core) leaves the list as it is.
+		ctx.lane = vi.fn(async () => {
+			throw new Error("gone");
+		});
+		expect(await agentHostCommand({ id: "14", type: "get_mcp_servers" } as RpcCommand, ctx)).toMatchObject({
+			success: true,
+			data: { servers: [mobbin] },
+		});
+	});
+
+	it("leaves a list as it is when either answer has another shape", () => {
+		const listing = { servers: [{ name: "x" }] } as never;
+		expect(withSessionMcp(listing, {} as never)).toBe(listing);
+		expect(withSessionMcp({} as never, { backend: "codex", servers: [] })).toEqual({});
+	});
+
+	it("passes the sign-in's live test on (#186)", async () => {
+		const { ctx } = helper({ "mcp.signIn": { ok: true, connected: true, toolCount: 3 } });
+		expect(await agentHostCommand({ id: "15", type: "mcp_reauth", name: "mobbin" } as RpcCommand, ctx)).toMatchObject(
+			{
+				success: true,
+				data: { ok: true, connected: true, toolCount: 3 },
+			},
+		);
 	});
 });

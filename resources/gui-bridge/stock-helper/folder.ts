@@ -33,7 +33,7 @@ import {
 	GUI_THINKING_DEFAULTS,
 } from "../thinking-default-core";
 import type { HelperMethods } from "./dispatch";
-import { mcpAuthStates } from "./mcp";
+import { liveStates, mcpAuthStates } from "./mcp";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
 
@@ -378,10 +378,11 @@ async function contextFiles(params: unknown) {
 }
 
 /**
- * The MCP servers a session in `cwd` would load, user and project ones, enabled or not. None is connected: no omp
- * session runs them for this tab. Each enabled one says whether it needs a sign-in (`stock-helper/mcp.ts`
- * `mcpAuthStates`: a stored credential, an Authorization header, declared OAuth, or a 401 to an anonymous request),
- * so the row offers its Sign in here too.
+ * The MCP servers a session in `cwd` would load, user and project ones, enabled or not. No omp session runs them for
+ * this tab, so each enabled one says what a live connection showed (`stock-helper/mcp.ts` `liveStates`: connected with
+ * its tool count, else the error; a remote one needing no sign-in is tested now, a stdio one only by Test) instead of
+ * `disconnected, 0 tools` for all (#186), and whether it needs a sign-in (`mcpAuthStates`: a stored credential, an
+ * Authorization header, declared OAuth, or a 401 to an anonymous request), so the row offers its Sign in here too.
  */
 async function mcpServers(params: unknown) {
 	const cwd = cwdOf(params);
@@ -417,12 +418,15 @@ async function mcpServers(params: unknown) {
 		return { servers, configs: active.configs };
 	});
 	// Outside the settings binding: an anonymous request may take a moment and binds nothing.
-	const auth = await mcpAuthStates(new Map(Object.entries(configs))).catch(() => undefined);
+	const enabled = new Map(Object.entries(configs));
+	const auth = await mcpAuthStates(enabled).catch(() => undefined);
+	const connections = await liveStates(cwd, enabled, auth).catch(() => undefined);
 	return {
 		servers: servers
 			.map(server => {
 				const state = server.enabled ? auth?.get(server.name) : undefined;
-				return state ? { ...server, ...state } : server;
+				const connection = server.enabled ? connections?.get(server.name) : undefined;
+				return { ...server, ...state, ...connection };
 			})
 			.sort((a, b) => a.name.localeCompare(b.name)),
 	};
