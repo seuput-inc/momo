@@ -397,3 +397,79 @@ it("keeps this computer's bots in the launch cache through many row updates (#13
 	expect(restored.live).toBe(false);
 	expect(restored.state.bots.map(b => b.id)).toEqual(["b"]);
 });
+
+// #183: a paired device made `화물인` on this computer (`host.bots.command` create), or the CLI did (`momo bot create`).
+// Only the window that runs a command reads its result itself; every other window, the host's own included, learns of
+// the bot from the core's `itemsV2Changed` push alone, and must not keep it out of its list when that push is lost.
+describe("a bot made on this computer by a paired device or the CLI (#183)", () => {
+	const made: Bot = { ...bot, id: "bot-4a9da55f5472", name: "화물인", folder: "/bots/화물인" };
+	const withMade = (version: string): Feed => ({
+		...seed([], version),
+		bots: [bot, made],
+		counts: { b: { openCount: 0, closedTotal: 0, archiveRevision: 1 } },
+	});
+
+	it("lists the bot from the core's push alone, with no command from this window", async () => {
+		const f = fixture();
+		f.itemsV2.mockResolvedValueOnce(seed([])).mockResolvedValueOnce(withMade("local.3"));
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+		expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier"]);
+		f.change(null);
+		await vi.waitFor(() =>
+			expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]),
+		);
+		// A feed read from the version the window holds; no legacy read or command.
+		expect(f.itemsV2.mock.calls[1]).toEqual([null, { protocol: 2, action: "itemsFeed", since: "local.1" }]);
+		expect(f.legacy).not.toHaveBeenCalled();
+	});
+
+	it("reads this computer's feed again when the window comes back, so a lost push does not hide the bot", async () => {
+		const f = fixture();
+		const target = new EventTarget();
+		const omp = (window as unknown as { omp: unknown }).omp;
+		vi.stubGlobal("window", Object.assign(target, { omp }));
+		vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+		f.itemsV2.mockResolvedValueOnce(seed([])).mockResolvedValueOnce(withMade("local.3"));
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+		// The push never arrived; the feed is ready, so before #183 coming back read nothing.
+		target.dispatchEvent(new Event("focus"));
+		await vi.waitFor(() =>
+			expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]),
+		);
+	});
+
+	it("reads every feed again after the shell's push stream reset (resync)", async () => {
+		const f = fixture();
+		f.itemsV2.mockImplementation(async device =>
+			device ? { ...seed([], "peer.1"), bots: [], counts: {} } : seed([]),
+		);
+		const { useRemoteStore } = await import("./remote");
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "peer", name: "Desk", state: "online" }] },
+		} as never);
+		const { ensureBots, reloadBotFeeds, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+		await vi.waitFor(() => expect(f.itemsV2.mock.calls.some(([device]) => device === "peer")).toBe(true));
+		f.itemsV2.mockImplementation(async device =>
+			device ? { ...seed([], "peer.1"), bots: [], counts: {} } : withMade("local.3"),
+		);
+		const before = f.itemsV2.mock.calls.length;
+		reloadBotFeeds();
+		await vi.waitFor(() =>
+			expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]),
+		);
+		expect(new Set(f.itemsV2.mock.calls.slice(before).map(([device]) => device))).toEqual(new Set([null, "peer"]));
+	});
+
+	it("reads nothing before the feeds are subscribed", async () => {
+		const f = fixture();
+		const { reloadBotFeeds } = await import("./bots");
+		reloadBotFeeds();
+		expect(f.itemsV2).not.toHaveBeenCalled();
+	});
+});
