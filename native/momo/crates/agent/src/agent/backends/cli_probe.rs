@@ -145,6 +145,7 @@ async fn claude_rules_arrive_intact_through_the_installed_cli() {
         None,
         cfg!(windows),
         Some(file.path()),
+        None,
     );
     eprintln!("cmd shim: {}", command.use_cmd_shim);
     let mut env = home_env(&home);

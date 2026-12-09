@@ -28,6 +28,7 @@ use crate::agent::turn_state::{
     CompactionChange, DETAIL_COMPACTED, DETAIL_COMPACTING, TurnCapabilities, TurnObserver,
 };
 use crate::agent::types::streams_tool_arguments;
+use crate::agent::user_mcp::UserMcpSource;
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
@@ -3490,6 +3491,12 @@ impl AgentBackend {
         spec.env.clone_from(&self.control_env);
         spec.isolated_env = self.own_isolated_env();
         spec.api_config = self.own_api_config();
+        // The MCP servers the person installed and signed in to in omp (`agent::user_mcp`), in a bot's folder only the
+        // ones its owner allows; each backend reads them when it launches, so a sign-in made since counts.
+        spec.user_mcp = self.agent_dir.clone().map(|agent_dir| UserMcpSource {
+            agent_dir,
+            allowed: crate::agentctl::service::bot_host_mcp(cwd).flatten(),
+        });
         spec
     }
 
@@ -11890,6 +11897,25 @@ the task"
                 assert_eq!(lane.build_spec("bot", "/bot").approval_mode, expected);
             }
         }
+    }
+
+    /// #180: a non-OMP lane hands its backend omp's agent folder, where the person's MCP servers and their sign-ins
+    /// are (`agent::user_mcp`); outside a bot's folder every server is allowed, and a lane without the folder gets none.
+    #[test]
+    fn a_non_omp_lane_s_session_reads_the_person_s_omp_mcp_servers() {
+        let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut backend = AgentBackend::new(agy, None, None, None);
+        assert_eq!(backend.build_spec("tab", "/repo").user_mcp, None);
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join(".omp").join("agent");
+        backend.agent_dir = Some(agent_dir.clone());
+        assert_eq!(
+            backend.build_spec("tab", "/not-a-bot-folder").user_mcp,
+            Some(UserMcpSource {
+                agent_dir,
+                allowed: None
+            })
+        );
     }
 
     #[tokio::test]
