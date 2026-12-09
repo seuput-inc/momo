@@ -67,15 +67,11 @@ import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
 import type { Visitor, WebBlocks } from "../web/blocks-store";
 import {
-	AUTOPILOT_NOTICE_EVENT,
-	AutopilotNoticeEvent,
-	BOTS_EVENT,
+	type AutopilotNoticeEvent,
 	BOTS_ROOM_EVENT,
 	BotsRoomPostSchema,
 	ITEMS_CHANGE_METHOD,
-	ITEMS_V2_CHANGED,
 	ITEMS_V2_METHOD,
-	ItemsV2Changed,
 	KEPT_TABS_METHOD,
 	KeptTab,
 	KeptTabsReply,
@@ -84,16 +80,13 @@ import {
 	PORT_TUNNEL_EVENT,
 	PortTunnelEvent,
 	PREVIEW_RELAY_EVENT,
-	PROJECTS_EVENT,
 	PreviewRelayEvent,
 	SCHEDULES_EVENT,
 	SchedulesStateSchema,
 	SESSIONS_CHANGED_EVENT,
-	SESSIONS_DELETED_EVENT,
 	SESSIONS_DELETED_MAX_PATHS,
 	SESSIONS_DELETED_METHOD,
 	SessionsDeletedReply,
-	SharedBotsDeltaSchema,
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
 } from "./app-protocol";
@@ -663,9 +656,8 @@ export class RemoteDevices {
 		return () => this.#hostSessionsDeleted.delete(listener);
 	}
 
-	#sessionsDeleted(hostId: string, raw: readonly unknown[], rawBackend?: unknown): void {
-		const paths = raw.filter((path): path is string => typeof path === "string" && path !== "");
-		if (paths.length === 0) return;
+	/** `paths`: the session paths of a `host.sessionsDeleted` push, at least one (the core checked it, `notices.rs`). */
+	#sessionsDeleted(hostId: string, paths: string[], rawBackend?: unknown): void {
 		// An unreadable or omp backend records the path's tombstone, as an older host's push does.
 		const parsed = parseIpcAgentBackendId(rawBackend);
 		const backend = parsed?.kind === "omp" ? undefined : parsed;
@@ -1109,6 +1101,44 @@ export class RemoteDevices {
 						device: deviceId,
 						change: notice.data,
 					} satisfies SummariesChanged);
+					return;
+				}
+				case "projects": {
+					// Checked here with the schema main's own reads of `host.projects.command` share.
+					const state = SidebarProjectsStateSchema.safeParse(notice.data);
+					if (!state.success) return;
+					const update: IpcSidebarProjects = { device: deviceId, state: state.data };
+					this.#deps.broadcast(SIDEBAR_PROJECTS_STATE, update);
+					for (const listener of this.#hostProjects) listener(deviceId, state.data);
+					return;
+				}
+				case "sessionsDeleted":
+					this.#sessionsDeleted(deviceId, notice.data.paths, notice.data.backend);
+					return;
+				case "autopilot":
+					for (const listener of this.#autopilotNotices) listener(deviceId, notice.data);
+					return;
+				case "itemsV2":
+					if (link.itemsFeedRequested && client.state === "online") {
+						void this.#readBots(deviceId, link);
+						for (const listener of this.#itemsListeners) listener(deviceId, false);
+					}
+					return;
+				case "bots": {
+					if (link.itemsMode !== "legacy" && !this.#legacyBotsDemand) return;
+					if (client.state !== "online") return;
+					if (link.itemsMode === "legacy" && link.itemsFeedRequested)
+						for (const listener of this.#itemsListeners) listener(deviceId, true);
+					const epoch = link.itemsEpoch;
+					void this.#tellBots(deviceId, { online: true, change: notice.data })
+						.then(async applied => {
+							if (applied !== false) return;
+							await link.legacyPull;
+							this.#connected(deviceId, link, epoch);
+							if (link.itemsMode === "legacy" || this.#legacyBotsDemand) await this.#readLegacy(deviceId, link);
+						})
+						.catch(() => {});
+					return;
 				}
 			}
 		});
@@ -1141,30 +1171,6 @@ export class RemoteDevices {
 						.catch(() => {});
 				return;
 			}
-			if (event === ITEMS_V2_CHANGED) {
-				if (link.itemsFeedRequested && client.state === "online" && ItemsV2Changed.safeParse(data).success) {
-					void this.#readBots(deviceId, link);
-					for (const listener of this.#itemsListeners) listener(deviceId, false);
-				}
-				return;
-			}
-			if (event === BOTS_EVENT) {
-				if (link.itemsMode !== "legacy" && !this.#legacyBotsDemand) return;
-				const change = SharedBotsDeltaSchema.safeParse(data);
-				if (!change.success || link.client.state !== "online") return;
-				if (link.itemsMode === "legacy" && link.itemsFeedRequested)
-					for (const listener of this.#itemsListeners) listener(deviceId, true);
-				const epoch = link.itemsEpoch;
-				void this.#tellBots(deviceId, { online: true, change: change.data })
-					.then(async applied => {
-						if (applied !== false) return;
-						await link.legacyPull;
-						this.#connected(deviceId, link, epoch);
-						if (link.itemsMode === "legacy" || this.#legacyBotsDemand) await this.#readLegacy(deviceId, link);
-					})
-					.catch(() => {});
-				return;
-			}
 			if (event === SESSIONS_CHANGED_EVENT) {
 				if (this.#links.get(deviceId) === link && client.state === "online") link.sessions.hostChanged(data);
 				return;
@@ -1183,25 +1189,6 @@ export class RemoteDevices {
 					const update: IpcHostSchedules = { device: deviceId, state: state.data };
 					this.#deps.broadcast(IPC_EVENTS.HOST_SCHEDULES_STATE, update);
 				}
-				return;
-			}
-			if (event === SESSIONS_DELETED_EVENT) {
-				const reply = SessionsDeletedReply.safeParse(data);
-				if (reply.success) this.#sessionsDeleted(deviceId, reply.data.paths, reply.data.backend);
-				return;
-			}
-			if (event === PROJECTS_EVENT) {
-				const state = SidebarProjectsStateSchema.safeParse(data);
-				if (state.success) {
-					const update: IpcSidebarProjects = { device: deviceId, state: state.data };
-					this.#deps.broadcast(SIDEBAR_PROJECTS_STATE, update);
-					for (const listener of this.#hostProjects) listener(deviceId, state.data);
-				}
-				return;
-			}
-			if (event === AUTOPILOT_NOTICE_EVENT) {
-				const notice = AutopilotNoticeEvent.safeParse(data);
-				if (notice.success) for (const listener of this.#autopilotNotices) listener(deviceId, notice.data);
 				return;
 			}
 			if (event === PREVIEW_RELAY_EVENT) {

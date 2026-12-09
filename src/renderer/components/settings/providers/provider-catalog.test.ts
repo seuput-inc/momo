@@ -3,11 +3,13 @@ import type { CustomProviderView } from "../../../../shared/ipc-types";
 import type { ModelInfo, ProviderInfo } from "../../../../shared/rpc-types";
 import {
 	canServe,
+	FEATURED_PROVIDERS,
 	groupProviders,
 	hasUsableModelProvider,
 	pickDefaultModel,
 	providerDiscoveryErrors,
 	RECOMMENDED_PROVIDER_IDS,
+	STARTER_PROVIDERS,
 	servingProviderIds,
 	toProviderInfo,
 } from "./provider-catalog";
@@ -49,6 +51,31 @@ const apple = provider({
 const onDevice = model("apple", "on-device", { name: "On-device", contextWindow: 8_192 });
 const opus = model("acme", "acme-opus-5", { name: "Acme Opus 5" });
 const flash = model("acme", "acme-flash", { name: "Acme Flash", contextWindow: 128_000 });
+
+describe("FEATURED_PROVIDERS", () => {
+	it("features Google by stock's AI Ultra sign-in, with the Gemini API key as the card's second login", () => {
+		expect(FEATURED_PROVIDERS.map(def => def.id)).toEqual([
+			"openai-codex",
+			"anthropic",
+			"google-ai-ultra",
+			"openrouter",
+			"xai-oauth",
+		]);
+		expect(FEATURED_PROVIDERS.find(def => def.id === "google-ai-ultra")).toEqual({
+			id: "google-ai-ultra",
+			kind: "subscription",
+			apiKeyId: "google",
+		});
+	});
+
+	it("lists every featured login among the starter rows, so the cards show before omp answers", () => {
+		const starters = new Set(STARTER_PROVIDERS.map(row => row.id));
+		for (const def of FEATURED_PROVIDERS) {
+			expect(starters, def.id).toContain(def.id);
+			if (def.apiKeyId) expect(starters, def.apiKeyId).toContain(def.apiKeyId);
+		}
+	});
+});
 
 describe("hasUsableModelProvider", () => {
 	it("requires an enabled provider with both credentials and a model", () => {

@@ -60,6 +60,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"gitlab-duo-agent",
 	"gmi-cloud",
 	"google",
+	"google-ai-ultra",
 	"google-antigravity",
 	"google-gemini-cli",
 	"google-vertex",
@@ -169,6 +170,11 @@ describe("provider marks", () => {
 		expect(
 			marks(["anthropic", "openai", "openai-codex", "google", "xai", "deepseek", "openrouter", "mistral"]),
 		).toEqual(["anthropic", "openai", "openai", "gemini", "xai", "deepseek", "openrouter", "mistral"]);
+		// Google AI Ultra's sign-in (omp 19.4.10, `logo "google"`) draws Gemini's symbol like the Gemini API key.
+		expect(marks(["google-ai-ultra", "google"])).toEqual(["gemini", "gemini"]);
+		expect(providerBrand({ id: "google-ai-ultra", name: "x" }).company).toBe(
+			providerBrand({ id: "google", name: "x" }).company,
+		);
 		expect(marks(["meta", "github-copilot", "cursor", "ollama", "lm-studio"])).toEqual([
 			"meta",
 			"githubcopilot",

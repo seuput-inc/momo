@@ -151,10 +151,15 @@ async fn with_catalog<T: Send + 'static>(
     .map_err(Fault::internal)?
 }
 
-/// What an open shows, as the agent gave it: `target` (a file path, relative to the working directory, or an http(s)
-/// address) or inline HTML (the `html` argument), exactly one of them.
-struct Input {
-    target: Option<String>,
+/// A `gui_visualize` `open` as the agent gave it (`tool::Action::Open`): what it shows, `target` (a file path, relative
+/// to the working directory, or an http(s) address) or inline `html`, exactly one of them; the `label` to give it and
+/// the tab's `visual` it is a new version of.
+#[derive(Default)]
+pub(super) struct Input {
+    pub(super) target: Option<String>,
+    pub(super) html: Option<String>,
+    pub(super) label: Option<String>,
+    pub(super) visual: Option<String>,
 }
 
 struct Page {
@@ -169,7 +174,8 @@ struct Page {
 impl Input {
     /// Tells the kinds apart and reads the page: inline HTML up to `MAX_HTML`, a web address `previewUrl` accepts
     /// (http(s), no user name or password; its WHATWG spelling), else a file resolved against `cwd` as `path.resolve`.
-    async fn prepare(self, cwd: &str, bin: Option<Vec<u8>>) -> Result<Page, Fault> {
+    /// Takes `target` and `html`; `label` and `visual` stay for the catalog.
+    async fn prepare(&mut self, cwd: &str) -> Result<Page, Fault> {
         let mut page = Page {
             kind: Kind::Inline,
             target: String::new(),
@@ -179,8 +185,9 @@ impl Input {
             content: None,
         };
         // An empty target or html counts as none, as main's `Boolean(input.target)` did.
-        let target = self.target.filter(|raw| !raw.is_empty());
-        match (target, bin.filter(|bytes| !bytes.is_empty())) {
+        let target = self.target.take().filter(|raw| !raw.is_empty());
+        let html = self.html.take().filter(|html| !html.is_empty());
+        match (target, html.map(String::into_bytes)) {
             (None, Some(bytes)) => {
                 if bytes.len() > super::MAX_HTML {
                     return Err(Fault::new("visual", "html is larger than 2 MB"));
@@ -237,10 +244,9 @@ fn web(raw: &str) -> bool {
 
 struct Open {
     cwd: String,
-    label: Option<String>,
-    visual: Option<String>,
     /// The tab it opens in: its own visuals are the ones a new version may go to.
     tab: String,
+    input: Input,
 }
 
 fn snapshot_folder(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
@@ -280,6 +286,7 @@ impl Catalog {
                 .filter_map(|id| self.records.iter().position(|r| r.id == *id))
         };
         let existing = p
+            .input
             .visual
             .as_ref()
             .and_then(|id| own().find(|&i| self.records[i].id == *id))
@@ -288,7 +295,7 @@ impl Catalog {
                     let r = &self.records[i];
                     r.kind == page.kind
                         && if page.kind == Kind::Inline {
-                            p.label.as_ref() == Some(&r.label)
+                            p.input.label.as_ref() == Some(&r.label)
                         } else {
                             r.target == page.target
                         }
@@ -309,7 +316,7 @@ impl Catalog {
             }
             Selected::Existing(i)
         } else {
-            if let Some(id) = p.visual {
+            if let Some(id) = p.input.visual {
                 return Err(Fault::new("visual", format!("No visual {id} in this tab")));
             }
             if own().count() >= TAB_VISUALS {
@@ -383,7 +390,7 @@ impl Catalog {
                 retired: Vec::new(),
             },
         };
-        if let Some(label) = p.label {
+        if let Some(label) = p.input.label {
             record.label = label;
         }
         if record.kind == Kind::File {
@@ -683,7 +690,7 @@ pub fn register(registry: &mut Registry) {
         // Opens run one at a time in the order they came, reading the file included: a second open of the same target
         // finds the first's visual in the tab and adds a version to it instead of a visual of its own. An open takes
         // its place in that line here, in the order the calls came.
-        let turn = matches!(parsed, Ok((_, Ok(tool::Action::Open { .. })))).then(open_turn);
+        let turn = matches!(parsed, Ok((_, Ok(tool::Action::Open(_))))).then(open_turn);
         Box::pin(async move {
             let (p, action) = parsed?;
             let action = match action {
@@ -693,13 +700,7 @@ pub fn register(registry: &mut Registry) {
             if let Some(seen) = p.seen {
                 return Reply::json(&tool::seen(seen));
             }
-            let tool::Action::Open {
-                target,
-                html,
-                label,
-                visual,
-            } = action
-            else {
+            let tool::Action::Open(input) = action else {
                 let id = action.visual().unwrap_or_default().to_owned();
                 let tab = p.tab;
                 return with_catalog(p.dir, move |c| {
@@ -716,19 +717,10 @@ pub fn register(registry: &mut Registry) {
             };
             let open = Open {
                 cwd: p.cwd,
-                label,
-                visual,
                 tab: p.tab,
+                input,
             };
-            let turn = turn.unwrap_or_else(open_turn);
-            open_in_turn(
-                turn,
-                p.dir,
-                Input { target },
-                open,
-                html.map(String::into_bytes),
-            )
-            .await
+            open_in_turn(turn.unwrap_or_else(open_turn), p.dir, open).await
         })
     });
 }
@@ -741,14 +733,12 @@ async fn open_in_turn(
         tokio::sync::oneshot::Sender<()>,
     ),
     dir: PathBuf,
-    input: Input,
-    open: Open,
-    bin: Option<Vec<u8>>,
+    mut open: Open,
 ) -> Result<Reply, Fault> {
     if let Some(before) = before {
         let _ = before.await;
     }
-    let page = input.prepare(&open.cwd, bin).await?;
+    let page = open.input.prepare(&open.cwd).await?;
     with_catalog(dir, move |c| {
         let added = c.add(open, page, |file, bytes| {
             write_kept(file, bytes, None, 0o777)
