@@ -8,8 +8,8 @@
 //! its process is ended and it loads again; a second such restart within the hour also tells the person. When an update
 //! replaced the packaged page under the running app, a reload would serve a page whose asset names this run's files do
 //! not have, so the app asks to restart instead, once per run. Each step writes Node's `gui-runtime.jsonl` line
-//! (`window.log`), which Node completes with the window's cwd; the dialogs' and the notice's text is Node's
-//! (`window.notice`), in the app's language.
+//! (`window.log`), which Node completes with the window's cwd; the dialogs' and the notice's text is `window.notice`'s,
+//! in the app's language (answered in the shell, `native_sink.rs`).
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -612,7 +612,7 @@ fn ask_restart_for_resources(wc: u64, current: Option<Identity>) {
     ask_restart(wc, "resources", None, "question", "restart-prompt");
 }
 
-/// Asks Node for the dialog's text, shows it over the window and, on its first button, relaunches through the quit
+/// Asks `window.notice` for the dialog's text, shows it over the window and, on its first button, relaunches through the quit
 /// chain as an approved quit: running work was already weighed by the person here.
 fn ask_restart(
     wc: u64,
