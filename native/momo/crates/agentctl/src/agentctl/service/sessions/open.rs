@@ -1425,6 +1425,15 @@ impl AgentControl {
             return fail("Give each worker its own item in sessions[].");
         }
         let mut items = sessions.unwrap_or_else(|| vec![single]);
+        // What the caller wrote itself, before a bot's own model stands in below: a `provider/id` that skips a set
+        // Settings › Orchestration pool gets a note back, so a bot that slipped into writing model names corrects itself.
+        let bypass_note = self.bots().profile().and_then(|profile| {
+            let config = crate::accounts::AccountRegistry::load_orchestration_readonly(profile);
+            items
+                .iter()
+                .filter(|item| item.reopen.is_none() && item.device.is_none())
+                .find_map(|item| pool_bypass_note(item.model.as_deref(), &config))
+        });
         // From a bot's chat: an open names the item it works on. One that names no model goes to the worker pool like any
         // open (`open_one`), and runs on the chat's live selection only while that pool is empty.
         let bot = self
@@ -1512,7 +1521,10 @@ impl AgentControl {
         }) {
             return fail(text);
         }
-        Ok(text)
+        Ok(match bypass_note {
+            Some(note) => format!("{text}\n{note}"),
+            None => text,
+        })
     }
 
     /// `openSessions`: the programmatic open (Autopilot): the same path as the tool, with a tag the tool never sets.
@@ -1846,6 +1858,88 @@ fn has_worker_pool(config: &crate::accounts::OrchestrationConfig) -> bool {
             .role_alternates
             .get("worker")
             .is_some_and(|alternates| !alternates.is_empty())
+}
+
+/// Whether Settings › Orchestration gives any role a model pool.
+fn has_role_pool(config: &crate::accounts::OrchestrationConfig) -> bool {
+    config.worker.is_some()
+        || config.review.is_some()
+        || config.design.is_some()
+        || config.fast_helper.is_some()
+        || config
+            .role_alternates
+            .values()
+            .any(|alternates| !alternates.is_empty())
+}
+
+/// The note a new session's open gets when its `model` is a `provider/id` the caller wrote itself while Settings ›
+/// Orchestration has a pool set: the open still runs on that model (the owner may have asked for it), but says how it
+/// skipped the pool. Roles, an empty or missing `model`, and a computer with no pool get none.
+fn pool_bypass_note(
+    model: Option<&str>,
+    config: &crate::accounts::OrchestrationConfig,
+) -> Option<String> {
+    let model = model.map(str::trim).filter(|model| !model.is_empty())?;
+    if orchestration_role(model).is_some() || !model.contains('/') || !has_role_pool(config) {
+        return None;
+    }
+    Some(format!(
+        "Note: passed explicit model `{model}`, bypassing the Settings › Orchestration pool. Use role names (`worker`, `review`, `design`, `fastHelper`) or omit `model` unless the owner explicitly asked for this model."
+    ))
+}
+
+#[cfg(test)]
+mod pool_bypass_tests {
+    use super::pool_bypass_note;
+    use crate::accounts::{AccountModelRef, OrchestrationConfig};
+
+    fn pooled() -> OrchestrationConfig {
+        let reference: AccountModelRef = serde_json::from_value(serde_json::json!({
+            "accountId": "acc",
+            "modelId": "anthropic/claude-sonnet-5-5"
+        }))
+        .unwrap();
+        OrchestrationConfig {
+            worker: Some(reference),
+            ..OrchestrationConfig::default()
+        }
+    }
+
+    #[test]
+    fn roles_and_a_left_out_model_get_no_note() {
+        let config = pooled();
+        assert_eq!(pool_bypass_note(None, &config), None);
+        assert_eq!(pool_bypass_note(Some(""), &config), None);
+        for role in ["worker", "review", "design", "fastHelper", "FastHelper"] {
+            assert_eq!(pool_bypass_note(Some(role), &config), None, "{role}");
+        }
+    }
+
+    #[test]
+    fn a_provider_id_with_a_pool_set_gets_the_note() {
+        let note = pool_bypass_note(Some("google/gemini-4-neon"), &pooled()).unwrap();
+        assert!(note.contains("`google/gemini-4-neon`"), "{note}");
+        assert!(note.contains("Settings › Orchestration"), "{note}");
+        assert!(note.contains("`fastHelper`"), "{note}");
+    }
+
+    #[test]
+    fn an_alternate_only_pool_counts() {
+        let mut config = OrchestrationConfig::default();
+        config
+            .role_alternates
+            .insert("review".to_owned(), pooled().worker.into_iter().collect());
+        assert!(pool_bypass_note(Some("anthropic/claude-fable-5-2"), &config).is_some());
+    }
+
+    #[test]
+    fn no_pool_set_gets_no_note() {
+        let config = OrchestrationConfig::default();
+        assert_eq!(
+            pool_bypass_note(Some("anthropic/claude-fable-5-2"), &config),
+            None
+        );
+    }
 }
 
 /// Whether a bot's open of `one` (from a chat in `bot_folder`) gets a worktree of its own (Orca's `bot-preamble.ts:74`,
