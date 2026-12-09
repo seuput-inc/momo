@@ -9,6 +9,7 @@
 //! Main's process and the core each fold their own lines; both append whole lines (`O_APPEND`), so neither cuts the
 //! other's. A string is cut at the same UTF-16 length as main's `slice`, never inside a character.
 
+use momo_base::relock::Relock;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -197,7 +198,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
 static WAKE: Condvar = Condvar::new();
 
 fn state() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+    STATE.relock()
 }
 
 /// Main's fold timer: writes the count of every line whose copies stopped, when they stop.
