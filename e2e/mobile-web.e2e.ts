@@ -28,7 +28,7 @@ import { ko } from "../src/renderer/locales/ko";
 import { IPC_COMMANDS } from "../src/shared/ipc-types";
 import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { USER_SERVE_HOST } from "./fixture/tailscale-scenario";
-import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants } from "./harness";
+import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants, watchExternalOpens } from "./harness";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -44,7 +44,7 @@ interface Launched {
 	page: Page;
 	tailscale: FixtureTailscale;
 	root: string;
-	/** Every URL the app handed the default browser (`shell.openExternal`, stubbed: a test never opens one). */
+	/** Every URL the app handed the default browser (recorded by the test host: a test never opens one). */
 	opened: () => Promise<string[]>;
 }
 
@@ -65,22 +65,12 @@ async function launch(
 	const tailscale = await fixtureTailscale(root, scenario);
 	const app = await launchApp({ project, desktop, agent, profile: root, env: { ...tailscale.env } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow, shell }) => {
+	await app.evaluate(({ BrowserWindow }) => {
 		BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 1000);
-		const opened: string[] = [];
-		Object.assign(globalThis, { openedUrls: opened });
-		shell.openExternal = async (url: string) => {
-			opened.push(url);
-		};
 	});
+	const opened = await watchExternalOpens(app);
 	await page.waitForFunction(() => window.omp?.rpc != null);
-	return {
-		app,
-		page,
-		tailscale,
-		root,
-		opened: () => app.evaluate(() => Reflect.get(globalThis, "openedUrls") as string[]),
-	};
+	return { app, page, tailscale, root, opened };
 }
 
 /** Settings › Devices & connections, scrolled to the Mobile web section. */

@@ -224,11 +224,7 @@ fn open(url: &'static str) {
     }
     #[cfg(not(test))]
     ui::run(move || {
-        #[cfg(windows)]
-        use shell_core::sys::shellops::open_external;
-        #[cfg(target_os = "macos")]
-        use shell_core::sys_mac::shellops::open_external;
-        if let Err(error) = open_external(url) {
+        if let Err(error) = crate::external_open::open(url) {
             log("shell.open_external_failed", json!({"error": error}));
         }
     });

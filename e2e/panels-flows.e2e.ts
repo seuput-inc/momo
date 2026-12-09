@@ -292,14 +292,7 @@ test("provider and account flows", async () => {
 	let instance: Instance | null = await launch(root, { env });
 	const rec = recorder(instance.page, "providers");
 	try {
-		const { page, app } = instance;
-		await app.evaluate(({ shell }) => {
-			const opened: string[] = [];
-			Object.assign(globalThis, { openedUrls: opened });
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
-		});
+		const { page } = instance;
 		const settings = await openSettings(page, "models");
 		await expect(settings.getByText("Claude", { exact: true }).first()).toBeVisible();
 		await rec.shoot("models");
