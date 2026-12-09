@@ -1,5 +1,5 @@
 //! The facts `hello`'s answer carries (PROTOCOL.md §1): everything Node's shim serves synchronously (`app.getPath`,
-//! locale, displays, theme, `safeStorage`'s key…), read from the OS before CEF exists.
+//! locale, displays, `safeStorage`'s key…), read from the OS before CEF exists.
 
 use std::path::{Path, PathBuf};
 
@@ -113,8 +113,7 @@ pub fn collect(launch: &Launch, log: &mut dyn FnMut(&str, Value)) -> Value {
         "locale": { "appLocale": app_locale, "systemLocale": system_locale, "preferredLanguages": system::preferred_languages() },
         "displays": displays,
         "primaryDisplayId": primary,
-        "theme": system::theme(),
-        "system": { "reducedMotion": system::reduced_motion(), "onBattery": system::on_battery(), "online": system::online() },
+        "system": { "onBattery": system::on_battery(), "online": system::online() },
         "versions": { "chrome": CHROME_VERSION, "cef": CEF_VERSION, "shell": env!("CARGO_PKG_VERSION") },
         "safeStorage": safe_storage::facts(&launch.user_data, log),
     })
@@ -155,8 +154,7 @@ pub fn collect(launch: &Launch, log: &mut dyn FnMut(&str, Value)) -> Value {
         "locale": { "appLocale": app_locale, "systemLocale": system_locale, "preferredLanguages": crate::sys_mac::preferred_languages() },
         "displays": displays,
         "primaryDisplayId": primary,
-        "theme": crate::sys_mac::theme(),
-        "system": { "reducedMotion": crate::sys_mac::reduced_motion(), "onBattery": crate::sys_mac::on_battery(), "online": true },
+        "system": { "onBattery": crate::sys_mac::on_battery(), "online": true },
         "versions": { "chrome": CHROME_VERSION, "cef": CEF_VERSION, "shell": env!("CARGO_PKG_VERSION") },
         "safeStorage": safe_storage::facts(&launch.user_data, log),
     })

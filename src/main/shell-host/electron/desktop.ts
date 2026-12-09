@@ -2,8 +2,8 @@
  * The small desktop modules of `electron`: `dialog`, `clipboard`, `shell`, `Notification`, `screen`, `nativeTheme`,
  * `powerMonitor`, `powerSaveBlocker`, `systemPreferences` and the native `autoUpdater` (PROTOCOL.md
  * §8, §9). Their synchronous getters answer from what the shell hands over and pushes (`facts`, `screen.changed`,
- * `theme.changed`, `power.event`); the few that cannot (`clipboard.readText`, `powerMonitor.getSystemIdleTime`,
- * the macOS permission queries) throw and have an `…Async` form that asks.
+ * `power.event`); the few that cannot (`clipboard.readText`, `powerMonitor.getSystemIdleTime`, the theme's facts and
+ * reduced motion, the macOS permission queries) throw and have an `…Async` form that asks.
  */
 import { EventEmitter } from "node:events";
 import type { DisplayFact, Rect } from "../facts";
@@ -210,62 +210,40 @@ export function createDesktopModules(host: Host, deps: { focusedWindowId(): numb
 	});
 
 	// --- nativeTheme and systemPreferences ---
-	type ThemeFacts = { dark: boolean; highContrast: boolean; inverted: boolean };
-	let theme: ThemeFacts = { ...facts.theme };
-	let osTheme: ThemeFacts = { ...facts.theme };
-	let reducedMotion = facts.system.reducedMotion;
+	// The shell owns the theme: main only sets the source (a window opens under it) and asks for the facts when it needs
+	// them (`theme.facts`); nothing is mirrored here, so the synchronous getters have an `…Async` form that asks.
+	type ThemeFacts = { dark: boolean; highContrast: boolean; inverted: boolean; reducedMotion: boolean };
+	const themeFacts = () => client.call<ThemeFacts>("theme.facts");
 	let themeSource: "system" | "light" | "dark" = "system";
-	class NativeThemeImpl extends EventEmitter {
+	const nativeTheme = {
 		get shouldUseDarkColors(): boolean {
-			return theme.dark;
-		}
-		get shouldUseHighContrastColors(): boolean {
-			return theme.highContrast;
-		}
-		get shouldUseInvertedColorScheme(): boolean {
-			return theme.inverted;
-		}
+			return unavailable("nativeTheme.shouldUseDarkColors", "nativeTheme.shouldUseDarkColorsAsync()");
+		},
+		async shouldUseDarkColorsAsync(): Promise<boolean> {
+			return (await themeFacts()).dark;
+		},
 		get themeSource(): "system" | "light" | "dark" {
 			return themeSource;
-		}
+		},
 		set themeSource(source: "system" | "light" | "dark") {
 			themeSource = source;
-			const answered = client.call<ThemeFacts & { system?: ThemeFacts }>("theme.setSource", { source });
-			answered.then(
-				next => this.#apply(next),
-				(error: unknown) => host.warn(`theme.setSource: ${String(error)}`),
-			);
-			// What the source gives is known now, as Electron answers it: light and dark force the scheme, `system` is
-			// what the OS last said, whatever a forced source showed in between.
-			const next = source === "system" ? { ...osTheme } : { ...theme, dark: source === "dark" };
-			const changed = next.dark !== theme.dark || next.highContrast !== theme.highContrast;
-			theme = next;
-			if (changed) this.emit("updated");
-		}
-		#apply(next: ThemeFacts & { system?: ThemeFacts }): void {
-			const { system, ...effective } = next;
-			// A shell that does not name the OS's own facts (the CEF one) reports them as `next` while the source is system.
-			if (system) osTheme = { ...system };
-			else if (themeSource === "system") osTheme = { ...effective };
-			const changed = effective.dark !== theme.dark || effective.highContrast !== theme.highContrast;
-			theme = effective;
-			if (changed) this.emit("updated");
-		}
-		apply(next: ThemeFacts & { system?: ThemeFacts }): void {
-			this.#apply(next);
-		}
-	}
-	const nativeTheme = new NativeThemeImpl();
-	client.on("theme.changed", (data: ThemeFacts & { system?: ThemeFacts; reducedMotion?: boolean }) => {
-		if (data.reducedMotion !== undefined) reducedMotion = data.reducedMotion;
-		nativeTheme.apply(data);
-	});
+			client
+				.call("theme.setSource", { source })
+				.catch((error: unknown) => host.warn(`theme.setSource: ${String(error)}`));
+		},
+	};
 	const systemPreferences = {
-		getAnimationSettings: () => ({
-			shouldRenderRichAnimation: !reducedMotion,
-			scrollAnimationsEnabledBySystem: !reducedMotion,
-			prefersReducedMotion: reducedMotion,
-		}),
+		getAnimationSettings(): never {
+			return unavailable("systemPreferences.getAnimationSettings()", "getAnimationSettingsAsync()");
+		},
+		async getAnimationSettingsAsync() {
+			const { reducedMotion } = await themeFacts();
+			return {
+				shouldRenderRichAnimation: !reducedMotion,
+				scrollAnimationsEnabledBySystem: !reducedMotion,
+				prefersReducedMotion: reducedMotion,
+			};
+		},
 		isTrustedAccessibilityClient(_prompt: boolean): boolean {
 			return unavailable("systemPreferences.isTrustedAccessibilityClient()", "isTrustedAccessibilityClientAsync()");
 		},

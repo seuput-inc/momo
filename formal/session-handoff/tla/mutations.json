@@ -61,7 +61,7 @@
 		},
 		{
 			"name": "no-reconcile-on-link-up",
-			"why": "Nothing asks B again when its link comes up (index.ts onHostOnline dropped): a transfer left pending stays pending.",
+			"why": "Nothing asks B again when its link comes up (ipc.ts onHostOnline dropped): a transfer left pending stays pending.",
 			"file": "SessionHandoff.tla",
 			"config": "MC_live.cfg",
 			"deadlock": false,
