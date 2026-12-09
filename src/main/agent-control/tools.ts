@@ -118,7 +118,7 @@ const OPEN_ONE = {
 	model: {
 		type: "string",
 		description:
-			"For a new session, name the orchestration role it does (worker, review, design, fastHelper): Momo spreads that role's opens across the models set for it in Settings › Orchestration. Leave model out for worker (throwaway included). A role with no models set (follow the current chat model) runs on your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, …), which bypass the pools. A narrow, mechanical implementation: task.",
+			"For a new session, name the orchestration role it does (worker, review, design, fastHelper): Momo spreads that role's opens across the models set for it in Settings › Orchestration. Leave model out for worker (throwaway included). A role with no models set (follow the current chat model) runs on your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, …), which bypass the pools. Never write a provider/id or model id here yourself, however long the conversation: only when the owner asked for that exact model. A narrow, mechanical implementation: task.",
 	},
 	mode: {
 		type: "string",
