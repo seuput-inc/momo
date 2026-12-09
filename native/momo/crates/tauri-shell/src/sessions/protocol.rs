@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::node_host;
+use crate::native_sink;
 
 #[path = "protocol_credit.rs"]
 mod credit;
@@ -109,7 +109,7 @@ struct PendingRequest(u64);
 impl Drop for PendingRequest {
     fn drop(&mut self) {
         if self.0 != 0 {
-            node_host::cancel_request(self.0);
+            native_sink::cancel_request(self.0);
         }
     }
 }
@@ -167,7 +167,7 @@ impl Drop for Chunk {
             .expect("protocol credit")
             .consumed(bytes, 1)
             .expect("each native chunk consumed once");
-        crate::node_host::emit(
+        crate::native_sink::emit(
             "protocol.ack",
             json!({"streamId":self.id,"bytes":bytes,"chunks":1}),
         );
@@ -194,7 +194,7 @@ impl Drop for Body {
     fn drop(&mut self) {
         let active = STREAMS.lock().expect("protocol streams").remove(&self.id);
         if active.is_some() && !self.ended.swap(true, Ordering::AcqRel) {
-            crate::node_host::emit("protocol.cancel", json!({"streamId":self.id}));
+            crate::native_sink::emit("protocol.cancel", json!({"streamId":self.id}));
         }
     }
 }
@@ -272,7 +272,7 @@ pub async fn open(request: Request) -> Result<Response, String> {
         "url":request.url,"method":request.method,"headers":request.headers,"hasBody":has_body,
         "window":{"bytes":credit::WINDOW_BYTES,"chunks":credit::WINDOW_CHUNKS,"chunkBytes":credit::CHUNK_BYTES}});
     let (tx, rx) = oneshot::channel();
-    let request_id = node_host::request(
+    let request_id = native_sink::request(
         "protocol.request",
         params,
         has_body.then_some(request.body.as_slice()),
@@ -287,7 +287,7 @@ pub async fn open(request: Request) -> Result<Response, String> {
                         .expect("protocol streams")
                         .contains_key(&stream_id)
                 {
-                    crate::node_host::emit("protocol.cancel", json!({"streamId":stream_id}));
+                    crate::native_sink::emit("protocol.cancel", json!({"streamId":stream_id}));
                 }
                 response
             });
@@ -350,7 +350,7 @@ pub fn event(name: &str, params: &Value, bytes: Option<Vec<u8>>) -> bool {
             let stream = streams.remove(&id).expect("admitted protocol stream");
             stream.ended.store(true, Ordering::Release);
             *stream.error.lock().expect("protocol error") = Some(error.into());
-            crate::node_host::emit("protocol.cancel", json!({"streamId":id}));
+            crate::native_sink::emit("protocol.cancel", json!({"streamId":id}));
         }
     }
     true
