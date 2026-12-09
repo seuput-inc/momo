@@ -184,11 +184,35 @@ Var pid
       ${IfNot} ${Silent}
         !insertmacro ompUserDataDir
         !insertmacro ompReadText "$ompUserData\setup-banner-dir.txt"
-        StrLen $R4 "$TEMP\ns"
-        StrCpy $R3 $R7 $R4
+        ; One %TEMP% has two spellings, the 8.3 one (`C:\Users\RUNNER~1\…`, $TEMP's when the TEMP variable is spelled so)
+        ; and the long one, so each path is compared in its long spelling: a record written in the other spelling (another
+        ; launch's environment) still names a folder under $TEMP\ns. $R4 is $TEMP, $R5 $PLUGINSDIR and $R3 the record, each
+        ; long when the system can tell (an existing folder), else as written.
+        StrCpy $R4 $TEMP
+        System::Call 'kernel32::GetLongPathName(t "$TEMP", t .R4, i ${NSIS_MAX_STRLEN}) i .R6'
+        ${if} $R6 == 0
+        ${orIf} $R4 == ""
+          StrCpy $R4 $TEMP
+        ${endIf}
+        StrCpy $R5 $PLUGINSDIR
+        System::Call 'kernel32::GetLongPathName(t "$PLUGINSDIR", t .R5, i ${NSIS_MAX_STRLEN}) i .R6'
+        ${if} $R6 == 0
+        ${orIf} $R5 == ""
+          StrCpy $R5 $PLUGINSDIR
+        ${endIf}
+        StrCpy $R3 $R7
         ${if} $R7 != ""
-        ${andIf} $R7 != $PLUGINSDIR
-        ${andIf} $R3 == "$TEMP\ns"
+          System::Call 'kernel32::GetLongPathName(t R7, t .R3, i ${NSIS_MAX_STRLEN}) i .R6'
+          ${if} $R6 == 0
+          ${orIf} $R3 == ""
+            StrCpy $R3 $R7
+          ${endIf}
+        ${endIf}
+        StrLen $R2 "$R4\ns"
+        StrCpy $R1 $R3 $R2
+        ${if} $R7 != ""
+        ${andIf} $R3 != $R5
+        ${andIf} $R1 == "$R4\ns"
         ${andIf} ${FileExists} "$R7\SpiderBanner.dll"
           StrCpy $R2 0
           FindFirst $R0 $R1 "$R7\*.*"
