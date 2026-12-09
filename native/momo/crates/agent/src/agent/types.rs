@@ -520,16 +520,6 @@ impl ApprovalMode {
     }
 }
 
-/// Loopback or external MCP server passed into an agent session (such as core `mcp_hub`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpEndpointSpec {
-    pub name: String,
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bearer_token: Option<String>,
-}
-
 /// Endpoint configuration used when launching a [`BackendKind::DirectApi`] session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -698,8 +688,11 @@ pub struct SessionSpec {
     /// `false` under `always-ask` and `ReadOnly`.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub allow_session_grants: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp_endpoints: Vec<McpEndpointSpec>,
+    /// Where a hosted session finds the MCP servers the person installed and signed in to in omp
+    /// (`agent::user_mcp`), which Claude Code, Codex and Antigravity get beside Momo's own. Only the local sidecar
+    /// sets it: a wire request never names a folder the core would read credentials from.
+    #[serde(skip)]
+    pub user_mcp: Option<crate::agent::user_mcp::UserMcpSource>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -744,7 +737,7 @@ impl SessionSpec {
             resume: None,
             approval_mode: ApprovalMode::Ask,
             allow_session_grants: true,
-            mcp_endpoints: Vec::new(),
+            user_mcp: None,
             env: BTreeMap::new(),
             isolated_env: BTreeMap::new(),
             extra_args: Vec::new(),
