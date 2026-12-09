@@ -40,7 +40,7 @@ use super::detect::{
     CliCommandSpec, build_tokio_command, finish_cli_child, spawn_bounded_stderr, spawn_cli_child,
 };
 use super::shared_server::{
-    LeaseQueue, account_revision, register_drain_hook, sanitize_shared_env,
+    LeaseQueue, Lifecycle, PooledServer, SharedPool, account_revision, sanitize_shared_env,
     session_lease_fingerprint,
 };
 use crate::agent::parsers::codex_stream::{CodexServerRequest, codex_request_key};
@@ -137,14 +137,6 @@ struct CodexRoutes {
     by_server_req: HashMap<String, HeldServerReq>,
 }
 
-struct ServerLifecycle {
-    active_leases: usize,
-    idle_epoch: u64,
-    draining: bool,
-    dead: bool,
-    shutdown_tx: Option<oneshot::Sender<()>>,
-}
-
 /// One shared `codex app-server` process serving 0..N concurrent leased threads.
 pub struct CodexSharedServer {
     server_id: u64,
@@ -155,11 +147,41 @@ pub struct CodexSharedServer {
     stdin_tx: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     rpc_waiters: StdMutex<HashMap<u64, oneshot::Sender<Result<Value, AgentError>>>>,
     routes: StdMutex<CodexRoutes>,
-    lifecycle: StdMutex<ServerLifecycle>,
+    lifecycle: StdMutex<Lifecycle>,
     init_tx: watch::Sender<InitState>,
     init_rx: watch::Receiver<InitState>,
     exited_tx: watch::Sender<bool>,
     exited_rx: watch::Receiver<bool>,
+}
+
+impl PooledServer for CodexSharedServer {
+    type Key = CodexServerKey;
+    type Io = CodexAppServerIo;
+    fn account_of(key: &Self::Key) -> Option<&str> {
+        key.account_id.as_deref()
+    }
+    fn key(&self) -> &Self::Key {
+        &self.key
+    }
+    fn id(&self) -> u64 {
+        self.server_id
+    }
+    fn lifecycle(&self) -> &StdMutex<Lifecycle> {
+        &self.lifecycle
+    }
+    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>> {
+        &self.stdin_tx
+    }
+    fn exited(&self) -> &watch::Receiver<bool> {
+        &self.exited_rx
+    }
+    fn initializing(&self) -> bool {
+        matches!(*self.init_rx.borrow(), InitState::Pending)
+    }
+    fn fail_init(&self, err: AgentError) {
+        let _ = self.init_tx.send(InitState::Failed(err));
+        let _ = self.exited_tx.send(true);
+    }
 }
 
 impl CodexSharedServer {
@@ -175,13 +197,7 @@ impl CodexSharedServer {
             stdin_tx: StdMutex::new(None),
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(CodexRoutes::default()),
-            lifecycle: StdMutex::new(ServerLifecycle {
-                active_leases: 1,
-                idle_epoch: 0,
-                draining: false,
-                dead: false,
-                shutdown_tx: None,
-            }),
+            lifecycle: Lifecycle::new(),
             init_tx,
             init_rx,
             exited_tx,
@@ -199,60 +215,6 @@ impl CodexSharedServer {
 
     pub fn next_id(&self) -> u64 {
         self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    pub fn is_alive(&self) -> bool {
-        let lc = self.lifecycle.relock();
-        !lc.dead
-            && self
-                .stdin_tx
-                .relock()
-                .as_ref()
-                .is_some_and(|tx| !tx.is_closed())
-    }
-
-    fn try_add_lease(&self) -> bool {
-        let mut lc = self.lifecycle.relock();
-        if lc.dead || lc.draining {
-            return false;
-        }
-        lc.active_leases += 1;
-        lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-        true
-    }
-
-    fn active_leases(&self) -> usize {
-        self.lifecycle.relock().active_leases
-    }
-
-    fn mark_draining(&self) -> bool {
-        let mut lc = self.lifecycle.relock();
-        lc.draining = true;
-        lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-        lc.active_leases == 0
-    }
-
-    fn initiate_shutdown(&self) {
-        let shutdown_tx = {
-            let mut lc = self.lifecycle.relock();
-            lc.dead = true;
-            lc.draining = true;
-            lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-            lc.shutdown_tx.take()
-        };
-        self.stdin_tx.relock().take();
-        if let Some(tx) = shutdown_tx {
-            let _ = tx.send(());
-        }
-    }
-
-    async fn wait_exited(&self) {
-        let mut rx = self.exited_rx.clone();
-        while !*rx.borrow() {
-            if rx.changed().await.is_err() {
-                break;
-            }
-        }
     }
 
     async fn wait_initialized(&self) -> Result<(), AgentError> {
@@ -517,13 +479,7 @@ impl CodexSharedServer {
                 },
             };
 
-            {
-                let mut lc = server.lifecycle.relock();
-                lc.dead = true;
-                lc.draining = true;
-                lc.shutdown_tx = None;
-            }
-            server.stdin_tx.relock().take();
+            server.mark_exited();
 
             if let Some(pool) = pool.upgrade() {
                 pool.evict_server(server.server_id);
@@ -893,11 +849,7 @@ impl CodexServerLease {
     /// Marks the underlying server as draining (retires it from the pool's active slot while
     /// allowing any sibling leases to finish cleanly).
     pub fn drain_server(&self) {
-        if let Some(pool) = self.pool.upgrade() {
-            pool.drain_server(&self.server);
-        } else if self.server.mark_draining() {
-            self.server.initiate_shutdown();
-        }
+        SharedPool::drain_lease(&self.pool, &self.server);
     }
 
     /// Releases this lease without disturbing sibling sessions on the same server.
@@ -906,18 +858,7 @@ impl CodexServerLease {
             return false;
         }
         self.server.unregister_lease(self.lease_id);
-        if let Some(pool) = self.pool.upgrade() {
-            pool.release_server_lease(&self.server)
-        } else {
-            let mut lc = self.server.lifecycle.relock();
-            lc.active_leases = lc.active_leases.saturating_sub(1);
-            let should_shutdown = lc.active_leases == 0;
-            drop(lc);
-            if should_shutdown {
-                self.server.initiate_shutdown();
-            }
-            should_shutdown
-        }
+        SharedPool::release_lease(&self.pool, &self.server)
     }
 
     /// Releases this lease and, if the underlying server immediately began shutting down (e.g. it
@@ -935,41 +876,12 @@ impl Drop for CodexServerLease {
     }
 }
 
-#[derive(Default)]
-struct CodexPoolState {
-    active: HashMap<CodexServerKey, Arc<CodexSharedServer>>,
-    draining: Vec<Arc<CodexSharedServer>>,
-}
-
 /// Process pool multiplexing `codex app-server` instances across sessions/workers.
-pub struct CodexSharedServerPool {
-    io: CodexAppServerIo,
-    idle_timeout: Duration,
-    revision: AtomicU64,
-    state: StdMutex<CodexPoolState>,
-}
+pub type CodexSharedServerPool = SharedPool<CodexSharedServer>;
 
-impl CodexSharedServerPool {
+impl SharedPool<CodexSharedServer> {
     pub fn new(io: CodexAppServerIo, idle_timeout: Duration) -> Arc<Self> {
-        let pool = Arc::new(Self {
-            io,
-            idle_timeout,
-            revision: AtomicU64::new(0),
-            state: StdMutex::new(CodexPoolState::default()),
-        });
-        let weak = Arc::downgrade(&pool);
-        register_drain_hook(move |account_id| {
-            let Some(pool) = weak.upgrade() else {
-                return false;
-            };
-            pool.drain_account(account_id);
-            true
-        });
-        pool
-    }
-
-    pub fn pool_revision(&self) -> u64 {
-        self.revision.load(Ordering::SeqCst)
+        Self::create(io, idle_timeout)
     }
 
     /// Acquires a lease on a live shared `codex app-server` matching `key`, spawning and
@@ -979,28 +891,8 @@ impl CodexSharedServerPool {
         key: CodexServerKey,
         cli_version: Option<String>,
     ) -> Result<Arc<CodexServerLease>, AgentError> {
-        let (server, is_creator) = {
-            let mut state = self.state.relock();
-            if let Some(existing) = state.active.get(&key).cloned() {
-                if existing.try_add_lease() {
-                    (existing, false)
-                } else {
-                    state.active.remove(&key);
-                    if existing.active_leases() > 0 {
-                        state.draining.push(existing);
-                    } else {
-                        existing.initiate_shutdown();
-                    }
-                    let created = CodexSharedServer::new(key.clone(), cli_version);
-                    state.active.insert(key, Arc::clone(&created));
-                    (created, true)
-                }
-            } else {
-                let created = CodexSharedServer::new(key.clone(), cli_version);
-                state.active.insert(key, Arc::clone(&created));
-                (created, true)
-            }
-        };
+        let (server, is_creator) =
+            self.checkout(key, |key| CodexSharedServer::new(key, cli_version));
 
         let lease_id = NEXT_LEASE_ID.fetch_add(1, Ordering::Relaxed);
         let queue = LeaseQueue::new();
@@ -1014,24 +906,14 @@ impl CodexSharedServerPool {
         });
 
         if is_creator {
-            if let Err(err) = server.open_stream(&self.io, Arc::downgrade(self)) {
-                let _ = server.init_tx.send(InitState::Failed(err.clone()));
-                let _ = server.exited_tx.send(true);
-                self.evict_server(server.server_id());
-                server.initiate_shutdown();
+            let opened = server.open_stream(&self.io, Arc::downgrade(self));
+            let launched = self.launch(&server, opened, |server| async move {
+                server.run_initialize().await
+            });
+            if let Err(err) = launched {
                 let _ = lease.release();
                 return Err(err);
             }
-            let init_server = Arc::clone(&server);
-            let init_pool = Arc::downgrade(self);
-            tokio::spawn(async move {
-                if init_server.run_initialize().await.is_err() {
-                    if let Some(pool) = init_pool.upgrade() {
-                        pool.evict_server(init_server.server_id());
-                    }
-                    init_server.initiate_shutdown();
-                }
-            });
         }
 
         // Cancel-safe: if this future is dropped (e.g. via `tokio::select!`) while waiting for
@@ -1043,164 +925,5 @@ impl CodexSharedServerPool {
         }
 
         Ok(lease)
-    }
-
-    fn release_server_lease(self: &Arc<Self>, server: &Arc<CodexSharedServer>) -> bool {
-        let still_initializing = matches!(*server.init_rx.borrow(), InitState::Pending);
-        let (shut_down_now, idle_arm) = {
-            let mut lc = server.lifecycle.relock();
-            lc.active_leases = lc.active_leases.saturating_sub(1);
-            if lc.active_leases > 0 {
-                (false, None)
-            } else if lc.draining || lc.dead || still_initializing || self.idle_timeout.is_zero() {
-                lc.draining = true;
-                lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-                (true, None)
-            } else {
-                lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
-                (false, Some(lc.idle_epoch))
-            }
-        };
-
-        if shut_down_now {
-            self.evict_server(server.server_id());
-            server.initiate_shutdown();
-            return true;
-        }
-
-        if let Some(expected_epoch) = idle_arm {
-            let pool_weak = Arc::downgrade(self);
-            let server_weak = Arc::downgrade(server);
-            let delay = self.idle_timeout;
-            tokio::spawn(async move {
-                tokio::time::sleep(delay).await;
-                let Some(server) = server_weak.upgrade() else {
-                    return;
-                };
-                let should_stop = {
-                    let mut lc = server.lifecycle.relock();
-                    if lc.active_leases == 0 && lc.idle_epoch == expected_epoch && !lc.dead {
-                        lc.draining = true;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if should_stop {
-                    if let Some(pool) = pool_weak.upgrade() {
-                        pool.evict_server(server.server_id());
-                    }
-                    server.initiate_shutdown();
-                }
-            });
-        }
-        false
-    }
-
-    pub fn drain_server(&self, server: &Arc<CodexSharedServer>) {
-        let shut_down_now = {
-            let mut state = self.state.relock();
-            if state
-                .active
-                .get(&server.key)
-                .is_some_and(|s| s.server_id() == server.server_id())
-            {
-                state.active.remove(&server.key);
-            }
-            let immediate = server.mark_draining();
-            if !immediate
-                && !state
-                    .draining
-                    .iter()
-                    .any(|s| s.server_id() == server.server_id())
-            {
-                state.draining.push(Arc::clone(server));
-            }
-            immediate
-        };
-        if shut_down_now {
-            self.evict_server(server.server_id());
-            server.initiate_shutdown();
-        }
-    }
-
-    /// Marks every active server bound to `account_id` as draining; idle ones shut down at once.
-    pub fn drain_account(&self, account_id: &str) {
-        let to_shutdown: Vec<Arc<CodexSharedServer>> = {
-            let mut state = self.state.relock();
-            let matching_keys: Vec<CodexServerKey> = state
-                .active
-                .keys()
-                .filter(|k| k.account_id.as_deref() == Some(account_id))
-                .cloned()
-                .collect();
-            let mut immediate = Vec::new();
-            for key in matching_keys {
-                if let Some(server) = state.active.remove(&key) {
-                    if server.mark_draining() {
-                        immediate.push(server);
-                    } else {
-                        state.draining.push(server);
-                    }
-                }
-            }
-            immediate
-        };
-        for server in to_shutdown {
-            server.initiate_shutdown();
-        }
-    }
-
-    /// Bumps the pool's revision and drains all active servers (idle ones shut down at once;
-    /// active leases finish cleanly).
-    pub fn bump_revision_and_drain_all(&self) -> u64 {
-        let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        let to_shutdown: Vec<Arc<CodexSharedServer>> = {
-            let mut state = self.state.relock();
-            let drained: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
-            let mut immediate = Vec::new();
-            for server in drained {
-                if server.mark_draining() {
-                    immediate.push(server);
-                } else {
-                    state.draining.push(server);
-                }
-            }
-            immediate
-        };
-        for server in to_shutdown {
-            server.initiate_shutdown();
-        }
-        next
-    }
-
-    fn evict_server(&self, server_id: u64) {
-        let mut state = self.state.relock();
-        state.active.retain(|_, s| s.server_id() != server_id);
-        state.draining.retain(|s| s.server_id() != server_id);
-    }
-
-    fn shutdown_all(&self) {
-        let servers: Vec<Arc<CodexSharedServer>> = {
-            let mut state = self.state.relock();
-            let mut all: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
-            all.append(&mut state.draining);
-            all
-        };
-        for server in servers {
-            server.initiate_shutdown();
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn stats(&self) -> (usize, usize) {
-        let state = self.state.relock();
-        (state.active.len(), state.draining.len())
-    }
-}
-
-impl Drop for CodexSharedServerPool {
-    fn drop(&mut self) {
-        self.shutdown_all();
     }
 }

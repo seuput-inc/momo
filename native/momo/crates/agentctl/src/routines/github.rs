@@ -36,21 +36,8 @@ pub const LOW_RATE_LIMIT_REMAINING: u64 = 100;
 /// `TypeError` named the bundle's minified variable, so its words were never stable.
 const ANOTHER_TYPE: &str = "GitHub's answer has a field of another type";
 const NOT_A_LIST: &str = "GitHub's answer was not a list";
-/// `Object.prototype`'s own names: `kind in READERS` was true for each, so the TypeScript kept a mark's ids under them.
-const PROTOTYPE_NAMES: [&str; 12] = [
-    "constructor",
-    "__defineGetter__",
-    "__defineSetter__",
-    "hasOwnProperty",
-    "__lookupGetter__",
-    "__lookupSetter__",
-    "isPrototypeOf",
-    "propertyIsEnumerable",
-    "toString",
-    "valueOf",
-    "__proto__",
-    "toLocaleString",
-];
+// `Object.prototype`'s own names: `kind in READERS` was true for each, so the TypeScript kept a mark's ids under them.
+use super::files::PROTOTYPE_NAMES;
 
 /// One event kind a GitHub trigger follows. The kinds after Orca's GitHub triggers (FX1,
 /// `shared/automation-event-triggers.ts:16-48`) that a `gh api` poll can see: a PR merged or closed unmerged, an

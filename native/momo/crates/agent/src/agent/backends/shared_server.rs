@@ -13,11 +13,15 @@
 
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::Hash;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+
+use crate::agent::types::AgentError;
 
 /// Default grace period a shared CLI server stays warm after its last active lease is released
 /// before shutting down automatically.
@@ -267,6 +271,410 @@ pub async fn evict_idle_for_profile_dir(profile_dir: &Path) {
             }
         })
         .await;
+    }
+}
+
+/// Lease accounting of one pooled shared server.
+pub struct Lifecycle {
+    pub(super) active_leases: usize,
+    pub(super) idle_epoch: u64,
+    pub(super) draining: bool,
+    pub(super) dead: bool,
+    pub(super) shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+impl Lifecycle {
+    /// A server born with its creator's lease.
+    pub(super) fn new() -> StdMutex<Self> {
+        StdMutex::new(Self {
+            active_leases: 1,
+            idle_epoch: 0,
+            draining: false,
+            dead: false,
+            shutdown_tx: None,
+        })
+    }
+
+    fn bump(&mut self) {
+        self.idle_epoch = self.idle_epoch.wrapping_add(1);
+    }
+}
+
+/// One multiplexed CLI process a [`SharedPool`] hands out leases on (`codex app-server`, `agy acp`).
+pub trait PooledServer: Send + Sync + Sized + 'static {
+    type Key: Eq + Hash + Clone + Send + Sync + 'static;
+    /// What the pool keeps for opening new servers.
+    type Io: Send + Sync + 'static;
+    /// The account a server's credentials belong to.
+    fn account_of(key: &Self::Key) -> Option<&str>;
+    fn key(&self) -> &Self::Key;
+    fn id(&self) -> u64;
+    fn lifecycle(&self) -> &StdMutex<Lifecycle>;
+    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>>;
+    fn exited(&self) -> &watch::Receiver<bool>;
+    /// The `initialize` handshake has not settled yet.
+    fn initializing(&self) -> bool;
+    /// Fails every waiter on the handshake and reports the process gone.
+    fn fail_init(&self, err: AgentError);
+
+    fn is_alive(&self) -> bool {
+        let lc = self.lifecycle().relock();
+        !lc.dead
+            && self
+                .stdin()
+                .relock()
+                .as_ref()
+                .is_some_and(|tx| !tx.is_closed())
+    }
+
+    fn try_add_lease(&self) -> bool {
+        let mut lc = self.lifecycle().relock();
+        if lc.dead || lc.draining {
+            return false;
+        }
+        lc.active_leases += 1;
+        lc.bump();
+        true
+    }
+
+    fn active_leases(&self) -> usize {
+        self.lifecycle().relock().active_leases
+    }
+
+    /// Retires the server; `true` when no lease holds it, so it can stop now.
+    fn mark_draining(&self) -> bool {
+        let mut lc = self.lifecycle().relock();
+        lc.draining = true;
+        lc.bump();
+        lc.active_leases == 0
+    }
+
+    fn initiate_shutdown(&self) {
+        let shutdown_tx = {
+            let mut lc = self.lifecycle().relock();
+            lc.dead = true;
+            lc.draining = true;
+            lc.bump();
+            lc.shutdown_tx.take()
+        };
+        self.stdin().relock().take();
+        if let Some(tx) = shutdown_tx {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Records that the process ended on its own.
+    fn mark_exited(&self) {
+        {
+            let mut lc = self.lifecycle().relock();
+            lc.dead = true;
+            lc.draining = true;
+            lc.shutdown_tx = None;
+        }
+        self.stdin().relock().take();
+    }
+
+    fn wait_exited(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut rx = self.exited().clone();
+        async move {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+struct PoolState<S: PooledServer> {
+    active: HashMap<S::Key, Arc<S>>,
+    draining: Vec<Arc<S>>,
+}
+
+/// Process pool multiplexing shared CLI servers across sessions and workers.
+pub struct SharedPool<S: PooledServer> {
+    pub(super) io: S::Io,
+    idle_timeout: Duration,
+    revision: AtomicU64,
+    state: StdMutex<PoolState<S>>,
+}
+
+impl<S: PooledServer> SharedPool<S> {
+    /// A pool that drains an account's servers whenever its credentials change.
+    pub(super) fn create(io: S::Io, idle_timeout: Duration) -> Arc<Self> {
+        let pool = Arc::new(Self {
+            io,
+            idle_timeout,
+            revision: AtomicU64::new(0),
+            state: StdMutex::new(PoolState {
+                active: HashMap::new(),
+                draining: Vec::new(),
+            }),
+        });
+        let weak = Arc::downgrade(&pool);
+        register_drain_hook(move |account_id| {
+            let Some(pool) = weak.upgrade() else {
+                return false;
+            };
+            pool.drain_account(account_id);
+            true
+        });
+        pool
+    }
+
+    pub fn pool_revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Leases the live server for `key`, or places a new one from `create` (`true`: the caller opens it).
+    pub(super) fn checkout(
+        &self,
+        key: S::Key,
+        create: impl FnOnce(S::Key) -> Arc<S>,
+    ) -> (Arc<S>, bool) {
+        let mut state = self.state.relock();
+        if let Some(existing) = state.active.get(&key).cloned() {
+            if existing.try_add_lease() {
+                return (existing, false);
+            }
+            state.active.remove(&key);
+            if existing.active_leases() > 0 {
+                state.draining.push(existing);
+            } else {
+                existing.initiate_shutdown();
+            }
+        }
+        let created = create(key.clone());
+        state.active.insert(key, Arc::clone(&created));
+        (created, true)
+    }
+
+    /// Runs `initialize` on a server just opened (`opened`), retiring it when either fails.
+    pub(super) fn launch<F>(
+        self: &Arc<Self>,
+        server: &Arc<S>,
+        opened: Result<(), AgentError>,
+        initialize: impl FnOnce(Arc<S>) -> F,
+    ) -> Result<(), AgentError>
+    where
+        F: Future<Output = Result<(), AgentError>> + Send + 'static,
+    {
+        if let Err(err) = opened {
+            server.fail_init(err.clone());
+            self.retire(server);
+            return Err(err);
+        }
+        let init = initialize(Arc::clone(server));
+        let init_server = Arc::clone(server);
+        let init_pool = Arc::downgrade(self);
+        tokio::spawn(async move {
+            if init.await.is_err() {
+                if let Some(pool) = init_pool.upgrade() {
+                    pool.evict_server(init_server.id());
+                }
+                init_server.initiate_shutdown();
+            }
+        });
+        Ok(())
+    }
+
+    fn retire(&self, server: &S) {
+        self.evict_server(server.id());
+        server.initiate_shutdown();
+    }
+
+    /// Gives back one lease on `server`; `true` when that made it shut down now.
+    pub(super) fn release_server_lease(self: &Arc<Self>, server: &Arc<S>) -> bool {
+        let still_initializing = server.initializing();
+        let (shut_down_now, idle_arm) = {
+            let mut lc = server.lifecycle().relock();
+            lc.active_leases = lc.active_leases.saturating_sub(1);
+            if lc.active_leases > 0 {
+                (false, None)
+            } else if lc.draining || lc.dead || still_initializing || self.idle_timeout.is_zero() {
+                lc.draining = true;
+                lc.bump();
+                (true, None)
+            } else {
+                lc.bump();
+                (false, Some(lc.idle_epoch))
+            }
+        };
+
+        if shut_down_now {
+            self.retire(server);
+            return true;
+        }
+
+        if let Some(expected_epoch) = idle_arm {
+            let pool_weak = Arc::downgrade(self);
+            let server_weak = Arc::downgrade(server);
+            let delay = self.idle_timeout;
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let Some(server) = server_weak.upgrade() else {
+                    return;
+                };
+                let should_stop = {
+                    let mut lc = server.lifecycle().relock();
+                    if lc.active_leases == 0 && lc.idle_epoch == expected_epoch && !lc.dead {
+                        lc.draining = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_stop {
+                    if let Some(pool) = pool_weak.upgrade() {
+                        pool.evict_server(server.id());
+                    }
+                    server.initiate_shutdown();
+                }
+            });
+        }
+        false
+    }
+
+    /// Gives back a lease of `pool` (or of a server whose pool is gone); `true` when the server shut down now.
+    pub(super) fn release_lease(pool: &Weak<Self>, server: &Arc<S>) -> bool {
+        if let Some(pool) = pool.upgrade() {
+            return pool.release_server_lease(server);
+        }
+        let mut lc = server.lifecycle().relock();
+        lc.active_leases = lc.active_leases.saturating_sub(1);
+        let should_shutdown = lc.active_leases == 0;
+        drop(lc);
+        if should_shutdown {
+            server.initiate_shutdown();
+        }
+        should_shutdown
+    }
+
+    /// Retires `server` from `pool` (or alone when the pool is gone); idle, it stops at once.
+    pub(super) fn drain_lease(pool: &Weak<Self>, server: &Arc<S>) {
+        if let Some(pool) = pool.upgrade() {
+            pool.drain_server(server);
+        } else if server.mark_draining() {
+            server.initiate_shutdown();
+        }
+    }
+
+    pub fn drain_server(&self, server: &Arc<S>) {
+        let shut_down_now = {
+            let mut state = self.state.relock();
+            if state
+                .active
+                .get(server.key())
+                .is_some_and(|s| s.id() == server.id())
+            {
+                state.active.remove(server.key());
+            }
+            let immediate = server.mark_draining();
+            if !immediate && !state.draining.iter().any(|s| s.id() == server.id()) {
+                state.draining.push(Arc::clone(server));
+            }
+            immediate
+        };
+        if shut_down_now {
+            self.retire(server);
+        }
+    }
+
+    /// Retires every active server whose key matches; idle ones shut down at once.
+    fn drain_where(&self, matches: impl Fn(&S::Key) -> bool) {
+        let to_shutdown: Vec<Arc<S>> = {
+            let mut state = self.state.relock();
+            let matching: Vec<S::Key> = state
+                .active
+                .keys()
+                .filter(|k| matches(k))
+                .cloned()
+                .collect();
+            let mut immediate = Vec::new();
+            for key in matching {
+                if let Some(server) = state.active.remove(&key) {
+                    if server.mark_draining() {
+                        immediate.push(server);
+                    } else {
+                        state.draining.push(server);
+                    }
+                }
+            }
+            immediate
+        };
+        for server in to_shutdown {
+            server.initiate_shutdown();
+        }
+    }
+
+    /// Marks every active server bound to `account_id` as draining; idle ones shut down at once.
+    pub fn drain_account(&self, account_id: &str) {
+        self.drain_where(|k| S::account_of(k) == Some(account_id));
+    }
+
+    /// Shuts down at once the idle (0-lease) servers whose key matches and returns their exit watches.
+    pub(super) fn evict_idle_where(
+        &self,
+        matches: impl Fn(&S::Key) -> bool,
+    ) -> Vec<watch::Receiver<bool>> {
+        let to_shutdown: Vec<Arc<S>> = {
+            let mut state = self.state.relock();
+            let idle: Vec<S::Key> = state
+                .active
+                .iter()
+                .filter(|(k, s)| matches(k) && s.active_leases() == 0)
+                .map(|(k, _)| k.clone())
+                .collect();
+            idle.iter()
+                .filter_map(|key| state.active.remove(key))
+                .inspect(|server| {
+                    let _ = server.mark_draining();
+                })
+                .collect()
+        };
+        to_shutdown
+            .into_iter()
+            .map(|server| {
+                let exited = server.exited().clone();
+                server.initiate_shutdown();
+                exited
+            })
+            .collect()
+    }
+
+    /// Bumps the pool's revision and drains all active servers (idle ones shut down at once;
+    /// active leases finish cleanly).
+    pub fn bump_revision_and_drain_all(&self) -> u64 {
+        let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        self.drain_where(|_| true);
+        next
+    }
+
+    pub(super) fn evict_server(&self, server_id: u64) {
+        let mut state = self.state.relock();
+        state.active.retain(|_, s| s.id() != server_id);
+        state.draining.retain(|s| s.id() != server_id);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub fn stats(&self) -> (usize, usize) {
+        let state = self.state.relock();
+        (state.active.len(), state.draining.len())
+    }
+}
+
+impl<S: PooledServer> Drop for SharedPool<S> {
+    fn drop(&mut self) {
+        let servers: Vec<Arc<S>> = {
+            let mut state = self.state.relock();
+            let mut all: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
+            all.append(&mut state.draining);
+            all
+        };
+        for server in servers {
+            server.initiate_shutdown();
+        }
     }
 }
 
