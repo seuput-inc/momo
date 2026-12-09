@@ -3119,7 +3119,6 @@ const appStartup = app.whenReady().then(async () => {
 		accountsBridge,
 		onAccountsChanged: syncOmpServices,
 		workerBackend: route => freshWorkerBackend(backendSelection, route),
-		openPageExternal,
 		removeFromComputer,
 		admitNotification,
 		fileEditReports,
