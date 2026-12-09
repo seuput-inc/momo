@@ -767,15 +767,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		coreBrowsingHistory(app.getPath("userData")),
 		previewProfileHost(),
 	);
-	// `preview:open-file` and `preview:host-port` route directly from tauri-shell to momo-core (`browsing.rs`).
+	// `preview:open-file` and `preview:host-port` route directly from tauri-shell to momo-core (`browsing.rs`), which
+	// checks their arguments (`[tabId, file]` strings, `[tabId, port]` with a port in 1–65535) before asking here.
 	bindCorePort("preview.ipcPort", {
 		// A person's "Open in Preview" on a page or picture of the Files viewer (Orca's workspace document preview,
 		// `browser-pane/workspace-doc/**`): the file becomes a visual of the tab, in the same confined visual session as
 		// the agent's `gui_visualize`, and the tab's window shows it.
 		openFile: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const [tabId, file] = call.args ?? [];
-			if (typeof tabId !== "string" || typeof file !== "string" || !caller.win) throw new Error("Invalid file");
+			const [tabId, file] = call.args as [string, string];
+			if (!caller.win) throw new Error("Invalid file");
 			const target = deps.sidecarPool.tabTarget(caller.win, tabId);
 			const sidecar = target && !target.device ? deps.sidecarPool.sidecarOf(target.tabId) : null;
 			if (!target || !sidecar) throw new Error("Only a tab on this computer shows its files in the Preview");
@@ -786,12 +787,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// whose connections the host dials only to a port the tab's own processes listen on (remote/port-tunnels.ts).
 		hostPort: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const [tabId, port] = call.args ?? [];
-			if (typeof tabId !== "string" || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65_535)
-				throw new Error("Invalid port");
+			const [tabId, port] = call.args as [string, number];
 			const target = caller.win ? deps.sidecarPool.tabTarget(caller.win, tabId) : null;
 			if (!target?.device) throw new Error("Only a tab on a paired computer needs its server brought here");
-			return deps.remoteDevices.hostPort(target.device, target.tabId, port as number);
+			return deps.remoteDevices.hostPort(target.device, target.tabId, port);
 		},
 	});
 	/** The paired host a window's running benchmark is on, so closing the window stops it there. */

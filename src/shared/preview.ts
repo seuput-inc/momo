@@ -9,7 +9,7 @@ export const PREVIEW_PAGE = "preview:page";
 export const PREVIEW_VISUALS = "preview:visuals";
 /** Main → renderer: the agent showed (or updated) a visual for a tab (`PreviewVisualEvent`). */
 export const PREVIEW_VISUAL = "preview:visual";
-/** Renderer → main: the Preview's browsing history on this computer (core `previewHistory.*`). */
+/** Renderer → main: the Preview's browsing history on this computer (served by the core, `browsing.rs` `ipc_history`). */
 export const PREVIEW_HISTORY = "preview:history";
 /** Renderer → main: show a file of a tab's folder (an .html or .svg page) in the Preview as a visual of that tab. */
 export const PREVIEW_OPEN_FILE = "preview:open-file";
