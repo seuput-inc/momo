@@ -10,6 +10,9 @@ use tokio::sync::oneshot;
 
 const PRE_READY_LIMIT: usize = 4096;
 const DISK_FULL: &str = "disk-full:state";
+/// The channels the core pushes to every desktop window (`momo_base::ipc::pages`), each once main's `broadcast`:
+/// `vms:changed` (`crates/services/src/vms/ipc.rs`).
+const CORE_BROADCASTS: &[&str] = &["vms:changed"];
 type Submitted = oneshot::Sender<Result<(), WireError>>;
 
 #[derive(Serialize)]
@@ -223,6 +226,29 @@ pub(super) fn disk_full_state(data: Value) {
         log::log("diskFull.invalid", json!({}));
         return;
     };
+    to_every_document(DISK_FULL, &args);
+}
+
+/// `channel` and its one argument of the core's `pages.broadcast {channel, data}`, for a channel it may send.
+fn core_broadcast_args(data: &Value) -> Option<(&'static str, [Value; 1])> {
+    let channel = data["channel"].as_str()?;
+    let channel = CORE_BROADCASTS.iter().find(|known| **known == channel)?;
+    Some((channel, [data.get("data").cloned().unwrap_or(Value::Null)]))
+}
+
+/// The core's `pages.broadcast` (`core_ipc`): into every live app document's outbox, as main's `broadcast` sent it.
+pub(super) fn core_broadcast(data: &Value) {
+    let Some((channel, args)) = core_broadcast_args(data) else {
+        log::log(
+            "core.broadcast.invalid",
+            json!({"channel": data["channel"]}),
+        );
+        return;
+    };
+    to_every_document(channel, &args);
+}
+
+fn to_every_document(channel: &str, args: &[Value]) {
     let ids: Vec<_> = runtime()
         .registry
         .lock()
@@ -230,7 +256,7 @@ pub(super) fn disk_full_state(data: Value) {
         .app_documents()
         .collect();
     for id in ids {
-        detached(id, DISK_FULL, &args);
+        detached(id, channel, args);
     }
 }
 
@@ -434,6 +460,27 @@ mod tests {
 
         // Drain flag cleared once empty, so the next post-ready push schedules a fresh UI turn.
         assert!(admit_for_drain(&mut registry, id, Push::new(id, "d", &[json!(4)], None)).unwrap());
+    }
+
+    #[test]
+    fn core_broadcasts_pass_only_their_channels_with_one_argument() {
+        let state = json!({"recipes": [], "instances": []});
+        let (channel, args) =
+            core_broadcast_args(&json!({"channel": "vms:changed", "data": state})).unwrap();
+        assert_eq!((channel, args), ("vms:changed", [state]));
+        assert_eq!(
+            core_broadcast_args(&json!({"channel": "vms:changed"}))
+                .unwrap()
+                .1,
+            [Value::Null]
+        );
+        for refused in [
+            json!({"channel": "disk-full:state", "data": {}}),
+            json!({"channel": 3, "data": {}}),
+            json!({"data": {}}),
+        ] {
+            assert!(core_broadcast_args(&refused).is_none());
+        }
     }
 
     #[test]
