@@ -17,7 +17,6 @@ pub mod notify_focus;
 pub mod omp;
 pub mod owner;
 pub mod pool;
-mod prefs_read;
 mod restart;
 pub mod server;
 pub mod setup;

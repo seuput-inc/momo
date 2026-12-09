@@ -38,7 +38,7 @@ type Completion = (Option<AfterPush>, Result<Option<Value>, Value>);
 type Reply = mpsc::Sender<Completion>;
 
 /// What a call sends: a page channel through `ipc.call`, or one of the core's own methods the shell asks itself
-/// (`call_method`: `prefs.update`, `prefs.read`, `pool.quitRisk`, `disk.writeKept`).
+/// (`call_method`: `prefs.update`, `prefs.watch`, `pool.quitRisk`, `disk.writeKept`, `appUpdate.tray`, `appUpdate.run`).
 enum Outbound {
     Ipc {
         caller: Value,
@@ -629,6 +629,7 @@ impl CoreIpc {
                 }
                 frame = read_frame(&mut reader, &mut line_buf) => {
                     match frame {
+                        Ok(Some((frame, _))) if frame.get("event").is_some() => deliver_event(&frame),
                         Ok(Some((frame, bin))) => deliver_reply(&pending, generation, frame, bin),
                         Ok(None) | Err(_) => break,
                     }
@@ -843,6 +844,14 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
         _ => {}
     }
     Ok(())
+}
+
+/// An event the core sends on the shell's connection: `prefs.changed` of the shell's `prefs.watch` (`last_close`).
+/// Any other is the core's to send elsewhere and dropped here.
+fn deliver_event(frame: &Value) {
+    if frame["event"] == "prefs.changed" {
+        crate::last_close::prefs_changed(&frame["data"]);
+    }
 }
 
 fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, bin: Option<Vec<u8>>) {
