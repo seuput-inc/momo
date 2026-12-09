@@ -10,6 +10,7 @@
     "system:info",
     "system:notify-settings",
     "system:notify-test",
+    "system:open-external",
     "system:open-dialog",
     "system:save-dialog",
     "system:save-image",

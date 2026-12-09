@@ -17,7 +17,7 @@ import { baseTemp } from "../scripts/run-temp";
 import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
-import { exitApp, fixtureOmp, launchApp } from "./harness";
+import { exitApp, fixtureOmp, launchApp, watchExternalOpens } from "./harness";
 
 const directory = process.env.MOMO_FIRST_RUN_WALK;
 test.skip(!directory, "set MOMO_FIRST_RUN_WALK=<dir> to walk the first run");
@@ -102,14 +102,10 @@ for (const language of ["en", "ko"] as const) {
 		const page = await app.firstWindow();
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await app.evaluate(({ BrowserWindow, shell }) => {
+		await app.evaluate(({ BrowserWindow }) => {
 			BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860);
-			const opened: string[] = [];
-			Object.assign(globalThis, { openedUrls: opened });
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
 		});
+		const opened = await watchExternalOpens(app);
 		const screens: Screen[] = [];
 		let clicks = 0;
 		const shot = async (name: string) => {
@@ -146,14 +142,12 @@ for (const language of ["en", "ko"] as const) {
 					exact: true,
 				}),
 			);
-			const opened = async () =>
-				((await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))) as string[]).length;
 			await expect(page.locator("[data-login-progress]")).toBeVisible();
 			await page.waitForTimeout(1_000);
 			await shot("signing-in");
 			// Choosing the subscription opens the person's browser.
-			await expect.poll(opened).toBe(1);
-			const [launchUrl] = (await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))) as string[];
+			await expect.poll(async () => (await opened()).length).toBe(1);
+			const [launchUrl] = await opened();
 			const launch = await fetch(launchUrl ?? "", { redirect: "manual" });
 			const authorize = new URL(launch.headers.get("location") ?? "");
 			const callback = new URL(authorize.searchParams.get("redirect_uri") ?? "");
@@ -219,9 +213,8 @@ for (const language of ["en", "ko"] as const) {
 		page.on("pageerror", error => errors.push(error.message));
 		const timings: Record<string, number> = {};
 		try {
-			await app.evaluate(({ BrowserWindow, shell }) => {
+			await app.evaluate(({ BrowserWindow }) => {
 				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860);
-				shell.openExternal = async () => {};
 			});
 			const connect = page.locator('[data-first-run-step="connect"]');
 			await expect(connect).toBeVisible({ timeout: 60_000 });

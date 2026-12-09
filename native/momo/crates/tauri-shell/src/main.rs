@@ -18,6 +18,7 @@ mod diagnostic_bundle_name;
 mod entry;
 mod evaluate;
 mod external_editor;
+mod external_open;
 mod folder_prompts;
 mod gpu;
 mod js_date;
