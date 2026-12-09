@@ -59,11 +59,19 @@ const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Bounded wait for `claude` to exit after stdout reaches EOF so a hung teardown cannot freeze a turn.
 const DEFAULT_POST_EOF_EXIT_GRACE: Duration = Duration::from_secs(10);
-/// Idle bound while Claude Code runs a background task (`run_in_background`): it prints nothing until the task ends,
-/// then replies to it in the same process. A test suite run in the background takes this long at most.
+/// Idle bound while Claude Code's reply is done and its turn waits on a background task (`run_in_background`) or a
+/// `ScheduleWakeup`: it prints nothing until the task ends or the wake-up fires, then replies in the same process.
+///
+/// It is how often the reader looks again, not an end: while Claude Code still reports a background task running, the
+/// task is alive (Claude Code watches its process and says when it ends), so the reader counts that as a sign of life
+/// and keeps waiting; ending the process here would kill the task (`[killed]` in its output file), as it did a
+/// worker's 30-minute release check at exactly this bound. Only a turn that waits on nothing Claude Code reports
+/// (its tasks ended, no wake-up pending) and stays silent this long is ended, with [`BACKGROUND_WAIT_WARNING`].
 const DEFAULT_BACKGROUND_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// The notice of a turn whose reply was done and whose background task stayed silent past
-/// [`DEFAULT_BACKGROUND_IDLE_TIMEOUT`] (a warning: the reply stands).
+/// How long past its time a `ScheduleWakeup` wake-up may take to show (Claude Code rounds it to the minute).
+const WAKEUP_GRACE: Duration = Duration::from_secs(5 * 60);
+/// The notice of a turn whose reply was done and that waited on nothing Claude Code still reported but stayed silent
+/// past [`DEFAULT_BACKGROUND_IDLE_TIMEOUT`] (a warning: the reply stands).
 pub const BACKGROUND_WAIT_WARNING: &str = "background_wait_warning";
 
 /// Claude Code's own tools a turn held to reading never runs (`--disallowedTools`): every one that writes a file, runs a
@@ -397,20 +405,34 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
     let mut line = String::new();
     let mut saw_turn_finished = false;
     let mut synced_resume_id: Option<String> = None;
+    // When the pending `ScheduleWakeup` wake-up is due.
+    let mut wake_at: Option<tokio::time::Instant> = None;
     loop {
         line.clear();
-        // A background task is a tool that runs past the reply: Claude Code is silent until it ends.
-        let waits_on_background = parser.holds_finish() || parser.has_background_tasks();
-        let idle_bound = if waits_on_background {
+        // A background task is a tool that runs past the reply, a wake-up a prompt Claude Code gives itself later:
+        // Claude Code is silent until it ends or fires.
+        let waits_on_background =
+            parser.holds_finish() || parser.has_background_tasks() || wake_at.is_some();
+        let mut idle_bound = if waits_on_background {
             runtime.background_idle_timeout
         } else if parser.has_active_tool_calls() {
             runtime.tool_idle_timeout
         } else {
             runtime.stream_idle_timeout
         };
+        if let Some(at) = wake_at {
+            let until_wake = at.saturating_duration_since(tokio::time::Instant::now());
+            idle_bound = idle_bound.max(until_wake + WAKEUP_GRACE);
+        }
         let read = match tokio::time::timeout(idle_bound, reader.read_line(&mut line)).await {
             Ok(res) => res?,
             Err(_) => {
+                // Claude Code still reports a background task running: the task lives (Claude Code says when it ends)
+                // and its end is what the turn waits for. Ending the process would kill it.
+                if parser.has_background_tasks() {
+                    runtime.liveness.touch();
+                    continue;
+                }
                 // The reply is done and only a background task's end was awaited: the turn ends as its `result` said.
                 if let Some(held) = parser.take_held_finish() {
                     let _ = tx
@@ -419,7 +441,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                             AgentEvent::Error {
                                 code: BACKGROUND_WAIT_WARNING.to_owned(),
                                 message: format!(
-                                    "Claude Code's background task was still silent {} min after the reply; its process was ended",
+                                    "Claude Code reported no running background task or pending wake-up yet stayed silent {} min after the reply; Momo ended its process",
                                     idle_bound.as_secs() / 60
                                 ),
                                 retryable: false,
@@ -448,10 +470,14 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
         // A `rate_limit_event` is the account's usage window (`usage` unit); a whole-account rejection also becomes a turn error.
         crate::usage::observe_claude_line(runtime.spec.account_id.as_deref(), &line);
         let parsed = parser.parse_line(&line);
+        if let Some(change) = parser.take_wakeup_change() {
+            wake_at = change.map(|delay| tokio::time::Instant::now() + delay);
+        }
         runtime.liveness.set_working(
             parser.has_active_tool_calls()
                 || parser.has_background_tasks()
-                || parser.holds_finish(),
+                || parser.holds_finish()
+                || parser.has_pending_wakeup(),
         );
         match parsed {
             Ok(events) => {
@@ -2842,22 +2868,18 @@ mod tests {
         adapter.stop(&mut session).await.unwrap();
     }
 
-    /// A background task that stays silent past its bound ends the turn as its reply's `result` said, with a warning,
-    /// and its process is ended; the lane's watchdog meanwhile reads the turn as alive and working.
+    /// Runs a fake `claude` printing `script` (shell lines after it read its prompt) with a 400 ms tool and background
+    /// bound, and collects its turn: the text, the warnings, the end, whether the lane read it as working meanwhile.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_silent_background_task_ends_the_replied_turn_with_a_warning() {
+    async fn run_fake_claude_turn(tab: &str, script: &str) -> FakeTurn {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("bg.pid");
-        let bin = dir.path().join("fake-claude-bg-silent.sh");
+        let pid_file = dir.path().join("claude.pid");
+        let bin = dir.path().join("fake-claude.sh");
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\ncat >/dev/null\necho $$ > \"{}\"\n\
-                 echo '{{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"is_backgrounded\":true}}'\n\
-                 echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-bg\"}}'\n\
-                 exec sleep 30\n",
+                "#!/bin/sh\ncat >/dev/null\necho $$ > \"{}\"\n{script}\n",
                 pid_file.display()
             ),
         )
@@ -2867,11 +2889,11 @@ mod tests {
         // wait after the reply can time out.
         let adapter = ClaudeCliAdapter::with_binary(bin).with_stream_timeouts(
             Duration::from_secs(5),
-            Duration::from_millis(1500),
+            Duration::from_millis(400),
             Duration::from_millis(200),
         );
         let mut session = adapter
-            .start(SessionSpec::new("tab-claude-bg-silent", dir.path()))
+            .start(SessionSpec::new(tab, dir.path()))
             .await
             .unwrap();
         let mut rx = session.take_events().unwrap();
@@ -2879,43 +2901,140 @@ mod tests {
             .send_turn(&session, TurnInput::text("hello"))
             .await
             .unwrap();
-        // Replied, waiting on its background task: alive and working.
-        let mut liveness = None;
-        for _ in 0..100 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let now = adapter.turn_liveness("tab-claude-bg-silent").unwrap();
-            if now.working {
-                liveness = Some(now);
-                break;
-            }
-        }
-        assert!(liveness.is_some_and(|now| now.alive), "{liveness:?}");
-        let mut warned = false;
-        let mut reason = None;
-        while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let mut turn = FakeTurn::default();
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
             .expect("the turn ends")
         {
+            if let Some(now) = adapter.turn_liveness(tab) {
+                turn.working |= now.working && now.alive;
+            }
             match ev {
-                AgentEvent::Error { code, .. } if code == BACKGROUND_WAIT_WARNING => warned = true,
-                AgentEvent::TurnFinished { reason: r, .. } => {
-                    reason = Some(r);
+                AgentEvent::TextDelta { text, .. } => turn.text.push_str(&text),
+                AgentEvent::Error { code, .. } => turn.errors.push(code),
+                AgentEvent::TurnFinished { reason, .. } => {
+                    turn.finishes.push(reason);
+                    if let Ok(Some(AgentEvent::TurnFinished { reason, .. })) =
+                        tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+                    {
+                        turn.finishes.push(reason);
+                    }
                     break;
                 }
                 _ => {}
             }
         }
-        assert!(warned);
-        assert_eq!(reason, Some(TurnFinishReason::Completed));
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let alive = std::process::Command::new("kill")
+        turn.process_left = std::process::Command::new("kill")
             .args(["-0", pid.trim()])
             .status()
             .is_ok_and(|s| s.success());
-        assert!(!alive, "the waiting claude process is ended");
-        let liveness = adapter.turn_liveness("tab-claude-bg-silent").unwrap();
-        assert!(!liveness.alive, "the turn task ended");
+        turn.task_alive = adapter.turn_liveness(tab).is_some_and(|now| now.alive);
         adapter.stop(&mut session).await.unwrap();
+        turn
+    }
+
+    #[derive(Default)]
+    struct FakeTurn {
+        text: String,
+        errors: Vec<String>,
+        finishes: Vec<TurnFinishReason>,
+        working: bool,
+        process_left: bool,
+        task_alive: bool,
+    }
+
+    /// #232: a worker's `run_in_background` release check was killed (`[killed]`) exactly 30 min after its reply,
+    /// because the reader ended Claude Code's process once the wait for a background task outlasted its bound. While
+    /// Claude Code still reports the task running, silence is no end: the process (and with it the task) is kept until
+    /// Claude Code says the task ended and replies, here several bounds later.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_task_claude_code_still_reports_running_is_never_ended_by_silence() {
+        let turn = run_fake_claude_turn(
+            "tab-claude-bg-long",
+            "echo '{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"is_backgrounded\":true}'\n\
+             echo '{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"started \"}]}}'\n\
+             echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-bg\"}'\n\
+             sleep 1.5\n\
+             echo '{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"bg1\",\"status\":\"completed\"}'\n\
+             echo '{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[]}'\n\
+             echo '{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"check passed\"}]}}'\n\
+             echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-bg\"}'",
+        )
+        .await;
+        assert!(
+            !turn
+                .errors
+                .iter()
+                .any(|code| code == BACKGROUND_WAIT_WARNING),
+            "{:?}",
+            turn.errors
+        );
+        assert!(!turn.errors.iter().any(|code| code == "stream_timeout"));
+        assert_eq!(turn.finishes, vec![TurnFinishReason::Completed]);
+        assert!(turn.text.contains("check passed"), "{}", turn.text);
+        assert!(turn.working, "the lane's watchdog reads the wait as work");
+        assert!(!turn.process_left);
+    }
+
+    /// The bound still ends a turn that waits on nothing Claude Code reports: its background task ended but no reply
+    /// came. The turn ends as its reply's `result` said, with a warning, and the silent process is ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_whose_background_task_ended_without_a_reply_ends_with_a_warning() {
+        let turn = run_fake_claude_turn(
+            "tab-claude-bg-silent",
+            "echo '{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"is_backgrounded\":true}'\n\
+             echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-bg\"}'\n\
+             echo '{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"bg1\",\"status\":\"completed\"}'\n\
+             exec sleep 30",
+        )
+        .await;
+        assert!(
+            turn.errors
+                .iter()
+                .any(|code| code == BACKGROUND_WAIT_WARNING),
+            "{:?}",
+            turn.errors
+        );
+        assert_eq!(turn.finishes, vec![TurnFinishReason::Completed]);
+        assert!(turn.working);
+        assert!(!turn.process_left, "the waiting claude process is ended");
+        assert!(!turn.task_alive, "the turn task ended");
+    }
+
+    /// Claude Code waits for its `ScheduleWakeup` silently in the same process (the captured stream, split at the
+    /// reply's `result` by a pause longer than the background bound): the turn is held, not ended or timed out, until
+    /// the wake-up's prompt is answered.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scheduled_wakeup_keeps_claude_code_and_its_turn_until_the_wakeup_is_answered() {
+        let capture = include_str!("fixtures/claude/schedule_wakeup.ndjson");
+        let dir = tempfile::tempdir().unwrap();
+        let lines: Vec<&str> = capture.lines().collect();
+        let first_result = lines
+            .iter()
+            .position(|line| line.contains(r#""type":"result""#))
+            .unwrap();
+        let before = dir.path().join("before.ndjson");
+        let after = dir.path().join("after.ndjson");
+        std::fs::write(&before, lines[..=first_result].join("\n") + "\n").unwrap();
+        std::fs::write(&after, lines[first_result + 1..].join("\n") + "\n").unwrap();
+        let turn = run_fake_claude_turn(
+            "tab-claude-wakeup",
+            &format!(
+                "cat \"{}\"\nsleep 1.5\ncat \"{}\"",
+                before.display(),
+                after.display()
+            ),
+        )
+        .await;
+        assert!(turn.errors.is_empty(), "{:?}", turn.errors);
+        assert_eq!(turn.finishes, vec![TurnFinishReason::Completed]);
+        assert!(turn.text.contains("scheduled"), "{}", turn.text);
+        assert!(turn.text.contains("WOKE"), "{}", turn.text);
+        assert!(turn.working, "the lane's watchdog reads the wait as work");
     }
 }
