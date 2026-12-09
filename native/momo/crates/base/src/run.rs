@@ -401,6 +401,7 @@ pub fn terminate(child: &mut Child) {
 /// What other groups' tests use from this module's tests: built in every test shard (`build.rs`), unlike `tests`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
+    #[cfg(unix)]
     use super::*;
 
     /// A runner of `/bin/sh -c`, so a test's script is the process.
@@ -418,6 +419,7 @@ pub mod test_support {
 
 #[cfg(test)]
 pub mod tests {
+    #[cfg(unix)]
     use super::test_support::shell;
     use super::*;
 

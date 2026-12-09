@@ -1318,11 +1318,11 @@ pub fn format_nonzero_exit(cli_name: &str, status: ExitStatus, stderr_tail: &str
 /// inherited-stderr grandchild cannot block turn completion or cancellation indefinitely.
 pub const STDERR_POST_EXIT_DRAIN: Duration = Duration::from_millis(500);
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, test, feature = "test-support"))]
 static ACTIVE_CLI_PGIDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u32>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, test, feature = "test-support"))]
 pub fn register_active_pgid(pgid: u32) {
     ACTIVE_CLI_PGIDS
         .lock()
@@ -1330,7 +1330,7 @@ pub fn register_active_pgid(pgid: u32) {
         .insert(pgid);
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, test, feature = "test-support"))]
 pub fn unregister_active_pgid(pgid: u32) {
     ACTIVE_CLI_PGIDS
         .lock()
