@@ -10,7 +10,7 @@ import { exitApp, launchApp, untilAnswered } from "./harness";
 // A bot's rename reaches more than its prompt (the owner's report, Nov 2026: the folder stayed under the old name, its
 // routines kept the old title). Renamed in the bot's page header, the bot's folder in ~/.omp/bots follows the new
 // name's slug with no question, its files go along, its routine takes the new title and runs in the new folder, and
-// the page and the sidebar show the new name (`native/momo/crates/core/src/agentctl/service/work/bot_move.rs`).
+// the page and the sidebar show the new name (`native/momo/crates/agentctl/src/agentctl/service/work/bot_move.rs`).
 
 let app: ElectronApplication;
 let page: Page;

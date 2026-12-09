@@ -1,5 +1,5 @@
 /**
- * Sidecar lifecycle manager: main's client of a tab's lane in the core (`native/momo/crates/core/src/sidecar`, which
+ * Sidecar lifecycle manager: main's client of a tab's lane in the core (`native/momo/crates/agentctl/src/sidecar`, which
  * spawns the system `omp --mode rpc-ui` with the gui-bridge extension, owns its stdio and bridge socket and handles
  * ready, restart and stop) and the mirror of what the lane says. The core batches the agent events and sends every push
  * about the tab to pages itself (`pool/page.rs`); main keeps how a spawn is made, its own listeners of the tab's frames
@@ -597,7 +597,7 @@ function loadLaunchProfileFlags(read: ((cwd: string) => string[]) | undefined, c
 export type SidecarStartGate = (bridge: BridgeClient, cwd: string) => Promise<string | null>;
 
 /**
- * What a lane of the core says (`native/momo/crates/core/src/sidecar`): every event names its tab and `cmd`, the
+ * What a lane of the core says (`native/momo/crates/agentctl/src/sidecar`): every event names its tab and `cmd`, the
  * highest message of that tab the lane had applied when it sent the event. An ask also names itself (`ask`) and is
  * answered by the request of the same name in the past tense, carrying that number.
  */
@@ -881,7 +881,7 @@ function compactHistory(rawMessages: unknown[]): Array<{ role: string; content: 
 }
 
 /**
- * One tab's omp: the client of its lane in the core (`native/momo/crates/core/src/sidecar`, which spawns omp,
+ * One tab's omp: the client of its lane in the core (`native/momo/crates/agentctl/src/sidecar`, which spawns omp,
  * owns its stdio and its bridge socket and runs the ready/restart/stop state machine) and the mirror of what the lane
  * says, written from its events and, for the few calls whose effect the TypeScript always had at once, from the call.
  *

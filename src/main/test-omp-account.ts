@@ -1,6 +1,6 @@
 /**
  * Test-only: the core starts an omp tab only for a registered account (explicit account binding,
- * `crates/core/src/sidecar/lane.rs` `resolve_omp_account_isolation`). A test that starts omp tabs through the real core
+ * `crates/agentctl/src/sidecar/lane.rs` `resolve_omp_account_isolation`). A test that starts omp tabs through the real core
  * binds them to one isolated OMP account of a throwaway profile. The app's shell configures the profile in every core
  * it starts (`ipc.start`); here the profile is subscribed again in a core that started since (`core().generation`
  * changed), so a restarted core knows the same account.

@@ -6,7 +6,7 @@
  *
  * The core is the only owner of the stored blob. A window or a paired page never writes the whole of it from its own
  * copy (a copy read earlier would put an older order back over a newer one): it sends one `SidebarChange`, the core
- * applies it to the value stored now (`native/momo/crates/core/src/prefs/sidebar.rs`) and main tells every other
+ * applies it to the value stored now (`native/momo/crates/agent/src/prefs/sidebar.rs`) and main tells every other
  * window and page, which read the blob again. The page applies the same rules to its copy, so it shows a change at
  * once and the core stores exactly what the page showed: the core's copy of `readSidebarPrefs` and `sidebarPatch`
  * is held to the rows these answered (`sidebar-captured.json`, `sidebar-prefs.test.ts`).
@@ -15,7 +15,7 @@
 export const SIDEBAR_PREFS_KEY = "sidebar";
 
 /**
- * The pins the stored blob keeps, in the core's order (`crates/core/src/prefs/sidebar.rs` validates the same list).
+ * The pins the stored blob keeps, in the core's order (`crates/agent/src/prefs/sidebar.rs` validates the same list).
  * The footer draws `FOOTER_PINS` only: Agents, Schedules and Stats became the sidebar's nav rows (Orca's composition,
  * the owner's decision of 25 Nov 2026), so a saved pin of theirs is kept as the core keeps it and shows nothing.
  */

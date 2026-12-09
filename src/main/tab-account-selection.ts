@@ -37,7 +37,7 @@ export interface ResolvedAccountSelection {
 	effort?: string;
 }
 
-/** Payload forwarded by Rust Core's `tabs.ipcPort.setSelection` (`crates/core/src/accounts/ipc.rs`). */
+/** Payload forwarded by Rust Core's `tabs.ipcPort.setSelection` (`crates/agent/src/accounts/ipc.rs`). */
 export interface TabPortSelectionPayload extends AccountsTabSelectionRequest {
 	/** Resolved authoritative backend supplied by Rust Core `forward_set_selection`. */
 	backend?: IpcAgentBackendId;

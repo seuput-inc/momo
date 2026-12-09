@@ -2159,7 +2159,7 @@ export interface AutoCloseTurn {
 	host?: HostCloseTurn;
 }
 
-/** Wire representation of a tab's execution backend (`crates/core/src/agent/types.rs` `BackendId`). */
+/** Wire representation of a tab's execution backend (`crates/agent/src/agent/types.rs` `BackendId`). */
 export type IpcAgentBackendId =
 	| { kind: "omp" }
 	| { kind: "provider_cli"; provider: "claude_code" | "codex" | "antigravity" | "generic_pty" }
@@ -3836,7 +3836,7 @@ export interface OmpApi {
 		/** Cross-window sync push when orchestration config changes in any window. */
 		onChanged?(callback: (payload: OrchestrationGetResponse) => void): () => void;
 	};
-	/** The registered accounts' usage, served by the core (`crates/core/src/usage`). */
+	/** The registered accounts' usage, served by the core (`crates/agent/src/usage`). */
 	usage: {
 		overview(sort?: UsageSort): Promise<UsageOverview>;
 		history(request?: UsageHistoryRequest): Promise<UsageHistory>;

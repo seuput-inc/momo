@@ -39,7 +39,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -49,46 +48,7 @@ use crate::server::Fault;
 use state::{Ctx, LevelKey, P, Pool, R};
 use windows::FileEditGuard;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HostCloseTurn {
-    pub omp: String,
-    pub turn: u64,
-}
-
-impl HostCloseTurn {
-    fn valid(&self) -> bool {
-        !self.omp.is_empty() && self.turn < (1 << 53)
-    }
-
-    fn from_payload(payload: &Value) -> Option<Self> {
-        let value = payload.get("hostTurn")?;
-        value.as_object()?;
-        Self::deserialize(value).ok().filter(Self::valid)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AutoCloseTurn {
-    pub pool: u64,
-    pub entry: u64,
-    pub turn: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<HostCloseTurn>,
-}
-
-impl AutoCloseTurn {
-    fn parse(value: &Value) -> Option<Self> {
-        value.as_object()?;
-        if let Some(host) = value.get("host") {
-            host.as_object()?;
-        }
-        Self::deserialize(value)
-            .ok()
-            .filter(|fence| fence.host.as_ref().is_none_or(HostCloseTurn::valid))
-    }
-}
+pub(crate) use momo_agentctl::close_turn::{AutoCloseTurn, HostCloseTurn};
 
 pub const KIND: Kind = Kind {
     name: "pool",

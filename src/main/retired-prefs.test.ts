@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { stopCore } from "./core/process";
 import { PrefsStore } from "./prefs-store";
 
-// The migration runs in the core each time it reads prefs.json from disk (crates/core/src/prefs/retired.rs), before
+// The migration runs in the core each time it reads prefs.json from disk (crates/agent/src/prefs/retired.rs), before
 // any caller sees the store: what a launch reading this file would see.
 const root = mkdtempSync(join(tmpdir(), "retired-prefs-"));
 let count = 0;

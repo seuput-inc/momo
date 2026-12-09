@@ -5,7 +5,7 @@
  * (8 Nov 2026). A quit stops them all and waits (`stopAll`).
  *
  * The file, whose a listed pid still is and a leftover's stop are the core's (`native/momo/crates/core/src/omp`),
- * and the omps themselves are the tabs' lanes' (`native/momo/crates/core/src/sidecar`): a lane writes the file at
+ * and the omps themselves are the tabs' lanes' (`native/momo/crates/agentctl/src/sidecar`): a lane writes the file at
  * each spawn and each exit (`SidecarOptions.ledgerFile`, this file's name) and stops its omp; `sidecar.stopAll` is the
  * quit's stop of every lane's, `omp.reap` the launch's. What stays here is the two calls and their bounds.
  */

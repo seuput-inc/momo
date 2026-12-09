@@ -1,5 +1,5 @@
 /**
- * The usage overview's wire contract (`native/momo/crates/core/src/usage/model.rs`, served by the core as
+ * The usage overview's wire contract (`native/momo/crates/agent/src/usage/model.rs`, served by the core as
  * `usage:overview` and `usage:history`): one entry per measured registered account (Account-First, #58), with its
  * plan, rate-limit windows, next reset and read state. Dependency-free, so the first screen's status bar and the
  * phone's sidebar import it without schema code.

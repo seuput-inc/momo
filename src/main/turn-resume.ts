@@ -14,7 +14,7 @@
  * hook, because a crash or SIGKILL runs no hooks: the marker file already says
  * what was running. Electron-free (the pool and the clock are injected).
  *
- * The rules and their state live in the core (`native/momo/crates/core/src/resume`, hub kind `resume`); this file is
+ * The rules and their state live in the core (`native/momo/crates/agent/src/resume`, hub kind `resume`); this file is
  * its client, with the class and methods main always called. Everything the rules were given is asked from here, so
  * the pool, the network, the clock, the timers and the store stay main's and stay injectable.
  *

@@ -1414,7 +1414,7 @@ async fn recorded(caller: Caller) -> Result<Option<Value>, Fault> {
 }
 
 #[cfg(test)]
-pub(crate) static TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+pub(crate) use momo_agent::TEST_LOCK;
 
 /// Full `IPC_POLICY` map built from `channels.json` for tests that start the core's IPC table via `ipc.start`.
 #[cfg(test)]

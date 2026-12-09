@@ -92,13 +92,13 @@ describe("isLimitWording and isBillingCap", () => {
 });
 
 /**
- * The core keeps a second copy of these rules (`native/momo/crates/core/src/resume/text.rs`: turn resume judges a failed
+ * The core keeps a second copy of these rules (`native/momo/crates/agent/src/resume/text.rs`: turn resume judges a failed
  * turn with it); both copies answer the rows captured from this one.
  */
 describe("the rows the core's copy is held to", () => {
 	const rows = JSON.parse(
 		readFileSync(
-			new URL("../../native/momo/crates/core/src/resume/classifiers-captured.json", import.meta.url),
+			new URL("../../native/momo/crates/agent/src/resume/classifiers-captured.json", import.meta.url),
 			"utf8",
 		),
 	) as Array<{ message?: string; billing: boolean; retryAfter: number | null }>;

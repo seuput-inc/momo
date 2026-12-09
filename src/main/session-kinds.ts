@@ -1,6 +1,6 @@
 /**
  * GUI-side record of which sessions are chats, so the sidebar lists them in its Chats section: main's client of the
- * core's record (`native/momo/crates/core/src/sessions/kinds.rs`, hub kind `kinds`). Stock omp has no session kind:
+ * core's record (`native/momo/crates/agentctl/src/sessions/kinds.rs`, hub kind `kinds`). Stock omp has no session kind:
  * a chat tab is plain omp started in the GUI's default workspace, so the GUI remembers the ids of the sessions its chat
  * tabs created; the core labels them when the session index lists (`file`, passed to `sessions.listed`). The mark is a
  * synchronous hub call, so a new chat is labelled before the next list is read.

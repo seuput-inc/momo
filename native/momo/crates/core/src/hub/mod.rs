@@ -33,9 +33,11 @@ pub fn kinds() -> &'static [Kind] {
     ]
 }
 
-/// Installs [`kinds`] in the hub's frame (once): `server::registry` and every connection do.
+/// Installs [`kinds`] in the hub's frame, and what the crates below ask of this one (once): `server::registry` and
+/// every connection do.
 pub fn install() {
     set_kinds(kinds);
+    crate::lower_hooks::install();
 }
 
 /// Serves one connection of main's ([`momo_base::hub::serve_conn`]) with this crate's kinds installed.

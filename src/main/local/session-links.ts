@@ -1,6 +1,6 @@
 /**
  * Links a person or an agent attached to a session (Orca's workspace references, `src/cli/references/reference.ts`,
- * MIT). The store and its rules are the core's (`crates/core/src/prefs/session_links.rs`, `<userData>/session-links.json`:
+ * MIT). The store and its rules are the core's (`crates/agent/src/prefs/session_links.rs`, `<userData>/session-links.json`:
  * how many per session and how many sessions keep them), and a deleted session's links go with its tombstone there
  * (`sessions/deleted.rs`). Main reads the command: its shape, and the URL with the parser the page shares
  * (`sessionLink`), and tells every window and phone page here of a change. A window's or phone page's command
