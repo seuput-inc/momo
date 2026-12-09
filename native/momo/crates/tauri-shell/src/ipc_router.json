@@ -7,6 +7,7 @@
     "runtime:log-tail",
     "session:consume-pending",
     "system:desktop-away",
+    "system:info",
     "system:notify-settings",
     "system:open-dialog",
     "system:save-dialog",

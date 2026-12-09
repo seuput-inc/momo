@@ -211,7 +211,6 @@
 		"ssh-tools:command",
 		"ssh-tools:prompts",
 		"stats:fetch",
-		"system:info",
 		"system:notify",
 		"system:notify-test",
 		"system:open-external",
