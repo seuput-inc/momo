@@ -113,16 +113,11 @@ export const MAIN_TEXT = {
 	},
 	"menu.addToDictionary": { en: "Add to dictionary", ko: "사전에 추가" },
 	"menu.copyImage": { en: "Copy Image", ko: "이미지 복사" },
-	"crash.body": {
-		en: "This window crashed repeatedly and can't recover on its own. The failure is in the runtime log ({logPath}). Restarting may help; send the log via Help → Send Feedback so we can fix it.",
-		ko: "이 창이 반복해서 충돌해 스스로 복구할 수 없어요. 실패 내용은 런타임 로그({logPath})에 있어요. 재시작하면 해결될 수 있어요. 도움말 → 피드백 보내기로 로그를 보내 주시면 수정에 도움이 돼요.",
-	},
-	"crash.bodyMemory": {
-		en: "This window ran out of memory and keeps failing. Close other apps or sessions to free memory, then restart Momo. Details are in the runtime log ({logPath}).",
-		ko: "이 창이 메모리가 부족해 계속 실패하고 있어요. 다른 앱이나 세션을 닫아 메모리를 확보한 뒤 Momo를 다시 시작하세요. 자세한 내용은 런타임 로그({logPath})에 있어요.",
-	},
-	"crash.close": { en: "Close", ko: "닫기" },
-	"crash.title": { en: "Momo window crashed", ko: "Momo 창이 충돌했어요" },
+	// The repeated-crash dialog (the shell's, `native_labels.json`).
+	"crash.body": NATIVE_LABELS["crash.body"],
+	"crash.bodyMemory": NATIVE_LABELS["crash.bodyMemory"],
+	"crash.close": NATIVE_LABELS["crash.close"],
+	"crash.title": NATIVE_LABELS["crash.title"],
 	// The text-field context menu's edit items have the app menu's words (the shell's, `native_labels.json`).
 	"menu.undo": NATIVE_LABELS["menu.undo"],
 	"menu.redo": NATIVE_LABELS["menu.redo"],
@@ -376,7 +371,7 @@ export const MAIN_TEXT = {
 		ko: "Momo 실행 중에 설치 파일이 교체되어 이 창에서 더 이상 안정적으로 불러올 수 없어요. 세션 {total}개 중 {working}개가 아직 실행 중이에요.",
 	},
 	"restart.later": { en: "Later", ko: "나중에" },
-	"restart.now": { en: "Restart now", ko: "지금 재시작" },
+	"restart.now": NATIVE_LABELS["restart.now"],
 	"restart.title": { en: "Restart to finish updating", ko: "업데이트를 마치려면 재시작하세요" },
 	// Batched completion notifications (notification-batch.ts): "3 tasks finished · 1 needs you".
 	"batch.finished.one": { en: "{count} task finished", ko: "작업 {count}개 완료" },
