@@ -54,6 +54,26 @@ interface McpNote {
 	button?: { action: McpCardAction; label: string; icon?: ReactNode };
 }
 
+const SESSION_BACKENDS: Record<string, string> = {
+	claude_code: "Claude Code",
+	codex: "Codex",
+	antigravity: "Antigravity",
+};
+const SESSION_REASONS = new Set(["not_allowed", "credential_sealed", "command_value", "invalid", "unsupported"]);
+
+/**
+ * On a tab of another backend: why its agent does not get this server (#186). A missing or expired sign-in is said
+ * by the sign-in note; a server it gets needs no note.
+ */
+function sessionOut(server: RpcMcpServerInfo, t: Translate): string | null {
+	const session = server.session;
+	if (!session || session.passed || !session.reason || !SESSION_REASONS.has(session.reason)) return null;
+	return t("mcp.session.out", {
+		backend: SESSION_BACKENDS[session.backend] ?? session.backend,
+		reason: t(`mcp.session.reason.${session.reason}`),
+	});
+}
+
 function mcpNote(
 	server: RpcMcpServerInfo,
 	enabled: boolean,
@@ -76,6 +96,8 @@ function mcpNote(
 		return { texts };
 	}
 	const texts = server.alsoIn ? [t("mcp.reason.alsoIn", { tool: server.alsoIn })] : [];
+	const out = sessionOut(server, t);
+	if (out) texts.push(out);
 	if (reauth === null && (server.authState === "required" || server.authState === "expired")) {
 		texts.push(t(`mcp.signin.${server.authState}`));
 		return {

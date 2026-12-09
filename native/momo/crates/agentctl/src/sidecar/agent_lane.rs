@@ -3506,6 +3506,35 @@ impl AgentBackend {
         spec
     }
 
+    /// `get_session_mcp`'s answer: `{backend, servers: [{name, passed, transport?, reason?}]}`; `servers` is empty for
+    /// a lane without omp's agent folder, which hands its backend none.
+    pub(super) fn session_mcp(&self, cwd: &str, now_ms: u64) -> Value {
+        let Some(agent_dir) = self.agent_dir.clone() else {
+            return json!({ "backend": self.backend.to_string(), "servers": [] });
+        };
+        let source = UserMcpSource {
+            agent_dir,
+            allowed: crate::agentctl::service::bot_host_mcp(cwd).flatten(),
+        };
+        let mut mcp = crate::agent::user_mcp::UserMcp::load(
+            &source,
+            std::path::Path::new(cwd),
+            i64::try_from(now_ms).unwrap_or(i64::MAX),
+        );
+        mcp.keep_reachable(self.backend);
+        let mut servers: Vec<Value> = mcp
+            .servers
+            .iter()
+            .map(|server| json!({"name": server.name, "passed": true, "transport": server.transport.kind()}))
+            .collect();
+        servers.extend(
+            mcp.skipped.iter().map(
+                |(name, reason)| json!({"name": name, "passed": false, "reason": reason.code()}),
+            ),
+        );
+        json!({ "backend": self.backend.to_string(), "servers": servers })
+    }
+
     /// Build a hosted spawn with a new lease for the current start, including judge boots and lazy restarts.
     pub(super) fn build_start_spec(&self, tab: &str, cwd: &str) -> Result<SessionSpec, Fault> {
         let mut spec = self.build_spec(tab, cwd);
@@ -3768,6 +3797,17 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
+            // The person's omp MCP servers as this tab's backend gets them (`agent::user_mcp`): the ones it hands its
+            // agent and, by name with a reason code, the ones it leaves out. Read from disk now, as the backend's next
+            // launch or turn reads them (Antigravity and Codex reopen on a change, Claude Code reads them every turn),
+            // so a sign-in made a moment ago shows here (#186).
+            "get_session_mcp" => Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "get_session_mcp",
+                "success": true,
+                "data": self.session_mcp(cwd, now_ms),
+            }))),
             // Every field the renderer's `RpcSessionState` requires (src/shared/rpc-types.ts) is present: a snapshot
             // missing one (`todoPhases`) threw in `applySessionState` and skipped the rest of the tab's ready sync.
             // What omp settles in its own session (queue modes, todos, the agents pause) holds its idle value on
@@ -11782,6 +11822,96 @@ the task"
                 allowed: None
             })
         );
+    }
+
+    /// #186: `get_session_mcp` says which of the person's servers this lane's backend hands its agent, read from disk
+    /// at the moment it is asked: before the sign-in Mobbin is out (`sign_in_expired`), right after it in, with no
+    /// restart; an SSE server Antigravity cannot reach is out as `unsupported`. A lane without omp's folder has none.
+    #[tokio::test]
+    async fn get_session_mcp_follows_a_sign_in_without_a_restart() {
+        let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut backend = AgentBackend::new(agy, None, None, None);
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut no_reply = None;
+        let mut ask = |backend: &mut AgentBackend| {
+            let outcome = backend
+                .dispatch_command(
+                    &json!({"id": "m1", "type": "get_session_mcp"}).to_string(),
+                    "tab-agy",
+                    "/not-a-bot-folder",
+                    1,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut no_reply,
+                )
+                .unwrap();
+            let DispatchOutcome::Immediate(resp) = outcome else {
+                panic!("expected immediate response");
+            };
+            assert_eq!(resp["success"], true, "{resp}");
+            resp["data"].clone()
+        };
+        assert_eq!(
+            ask(&mut backend),
+            json!({"backend": "antigravity", "servers": []})
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mobbin = "https://api.mobbin.com/mcp";
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            json!({"mcpServers": {
+                "mobbin": {"type": "http", "url": mobbin},
+                "events": {"type": "sse", "url": "https://events.example/sse"},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("agent.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, \
+             credential_type TEXT NOT NULL, data TEXT NOT NULL, salt TEXT DEFAULT NULL, disabled_cause TEXT DEFAULT NULL)",
+        )
+        .unwrap();
+        let row = |access: &str, expires: i64| {
+            db.execute(
+                "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?1, 'oauth', ?2)",
+                rusqlite::params![
+                    format!("mcp_oauth:profile:default:{mobbin}"),
+                    json!({"access": access, "refresh": "r", "expires": expires}).to_string()
+                ],
+            )
+            .unwrap();
+        };
+        row("expired", 1_000);
+        backend.agent_dir = Some(dir.path().to_path_buf());
+        let reason = |data: &Value, name: &str| {
+            data["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == name)
+                .cloned()
+                .unwrap()
+        };
+        let before = ask(&mut backend);
+        assert_eq!(
+            reason(&before, "mobbin"),
+            json!({"name": "mobbin", "passed": false, "reason": "sign_in_expired"})
+        );
+        assert_eq!(
+            reason(&before, "events"),
+            json!({"name": "events", "passed": false, "reason": "unsupported"})
+        );
+
+        row("fresh", 4_000_000_000_000);
+        let after = ask(&mut backend);
+        assert_eq!(
+            reason(&after, "mobbin"),
+            json!({"name": "mobbin", "passed": true, "transport": "http"})
+        );
+        assert!(!after.to_string().contains("fresh"), "no token: {after}");
     }
 
     #[tokio::test]

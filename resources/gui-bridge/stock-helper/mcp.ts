@@ -14,6 +14,12 @@
  * - `mcp.test`: a live connection and `tools/list` with stock's `MCPManager.prepareConfig`, which refreshes an
  *   expired token with the stored refresh token first.
  * - `mcpAuthStates`: the auth state `folder.mcpServers` lists, by the bridge's rule (`authStateOf`).
+ * - `liveStates`: what a live connection showed (connected, its tool count, else its error), which `folder.mcpServers`
+ *   lists instead of a blanket "disconnected, 0 tools": a sign-in tests the server at once, and a listing tests the
+ *   remote servers that need no sign-in within a short budget (#186: Mobbin signed in, listed `disconnected, 0 tools`).
+ * - `mcp.refresh`: stock's refresh of every stored MCP sign-in that runs out soon. Nothing but an omp session refreshed
+ *   them, so with only Claude Code, Codex or Antigravity tabs open the token ran out within the hour and the server
+ *   fell out of their launches (`agent::user_mcp` reads the store, never refreshes it); main runs it for those tabs.
  * Every omp session of this computer reads the same mcp.json and credential store; main tells the live ones
  * (`noteMcpChange`). These methods run beside the stock worker's serial queue (a sign-in waits on the person for
  * minutes), and none of them touches the discovery cache the queued reads bind.
@@ -116,6 +122,16 @@ const CHALLENGE_PROBE_MS = 3_000;
 /** A listing asks a server again only after this long. */
 const CHALLENGE_TTL_MS = 60_000;
 const TEST_TIMEOUT_MS = 30_000;
+/** How long a listing waits on the live tests it starts; one still running lists as `connecting` and is kept. */
+const LISTING_PROBE_MS = 6_000;
+/** A live test's result stands this long for a listing. */
+const LIVE_TTL_MS = 5 * 60_000;
+/**
+ * A stored sign-in that runs out within this long is refreshed (`mcp.refresh`): stock's own lead
+ * (`refreshStoredManagedMcpOAuthCredential`'s 5 minutes), inside which `prepareConfig` refreshes. Main runs a pass more
+ * often than that (`MCP_REFRESH_EVERY_MS`), so no token runs out between two.
+ */
+const REFRESH_AHEAD_MS = 5 * 60_000;
 
 function record(params: unknown): Record<string, unknown> {
 	return typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {};
@@ -184,6 +200,91 @@ export function challengedAnonymously(url: string, now = Date.now()): Promise<bo
 	return challenged;
 }
 
+/** What the last live connection to a server showed. */
+export interface LiveState {
+	status: "connected" | "connecting" | "disconnected";
+	toolCount: number;
+	lastError?: string;
+}
+
+interface LiveEntry {
+	/** The config it was made with (`liveKey`): another url or command is another server. */
+	key: string;
+	at: number;
+	ok: boolean;
+	toolCount: number;
+	error?: string;
+}
+
+const live = new Map<string, LiveEntry>();
+const probing = new Map<string, Promise<unknown>>();
+
+function liveKey(config: ServerConfig): string {
+	return JSON.stringify([config.type ?? "stdio", config.url ?? null, config.command ?? null, config.args ?? null]);
+}
+
+function remember(name: string, config: ServerConfig, result: TestResult, now = Date.now()): void {
+	live.set(name, {
+		key: liveKey(config),
+		at: now,
+		ok: result.ok,
+		toolCount: result.ok ? result.toolCount : 0,
+		...(result.ok ? {} : { error: result.error }),
+	});
+}
+
+/** The last live test of `name` with this `config`, while it stands. */
+function liveEntry(name: string, config: ServerConfig, now = Date.now()): LiveEntry | undefined {
+	const entry = live.get(name);
+	return entry && entry.key === liveKey(config) && now - entry.at < LIVE_TTL_MS ? entry : undefined;
+}
+
+/**
+ * Each enabled server's live state for a listing: a remote one that needs no sign-in (`authState` none or authorized)
+ * and has no standing result is tested now, the listing waiting at most `budgetMs` for it; a stdio one is never
+ * started for a listing (it is a program), and a server needing a sign-in stays disconnected.
+ */
+export async function liveStates(
+	cwd: string,
+	configs: ReadonlyMap<string, ServerConfig>,
+	auth: ReadonlyMap<string, { authState: McpAuthState }> | undefined,
+	budgetMs = LISTING_PROBE_MS,
+): Promise<Map<string, LiveState>> {
+	const started: Promise<unknown>[] = [];
+	for (const [name, config] of configs) {
+		const remote = (config.type === "http" || config.type === "sse") && typeof config.url === "string";
+		const state = auth?.get(name)?.authState ?? "none";
+		if (!remote || config.enabled === false || (state !== "none" && state !== "authorized")) continue;
+		if (liveEntry(name, config)) continue;
+		let running = probing.get(name);
+		if (!running) {
+			running = connectAndList(cwd, name, config, TEST_TIMEOUT_MS)
+				.then(result => remember(name, config, result))
+				.finally(() => probing.delete(name));
+			probing.set(name, running);
+		}
+		started.push(running);
+	}
+	if (started.length > 0) {
+		const { promise: timeout, resolve } = Promise.withResolvers<void>();
+		const timer = setTimeout(resolve, budgetMs);
+		await Promise.race([Promise.allSettled(started), timeout]);
+		clearTimeout(timer);
+	}
+	const states = new Map<string, LiveState>();
+	for (const [name, config] of configs) {
+		const entry = liveEntry(name, config);
+		if (entry)
+			states.set(name, {
+				status: entry.ok ? "connected" : "disconnected",
+				toolCount: entry.toolCount,
+				...(entry.error ? { lastError: entry.error } : {}),
+			});
+		else if (probing.has(name)) states.set(name, { status: "connecting", toolCount: 0 });
+	}
+	return states;
+}
+
 /** Each named server's auth state, as the live bridge lists it (`authStateOf`), for a folder without a session. */
 export async function mcpAuthStates(
 	configs: ReadonlyMap<string, ServerConfig>,
@@ -219,17 +320,7 @@ export async function mcpAuthStates(
 
 /** The server as it is configured for `cwd`: project shadows user, a disabled one is not there. */
 async function configuredServer(cwd: string, name: string): Promise<ServerConfig | undefined> {
-	const [writer, utils] = await Promise.all([
-		loadOmpModule<ConfigWriterModule>("pi-coding-agent/mcp/config-writer", "readMCPConfigFile"),
-		loadOmpModule<UtilsModule>("pi-utils", "getMCPConfigPath"),
-	]);
-	const [user, project] = await Promise.all([
-		writer.readMCPConfigFile(utils.getMCPConfigPath("user", cwd)),
-		writer.readMCPConfigFile(utils.getMCPConfigPath("project", cwd)),
-	]);
-	for (const hit of [project.mcpServers?.[name], user.mcpServers?.[name]])
-		if (hit && hit.enabled !== false) return hit;
-	return undefined;
+	return (await configuredServers(cwd)).get(name);
 }
 
 /** A row like `get_mcp_servers`' for one server just written, with whether it needs a sign-in. */
@@ -248,6 +339,54 @@ async function serverRow(name: string, config: ServerConfig, scope: "user" | "pr
 	};
 }
 
+/** Every server configured for `cwd` in omp's user and project mcp.json, enabled ones only: project shadows user. */
+async function configuredServers(cwd: string): Promise<Map<string, ServerConfig>> {
+	const [writer, utils] = await Promise.all([
+		loadOmpModule<ConfigWriterModule>("pi-coding-agent/mcp/config-writer", "readMCPConfigFile"),
+		loadOmpModule<UtilsModule>("pi-utils", "getMCPConfigPath"),
+	]);
+	const [user, project] = await Promise.all([
+		writer.readMCPConfigFile(utils.getMCPConfigPath("user", cwd)),
+		writer.readMCPConfigFile(utils.getMCPConfigPath("project", cwd)),
+	]);
+	const servers = new Map<string, ServerConfig>();
+	for (const file of [project, user])
+		for (const [name, config] of Object.entries(file.mcpServers ?? {}))
+			if (!servers.has(name)) servers.set(name, config);
+	for (const [name, config] of servers) if (config.enabled === false) servers.delete(name);
+	return servers;
+}
+
+/**
+ * `mcp.refresh`: stock's own refresh (`MCPManager.prepareConfig`, which stores a rotated token) of every remote server
+ * for `cwd` whose stored sign-in runs out within `REFRESH_AHEAD_MS`. Never throws; names what it refreshed.
+ */
+async function refresh(params: unknown) {
+	try {
+		const cwd = cwdOf(params);
+		const servers = await configuredServers(cwd);
+		const [credentials, manager] = await Promise.all([
+			loadOmpModule<CredentialsModule>("pi-coding-agent/mcp/oauth-credentials", "lookupMcpOAuthCredential"),
+			loadOmpModule<ManagerModule>("pi-coding-agent/mcp/manager", "MCPManager"),
+		]);
+		return await withAuthStorage(async storage => {
+			const prepare = new manager.MCPManager(cwd);
+			prepare.setAuthStorage(storage);
+			const refreshed: string[] = [];
+			for (const [name, config] of servers) {
+				if (config.type !== "http" && config.type !== "sse") continue;
+				const found = credentials.lookupMcpOAuthCredential(storage, config);
+				if (!found || found.credential.expires > Date.now() + REFRESH_AHEAD_MS) continue;
+				await prepare.prepareConfig(config).catch(() => undefined);
+				refreshed.push(name);
+			}
+			return { refreshed };
+		});
+	} catch (error) {
+		return { refreshed: [], error: errorText(error) };
+	}
+}
+
 async function add(params: unknown) {
 	const cwd = cwdOf(params);
 	const name = nameOf(params);
@@ -259,13 +398,27 @@ async function add(params: unknown) {
 	const config = inputToServerConfig(record(params).config) as ServerConfig;
 	await writer.addMCPServer(utils.getMCPConfigPath(scope, cwd), name, config);
 	if (typeof config.url === "string") challenges.delete(config.url);
+	live.delete(name);
 	return { added: true, server: await serverRow(name, config, scope) };
 }
 
 /** The one sign-in this worker runs. */
 let active: { name: string; abort: AbortController } | undefined;
 
+/**
+ * A sign-in, then at once a live test with the stored token (`mcp.test`), so the answer and the next listing say
+ * whether the server connects and with how many tools, instead of `disconnected, 0 tools` (#186).
+ */
 async function signIn(params: unknown) {
+	const result = await signInOnce(params);
+	if (result.ok !== true) return result;
+	const tested = await test({ cwd: cwdOf(params), name: nameOf(params) });
+	return tested.ok
+		? { ok: true, connected: true, toolCount: tested.toolCount }
+		: { ok: true, connected: false, connectError: tested.error };
+}
+
+async function signInOnce(params: unknown): Promise<{ ok?: boolean; error?: string; busy?: string }> {
 	const cwd = cwdOf(params);
 	const name = nameOf(params);
 	if (active) return { busy: active.name };
@@ -320,8 +473,41 @@ async function signInCancel(params: unknown) {
 	return { cancelled: true };
 }
 
-/** Never throws: every outcome rides `{ ok, error }`, like the bridge's `mcp_test`. */
-async function test(params: unknown) {
+type TestResult = { ok: true; toolNames: string[]; toolCount: number } | { ok: false; error: string };
+
+/** A live connection to `config` and its `tools/list`, with stock's token handling. Never throws. */
+async function connectAndList(
+	cwd: string,
+	label: string,
+	config: ServerConfig,
+	timeoutMs: number,
+): Promise<TestResult> {
+	try {
+		const [manager, client] = await Promise.all([
+			loadOmpModule<ManagerModule>("pi-coding-agent/mcp/manager", "MCPManager"),
+			loadOmpModule<ClientModule>("pi-coding-agent/mcp/client", "connectToServer", "listTools", "disconnectServer"),
+		]);
+		const signal = AbortSignal.timeout(timeoutMs);
+		return await withAuthStorage(async storage => {
+			const prepare = new manager.MCPManager(cwd);
+			prepare.setAuthStorage(storage);
+			// Stock's own token handling: an expired access token is refreshed with the stored refresh token first.
+			const resolved = await prepare.prepareConfig(config);
+			const connection = await client.connectToServer(label, resolved, { signal, cwd, live: true });
+			try {
+				const tools = await client.listTools(connection, { signal });
+				return { ok: true as const, toolNames: tools.map(tool => tool.name), toolCount: tools.length };
+			} finally {
+				await client.disconnectServer(connection).catch(() => {});
+			}
+		});
+	} catch (error) {
+		return { ok: false, error: errorText(error) };
+	}
+}
+
+/** Never throws: every outcome rides `{ ok, error }`, like the bridge's `mcp_test`. A configured server's is kept. */
+async function test(params: unknown): Promise<TestResult> {
 	try {
 		const cwd = cwdOf(params);
 		const p = record(params);
@@ -335,32 +521,14 @@ async function test(params: unknown) {
 			? await configuredServer(cwd, p.name as string)
 			: (inputToServerConfig(p.config) as ServerConfig);
 		if (!config) return { ok: false, error: `Server "${p.name}" not found.` };
-		const [manager, client] = await Promise.all([
-			loadOmpModule<ManagerModule>("pi-coding-agent/mcp/manager", "MCPManager"),
-			loadOmpModule<ClientModule>("pi-coding-agent/mcp/client", "connectToServer", "listTools", "disconnectServer"),
-		]);
-		const signal = AbortSignal.timeout(TEST_TIMEOUT_MS);
-		return await withAuthStorage(async storage => {
-			const prepare = new manager.MCPManager(cwd);
-			prepare.setAuthStorage(storage);
-			// Stock's own token handling: an expired access token is refreshed with the stored refresh token first.
-			const resolved = await prepare.prepareConfig(config);
-			const connection = await client.connectToServer(
-				named ? (p.name as string) : `mcp_test_${Date.now()}`,
-				resolved,
-				{
-					signal,
-					cwd,
-					live: true,
-				},
-			);
-			try {
-				const tools = await client.listTools(connection, { signal });
-				return { ok: true, toolNames: tools.map(tool => tool.name), toolCount: tools.length };
-			} finally {
-				await client.disconnectServer(connection).catch(() => {});
-			}
-		});
+		const result = await connectAndList(
+			cwd,
+			named ? (p.name as string) : `mcp_test_${Date.now()}`,
+			config,
+			TEST_TIMEOUT_MS,
+		);
+		if (named) remember(p.name as string, config, result);
+		return result;
 	} catch (error) {
 		return { ok: false, error: errorText(error) };
 	}
@@ -371,6 +539,7 @@ export const methods: HelperMethods = {
 	"mcp.signIn": signIn,
 	"mcp.signInCancel": signInCancel,
 	"mcp.test": test,
+	"mcp.refresh": refresh,
 };
 
 /** Beside the stock worker's serial queue: a sign-in waits on the person, a cancel must reach it meanwhile. */
@@ -379,4 +548,5 @@ export const UNQUEUED_METHODS: Readonly<Record<string, true>> = {
 	"mcp.signIn": true,
 	"mcp.signInCancel": true,
 	"mcp.test": true,
+	"mcp.refresh": true,
 };
