@@ -15,6 +15,7 @@ import { ompBunDefaults } from "./omp-runtime";
 import { SessionProcesses } from "./session-processes";
 import { SessionScratch } from "./session-scratch";
 import {
+	mergeSpawnPath,
 	resetLoginShellEnvCache,
 	resolveEditorCommand,
 	resolveLoginShellEnv,
@@ -122,18 +123,103 @@ describe("resolveLoginShellEnv", () => {
 	});
 });
 
+describe("mergeSpawnPath", () => {
+	const home = "/Users/me";
+	const launchd = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+	const login = [
+		`${home}/.local/share/mise/shims`,
+		`${home}/.local/bin`,
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+		"/usr/sbin",
+		"/sbin",
+	];
+	const shims = [`${home}/.cache/momo/shims`, `${home}/.local/share/antigravity-cli/bin`];
+
+	it("keeps Momo's shims first, the login shell's order next, and launchd's defaults last, each once", () => {
+		const merged = mergeSpawnPath([...shims, ...launchd], login, "darwin");
+		expect(merged).toEqual([...shims, ...login]);
+		const at = (entry: string) => merged.indexOf(entry);
+		expect(at(`${home}/.local/share/mise/shims`)).toBeLessThan(at(`${home}/.local/bin`));
+		expect(at(`${home}/.local/bin`)).toBeLessThan(at("/opt/homebrew/bin"));
+		expect(at("/opt/homebrew/bin")).toBeLessThan(at("/usr/bin"));
+		expect(new Set(merged).size).toBe(merged.length);
+	});
+
+	it("keeps launchd's defaults the shell lacks, after its entries, and drops a duplicate's later copy", () => {
+		expect(mergeSpawnPath(["/a", "/usr/bin/", "/sbin", "/a"], ["/b", "/a", "/usr/bin"], "darwin")).toEqual([
+			"/a",
+			"/b",
+			"/usr/bin",
+			"/usr/bin/",
+			"/sbin",
+		]);
+	});
+
+	it("keeps a terminal launch's own order ahead of the shell's", () => {
+		const terminal = ["/custom/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+		expect(mergeSpawnPath(terminal, login, "darwin")).toEqual([
+			"/custom/bin",
+			"/opt/homebrew/bin",
+			"/usr/local/bin",
+			`${home}/.local/share/mise/shims`,
+			`${home}/.local/bin`,
+			"/opt/homebrew/sbin",
+			"/usr/bin",
+			"/bin",
+			"/usr/sbin",
+			"/sbin",
+		]);
+	});
+
+	it("leaves the inherited PATH first on Windows", () => {
+		expect(mergeSpawnPath(["C:\\Windows", "/usr/bin"], ["C:\\Users\\me\\.bun\\bin", "/usr/bin"], "win32")).toEqual([
+			"C:\\Windows",
+			"/usr/bin",
+			"C:\\Users\\me\\.bun\\bin",
+		]);
+	});
+});
+
 describe("spawnPath", () => {
-	itProbes("puts inherited PATH entries first and appends the probed shell PATH", async () => {
+	itProbes("puts the app's inherited entries first, then the probed shell PATH, then launchd's defaults", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-"));
 		try {
-			const fakeShell = await writeFakeShell(tempDir, envDumpBody({ PATH: "/probed/bin" }, false));
+			const fakeShell = await writeFakeShell(tempDir, envDumpBody({ PATH: "/probed/bin:/usr/bin" }, false));
 			setEnv("SHELL", fakeShell);
 			setEnv("PATH", "/inherited/bin:/usr/bin");
-			const result = await spawnPath();
-			expect(result.startsWith("/inherited/bin:/usr/bin")).toBe(true);
-			expect(result.split(":")).toContain("/probed/bin");
+			expect(await spawnPath()).toBe("/inherited/bin:/probed/bin:/usr/bin");
 		} finally {
 			await fs.rm(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	// #189: a Finder-launched app inherits launchd's PATH; ahead of the login shell's, /usr/bin/python3 (Apple's
+	// 3.9) and /usr/bin/openssl (LibreSSL) shadowed the person's mise and Homebrew installs in every session.
+	itProbes("puts a GUI launch's launchd PATH behind the login shell's, Momo's own folders first", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-launchd-"));
+		const home = "/Users/me";
+		const login = [
+			`${home}/.local/share/mise/shims`,
+			`${home}/.local/bin`,
+			"/opt/homebrew/bin",
+			"/opt/homebrew/sbin",
+			"/usr/local/bin",
+			"/usr/bin",
+			"/bin",
+			"/usr/sbin",
+			"/sbin",
+		];
+		const managed = "/Users/me/Library/Application Support/momo/tools/node/bin";
+		try {
+			setEnv("SHELL", await writeFakeShell(tempDir, envDumpBody({ PATH: login.join(":") }, false)));
+			setEnv("PATH", ["/usr/bin", "/bin", "/usr/sbin", "/sbin", managed].join(":"));
+			expect((await spawnPath()).split(":")).toEqual([managed, ...login]);
+		} finally {
+			await fs.rm(tempDir, RM_TEMP);
 		}
 	});
 
@@ -152,7 +238,9 @@ describe("spawnPath", () => {
 		try {
 			const entries = (await spawnPath()).split(path.delimiter);
 			expect(entries).toContain(homeBin);
-			expect(entries[0]).toBe("/usr/bin");
+			if (process.platform === "win32") expect(entries[0]).toBe("/usr/bin");
+			// The fallback's user dirs beat launchd's defaults, as the probed PATH does.
+			else expect(entries.indexOf(homeBin)).toBeLessThan(entries.indexOf("/usr/bin"));
 		} finally {
 			await fs.rm(tempDir, RM_TEMP);
 		}
