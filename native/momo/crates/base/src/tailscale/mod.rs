@@ -181,6 +181,7 @@ impl Rules {
             env: self.env,
             timeout_ms: self.timeout_ms,
             max_bytes: self.max_bytes,
+            spawn_env: false,
         };
         Cli::new(runner, scope)
     }
@@ -430,6 +431,7 @@ pub async fn setup_install(
         env: cli_env,
         timeout_ms: TIMEOUT_MS,
         max_bytes: MAX_OUTPUT,
+        spawn_env: false,
     };
     let found = version(
         VersionParams {
@@ -769,6 +771,7 @@ mod tests {
             env: std::env::vars().collect(),
             timeout_ms,
             max_bytes,
+            spawn_env: false,
         }
     }
 

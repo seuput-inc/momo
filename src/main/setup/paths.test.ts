@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -16,92 +16,7 @@ import {
 
 const bun = spawnSync("bun", ["-e", "console.log(process.execPath)"], { encoding: "utf8" }).stdout?.trim() ?? "";
 
-describe("PATH refresh", () => {
-	it("reads machine then user, binds names in the current environment and reapplies managed tools", async () => {
-		const dir = await mkdtemp(join(tmpdir(), "momo-reg-path-"));
-		try {
-			const bin = join(dir, "fake registry");
-			const tools = join(dir, "tools");
-			const managed = join(tools, "git", "cmd");
-			await mkdir(bin);
-			await mkdir(managed, { recursive: true });
-			const reg = join(bin, "reg.exe");
-			// Homebrew Node resolves libnode relative to its executable; a hardlink relocates it.
-			if (process.platform !== "win32") await symlink(process.execPath, reg);
-			else await link(process.execPath, reg).catch(() => copyFile(process.execPath, reg));
-			await writeFile(
-				join(dir, "query"),
-				`const [key, flag, value] = process.argv.slice(2);
-if (flag !== "/v" || value !== "Path" || process.env.MOMO_HUB_TOKEN) process.exit(1);
-if (key === ${JSON.stringify("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")}) {
-	console.log("    Path    REG_SZ    base/;C:\\\\Program Files\\\\Git\\\\cmd;%empty%");
-	switch (process.env.REG_RESULT) {
-		case "exit": process.exitCode = 1; break;
-		case "stdout": process.stdout.write("x".repeat(1024 * 1024 + 1)); break;
-		case "stderr": process.stderr.write("x".repeat(1024 * 1024 + 1)); break;
-		case "timeout": Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); break;
-	}
-} else if (key === ${JSON.stringify("HKCU\\Environment")}) {
-	console.log("  pAtH\\tREG_EXPAND_SZ\\t   %SETUP_User%\\\\.bun\\\\bin;c:\\\\program files\\\\git\\\\cmd\\\\;%NOPE%\\\\x;  ");
-} else process.exit(1);`,
-			);
-			const script = `import { refreshPath } from ${JSON.stringify(join(__dirname, "paths.ts"))};
-import { stopCore } from ${JSON.stringify(join(__dirname, "../core/process.ts"))};
-import { renameSync } from "node:fs";
-const results = [];
-try {
-	for (const mode of ["ok", "exit", "stdout", "stderr", "timeout", "suffix", "missing"]) {
-		if (mode === "suffix" && process.platform === "win32") {
-			renameSync(${JSON.stringify(reg)}, ${JSON.stringify(`${reg}.com`)});
-		}
-		process.env.PATH = mode === "missing" ? "missing" : ${JSON.stringify(bin)};
-		process.env.REG_RESULT = mode;
-		process.env.SETUP_USER = "old";
-		const pending = refreshPath("win32", ${JSON.stringify(tools)});
-		process.env.PATH = "Base;BASE;;";
-		process.env.SETUP_USER = "C:\\\\Users\\\\First Last";
-		await pending;
-		results.push(process.env.PATH);
-	}
-	console.log(JSON.stringify(results));
-} finally { await stopCore(); }`;
-			expect(bun).toBeTruthy();
-			const result = spawnSync(bun, ["-e", script], {
-				cwd: dir,
-				encoding: "utf8",
-				env: {
-					PATH: bin,
-					SystemRoot: process.env.SystemRoot,
-					HOME: dir,
-					USERPROFILE: dir,
-					APPDATA: dir,
-					LOCALAPPDATA: dir,
-					TMP: dir,
-					TEMP: dir,
-					TMPDIR: dir,
-					empty: "",
-					NoDefaultCurrentDirectoryInExePath: "1",
-				},
-				timeout: 30_000,
-				windowsHide: true,
-			});
-			expect(result.status, result.stderr).toBe(0);
-			const userOnly = `Base;BASE;C:\\Users\\First Last\\.bun\\bin;c:\\program files\\git\\cmd\\;%NOPE%\\x;${managed}`;
-			const both = `Base;BASE;C:\\Program Files\\Git\\cmd;C:\\Users\\First Last\\.bun\\bin;%NOPE%\\x;${managed}`;
-			expect(JSON.parse(result.stdout.trim())).toEqual([
-				both,
-				userOnly,
-				userOnly,
-				userOnly,
-				userOnly,
-				both,
-				`Base;BASE;${managed}`,
-			]);
-		} finally {
-			await rm(dir, RM_TEMP);
-		}
-	}, 35_000); // The real core's 10 s deadline ends the stuck reg.exe; Vitest timers cannot advance it.
-
+describe("PATH lists", () => {
 	it("appends only new entries, comparing case- and slash-insensitively on Windows", () => {
 		const base = "C:\\Windows\\System32;C:\\Users\\a\\.bun\\bin\\";
 		expect(

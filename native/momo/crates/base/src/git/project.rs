@@ -1,9 +1,8 @@
 //! The local project a checkout belongs to. A cache hit needs neither a git launch nor main's runner environment.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -217,17 +216,6 @@ fn project_origin_value(origin: &Project) -> Value {
     })
 }
 
-const GIT_SELECTOR_VARS: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_PREFIX",
-    "GIT_SUPER_PREFIX",
-];
-
 fn find_git_bin(path_env: &str) -> Option<String> {
     let names: &[&str] = if cfg!(windows) {
         &["git.exe", "git"]
@@ -254,26 +242,10 @@ fn find_git_bin(path_env: &str) -> Option<String> {
     None
 }
 
-/// Where [`default_git_runner`] reads the login-shell environment: `momo-core` installs its `tools` hub's at start
-/// (`server::registry`). Unset, a git runs with this process's own environment, as with no `tools` instance.
-pub type SpawnEnv = fn() -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send>>;
-
-static SPAWN_ENV: OnceLock<SpawnEnv> = OnceLock::new();
-
-/// Installs the login-shell environment's source (once; a later call keeps the first).
-pub fn set_spawn_env(source: SpawnEnv) {
-    let _ = SPAWN_ENV.set(source);
-}
-
+/// A git with the core's spawn environment (`run::spawn_env_base`: the `tools` hub's login-shell environment, the
+/// ambient repository selectors dropped) and main's git rules; none when git is not found on its PATH.
 pub async fn default_git_runner() -> Option<Runner> {
-    let env = match SPAWN_ENV.get() {
-        Some(source) => source().await,
-        None => std::env::vars().collect(),
-    };
-    let mut env: BTreeMap<String, String> = env
-        .into_iter()
-        .filter(|(k, _)| !GIT_SELECTOR_VARS.iter().any(|s| k.eq_ignore_ascii_case(s)))
-        .collect();
+    let mut env = crate::run::spawn_env_base().await;
     let path_env = env
         .get("PATH")
         .or_else(|| env.get("Path"))
@@ -296,6 +268,7 @@ pub async fn default_git_runner() -> Option<Runner> {
         env,
         timeout_ms: 60_000,
         max_bytes: 8 * 1024 * 1024,
+        spawn_env: false,
     })
 }
 

@@ -33,7 +33,7 @@ impl Git {
         Git(Exec::new(runner, scope, "git"))
     }
 
-    /// A variable of the environment main handed over.
+    /// A variable of the environment (a `spawnEnv` runner's spawn environment once its first git read it).
     pub fn env(&self, name: &str) -> Option<&str> {
         self.0.env(name)
     }
@@ -138,6 +138,8 @@ impl Git {
     /// or `core.sshCommand` that is a plain `ssh` gets the option after its program word, a wrapper or anything a
     /// shell would expand is left as it is. None: run git as it is.
     async fn ssh_command(&self, cwd: &str) -> Result<Option<String>, Fault> {
+        // The person's exports may be the login shell's (a `spawnEnv` runner's): read the whole environment first.
+        self.0.resolve().await;
         if self.env("GIT_SSH").is_some_and(|value| !value.is_empty()) {
             return Ok(None);
         }
@@ -327,6 +329,7 @@ pub mod test_support {
             env,
             timeout_ms: 60_000,
             max_bytes: 8 * 1024 * 1024,
+            spawn_env: false,
         }
     }
 

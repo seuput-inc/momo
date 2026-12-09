@@ -534,6 +534,7 @@ async fn run_host(launch: &OmpLaunch, host_file: &str, cwd: &str, input: &Path, 
         env: launch.env.clone(),
         timeout_ms: 0,
         max_bytes: 0,
+        spawn_env: false,
     };
     let mut command = Command::new(&launch.bin);
     command

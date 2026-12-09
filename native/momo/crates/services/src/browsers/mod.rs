@@ -229,6 +229,7 @@ async fn open(params: OpenParams, scope: Scope) -> Result<(), Fault> {
             .collect(),
         timeout_ms: 30_000,
         max_bytes: 1024 * 1024,
+        spawn_env: false,
     };
     let output = Exec::new(runner, scope, "open")
         .run(".", &["-a", &params.app, &params.url], Opts::default())

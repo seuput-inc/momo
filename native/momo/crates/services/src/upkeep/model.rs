@@ -214,6 +214,7 @@ async fn run_omp(
         env: launch.env.clone(),
         timeout_ms: 0,
         max_bytes: 0,
+        spawn_env: false,
     };
     // A `.cmd` omp (npm's shim on Windows) starts through cmd.exe, each argument escaped for it: the standard
     // library does both for a batch file (and refuses an argument with a line break there).

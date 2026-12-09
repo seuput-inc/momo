@@ -495,6 +495,7 @@ async fn format_text(
         env: params.env.clone(),
         timeout_ms,
         max_bytes: params.max_bytes,
+        spawn_env: false,
     };
     let cwd = disk::spelled(&real);
     let ended = Exec::new(runner, scope, "format")

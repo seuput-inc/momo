@@ -333,6 +333,7 @@ impl CliInfo {
             env: self.env.clone(),
             timeout_ms: CLI_TIMEOUT_MS,
             max_bytes: MAX_OUTPUT,
+            spawn_env: false,
         }
     }
 }

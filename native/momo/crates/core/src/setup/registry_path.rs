@@ -3,31 +3,18 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use super::runtime::{EXEC_FILE_MAX_BUFFER, read_pipe};
 use crate::fs::order::{is_js_space, js_trim};
 use crate::run::Runner;
-use crate::server::{Call, Fault, Registry, Reply, Scope};
 
 const MACHINE: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const USER: &str = r"HKCU\Environment";
 
-#[derive(Deserialize)]
 struct Launch {
     cwd: String,
     env: BTreeMap<String, String>,
-}
-
-pub(super) fn register(registry: &mut Registry) {
-    registry.add("setup.registryPath", |call| Box::pin(registry_path(call)));
-}
-
-async fn registry_path(call: Call) -> Result<Reply, Fault> {
-    let launch: Launch = call.params()?;
-    let outputs = read_paths(&launch, Some(&call.scope)).await;
-    Reply::json(&joined_parts(&outputs))
 }
 
 /// Both keys' values as one list of parts, `;` between them.
@@ -44,7 +31,7 @@ fn joined_parts(outputs: &[Option<String>; 2]) -> Vec<Part<'_>> {
 
 /// The registry's machine and user PATH with each `%NAME%` read from `env` (whatever its case; a name `env` lacks
 /// stays `%NAME%`), joined by `;` as main joined the parts; empty when reg.exe answers neither. The core's own spawn
-/// environment merges it after an install (`tools/env.rs`), as main's `refreshPath` merged it into `process.env`.
+/// environment merges it after an install and at most once a minute (`tools/env.rs`).
 pub(crate) async fn resolved(cwd: &str, env: &BTreeMap<String, String>) -> String {
     let launch = Launch {
         cwd: cwd.to_owned(),
@@ -55,7 +42,7 @@ pub(crate) async fn resolved(cwd: &str, env: &BTreeMap<String, String>) -> Strin
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.clone())
     };
-    let outputs = read_paths(&launch, None).await;
+    let outputs = read_paths(&launch).await;
     joined_parts(&outputs)
         .iter()
         .map(|part| match part {
@@ -66,7 +53,7 @@ pub(crate) async fn resolved(cwd: &str, env: &BTreeMap<String, String>) -> Strin
 }
 
 /// The PATH values of the machine and the user key, each `None` when its query failed or held none.
-async fn read_paths(launch: &Launch, scope: Option<&Scope>) -> [Option<String>; 2] {
+async fn read_paths(launch: &Launch) -> [Option<String>; 2] {
     #[cfg(windows)]
     let resolved = {
         let env = |key: &str| {
@@ -90,23 +77,11 @@ async fn read_paths(launch: &Launch, scope: Option<&Scope>) -> [Option<String>; 
     let bin = resolved.as_path();
     #[cfg(not(windows))]
     let bin = Path::new("reg.exe");
-    let (machine, user) = tokio::join!(
-        query(bin, MACHINE, launch, scope),
-        query(bin, USER, launch, scope)
-    );
+    let (machine, user) = tokio::join!(query(bin, MACHINE, launch), query(bin, USER, launch));
     [machine, user].map(|output| output.as_deref().and_then(path_value).map(str::to_owned))
 }
 
-async fn query(bin: &Path, key: &str, launch: &Launch, scope: Option<&Scope>) -> Option<String> {
-    if scope.is_some_and(Scope::cancelled) {
-        return None;
-    }
-    let cancelled = async {
-        match scope {
-            Some(scope) => scope.on_cancel().await,
-            None => std::future::pending().await,
-        }
-    };
+async fn query(bin: &Path, key: &str, launch: &Launch) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.args(["query", key, "/v", "Path"])
         .current_dir(&launch.cwd)
@@ -131,7 +106,6 @@ async fn query(bin: &Path, key: &str, launch: &Launch, scope: Option<&Scope>) ->
     let result = tokio::select! {
         result = read => result.ok(),
         () = tokio::time::sleep(Duration::from_secs(10)) => None,
-        () = cancelled => None,
     };
     match result {
         Some((status, out, _)) if status.success() => Some(match String::from_utf8(out) {
@@ -165,9 +139,7 @@ fn path_value(output: &str) -> Option<&str> {
     })
 }
 
-// Bind these names in main after both queries finish, not in the core's startup environment.
-#[derive(Serialize)]
-#[serde(untagged)]
+/// A piece of a registry PATH: text, or a `%NAME%` reference [`resolved`] binds.
 enum Part<'a> {
     Text(&'a str),
     Variable { name: &'a str },
@@ -269,5 +241,53 @@ mod tests {
             }
             assert_eq!(actual, expanded);
         }
+    }
+
+    /// The registry's machine then user PATH through reg.exe (a stand-in on PATH), each `%NAME%` bound in the given
+    /// environment whatever its case; a failed query leaves its key out, no reg.exe leaves the PATH empty (was main's
+    /// `refreshPath` test, `setup/paths.test.ts`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reads_machine_then_user_and_binds_names_in_the_given_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("momo-reg-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = dir.join("reg.exe");
+        std::fs::write(
+            &reg,
+            r#"#!/bin/sh
+[ "$1" = query ] && [ "$3" = /v ] && [ "$4" = Path ] || exit 1
+case "$2" in
+'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment')
+  [ "$REG_RESULT" = exit ] && exit 1
+  printf '    Path    REG_SZ    base/;C:\\Program Files\\Git\\cmd;%%empty%%\n' ;;
+'HKCU\Environment')
+  printf '  pAtH\tREG_EXPAND_SZ\t   %%SETUP_User%%\\.bun\\bin;%%NOPE%%\\x;  \n' ;;
+*) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&reg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let env = |path: &str, result: &str| -> BTreeMap<String, String> {
+            [
+                ("PATH", path),
+                ("REG_RESULT", result),
+                ("SETUP_USER", r"C:\Users\First Last"),
+                ("empty", ""),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+        };
+        let user = r"C:\Users\First Last\.bun\bin;%NOPE%\x;";
+        assert_eq!(
+            resolved(&cwd, &env(&cwd, "ok")).await,
+            format!(r"base/;C:\Program Files\Git\cmd;;{user}")
+        );
+        assert_eq!(resolved(&cwd, &env(&cwd, "exit")).await, user);
+        assert_eq!(resolved(&cwd, &env("/nowhere", "ok")).await, "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
