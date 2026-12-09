@@ -1,6 +1,7 @@
 //! Core account registry, per-account isolation, CLI login/import management,
 //! and orchestration configuration store.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -368,8 +369,7 @@ impl Drop for Reauthentication {
     fn drop(&mut self) {
         self.registry
             .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .relock()
             .reauthenticating
             .remove(&self.account.id);
     }
@@ -462,10 +462,7 @@ impl AccountRegistry {
     /// Initializes an empty `accounts.json` (`[]`) on a fresh install if absent, without ever
     /// overwriting an existing (or corrupt) file or registering any account.
     pub fn ensure_initialized(&self) -> Result<(), String> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         self.ensure_accounts_loaded(&mut guard)?;
         if !self.accounts_file().exists() {
             self.persist_accounts(&guard.accounts_doc)?;
@@ -559,10 +556,7 @@ impl AccountRegistry {
             return Ok((false, false));
         }
         let (matched, changed) = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self.state.relock();
             self.ensure_accounts_loaded(&mut guard)?;
             let mut next_doc = guard.accounts_doc.clone();
             let omp_count = next_doc
@@ -628,10 +622,7 @@ impl AccountRegistry {
         if item.secret_ref.is_none() && item.relative_dir.is_none() {
             return Ok(());
         }
-        let _lock = self
-            .cleanup_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _lock = self.cleanup_lock.relock();
         let path = self.pending_cleanup_file();
         let mut items: Vec<PendingAccountCleanup> = if path.exists() {
             let bytes = fs::read(&path)
@@ -657,10 +648,7 @@ impl AccountRegistry {
         original: &PendingAccountCleanup,
         replacement: Option<PendingAccountCleanup>,
     ) {
-        let _lock = self
-            .cleanup_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _lock = self.cleanup_lock.relock();
         let path = self.pending_cleanup_file();
         if !path.exists() {
             return;
@@ -691,10 +679,7 @@ impl AccountRegistry {
     /// defers cleanup whenever `accounts.json` cannot be read (NEVER treating a read error as an
     /// empty active set!).
     pub fn sweep_pending_cleanups(&self) -> usize {
-        let _state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _state = self.state.relock();
         let Ok(loaded) = read_accounts_doc(&self.accounts_file()) else {
             return 0;
         };
@@ -704,10 +689,7 @@ impl AccountRegistry {
     /// Returns `true` if `accounts-pending-cleanup.json` still holds an unfinished cleanup
     /// tombstone for `account_id` (or if the queue file exists and cannot be read/parsed).
     fn has_pending_cleanup_for(&self, account_id: &str) -> bool {
-        let _lock = self
-            .cleanup_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _lock = self.cleanup_lock.relock();
         let path = self.pending_cleanup_file();
         if !path.exists() {
             return false;
@@ -724,10 +706,7 @@ impl AccountRegistry {
     }
 
     fn sweep_pending_cleanups_with_active(&self, active_accounts: &[StoredAccount]) -> usize {
-        let _lock = self
-            .cleanup_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _lock = self.cleanup_lock.relock();
         let path = self.pending_cleanup_file();
         if !path.exists() {
             return 0;
@@ -890,7 +869,7 @@ impl AccountRegistry {
             };
             for snapshot in pending {
                 let dir = {
-                    let guard = reg.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let guard = reg.state.relock();
                     guard
                         .accounts_doc
                         .accounts
@@ -930,7 +909,7 @@ impl AccountRegistry {
         if found.email.is_none() && found.plan_tier.is_none() {
             return;
         }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.relock();
         if self.ensure_accounts_loaded(&mut guard).is_err() {
             return;
         }
@@ -981,7 +960,7 @@ impl AccountRegistry {
         } else {
             (AccountStatus::Ready, AccountStatus::NeedsAuth)
         };
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.relock();
         if self.ensure_accounts_loaded(&mut guard).is_err() {
             return false;
         }
@@ -1019,7 +998,7 @@ impl AccountRegistry {
 
     /// A detached owner finishes a shared probe even if a requesting window closes.
     pub fn start_catalog(self: &Arc<Self>, id: String, force: bool) -> CatalogJob {
-        let mut jobs = self.catalog_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = self.catalog_jobs.relock();
         if let Some((job, forced)) = jobs.get_mut(&id) {
             *forced |= force;
             return job.clone();
@@ -1040,10 +1019,7 @@ impl AccountRegistry {
                     .unwrap_or_else(|_| Err("Model discovery timed out.".into())),
                     Err(error) => Err(error),
                 };
-                let mut jobs = registry
-                    .catalog_jobs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut jobs = registry.catalog_jobs.relock();
                 // Honor a manual request that joined a skipped or superseded background probe once.
                 if !force
                     && jobs.get(&id).is_some_and(|(_, forced)| *forced)
@@ -1215,7 +1191,7 @@ impl AccountRegistry {
         if models.is_empty() {
             return Err("Provider returned no models.".into());
         }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.relock();
         let mut doc = guard.accounts_doc.clone();
         let acct = doc
             .accounts
@@ -1472,10 +1448,7 @@ impl AccountRegistry {
     }
 
     fn verify_accounts_store_readable(&self) -> Result<(), String> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         self.ensure_accounts_loaded(&mut guard)
     }
 
@@ -1551,10 +1524,7 @@ impl AccountRegistry {
     /// corrupt `accounts.json`, and NEVER includes transient OAuth login URLs (served strictly via
     /// the local-desktop-only `accounts:cli-login-status` channel).
     pub fn list(&self) -> Result<AccountsListResponse, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         let already_loaded = guard.accounts_loaded;
         self.ensure_accounts_loaded(&mut guard)?;
         // A picker refresh also sees tiers reported since this core started. The Codex cache
@@ -1612,10 +1582,7 @@ impl AccountRegistry {
 
     /// Returns `true` when at least one enabled account is registered for `backend`.
     pub fn has_enabled_account_for(&self, backend: BackendId) -> bool {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         if self.ensure_accounts_loaded(&mut guard).is_err() {
             return false;
         }
@@ -1628,10 +1595,7 @@ impl AccountRegistry {
 
     /// Returns `true` when at least one enabled account is registered for any backend.
     pub fn has_any_enabled_account(&self) -> bool {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         if self.ensure_accounts_loaded(&mut guard).is_err() {
             return false;
         }
@@ -1640,10 +1604,7 @@ impl AccountRegistry {
 
     /// Looks up a single registered account by ID (wire representation).
     pub fn get_account(&self, id: &str) -> Option<RegisteredAccount> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         self.ensure_accounts_loaded(&mut guard).ok()?;
         guard
             .accounts_doc
@@ -1675,26 +1636,13 @@ impl AccountRegistry {
         login_id: &str,
         caller_owner: &str,
     ) -> Result<CliLoginStatusResponse, String> {
-        if let Some(entry) = self
-            .pending_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(login_id)
-        {
+        if let Some(entry) = self.pending_logins.relock().get(login_id) {
             if entry.owner_key != caller_owner {
                 return Err("forbidden: login session belongs to a different caller".to_owned());
             }
-            let auth_url = entry
-                .auth_url
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
+            let auth_url = entry.auth_url.relock().clone();
             return Ok(CliLoginStatusResponse {
-                device_code: entry
-                    .device_code
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
+                device_code: entry.device_code.relock().clone(),
                 login_id: login_id.to_owned(),
                 account_id: Some(entry.account_id.clone()),
                 auth_url,
@@ -1702,13 +1650,7 @@ impl AccountRegistry {
                 error: None,
             });
         }
-        if let Some(terminal) = self
-            .terminal_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(login_id)
-            .cloned()
-        {
+        if let Some(terminal) = self.terminal_logins.relock().get(login_id).cloned() {
             if terminal.owner_key != caller_owner {
                 return Err("forbidden: login session belongs to a different caller".to_owned());
             }
@@ -1735,8 +1677,7 @@ impl AccountRegistry {
         }
         let mut input = self
             .pending_logins
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .relock()
             .get_mut(login_id)
             .filter(|p| p.owner_key == owner && !p.cancelling)
             .and_then(|p| p.login_input.take())
@@ -1748,10 +1689,7 @@ impl AccountRegistry {
     }
 
     fn record_terminal_login(&self, owner_key: String, response: CliLoginStatusResponse) {
-        let mut map = self
-            .terminal_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut map = self.terminal_logins.relock();
         if map.len() >= 64 {
             map.clear();
         }
@@ -1767,10 +1705,7 @@ impl AccountRegistry {
     /// Resolves decrypted API key for a registered enabled Direct API account (never reads ambient env).
     pub fn resolve_api_key(&self, account_id: &str) -> Option<String> {
         let secret_ref = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self.state.relock();
             self.ensure_accounts_loaded(&mut guard).ok()?;
             let acct = guard
                 .accounts_doc
@@ -1796,10 +1731,7 @@ impl AccountRegistry {
         requested_base_url: Option<&str>,
     ) -> Result<Option<String>, String> {
         let secret_ref = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self.state.relock();
             self.ensure_accounts_loaded(&mut guard)?;
             let acct = guard
                 .accounts_doc
@@ -1843,7 +1775,7 @@ impl AccountRegistry {
     }
 
     pub fn save_agy_refresh(&self, id: &str, original: &str, text: &str) -> Result<(), String> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state.relock();
         if state
             .accounts_doc
             .accounts
@@ -1864,10 +1796,7 @@ impl AccountRegistry {
     /// is invalid or escapes via a symlink.
     pub fn resolve_session(&self, account_id: &str) -> Result<ResolvedAccountSession, String> {
         let stored = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self.state.relock();
             self.ensure_accounts_loaded(&mut guard)?;
             guard
                 .accounts_doc
@@ -1974,40 +1903,30 @@ impl AccountRegistry {
         let (cancel_tx, _cancel_rx) = tokio::sync::oneshot::channel();
         let (exit_tx, exit_rx) = tokio::sync::watch::channel(false);
         let auth_url = Arc::new(StdMutex::new(initial_auth_url));
-        self.pending_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                login_id.to_owned(),
-                PendingCliLogin {
-                    account_id: account_id.to_owned(),
-                    owner_key: owner_key.to_owned(),
-                    fresh_account: true,
-                    account_dir,
-                    staging_dir,
-                    login_input: None,
-                    cancel_tx: Some(cancel_tx),
-                    exit_rx,
-                    device_code: Default::default(),
-                    auth_url: Arc::clone(&auth_url),
-                    cancelling: false,
-                },
-            );
+        self.pending_logins.relock().insert(
+            login_id.to_owned(),
+            PendingCliLogin {
+                account_id: account_id.to_owned(),
+                owner_key: owner_key.to_owned(),
+                fresh_account: true,
+                account_dir,
+                staging_dir,
+                login_input: None,
+                cancel_tx: Some(cancel_tx),
+                exit_rx,
+                device_code: Default::default(),
+                auth_url: Arc::clone(&auth_url),
+                cancelling: false,
+            },
+        );
         (exit_tx, auth_url)
     }
 
     /// Returns any captured (including late-arriving >1.2s) auth URL for an active CLI login.
     pub fn pending_login_auth_url(&self, login_id: &str) -> Option<String> {
-        let pending = self
-            .pending_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pending = self.pending_logins.relock();
         let entry = pending.get(login_id)?;
-        entry
-            .auth_url
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        entry.auth_url.relock().clone()
     }
 
     /// Starts onboarding a Provider CLI account (`fresh_login` or explicit `import_host`).
@@ -2032,7 +1951,7 @@ impl AccountRegistry {
         owner: &str,
     ) -> Result<AddCliStartResponse, String> {
         let lease = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.state.relock();
             self.ensure_accounts_loaded(&mut state)?;
             let account = state
                 .accounts_doc
@@ -2043,8 +1962,7 @@ impl AccountRegistry {
                 .ok_or("CLI account not found.")?;
             if self
                 .pending_logins
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .relock()
                 .values()
                 .any(|p| p.account_id == id)
                 || !state.reauthenticating.insert(id.into())
@@ -2074,45 +1992,24 @@ impl AccountRegistry {
         let owner_key = owner_key.to_owned();
         let login_id = generate_id("login").unwrap_or_else(|_| format!("login_{}", now_unix_ms()));
         if let Err(err) = self.verify_accounts_store_readable() {
-            return AddCliStartResponse {
-                login_id: Some(login_id),
-                account: None,
-                auth_url: None,
-                status: "error".to_owned(),
-                error: Some(redact_secrets(&err)),
-            };
+            return AddCliStartResponse::failed(Some(login_id), redact_secrets(&err));
         }
         let BackendId::ProviderCli(cli_kind) = req.backend else {
-            return AddCliStartResponse {
-                login_id: Some(login_id),
-                account: None,
-                auth_url: None,
-                status: "error".to_owned(),
-                error: Some(
-                    "backend must be a Provider CLI (claude_code, codex, or antigravity)"
-                        .to_owned(),
-                ),
-            };
+            return AddCliStartResponse::failed(
+                Some(login_id),
+                "backend must be a Provider CLI (claude_code, codex, or antigravity)".to_owned(),
+            );
         };
         let Some(env_var) = cli_isolation_env_var(cli_kind) else {
-            return AddCliStartResponse {
-                login_id: Some(login_id),
-                account: None,
-                auth_url: None,
-                status: "error".to_owned(),
-                error: Some(format!("unsupported CLI backend `{}`", req.backend)),
-            };
+            return AddCliStartResponse::failed(
+                Some(login_id),
+                format!("unsupported CLI backend `{}`", req.backend),
+            );
         };
         let label = match sanitize_label(&req.label) {
             Ok(label) => label,
             Err(err) => {
-                return AddCliStartResponse {
-                    login_id: Some(login_id),
-                    account: None,
-                    auth_url: None,
-                    status: "error".to_owned(),
-                    error: Some(err),
-                };
+                return AddCliStartResponse::failed(Some(login_id), err);
             }
         };
 
@@ -2123,13 +2020,7 @@ impl AccountRegistry {
         {
             Ok(id) => id,
             Err(err) => {
-                return AddCliStartResponse {
-                    login_id: Some(login_id),
-                    account: None,
-                    auth_url: None,
-                    status: "error".to_owned(),
-                    error: Some(err),
-                };
+                return AddCliStartResponse::failed(Some(login_id), err);
             }
         };
         let provider_dir = cli_kind.to_string();
@@ -2141,32 +2032,14 @@ impl AccountRegistry {
         let isolated_dir = match resolve_isolated_dir_verified(&self.user_data, &relative_dir) {
             Ok(dir) => dir,
             Err(err) => {
-                return AddCliStartResponse {
-                    login_id: Some(login_id),
-                    account: None,
-                    auth_url: None,
-                    status: "error".to_owned(),
-                    error: Some(err),
-                };
+                return AddCliStartResponse::failed(Some(login_id), err);
             }
         };
         if let Err(err) = create_owner_dir(&isolated_dir) {
-            return AddCliStartResponse {
-                login_id: Some(login_id),
-                account: None,
-                auth_url: None,
-                status: "error".to_owned(),
-                error: Some(err),
-            };
+            return AddCliStartResponse::failed(Some(login_id), err);
         }
         if let Err(err) = verify_no_symlink_escape(&self.user_data, &isolated_dir) {
-            return AddCliStartResponse {
-                login_id: Some(login_id),
-                account: None,
-                auth_url: None,
-                status: "error".to_owned(),
-                error: Some(err),
-            };
+            return AddCliStartResponse::failed(Some(login_id), err);
         }
 
         // A missing CLI is installed first (its progress shows in Settings › Accounts), then the sign-in carries on.
@@ -2236,13 +2109,7 @@ impl AccountRegistry {
                         {
                             let _ = fs::remove_dir_all(&isolated_dir);
                         }
-                        return AddCliStartResponse {
-                            login_id: Some(login_id),
-                            account: None,
-                            auth_url: None,
-                            status: "error".to_owned(),
-                            error: Some(redact_secrets(&err)),
-                        };
+                        return AddCliStartResponse::failed(Some(login_id), redact_secrets(&err));
                     }
                 };
                 let identity = if imported && cli_info.is_available() {
@@ -2301,13 +2168,7 @@ impl AccountRegistry {
                     if let Some(sref) = stored.storage_spec.secret_ref() {
                         let _ = self.vault.remove(sref);
                     }
-                    return AddCliStartResponse {
-                        login_id: Some(login_id),
-                        account: None,
-                        auth_url: None,
-                        status: "error".to_owned(),
-                        error: Some(redact_secrets(&err)),
-                    };
+                    return AddCliStartResponse::failed(Some(login_id), redact_secrets(&err));
                 }
 
                 let (status_str, err_msg) = match status {
@@ -2343,13 +2204,7 @@ impl AccountRegistry {
                         {
                             let _ = fs::remove_dir_all(&isolated_dir);
                         }
-                        return AddCliStartResponse {
-                            login_id: Some(login_id),
-                            account: None,
-                            auth_url: None,
-                            status: "error".to_owned(),
-                            error: Some(err),
-                        };
+                        return AddCliStartResponse::failed(Some(login_id), err);
                     }
                     Some(stage)
                 } else {
@@ -2388,13 +2243,7 @@ impl AccountRegistry {
                     if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
                         let _ = fs::remove_dir_all(&isolated_dir);
                     }
-                    return AddCliStartResponse {
-                        login_id: Some(login_id),
-                        account: None,
-                        auth_url: None,
-                        status: "error".to_owned(),
-                        error: Some(redact_secrets(&err)),
-                    };
+                    return AddCliStartResponse::failed(Some(login_id), redact_secrets(&err));
                 }
 
                 let Some(binary_path) = cli_info.binary_path else {
@@ -2419,13 +2268,7 @@ impl AccountRegistry {
                     if fresh {
                         let _ = self.remove(&account_id);
                     }
-                    return AddCliStartResponse {
-                        login_id: Some(login_id),
-                        account: None,
-                        auth_url: None,
-                        status: "error".to_owned(),
-                        error: Some(err),
-                    };
+                    return AddCliStartResponse::failed(Some(login_id), err);
                 }
                 let mut child_env = BTreeMap::new();
                 child_env.insert(env_var.to_owned(), login_home_str);
@@ -2497,10 +2340,7 @@ impl AccountRegistry {
                 let auth_url_slot = Arc::new(StdMutex::new(None::<String>));
 
                 {
-                    let mut pending = self
-                        .pending_logins
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut pending = self.pending_logins.relock();
                     pending.insert(
                         login_id.clone(),
                         PendingCliLogin {
@@ -2577,8 +2417,7 @@ impl AccountRegistry {
                                 match maybe_url {
                                     Some(url) => {
                                         *bg_auth_url
-                                            .lock()
-                                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                            .relock() =
                                             Some(url.clone());
                                         if let Some(tx) = url_sender.take() {
                                             let _ = tx.send(Some(url));
@@ -2619,10 +2458,7 @@ impl AccountRegistry {
                             let _ = fs::remove_file(token);
                         }
                     }
-                    let captured_url = bg_auth_url
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .clone();
+                    let captured_url = bg_auth_url.relock().clone();
 
                     let mut retain_pending_for_cancel_retry = false;
                     if cancelled {
@@ -2827,20 +2663,12 @@ impl AccountRegistry {
                     let _ = exit_tx.send(true);
                     if retain_pending_for_cancel_retry {
                         // R8 P2-15: Keep entry alive with `cancelling = false` so retry succeeds.
-                        if let Some(entry) = registry
-                            .pending_logins
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .get_mut(&bg_login_id)
+                        if let Some(entry) = registry.pending_logins.relock().get_mut(&bg_login_id)
                         {
                             entry.cancelling = false;
                         }
                     } else {
-                        registry
-                            .pending_logins
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .remove(&bg_login_id);
+                        registry.pending_logins.relock().remove(&bg_login_id);
                     }
                     // Wake `add_cli_start` AFTER terminal status has been recorded so fast exits
                     // within the initial 1.2s window return `"completed"` / `"error"` immediately.
@@ -2855,12 +2683,7 @@ impl AccountRegistry {
                         .ok()
                         .and_then(Result::ok)
                         .flatten()
-                        .or_else(|| {
-                            auth_url_slot
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .clone()
-                        });
+                        .or_else(|| auth_url_slot.relock().clone());
 
                 let current = self
                     .get_account(&account_id)
@@ -2900,15 +2723,9 @@ impl AccountRegistry {
         // R5 P2-13: Keep the entry in `pending_logins` (marked `cancelling = true`) while waiting
         // for child reap so concurrent `cli_login_status` polls NEVER receive a spurious `not_found`!
         let (cancel_tx, mut exit_rx, account_id, staging_dir, account_dir, fresh_account) = {
-            let mut map = self
-                .pending_logins
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut map = self.pending_logins.relock();
             let Some(entry) = map.get_mut(login_id) else {
-                return AddCliCancelResponse {
-                    ok: false,
-                    error: Some("login session not found".to_owned()),
-                };
+                return AddCliCancelResponse::refused("login session not found");
             };
             entry.cancelling = true;
             (
@@ -2931,30 +2748,17 @@ impl AccountRegistry {
         if !exit_confirmed {
             // Leave entry registered (clearing `cancelling`) so callers can keep polling or retry
             // cancel; NEVER delete a directory while the login child process may still be alive!
-            if let Some(entry) = self
-                .pending_logins
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get_mut(login_id)
-            {
+            if let Some(entry) = self.pending_logins.relock().get_mut(login_id) {
                 entry.cancelling = false;
             }
-            return AddCliCancelResponse {
-                ok: false,
-                error: Some(
-                    "timed out waiting for CLI login process to exit; directory left untouched"
-                        .to_owned(),
-                ),
-            };
+            return AddCliCancelResponse::refused(
+                "timed out waiting for CLI login process to exit; directory left untouched"
+                    .to_owned(),
+            );
         }
 
         let clear_cancelling = || {
-            if let Some(entry) = self
-                .pending_logins
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get_mut(login_id)
-            {
+            if let Some(entry) = self.pending_logins.relock().get_mut(login_id) {
                 entry.cancelling = false;
             }
         };
@@ -2965,19 +2769,15 @@ impl AccountRegistry {
         if let Some(stage) = &staging_dir {
             if let Err(err) = verify_no_symlink_escape(&self.user_data, stage) {
                 clear_cancelling();
-                return AddCliCancelResponse {
-                    ok: false,
-                    error: Some(err),
-                };
+                return AddCliCancelResponse::refused(err);
             }
             if stage.exists()
                 && let Err(err) = fs::remove_dir_all(stage)
             {
                 clear_cancelling();
-                return AddCliCancelResponse {
-                    ok: false,
-                    error: Some(format!("failed to remove login staging directory: {err}")),
-                };
+                return AddCliCancelResponse::refused(format!(
+                    "failed to remove login staging directory: {err}"
+                ));
             }
         }
         // R9 P2-14: If this account was freshly created and never completed auth, clean up its
@@ -3002,46 +2802,28 @@ impl AccountRegistry {
             if self.get_account(&account_id).is_none() {
                 if let Err(err) = verify_no_symlink_escape(&self.user_data, &account_dir) {
                     clear_cancelling();
-                    return AddCliCancelResponse {
-                        ok: false,
-                        error: Some(err),
-                    };
+                    return AddCliCancelResponse::refused(err);
                 }
                 if account_dir.exists()
                     && let Err(err) = fs::remove_dir_all(&account_dir)
                 {
                     clear_cancelling();
-                    return AddCliCancelResponse {
-                        ok: false,
-                        error: Some(format!(
-                            "failed to remove unverified account directory: {err}"
-                        )),
-                    };
+                    return AddCliCancelResponse::refused(format!(
+                        "failed to remove unverified account directory: {err}"
+                    ));
                 }
                 let _ = self.sweep_pending_cleanups();
                 if self.has_pending_cleanup_for(&account_id) {
                     clear_cancelling();
-                    return AddCliCancelResponse {
-                        ok: false,
-                        error: Some(format!(
-                            "deferred cleanup for unverified account `{account_id}` is still pending"
-                        )),
-                    };
+                    return AddCliCancelResponse::refused(format!(
+                        "deferred cleanup for unverified account `{account_id}` is still pending"
+                    ));
                 }
             }
         }
         // Cleanup succeeded: now remove `login_id` from `pending_logins` and record terminal status.
-        if let Some(entry) = self
-            .pending_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(login_id)
-        {
-            let captured_url = entry
-                .auth_url
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
+        if let Some(entry) = self.pending_logins.relock().remove(login_id) {
+            let captured_url = entry.auth_url.relock().clone();
             self.record_terminal_login(
                 entry.owner_key,
                 CliLoginStatusResponse {
@@ -3063,36 +2845,20 @@ impl AccountRegistry {
     /// Registers a Direct API account, storing its `apiKey` ONLY in the encrypted `0600` vault.
     pub fn add_api(&self, req: AddApiRequest) -> AccountMutationResponse {
         if let Err(err) = self.verify_accounts_store_readable() {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
         let BackendId::DirectApi(provider) = req.backend else {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some("backend must be a Direct API provider".to_owned()),
-            };
+            return AccountMutationResponse::refused("backend must be a Direct API provider");
         };
         let label = match sanitize_label(&req.label) {
             Ok(label) => label,
             Err(err) => {
-                return AccountMutationResponse {
-                    ok: false,
-                    account: None,
-                    error: Some(err),
-                };
+                return AccountMutationResponse::refused(err);
             }
         };
         let clean_key = req.api_key.trim();
         if clean_key.is_empty() && provider != DirectApiProvider::OpenAiCompatible {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some("apiKey is required for this provider".to_owned()),
-            };
+            return AccountMutationResponse::refused("apiKey is required for this provider");
         }
 
         let custom_base_url = req
@@ -3104,32 +2870,20 @@ impl AccountRegistry {
         if let Some(url) = &custom_base_url
             && let Err(err) = validate_account_custom_base_url(url, !clean_key.is_empty())
         {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
 
         let account_id = match generate_id("acc") {
             Ok(id) => id,
             Err(err) => {
-                return AccountMutationResponse {
-                    ok: false,
-                    account: None,
-                    error: Some(err),
-                };
+                return AccountMutationResponse::refused(err);
             }
         };
 
         if !clean_key.is_empty()
             && let Err(err) = self.vault.store(&account_id, clean_key)
         {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
 
         let now = now_unix_ms();
@@ -3154,11 +2908,7 @@ impl AccountRegistry {
 
         if let Err(err) = self.insert_account(stored.clone()) {
             let _ = self.vault.remove(&stored.id);
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
 
         AccountMutationResponse {
@@ -3171,30 +2921,18 @@ impl AccountRegistry {
     /// Registers an OMP account (`isolated` profile dir or explicit `existing_host` opt-in).
     pub fn add_omp(&self, req: AddOmpRequest) -> AccountMutationResponse {
         if let Err(err) = self.verify_accounts_store_readable() {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
         let label = match sanitize_label(&req.label) {
             Ok(label) => label,
             Err(err) => {
-                return AccountMutationResponse {
-                    ok: false,
-                    account: None,
-                    error: Some(err),
-                };
+                return AccountMutationResponse::refused(err);
             }
         };
         let account_id = match generate_id("acc") {
             Ok(id) => id,
             Err(err) => {
-                return AccountMutationResponse {
-                    ok: false,
-                    account: None,
-                    error: Some(err),
-                };
+                return AccountMutationResponse::refused(err);
             }
         };
 
@@ -3204,26 +2942,14 @@ impl AccountRegistry {
                 let dir = match resolve_isolated_dir_verified(&self.user_data, &relative_dir) {
                     Ok(dir) => dir,
                     Err(err) => {
-                        return AccountMutationResponse {
-                            ok: false,
-                            account: None,
-                            error: Some(err),
-                        };
+                        return AccountMutationResponse::refused(err);
                     }
                 };
                 if let Err(err) = create_owner_dir(&dir) {
-                    return AccountMutationResponse {
-                        ok: false,
-                        account: None,
-                        error: Some(err),
-                    };
+                    return AccountMutationResponse::refused(err);
                 }
                 if let Err(err) = verify_no_symlink_escape(&self.user_data, &dir) {
-                    return AccountMutationResponse {
-                        ok: false,
-                        account: None,
-                        error: Some(err),
-                    };
+                    return AccountMutationResponse::refused(err);
                 }
                 (
                     AccountStorageSpec::OmpProfile {
@@ -3272,11 +2998,7 @@ impl AccountRegistry {
             if let Some(dir) = created_dir {
                 let _ = fs::remove_dir_all(dir);
             }
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
 
         AccountMutationResponse {
@@ -3288,7 +3010,7 @@ impl AccountRegistry {
 
     /// Updates mutable metadata (`label`, `enabled`, `customBaseUrl`) on a registered account.
     pub fn replace_api_key(&self, id: &str, key: &str) -> Result<AccountMutationResponse, String> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.relock();
         self.ensure_accounts_loaded(&mut state)?;
         let account = state
             .accounts_doc
@@ -3314,16 +3036,9 @@ impl AccountRegistry {
     }
 
     pub fn update(&self, req: UpdateAccountRequest) -> AccountMutationResponse {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
 
         let Some(pos) = guard
@@ -3332,11 +3047,7 @@ impl AccountRegistry {
             .iter()
             .position(|a| a.id == req.id)
         else {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(format!("account `{}` not found", req.id)),
-            };
+            return AccountMutationResponse::refused(format!("account `{}` not found", req.id));
         };
 
         let mut updated = guard.accounts_doc.accounts[pos].clone();
@@ -3344,11 +3055,7 @@ impl AccountRegistry {
             match sanitize_label(&raw_label) {
                 Ok(label) => updated.label = label,
                 Err(err) => {
-                    return AccountMutationResponse {
-                        ok: false,
-                        account: None,
-                        error: Some(err),
-                    };
+                    return AccountMutationResponse::refused(err);
                 }
             }
         }
@@ -3367,11 +3074,7 @@ impl AccountRegistry {
                     .secret_ref()
                     .is_some_and(|sref| self.vault.has_secret(sref));
                 if let Err(err) = validate_account_custom_base_url(url, has_secret) {
-                    return AccountMutationResponse {
-                        ok: false,
-                        account: None,
-                        error: Some(redact_secrets(&err)),
-                    };
+                    return AccountMutationResponse::refused(redact_secrets(&err));
                 }
             }
             updated.custom_base_url = clean_url;
@@ -3382,11 +3085,7 @@ impl AccountRegistry {
         next_doc.accounts[pos] = updated.clone();
         next_doc.revision = next_doc.revision.saturating_add(1);
         if let Err(err) = self.persist_accounts(&next_doc) {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
         guard.accounts_doc = next_doc;
         drop(guard);
@@ -3428,24 +3127,13 @@ impl AccountRegistry {
     pub async fn verify(self: &Arc<Self>, id: &str) -> AccountMutationResponse {
         let env = self.effective_discovery_env();
         let snapshot = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self.state.relock();
             if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
-                return AccountMutationResponse {
-                    ok: false,
-                    account: None,
-                    error: Some(redact_secrets(&err)),
-                };
+                return AccountMutationResponse::refused(redact_secrets(&err));
             }
 
             let Some(pos) = guard.accounts_doc.accounts.iter().position(|a| a.id == id) else {
-                return AccountMutationResponse {
-                    ok: false,
-                    account: None,
-                    error: Some(format!("account `{id}` not found")),
-                };
+                return AccountMutationResponse::refused(format!("account `{id}` not found"));
             };
 
             guard.accounts_doc.accounts[pos].clone()
@@ -3561,28 +3249,20 @@ impl AccountRegistry {
         acct.updated_at_ms = now;
         acct.last_verified_at_ms = Some(now);
 
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.relock();
         let Some(pos) = guard
             .accounts_doc
             .accounts
             .iter()
             .position(|a| a == &snapshot)
         else {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some("Account changed during verification.".into()),
-            };
+            return AccountMutationResponse::refused("Account changed during verification.");
         };
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts[pos] = acct.clone();
         next_doc.revision = next_doc.revision.saturating_add(1);
         if let Err(err) = self.persist_accounts(&next_doc) {
-            return AccountMutationResponse {
-                ok: false,
-                account: None,
-                error: Some(redact_secrets(&err)),
-            };
+            return AccountMutationResponse::refused(redact_secrets(&err));
         }
         guard.accounts_doc = next_doc;
         drop(guard);
@@ -3610,38 +3290,19 @@ impl AccountRegistry {
     /// Removes a registered account, deletes its isolated profile dir and encrypted secret,
     /// cleans up all dangling references in `OrchestrationConfig`, and reports `clearedRoles`.
     pub fn remove(&self, id: &str) -> RemoveAccountResponse {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         if guard.reauthenticating.contains(id) {
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: vec![],
-                error: Some("Cancel the pending login first.".into()),
-            };
+            return RemoveAccountResponse::refused("Cancel the pending login first.");
         }
         if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(redact_secrets(&err)),
-            };
+            return RemoveAccountResponse::refused(redact_secrets(&err));
         }
         if let Err(err) = self.ensure_orchestration_loaded(&mut guard) {
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(redact_secrets(&err)),
-            };
+            return RemoveAccountResponse::refused(redact_secrets(&err));
         }
 
         let Some(pos) = guard.accounts_doc.accounts.iter().position(|a| a.id == id) else {
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(format!("account `{id}` not found")),
-            };
+            return RemoveAccountResponse::refused(format!("account `{id}` not found"));
         };
 
         let removed = guard.accounts_doc.accounts[pos].clone();
@@ -3651,11 +3312,7 @@ impl AccountRegistry {
             match resolve_isolated_dir_verified(&self.user_data, rel) {
                 Ok(dir) => Some(dir),
                 Err(err) => {
-                    return RemoveAccountResponse {
-                        ok: false,
-                        cleared_roles: Vec::new(),
-                        error: Some(redact_secrets(&err)),
-                    };
+                    return RemoveAccountResponse::refused(redact_secrets(&err));
                 }
             }
         } else {
@@ -3671,11 +3328,7 @@ impl AccountRegistry {
         if orch_changed {
             next_orch.revision = next_orch.revision.saturating_add(1);
             if let Err(err) = self.persist_orchestration(&next_orch) {
-                return RemoveAccountResponse {
-                    ok: false,
-                    cleared_roles: Vec::new(),
-                    error: Some(redact_secrets(&err)),
-                };
+                return RemoveAccountResponse::refused(redact_secrets(&err));
             }
         }
 
@@ -3693,11 +3346,7 @@ impl AccountRegistry {
             if orch_changed {
                 let _ = self.persist_orchestration(&prev_orch);
             }
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(redact_secrets(&err)),
-            };
+            return RemoveAccountResponse::refused(redact_secrets(&err));
         }
 
         // 3. Persist updated `accounts.json` BEFORE destroying credentials or profile directory;
@@ -3712,11 +3361,7 @@ impl AccountRegistry {
             if orch_changed {
                 let _ = self.persist_orchestration(&prev_orch);
             }
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(redact_secrets(&err)),
-            };
+            return RemoveAccountResponse::refused(redact_secrets(&err));
         }
         guard.accounts_doc = next_accounts;
         if orch_changed {
@@ -3793,10 +3438,7 @@ impl AccountRegistry {
     /// Reads the persisted [`OrchestrationConfig`] and its monotonic revision.
     /// Fails closed on corrupt `orchestration.json` (never silently treating it as empty).
     pub fn orchestration_get(&self) -> Result<OrchestrationGetResponse, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         self.ensure_orchestration_loaded(&mut guard)?;
         Ok(OrchestrationGetResponse {
             config: guard.orchestration_doc.config.clone(),
@@ -3820,10 +3462,7 @@ impl AccountRegistry {
         expected_revision: Option<u64>,
     ) -> OrchestrationUpdateResponse {
         let cid = Some(super::ipc::core_instance_id().to_owned());
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
             return OrchestrationUpdateResponse {
                 ok: false,
@@ -3892,10 +3531,7 @@ impl AccountRegistry {
     }
 
     fn insert_account(&self, account: StoredAccount) -> Result<(), String> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         self.ensure_accounts_loaded(&mut guard)?;
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts.push(account);
@@ -3911,10 +3547,7 @@ impl AccountRegistry {
         status: AccountStatus,
         identity: Option<AccountIdentity>,
     ) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.state.relock();
         if self.ensure_accounts_loaded(&mut guard).is_err() {
             return;
         }
@@ -4653,7 +4286,7 @@ pub(super) async fn scan_stream_for_url<R: tokio::io::AsyncRead + Unpin>(
         }
         if remote && kind == ProviderCliKind::Codex {
             if after_marker && let Some(value) = codex_device_code(&line) {
-                *code.lock().unwrap_or_else(|p| p.into_inner()) = Some(value.to_owned());
+                *code.relock() = Some(value.to_owned());
                 after_marker = false;
             } else if line.to_ascii_lowercase().contains("one-time code") {
                 after_marker = true;

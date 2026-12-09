@@ -12,11 +12,12 @@
 //! Requests: `agent.historyRecord {prompt, cwd?, sessionId?}` → `{skipped}`, `agent.historyRecent {limit?, cwd?}` and
 //! `agent.historySearch {query, limit?, cwd?}` → `[{prompt, created_at, cwd?, sessionId?, useCount}]`.
 
+use crate::relock::Relock;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -270,9 +271,7 @@ pub fn configure(user_data: &Path) {
 }
 
 fn configure_in(shared: &Mutex<Shared>, user_data: &Path) {
-    let mut shared = shared
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut shared = shared.relock();
     if shared.dir.as_deref() != Some(user_data) {
         shared.dir = Some(user_data.to_path_buf());
         shared.store = None;
@@ -285,9 +284,7 @@ fn with_store<T>(
     shared: &Mutex<Shared>,
     work: impl Fn(&Store) -> io::Result<T>,
 ) -> Result<T, Fault> {
-    let mut shared = shared
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut shared = shared.relock();
     let Some(path) = shared.dir.as_ref().map(|dir| dir.join(FILE)) else {
         return Err(Fault::new(
             "history_unavailable",
@@ -317,9 +314,7 @@ fn with_store<T>(
 }
 
 fn now_seconds() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |elapsed| elapsed.as_millis() as f64 / 1000.0)
+    crate::clock::wall_ms() as f64 / 1000.0
 }
 
 #[derive(Deserialize)]

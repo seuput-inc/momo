@@ -88,33 +88,27 @@ struct Params {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("memory.reading", |call| {
-        Box::pin(async move {
-            let params: Params = call.params()?;
-            Reply::json(&reading(params.timeout_ms, call.scope).await?)
-        })
+    momo_base::handle!(registry, "memory.reading", |call| async move {
+        let params: Params = call.params()?;
+        Reply::json(&reading(params.timeout_ms, call.scope).await?)
     });
-    registry.add("memory.processes", |call| {
-        Box::pin(async move {
-            let params: Params = call.params()?;
-            Reply::json(&processes(params.timeout_ms, call.scope).await?)
-        })
+    momo_base::handle!(registry, "memory.processes", |call| async move {
+        let params: Params = call.params()?;
+        Reply::json(&processes(params.timeout_ms, call.scope).await?)
     });
-    registry.add("memory.watchProcesses", |call| {
-        Box::pin(async move {
-            let params: Params = call.params()?;
-            let rows = processes(params.timeout_ms, call.scope).await?;
-            let watch = idle::WatchProcesses::new(&rows, cfg!(windows));
-            if params.servers.is_empty() {
-                return Reply::json(&watch);
-            }
-            let mut reply =
-                serde_json::to_value(&watch).map_err(|e| Fault::new("internal", e.to_string()))?;
-            let servers = params.servers.iter().copied().collect();
-            let bridges = blocking(move || Ok(hibernate::momo_bridges(&rows, &servers))).await?;
-            reply["bridges"] = serde_json::json!(bridges);
-            Reply::json(&reply)
-        })
+    momo_base::handle!(registry, "memory.watchProcesses", |call| async move {
+        let params: Params = call.params()?;
+        let rows = processes(params.timeout_ms, call.scope).await?;
+        let watch = idle::WatchProcesses::new(&rows, cfg!(windows));
+        if params.servers.is_empty() {
+            return Reply::json(&watch);
+        }
+        let mut reply =
+            serde_json::to_value(&watch).map_err(|e| Fault::new("internal", e.to_string()))?;
+        let servers = params.servers.iter().copied().collect();
+        let bridges = blocking(move || Ok(hibernate::momo_bridges(&rows, &servers))).await?;
+        reply["bridges"] = serde_json::json!(bridges);
+        Reply::json(&reply)
     });
     hibernate::register(registry);
     series::register(registry);

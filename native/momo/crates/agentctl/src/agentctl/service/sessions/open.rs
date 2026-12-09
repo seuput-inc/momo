@@ -1,6 +1,7 @@
 //! `momo_session_open`: `#openCommands`, `#resolveModel`, `#openMany`, `#openOne`, `#openText`, `#ensureStarted`
 //! and the public `openSessions`.
 
+use crate::relock::Relock;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use super::{CloseHow, TabClose};
 use crate::agent::{CapabilityGap, HarnessCapability, RequiredCapabilities};
 use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
+use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{Fail, R, fail};
 use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline};
 use crate::agentctl::service::js::one_line;
@@ -26,7 +28,6 @@ use crate::agentctl::service::types::{
 };
 use crate::agentctl::service::util::Flight;
 use crate::agentctl::service::wrap::{agent_task_title, dispatch_mark, wrap_agent_message};
-use crate::agentctl::service::{AgentControl, lock};
 
 struct OpeningItem<'a> {
     control: &'a AgentControl,
@@ -109,7 +110,7 @@ impl AgentControl {
         // A paired open is one dispatch: its effect key, generation and host fence every result it sends back. The
         // same open accepted again (a retry after a dropped link) is the same dispatch.
         if let Some(device) = work.device.as_deref() {
-            lock(&self.artifacts).begin(
+            self.artifacts.relock().begin(
                 &work.effect_key,
                 &effect.item,
                 work.generation,

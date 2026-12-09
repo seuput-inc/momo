@@ -1,3 +1,4 @@
+use momo_base::handle;
 use std::{env, fs, path::Path};
 
 use serde::Serialize;
@@ -14,13 +15,11 @@ pub(super) struct Shell {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("terminal.shells", |_| {
-        Box::pin(async {
-            let shells = tokio::task::spawn_blocking(list)
-                .await
-                .map_err(|error| Fault::new("internal", error.to_string()))?;
-            Reply::json(&shells)
-        })
+    handle!(registry, "terminal.shells", |_| async {
+        let shells = tokio::task::spawn_blocking(list)
+            .await
+            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        Reply::json(&shells)
     });
 }
 

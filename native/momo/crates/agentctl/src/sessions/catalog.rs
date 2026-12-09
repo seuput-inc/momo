@@ -9,6 +9,7 @@ use crate::agent::registry::AdapterRegistry;
 use crate::agent::types::{BackendId, ResumeHandle};
 use crate::agentctl::journal::bots::{BotFolders, BotStorage};
 use crate::profiles::{Profiles, key};
+use crate::relock::Relock;
 use crate::server::{Fault, Registry, Reply};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -473,7 +474,7 @@ fn list(input: List) -> Result<Reply, Fault> {
     }
     static REFS: LazyLock<Mutex<HashMap<(PathBuf, String), OwnerRefs>>> =
         LazyLock::new(Default::default);
-    let mut catalogs = super::locked(&REFS);
+    let mut catalogs = REFS.relock();
     let file = catalog_key.0.join("owner-session-refs.json");
     let state = catalogs.entry(catalog_key).or_insert_with(|| OwnerRefs {
         unsaved: HashSet::new(),

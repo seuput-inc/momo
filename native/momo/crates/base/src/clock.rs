@@ -5,6 +5,7 @@
 //! (`src/main/core/test-clock.ts`). A sleep begun before the switch keeps running on real time; `clock.real` ends every
 //! manual sleep at once. The link's ping and dead timers are not on it (R2: those tests run on real time).
 
+use crate::handle;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -48,6 +49,11 @@ pub fn now_ms() -> u64 {
     if let Some(clock) = manual().as_ref() {
         return clock.now;
     }
+    wall_ms()
+}
+
+/// Milliseconds since the epoch on the system's clock, which a manual clock never moves.
+pub fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
@@ -199,11 +205,9 @@ struct AdvanceParams {
 pub fn register(registry: &mut Registry) {
     registry.add("clock.manual", |call| Box::pin(manual_call(call)));
     registry.add("clock.advance", |call| Box::pin(advance_call(call)));
-    registry.add("clock.real", |_call| {
-        Box::pin(async {
-            set_real();
-            Reply::json(&())
-        })
+    handle!(registry, "clock.real", |_call| async {
+        set_real();
+        Reply::json(&())
     });
 }
 

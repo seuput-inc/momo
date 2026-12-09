@@ -16,6 +16,8 @@
 //! A token never leaves through a message: the environment's token values and a sign-in's token are replaced by
 //! `***` in every fault.
 
+use crate::handle;
+use crate::json::pointer_text as text;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -366,14 +368,6 @@ pub fn project_path(project: &str) -> (String, String) {
     )
 }
 
-fn text(value: &Value, path: &str) -> String {
-    value
-        .pointer(path)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
 fn merge_request(row: &Value) -> Value {
     json!({
         "iid": row.get("iid").and_then(Value::as_u64).unwrap_or(0),
@@ -630,15 +624,13 @@ async fn command(glab: &Glab, request: &Value) -> Result<Reply, Fault> {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("glab.request", |call| {
-        Box::pin(async move {
-            let Params { glab, cwd, request } = call.params()?;
-            let runner = glab.ok_or_else(|| Fault::new("glab_missing", MISSING))?;
-            let glab = Glab::new(runner, call.scope, cwd);
-            command(&glab, &request).await.map_err(|fault| Fault {
-                message: glab.scrub(fault.message),
-                code: fault.code,
-            })
+    handle!(registry, "glab.request", |call| async move {
+        let Params { glab, cwd, request } = call.params()?;
+        let runner = glab.ok_or_else(|| Fault::new("glab_missing", MISSING))?;
+        let glab = Glab::new(runner, call.scope, cwd);
+        command(&glab, &request).await.map_err(|fault| Fault {
+            message: glab.scrub(fault.message),
+            code: fault.code,
         })
     });
 }

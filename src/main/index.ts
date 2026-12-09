@@ -2065,22 +2065,9 @@ const appStartup = app.whenReady().then(async () => {
 		});
 		// The first folder dialog macOS shows on Momo's account (a session reading Documents, Desktop, Downloads)
 		// gets one notice that opens Full Disk Access, once ever (pref `folderAccessNoticeShown`). The shell watches
-		// the system log for them (tauri-shell folder_prompts.rs).
+		// the system log for them (tauri-shell folder_prompts.rs), shows the notice, records the pref and stops.
 		if (process.platform === "darwin" && prefsStore().get("folderAccessNoticeShown") !== true) {
-			const stopFolderPrompts = watchFolderPrompts(prompt => {
-				if (prefsStore().get("folderAccessNoticeShown") === true) return;
-				prefsStore().set("folderAccessNoticeShown", true);
-				stopFolderPrompts();
-				writeRuntimeLog({ source: "background-task", message: "mac-folder-prompt", details: { ...prompt } });
-				const notice = new Notification({ title: mainT("folderAccess.title"), body: mainT("folderAccess.body") });
-				notice.on(
-					"click",
-					() =>
-						void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"),
-				);
-				notice.show();
-			});
-			app.once("will-quit", stopFolderPrompts);
+			app.once("will-quit", watchFolderPrompts());
 		}
 	}
 
@@ -2733,10 +2720,9 @@ const appStartup = app.whenReady().then(async () => {
 	logWatcher = new LogWatcher();
 
 	// Settings › General › Window: the shell decides what closing the last window does (tauri-shell/src/last_close.rs)
-	// from these prefs as stored, pushed now and on every change; its one-time tray notice is recorded here.
+	// from these prefs as stored, pushed now and on every change; it records its one-time tray notice itself.
 	const publishCloseToTray = serveCloseToTray({
 		read: () => ({ closeToTray: prefs.get(CLOSE_TO_TRAY_PREF), noticeShown: prefs.get(CLOSE_TO_TRAY_NOTICE_PREF) }),
-		noticeShown: () => prefs.set(CLOSE_TO_TRAY_NOTICE_PREF, true),
 	});
 	// This computer stays awake while any of its own tabs runs a turn.
 	const workAwake = new KeepAwakePolicy({

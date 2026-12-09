@@ -32,6 +32,7 @@ pub mod tailnet;
 pub mod traffic;
 mod upload_parts;
 
+use momo_base::handle;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -211,19 +212,17 @@ pub fn register(registry: &mut Registry) {
             .unwrap_or(Reason::Local);
         on_link(&push, Command::Destroy(reason));
     });
-    registry.add("remote.ipcPort", |call| {
-        Box::pin(async move {
-            let IpcPortParams { port } = call.params()?;
-            let opened = Port::open(&call.events, port, Value::Null)?;
-            if let Some(prev) = IPC_PORT
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .replace(opened)
-            {
-                prev.close();
-            }
-            Reply::json(&Value::Null)
-        })
+    handle!(registry, "remote.ipcPort", |call| async move {
+        let IpcPortParams { port } = call.params()?;
+        let opened = Port::open(&call.events, port, Value::Null)?;
+        if let Some(prev) = IPC_PORT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(opened)
+        {
+            prev.close();
+        }
+        Reply::json(&Value::Null)
     });
 }
 

@@ -8,6 +8,7 @@
 //! checked address (`http::public_link`). A page is `text/html`, read for 5 s and 256 KiB at most; only its `<title>`
 //! and its `og:*` and `description` meta are kept.
 
+use crate::handle;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -262,12 +263,10 @@ struct Ask {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("webPeek.get", |call| {
-        Box::pin(async move {
-            let Ask { url } = call.params()?;
-            let page = fetch_capped(&url, Accepted::Html, PAGE_BYTES, PAGE_TIMEOUT).await?;
-            Reply::json(&read_peek(&decode_page(&page.bytes, &page.content_type)))
-        })
+    handle!(registry, "webPeek.get", |call| async move {
+        let Ask { url } = call.params()?;
+        let page = fetch_capped(&url, Accepted::Html, PAGE_BYTES, PAGE_TIMEOUT).await?;
+        Reply::json(&read_peek(&decode_page(&page.bytes, &page.content_type)))
     });
 }
 

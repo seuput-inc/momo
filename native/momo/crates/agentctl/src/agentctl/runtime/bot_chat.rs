@@ -1,5 +1,6 @@
 //! Identity is issued only to a new local Bots lane. Legacy home/session paths remain delivery records.
 
+use crate::relock::Relock;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -9,7 +10,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{RUNTIMES, Runtime, lock, runtime_of};
+use super::{RUNTIMES, Runtime, runtime_of};
 use crate::agentctl::journal::bots::{BotRecord, Bots};
 use crate::agentctl::service::host::HostState;
 use crate::server::{Call, Fault, Registry, Reply, at_once};
@@ -29,7 +30,7 @@ pub(super) fn new_port() -> Option<u64> {
 }
 
 fn current(selector: u64) -> Option<Arc<Runtime>> {
-    let runtimes = lock(&RUNTIMES);
+    let runtimes = RUNTIMES.relock();
     let mut found = runtimes
         .values()
         .filter(|rt| rt.bot_chat_port == Some(selector) && !rt.control.host.port().is_closed());

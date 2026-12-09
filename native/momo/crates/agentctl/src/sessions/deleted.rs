@@ -22,6 +22,7 @@
 //! (the tombstone then names its path there) or durably refused it (the entry goes). Pending blocks every revival
 //! like any tombstone, so this computer never runs a writer on a session the other one may own.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -370,9 +371,7 @@ static STORES: LazyLock<Mutex<Stores>> = LazyLock::new(|| {
 });
 
 fn stores() -> MutexGuard<'static, Stores> {
-    STORES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STORES.relock()
 }
 
 fn with<T>(file: Option<&Path>, work: impl FnOnce(&mut Store) -> T) -> T {
@@ -386,9 +385,7 @@ fn with<T>(file: Option<&Path>, work: impl FnOnce(&mut Store) -> T) -> T {
 }
 
 fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |since| since.as_millis() as f64)
+    crate::clock::wall_ms() as f64
 }
 
 /// Whether the profile's record names the session at `path` (on `device`, or this computer).

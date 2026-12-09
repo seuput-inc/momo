@@ -1,3 +1,4 @@
+use crate::relock::Relock;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -219,7 +220,7 @@ async fn invalidation_fences_a_read_that_finishes_after_a_same_stamp_rewrite() {
         fs::write(&path, "old").unwrap();
         let metadata = fs::metadata(&path).unwrap();
         let stamp = Stamp::from(&metadata);
-        let generation = locked(&cache.entries).generation;
+        let generation = cache.entries.relock().generation;
         let old = Arc::new(Text::read(&mut File::open(&path).unwrap(), stamp.size).unwrap());
         rewrite_at_same_time(&path, "new");
         assert!(stamp == Stamp::from(&fs::metadata(&path).unwrap()));
@@ -228,7 +229,7 @@ async fn invalidation_fences_a_read_that_finishes_after_a_same_stamp_rewrite() {
         } else {
             cache.invalidate(&path);
         }
-        locked(&cache.entries).store(&path, stamp, &old, generation);
+        cache.entries.relock().store(&path, stamp, &old, generation);
         assert_eq!(
             hits(&cache, &root, vec![name(&path)], "new").await,
             json!([{ "path": path }])

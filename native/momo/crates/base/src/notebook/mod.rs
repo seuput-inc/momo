@@ -14,6 +14,7 @@
 //! Nothing of a kernel survives the app: a restart starts a new one on the next run; outputs already shown are in the
 //! notebook's text and saved with it.
 
+use crate::handle;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -600,11 +601,9 @@ pub fn register(registry: &mut Registry) {
     registry.add("notebook.stop", |call| {
         Box::pin(async move { Reply::json(&stop(&call.params()?)?) })
     });
-    registry.add("notebook.stopOwner", |call| {
-        Box::pin(async move {
-            let params: OwnerParams = call.params()?;
-            Reply::json(&json!({ "stopped": stop_owner(&params.owner) }))
-        })
+    handle!(registry, "notebook.stopOwner", |call| async move {
+        let params: OwnerParams = call.params()?;
+        Reply::json(&json!({ "stopped": stop_owner(&params.owner) }))
     });
     registry.add("notebook.poll", |call| {
         Box::pin(async move { Reply::json(&poll(call.params()?).await?) })

@@ -10,6 +10,7 @@
 //! internally locked (`&self`), so a pass may await the bridge while the host keeps reports. `RedeliverDeps::send`
 //! answers `None` where the TypeScript promise rejected or answered nothing: either keeps the report for the next pass.
 
+use crate::relock::Relock;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -221,9 +222,7 @@ impl MailOutbox {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.relock()
     }
 
     /// Keep an accepted report (the same id replaces its entry). A wake-up that starts a scoped turn (a Look around),

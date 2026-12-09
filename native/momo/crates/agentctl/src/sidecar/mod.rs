@@ -14,8 +14,9 @@
 //! A tab that is gone (disposed and every omp it started exited) is remembered by its id, so a late request about it is
 //! answered the way a tab with no omp answers.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -131,12 +132,6 @@ pub fn register(registry: &mut Registry) {
     registry.add("sidecar.stopAll", stop_all);
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[derive(Serialize)]
 struct Done {}
 
@@ -178,7 +173,7 @@ pub fn subscribe(tab: &str) -> mpsc::Receiver<LaneEvent> {
 
 fn subscribe_with_capacity(tab: &str, capacity: usize) -> mpsc::Receiver<LaneEvent> {
     let (sender, receiver) = mpsc::channel(capacity.max(1));
-    locked(&TAPS)
+    TAPS.relock()
         .entry(tab.to_owned())
         .or_default()
         .push(sender);
@@ -196,7 +191,7 @@ pub fn tap(tab: &str, name: &str, data: &Value, bin: Option<&[u8]>) {
     if TAPPED.load(std::sync::atomic::Ordering::SeqCst) == 0 {
         return;
     }
-    let mut taps = locked(&TAPS);
+    let mut taps = TAPS.relock();
     let Some(senders) = taps.get_mut(tab) else {
         return;
     };
@@ -219,7 +214,7 @@ pub fn tap(tab: &str, name: &str, data: &Value, bin: Option<&[u8]>) {
 
 /// The lane of `tab` is over: its subscribers' receivers end.
 pub fn untap(tab: &str) {
-    if let Some(senders) = locked(&TAPS).remove(tab) {
+    if let Some(senders) = TAPS.relock().remove(tab) {
         TAPPED.fetch_sub(senders.len(), std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -262,7 +257,7 @@ impl Tab {
 
 /// A request about `tab`, in its place in the tab's order.
 fn deliver(tab: &str, seq: u64, command: Command) {
-    let mut tabs = locked(&TABS);
+    let mut tabs = TABS.relock();
     if let Some(&exit_confirmed) = tabs.closed.get(tab) {
         drop(tabs);
         command.refuse_with(exit_confirmed);
@@ -279,7 +274,7 @@ fn deliver(tab: &str, seq: u64, command: Command) {
         tokio::spawn(async move {
             tokio::time::sleep(OPEN_WAIT).await;
             let gone = {
-                let mut tabs = locked(&TABS);
+                let mut tabs = TABS.relock();
                 match tabs.live.get(&tab) {
                     Some(entry) if entry.inbox.is_none() => tabs.live.remove(&tab),
                     _ => None,
@@ -295,7 +290,7 @@ fn deliver(tab: &str, seq: u64, command: Command) {
 /// The lane of `tab` is over: its id is remembered, and what is left of its table entry is refused.
 fn finish(tab: &str, exit_confirmed: bool) {
     let gone = {
-        let mut tabs = locked(&TABS);
+        let mut tabs = TABS.relock();
         tabs.closed.insert(tab.to_owned(), exit_confirmed);
         tabs.live.remove(tab)
     };
@@ -305,7 +300,7 @@ fn finish(tab: &str, exit_confirmed: bool) {
 }
 
 fn inbox_of(tab: &str) -> Option<mpsc::UnboundedSender<Msg>> {
-    locked(&TABS)
+    TABS.relock()
         .live
         .get(tab)
         .and_then(|entry| entry.inbox.clone())
@@ -394,7 +389,7 @@ pub fn register_test_live_lane(
             }
         }
     });
-    let mut tabs = locked(&TABS);
+    let mut tabs = TABS.relock();
     tabs.closed.remove(tab);
     tabs.live.entry(tab.to_owned()).or_default().inbox = Some(inbox);
     handle
@@ -402,7 +397,7 @@ pub fn register_test_live_lane(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn unregister_test_lane(tab: &str) {
-    let mut tabs = locked(&TABS);
+    let mut tabs = TABS.relock();
     tabs.live.remove(tab);
 }
 
@@ -935,7 +930,7 @@ fn open(call: Call) -> Answer {
 fn open_lane(call: Call, params: OpenParams, bot: Option<bot::BotChat>) -> Answer {
     let (reply, answer) = oneshot::channel();
     {
-        let mut tabs = locked(&TABS);
+        let mut tabs = TABS.relock();
         if tabs.closed.contains_key(&params.tab) {
             return failed(Fault::new("tab_closed", "The tab was disposed"));
         }
@@ -1150,7 +1145,8 @@ async fn stop_lanes(
     message: impl Fn(oneshot::Sender<lane::Stopped>) -> Msg,
     bound: Duration,
 ) -> u32 {
-    let inboxes: Vec<_> = locked(&TABS)
+    let inboxes: Vec<_> = TABS
+        .relock()
         .live
         .values()
         .filter(|tab| chosen(tab))

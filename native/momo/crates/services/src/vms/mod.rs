@@ -90,9 +90,7 @@ fn refusal(code: &'static str, message: impl Into<String>) -> Fault {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    momo_base::clock::wall_ms() as i64
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

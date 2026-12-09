@@ -8,6 +8,7 @@
 //! A search over several sites answers what the sites that answered found; it fails only when every site failed, with
 //! a failure other than a refused credential when there is one (`jira-issue-search.ts:157-209`).
 
+use crate::json::pointer_text as text;
 use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -345,14 +346,6 @@ fn jql(preset: &str, search: Option<&str>, resolution: bool) -> String {
         clauses.push(format!("text ~ \"{}\"", escape(text)));
     }
     format!("{} ORDER BY updated DESC", clauses.join(" AND "))
-}
-
-fn text(value: &Value, path: &str) -> String {
-    value
-        .pointer(path)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 fn category(key: &str) -> Category {

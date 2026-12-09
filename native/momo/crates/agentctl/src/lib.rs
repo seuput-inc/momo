@@ -21,13 +21,13 @@ pub mod wsl_copy;
 // names these modules used when they were part of `momo-core`.
 #[cfg(test)]
 use momo_agent::TEST_LOCK;
-use momo_agent::{accounts, agent, prefs, procs, usage};
+use momo_agent::{accounts, agent, prefs, procs, relock, usage};
 use momo_autopilot::autopilot;
 #[cfg(test)]
-use momo_base::{clock, wire};
+use momo_base::wire;
 use momo_base::{
-    disk, fs, gh, git, hex, http, hub, ipc, json, paths, ports, profiles, redact, run, server,
-    setup, sha256_hex, sys, trackers,
+    clock, disk, fs, gh, git, hex, http, hub, ipc, json, paths, ports, profiles, redact, run,
+    server, setup, sha256_hex, sys, trackers,
 };
 use momo_remote::{pages, remote, remotebytes};
 use momo_services::{aimemory, browsers, care, stock};
