@@ -5,6 +5,9 @@
 //! client). Main keeps what only it can say (Mobile web's lists and blocks, the person's approval, the hello's
 //! answer) and every request and event on a link, which it holds by the link's number.
 //!
+//! The `remote:*` window channels: `remote:list-dirs` and `remote:accounts` go to a known host from here
+//! (`devices::host_call`); the rest still ask main through `remote.ipcPort`, which holds the state they read.
+//!
 //! Methods: `remote.identity`, `remote.connect` and `remote.handshake` (one handshake, cancellable: the
 //! cross-implementation tests'), `remote.probe`, `remote.probeHost`, `remote.answer` (main's answer to an ask),
 //! `remote.testLink` (a link to an address under keys the test chose, no handshake), and `devices/`' `remote.devices.*`,
@@ -266,23 +269,8 @@ async fn ask_ipc(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Res
 /// An account or orchestration channel on the paired computer `device` (its id), as the Settings device strip sends it
 /// (`remote:accounts` → `host.accounts`): `momo_app`'s `orchestration.*` actions with `device`.
 pub async fn paired_accounts(device: &str, channel: &str, args: &[Value]) -> Result<Value, Fault> {
-    let port = IPC_PORT.relock().clone();
-    let Some(port) = port else {
-        return Err(Fault::new(
-            "remote_unavailable",
-            "Remote devices service is not connected",
-        ));
-    };
-    Ok(port
-        .ask(
-            "accounts",
-            &json!({
-                "arg": { "device": device, "channel": channel, "args": args },
-                "hasArg": true,
-                "window": Value::Null,
-            }),
-        )
-        .await?)
+    devices::host_call::accounts(&json!({ "device": device, "channel": channel, "args": args }))
+        .await
 }
 
 fn ipc_value(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -303,7 +291,12 @@ pub fn ipc_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
     {
         return Box::pin(async { Err(Fault::new("forbidden", "Desktop window required")) });
     }
-    ipc_value("accounts", ctx, args)
+    Box::pin(async move { Ok(Some(devices::host_call::accounts(&first_arg(args)).await?)) })
+}
+
+/// A channel's one argument (`undefined` when it sent none).
+fn first_arg(args: Vec<Value>) -> Value {
+    args.into_iter().next().unwrap_or(Value::Null)
 }
 
 pub fn ipc_set_device_section_order(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -361,8 +354,8 @@ pub fn ipc_remove_host(ctx: IpcContext, args: Vec<Value>) -> Handled {
     ipc_value("removeHost", ctx, args)
 }
 
-pub fn ipc_list_dirs(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("listDirs", ctx, args)
+pub fn ipc_list_dirs(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move { Ok(Some(devices::host_call::list_dirs(&first_arg(args)).await?)) })
 }
 
 fn params<T: serde::de::DeserializeOwned>(push: &PushCall) -> Option<T> {
