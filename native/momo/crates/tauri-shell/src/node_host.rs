@@ -1,7 +1,7 @@
 //! The Node host (`out/main/index.js` under the pinned Node), all of what the shell does for it in one place (H final,
 //! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, main's core-owner socket
 //! (`core_owner`, `facts.coreOwner`), Node's request and event handlers (`wire`), the spawn, the watch, the stop, the
-//! loss and the signal's `app.quitAsked`, and the `HOST` sinks the native router falls back to. The cores themselves
+//! loss, and the `HOST` sinks the native router falls back to. The cores themselves
 //! are `crate::cores`, apart from Node. The rest of the shell reaches Node only through `crate::native_sink`, never
 //! `crate::host` itself: every event the native services send (`wc.event`, `win.state`, `ipc.send`, …) leaves through
 //! `native_sink::emit`/`emit_bin` and every request (`native_sink::request`, `request_blocking`, `cancel_request`)
@@ -158,16 +158,6 @@ pub(crate) fn forget_cancel(id: u64) {
 /// stdin and kills it at the deadline.
 pub(crate) fn stop(grace: Duration) {
     process::stop(grace);
-}
-
-/// Tells Node a termination signal asked for the quit (`app.quitAsked`, approved, `signal` as its asker), so it logs
-/// the asker before the quit chain runs.
-#[cfg(unix)]
-pub(crate) fn signal_quit_asked(signal: &'static str) {
-    crate::native_sink::emit(
-        "app.quitAsked",
-        json!({"asker": "signal", "ask": {"detail": signal}, "approved": true}),
-    );
 }
 
 /// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did). The
