@@ -193,28 +193,6 @@ fn append_external(file: &Path, url: &str) -> Result<(), String> {
         .map_err(|error| format!("could not record '{url}': {error}"))
 }
 
-/// Main's `shell.openExternal` (the host's `shell.openExternal` and `shell.openPageExternal`) while the test records:
-/// what `shellops` would open goes through `external_open::open` instead. Anything else is handed back.
-pub fn stub_open_external(call: crate::node_host::Call) -> Option<crate::node_host::Call> {
-    let page = match call.method.as_str() {
-        "shell.openPageExternal" => true,
-        "shell.openExternal" => false,
-        _ => return Some(call),
-    };
-    let url = call.str("url");
-    let opens = url
-        .as_deref()
-        .is_some_and(|url| !page || shell_core::shell_args::page_external_url(url));
-    let (Some(url), true, Some(_)) = (url, opens, std::env::var_os(OPEN_EXTERNAL_ENV)) else {
-        return Some(call);
-    };
-    match crate::external_open::open(&url) {
-        Ok(()) => call.ok(serde_json::json!({})),
-        Err(why) => call.err("failed", why),
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::{append_external, debug_port, forwarded, port};
