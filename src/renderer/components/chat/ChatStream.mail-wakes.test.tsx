@@ -49,6 +49,10 @@ const { createRoot } = await import("react-dom/client");
 const { ChatStream } = await import("./ChatStream");
 const { useRpcEvents } = await import("../../hooks/use-rpc-events");
 const { hydrateSession } = await import("../../hooks/session-hydration");
+// A bot chat draws each mail row through `lazyChunk(() => import("./BotCards"))`: loaded here, before anything renders,
+// so the live screen and the reloaded one both draw it. Left to the first render, how soon the import lands is the
+// machine's: the live text was read before it did and the reload after it (CI, Run 48214403867).
+await import("./bots/BotCards");
 
 type Batch = (events: AgentSessionEvent[], tabId: string) => void;
 let deliver: Batch = () => {};
@@ -332,8 +336,12 @@ function expectTimeline(): void {
 	// The report reads above the person's next question, its answer under that question.
 	expect(shownText.indexOf(ANSWER)).toBeLessThan(shownText.indexOf(FOLLOW_UP));
 	expect(shownText.indexOf(FOLLOW_UP)).toBeLessThan(shownText.indexOf(FOLLOW_UP_ANSWER));
-	// Every mail keeps its row, in the order the core keeps it.
+	// Every mail keeps its row, in the order the core keeps it, and the row shows.
 	expect(mailRows().map(message => message.entryId)).toEqual([1, 2, 3, 4, 5].map(n => `momo-mail:m${n}`));
+	const reports = [1, 2, 3, 4, 5].map(n => shownText.indexOf(`m${n} report`));
+	expect(reports.every(at => at >= 0)).toBe(true);
+	expect(reports).toEqual([...reports].sort((a, b) => a - b));
+	expect(reports[4]).toBeLessThan(shownText.indexOf(ANSWER));
 }
 
 describe("background mail wakes after NO_REPLY", () => {

@@ -299,19 +299,28 @@ describe("win-update-real.ps1", () => {
 		const nsis = read("resources/installer.nsh");
 		// installer.nsh reads the record and removes the folder only under $TEMP\ns holding nothing but SpiderBanner.dll.
 		expect(nsis).toContain('!insertmacro ompReadText "$ompUserData\\setup-banner-dir.txt"');
+		// Both sides in their long spelling: the runners' $TEMP is 8.3 (C:\Users\RUNNER~1\...) while a record may be long
+		// (run 48214403867 refused its seeded folder for that alone).
+		expect(nsis).toContain('System::Call \'kernel32::GetLongPathName(t "$TEMP", t .R4, i ');
+		expect(nsis).toContain("System::Call 'kernel32::GetLongPathName(t R7, t .R3, i ");
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: NSIS script syntax, matched as written
-		expect(nsis).toContain('${andIf} $R3 == "$TEMP\\ns"');
+		expect(nsis).toContain('${andIf} $R1 == "$R4\\ns"');
+		expect(nsis).not.toContain('$R3 == "$TEMP\\ns"');
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: NSIS script syntax, matched as written
 		expect(nsis).toContain('${andIf} ${FileExists} "$R7\\SpiderBanner.dll"');
-		// Seeded before the one setup starts, in GetTempPath's spelling (NSIS's $TEMP), without a trailing newline (FileRead
-		// keeps it).
+		// Seeded before the one setup starts, in %TEMP%'s long spelling (not NSIS's 8.3 $TEMP on the runners), without a
+		// trailing newline (FileRead keeps it).
 		expect(script).toMatch(
-			/\$seededBanner = Join-Path \(\[System\.IO\.Path\]::GetTempPath\(\)\.TrimEnd\('\\'\)\) \('ns\{0\}\.tmp'[\s\S]*'SpiderBanner\.dll'[\s\S]*\[System\.IO\.File\]::WriteAllText\(\$bannerRecord, \$seededBanner\)[\s\S]*\$setup = Start-Process -FilePath \$package -ArgumentList \$updaterArgs/,
+			/\$tempLong = Get-LongPath \(\[System\.IO\.Path\]::GetTempPath\(\)\.TrimEnd\('\\'\)\)\s+\$seededBanner = Join-Path \$tempLong \('ns\{0\}\.tmp'[\s\S]*'SpiderBanner\.dll'[\s\S]*\[System\.IO\.File\]::WriteAllText\(\$bannerRecord, \$seededBanner\)[\s\S]*\$setup = Start-Process -FilePath \$package -ArgumentList \$updaterArgs/,
 		);
+		expect(script).toContain("[WinUpdateReal.LongPath]::GetLongPathName($Path, $buffer, [uint32] $buffer.Capacity)");
 		// One install only, then: the seeded folder is gone, the setup recorded its own, and that one is removable next time.
 		expect(script.match(/Start-Process -FilePath \$package/g)).toHaveLength(1);
 		expect(script).toContain("Check (-not (Test-Path -LiteralPath $seededBanner))");
-		expect(script).toContain("Check ($first -and $first -ne $seededBanner)");
+		expect(script).toContain("Check ($first -and $firstLong -ne $seededBanner)");
+		// The record ($PLUGINSDIR in NSIS's spelling) is compared under %TEMP%\\ns in the long spelling, not as written.
+		expect(script).toContain("$tempNs = Join-Path $tempLong 'ns'");
+		expect(script).toContain("Check ($firstLong.StartsWith($tempNs, [System.StringComparison]::OrdinalIgnoreCase)");
 		expect(script).toContain("'Open', 'ReadWrite', 'None'");
 		expect(script).toContain("$firstItems.Count -eq 1 -and $bannerFree");
 	});

@@ -21,11 +21,11 @@ pub mod vms;
 
 // The lower layers (`crates/base`, `crates/remote`), under the names these modules used when they were part of
 // `momo-core`.
+#[cfg(windows)]
+use momo_base::user_app;
 #[cfg(test)]
 use momo_base::wire;
 use momo_base::{
     disk, fs, git, hex, http, ipc, json, ports, run, server, sys, termhistory, trackers, vt,
 };
-#[cfg(windows)]
-use momo_base::{user_app, windows_executable};
 use momo_remote::remote;
