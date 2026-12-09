@@ -194,7 +194,9 @@ struct LocateParams {
     forced: Option<String>,
     pref: Option<String>,
     program_files: [Option<String>; 2],
-    path_env: String,
+    /// The PATH searched; none from main: the core's spawn PATH ([`crate::run::spawn_env_base`]).
+    #[serde(default)]
+    path_env: Option<String>,
     /// Whether to ask the app's bundle which Tailscale it is (machine setup only needs the path).
     bundle: bool,
     rules: Rules,
@@ -210,6 +212,13 @@ async fn locate(params: LocateParams, scope: Scope) -> Result<Option<Located>, F
         bundle,
         rules,
     } = params;
+    let path_env = match path_env {
+        Some(path) => path,
+        None => crate::run::spawn_env_base()
+            .await
+            .remove("PATH")
+            .unwrap_or_default(),
+    };
     let found = tokio::task::spawn_blocking(move || {
         let inputs = locate::Inputs {
             platform,
@@ -409,7 +418,7 @@ pub async fn setup_install(
                 env.get("ProgramFiles").cloned(),
                 env.get("ProgramFiles(x86)").cloned(),
             ],
-            path_env: path_env.to_owned(),
+            path_env: Some(path_env.to_owned()),
             bundle: false,
             rules: Rules {
                 env: env.clone(),
