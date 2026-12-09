@@ -347,6 +347,13 @@ when no item has that label; any other run answers `unsupported`.
 | `notification.closeTab` | Node | `{tab}` | `{}`: closes every banner still up about `tab` (the person looked at it); each one's `close` event follows |
 | `notification.event` (event) | shell→Node | `{id, name: "show"\|"click"\|"close"\|"failed", reason?}` | |
 
+Tauri files: `dialog.*` is `tauri-shell/src/native_chrome/dialog.rs` (the boxes' and dialogs' options read by
+`shell_core::dialog_spec`) over `shell_core`'s `sys/dialogs.rs` / `sys_mac/dialogs.rs`, the macOS alert's layout tested
+by `crates/shell/tests/mac_alert.rs`. `clipboard.*` is `tauri-shell/src/native_services/clipboard.rs` over the shell's
+own `tauri-shell/src/sys/clipboard.rs` / `sys_mac/clipboard.rs` (the password copy's expiry, `shell_core::clipboard_password`).
+`shell.*` is `native_services/shellops.rs` over `tauri-shell/src/sys{,_mac}/shellops.rs`, `notification.*`
+`native_chrome/notification.rs` with the banners of `tauri-shell/src/sys{,_mac}/toast.rs`.
+
 ## 9. `screen.*`, `theme.*`, `power.*`, `shortcut.*`
 
 | Method | Asks | Params | Result |
@@ -365,6 +372,12 @@ when no item has that label; any other run answers `unsupported`.
 | `shortcut.unregister` | Node | `{accelerator}` | `{}` — CEF only |
 | `shortcut.fired` (event) | shell→Node | `{accelerator}` | CEF only |
 | `net.online` (event) | shell→Node | `{online}` | mirrors `net.isOnline()` |
+
+Tauri files: `power.*` is `tauri-shell/src/native_services/power.rs` (the blockers' bookkeeping and the away rule;
+`shell_core::desk_state` keeps the blocker set), `screen.*` `native_services/screen.rs` (`screen.changed` from
+`shell_core::desk_state::displays_change`). Both are fed by `native_services/system.rs`: the hidden message window on
+Windows, the system notification observers on macOS, over `shell_core`'s `sys/desk.rs` / `sys_mac/desk.rs` (displays,
+idle time, battery, cursor point, the OS power assertions).
 
 On macOS, `system.macPermission {permission, request}` queries or requests `microphone` or `notifications` in the signed host. Its reply is `{granted: true | false | null}`. Queries leave authorization unchanged. A null value requires checking System Settings.
 

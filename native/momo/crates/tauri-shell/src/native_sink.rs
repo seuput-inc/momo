@@ -574,9 +574,9 @@ fn open_or_reveal(file: String) -> bool {
     let (done, opened) = mpsc::channel();
     crate::ui::run(move || {
         #[cfg(windows)]
-        use shell_core::sys::shellops as native;
+        use crate::sys::shellops as native;
         #[cfg(target_os = "macos")]
-        use shell_core::sys_mac::shellops as native;
+        use crate::sys_mac::shellops as native;
         #[cfg(any(target_os = "macos", windows))]
         let ok = native::open_path(&file)
             .inspect_err(|_| {

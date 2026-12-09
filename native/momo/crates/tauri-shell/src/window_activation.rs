@@ -87,7 +87,7 @@ fn snapshot(hwnd: isize) -> Value {
         "foreground": foreground as isize == hwnd,
         "focus": class_of(focus),
         "visible": visible,
-        "focusable": shell_core::sys::winops::is_focusable(hwnd),
+        "focusable": crate::sys::winops::is_focusable(hwnd),
     })
 }
 
@@ -295,7 +295,7 @@ pub(crate) fn webview_focus(window: &WebviewWindow, win: u64, focused: bool) {
 /// `window.inactive` log. The focusable flag stays tao's, so it survives later flag changes.
 pub(crate) fn show_inactive(window: &WebviewWindow, op: &'static str) -> tauri::Result<()> {
     let hwnd = window.hwnd()?.0 as isize;
-    shell_core::sys::winops::show_no_activate(hwnd);
+    crate::sys::winops::show_no_activate(hwnd);
     RECONCILING.store(hwnd, Ordering::Relaxed);
     let result = window.show();
     RECONCILING.store(0, Ordering::Relaxed);
