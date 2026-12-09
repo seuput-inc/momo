@@ -319,6 +319,105 @@ pub(crate) async fn ipc_session_owner(
     .await
 }
 
+/// `tab:set-backend`'s pool half: whether switching `tab` of window `win` to `backend` is a refusal (`Some(false)`:
+/// not shown there), a no-op (`Some(true)`), or a real switch main's sidecar must make (`None`). A turn or switch in
+/// flight is a `busy` fault, a backend without an enabled account `no_account_for_backend`. No pool yet: a refusal.
+pub(crate) async fn ipc_backend_plan(
+    id: Option<u64>,
+    win: i64,
+    tab: String,
+    backend: crate::agent::BackendId,
+) -> Result<Option<bool>, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(Some(false));
+            };
+            Ok(match ctx.backend_plan(win, &tab, backend)? {
+                api::BackendPlan::Refused => Some(false),
+                api::BackendPlan::Unchanged => Some(true),
+                api::BackendPlan::Switch { .. } => None,
+            })
+        })
+    })
+    .await?
+}
+
+/// How `tab:close` of `tab` from window `win` goes (`ipc_close_plan`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabClose {
+    /// Not the window's tab (or, for an automatic close, not its owner's; or an `expectedTurn` the core cannot read).
+    Refused,
+    /// A viewer window left another window's tab: the tab and its sidecar stay for the others.
+    Left,
+    /// The owner closes it: main re-reads its exit policy, then the pool releases it.
+    Release,
+}
+
+/// `tab:close`'s first step: `expected_turn` (an automatic close's turn) is the owner's only, so a viewer never leaves
+/// on it; any other close from a viewer window only leaves the tab there. No pool yet: a refusal.
+pub(crate) async fn ipc_close_plan(
+    id: Option<u64>,
+    win: i64,
+    tab: String,
+    expected_turn: Option<Value>,
+) -> Result<TabClose, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(TabClose::Refused);
+            };
+            let shown = ctx.with(|pool| {
+                pool.entry(&tab)
+                    .map(|entry| (entry.shown_in(win), entry.win_id))
+            });
+            let Some((true, owner)) = shown else {
+                return Ok(TabClose::Refused);
+            };
+            if let Some(expected) = expected_turn {
+                let owns = owner == win && AutoCloseTurn::parse(&expected).is_some();
+                return Ok(if owns {
+                    TabClose::Release
+                } else {
+                    TabClose::Refused
+                });
+            }
+            Ok(if ctx.detach_viewer(win, &tab).await? {
+                TabClose::Left
+            } else {
+                TabClose::Release
+            })
+        })
+    })
+    .await?
+}
+
+/// `tab:close`'s release (was main's `releaseTab` call): only the same idle entry and turn for an automatic close,
+/// refused atomically while a turn or compaction runs with `reject_if_busy`. No pool yet: false.
+pub(crate) async fn ipc_release_tab(
+    id: Option<u64>,
+    tab: String,
+    expected_turn: Option<Value>,
+    reject_if_busy: bool,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(false);
+            };
+            let expected = match expected_turn {
+                None => None,
+                Some(value) => match AutoCloseTurn::parse(&value) {
+                    Some(turn) => Some(turn),
+                    None => return Ok(false),
+                },
+            };
+            ctx.release_tab(&tab, expected, None, reject_if_busy).await
+        })
+    })
+    .await?
+}
+
 fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     let Some(ctx) = POOLS.with(|pools| pools.borrow().get(&id).cloned()) else {
         return Outcome::fault("no_instance", format!("No pool {id}"));

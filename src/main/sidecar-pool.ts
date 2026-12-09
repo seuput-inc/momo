@@ -59,7 +59,6 @@ import {
 	type IpcOpenExtensionRequest,
 	type IpcScheduledRetry,
 	type IpcSessionOwner,
-	type IpcSetTabViewPayload,
 	type IpcTabInfo,
 	type IpcTabRunOutcome,
 	type IpcTabWorktree,
@@ -1569,11 +1568,6 @@ export class SidecarPool {
 		return this.#later("stopSession", { tab });
 	}
 
-	/** Make `tabId` the window's active tab (moves full event forwarding). False when unknown/foreign. */
-	setActiveTab(win: ClientWindow, tabId: string): boolean {
-		return this.setTabView(win, tabId, [tabId]);
-	}
-
 	/** Switch `tabId`'s execution backend and persist it in the window's layout. */
 	/** `true` switched, `false` refused, `"unchanged"` a no-op (R11 P2-9: nothing to commit). */
 	setTabBackend(win: ClientWindow, tabId: string, backend: IpcAgentBackendId): boolean | "unchanged" {
@@ -1608,23 +1602,6 @@ export class SidecarPool {
 			...(selection.rollback ? { rollback: true } : {}),
 			...(selection.failover ? { failover: true } : {}),
 			...(selection.preserveResumeHandle ? { preserveResumeHandle: true } : {}),
-		});
-	}
-
-	/** Atomically focus one tab and wire full streams for up to four visible tabs. */
-	setTabView(
-		win: ClientWindow,
-		focusedTabId: string,
-		visibleTabIds: readonly string[],
-		split?: IpcSetTabViewPayload["split"],
-		rememberedSplits?: IpcSetTabViewPayload["rememberedSplits"],
-	): boolean {
-		return this.#call<boolean>("setTabView", {
-			win: this.#windowId(win),
-			focused: focusedTabId,
-			visible: visibleTabIds,
-			split,
-			remembered: rememberedSplits,
 		});
 	}
 
