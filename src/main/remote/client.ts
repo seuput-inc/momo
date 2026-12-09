@@ -7,14 +7,16 @@
  * (`remote.client.send`), telling it as `remote.client.answer` on the stream the link's events take: a reply's answer
  * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the
  * core (`tabs.rs`), keeps what the host tells of itself (`host_view.rs`: its opened tabs and Mobile web address),
- * told here with the state, and checks the notices main only passes on and the host's session summaries (`notices.rs`),
- * told here as `notice`. Main hears the link's other events here.
+ * told here with the state, and checks the host's notices and session summaries (`notices.rs`), told here as `notice`.
+ * Main hears the link's other events here.
  */
 import { EventEmitter } from "node:events";
+import type { SharedBotsDelta } from "../../shared/bots";
 import type { RemoteOpenedTab } from "../../shared/ipc-types";
 import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
+import type { AutopilotNoticeEvent } from "./app-protocol";
 import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
@@ -208,12 +210,18 @@ interface ClientTold {
 
 /**
  * A host's notice the core checked (`remote.client.notice`, `devices/notices.rs`): its model-wait counts, a change of its
- * session links or its models.yml, or a change of its session summaries that applies on the copy main holds.
+ * session links, its models.yml, its project list (as sent: main checks it), its bots or its item feed, sessions it
+ * deleted, an Autopilot run's notice, or a change of its session summaries that applies on the copy main holds.
  */
 export type HostNotice =
 	| { kind: "modelWait"; data: { counts: Record<string, number> } }
 	| { kind: "sessionLinks"; data: null }
 	| { kind: "models"; data: null }
+	| { kind: "projects"; data: unknown }
+	| { kind: "sessionsDeleted"; data: { paths: string[]; backend?: unknown } }
+	| { kind: "autopilot"; data: AutopilotNoticeEvent }
+	| { kind: "bots"; data: SharedBotsDelta }
+	| { kind: "itemsV2"; data: null }
 	| { kind: "summaries"; data: SummaryDelta | VersionedSummaries };
 
 const clients = new Map<number, RemoteClient>();

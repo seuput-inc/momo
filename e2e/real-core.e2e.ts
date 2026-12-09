@@ -116,10 +116,11 @@ test("system omp persists settings and sessions and serves every stats route", a
 		await expect(setup.getByRole("searchbox", { name: "Search providers" })).toBeVisible();
 		// The popular providers are their own group on top, each with stock's own login id, and the rest follow.
 		const featured = setup.locator("[data-featured-provider]");
-		await expect(featured).toHaveCount(4);
+		// Google's card is the AI Ultra sign-in on omp 19.4.10+, the Gemini API key alone before it.
+		await expect(featured).toHaveCount(5);
 		expect(
 			await featured.evaluateAll(items => items.map(item => item.getAttribute("data-featured-provider"))),
-		).toEqual(["openai-codex", "anthropic", "openrouter", "xai-oauth"]);
+		).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
 		await expect(setup.locator('button[data-provider-connect="openai-codex"]')).toBeVisible();
 		await expect(setup.locator('button[data-provider-connect="anthropic"]')).toBeVisible();
 		await expect(setup.getByRole("heading", { name: "Other providers", exact: true })).toBeVisible();
