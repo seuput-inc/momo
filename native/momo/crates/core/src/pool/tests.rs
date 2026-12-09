@@ -3187,6 +3187,7 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         Some(instance),
         "a".into(),
         Some(turn),
+        None,
         false
     )));
     // A viewer's close only leaves the tab there; the owner's releases it.
@@ -3196,10 +3197,19 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         json!([1])
     );
     assert_eq!(run!(plan(1, "a", None)), TabClose::Release);
+    // An agent's close: a page guard the core cannot read keeps the tab; a page no router hosts has reported nothing.
+    assert!(!run!(crate::pool::ipc_release_tab(
+        Some(instance),
+        "a".into(),
+        None,
+        Some(json!({"host": "x"})),
+        false
+    )));
     assert!(run!(crate::pool::ipc_release_tab(
         Some(instance),
         "a".into(),
         None,
+        Some(json!({"host": u64::MAX, "device": "phone"})),
         true
     )));
     assert_eq!(run!(plan(1, "a", None)), TabClose::Refused);
@@ -3218,6 +3228,15 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         main.asked.iter().all(|(q, _)| q != "switchBackend"),
         "a plan never switches"
     );
+    // The window hears an agent's close; a pool main never opened has no window to tell.
+    run!(crate::pool::ipc_announce_closed(
+        Some(instance),
+        1,
+        "a".into()
+    ));
+    crate::pool::ipc_announce_closed(Some(u64::MAX), 1, "a".into())
+        .await
+        .unwrap();
     // A pool main never opened refuses both.
     assert_eq!(
         crate::pool::ipc_close_plan(Some(u64::MAX), 1, "b".into(), None)
