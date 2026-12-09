@@ -1864,20 +1864,14 @@ export class SidecarPool {
 	}
 
 	/**
-	 * An automatic close releases only the same idle entry and turn. `unlessDirty`: an agent's release of a paired
-	 * page's tab, refused while a live connection of that page names it dirty, checked in the core step that removes it.
-	 * `rejectIfBusy`: refuse release atomically in core while a turn or compaction is active.
+	 * An automatic close releases only the same idle entry and turn. `rejectIfBusy`: refuse release atomically in core
+	 * while a turn or compaction is active. An agent's close of a paired page's tab goes through the core's
+	 * `tabs.agentClose`, which keeps a tab the page names dirty.
 	 */
-	releaseTab(
-		tabId: string,
-		expectedTurn?: AutoCloseTurn,
-		unlessDirty?: FileEditTarget,
-		rejectIfBusy?: boolean,
-	): boolean {
+	releaseTab(tabId: string, expectedTurn?: AutoCloseTurn, rejectIfBusy?: boolean): boolean {
 		return this.#call<boolean>("releaseTab", {
 			tab: tabId,
 			expectedTurn,
-			unlessDirty,
 			...(rejectIfBusy ? { rejectIfBusy: true } : {}),
 		});
 	}
