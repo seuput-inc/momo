@@ -63,8 +63,6 @@ import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
 import {
 	APP_AUTO_UPDATE_PREF,
-	CLOSE_TO_TRAY_NOTICE_PREF,
-	CLOSE_TO_TRAY_PREF,
 	END_SPINNING_ON_CLOSED_OUTPUT_PREF,
 	KEEP_AWAKE_WORKING_PREF,
 	OMP_FOLLOW_VERIFIED_PREF,
@@ -131,13 +129,11 @@ import {
 } from "./app-quit";
 import {
 	appAutoUpdatePrefChanged,
-	applyUpdate,
 	appVersion,
 	checkForUpdate,
 	downloadUpdate,
 	localStaged,
 	noteAppStarted,
-	onUpdateStatus,
 	postponeUpdate,
 	readRelaunchPresence,
 	restartableUpdate,
@@ -264,9 +260,7 @@ import {
 	publishLanguage,
 	readDiagnosticLog,
 	readPreviousRunEnd,
-	serveCloseToTray,
 	serveSessions,
-	serveTray,
 	app as shellApp,
 	shellIpc,
 	watchFolderPrompts,
@@ -2719,12 +2713,6 @@ const appStartup = app.whenReady().then(async () => {
 	void sidebarProjects.sync();
 	logWatcher = new LogWatcher();
 
-	// Settings › General › Window: the shell decides what closing the last window does (tauri-shell/src/last_close.rs)
-	// from these prefs, read from the core at its start and pushed here on every change.
-	const publishCloseToTray = serveCloseToTray(() => ({
-		closeToTray: prefs.get(CLOSE_TO_TRAY_PREF),
-		noticeShown: prefs.get(CLOSE_TO_TRAY_NOTICE_PREF),
-	}));
 	// This computer stays awake while any of its own tabs runs a turn.
 	const workAwake = new KeepAwakePolicy({
 		blocker: keepAwakeBlocker("work"),
@@ -3254,7 +3242,6 @@ const appStartup = app.whenReady().then(async () => {
 			hostName: () => devices.deviceName(),
 		},
 		onPrefChanged: key => {
-			if (key === CLOSE_TO_TRAY_PREF || key === CLOSE_TO_TRAY_NOTICE_PREF) publishCloseToTray();
 			if (key === KEEP_AWAKE_WORKING_PREF) {
 				syncWorkAwake();
 				devices.keepAwakeChanged();
@@ -3463,21 +3450,9 @@ const appStartup = app.whenReady().then(async () => {
 		hostedGraceMs: HOST_TAB_GRACE_MS,
 	});
 
-	// The shell's app menu and tray (tauri-shell/src/app_menu.rs, tray.rs) speak the UI language; the tray's update
-	// item asks for the updater's status, and since when a check found nothing, each time its menu opens.
+	// The shell's app menu and tray (tauri-shell/src/app_menu.rs, tray.rs) speak the UI language. The tray's update
+	// item reads and drives the core's updater itself (native_sink.rs `tray.update`, `tray.runUpdate`).
 	publishLanguage(getMainLanguage());
-	let notAvailableAt: number | null = null;
-	onUpdateStatus(status => {
-		notAvailableAt = status.state === "not-available" ? Date.now() : null;
-	});
-	serveTray({
-		update: () => ({ status: updateStatus(), notAvailableAt }),
-		runUpdate: action => {
-			if (action === "check") void checkForUpdate();
-			else if (action === "download") void downloadUpdate();
-			else void applyUpdate();
-		},
-	});
 	// The shell's entry points (a second launch, a link, a folder, the Dock, the window shortcut) ask for the windows
 	// it does not have; what reached it before now runs after, in order (tauri-shell/src/entry.rs).
 	serveSessions({

@@ -7,7 +7,8 @@
 /**
  * Closing the last window hides it instead of ending the app: to the tray on Windows, and on
  * macOS to the Dock, which brings the same window back (default on; only `false` keeps the quit on Windows).
- * The shell reads it (`tauri-shell/src/last_close.rs`), with the notice key below.
+ * The shell reads and watches it in the core's store (`tauri-shell/src/last_close.rs`, `prefs.watch`), with the
+ * notice key below.
  */
 export const CLOSE_TO_TRAY_PREF = "closeToTray";
 
