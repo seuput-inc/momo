@@ -118,7 +118,6 @@
 		"model-setup:pick-set",
 		"model-setup:run",
 		"model-setup:status",
-		"models:config-open",
 		"models:override-set",
 		"models:provider-delete",
 		"models:provider-upsert",

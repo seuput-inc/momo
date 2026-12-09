@@ -1,6 +1,7 @@
 {
   "invoke": [
     "disk-full:get",
+    "models:config-open",
     "runtime:log-path",
     "runtime:log-tail",
     "session:consume-pending",

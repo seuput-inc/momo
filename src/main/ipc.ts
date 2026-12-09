@@ -217,7 +217,6 @@ import type { MacPermissions } from "./mac-permissions";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
 import type { MediaStreams } from "./media-stream";
-import { modelsPath } from "./models-config";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
@@ -3994,16 +3993,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				ModelOverrideInputSchema.nullable().parse(override),
 			);
 		},
-		// "Edit config" — open the agent's models.yml in the system editor. The core creates it with a minimal
-		// skeleton when missing so there is always something to edit; when no editor association exists, reveal it
-		// in the file manager instead. A paired host's file is out of this editor's reach: its providers are edited in-app.
-		openConfig: async (call: CoreIpcPortCall) => {
-			if (deviceOf(call.args?.[0])) throw codedError("remote_path_native", "The models file is on another device");
-			const file = await modelsPath({ create: true });
-			const openError = await shell.openPath(file);
-			if (openError) shell.showItemInFolder(file);
-			return { path: file, opened: !openError };
-		},
 		// Account rotation is per machine: a paired host's tabs follow the host's own pref.
 		getAccountRotation: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).accountRotation(),
 		setAccountRotation: (call: CoreIpcPortCall) => {
@@ -4199,7 +4188,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// `models:config-open` routes through `models.ipcPort` above.
+	// `models:config-open` is the shell's (`tauri-shell/src/native_sink.rs` `models_config_open`).
 
 	// `profiles:command` is the core's (crates/base/src/profiles/ipc.rs); main answers what only it knows.
 	bindCorePort("profiles.ipcPort", {
