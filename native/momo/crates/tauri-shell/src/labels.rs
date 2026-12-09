@@ -46,9 +46,117 @@ pub fn text(lang: Lang, key: &str) -> &'static str {
 
 /// `text` with `{name}` filled from `params`, as `fillText` fills it.
 pub fn fill(lang: Lang, key: &str, params: &[(&str, &str)]) -> String {
-    params
+    fill_text(text(lang, key), params)
+}
+
+/// `fillText` (`src/shared/fill-text.ts`): one pass (a value is never scanned again), a placeholder filled everywhere
+/// it stands, one without a value left as written. `{plural}` is "s" unless `count` is 1, and `{<name>Plural}` the same
+/// for any other number, unless the caller passed that slot itself; a value counts as a number when it starts with a
+/// digit, and is read with its grouping (",", spaces, "'") taken out ("1+" is more than one).
+fn fill_text(template: &str, params: &[(&str, &str)]) -> String {
+    let mut filled: Vec<(String, &str)> = params
         .iter()
-        .fold(text(lang, key).to_owned(), |text, (name, value)| {
-            text.replace(&format!("{{{name}}}"), value)
-        })
+        .map(|(name, value)| ((*name).to_owned(), *value))
+        .collect();
+    for (name, value) in params {
+        let slot = if *name == "count" {
+            "plural".to_owned()
+        } else {
+            format!("{name}Plural")
+        };
+        if params.iter().any(|(given, _)| *given == slot) {
+            continue;
+        }
+        let value = value.trim();
+        if !value.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let number: String = value
+            .chars()
+            .filter(|c| !matches!(c, ',' | '\'' | '\u{a0}' | '\u{202f}') && !c.is_whitespace())
+            .collect();
+        let one = number.parse::<f64>().is_ok_and(|n| n == 1.0);
+        filled.push((slot, if one { "" } else { "s" }));
+    }
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let word = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        let value = (word > 0 && after[word..].starts_with('}'))
+            .then(|| filled.iter().rev().find(|(name, _)| *name == after[..word]))
+            .flatten();
+        match value {
+            Some((_, value)) => {
+                out.push_str(value);
+                rest = &after[word + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_as_fill_text_does() {
+        // fill-text.test.ts's rules: one pass, every occurrence, unknown placeholders kept.
+        assert_eq!(
+            fill_text("{a} and {a} {b}", &[("a", "{b}"), ("c", "x")]),
+            "{b} and {b} {b}"
+        );
+        assert_eq!(fill_text("{a", &[("a", "1")]), "{a");
+        assert_eq!(fill_text("{} {a-b}", &[("a", "1")]), "{} {a-b}");
+        // Plurals: `{count}` drives `{plural}`, any other number its own `{<name>Plural}`.
+        assert_eq!(fill_text("{count} tab{plural}", &[("count", "1")]), "1 tab");
+        assert_eq!(
+            fill_text("{count} tab{plural}", &[("count", "2")]),
+            "2 tabs"
+        );
+        assert_eq!(
+            fill_text("{total} session{totalPlural}", &[("total", "1,204")]),
+            "1,204 sessions"
+        );
+        assert_eq!(fill_text("{n} x{nPlural}", &[("n", "1+")]), "1+ xs");
+        assert_eq!(
+            fill_text("{n} x{nPlural}", &[("n", "one")]),
+            "one x{nPlural}"
+        );
+        // A slot the caller passes is kept.
+        assert_eq!(
+            fill_text("{n} x{nPlural}", &[("n", "2"), ("nPlural", "en")]),
+            "2 xen"
+        );
+    }
+
+    #[test]
+    fn the_restart_dialog_counts_its_sessions() {
+        let body = |working: &str, total: &str| {
+            fill(
+                Lang::En,
+                "restart.body",
+                &[("working", working), ("total", total)],
+            )
+        };
+        assert!(body("1", "1").ends_with("Still working: 1 of 1 session."));
+        assert!(body("0", "3").ends_with("Still working: 0 of 3 sessions."));
+        assert!(
+            fill(
+                Lang::Ko,
+                "restart.body",
+                &[("working", "2"), ("total", "5")]
+            )
+            .ends_with("세션 5개 중 2개가 아직 실행 중이에요.")
+        );
+    }
 }
