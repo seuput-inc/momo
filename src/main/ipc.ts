@@ -3359,13 +3359,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (shown) lookedAt(caller, payload.visibleTabIds);
 			return shown;
 		},
-		// `tab:seen-since-run` and `tab:reorder` are answered by the core's pool itself (`crates/core/src/ipc/tabs.rs`).
-		// Boot reconciliation: the window's tabs in acquisition order (the initial
-		// sidecar is tab 0 — main minted its tabId at acquire).
-		getAll: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? deps.sidecarPool.tabsForWindow(win) : [];
-		},
+		// `tab:seen-since-run`, `tab:reorder` and `tab:get-all` are answered by the core's pool itself
+		// (`crates/core/src/ipc/tabs.rs`).
 		// F-OWN: which tab/window owns a session file, if any. The renderer
 		// belt-guards (open tab / open-in-new-window rows) consult this before
 		// attempting an attach.

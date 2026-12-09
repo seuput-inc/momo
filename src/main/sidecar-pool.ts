@@ -1740,7 +1740,7 @@ export class SidecarPool {
 						windowId: id,
 						asks,
 						tabs: tabs.map(({ control: { owner, ...control }, ...info }) => ({
-							...this.#withBotChatId(info),
+							...info,
 							...control,
 							sessionMoved: control.sessionMoved || this.#moves.has(info.tabId),
 							owner: owner === null ? null : (this.#windows.get(owner) ?? null),
@@ -2087,17 +2087,9 @@ export class SidecarPool {
 		this.#call("resnapshot", { win: this.#windowId(win) });
 	}
 
-	#withBotChatId<T extends { tabId: string }>(info: T): T {
-		const handle = this.#handles.get(info.tabId);
-		const botChatId = handle?.botChat?.botChatId ?? handle?.sidecar.restoredBotId;
-		return botChatId ? { ...info, botChatId } : info;
-	}
-
-	/** The window's tabs in acquisition order (GET_TABS boot reconciliation). */
+	/** The window's tabs in acquisition order, each with the `botChatId` the core's pool keeps (`tab_status`). */
 	tabsForWindow(win: ClientWindow): IpcTabInfo[] {
-		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) }).map(info =>
-			this.#withBotChatId(info),
-		);
+		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) });
 	}
 
 	/**
@@ -2434,7 +2426,7 @@ export class SidecarPool {
 		supportsHibernation: boolean;
 		resumeHandle?: unknown;
 	}> {
-		return this.#call<ReturnType<SidecarPool["memoryTabs"]>>("memoryTabs").map(info => this.#withBotChatId(info));
+		return this.#call<ReturnType<SidecarPool["memoryTabs"]>>("memoryTabs");
 	}
 
 	/**

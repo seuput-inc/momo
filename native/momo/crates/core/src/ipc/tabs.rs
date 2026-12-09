@@ -1,8 +1,8 @@
 //! Direct core IPC handlers for all 10 `tab:*` session-tab channels (H(c), routed `tauri-shell -> momo-core`).
 //!
-//! `tab:seen-since-run` and `tab:reorder` read and change only what the core's pool owns, so the core answers them
-//! itself (axis 1, #190). The rest still ask main over `tabs.ipcPort`: each needs a handle only main holds (a sidecar,
-//! a window's focus, a bot chat, the hosted sessions' summaries).
+//! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
+//! pool owns, so the core answers them itself. The rest still ask main over `tabs.ipcPort`: each needs a handle only
+//! main holds (a sidecar, a window's focus, a bot chat, the hosted sessions' summaries).
 
 use serde_json::Value;
 
@@ -24,8 +24,15 @@ pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("close", ctx, args)
 }
 
-pub(super) fn ipc_get_all(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("getAll", ctx, args)
+/// The caller window's tabs in acquisition order (boot reconciliation), each row with its `botChatId`: none without a
+/// window.
+pub(super) fn ipc_get_all(ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let Some(win) = ctx.caller.window else {
+            return Ok(Some(Value::Array(Vec::new())));
+        };
+        Ok(Some(crate::pool::ipc_tabs_for_window(None, win).await?))
+    })
 }
 
 pub(super) fn ipc_get_session_owner(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -121,11 +128,14 @@ mod tests {
         PORT.replace(None);
 
         assert_eq!(
-            ipc_get_all(ctx(Some(1), None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
+            ipc_get_session_owner(
+                ctx(Some(1), None),
+                vec![json!({"sessionPath": "/s/a.jsonl"})]
+            )
+            .await
+            .err()
+            .unwrap()
+            .code,
             "tabs_unavailable"
         );
 
@@ -185,12 +195,6 @@ mod tests {
                 )),
                 "true",
                 json!(true),
-            ),
-            (
-                "getAll",
-                tokio::spawn(ipc_get_all(ctx(Some(2), None), vec![])),
-                "[]",
-                json!([]),
             ),
             (
                 "getSessionOwner",

@@ -1088,6 +1088,55 @@ async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_
     );
 }
 
+#[tokio::test]
+async fn tab_get_all_reads_the_window_tabs_with_their_bot_chat_from_the_core() {
+    let mut main = Main::start(opts()).await;
+    main.answer = Box::new(|q, item| match q {
+        "spawn" if item["tab"] == "a" => json!({"status": "starting", "botChatId": "bot-1"}),
+        _ => default_answer(q, item),
+    });
+    for (tab, win) in [("a", 1), ("x", 2), ("b", 1)] {
+        main.acquire(tab, win, None, true).await;
+    }
+    let all = tokio::spawn(crate::pool::ipc_tabs_for_window(Some(main.instance), 1));
+    while !all.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    let rows = all.await.unwrap().unwrap();
+    // The same rows main's `tabsForWindow` reads: acquisition order, the bot chat main named on its own tab only.
+    assert_eq!(rows, main.call("tabsForWindow", json!({"win": 1})).await);
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["tabId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(rows[0]["botChatId"], "bot-1");
+    assert!(rows[1].get("botChatId").is_none());
+    // Idle release and resource usage read it on `memoryTabs` too.
+    let memory = main.call("memoryTabs", json!({})).await;
+    let bot_of = |tab: &str| {
+        memory
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["tabId"] == tab)
+            .map(|row| row.get("botChatId").cloned())
+            .unwrap()
+    };
+    assert_eq!(bot_of("a"), Some(json!("bot-1")));
+    assert_eq!(bot_of("x"), None);
+    // A pool main never opened has no tabs.
+    assert_eq!(
+        crate::pool::ipc_tabs_for_window(Some(u64::MAX), 1)
+            .await
+            .unwrap(),
+        json!([])
+    );
+}
+
 /// What main heard of tab activity, by type, in order.
 fn activities(main: &Main, kind: &str) -> Vec<Value> {
     main.asked
