@@ -1,7 +1,7 @@
 /**
  * The small desktop modules of `electron`: `dialog`, `clipboard`, `shell`, `Notification`, `screen`, `nativeTheme`,
- * `powerMonitor`, `powerSaveBlocker`, `systemPreferences` and the native `autoUpdater` (PROTOCOL.md
- * §8, §9). Their synchronous getters answer from what the shell hands over and pushes (`facts`, `screen.changed`,
+ * `powerMonitor`, `powerSaveBlocker` and `systemPreferences` (PROTOCOL.md §8, §9).
+ * Their synchronous getters answer from what the shell hands over and pushes (`facts`, `screen.changed`,
  * `power.event`); the few that cannot (`clipboard.readText`, `powerMonitor.getSystemIdleTime`, the theme's facts and
  * reduced motion, the macOS permission queries) throw and have an `…Async` form that asks.
  */
@@ -314,22 +314,6 @@ export function createDesktopModules(host: Host, deps: { focusedWindowId(): numb
 		isStarted: (id: number): boolean => blockers.has(id),
 	};
 
-	// --- native autoUpdater (Squirrel): not in the shell; electron-updater only listens to it ---
-	class NativeAutoUpdater extends EventEmitter {
-		setFeedURL(): void {
-			throw new Error("The native auto updater is not available under the shell");
-		}
-		checkForUpdates(): void {
-			throw new Error("The native auto updater is not available under the shell");
-		}
-		quitAndInstall(): void {
-			throw new Error("The native auto updater is not available under the shell");
-		}
-		getFeedURL(): string {
-			return "";
-		}
-	}
-
 	return {
 		dialog,
 		clipboard,
@@ -340,7 +324,6 @@ export function createDesktopModules(host: Host, deps: { focusedWindowId(): numb
 		systemPreferences,
 		powerMonitor,
 		powerSaveBlocker,
-		autoUpdater: new NativeAutoUpdater(),
 		/** The window a dialog sheet or a menu belongs to when none is given. */
 		focusedWindowId: deps.focusedWindowId,
 	};
