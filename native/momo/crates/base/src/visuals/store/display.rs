@@ -49,7 +49,7 @@ pub(super) fn latest(r: &Record) -> u64 {
     r.versions.last().map_or(0, |v| v.version)
 }
 
-/// Just the records, `PreviewVisualRecord[]` (`VisualStore.list()`, `preview:visuals`).
+/// Just the records, `PreviewVisualRecord[]` (`preview:visuals`).
 pub(super) struct Summaries<'a>(pub(super) &'a [Record]);
 impl Serialize for Summaries<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

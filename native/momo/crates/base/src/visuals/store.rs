@@ -621,16 +621,6 @@ pub fn register(registry: &mut Registry) {
     registry.add("visual.file", |call| {
         Box::pin(async move { file(call.params()?).await })
     });
-    #[derive(Deserialize)]
-    struct Directory {
-        dir: PathBuf,
-    }
-    handle!(registry, "visual.history", |call| async move {
-        with_catalog(call.params::<Directory>()?.dir, |c| {
-            Reply::json(&display::Summaries(&c.records))
-        })
-        .await
-    });
     /// The view and page address of a visual's `version` (latest when absent or not kept), or null when no visual is
     /// `id`.
     #[derive(Deserialize)]
@@ -768,8 +758,8 @@ async fn open_in_turn(
     .await
 }
 
-/// Direct core IPC `preview:visuals`: lists `PreviewVisualRecord[]` from `<userData>/visuals`, matching
-/// `VisualStore.list()`.
+/// Direct core IPC `preview:visuals`, the one way to list the visuals ("All visuals"): `PreviewVisualRecord[]` of
+/// `<userData>/visuals`, the folder main's `VisualStore` is made with.
 pub fn ipc_visuals(ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
         let user_data = ctx
