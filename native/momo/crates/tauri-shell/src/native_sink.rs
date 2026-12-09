@@ -523,6 +523,76 @@ fn flat_details(details: Option<&Value>) -> Option<serde_json::Map<String, Value
     (!flat.is_empty()).then_some(flat)
 }
 
+/// `models:config-open` (Settings › Models' "Edit config"; was main's `models.ipcPort.openConfig`, `src/main/ipc.ts`):
+/// the agent's models file in the system editor, created by the core with its skeleton when missing (`models.path`
+/// `{create: true}`), revealed in the file manager when no editor association opens it. A paired host's file is out of
+/// this editor's reach (its providers are edited in-app): a device argument is refused as main refused it.
+pub(crate) fn models_config_open(args: &Value) -> Result<Value, Value> {
+    open_models_config(args, &agent_dir(), open_or_reveal)
+}
+
+fn open_models_config(
+    args: &Value,
+    agent_dir: &std::path::Path,
+    open: impl FnOnce(String) -> bool,
+) -> Result<Value, Value> {
+    if args[0].as_str().is_some_and(|device| !device.is_empty()) {
+        return Err(
+            json!({"code": "remote_path_native", "message": "The models file is on another device"}),
+        );
+    }
+    let answer = call_core("models.path", json!({"dir": agent_dir, "create": true}))
+        .and_then(crate::core_ipc::PendingCall::wait)?;
+    let Some(file) = answer
+        .as_ref()
+        .and_then(|answer| answer["path"].as_str())
+        .map(str::to_owned)
+    else {
+        return Err(json!({"code": "internal", "message": "models.path answered no path"}));
+    };
+    let opened = open(file.clone());
+    Ok(json!({"path": file, "opened": opened}))
+}
+
+/// omp's agent folder as main's `agentDir()` reads it: `PI_CODING_AGENT_DIR` when set and not empty (Node inherits the
+/// shell's environment), else `~/.omp/agent`.
+fn agent_dir() -> PathBuf {
+    std::env::var_os("PI_CODING_AGENT_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::home_dir()
+                .unwrap_or_default()
+                .join(".omp")
+                .join("agent")
+        })
+}
+
+/// `file` in the system's editor on the UI thread (the shell's `shell.openPath`); the file manager shows it instead when
+/// that fails (`shell.showItemInFolder`). True when the editor took it.
+fn open_or_reveal(file: String) -> bool {
+    let (done, opened) = mpsc::channel();
+    crate::ui::run(move || {
+        #[cfg(windows)]
+        use shell_core::sys::shellops as native;
+        #[cfg(target_os = "macos")]
+        use shell_core::sys_mac::shellops as native;
+        #[cfg(any(target_os = "macos", windows))]
+        let ok = native::open_path(&file)
+            .inspect_err(|_| {
+                let _ = native::show_item_in_folder(&file);
+            })
+            .is_ok();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let ok = {
+            let _ = file;
+            false
+        };
+        let _ = done.send(ok);
+    });
+    opened.recv().unwrap_or(false)
+}
+
 /// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
 /// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
 fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
@@ -1622,6 +1692,55 @@ mod tests {
         assert!(take().is_empty());
         crate::app_window::closed(90_001);
         assert_eq!(crate::app_window::cwd(90_001), None);
+    }
+
+    #[test]
+    fn models_config_open_opens_the_cores_file_and_refuses_another_devices() {
+        let dir = std::path::Path::new("/agent");
+        const FILE: &str = "/agent/models.yml";
+        for editor in [true, false] {
+            let (answer, calls) = with_test_core(
+                None,
+                |_, _| Ok(json!({"path": FILE})),
+                || {
+                    open_models_config(&json!([]), dir, |opened| {
+                        assert_eq!(opened, FILE);
+                        editor
+                    })
+                },
+            );
+            // main's `{path, opened}`: the core created the file (`create`) in the agent folder main named.
+            assert_eq!(answer, Ok(json!({"path": FILE, "opened": editor})));
+            assert_eq!(
+                calls,
+                vec![(
+                    "models.path".to_owned(),
+                    json!({"dir": "/agent", "create": true})
+                )]
+            );
+        }
+        let (refused, calls) = with_test_core(
+            None,
+            |_, _| Ok(json!({"path": FILE})),
+            || open_models_config(&json!(["peer"]), dir, |_| unreachable!()),
+        );
+        assert_eq!(
+            refused,
+            Err(
+                json!({"code": "remote_path_native", "message": "The models file is on another device"})
+            )
+        );
+        assert!(calls.is_empty());
+        // The core's refusal reaches the page as it is, and nothing opens.
+        let (failed, _) = with_test_core(
+            None,
+            |_, _| Err(json!({"code": "models_failed", "message": "denied"})),
+            || open_models_config(&json!([null]), dir, |_| unreachable!()),
+        );
+        assert_eq!(
+            failed,
+            Err(json!({"code": "models_failed", "message": "denied"}))
+        );
     }
 
     #[test]
