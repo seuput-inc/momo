@@ -6,8 +6,8 @@ throwaway, so nothing here protects a person's install: never run it on a machin
   -Mode installer  The candidate setup runs with the arguments v0.131.0's electron-updater passes, nothing else of the
                    updater: OmpNsisUpdater.quitAndInstall() with no arguments is isSilent=false and the NSIS updater's
                    `install(false, autoRunAppAfterInstall=true)`, so doInstall builds `--updated --force-run
-                   --package-file=<pending file>` (no /S, no /D=: node_modules/electron-updater/out/NsisUpdater.js
-                   doInstall; the same on a restart and at quit: src/main/nsis-updater.ts, updater.ts quitAndInstall()).
+                   --package-file=<pending file>` (no /S, no /D=: electron-updater 6.8.12's NsisUpdater.js, pinned in shell-move.test.ts;
+                   the same on a restart and at quit: src/main/nsis-updater.ts, updater.ts quitAndInstall()).
                    The file sits where the updater keeps it, %LOCALAPPDATA%\momo-updater\pending.
   -Mode feed       The published baseline app runs its own updater, so the app's real code path checks, downloads,
                    verifies and starts the setup and quits. With -FeedScript it asks feed.ts (a stand-in for api.github.com
