@@ -1,6 +1,6 @@
 /**
  * Wire-contract types and `zod/mini` schemas for Momo's Account-First multi-account
- * registry (`crates/core/src/accounts/**` <-> TypeScript).
+ * registry (`crates/agent/src/accounts/**` <-> TypeScript).
  *
  * Every field name and discriminated-union tag matches the frozen Rust serde wire contract
  * verbatim (`serde(rename_all = "camelCase")`, enum variants `snake_case`, and `BackendId`

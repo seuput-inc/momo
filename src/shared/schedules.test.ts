@@ -26,9 +26,9 @@ describe("scheduleDraftProblem", () => {
 	});
 
 	it("answers every captured row as the core's copy does", () => {
-		/** The rows the core's copy is held to (`crates/core/src/schedules/rules.rs`), captured from this one. */
+		/** The rows the core's copy is held to (`crates/agentctl/src/schedules/rules.rs`), captured from this one. */
 		const captured: { draftProblem: { draft: ScheduleDraft; problem?: string | null; throws?: true }[] } = JSON.parse(
-			readFileSync(join(__dirname, "../../native/momo/crates/core/src/schedules/captured.json"), "utf8"),
+			readFileSync(join(__dirname, "../../native/momo/crates/agentctl/src/schedules/captured.json"), "utf8"),
 		);
 		expect(captured.draftProblem.length).toBeGreaterThan(150);
 		for (const row of captured.draftProblem) {

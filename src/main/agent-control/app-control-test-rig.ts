@@ -1,6 +1,6 @@
 /**
  * The parity rig of `momo_app_list` and `momo_app` (`app-control.test.ts`, `app-catalog.test.ts`): the checks,
- * the actions and their texts live in the Rust core (`native/momo/crates/core/src/agentctl/app/`), where the
+ * the actions and their texts live in the Rust core (`native/momo/crates/agentctl/src/agentctl/app/`), where the
  * agent-control service runs them with its own ports. This opens one instance of them over a `CorePort` with ports a
  * test provides: the core asks main for what main alone holds (preferences, the omp's commands, the windows' channels,
  * the cards) through `AppPorts`, and reads the few switches the checks lean on from the snapshot (`manage`, `full`,

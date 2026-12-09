@@ -55,7 +55,7 @@ describe("planGate", () => {
 	});
 
 	it("checks momo_app's tables when a commit touches the Rust tables or their captured copy", () => {
-		const app = "native/momo/crates/core/src/agentctl/app";
+		const app = "native/momo/crates/agentctl/src/agentctl/app";
 		for (const file of ["captured/meta.json", "channels.rs", "catalog.rs", "settings.rs"])
 			expect(planGate([`${app}/${file}`]).tables).toBe(true);
 		expect(planGate([`${app}/control.rs`, "src/main/a.ts"]).tables).toBe(false);

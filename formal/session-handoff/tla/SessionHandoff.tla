@@ -108,7 +108,7 @@ ResolveClears == bTomb' = IF ClearOnResolve THEN FALSE ELSE bTomb
 
 \* ---- A ----------------------------------------------------------------------
 \* @code src/main/session-mutations.ts:301-320 the transfer recorded pending, then its parts cross
-\* @code native/momo/crates/core/src/sessions/deleted.rs:201-221 begin_handoff saved before anything crosses
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:201-221 begin_handoff saved before anything crosses
 ABegin ==
     /\ aState = "none" /\ aPc = "idle" /\ link = "up"
     /\ aState' = "pending"
@@ -127,7 +127,7 @@ AGotPut(r) ==
     /\ UNCHANGED <<aFile, aSaved, aAsk, link, bVars, toldAborted, faults>>
 
 \* @code src/main/session-mutations.ts:322-342 the commit answered: landed settles the tombstone; an error asks B who owns it
-\* @code native/momo/crates/core/src/sessions/deleted.rs:223-245 settle_handoff names B's path
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:223-245 settle_handoff names B's path
 AGotCommit(r) ==
     /\ aPc = "commit" /\ <<"commit", r>> \in toA
     /\ toA' = toA \ {<<"commit", r>>}
@@ -136,7 +136,7 @@ AGotCommit(r) ==
     /\ UNCHANGED <<aFile, aSaved, aAsk, link, bVars, toldAborted, faults>>
 
 \* @code src/main/session-mutations.ts:256-264 B's answer to the abort: moved settles to B; only aborted gives the session back
-\* @code native/momo/crates/core/src/sessions/deleted.rs:223-245 settle_handoff: `to` kept, or the entry removed
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:223-245 settle_handoff: `to` kept, or the entry removed
 AGotAbort(r) ==
     /\ aPc = "abort" /\ <<"abort", r>> \in toA
     /\ toA' = toA \ {<<"abort", r>>}
@@ -153,7 +153,7 @@ AFinish ==
 
 \* @code src/main/session-mutations.ts:364-374 reconcileHandOffs: every pending transfer not being settled now asks B again
 \* @code src/main/index.ts:2052-2061 run each time B's link comes up
-\* @code native/momo/crates/core/src/sessions/deleted.rs:247-257 pending_handoffs
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:247-257 pending_handoffs
 AReconcile ==
     /\ aAsk /\ link = "up"
     /\ aAsk' = FALSE
@@ -228,7 +228,7 @@ BLandFail ==
     /\ UNCHANGED <<aVars, link, toB, bJournal, bTarget, bTomb, toldAborted>>
 
 \* @code native/momo/crates/remote/src/remote/handoff.rs:533-534 B forgets its own tombstone at the target
-\* @code native/momo/crates/core/src/sessions/deleted.rs:343-348 clear
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:343-348 clear
 BClear ==
     /\ bPc = "renamed"
     /\ bPc' = "cleared" /\ bTomb' = FALSE
@@ -277,7 +277,7 @@ LinkUp ==
     /\ link' = "up" /\ aAsk' = TRUE
     /\ UNCHANGED <<aState, aFile, aSaved, aPc, toB, toA, bVars, toldAborted, faults>>
 
-\* @code native/momo/crates/core/src/sessions/deleted.rs:112-157 A restarts: the store is read back from disk; the running hand-over is gone
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:112-157 A restarts: the store is read back from disk; the running hand-over is gone
 ACrash ==
     /\ faults < MaxFaults
     /\ faults' = faults + 1

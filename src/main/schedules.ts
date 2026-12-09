@@ -1,7 +1,7 @@
 /**
  * Scheduled runs: a fresh turn started in a project folder when a schedule comes due, only while Momo is open
  * (contract in src/shared/schedules.ts). This is the typed client of the core's schedules
- * (`native/momo/crates/core/src/schedules`), which keeps the clock, the journal (`<userData>/schedules.json`), the
+ * (`native/momo/crates/agentctl/src/schedules`), which keeps the clock, the journal (`<userData>/schedules.json`), the
  * run logs (`<userData>/schedule-runs/<runId>.log`), routine sources and their marks (`routine-marks.json`), the
  * loop guard and webhook validation, and runs each turn on its registered backend.
  *

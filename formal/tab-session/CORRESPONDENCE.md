@@ -2,7 +2,7 @@
 
 | Model | Code | Atomic because |
 |---|---|---|
-| `OpenOf` | `native/momo/crates/core/src/sidecar/launch.rs` `session_open` | pure function |
+| `OpenOf` | `native/momo/crates/agentctl/src/sidecar/launch.rs` `session_open` | pure function |
 | `Spawn` | `Lane::launch` and `start_process` (`sidecar/lane.rs`): `session_open` is read when the launch ask is made, main answers how to start, the process starts in the lane's next step | the lane applies one message at a time; main's answer is the only wait, and a stale one is dropped (`is_live`) |
 | `Ready` | `Lane::handle_ready`: the `ready` frame | one message of the lane |
 | `Observe` | `Lane::observe` for `get_state` (the lane's own `get_state` that gates `ready`; the pool's `session` handler hears the same answer through `sidecar.session`/`sidecar.tabSession`) | one message of the lane |

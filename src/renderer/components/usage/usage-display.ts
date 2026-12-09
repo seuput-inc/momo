@@ -88,7 +88,7 @@ export function shortCredential(credential: string): string {
  * A window's short name: "5h", "주간" / "Weekly", the model ("Fable"); a pool's window leads with its pool
  * ("Gemini 주간", or "Gemini · 주간" with `separator`).
  */
-/** The core's failure codes (`crates/core/src/usage/active`, `binary_missing`) and the message each is worded by. */
+/** The core's failure codes (`crates/agent/src/usage/active`, `binary_missing`) and the message each is worded by. */
 const FAILURE_KEY: Record<string, string> = {
 	unreachable: "usageView.failure.unreachable",
 	unreadable: "usageView.failure.unreadable",

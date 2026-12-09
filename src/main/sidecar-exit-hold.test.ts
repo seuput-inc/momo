@@ -1,7 +1,7 @@
 /**
  * A tab's omp whose exit waits on a login refresh it has to save is not killed meanwhile (the owner's rule: the provider
  * already swapped the refresh token, and a kill before the save leaves a spent token in the store every omp shares). The
- * stop is the core's (`native/momo/crates/core/src/sidecar/stop.rs`, whose Rust tests hold the parsing of the wait
+ * stop is the core's (`native/momo/crates/agentctl/src/sidecar/stop.rs`, whose Rust tests hold the parsing of the wait
  * line however the pipe cut it and the cap); this case keeps the real-process half of `omp-stop.test.ts`: a lane stops a
  * real omp that says on stderr what stock's exit says, and lets it finish.
  */

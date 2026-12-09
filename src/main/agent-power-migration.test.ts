@@ -1,4 +1,4 @@
-// The one-time "every agent power on" migration, run by the core (crates/core/src/prefs/powers.rs) on a real prefs
+// The one-time "every agent power on" migration, run by the core (crates/agent/src/prefs/powers.rs) on a real prefs
 // file: what a launch's `prefsStore()` sees, read the way each consumer resolves its switch.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

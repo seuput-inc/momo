@@ -1,5 +1,5 @@
 /**
- * Main's client of the preference files the core owns (`native/momo/crates/core/src/prefs`): `prefs.json`
+ * Main's client of the preference files the core owns (`native/momo/crates/agent/src/prefs`): `prefs.json`
  * and `sidebar-device-order.json` in userData, with the API `electron-store` gave them (a dotted
  * key is a nested path, `get` answers a fresh copy, `set(key, undefined)` is refused).
  *
@@ -137,7 +137,7 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 	}
 
 	/**
-	 * The one-time "every agent power on" migration (`crates/core/src/prefs/powers.rs`): stored offs of the default-on
+	 * The one-time "every agent power on" migration (`crates/agent/src/prefs/powers.rs`): stored offs of the default-on
 	 * powers dropped and config.yml's off ones removed, once per profile. Its report, or null when it had already run.
 	 * `agentDir` null (omp's agent folder is not there): only the prefs part runs.
 	 */
@@ -145,7 +145,7 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 		return this.#write(null, "migratePowers", { agentDir }) as AgentPowersReport | null;
 	}
 
-	/** The workspace's launch profile (`crates/core/src/prefs/launch_profile.rs`); a cwd not absolute is refused. */
+	/** The workspace's launch profile (`crates/agent/src/prefs/launch_profile.rs`); a cwd not absolute is refused. */
 	launchProfile(cwd: unknown): LaunchProfile {
 		return coded(() => this.#call<LaunchProfile>("launchProfile", { cwd }));
 	}
@@ -161,7 +161,7 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 	}
 
 	/**
-	 * Applies one `SidebarChange` a page sent (`crates/core/src/prefs/sidebar.rs`) to the blob stored now, from a
+	 * Applies one `SidebarChange` a page sent (`crates/agent/src/prefs/sidebar.rs`) to the blob stored now, from a
 	 * desktop window, a paired page or a paired computer. A payload that is not a change is refused.
 	 */
 	updateSidebar(change: unknown, from: SidebarChangeSource): SidebarApplied {
@@ -173,7 +173,7 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 		return this.#write(SIDEBAR_PREFS_KEY, "moveSidebarPin", { from, to }) as boolean;
 	}
 
-	/** The session-links file's rules (`crates/core/src/prefs/session_links.rs`): every session's links, or one's. */
+	/** The session-links file's rules (`crates/agent/src/prefs/session_links.rs`): every session's links, or one's. */
 	sessionLinks(sessionPath?: string): Record<string, SessionLink[]> {
 		return this.#call("sessionLinks", { sessionPath: sessionPath ?? null });
 	}
@@ -243,7 +243,7 @@ export interface RecoveredPrefs {
 	backupAt: number | null;
 }
 
-/** The files the core repaired since the last call, each once (`crates/core/src/prefs` `recover`). */
+/** The files the core repaired since the last call, each once (`crates/agent/src/prefs` `recover`). */
 export function takeRecoveredPrefs(): RecoveredPrefs[] {
 	return hub().callOnce<RecoveredPrefs[]>(instance, "recovered", {});
 }

@@ -841,7 +841,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 
 		...accountTarget(),
 		accountTarget,
-		/** The registered accounts' usage, served by the core (`crates/core/src/usage`). */
+		/** The registered accounts' usage, served by the core (`crates/agent/src/usage`). */
 		usage: {
 			overview: sort => transport.invoke(USAGE_OVERVIEW, sort ? { sort } : {}),
 			history: request => transport.invoke(USAGE_HISTORY, request ?? {}),
