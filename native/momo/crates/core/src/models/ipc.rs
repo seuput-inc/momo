@@ -1,5 +1,5 @@
 //! Direct core IPC handlers for models, provider config, account rotation, local engines, and credit spend
-//! (12 channels, H(c), routed `tauri-shell -> momo-core`).
+//! (11 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -34,10 +34,6 @@ pub(crate) fn ipc_provider_delete(ctx: IpcContext, args: Vec<Value>) -> Handled 
 
 pub(crate) fn ipc_override_set(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_void("setModelOverride", ctx, args)
-}
-
-pub(crate) fn ipc_config_open(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openConfig", ctx, args)
 }
 
 pub(crate) fn ipc_account_rotation_get(ctx: IpcContext, args: Vec<Value>) -> Handled {

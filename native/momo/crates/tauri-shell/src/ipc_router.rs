@@ -196,6 +196,8 @@ fn handler(channel: &str) -> Option<Handler> {
         "runtime:error-report" => {
             |_, caller, args| Ok(crate::native_sink::page_error_report(caller, &args[0]))
         }
+        // Settings › Models' "Edit config": the core's models file in the system editor (native_sink.rs).
+        "models:config-open" => |_, _, args| crate::native_sink::models_config_open(args),
         _ => return None,
     })
 }
