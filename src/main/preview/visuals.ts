@@ -90,16 +90,17 @@ export class VisualStore {
 	}
 }
 
+/** The agent's text, all the core answers once main told it what it saw (`tool.rs` `seen`). */
+type VisualizeText = { text: string; isError: boolean };
+
 /** What the core answers a `gui_visualize` step: the agent's text and what main does with it, or where to look. */
 type VisualizeStep =
-	| {
-			text: string;
-			isError: boolean;
+	| (VisualizeText & {
 			reveal?: string;
 			/** The version to run the Preview check on; its hint follows the text. */
 			check?: { visual: string; version: number };
 			close?: string;
-	  }
+	  })
 	| { inspect: string }
 	| { choose: string; timeoutMs: number };
 
@@ -147,25 +148,23 @@ export interface VisualizeContext {
 
 /**
  * Run one `gui_visualize` call: the text the agent reads, and whether it failed. The core checks the arguments, opens
- * and closes visuals and words every answer; main does what needs a window and tells the core what it saw.
+ * and closes visuals and words every answer; main does what needs a window. A step that asks main to look (`inspect`,
+ * `choose`) is answered once more with what main saw, and that answer is the agent's text alone.
  */
 export async function runVisualizeTool(
 	context: VisualizeContext,
 	args: Record<string, unknown>,
 ): Promise<{ text: string; isError: boolean }> {
-	const step = (seen?: VisualSeen) => context.store.tool(context.tabId, context.cwd, args, seen);
+	const { store, pages, tabId, cwd } = context;
+	const looked = async (seen: VisualSeen) => (await store.tool(tabId, cwd, args, seen)) as VisualizeText;
 	try {
-		let answer = await step();
-		if ("inspect" in answer) answer = await step({ page: context.pages.inspect(answer.inspect) });
-		else if ("choose" in answer)
-			answer = await step({ choice: await context.pages.choose(answer.choose, answer.timeoutMs) });
-		if (!("text" in answer)) throw new Error("gui_visualize: the core asked to look twice");
-		if (answer.reveal) context.reveal(answer.reveal);
-		if (answer.close) context.pages.close(answer.close);
-		const problem = answer.check
-			? ((await context.check?.(answer.check.visual, answer.check.version)) ?? null)
-			: null;
-		return { text: problem ? `${answer.text}\n${previewHint(problem)}` : answer.text, isError: answer.isError };
+		const step = await store.tool(tabId, cwd, args);
+		if ("inspect" in step) return await looked({ page: pages.inspect(step.inspect) });
+		if ("choose" in step) return await looked({ choice: await pages.choose(step.choose, step.timeoutMs) });
+		if (step.reveal) context.reveal(step.reveal);
+		if (step.close) pages.close(step.close);
+		const problem = step.check ? ((await context.check?.(step.check.visual, step.check.version)) ?? null) : null;
+		return { text: problem ? `${step.text}\n${previewHint(problem)}` : step.text, isError: step.isError };
 	} catch (error) {
 		return { text: error instanceof Error ? error.message : String(error), isError: true };
 	}

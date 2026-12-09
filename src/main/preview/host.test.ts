@@ -5,10 +5,15 @@
  */
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PREVIEW_TAB_LIMIT, type PreviewRequest, VISUAL_SCHEME } from "../../shared/preview";
+import { PREVIEW_TAB_LIMIT, VISUAL_SCHEME } from "../../shared/preview";
 import type { PreviewProfile } from "../../shared/preview-profiles";
 import type { PreviewProfileHost } from "../shell-host/shell-calls";
-import { type PreviewHostHandlers, type PreviewRelayTunnel, registerPreviewHost } from "./host";
+import {
+	type PreviewHostHandlers,
+	type PreviewHostRequest,
+	type PreviewRelayTunnel,
+	registerPreviewHost,
+} from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import type { VisualPages } from "./visuals";
@@ -223,7 +228,7 @@ function openWindow() {
 		ask: (request: unknown) =>
 			preview.command(
 				{ win: win as never, browserWindow: win as never, sender: win.webContents as never },
-				request as PreviewRequest,
+				request as PreviewHostRequest,
 			),
 		pages: () => [...win.views].filter(view => view.inspect === undefined).map(view => view.webContents),
 		/** The docked DevTools views, each naming the page it inspects. */
@@ -1348,7 +1353,9 @@ describe("persistent Preview profiles", () => {
 	const WORK = "0123456789abcdef0123456789abcdef";
 	const HOME = "fedcba9876543210fedcba9876543210";
 	const TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-	const UNKNOWN = "cccccccccccccccccccccccccccccccc";
+	/** A profile's tab as the core hands it on (`browsing.rs` `ipc_command` looked the profile up in the shell's list). */
+	const IN_WORK = { id: WORK, name: "Work" };
+	const IN_HOME = { id: HOME, name: "Home" };
 	const FOLDER = "C:\\ext";
 	const profile = (id: string, name: string): PreviewProfile => ({
 		id,
@@ -1422,8 +1429,8 @@ describe("persistent Preview profiles", () => {
 		const { ask, pages, win } = openWindow();
 		const first = await ask({ action: "clearProblems" });
 		expect(first.profile).toBeNull();
-		await ask({ action: "newTab", profile: WORK, url: "https://example.com/" });
-		const state = await ask({ action: "newTab", profile: HOME });
+		await ask({ action: "newTab", profile: IN_WORK, url: "https://example.com/" });
+		const state = await ask({ action: "newTab", profile: IN_HOME });
 		const [ephemeral, work, home] = pages();
 		expect(ephemeral?.session).toBe(sessionOf(`preview-${win.id}`));
 		expect(work?.session).toBe(sessionOf(`preview-profile-${WORK}`));
@@ -1440,29 +1447,19 @@ describe("persistent Preview profiles", () => {
 		// A popup of a profile's page opens in the same profile (a sign-in window reaches the same cookies).
 		work?.openHandler?.({ url: "https://accounts.example.com/" });
 		expect(pages().at(-1)?.session).toBe(workSession);
-		// An unknown profile is refused.
-		await expect(ask({ action: "newTab", profile: UNKNOWN })).rejects.toThrow("Unknown Preview profile");
 	});
 
-	it("holds a profile tab to the tab limit and the open preview after the profile is looked up", async () => {
+	it("holds a profile tab to the tab limit", async () => {
 		registerWith(shell().host);
 		const { ask, pages } = openWindow();
 		await ask({ action: "clearProblems" });
 		for (let opened = 1; opened < PREVIEW_TAB_LIMIT - 1; opened++) await ask({ action: "newTab" });
-		// Both pass the limit before either lookup answers: only one may open.
 		const raced = await Promise.allSettled([
-			ask({ action: "newTab", profile: WORK }),
-			ask({ action: "newTab", profile: HOME }),
+			ask({ action: "newTab", profile: IN_WORK }),
+			ask({ action: "newTab", profile: IN_HOME }),
 		]);
 		expect(raced.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
 		expect(pages()).toHaveLength(PREVIEW_TAB_LIMIT);
-		// The preview closed while the profile was looked up: no page is opened into it.
-		const other = openWindow();
-		await other.ask({ action: "clearProblems" });
-		const late = other.ask({ action: "newTab", profile: WORK });
-		await other.ask({ action: "dispose" });
-		await expect(late).rejects.toThrow();
-		expect(other.pages()).toHaveLength(0);
 	});
 
 	it("never opens a paired viewer's tab in a profile", async () => {
@@ -1472,12 +1469,12 @@ describe("persistent Preview profiles", () => {
 		// The core refuses every caller but this computer's own window for `preview:profiles` and a profile's `newTab`
 		// (`browsing.rs` `profile_refusal`); a viewer's page, offscreen and without a window, cannot hold a profile anyway.
 		const viewer = { win, browserWindow: null, sender: { id: 99, once: () => {} }, connId: "c1" } as never;
-		await expect(preview.command(viewer, { action: "newTab", profile: WORK })).rejects.toThrow();
+		await expect(preview.command(viewer, { action: "newTab", profile: IN_WORK })).rejects.toThrow();
 		// A paired viewer's tab never opens in a profile either.
 		await expect(
 			preview.command({ win: null, browserWindow: null, sender: { id: 98 }, connId: "c2" } as never, {
 				action: "newTab",
-				profile: WORK,
+				profile: IN_WORK,
 			}),
 		).rejects.toThrow();
 		expect(calls).toEqual([]);
@@ -1489,10 +1486,10 @@ describe("persistent Preview profiles", () => {
 		const one = openWindow();
 		const two = openWindow();
 		await one.ask({ action: "layout", bounds: { x: 0, y: 0, width: 800, height: 600 }, visible: true });
-		await one.ask({ action: "newTab", profile: WORK });
+		await one.ask({ action: "newTab", profile: IN_WORK });
 		await one.ask({ action: "devtools", open: true });
-		await two.ask({ action: "newTab", profile: WORK });
-		await two.ask({ action: "newTab", profile: HOME });
+		await two.ask({ action: "newTab", profile: IN_WORK });
+		await two.ask({ action: "newTab", profile: IN_HOME });
 		const [dock] = one.docks();
 		const work = one.pages()[1];
 		if (!dock || !work) throw new Error("a docked profile page expected");
@@ -1508,14 +1505,13 @@ describe("persistent Preview profiles", () => {
 		expect(after.tabs.map(tab => tab.profile)).toEqual([undefined]);
 		const other = await two.ask({ action: "clearProblems" });
 		expect(other.tabs.map(tab => tab.profile)).toEqual([undefined, "Home"]);
-		await expect(one.ask({ action: "newTab", profile: WORK })).rejects.toThrow("Unknown Preview profile");
 	});
 
 	it("closing a window with a profile page's DevTools docked closes the DevTools before the page", async () => {
 		registerWith(shell().host);
 		const { ask, docks, pages, win } = openWindow();
 		await ask({ action: "layout", bounds: { x: 0, y: 0, width: 800, height: 600 }, visible: true });
-		await ask({ action: "newTab", profile: WORK });
+		await ask({ action: "newTab", profile: IN_WORK });
 		await ask({ action: "devtools", open: true });
 		const [dock] = docks();
 		const work = pages()[1];
@@ -1543,15 +1539,12 @@ describe("persistent Preview profiles", () => {
 		await preview.profiles(desktop(win), { action: "addExtension", profile: WORK, token: TOKEN, consent: false });
 		await preview.profiles(desktop(win), { action: "revokeExtension", profile: WORK, key: TOKEN });
 		expect(calls).toEqual([`stage ${WORK} ${FOLDER}`, `commit ${WORK} ${TOKEN} false`, `revoke ${WORK} ${TOKEN}`]);
-		await expect(preview.profiles(desktop(win), { action: "pickExtension", profile: UNKNOWN })).rejects.toThrow(
-			"Unknown Preview profile",
-		);
 	});
 
 	it("never shows a visual in a profile's page", async () => {
 		registerWith(shell().host);
 		const { ask, pages, win } = openWindow();
-		const state = await ask({ action: "newTab", profile: WORK });
+		const state = await ask({ action: "newTab", profile: IN_WORK });
 		await ask({ action: "closeTab", id: state.tabs[0]?.id });
 		const [only] = pages();
 		expect(only?.session).toBe(sessionOf(`preview-profile-${WORK}`));
