@@ -28,8 +28,6 @@ import { type PreviewCheckOutcome, type PreviewImage, type PreviewVerdict, previ
 import { parseVisualUrl } from "./visual-navigation";
 
 export const VISUALIZE_TOOL = "gui_visualize";
-/** Visuals one tab keeps open at once. */
-const TAB_VISUALS = 8;
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const CHOICE_DEFAULT_SECONDS = 120;
 const CHOICE_MAX_SECONDS = 600;
@@ -131,11 +129,13 @@ interface VisualFile {
 	type: string;
 }
 
-/** The visuals of this computer: records on disk, which tabs show which, and file serving for the scheme. */
+/**
+ * The visuals of this computer and file serving for the scheme. The core keeps the records on disk and which tabs show
+ * which (`crates/base/src/visuals/store.rs`); this keeps a copy of the records for the synchronous `view` and `url`.
+ */
 export class VisualStore {
 	readonly #dir: string;
 	#items: CatalogItem[] = [];
-	readonly #byTab = new Map<string, string[]>();
 	#loaded: Promise<void> | null = null;
 	#opening = Promise.resolve();
 
@@ -165,28 +165,24 @@ export class VisualStore {
 		return this.#items.map(item => item.record);
 	}
 
-	forTab(tabId: string): string[] {
-		return [...(this.#byTab.get(tabId) ?? [])];
+	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add" | "remove"; id: string }): Promise<T> {
+		return (await core().call<T>("visual.tab", { dir: this.#dir, tab: tabId, ...action })).result;
 	}
 
-	/** Show a visual from "All visuals" in `tabId` too. */
+	/** The visuals `tabId` shows, oldest first. */
+	forTab(tabId: string): Promise<string[]> {
+		return this.#tab(tabId, { action: "list" });
+	}
+
+	/** Show a visual from "All visuals" in `tabId` too: false when there is no such visual. */
 	async addToTab(tabId: string, id: string): Promise<boolean> {
+		// The tab's page reads the record next (`view`, `url`).
 		await this.#load();
-		if (!this.#item(id)) return false;
-		const ids = this.#byTab.get(tabId) ?? [];
-		if (!ids.includes(id)) this.#byTab.set(tabId, [...ids, id].slice(-TAB_VISUALS));
-		return true;
+		return this.#tab(tabId, { action: "add", id });
 	}
 
-	removeFromTab(tabId: string, id: string): void {
-		this.#byTab.set(
-			tabId,
-			(this.#byTab.get(tabId) ?? []).filter(entry => entry !== id),
-		);
-	}
-
-	forgetTab(tabId: string): void {
-		this.#byTab.delete(tabId);
+	removeFromTab(tabId: string, id: string): Promise<void> {
+		return this.#tab(tabId, { action: "remove", id });
 	}
 
 	view(id: string, version?: number): PreviewVisualView | null {
@@ -290,7 +286,6 @@ export class VisualStore {
 		} else {
 			source = { kind: "file", raw, path: path.resolve(cwd, raw) };
 		}
-		const tabIds = this.#byTab.get(tabId) ?? [];
 		const { result } = await core()
 			.call<{ item: CatalogItem; added: boolean; evicted: string[] }>(
 				"visual.open",
@@ -299,8 +294,7 @@ export class VisualStore {
 					cwd,
 					label: input.label,
 					visual: input.visual,
-					tabIds,
-					tabLimit: TAB_VISUALS,
+					tab: tabId,
 					input: source,
 				},
 				{ bin },
@@ -315,7 +309,6 @@ export class VisualStore {
 			item,
 			...this.#items.filter(old => old.record.id !== record.id && !evicted.includes(old.record.id)),
 		];
-		if (!tabIds.includes(record.id)) this.#byTab.set(tabId, [...(this.#byTab.get(tabId) ?? []), record.id]);
 		return { record, version, added };
 	}
 }
@@ -381,10 +374,10 @@ export async function runVisualizeTool(
 				isError: false,
 			};
 		}
-		if (!context.store.forTab(context.tabId).includes(request.visual))
+		if (!(await context.store.forTab(context.tabId)).includes(request.visual))
 			return { text: `No visual ${request.visual} in this tab`, isError: true };
 		if (request.action === "close") {
-			context.store.removeFromTab(context.tabId, request.visual);
+			await context.store.removeFromTab(context.tabId, request.visual);
 			context.pages.close(request.visual);
 			return { text: `Closed visual ${request.visual}.`, isError: false };
 		}
