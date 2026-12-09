@@ -444,10 +444,14 @@ export function ToolCard({
 				{intent && !labelAfterIntent && !namedTool ? <span className="sr-only">{`${label}, `}</span> : null}
 				<span
 					className={cx(
-						intent ? "omp-tool-intent min-w-0 truncate" : "omp-tool-name shrink-0",
+						intent
+							? "omp-tool-intent min-w-0 truncate"
+							: // A tool's name is the row's verb: it keeps its width beside a target, but a name that is itself
+								// long (an MCP tool, a name carrying a path) clips instead of pushing the row past the pane.
+								cx("omp-tool-name min-w-0 truncate", targetText && "max-w-[60%] shrink-0"),
 						failed ? "text-(--sc-danger)" : ROW_VERB_CLASS,
 					)}
-					title={intent}
+					title={intent ?? label}
 				>
 					{intent ?? label}
 				</span>
