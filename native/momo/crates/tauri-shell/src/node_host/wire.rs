@@ -75,6 +75,10 @@ pub(super) fn request(call: host::Call) {
         }
         return;
     }
+    if call.method == "app.bannersFailing" {
+        call.ok(Value::Bool(notification_popup::banners_failing()));
+        return;
+    }
     if call.method == "app.watchdog" {
         native_services::watchdog::handle(call, &runtime().user_data);
         return;

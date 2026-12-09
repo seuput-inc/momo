@@ -35,6 +35,24 @@ impl BackendSwitch {
     }
 }
 
+/// The enabled account a backend switch binds (`backend_plan`).
+pub(super) struct TargetAccount {
+    account_id: String,
+    model_id: Option<String>,
+    sub_provider: Option<String>,
+    isolated_env: std::collections::BTreeMap<String, String>,
+}
+
+/// What `backend_plan` found a backend switch needs.
+pub(super) enum BackendPlan {
+    Refused,
+    Unchanged,
+    Switch {
+        accounts_override: Option<std::sync::Arc<crate::accounts::AccountRegistry>>,
+        target: Option<TargetAccount>,
+    },
+}
+
 impl Ctx {
     // ---- reads ------------------------------------------------------------------------------------------------
 
@@ -220,32 +238,20 @@ impl Ctx {
         self.notify_window_tabs_changed(owner).await
     }
 
-    /// Updates a tab's execution backend, asks main to reopen its sidecar on that backend,
-    /// broadcasts the updated `TAB_STATUS`, and persists the window's tab layout.
+    /// What a switch of `tab` (shown in `win`) to `backend` needs, read before anything is reserved: `Refused` when the
+    /// tab is not shown there, `Unchanged` when it already runs `backend` (on a still-valid account while accounts are
+    /// configured), else the account to bind (none without accounts). A turn or switch in flight is a `busy` fault;
+    /// no enabled account for `backend` is `no_account_for_backend`.
     ///
-    /// - Re-selecting the already-active backend is a clean no-op (never resets the session).
-    /// - Switching while a turn is actively running is rejected with a `"busy"` fault.
-    /// - Local pool state is only mutated after host confirmation (`switchBackend` returns `true`).
-    pub(super) async fn set_tab_backend(
+    /// R8 P1-2 & R9 P1-4: the target enabled account is resolved and validated BEFORE reserving or disposing the
+    /// existing lane. On same-backend calls while accounts are active, the bound account must STILL be registered,
+    /// enabled and of `backend` for the no-op short-circuit.
+    pub(super) fn backend_plan(
         &self,
         win: i64,
         tab: &str,
         backend: crate::agent::BackendId,
-    ) -> R<BackendSwitch> {
-        struct BackendSwitchSnapshot {
-            entry_seq: u64,
-            switch_gen: u64,
-            prev_backend: Option<crate::agent::BackendId>,
-            prev_account_id: Option<String>,
-            prev_model: Option<String>,
-            prev_sub_provider: Option<String>,
-        }
-        struct ResolvedTargetAccount {
-            account_id: String,
-            model_id: Option<String>,
-            sub_provider: Option<String>,
-            isolated_env: std::collections::BTreeMap<String, String>,
-        }
+    ) -> R<BackendPlan> {
         let precheck = self.with(|pool| {
             let entry = pool.entry(tab)?;
             if !entry.shown_in(win) {
@@ -270,75 +276,102 @@ impl Ctx {
             ))))
         });
         let Some(precheck) = precheck else {
-            return Ok(BackendSwitch::Refused);
+            return Ok(BackendPlan::Refused);
         };
         let Some((accounts_override, precheck_backend, prev_account_id)) = precheck? else {
-            return Ok(BackendSwitch::Unchanged);
+            return Ok(BackendPlan::Unchanged);
         };
-
-        // R8 P1-2 & R9 P1-4: Resolve and validate a target enabled account for `backend` BEFORE
-        // reserving or disposing the existing lane. On same-backend calls when accounts are active,
-        // verify the currently bound account is STILL registered, enabled, and belongs to `backend`
-        // before allowing a no-op short-circuit!
-        let target_account: Option<ResolvedTargetAccount> = if accounts_override.is_some()
-            || crate::accounts::is_profile_configured()
+        if accounts_override.is_none() && !crate::accounts::is_profile_configured() {
+            return Ok(BackendPlan::Switch {
+                accounts_override,
+                target: None,
+            });
+        }
+        let reg = accounts_override
+            .clone()
+            .unwrap_or_else(crate::accounts::shared_registry);
+        let list = reg
+            .list()
+            .map_err(|err| super::state::fault("corrupt_accounts_store", err))?;
+        if precheck_backend == backend
+            && let Some(prev_id) = prev_account_id.as_deref()
+            && list
+                .accounts
+                .iter()
+                .any(|a| a.id == prev_id && a.enabled && a.backend == backend)
+            && reg.resolve_session(prev_id).is_ok()
         {
-            let reg = accounts_override
-                .clone()
-                .unwrap_or_else(crate::accounts::shared_registry);
-            let list = reg
-                .list()
-                .map_err(|err| super::state::fault("corrupt_accounts_store", err))?;
-            if precheck_backend == backend
-                && let Some(prev_id) = prev_account_id.as_deref()
-                && list
-                    .accounts
+            return Ok(BackendPlan::Unchanged);
+        }
+        // Prefer the currently bound account if it already belongs to `backend` and is enabled, otherwise pick an
+        // enabled Ready account for `backend` (falling back to any enabled account for `backend`).
+        let chosen = prev_account_id
+            .as_deref()
+            .and_then(|id| {
+                list.accounts
                     .iter()
-                    .any(|a| a.id == prev_id && a.enabled && a.backend == backend)
-                && reg.resolve_session(prev_id).is_ok()
-            {
-                return Ok(BackendSwitch::Unchanged);
-            }
-            // Prefer the currently bound account if it already belongs to `backend` and is enabled,
-            // otherwise pick an enabled Ready account for `backend` (falling back to any enabled
-            // account for `backend`).
-            let chosen = prev_account_id
-                .as_deref()
-                .and_then(|id| {
-                    list.accounts
-                        .iter()
-                        .find(|a| a.id == id && a.enabled && a.backend == backend)
+                    .find(|a| a.id == id && a.enabled && a.backend == backend)
+            })
+            .or_else(|| {
+                list.accounts.iter().find(|a| {
+                    a.enabled
+                        && a.backend == backend
+                        && matches!(a.status, crate::accounts::AccountStatus::Ready)
                 })
-                .or_else(|| {
-                    list.accounts.iter().find(|a| {
-                        a.enabled
-                            && a.backend == backend
-                            && matches!(a.status, crate::accounts::AccountStatus::Ready)
-                    })
-                })
-                .or_else(|| {
-                    list.accounts
-                        .iter()
-                        .find(|a| a.enabled && a.backend == backend)
-                })
-                .ok_or_else(|| {
-                    super::state::fault(
-                        "no_account_for_backend",
-                        format!("No enabled registered account exists for backend `{backend}`."),
-                    )
-                })?;
-            let resolved = reg
-                .resolve_session(&chosen.id)
-                .map_err(|msg| super::state::fault("invalid_account", msg))?;
-            let default_model = chosen.cached_models.first();
-            Some(ResolvedTargetAccount {
+            })
+            .or_else(|| {
+                list.accounts
+                    .iter()
+                    .find(|a| a.enabled && a.backend == backend)
+            })
+            .ok_or_else(|| {
+                super::state::fault(
+                    "no_account_for_backend",
+                    format!("No enabled registered account exists for backend `{backend}`."),
+                )
+            })?;
+        let resolved = reg
+            .resolve_session(&chosen.id)
+            .map_err(|msg| super::state::fault("invalid_account", msg))?;
+        let default_model = chosen.cached_models.first();
+        Ok(BackendPlan::Switch {
+            accounts_override,
+            target: Some(TargetAccount {
                 account_id: resolved.account_id,
                 model_id: default_model.map(|m| m.id.clone()),
                 sub_provider: default_model.and_then(|m| m.sub_provider.clone()),
                 isolated_env: resolved.isolated_env,
-            })
-        } else {
-            None
+            }),
+        })
+    }
+
+    /// Updates a tab's execution backend, asks main to reopen its sidecar on that backend,
+    /// broadcasts the updated `TAB_STATUS`, and persists the window's tab layout.
+    ///
+    /// - Re-selecting the already-active backend is a clean no-op (never resets the session).
+    /// - Switching while a turn is actively running is rejected with a `"busy"` fault.
+    /// - Local pool state is only mutated after host confirmation (`switchBackend` returns `true`).
+    pub(super) async fn set_tab_backend(
+        &self,
+        win: i64,
+        tab: &str,
+        backend: crate::agent::BackendId,
+    ) -> R<BackendSwitch> {
+        struct BackendSwitchSnapshot {
+            entry_seq: u64,
+            switch_gen: u64,
+            prev_backend: Option<crate::agent::BackendId>,
+            prev_account_id: Option<String>,
+            prev_model: Option<String>,
+            prev_sub_provider: Option<String>,
+        }
+        let (accounts_override, target_account) = match self.backend_plan(win, tab, backend)? {
+            BackendPlan::Refused => return Ok(BackendSwitch::Refused),
+            BackendPlan::Unchanged => return Ok(BackendSwitch::Unchanged),
+            BackendPlan::Switch {
+                accounts_override,
+                target,
+            } => (accounts_override, target),
         };
 
         let check = self.with(|pool| {
@@ -1941,6 +1974,7 @@ impl Ctx {
                 backend,
                 resume_handle,
                 session_path,
+                bot_chat_id,
             )) = self.with(|pool| {
                 let entry = pool.entry(tab)?;
                 let tab_facts = &facts[tab.as_str()];
@@ -1968,6 +2002,7 @@ impl Ctx {
                     entry.backend,
                     entry.resume_handle.clone(),
                     entry.session_file.clone(),
+                    entry.bot_chat_id.clone(),
                 ))
             })
             else {
@@ -1982,6 +2017,10 @@ impl Ctx {
             );
             if let Some(path) = session_path {
                 item.insert("sessionPath".into(), Value::from(path));
+            }
+            // The bot chat it belongs to (resource usage names its bot).
+            if let Some(id) = bot_chat_id {
+                item.insert("botChatId".into(), Value::from(id));
             }
             if let Some(pid) = facts[tab.as_str()].get("pid").filter(|pid| !pid.is_null()) {
                 item.insert("pid".into(), pid.clone());

@@ -1,11 +1,14 @@
 //! What this crate asks of the layer above it (`momo-core`), which installs it once at its start
-//! (`server::registry`): the sidecar pool takes a remote tab's events, and the tombstones of deleted sessions.
+//! (`server::registry`): the sidecar pool takes a remote tab's events, the tombstones of deleted sessions, and the
+//! preference files (`prefs`) computer sharing keeps its own keys in.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
 
 use serde_json::Value;
+
+use crate::server::Fault;
 
 /// The pool `pool` takes `event` of its remote tab `tab` (`pool::feed_remote`); runs on the hub thread.
 pub type FeedRemote = for<'a> fn(
@@ -24,6 +27,10 @@ pub struct Hooks {
     pub main_reads_whole: fn(pool: u64, tab: &str) -> bool,
     /// A session handed back to a path this computer once left from is listed again (`sessions::deleted::clear`).
     pub clear_deleted: fn(path: &str),
+    /// The value at `key` in the preference file `file` (`prefs::get`).
+    pub pref: fn(file: &str, key: &str) -> Option<Value>,
+    /// Writes `value` at `key` in `file`, main's copy told (`prefs::update`).
+    pub set_pref: fn(file: &str, key: &str, value: Value) -> Result<(), Fault>,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -53,6 +60,55 @@ pub fn clear_deleted(path: &str) {
     deleted::clear(path);
     if let Some(hooks) = HOOKS.get() {
         (hooks.clear_deleted)(path);
+    }
+}
+
+/// [`Hooks::pref`]; this crate's own tests read [`prefs`], nothing else without hooks.
+pub fn pref(file: &str, key: &str) -> Option<Value> {
+    #[cfg(test)]
+    if HOOKS.get().is_none() {
+        return prefs::get(file, key);
+    }
+    HOOKS.get().and_then(|hooks| (hooks.pref)(file, key))
+}
+
+/// [`Hooks::set_pref`]; this crate's own tests write [`prefs`], nothing else without hooks.
+pub fn set_pref(file: &str, key: &str, value: Value) -> Result<(), Fault> {
+    #[cfg(test)]
+    if HOOKS.get().is_none() {
+        prefs::set(file, key, value);
+        return Ok(());
+    }
+    match HOOKS.get() {
+        Some(hooks) => (hooks.set_pref)(file, key, value),
+        None => Ok(()),
+    }
+}
+
+/// The preference files this crate's tests see without `momo-core`'s.
+#[cfg(test)]
+pub mod prefs {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    use serde_json::Value;
+
+    static VALUES: LazyLock<Mutex<HashMap<(String, String), Value>>> =
+        LazyLock::new(Mutex::default);
+
+    pub fn get(file: &str, key: &str) -> Option<Value> {
+        VALUES
+            .lock()
+            .unwrap()
+            .get(&(file.to_owned(), key.to_owned()))
+            .cloned()
+    }
+
+    pub fn set(file: &str, key: &str, value: Value) {
+        VALUES
+            .lock()
+            .unwrap()
+            .insert((file.to_owned(), key.to_owned()), value);
     }
 }
 
