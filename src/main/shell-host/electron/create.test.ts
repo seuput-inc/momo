@@ -168,7 +168,6 @@ async function boot(facts: HostFacts = FACTS): Promise<void> {
 
 async function ready(): Promise<void> {
 	await settle();
-	await shell.event("app.ready");
 	await electron.app.whenReady();
 	await settle();
 }
@@ -224,8 +223,10 @@ describe("app", () => {
 		expect(fake.callsOf("app.init")[0]?.params.disableHardwareAcceleration).toBe(true);
 	});
 
-	it("sends one app.init after main's top level, with its switches, schemes and flags; ready follows the shell's event", async () => {
+	it("sends one app.init after main's top level, with its switches, schemes and flags; ready follows its answer", async () => {
 		const { app, protocol } = electron;
+		const answered = Promise.withResolvers<Record<string, never>>();
+		fake.answers.set("app.init", () => answered.promise);
 		app.setAppUserModelId("com.example.app");
 		app.disableHardwareAcceleration();
 		app.commandLine.appendSwitch("disable-renderer-backgrounding");
@@ -247,20 +248,22 @@ describe("app", () => {
 		expect(init[0].params.switches).toContainEqual(["disable-renderer-backgrounding", null]);
 		expect(whenReady).toBe(false);
 		expect(app.isReady()).toBe(false);
-		await shell.event("app.ready");
+		answered.resolve({});
 		await app.whenReady();
 		expect(app.isReady()).toBe(true);
 		expect(() => protocol.registerSchemesAsPrivileged([])).toThrow(/before app is ready/);
 	});
 
-	it("holds requests that need CEF until app.ready, in order, and sends app.* at once", async () => {
+	it("holds requests for windows until app.init is answered, in order, and sends app.* at once", async () => {
+		const answered = Promise.withResolvers<Record<string, never>>();
+		fake.answers.set("app.init", () => answered.promise);
 		const win = new electron.BrowserWindow({ width: 100, height: 100 });
 		void electron.app.getGPUInfo("basic");
 		await settle();
 		expect(fake.callsOf("app.getGPUInfo")).toHaveLength(1);
 		expect(fake.callsOf("win.create")).toHaveLength(0);
 		win.show();
-		await shell.event("app.ready");
+		answered.resolve({});
 		await settle();
 		expect(fake.calls.map(call => call.method).filter(method => method.startsWith("win."))).toEqual([
 			"win.create",

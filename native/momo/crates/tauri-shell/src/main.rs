@@ -1420,8 +1420,8 @@ fn dispatch_ui(call: node_host::Call) {
                 call.err("invalid", error);
                 return;
             }
+            // Its answer is Node's `ready` (`app.ts`): the shell is ready for windows once `app.init` ran.
             call.ok(json!({}));
-            native_sink::emit("app.ready", json!({}));
             return;
         }
         #[cfg(target_os = "macos")]
