@@ -24,19 +24,6 @@ export const VISUALIZE_TOOL = "gui_visualize";
 /** The tool's schema, which the core checks calls against (`crates/base/src/visuals/store/tool.rs`). */
 export const VISUALIZE_DEFINITION: HostToolDefinition = definition;
 
-interface OpenInput {
-	target?: string;
-	html?: string;
-	label?: string;
-	visual?: string;
-}
-
-interface OpenResult {
-	record: PreviewVisualRecord;
-	version: number;
-	added: boolean;
-}
-
 /** A visual's view at one version, the address its page loads and the preview session it loads in (`visual.show`). */
 export interface VisualShown {
 	view: PreviewVisualView;
@@ -53,7 +40,7 @@ interface VisualResponse {
 /**
  * The visuals of this computer and file serving for the scheme: a client of the core's catalog
  * (`crates/base/src/visuals/store.rs`), which keeps the records on disk, which tabs show which, and runs opens one at a
- * time.
+ * time (`visual.tool`'s `open`, for the agent and for a person's "Open in Preview" alike).
  */
 export class VisualStore {
 	readonly #dir: string;
@@ -70,7 +57,7 @@ export class VisualStore {
 		return (await this.#call<PreviewVisualRecord[]>("visual.history", {})).result;
 	}
 
-	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add" | "remove"; id: string }): Promise<T> {
+	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add"; id: string }): Promise<T> {
 		return (await this.#call<T>("visual.tab", { tab: tabId, ...action })).result;
 	}
 
@@ -82,10 +69,6 @@ export class VisualStore {
 	/** Show a visual from "All visuals" in `tabId` too: false when there is no such visual. */
 	addToTab(tabId: string, id: string): Promise<boolean> {
 		return this.#tab(tabId, { action: "add", id });
-	}
-
-	removeFromTab(tabId: string, id: string): Promise<void> {
-		return this.#tab(tabId, { action: "remove", id });
 	}
 
 	/** The view of `version` (default, or when not kept, the latest) and the address its page loads; null when unknown. */
@@ -102,18 +85,6 @@ export class VisualStore {
 		if (!served) return new Response(null, { status: 404 });
 		const body = served.bin?.buffer instanceof ArrayBuffer ? served.bin.buffer : null;
 		return new Response(body, { status: served.result.status, headers: served.result.headers });
-	}
-
-	/**
-	 * `open`: a new visual or a new version of the tab's matching one. The core tells `target` (a file or an http(s)
-	 * address) from `html` (sent as the bytes), refuses both or neither and holds the limits; it runs opens in the order
-	 * they come.
-	 */
-	async open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
-		const { target, html, label, visual } = input;
-		const params = { cwd, label, visual, tab: tabId, target };
-		return (await this.#call<OpenResult>("visual.open", params, html === undefined ? undefined : Buffer.from(html)))
-			.result;
 	}
 
 	/** One step of a `gui_visualize` call (`visual.tool`): the agent's text, or what to look at first. */
