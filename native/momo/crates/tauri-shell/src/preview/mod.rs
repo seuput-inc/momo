@@ -176,7 +176,7 @@ impl NavigationHandler for NavigationGate {
                     json!({"wcId":route.wc,"kind":kind,"url":url,
                     "isMainFrame":main,"isSameDocument":false,"isRedirect":kind=="will-redirect"}),
                     None,
-                    move |answer, _| {
+                    move |answer| {
                         let _ = send.send(answer);
                     },
                 );
@@ -219,7 +219,7 @@ impl NavigationHandler for NavigationGate {
                 json!({"wcId":route.wc,"url":challenge.url,"origin":challenge.origin,
                     "scheme":challenge.scheme,"realm":challenge.realm}),
                 None,
-                move |answer, _| {
+                move |answer| {
                     let _ = send.send(answer);
                 },
             );
@@ -2670,7 +2670,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
                 json!({"wcId":wc,"url":url,"frameName":frame_name,
                 "disposition":if user_gesture{"foreground-tab"}else{"new-popup"},"features":""}),
                 None,
-                |_, _| {},
+                |_| {},
             );
         }
         events::Update::Detached { session_id } => {

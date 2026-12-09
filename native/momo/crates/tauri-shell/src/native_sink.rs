@@ -69,8 +69,8 @@ pub(crate) fn emit(name: &str, data: Value) {
     (event_sink().event)(name, data);
 }
 
-/// A request's answer handler: runs once with the answer (or `gone`), the binary payload after it when there is one.
-pub(crate) type Answer = Box<dyn FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send>;
+/// A request's answer handler: runs once with the answer (or `gone`). Answers to the shell's requests are JSON only.
+pub(crate) type Answer = Box<dyn FnOnce(Result<Value, WireError>) + Send>;
 
 /// Where `request`/`request_blocking`/`cancel_request` go: the `EventSink` pattern for requests. Plain function pointers (the closures boxed once, as `host` stores
 /// them anyway), so a request keeps the wire, ids, order and cancel semantics the direct `host::*` calls had.
@@ -108,7 +108,7 @@ pub(crate) fn request(
     method: &str,
     params: Value,
     bin: Option<&[u8]>,
-    callback: impl FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send + 'static,
+    callback: impl FnOnce(Result<Value, WireError>) + Send + 'static,
 ) -> u64 {
     (requests().request)(method, params, bin, Box::new(callback))
 }
@@ -221,32 +221,26 @@ fn native_window_notice(params: Value, _bin: Option<&[u8]>, answer: Answer) -> R
             let title = crate::labels::text(lang, "rendererHang.title").to_owned();
             let body = crate::labels::text(lang, "rendererHang.body").to_owned();
             crate::notification_popup::window::show_native(native_id(), title, body);
-            answer(Ok(Value::Null), None);
+            answer(Ok(Value::Null));
         }
         Some("resources") => {
             let risk = call_core("pool.quitRisk", json!({}));
             std::thread::spawn(move || {
                 let risk = wait_core("pool.quitRisk", risk).unwrap_or_default();
                 let count = |key: &str| risk[key].as_u64().unwrap_or(0).to_string();
-                answer(
-                    Ok(restart_dialog(
-                        lang,
-                        &count("workingTabs"),
-                        &count("totalTabs"),
-                    )),
-                    None,
-                );
+                answer(Ok(restart_dialog(
+                    lang,
+                    &count("workingTabs"),
+                    &count("totalTabs"),
+                )));
             });
         }
         _ => {
             let Some(log_path) = runtime_log_path() else {
-                answer(
-                    Err(WireError::new(
-                        "unavailable",
-                        "the runtime log path is not set",
-                    )),
-                    None,
-                );
+                answer(Err(WireError::new(
+                    "unavailable",
+                    "the runtime log path is not set",
+                )));
                 return RequestRoute::Handled;
             };
             let body_key = if params["reason"].as_str() == Some("oom") {
@@ -262,7 +256,7 @@ fn native_window_notice(params: Value, _bin: Option<&[u8]>, answer: Answer) -> R
                     crate::labels::text(lang, "crash.close"),
                 ],
             });
-            answer(Ok(response), None);
+            answer(Ok(response));
         }
     }
     RequestRoute::Handled
@@ -354,18 +348,15 @@ fn native_tray_update(_params: Value, _bin: Option<&[u8]>, answer: Answer) -> Re
     let started = call_core("appUpdate.tray", json!({}));
     std::thread::spawn(move || {
         let outcome = started.and_then(crate::core_ipc::PendingCall::wait);
-        answer(
-            match outcome {
-                Ok(value) => Ok(value.unwrap_or(Value::Null)),
-                Err(error) => Err(WireError::new(
-                    error["code"].as_str().unwrap_or("failed"),
-                    error["message"]
-                        .as_str()
-                        .unwrap_or("momo-core did not answer"),
-                )),
-            },
-            None,
-        );
+        answer(match outcome {
+            Ok(value) => Ok(value.unwrap_or(Value::Null)),
+            Err(error) => Err(WireError::new(
+                error["code"].as_str().unwrap_or("failed"),
+                error["message"]
+                    .as_str()
+                    .unwrap_or("momo-core did not answer"),
+            )),
+        });
     });
     RequestRoute::Handled
 }
@@ -635,7 +626,7 @@ fn route_request_blocking_in(
         return (fallback.request_blocking)(method, params, timeout);
     };
     let (tx, rx) = mpsc::channel();
-    let answer: Answer = Box::new(move |result, _| {
+    let answer: Answer = Box::new(move |result| {
         let _ = tx.send(result);
     });
     match handler(params, None, answer) {
@@ -751,7 +742,7 @@ mod tests {
             params,
             bin.map(<[u8]>::to_vec),
         ));
-        answer(Ok(json!({"from": "host"})), None);
+        answer(Ok(json!({"from": "host"})));
         5
     }
 
@@ -778,7 +769,7 @@ mod tests {
 
     fn native_ping(params: Value, bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
         see(Seen::NativeRequest(params.clone(), bin.map(<[u8]>::to_vec)));
-        answer(Ok(json!({"pong": params})), Some(vec![4]));
+        answer(Ok(json!({"pong": params})));
         RequestRoute::Handled
     }
 
@@ -846,15 +837,12 @@ mod tests {
             "native.ping",
             json!(1),
             Some(&[2]),
-            Box::new(move |result, bin| {
-                let _ = tx.send((result.map_err(|e| e.code), bin));
+            Box::new(move |result| {
+                let _ = tx.send(result.map_err(|e| e.code));
             }),
         );
         assert_ne!(id & NATIVE_ID, 0);
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            (Ok(json!({"pong": 1})), Some(vec![4]))
-        );
+        assert_eq!(rx.try_recv().unwrap(), Ok(json!({"pong": 1})));
         // Its cancel stays native too: the host never sees an id it did not hand out.
         route_cancel_in(&HOST_REQUESTS, id);
         let blocking = route_request_blocking_in(
@@ -896,7 +884,7 @@ mod tests {
             "app.quitHook",
             json!({"phase": "before"}),
             Some(&[1, 2]),
-            Box::new(move |result, _| {
+            Box::new(move |result| {
                 let _ = tx.send(result.map_err(|e| e.code));
             }),
         );
@@ -991,8 +979,8 @@ mod tests {
                         "window.notice",
                         json!({"kind": "hang"}),
                         None,
-                        Box::new(move |result, bin| {
-                            let _ = tx.send((result.map_err(|e| e.code), bin));
+                        Box::new(move |result| {
+                            let _ = tx.send(result.map_err(|e| e.code));
                         }),
                     );
                     let blocking = route_request_blocking_in(
@@ -1005,7 +993,7 @@ mod tests {
                     (id, rx.try_recv().unwrap(), blocking)
                 });
             assert_ne!(async_id & NATIVE_ID, 0);
-            assert_eq!(async_answer, (Ok(Value::Null), None));
+            assert_eq!(async_answer, Ok(Value::Null));
             assert_eq!(blocking.unwrap(), Value::Null);
             // Never reached HOST.
             assert!(take().is_empty());
@@ -1079,7 +1067,7 @@ mod tests {
             "native.partialPing",
             json!({"native": true}),
             None,
-            Box::new(move |result, _| {
+            Box::new(move |result| {
                 let _ = tx.send(result.map_err(|e| e.code));
             }),
         );
@@ -1095,7 +1083,7 @@ mod tests {
             "native.partialPing",
             json!({"native": false}),
             Some(&[7]),
-            Box::new(move |result, _| {
+            Box::new(move |result| {
                 let _ = tx.send(result.map_err(|e| e.code));
             }),
         );
@@ -1206,8 +1194,8 @@ mod tests {
                     "window.notice",
                     json!({"kind": "crash", "reason": reason}),
                     None,
-                    Box::new(move |result, bin| {
-                        let _ = tx.send((result.map_err(|e| e.code), bin));
+                    Box::new(move |result| {
+                        let _ = tx.send(result.map_err(|e| e.code));
                     }),
                 );
                 let blocking = route_request_blocking_in(
@@ -1218,7 +1206,7 @@ mod tests {
                     Duration::from_secs(1),
                 );
                 assert_ne!(id & NATIVE_ID, 0);
-                assert_eq!(rx.try_recv().unwrap(), (Ok(expected.clone()), None));
+                assert_eq!(rx.try_recv().unwrap(), Ok(expected.clone()));
                 assert_eq!(blocking.unwrap(), expected);
                 // Never reached HOST.
                 assert!(take().is_empty());
@@ -1320,8 +1308,8 @@ mod tests {
                         "window.notice",
                         json!({"kind": "resources", "reason": null}),
                         None,
-                        Box::new(move |result, bin| {
-                            let _ = tx.send((result.map_err(|e| e.code), bin));
+                        Box::new(move |result| {
+                            let _ = tx.send(result.map_err(|e| e.code));
                         }),
                     );
                     let blocking = route_request_blocking_in(
@@ -1339,7 +1327,7 @@ mod tests {
                 },
             );
             assert_ne!(id & NATIVE_ID, 0);
-            assert_eq!(answer, (Ok(expected.clone()), None));
+            assert_eq!(answer, Ok(expected.clone()));
             assert_eq!(blocking.unwrap(), expected);
             assert_eq!(
                 calls,
@@ -1397,8 +1385,8 @@ mod tests {
                     "tray.update",
                     json!({}),
                     None,
-                    Box::new(move |result, bin| {
-                        let _ = tx.send((result.map_err(|e| e.code), bin));
+                    Box::new(move |result| {
+                        let _ = tx.send(result.map_err(|e| e.code));
                     }),
                 );
                 let blocking = route_request_blocking_in(
@@ -1417,7 +1405,7 @@ mod tests {
         );
         assert_ne!(id & NATIVE_ID, 0);
         // The answer `tray.rs` `update_of` reads, as main's `serveTray` gave it.
-        assert_eq!(answer, (Ok(status.clone()), None));
+        assert_eq!(answer, Ok(status.clone()));
         assert_eq!(blocking.unwrap(), status);
         assert_eq!(
             calls,
@@ -1857,7 +1845,7 @@ mod sink_tests {
             params,
             bin.map(<[u8]>::to_vec),
         ));
-        answer(Ok(json!({"answered": method})), Some(vec![9]));
+        answer(Ok(json!({"answered": method})));
         7
     }
 
@@ -1907,14 +1895,14 @@ mod sink_tests {
             "app.quitHook",
             json!({"phase": "before"}),
             Some(&[1, 2]),
-            Box::new(move |result, bin| {
-                let _ = tx.send((result.map_err(|e| e.code), bin));
+            Box::new(move |result| {
+                let _ = tx.send(result.map_err(|e| e.code));
             }),
         );
         assert_eq!(id, 7);
         assert_eq!(
             rx.try_recv().unwrap(),
-            (Ok(json!({"answered": "app.quitHook"})), Some(vec![9]))
+            Ok(json!({"answered": "app.quitHook"}))
         );
         let blocking = (sink.request_blocking)("tray.update", json!({}), Duration::from_secs(3));
         assert_eq!(blocking.unwrap_err().code, "timeout");

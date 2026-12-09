@@ -276,7 +276,7 @@ pub async fn open(request: Request) -> Result<Response, String> {
         "protocol.request",
         params,
         has_body.then_some(request.body.as_slice()),
-        move |answer, _| {
+        move |answer| {
             let response = answer.map_err(|e| e.message).and_then(|value| {
                 let stream_id = value["streamId"].as_u64();
                 let response = head(value);
