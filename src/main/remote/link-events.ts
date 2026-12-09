@@ -13,13 +13,6 @@ import { withoutFrameBookkeeping } from "../frame-bookkeeping";
 import type { LinkSlim } from "./protocol";
 
 /**
- * One ~30Hz presentation frame, the link's batching interval (the core's lane drain, `pool/drain.rs`, keeps the same
- * for windows). `MOMO_TEST_BATCH_INTERVAL_MS` widens it for e2e/event-replay.e2e.ts.
- */
-export const BATCH_INTERVAL_MS =
-	Number(process.env.MOMO_TEST_BATCH_INTERVAL_MS ?? process.env.MOMO_TEST_EVENT_BATCH_MS) || 32;
-
-/**
  * What a window reads of a `message_update` (the core slims windows' copies, `remote/events/slim.rs`; the link
  * still slims its own here).
  *

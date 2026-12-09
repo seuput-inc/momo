@@ -6,7 +6,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { BOTS_FOLDER, CHATS_FOLDER, LEGACY_WORKTREES_FOLDER, WORKSPACES_FOLDER } from "../shared/momo-paths";
+import { BOTS_FOLDER, LEGACY_WORKTREES_FOLDER, WORKSPACES_FOLDER } from "../shared/momo-paths";
 
 /**
  * The home folder Momo's own folders go under: the person's, or an end-to-end run's own (`MOMO_TEST_MOMO_HOME`,
@@ -20,11 +20,6 @@ export function momoHome(): string {
 /** `~/.momo/bots`: where a new bot's folder goes. */
 export function momoBotsRoot(): string {
 	return path.join(momoHome(), ...BOTS_FOLDER.split("/"));
-}
-
-/** `~/momo/chats`: the workspace of chats without a project (the core makes it, `fs.defaultWorkspace`). */
-export function momoChatsDir(): string {
-	return path.join(momoHome(), ...CHATS_FOLDER.split("/"));
 }
 
 /** `~/momo/workspaces`: where a new worktree goes, in its repository's folder (the core picks it, `git/worktree.rs`). */

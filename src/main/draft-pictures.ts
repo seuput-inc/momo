@@ -10,8 +10,6 @@ import { core } from "./core/process";
 
 /** One picture's bytes at most: a phone's upload limit (web/uploads.ts), so any picture a page can send it can keep. */
 export const DRAFT_PICTURE_MAX_BYTES = 25 * 1024 * 1024;
-/** One owner's pictures together at most: a renderer that lost its drafts (and with them the ids) cannot fill the disk. */
-export const DRAFT_PICTURES_OWNER_MAX_BYTES = 256 * 1024 * 1024;
 
 /** Whose pictures a call reaches: null is this computer's own windows, else a paired web device's id. */
 export type DraftPictureOwner = string | null;

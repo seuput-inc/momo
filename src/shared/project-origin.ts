@@ -85,19 +85,6 @@ export function worktreeFolderSlug(folder: string): string {
 	return MOMO_WORKTREE_FOLDER.exec(name)?.[1] ?? name;
 }
 
-export interface OriginFacts {
-	/** `git rev-parse --git-common-dir` (absolute). */
-	commonDir: string;
-	/** `git rev-parse --git-dir` (absolute). */
-	gitDir: string;
-	/** The current branch; null on a detached HEAD. */
-	branch: string | null;
-	/** The cwd's checkout (`--show-toplevel`), when it has one (not in a bare repository). */
-	toplevel: string | null;
-	/** The first entry of `git worktree list`: where the common dir does not say (a bare or relocated git dir). */
-	primary: string | null;
-}
-
 /** What the worktree is called beside its project: the kind's word, the child's title, or the plain branch. */
 export function worktreeLabel(origin: ProjectOrigin, labels: WorktreeKindLabels, title?: string | null): string | null {
 	const worktree = origin.worktree;

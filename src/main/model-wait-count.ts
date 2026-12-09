@@ -27,9 +27,6 @@ export interface ModelWaitRecord {
 
 export type ProviderCounts = Record<string, number>;
 
-/** Per tab key: how many sessions (itself included) wait together, for those with 2 or more. */
-export type TogetherCounts = ReadonlyMap<string, number>;
-
 /**
  * The counting rule: among the records waiting at least `MODEL_WAIT_TOGETHER_MS` at `now`, each group of one scope and
  * one provider with two or more members gives every member the group's size. `hostCounts` (by scope, then provider)

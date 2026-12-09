@@ -306,23 +306,3 @@ export function accountDisplayIdentity(
 export function parseAccountsListResponse(raw: unknown): AccountsListResponse {
 	return AccountsListResponseSchema.parse(raw);
 }
-
-/** Validate a wire `accounts:probe-host` response against the exact Rust serde schema. */
-export function parseAccountsProbeHostResponse(raw: unknown): AccountsProbeHostResponse {
-	return AccountsProbeHostResponseSchema.parse(raw);
-}
-
-/** Validate a wire `accounts:add-cli-start` response against the exact Rust serde schema. */
-export function parseAccountsAddCliStartResponse(raw: unknown): AccountsAddCliStartResponse {
-	return AccountsAddCliStartResponseSchema.parse(raw);
-}
-
-/** Validate a wire account mutation response against the exact Rust serde schema. */
-export function parseAccountMutationResponse(raw: unknown): AccountMutationResponse {
-	return AccountMutationResponseSchema.parse(raw);
-}
-
-/** Validate a wire `accounts:remove` response against the exact Rust serde schema. */
-export function parseAccountsRemoveResponse(raw: unknown): AccountsRemoveResponse {
-	return AccountsRemoveResponseSchema.parse(raw);
-}
