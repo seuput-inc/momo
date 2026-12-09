@@ -16,6 +16,8 @@ pub mod system;
 pub mod watchdog;
 
 pub fn dispatch(call: Call) -> Option<Call> {
+    #[cfg(feature = "test-automation")]
+    let call = crate::automation::stub_open_external(call)?;
     let handler: fn(Call) = match call.method.split_once('.').map(|(namespace, _)| namespace) {
         _ if matches!(
             call.method.as_str(),

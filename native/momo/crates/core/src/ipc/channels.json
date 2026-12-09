@@ -212,7 +212,6 @@
 		"ssh-tools:prompts",
 		"stats:fetch",
 		"system:notify",
-		"system:open-external",
 		"system:open-path",
 		"system:reveal-path",
 		"tab:agent-close-answer",
