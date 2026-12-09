@@ -104,13 +104,7 @@ fn with_host<T>(host: &str, f: impl FnOnce(&mut Host) -> T) -> T {
     f(hosts.entry(host.to_owned()).or_default())
 }
 
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+pub use crate::clock::wall_ms as now_ms;
 
 /// `gh api`'s flags that take the next argument as their value (Orca `GH_API_VALUE_FLAGS`).
 const API_VALUE_FLAGS: [&str; 17] = [

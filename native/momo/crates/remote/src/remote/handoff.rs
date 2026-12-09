@@ -17,6 +17,7 @@
 //! hand-over (`bots-take-over.ts:62-68`) only removes the chat it opened when the bot refuses, which is the rule kept
 //! here: a refused transfer leaves nothing behind on either side.
 
+use momo_base::handle;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -624,38 +625,28 @@ async fn blocking(
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("remote.handoff.put", |call| {
-        Box::pin(async move {
-            let part: Put = call.params()?;
-            let bytes = call.bin.unwrap_or_default();
-            blocking(move || put(&part, &bytes)).await
-        })
+    handle!(registry, "remote.handoff.put", |call| async move {
+        let part: Put = call.params()?;
+        let bytes = call.bin.unwrap_or_default();
+        blocking(move || put(&part, &bytes)).await
     });
-    registry.add("remote.handoff.commit", |call| {
-        Box::pin(async move {
-            let landing: Commit = call.params()?;
-            blocking(move || commit(&landing)).await
-        })
+    handle!(registry, "remote.handoff.commit", |call| async move {
+        let landing: Commit = call.params()?;
+        blocking(move || commit(&landing)).await
     });
-    registry.add("remote.handoff.abort", |call| {
-        Box::pin(async move {
-            let of: Of = call.params()?;
-            blocking(move || abort(&of)).await
-        })
+    handle!(registry, "remote.handoff.abort", |call| async move {
+        let of: Of = call.params()?;
+        blocking(move || abort(&of)).await
     });
-    registry.add("remote.handoff.origin", |call| {
-        Box::pin(async move {
-            let OriginParams { git, cwd } = call.params()?;
-            let git = Git::new(git, call.scope);
-            Reply::json(&json!({ "origin": origin_of(&git, &cwd).await }))
-        })
+    handle!(registry, "remote.handoff.origin", |call| async move {
+        let OriginParams { git, cwd } = call.params()?;
+        let git = Git::new(git, call.scope);
+        Reply::json(&json!({ "origin": origin_of(&git, &cwd).await }))
     });
-    registry.add("remote.handoff.folder", |call| {
-        Box::pin(async move {
-            let params: FolderParams = call.params()?;
-            let git = Git::new(params.git.clone(), call.scope);
-            Reply::json(&json!({ "folder": folder(params, &git).await }))
-        })
+    handle!(registry, "remote.handoff.folder", |call| async move {
+        let params: FolderParams = call.params()?;
+        let git = Git::new(params.git.clone(), call.scope);
+        Reply::json(&json!({ "folder": folder(params, &git).await }))
     });
 }
 
