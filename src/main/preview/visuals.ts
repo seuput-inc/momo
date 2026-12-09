@@ -13,7 +13,7 @@
  * and never outside it.
  */
 
-import type { PreviewProblem, PreviewVisualRecord, PreviewVisualView } from "../../shared/preview";
+import type { PreviewProblem, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import definition from "../../shared/visualize-tool.json";
 import { core } from "../core/process";
@@ -40,7 +40,8 @@ interface VisualResponse {
 /**
  * The visuals of this computer and file serving for the scheme: a client of the core's catalog
  * (`crates/base/src/visuals/store.rs`), which keeps the records on disk, which tabs show which, and runs opens one at a
- * time (`visual.tool`'s `open`, for the agent and for a person's "Open in Preview" alike).
+ * time (`visual.tool`'s `open`, for the agent and for a person's "Open in Preview" alike). The window lists the visuals
+ * from the core itself (`preview:visuals`, over `<userData>/visuals`), never through main.
  */
 export class VisualStore {
 	readonly #dir: string;
@@ -51,10 +52,6 @@ export class VisualStore {
 
 	async #call<T>(method: string, params: Record<string, unknown>, bin?: Buffer) {
 		return core().call<T>(method, { dir: this.#dir, ...params }, bin ? { bin } : undefined);
-	}
-
-	async list(): Promise<PreviewVisualRecord[]> {
-		return (await this.#call<PreviewVisualRecord[]>("visual.history", {})).result;
 	}
 
 	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add"; id: string }): Promise<T> {
