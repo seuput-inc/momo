@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
-import type { AgentSessionEvent } from "../shared/rpc-types";
+import type { AgentSessionEvent, RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { type CoreCallOptions, CoreError } from "./core/process";
 import { gitSync, initRepo, pathExists, stockShapedWorktree } from "./local/git/test-repos";
 import { nativeBinPath } from "./native-bin";
@@ -2403,7 +2403,42 @@ describe("a provider CLI tab's host-level commands", () => {
 		return rpc;
 	}
 
-	const laneCommands = () => coreState.calls.filter(c => c.method === "sidecar.command");
+	/** What a tab asked its own lane, but for `get_session_mcp`: the MCP list's "what this tab's backend gets" (#186). */
+	const laneCommands = () =>
+		coreState.calls.filter(
+			c => c.method === "sidecar.command" && (c.params.command as { type?: string })?.type !== "get_session_mcp",
+		);
+
+	/** `command` on `rpc`, the lane answering a `get_session_mcp` it asks on the way as the real one does. */
+	async function folderRead(sidecar: ReturnType<typeof readyTab>, command: RpcCommand): Promise<RpcResponse> {
+		const before = coreState.calls.length;
+		const answer = clientOf(sidecar).command(command as never);
+		if (command.type === "get_mcp_servers") {
+			const asked = await vi.waitFor(() => {
+				const found = coreState.calls
+					.slice(before)
+					.find(
+						c =>
+							c.method === "sidecar.command" &&
+							(c.params.command as { type?: string })?.type === "get_session_mcp",
+					);
+				if (!found) throw new Error("the lane was not asked");
+				return found;
+			});
+			const response = {
+				type: "response",
+				command: "get_session_mcp",
+				success: true,
+				data: { backend: "claude_code", servers: [] },
+			};
+			coreState.mockCore.emit(
+				"sidecar.answer",
+				{ tab: sidecar.tabId, cmd: 2, seq: asked.params.seq },
+				new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+			);
+		}
+		return answer;
+	}
 
 	it("creates a workspace from a Codex tab and removes a legacy worktree from Claude without omp", async () => {
 		const home = await realpath(await mkdtemp(join(tmpdir(), "momo-native-worktree-")));
@@ -2489,9 +2524,10 @@ describe("a provider CLI tab's host-level commands", () => {
 		["Claude Code", CLAUDE],
 		["Antigravity", ANTIGRAVITY],
 	])("with zero omp tabs, %s reads its own folder's data on disk and never asks its lane", async (_name, backend) => {
-		const rpc = clientOf(readyTab("/repo", backend));
+		const tab = readyTab("/repo", backend);
+		const rpc = clientOf(tab);
 		for (const [command, method, extra] of FOLDER_READS) {
-			const response = await rpc.command(command as never);
+			const response = await folderRead(tab, command as RpcCommand);
 			expect(response, command.type).toMatchObject({ success: true, data: { method } });
 			expect(stockState.calls.at(-1), command.type).toEqual({ method, params: { cwd: "/repo", ...extra } });
 		}
@@ -2591,9 +2627,10 @@ describe("a provider CLI tab's host-level commands", () => {
 			success: true,
 			data: { from: "project-b" },
 		}));
-		const rpc = clientOf(readyTab("/project-a", CLAUDE));
+		const own = readyTab("/project-a", CLAUDE);
+		const rpc = clientOf(own);
 		for (const [command, method] of FOLDER_READS) {
-			const response = await rpc.command(command as never);
+			const response = await folderRead(own, command as RpcCommand);
 			expect(response, command.type).toMatchObject({ success: true, data: { method } });
 			expect(stockState.calls.at(-1)?.params.cwd, command.type).toBe("/project-a");
 		}

@@ -522,7 +522,7 @@ fn add_momo_mcp(args: &mut Vec<String>, spec: &SessionSpec) {
 }
 
 /// Whether Codex takes `name` as an MCP server's name (its config accepts `^[A-Za-z0-9_-]+$` only).
-fn codex_server_name(name: &str) -> bool {
+pub(crate) fn codex_server_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
@@ -768,10 +768,14 @@ impl AppServerThread<'_> {
 /// The person's omp servers (`codex_user_mcp`) ride the same per-thread config, with their values (a signed-in
 /// server's `Authorization: Bearer …` as `http_headers`): the frame goes over the app-server's stdin, never a command
 /// line, and a shared app-server's other threads never see them.
-fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) {
+///
+/// Returns the [`crate::agent::user_mcp::UserMcp::fingerprint`] of the person's servers it put in.
+pub(crate) fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) -> String {
     use crate::agent::user_mcp::UserMcpTransport;
     let mut servers = serde_json::Map::new();
-    for server in codex_user_mcp(spec).servers {
+    let user_mcp = codex_user_mcp(spec);
+    let fingerprint = user_mcp.fingerprint();
+    for server in user_mcp.servers {
         let entry = match server.transport {
             UserMcpTransport::Stdio {
                 command,
@@ -809,10 +813,10 @@ fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) {
         );
     }
     if servers.is_empty() {
-        return;
+        return fingerprint;
     }
     let Some(params) = frame.get_mut("params").and_then(Value::as_object_mut) else {
-        return;
+        return fingerprint;
     };
     let config = params
         .entry("config".to_owned())
@@ -825,6 +829,7 @@ fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) {
             mcp_obj.extend(servers);
         }
     }
+    fingerprint
 }
 
 /// JSON-RPC 2.0 `thread/start` frame opening a new Codex `app-server` thread.
@@ -1538,6 +1543,10 @@ struct CodexSessionRuntime {
     /// delivered turn carried ahead of its message. A turn that brings others (a worker's contract, a bot's section)
     /// gets them to the thread first, since `turn/start` takes none. `thread/resume` is never taken to apply them.
     thread_instructions: StdMutex<Option<String>>,
+    /// [`crate::agent::user_mcp::UserMcp::fingerprint`] of the person's servers the `app-server` thread was opened with
+    /// (`inject_momo_mcp_thread_config`): a loaded thread keeps them, so a different one before a turn (a server
+    /// added, signed in to or refreshed since) reopens it on a fresh server (#186).
+    thread_user_mcp: StdMutex<Option<String>>,
     /// Instructions the turn in flight carries ahead of its message on a resumed thread: the thread's once that turn
     /// is delivered ([`TurnFinishReason::delivered`]), and carried again by the next turn otherwise.
     inline_instructions: StdMutex<Option<String>>,
@@ -1581,6 +1590,7 @@ impl CodexSessionRuntime {
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
             thread_instructions: StdMutex::new(None),
+            thread_user_mcp: StdMutex::new(None),
             inline_instructions: StdMutex::new(None),
             resume_handle: StdMutex::new(resume),
             transcript: StdMutex::new(transcript),
@@ -1830,6 +1840,7 @@ impl CodexSessionRuntime {
         let _ = self.app_server_lease.relock().take();
         self.forget_app_server_pid();
         *self.thread_id.relock() = None;
+        *self.thread_user_mcp.relock() = None;
         self.server_requests.relock().clear();
         let active_turn_id = self.active_turn.relock().take();
         self.interrupt_pending.store(false, Ordering::SeqCst);
@@ -1862,6 +1873,7 @@ impl CodexSessionRuntime {
         // Advance generation so the exiting delivery task never races with a subsequent attach.
         self.app_server_gen.fetch_add(1, Ordering::SeqCst);
         *self.thread_id.relock() = None;
+        *self.thread_user_mcp.relock() = None;
         if let Some(lease) = lease {
             if drain_server {
                 lease.drain_server();
@@ -1939,7 +1951,7 @@ impl CodexSessionRuntime {
             }
             None => app_server_thread_start_frame(lease.next_id(), &thread),
         };
-        inject_momo_mcp_thread_config(&mut frame, &self.spec);
+        let user_mcp = inject_momo_mcp_thread_config(&mut frame, &self.spec);
         let result = lease.request(frame).await?;
         let (thread_id, fit) = verify_thread_policy(&result, policy)?;
         if let Some(handle) = existing_resume.as_ref()
@@ -1954,6 +1966,7 @@ impl CodexSessionRuntime {
         }
         lease.bind_thread(&thread_id);
         *self.thread_id.relock() = Some(thread_id);
+        *self.thread_user_mcp.relock() = Some(user_mcp);
         // codex-cli 0.173.0 answers `thread/resume` without applying changed `developerInstructions`: only a new
         // thread is known to hold them, and a resumed one gets them with its next turn's message.
         *self.thread_instructions.relock() = instructions
@@ -1992,9 +2005,10 @@ impl CodexSessionRuntime {
             service_tier: self.spec.speed.openai_service_tier(),
         };
         let mut frame = app_server_thread_start_frame(lease.next_id(), &thread);
-        inject_momo_mcp_thread_config(&mut frame, &self.spec);
+        let user_mcp = inject_momo_mcp_thread_config(&mut frame, &self.spec);
         let result = lease.request(frame).await?;
         let (thread_id, _) = verify_thread_policy(&result, policy)?;
+        *self.thread_user_mcp.relock() = Some(user_mcp);
         let prev_thread = self.thread_id();
         if let Some(old) = prev_thread.as_deref()
             && old != thread_id
@@ -2005,6 +2019,12 @@ impl CodexSessionRuntime {
         *self.thread_id.relock() = Some(thread_id);
         *self.thread_instructions.relock() = Some(text.to_owned());
         Ok(None)
+    }
+
+    /// Whether the person's MCP servers differ from the ones the open `app-server` thread holds. No open thread: no.
+    fn thread_user_mcp_changed(&self) -> bool {
+        let opened = self.thread_user_mcp.relock().clone();
+        opened.is_some_and(|opened| opened != codex_user_mcp(&self.spec).fingerprint())
     }
 
     /// Stages the instructions the next `turn/start` carries ahead of its message (`None` clears them).
@@ -2674,12 +2694,18 @@ impl AgentAdapter for CodexCliAdapter {
             let transport_mode = runtime.current_transport_mode();
             // Crash recovery: if the shared `codex app-server` exited between turns, transparently
             // lease a fresh server from the pool and re-open / resume this session's thread.
+            // The same when the person's MCP servers changed since the thread was opened (one added, signed in to or
+            // refreshed): a loaded thread keeps the servers it was opened with, so the server is drained and the
+            // thread resumed on a fresh one with them (#186).
+            let mcp_changed = transport_mode == CodexTransportMode::AppServer
+                && runtime.thread_user_mcp_changed();
             if transport_mode == CodexTransportMode::AppServer
-                && runtime
-                    .current_lease()
-                    .is_none_or(|lease| !lease.is_alive())
+                && (mcp_changed
+                    || runtime
+                        .current_lease()
+                        .is_none_or(|lease| !lease.is_alive()))
             {
-                runtime.detach_app_server_and_wait(false, false).await;
+                runtime.detach_app_server_and_wait(mcp_changed, false).await;
                 acquire_and_attach_app_server(&runtime, &shared_pool).await?;
                 let opened = runtime.open_app_server_thread().await;
                 match opened {
@@ -7029,6 +7055,112 @@ done"#,
         );
         adapter.stop(&mut s1).await.unwrap();
         adapter.stop(&mut s2).await.unwrap();
+    }
+
+    /// #186: a sign-in made while a Codex chat is open reaches its `app-server` thread at the next turn, with no
+    /// restart. A loaded thread keeps the `mcp_servers` it was opened with, so the turn after the person's servers
+    /// changed (Mobbin's expired token replaced by a fresh one) drains the server and resumes the same thread on a
+    /// fresh one with the server; a turn with nothing changed stays where it is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_in_while_the_chat_is_open_reaches_the_codex_thread_at_its_next_turn() {
+        use crate::agent::user_mcp::tests::{MOBBIN, agent_dir, hosted_spec};
+        let agent = agent_dir(
+            &json!({"mcpServers": {"mobbin": {"type": "http", "url": MOBBIN}}}),
+            &[(
+                &format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": "expired-token", "refresh": "r", "expires": 1_000}),
+                None,
+            )],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_codex(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = CodexCliAdapter::with_binary(bin);
+        let mut spec = hosted_spec(agent.path());
+        spec.session_id = "tab-codex-mcp".to_owned();
+        spec.cwd = dir.path().to_path_buf();
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let opens = || -> Vec<(String, Value)> {
+            std::fs::read_to_string(&rpc_log)
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    let (pid, frame) = line.split_once(' ')?;
+                    let frame: Value = serde_json::from_str(frame).ok()?;
+                    matches!(
+                        frame["method"].as_str(),
+                        Some("thread/start" | "thread/resume")
+                    )
+                    .then(|| (pid.to_owned(), frame))
+                })
+                .collect()
+        };
+        let spawns = || {
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count()
+        };
+
+        adapter
+            .send_turn(&session, TurnInput::text("before the sign-in"))
+            .await
+            .unwrap();
+        let (reply, reason) = collect_codex_turn(&mut events).await;
+        assert_eq!(reason, TurnFinishReason::Completed);
+        assert_eq!(reply, "reply:thr-1");
+        let first = opens();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(
+            first[0].1["params"]["config"]["mcp_servers"]
+                .get("mobbin")
+                .is_none(),
+            "an expired sign-in is not handed over: {first:?}"
+        );
+        assert_eq!(spawns(), 1);
+
+        let db = rusqlite::Connection::open(agent.path().join("agent.db")).unwrap();
+        db.execute(
+            "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?1, 'oauth', ?2)",
+            rusqlite::params![
+                format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": "fresh-token", "refresh": "r2", "expires": 4_000_000_000_000_i64}).to_string()
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        adapter
+            .send_turn(&session, TurnInput::text("after the sign-in"))
+            .await
+            .unwrap();
+        let (reply, reason) = collect_codex_turn(&mut events).await;
+        assert_eq!(reason, TurnFinishReason::Completed);
+        assert_eq!(reply, "reply:thr-1", "the same thread goes on");
+        assert_eq!(spawns(), 2, "a fresh app-server holds the new servers");
+        let second = opens();
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert_eq!(second[1].1["method"], "thread/resume");
+        assert_eq!(second[1].1["params"]["threadId"], "thr-1");
+        assert_ne!(second[1].0, first[0].0);
+        assert_eq!(
+            second[1].1["params"]["config"]["mcp_servers"]["mobbin"],
+            json!({"url": MOBBIN, "http_headers": {"Authorization": "Bearer fresh-token"}})
+        );
+
+        adapter
+            .send_turn(&session, TurnInput::text("again"))
+            .await
+            .unwrap();
+        let (_, reason) = collect_codex_turn(&mut events).await;
+        assert_eq!(reason, TurnFinishReason::Completed);
+        assert_eq!(spawns(), 2);
+        assert_eq!(opens().len(), 2);
+        adapter.stop(&mut session).await.unwrap();
     }
 
     /// Cross-platform (including Windows CI) verification of `CodexSharedServerPool` per-session

@@ -672,6 +672,51 @@ describe("MCP install, pairing and Autopilot", () => {
 		ports.rpcData = { ...ports.rpcData, mcp_reauth: { ok: true } };
 		const signed = await control.run(CALLER, "extensions.mcp_sign_in", { name: "higgsfield" });
 		expect(signed).toContain("Signed in to MCP server higgsfield");
+		// #186: the sign-in tests the server at once and says so; a non-OMP session takes it from its next turn.
+		ports.rpcData = { ...ports.rpcData, mcp_reauth: { ok: true, connected: true, toolCount: 3 } };
+		const tested = await control.run(CALLER, "extensions.mcp_sign_in", { name: "higgsfield" });
+		expect(tested).toContain("Signed in to MCP server higgsfield. It connects with 3 tools.");
+		expect(tested).toContain("a Claude Code, Codex or Antigravity session from its next turn");
+		ports.rpcData = {
+			...ports.rpcData,
+			mcp_reauth: { ok: true, connected: false, connectError: "HTTP 503" },
+		};
+		expect(await control.run(CALLER, "extensions.mcp_sign_in", { name: "higgsfield" })).toContain(
+			"A test connection right after failed: HTTP 503.",
+		);
+		// In an Antigravity session the listing says which servers its agent gets, and why one is left out.
+		ports.rpcData = {
+			...ports.rpcData,
+			get_mcp_servers: {
+				servers: [
+					{
+						...higgsfield,
+						status: "connected",
+						toolCount: 3,
+						authed: true,
+						authState: "authorized",
+						session: { name: "higgsfield", passed: true, transport: "http", backend: "antigravity" },
+					},
+					{
+						name: "mobbin",
+						transport: "http",
+						status: "disconnected",
+						toolCount: 0,
+						enabled: true,
+						authed: true,
+						authState: "expired",
+						session: { name: "mobbin", passed: false, reason: "sign_in_expired", backend: "antigravity" },
+					},
+				],
+			},
+		};
+		const session = await control.run(CALLER, "extensions.mcp_servers", {});
+		expect(session).toContain(
+			"higgsfield (http), connected, 3 tools, signed in, given to this Antigravity session (from its next turn if just changed)",
+		);
+		expect(session).toContain(
+			"mobbin (http), disconnected, 0 tools, sign-in expired, not in this Antigravity session",
+		);
 		ports.rpcData = { ...ports.rpcData, mcp_reauth: { ok: false, error: "cancelled" } };
 		expect(await refusal(control.run(CALLER, "extensions.mcp_sign_in", { name: "higgsfield" }))).toContain(
 			"cancelled",

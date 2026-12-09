@@ -292,7 +292,10 @@ fn acp_open_frame(
 /// ACP `McpServer` entries for the person's servers: stdio with `env` as name/value pairs, `http`/`sse` with
 /// `headers` as name/value pairs (a signed-in server's `Authorization: Bearer …`) when the agent declared that
 /// transport. A stdio server that needs its own working folder, which ACP cannot state, stays out.
-fn acp_user_mcp_servers(mcp: &crate::agent::user_mcp::UserMcp, caps: AcpServerCaps) -> Vec<Value> {
+pub(crate) fn acp_user_mcp_servers(
+    mcp: &crate::agent::user_mcp::UserMcp,
+    caps: AcpServerCaps,
+) -> Vec<Value> {
     use crate::agent::user_mcp::UserMcpTransport;
     let pairs = |map: &std::collections::BTreeMap<String, String>| -> Vec<Value> {
         map.iter()
@@ -2061,6 +2064,9 @@ struct AcpSessionHandle {
     full_access: bool,
     image_prompts: bool,
     system_prompt: Option<String>,
+    /// [`crate::agent::user_mcp::UserMcp::fingerprint`] of the person's servers this process was opened with: `agy
+    /// acp` holds `mcpServers` for its whole life, so a different one reopens the conversation on a fresh process.
+    user_mcp: String,
     session_id: String,
     available_modes: Vec<String>,
     config_options: Vec<AcpConfigOptionInfo>,
@@ -2758,16 +2764,21 @@ async fn ensure_acp_session(
     let desired_mode = runtime.current_approval_mode();
     let want_full_access = desired_mode == ApprovalMode::FullAccess;
     let desired_mode_id = antigravity_acp_mode(desired_mode);
+    // The person's MCP servers as they are now (one added, signed in to or refreshed since this process opened):
+    // `agy acp` keeps the `mcpServers` it was opened with, so a change reopens the conversation on a fresh process.
+    let user_mcp = crate::agent::user_mcp::session_fingerprint(&runtime.spec);
     if let Some(existing) = guard.as_ref()
         && (!existing.lease.is_alive()
             || existing.full_access != want_full_access
-            || existing.system_prompt.as_deref() != system_prompt)
+            || existing.system_prompt.as_deref() != system_prompt
+            || existing.user_mcp != user_mcp)
         && let Some(old) = guard.take()
     {
+        let mcp_changed = old.user_mcp != user_mcp;
         runtime.cancel_pending_permissions();
         let old_gen = old.child_gen;
         runtime.clear_active_slots_for(old_gen);
-        old.detach(true, false).await;
+        old.detach(true, mcp_changed).await;
         runtime.had_session_approvals.store(false, Ordering::SeqCst);
     }
 
@@ -2988,6 +2999,7 @@ async fn ensure_acp_session(
             full_access: want_full_access,
             image_prompts: caps.image_prompts,
             system_prompt: system_prompt.map(str::to_owned),
+            user_mcp,
             session_id: String::new(),
             available_modes: Vec::new(),
             config_options: Vec::new(),
@@ -6339,6 +6351,132 @@ done"#,
             !logged.contains(r#""configId":"thinking_level""#),
             "must never hardcode `thinking_level` when `thought_level` is advertised: {logged}"
         );
+    }
+
+    /// #186: a sign-in made while an Antigravity chat is open reaches it at its next turn, with no restart. `agy acp`
+    /// keeps the `mcpServers` it was opened with for its whole life, so the turn after the person's servers changed
+    /// (here: Mobbin's expired token replaced by a fresh one, as `extensions.mcp_sign_in` stores it) reopens the
+    /// conversation (`session/resume`) on a fresh process with the server; a turn with nothing changed reuses it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_in_while_the_chat_is_open_reaches_agy_at_its_next_turn() {
+        use crate::agent::user_mcp::tests::{MOBBIN, agent_dir, hosted_spec};
+        let agent = agent_dir(
+            &json!({"mcpServers": {"mobbin": {"type": "http", "url": MOBBIN}}}),
+            &[(
+                &format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": "expired-token", "refresh": "r", "expires": 1_000}),
+                None,
+            )],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let rpc_log = dir.path().join("rpc.log");
+        let body = format!(
+            r#"while IFS= read -r line; do
+  printf '%s %s\n' "$$" "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"loadSession\":true,\"mcpCapabilities\":{{\"http\":true}}}}}}}}"
+      ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-mcp\"}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"conv-mcp\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"ok\"}}}}}}}}"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+    *'"id":'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}"
+      ;;
+  esac
+done"#,
+            rpc_log = rpc_log.display()
+        );
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.27", &body));
+        let mut spec = hosted_spec(agent.path());
+        spec.session_id = "tab-mcp".to_owned();
+        spec.cwd = dir.path().to_path_buf();
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let opens = || -> Vec<(String, Value)> {
+            std::fs::read_to_string(&rpc_log)
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    let (pid, frame) = line.split_once(' ')?;
+                    let frame: Value = serde_json::from_str(frame).ok()?;
+                    matches!(
+                        frame["method"].as_str(),
+                        Some("session/new" | "session/resume" | "session/load")
+                    )
+                    .then(|| (pid.to_owned(), frame))
+                })
+                .collect()
+        };
+        let names = |frame: &Value| -> Vec<String> {
+            frame["params"]["mcpServers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        adapter
+            .send_turn(&session, TurnInput::text("before the sign-in"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let first = opens();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first[0].1["method"], "session/new");
+        // The token had run out: Mobbin is not handed over (the owner's `sign-in expired`).
+        assert_eq!(names(&first[0].1), ["momo"]);
+
+        // The sign-in stores a fresh token under the same key.
+        let db = rusqlite::Connection::open(agent.path().join("agent.db")).unwrap();
+        db.execute(
+            "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?1, 'oauth', ?2)",
+            rusqlite::params![
+                format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": "fresh-token", "refresh": "r2", "expires": 4_000_000_000_000_i64}).to_string()
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        adapter
+            .send_turn(&session, TurnInput::text("after the sign-in"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        let second = opens();
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert_eq!(second[1].1["method"], "session/resume");
+        assert_eq!(second[1].1["params"]["sessionId"], "conv-mcp");
+        assert_ne!(
+            second[1].0, first[0].0,
+            "a fresh agy process holds the new servers"
+        );
+        assert_eq!(names(&second[1].1), ["momo", "mobbin"]);
+        let mobbin = &second[1].1["params"]["mcpServers"][1];
+        assert_eq!(mobbin["type"], "http");
+        assert_eq!(mobbin["url"], MOBBIN);
+        assert_eq!(
+            mobbin["headers"],
+            json!([{"name": "Authorization", "value": "Bearer fresh-token"}])
+        );
+
+        // Nothing changed: the same conversation on the same process.
+        adapter
+            .send_turn(&session, TurnInput::text("again"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        assert_eq!(opens().len(), 2);
+        adapter.stop(&mut session).await.unwrap();
     }
 
     #[cfg(unix)]
