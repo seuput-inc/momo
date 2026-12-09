@@ -375,8 +375,10 @@ The system-permission calls main makes on macOS (`systemPreferences.isTrustedAcc
 `{status: "not-determined"}` off macOS.
 
 `system.watchFolderPrompts {}` → `{}` starts reading the system log for the folder dialogs macOS shows on Momo's
-account (Tauri shell, macOS only: `folder_prompts.rs`); each reaches Node as the event `system.folderPrompt {service,
-responsible}`. `system.unwatchFolderPrompts {}` → `{}` stops it.
+account (Tauri shell, macOS only: `folder_prompts.rs`); each is the event `system.folderPrompt {service, responsible}`,
+which the shell handles itself (`native_sink.rs`, never sent to Node): the first shows the one Full Disk Access notice,
+stores `folderAccessNoticeShown: true` through the core's `prefs.update` and stops the watch.
+`system.unwatchFolderPrompts {}` → `{}` stops it sooner.
 
 ## 10. `net.*` (Electron's `net`)
 

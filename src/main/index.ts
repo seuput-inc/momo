@@ -2065,22 +2065,9 @@ const appStartup = app.whenReady().then(async () => {
 		});
 		// The first folder dialog macOS shows on Momo's account (a session reading Documents, Desktop, Downloads)
 		// gets one notice that opens Full Disk Access, once ever (pref `folderAccessNoticeShown`). The shell watches
-		// the system log for them (tauri-shell folder_prompts.rs).
+		// the system log for them (tauri-shell folder_prompts.rs), shows the notice, records the pref and stops.
 		if (process.platform === "darwin" && prefsStore().get("folderAccessNoticeShown") !== true) {
-			const stopFolderPrompts = watchFolderPrompts(prompt => {
-				if (prefsStore().get("folderAccessNoticeShown") === true) return;
-				prefsStore().set("folderAccessNoticeShown", true);
-				stopFolderPrompts();
-				writeRuntimeLog({ source: "background-task", message: "mac-folder-prompt", details: { ...prompt } });
-				const notice = new Notification({ title: mainT("folderAccess.title"), body: mainT("folderAccess.body") });
-				notice.on(
-					"click",
-					() =>
-						void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"),
-				);
-				notice.show();
-			});
-			app.once("will-quit", stopFolderPrompts);
+			app.once("will-quit", watchFolderPrompts());
 		}
 	}
 

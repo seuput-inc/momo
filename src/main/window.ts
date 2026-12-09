@@ -2,19 +2,18 @@
  * Multi-window management for momo: the record of each app window that the tabs, menus and entry points read.
  * The window itself is the shell's (`tauri-shell/src/app_window.rs`): where it opens and its saved geometry, its
  * chrome and Mica backdrop, its slot, how it first shows, its run progress, what closing the last one does
- * (`last_close.rs`) and what happens when its page crashes or stops answering. Main answers the shell's questions about
- * that last part here (`serveWindows`): the runtime log line with the window's cwd, and the text of the notice and the
- * two restart dialogs, in the app's language.
+ * (`last_close.rs`) and what happens when its page crashes or stops answering, with the notice and the restart dialogs'
+ * text (native_sink.rs). Main writes the runtime log line about a window's page with its cwd here (`serveWindows`).
  */
 
 import { join } from "node:path";
-import { BrowserWindow, Menu, Notification, shell } from "electron";
+import { BrowserWindow, Menu, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
-import { approveQuit, logQuitAsked, quitRisk } from "./app-quit";
+import { approveQuit, logQuitAsked } from "./app-quit";
 import { editableContextMenuTemplate } from "./editable-context-menu";
-import { editLabels, getMainLanguage, mainT } from "./i18n";
-import { runtimeLogPath, writeRuntimeLog } from "./runtime-log";
-import { serveWindows, type WindowNotice } from "./shell-host/electron/index";
+import { editLabels } from "./i18n";
+import { writeRuntimeLog } from "./runtime-log";
+import { serveWindows } from "./shell-host/electron/index";
 import type { WindowPresence } from "./shell-host/shell-calls";
 import type { ClientWindow } from "./web/client-window";
 
@@ -61,7 +60,6 @@ export class WindowManager {
 	constructor() {
 		serveWindows({
 			log: (wcId, entry) => writeRuntimeLog(entry, { windowId: wcId, cwd: this.#records.get(wcId)?.cwd }),
-			notice: (kind, reason) => this.#notice(kind, reason),
 			quitAsked: (asker, ask, approved) => (approved ? approveQuit(asker, ask) : logQuitAsked(asker, ask)),
 		});
 	}
@@ -121,28 +119,6 @@ export class WindowManager {
 		});
 
 		return win;
-	}
-
-	/** The shell's notice about a stuck page (shown here), or the text of a restart dialog it shows. */
-	#notice(kind: WindowNotice, reason?: string): { message: string; detail: string; buttons: string[] } | null {
-		const language = getMainLanguage();
-		if (kind === "hang") {
-			new Notification({ title: mainT("rendererHang.title"), body: mainT("rendererHang.body") }).show();
-			return null;
-		}
-		if (kind === "resources") {
-			const risk = quitRisk();
-			return {
-				message: mainT("restart.title", language),
-				detail: mainT("restart.body", language, { working: risk.workingTabs, total: risk.totalTabs }),
-				buttons: [mainT("restart.now", language), mainT("restart.later", language)],
-			};
-		}
-		return {
-			message: mainT("crash.title", language),
-			detail: mainT(reason === "oom" ? "crash.bodyMemory" : "crash.body", language, { logPath: runtimeLogPath() }),
-			buttons: [mainT("restart.now", language), mainT("crash.close", language)],
-		};
 	}
 
 	recordFor(win: ClientWindow): WindowRecord | undefined {

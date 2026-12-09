@@ -74,6 +74,15 @@ pub fn js_number(n: f64) -> serde_json::Value {
     }
 }
 
+/// The string at `pointer` in `value`, or `""` when it is missing or not a string.
+pub fn pointer_text(value: &serde_json::Value, pointer: &str) -> String {
+    value
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

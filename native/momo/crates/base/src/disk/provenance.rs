@@ -8,6 +8,7 @@
 //! still holds the token the ledger names; a worktree made later at the same path has a git dir of its own and no
 //! token, so it is nobody's.
 
+use crate::handle;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -173,14 +174,12 @@ struct ReleaseParams {
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add("disk.provenanceMark", |call| Box::pin(mark_call(call)));
-    registry.add("disk.provenanceRelease", |call| {
-        Box::pin(async move {
-            let params: ReleaseParams = call.params()?;
-            let now = crate::clock::now_ms();
-            blocking(move || release(Path::new(&params.file), &params.kind, &params.owner, now))
-                .await??;
-            Reply::json(&())
-        })
+    handle!(registry, "disk.provenanceRelease", |call| async move {
+        let params: ReleaseParams = call.params()?;
+        let now = crate::clock::now_ms();
+        blocking(move || release(Path::new(&params.file), &params.kind, &params.owner, now))
+            .await??;
+        Reply::json(&())
     });
 }
 

@@ -43,6 +43,7 @@ mod tests;
 pub mod text;
 mod unit;
 
+use momo_base::handle;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1018,53 +1019,51 @@ pub fn register(registry: &mut Registry) {
     registry.add("aimemory.service.open", |call| {
         Box::pin(async move { open(&call) })
     });
-    registry.add("aimemory.service.start", |call| {
-        Box::pin(async move {
-            let service = asked(&call)?;
-            service.start().await;
-            Reply::json(&Value::Null)
-        })
+    handle!(registry, "aimemory.service.start", |call| async move {
+        let service = asked(&call)?;
+        service.start().await;
+        Reply::json(&Value::Null)
     });
     registry.add("aimemory.service.queue", |call| {
         Box::pin(async move { queue(&call) })
     });
     registry.add("aimemory.service.outcome", |call| Box::pin(outcome(call)));
-    registry.add("aimemory.service.bunInstalled", |call| {
-        Box::pin(async move {
+    handle!(
+        registry,
+        "aimemory.service.bunInstalled",
+        |call| async move {
             let service = asked(&call)?;
             service.bun_installed();
             Reply::json(&Value::Null)
-        })
+        }
+    );
+    handle!(registry, "aimemory.service.refresh", |call| async move {
+        let service = asked(&call)?;
+        service.refresh().await.map_err(|failure| failure.fault())?;
+        Reply::json(&Value::Null)
     });
-    registry.add("aimemory.service.refresh", |call| {
-        Box::pin(async move {
-            let service = asked(&call)?;
-            service.refresh().await.map_err(|failure| failure.fault())?;
-            Reply::json(&Value::Null)
-        })
-    });
-    registry.add("aimemory.service.extensionArgs", |call| {
-        Box::pin(async move {
+    handle!(
+        registry,
+        "aimemory.service.extensionArgs",
+        |call| async move {
             let service = asked(&call)?;
             let CwdParams { cwd } = call.params()?;
             let args = service.extension_args(cwd.as_deref()).await;
             Reply::json(&args.map_err(|failure| failure.fault())?)
-        })
-    });
+        }
+    );
     registry.add("aimemory.service.answer", |call| {
         Box::pin(async move { answer(&call) })
     });
     registry.add("aimemory.service.fire", |call| {
         Box::pin(async move { fire(&call) })
     });
-    registry.add("aimemory.service.close", |call| {
-        Box::pin(async move {
-            let at: At = call.params()?;
-            if let Some(service) = locked(&SERVICES).remove(&at.service) {
-                service.close();
-            }
-            Reply::json(&())
-        })
+    handle!(registry, "aimemory.service.close", |call| async move {
+        let at: At = call.params()?;
+        if let Some(service) = locked(&SERVICES).remove(&at.service) {
+            service.close();
+        }
+        Reply::json(&())
     });
     registry.add("aimemory.service.closed", |call| Box::pin(closed(call)));
 }

@@ -1,5 +1,6 @@
 //! Collect/render the prompt before main checks the live credit policy and launches the model.
 
+use crate::handle;
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
@@ -21,18 +22,16 @@ struct Params {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("gh.prDraftPrompt", |call| {
-        Box::pin(async move {
-            let Params {
-                runners,
-                cwd,
-                base,
-                head,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = draft(&tools, &cwd, base, head).await;
-            tools.gh.answer(outcome)
-        })
+    handle!(registry, "gh.prDraftPrompt", |call| async move {
+        let Params {
+            runners,
+            cwd,
+            base,
+            head,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = draft(&tools, &cwd, base, head).await;
+        tools.gh.answer(outcome)
     });
 }
 

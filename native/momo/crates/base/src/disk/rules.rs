@@ -16,6 +16,7 @@
 //! State lives in one file (`<userData>/disk-care/cleanup.json`): the rules, the projects' overrides, the upgrade
 //! time, the preview gate and the newest `RUN_LIMIT` runs.
 
+use crate::handle;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -889,84 +890,74 @@ fn project_policy(value: &Value) -> Option<ProjectPolicy> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("disk.cleanupState", |call| {
-        Box::pin(async move {
-            let params: FileParams = call.params()?;
-            let now = crate::clock::now_ms();
-            blocking(move || Reply::json(&read_state(Path::new(&params.file), now)?)).await?
-        })
+    handle!(registry, "disk.cleanupState", |call| async move {
+        let params: FileParams = call.params()?;
+        let now = crate::clock::now_ms();
+        blocking(move || Reply::json(&read_state(Path::new(&params.file), now)?)).await?
     });
-    registry.add("disk.cleanupPolicy", |call| {
-        Box::pin(async move {
-            let params: PolicyParams = call.params()?;
-            let now = crate::clock::now_ms();
-            blocking(move || {
-                let (state, ()) = update(Path::new(&params.file), now, |state| {
-                    if let Some(rules) = &params.rules {
-                        state.rules = Rules::normalize(rules);
-                    }
-                    if let Some(change) = &params.project {
-                        match change.policy.as_ref().and_then(project_policy) {
-                            Some(policy) => {
-                                state.projects.insert(change.repo.clone(), policy);
-                            }
-                            None => {
-                                state.projects.remove(&change.repo);
-                            }
+    handle!(registry, "disk.cleanupPolicy", |call| async move {
+        let params: PolicyParams = call.params()?;
+        let now = crate::clock::now_ms();
+        blocking(move || {
+            let (state, ()) = update(Path::new(&params.file), now, |state| {
+                if let Some(rules) = &params.rules {
+                    state.rules = Rules::normalize(rules);
+                }
+                if let Some(change) = &params.project {
+                    match change.policy.as_ref().and_then(project_policy) {
+                        Some(policy) => {
+                            state.projects.insert(change.repo.clone(), policy);
+                        }
+                        None => {
+                            state.projects.remove(&change.repo);
                         }
                     }
-                })?;
-                Reply::json(&state)
-            })
-            .await?
+                }
+            })?;
+            Reply::json(&state)
         })
+        .await?
     });
-    registry.add("disk.cleanupPlan", |call| {
-        Box::pin(async move {
-            let params: PlanParams = call.params()?;
-            let git = Git::new(params.git, call.scope.clone());
-            let now = crate::clock::now_ms();
-            let file = PathBuf::from(&params.file);
-            let state = blocking(move || read_state(&file, now)).await??;
-            Reply::json(
-                &plan(
-                    &git,
-                    &state,
-                    params.worktrees,
-                    &params.context,
-                    &params.facts,
-                    now,
-                    &call.scope,
-                )
-                .await?,
+    handle!(registry, "disk.cleanupPlan", |call| async move {
+        let params: PlanParams = call.params()?;
+        let git = Git::new(params.git, call.scope.clone());
+        let now = crate::clock::now_ms();
+        let file = PathBuf::from(&params.file);
+        let state = blocking(move || read_state(&file, now)).await??;
+        Reply::json(
+            &plan(
+                &git,
+                &state,
+                params.worktrees,
+                &params.context,
+                &params.facts,
+                now,
+                &call.scope,
             )
-        })
+            .await?,
+        )
     });
-    registry.add("disk.cleanupRecord", |call| {
-        Box::pin(async move {
-            let params: RecordParams = call.params()?;
-            let now = crate::clock::now_ms();
-            blocking(move || {
-                let (state, ()) = update(Path::new(&params.file), now, |state| {
-                    state.record(params.run)
-                })?;
-                Reply::json(&state)
-            })
-            .await?
+    handle!(registry, "disk.cleanupRecord", |call| async move {
+        let params: RecordParams = call.params()?;
+        let now = crate::clock::now_ms();
+        blocking(move || {
+            let (state, ()) = update(Path::new(&params.file), now, |state| {
+                state.record(params.run)
+            })?;
+            Reply::json(&state)
         })
+        .await?
     });
-    registry.add("disk.cleanupPreviewSeen", |call| {
-        Box::pin(async move {
-            let params: SeenParams = call.params()?;
-            let now = crate::clock::now_ms();
-            blocking(move || {
-                let (state, ()) = update(Path::new(&params.file), now, |state| {
-                    state.seen(&params.run)
-                })?;
-                Reply::json(&state)
-            })
-            .await?
+    handle!(registry, "disk.cleanupPreviewSeen", |call| async move {
+        let params: SeenParams = call.params()?;
+        let now = crate::clock::now_ms();
+        blocking(move || {
+            let (state, ()) = update(Path::new(&params.file), now, |state| {
+                state.seen(&params.run)
+            })?;
+            Reply::json(&state)
         })
+        .await?
     });
 }
 

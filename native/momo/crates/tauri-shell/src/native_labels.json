@@ -418,5 +418,13 @@
 	"restart.later": {
 		"en": "Later",
 		"ko": "나중에"
+	},
+	"folderAccess.title": {
+		"en": "macOS keeps asking about folders",
+		"ko": "macOS가 폴더 접근을 계속 물어봐요"
+	},
+	"folderAccess.body": {
+		"en": "Sessions read your Documents, Desktop or Downloads, so macOS asks for Momo each time. Click to turn on Full Disk Access for Momo and stop the dialogs.",
+		"ko": "세션이 문서·데스크탑·다운로드 폴더를 읽을 때마다 macOS가 Momo 이름으로 물어봐요. 눌러서 Momo에 전체 디스크 접근 권한을 켜면 더 이상 묻지 않아요."
 	}
 }
