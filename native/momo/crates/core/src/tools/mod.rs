@@ -84,7 +84,7 @@ pub(crate) mod ipc;
 pub(crate) mod omp;
 mod queue;
 mod runner;
-mod setup;
+pub(crate) mod setup;
 pub(crate) mod spawn;
 #[cfg(test)]
 mod tests;

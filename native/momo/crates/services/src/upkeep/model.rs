@@ -28,8 +28,9 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 /// What a run's stdout and stderr may hold before the rest is read and dropped (node kept all of it).
 const OUTPUT_CAP: usize = 64 * 1024 * 1024;
 
-/// How omp starts, as main hands it over: the binary, the whole environment (main's, `PATH` with omp's own
-/// folders, telemetry off) and the arguments every omp the core starts for a model gets beside the call's own.
+/// How omp starts, as main hands it over: the binary, its own variables (what main set since the core started, the
+/// Credit use switch's; the core lays them over its spawn environment with omp's folders on `PATH` and telemetry off,
+/// `momo_base::run::omp_run_env`) and the arguments every omp the core starts for a model gets beside the call's own.
 /// Those are main's Credit use switch (`src/main/omp-launch.ts` `creditSpendRun`: `-e credit-spend-run.ts`, with
 /// `MOMO_CREDIT_SPEND` in `env`): such an omp has no bridge to apply it. An older main sends none.
 #[derive(Debug, Clone, Deserialize)]
@@ -211,7 +212,7 @@ async fn run_omp(
     let runner = Runner {
         bin: launch.bin.clone(),
         args,
-        env: launch.env.clone(),
+        env: crate::run::omp_run_env(&launch.bin, &launch.env).await,
         timeout_ms: 0,
         max_bytes: 0,
         ..Default::default()

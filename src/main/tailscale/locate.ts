@@ -28,8 +28,8 @@ export interface LocateInputs {
 	platform: "darwin" | "win32";
 	/** Pref `mobileWeb.tailscaleBin`. */
 	pref: string | null;
-	/** The login shell's PATH. */
-	pathEnv: string;
+	/** The PATH searched; without one the core's spawn PATH (the login shell's). */
+	pathEnv?: string;
 	/**
 	 * Whether a Mac app's bundle is asked which Tailscale it is (`CFBundleIdentifier`, read with `plutil`); without
 	 * it an app's variant reads `other`. Machine setup only needs the path.
