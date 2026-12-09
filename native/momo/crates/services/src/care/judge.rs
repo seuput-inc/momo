@@ -531,7 +531,7 @@ async fn run_host(launch: &OmpLaunch, host_file: &str, cwd: &str, input: &Path, 
     let runner = Runner {
         bin: launch.bin.clone(),
         args: Vec::new(),
-        env: launch.env.clone(),
+        env: crate::run::omp_run_env(&launch.bin, &launch.env).await,
         timeout_ms: 0,
         max_bytes: 0,
         ..Default::default()

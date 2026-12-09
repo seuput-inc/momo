@@ -32,6 +32,9 @@ struct Params {
     fallback: String,
 }
 
+/// What main answers for the probe: the script, its folder and main's own variables (what it set since the core
+/// started, the package root); the core lays them over its spawn environment with omp's folders on `PATH`
+/// (`momo_base::run::omp_run_env`).
 #[derive(Deserialize)]
 struct Launch {
     script: String,
@@ -54,7 +57,10 @@ fn lookup(call: &Call) -> Result<Lookup, Fault> {
             let port = Port::open(&call.events, p.port, ())?;
             let pending = async move {
                 let result = match port.ask::<Launch, _>("launch", &()).await {
-                    Ok(launch) => probe(launch).await,
+                    Ok(mut launch) => {
+                        launch.env = crate::run::omp_run_env(&p.bin, &launch.env).await;
+                        probe(launch).await
+                    }
                     Err(error) => Err(error.message),
                 };
                 result.unwrap_or_else(|detail| {

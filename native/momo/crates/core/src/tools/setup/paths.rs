@@ -6,35 +6,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-pub use crate::fs::path::{host_join, join};
-
-/// node's `path.dirname` of `win32` (`win`) or `posix`.
-pub fn dirname(win: bool, path: &str) -> String {
-    let sep = |c: char| c == '/' || (win && c == '\\');
-    // The root a path keeps: `/`, `C:\`, `C:`.
-    let root = if win && path.len() >= 2 && path.as_bytes()[1] == b':' {
-        if path[2..].starts_with(sep) { 3 } else { 2 }
-    } else {
-        usize::from(path.starts_with(sep))
-    };
-    let rest = &path[root..];
-    let trimmed = rest.trim_end_matches(sep);
-    match trimmed.rfind(sep) {
-        Some(at) => {
-            let head = trimmed[..at].trim_end_matches(sep);
-            if head.is_empty() {
-                path[..root.max(1)].to_owned()
-            } else {
-                format!("{}{head}", &path[..root])
-            }
-        }
-        None if root > 0 => path[..root].to_owned(),
-        None => ".".to_owned(),
-    }
-}
-
-/// The separator of a PATH list on this computer (node's `path.delimiter`).
-pub const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
+pub use crate::fs::path::{DELIMITER, dirname, host_join, join};
+pub use crate::run::omp_path_env;
 
 /// The PortableGit root setup extracts on Windows (`managedGitRoot`).
 pub fn managed_git_root(win: bool, tools_dir: &str) -> String {
@@ -126,24 +99,6 @@ pub fn omp_bun_root(bin: &str) -> Option<String> {
         "package.json",
     ]);
     Path::new(&manifest).exists().then_some(root)
-}
-
-/// `basePath` plus the omp folder and Bun's bin folder (`ompPathEnv`).
-pub fn omp_path_env(bin: &str, base: &str, bun_install: &str) -> String {
-    let mut entries: Vec<String> = base
-        .split(DELIMITER)
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect();
-    for dir in [
-        dirname(cfg!(windows), bin),
-        host_join(&[bun_install, "bin"]),
-    ] {
-        if !entries.contains(&dir) {
-            entries.push(dir);
-        }
-    }
-    entries.join(&DELIMITER.to_string())
 }
 
 /// What points stock `omp update` (and `--check`) at `bin`'s own install (`ompUpdateEnv`): its folder first on PATH,
