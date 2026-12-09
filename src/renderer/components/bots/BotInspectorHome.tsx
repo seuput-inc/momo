@@ -87,18 +87,26 @@ function workingFirst(items: readonly ListedItem[]): ListedItem[] {
  * `closedTotal` groups done and canceled, so the rows come from the versioned archive, page by page (the newest page
  * shows at once); a list without an archive (`listed`) is sorted here the way the archive orders its own.
  */
+const NO_CLOSED_IDS: ReadonlySet<string> = new Set();
+
 function useDoneItems(
 	bot: Bot,
 	online: boolean,
 	listed: readonly ListedItem[],
 	source: string | null,
-): { rows: readonly ListedItem[]; complete: boolean } {
-	const [read, setRead] = useState<{ source: string; rows: ListedItem[]; complete: boolean }>();
+): { rows: readonly ListedItem[]; closedIds: ReadonlySet<string>; complete: boolean } {
+	const [read, setRead] = useState<{
+		source: string;
+		rows: ListedItem[];
+		closedIds: ReadonlySet<string>;
+		complete: boolean;
+	}>();
 	const { id, device } = bot;
 	useEffect(() => {
 		if (source === null) return;
 		let active = true;
 		const rows: ListedItem[] = [];
+		const closedIds = new Set<string>();
 		async function walk(source: string) {
 			let request: Extract<ItemsV2Request, { action: "itemsPage" }> = { protocol: 2, action: "itemsPage", id };
 			while (active) {
@@ -112,8 +120,12 @@ function useDoneItems(
 					(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
 				)
 					return;
-				for (const row of page.closed) if (row.status === "done") rows.push(device ? { ...row, device } : row);
-				setRead({ source, rows: [...rows], complete: !page.next });
+				for (const row of page.closed) {
+					if (closedIds.has(row.id)) continue;
+					closedIds.add(row.id);
+					if (row.status === "done") rows.push(device ? { ...row, device } : row);
+				}
+				setRead({ source, rows: [...rows], closedIds: new Set(closedIds), complete: !page.next });
 				if (!page.next) return;
 				request = { ...request, before: page.next };
 			}
@@ -125,14 +137,17 @@ function useDoneItems(
 	}, [device, id, online, source]);
 	return useMemo(() => {
 		if (source !== null)
-			return read?.source === source ? { rows: read.rows, complete: read.complete } : { rows: [], complete: false };
+			return read?.source === source
+				? { rows: read.rows, closedIds: read.closedIds, complete: read.complete }
+				: { rows: [], closedIds: NO_CLOSED_IDS, complete: false };
 		const now = Date.now();
 		const rows = listed
 			.filter(item => item.status === "done")
 			.map(item => ({ item, at: activityAt(item, now) }))
 			.sort((a, b) => b.at - a.at || b.item.number - a.item.number)
 			.map(entry => entry.item);
-		return { rows, complete: true };
+		const closedIds = new Set(listed.filter(item => isClosed(item.status)).map(item => item.id));
+		return { rows, closedIds, complete: true };
 	}, [listed, read, source]);
 }
 
@@ -818,12 +833,13 @@ export function BotInspectorHome({
 		items,
 		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
 	);
-	const doneIds = useMemo(() => new Set(done.rows.map(row => row.id)), [done.rows]);
+	const closedIds = done.closedIds;
 	const staleOpenIds = useMemo(
-		() => items.filter(item => !item.closedAt && !isClosed(item.status) && doneIds.has(item.id)).map(item => item.id),
-		[doneIds, items],
+		() =>
+			items.filter(item => !item.closedAt && !isClosed(item.status) && closedIds.has(item.id)).map(item => item.id),
+		[closedIds, items],
 	);
-	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !doneIds.has(item.id));
+	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !closedIds.has(item.id));
 	const needs = itemsNeedingYou(open, null, Date.now());
 	const rest = workingFirst(open.filter(item => !needs.includes(item)));
 	const [earlier, setEarlier] = useState(false);
@@ -852,14 +868,14 @@ export function BotInspectorHome({
 		if (home.authoritative) {
 			const openIds = new Set(items.map(item => item.id));
 			for (const itemId of home.liveByItem.keys()) {
-				if (!openIds.has(itemId) && !doneIds.has(itemId)) missing.push(itemId);
+				if (!openIds.has(itemId) && !closedIds.has(itemId)) missing.push(itemId);
 			}
 			for (const worker of home.workers) {
 				if (
 					worker.state === "working" &&
 					worker.itemId &&
 					!openIds.has(worker.itemId) &&
-					!doneIds.has(worker.itemId)
+					!closedIds.has(worker.itemId)
 				)
 					missing.push(worker.itemId);
 			}
@@ -867,7 +883,7 @@ export function BotInspectorHome({
 		if (staleOpenIds.length === 0 && missing.length === 0) return null;
 		const uniqueMissing = [...new Set(missing)].sort();
 		return JSON.stringify([bot.device ?? null, bot.id, itemRev, staleOpenIds, uniqueMissing]);
-	}, [bot.device, bot.id, doneIds, home.authoritative, home.liveByItem, home.workers, itemRev, items, staleOpenIds]);
+	}, [bot.device, bot.id, closedIds, home.authoritative, home.liveByItem, home.workers, itemRev, items, staleOpenIds]);
 	useEffect(() => {
 		if (!feedMismatchKey || lastFeedHeal.current === feedMismatchKey) return;
 		lastFeedHeal.current = feedMismatchKey;
