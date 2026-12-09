@@ -1,5 +1,6 @@
 //! The local CLI's session identity, issued only by the host that started its adapter.
 //! The socket token authenticates the local user. This additional proof identifies a particular adapter start.
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
@@ -44,8 +45,7 @@ impl Lease {
             return None;
         }
         LEASES
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .relock()
             .get(&crate::sha256_hex(proof.as_bytes()))
             .filter(|lease| lease.valid())
             .cloned()
@@ -90,7 +90,7 @@ pub fn issue_for_lane(
         epoch: Arc::downgrade(epoch),
         generation,
     };
-    let mut leases = LEASES.lock().unwrap_or_else(|p| p.into_inner());
+    let mut leases = LEASES.relock();
     leases.retain(|_, lease| lease.valid());
     leases.insert(crate::sha256_hex(proof.as_bytes()), Arc::new(lease));
     Ok(proof)

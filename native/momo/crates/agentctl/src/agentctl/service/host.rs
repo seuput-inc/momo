@@ -8,6 +8,7 @@
 //! - `observe` is `Port::changes()`: a waiter sees every snapshot main pushed, in order (`Host::wait_for`), not only
 //!   the latest, so a state that held between two of main's steps is still seen.
 
+use crate::relock::RelockRw;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -449,12 +450,7 @@ impl Host {
 
     /// Whether a report to `session_path` (on `device`) is held: a paused bot's chat on this computer.
     pub fn holds(&self, session_path: &str, device: Option<&str>) -> bool {
-        device.is_none()
-            && self
-                .held
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains(session_path)
+        device.is_none() && self.held.reread().contains(session_path)
     }
 
     pub fn port(&self) -> &Arc<Port<HostState>> {

@@ -1,6 +1,7 @@
 //! Direct `Route::Core` IPC and core JSON-RPC handlers for all 12 accounts,
 //! orchestration, and tab selection channels.
 
+use crate::relock::Relock;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -14,13 +15,8 @@ static MAIN_EVENTS: Mutex<Option<Events>> = Mutex::new(None);
 
 /// Unique per-process identifier for this `momo-core` instance so Main and Renderer can distinguish
 /// a genuine Core restart (fresh `rev 0`) from an in-process stale replay.
-static CORE_INSTANCE_ID: LazyLock<String> = LazyLock::new(|| {
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("core-{}-{ms}", std::process::id())
-});
+static CORE_INSTANCE_ID: LazyLock<String> =
+    LazyLock::new(|| format!("core-{}-{}", std::process::id(), crate::clock::wall_ms()));
 
 pub fn core_instance_id() -> &'static str {
     CORE_INSTANCE_ID.as_str()
@@ -28,9 +24,7 @@ pub fn core_instance_id() -> &'static str {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn clear_main_events_for_test() {
-    *MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *MAIN_EVENTS.relock() = None;
 }
 
 /// Emits an `accounts.changed` event to the subscribed Node Main process so all open desktop
@@ -54,11 +48,7 @@ pub fn notify_accounts_changed(
     if let Some(id) = removed_account_id {
         payload["removedAccountId"] = json!(id);
     }
-    if let Some(events) = MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
+    if let Some(events) = MAIN_EVENTS.relock().as_ref() {
         events.send("accounts.changed", &payload);
     }
 }
@@ -73,11 +63,7 @@ pub fn notify_orchestration_changed(reg: &AccountRegistry) {
         "config": orch.config,
         "revision": orch.revision,
     });
-    if let Some(events) = MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
+    if let Some(events) = MAIN_EVENTS.relock().as_ref() {
         events.send("orchestration.changed", &payload);
     }
 }
@@ -86,11 +72,7 @@ pub fn notify_orchestration_changed(reg: &AccountRegistry) {
 /// profile's `UsageBook` changes (readings, cooldowns, or LRU rotation assignments), so Main's
 /// worker/new-session account selection always sees fresh headroom and cooldown state.
 pub fn notify_usage_changed_for_file(book_file: &Path) {
-    let Some(events) = MAIN_EVENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    else {
+    let Some(events) = MAIN_EVENTS.relock().clone() else {
         return;
     };
     let reg = super::shared_registry();
@@ -561,64 +543,50 @@ pub fn ipc_tabs_set_selection(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+fn refused(error: impl Into<String>) -> SetTabSelectionResponse {
+    SetTabSelectionResponse {
+        ok: false,
+        error: Some(error.into()),
+    }
+}
+
 pub async fn apply_tab_selection(
     reg: &AccountRegistry,
     ctx: Option<IpcContext>,
     req: SetTabSelectionRequest,
 ) -> SetTabSelectionResponse {
     if req.tab_id.trim().is_empty() {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("tabId must not be empty".to_owned()),
-        };
+        return refused("tabId must not be empty");
     }
     if req.account_id.trim().is_empty() {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("accountId must not be empty".to_owned()),
-        };
+        return refused("accountId must not be empty");
     }
     if req.model_id.trim().is_empty() {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("modelId must not be empty".to_owned()),
-        };
+        return refused("modelId must not be empty");
     }
 
     let has_lane = crate::hooks::has_live_lane(&req.tab_id);
     let port_connected = crate::hooks::tabs_connected();
 
     if !has_lane && !(ctx.is_some() && port_connected) {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("tab_not_found".to_owned()),
-        };
+        return refused("tab_not_found");
     }
 
     // IPC callers (renderer/web windows) MUST be validated through the connected tabs port
     // (window ownership + pool busy check) BEFORE mutating any live sidecar lane.
     if ctx.is_some() && !port_connected {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("tabs_disconnected".to_owned()),
-        };
+        return refused("tabs_disconnected");
     }
 
     // Check busy state BEFORE resolving accounts or performing any no-op short-circuit.
     if has_lane && crate::hooks::is_lane_busy(&req.tab_id).await {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("busy".to_owned()),
-        };
+        return refused("busy");
     }
 
     let resolved = match reg.resolve_session(&req.account_id) {
         Ok(resolved) => resolved,
         Err(err) => {
-            return SetTabSelectionResponse {
-                ok: false,
-                error: Some(err),
-            };
+            return refused(err);
         }
     };
 
@@ -641,10 +609,7 @@ pub async fn apply_tab_selection(
                 applied = true;
             }
             Ok(Some(Value::Bool(false))) => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("selection rejected".to_owned()),
-                };
+                return refused("selection rejected");
             }
             Ok(Some(val)) if val.get("ok").and_then(Value::as_bool) == Some(true) => {
                 applied = true;
@@ -655,40 +620,22 @@ pub async fn apply_tab_selection(
                     .and_then(Value::as_str)
                     .unwrap_or("selection rejected")
                     .to_owned();
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some(err),
-                };
+                return refused(err);
             }
             Ok(None) => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("tab_not_found".to_owned()),
-                };
+                return refused("tab_not_found");
             }
             Ok(Some(_)) => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("selection rejected".to_owned()),
-                };
+                return refused("selection rejected");
             }
             Err(fault) if fault.code == "busy" => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("busy".to_owned()),
-                };
+                return refused("busy");
             }
             Err(fault) if fault.code == "tab_not_found" => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("tab_not_found".to_owned()),
-                };
+                return refused("tab_not_found");
             }
             Err(fault) => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some(fault.message),
-                };
+                return refused(fault.message);
             }
         }
     }
@@ -709,25 +656,16 @@ pub async fn apply_tab_selection(
         {
             Ok(()) => applied = true,
             Err(fault) if fault.code == "busy" => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("busy".to_owned()),
-                };
+                return refused("busy");
             }
             Err(fault) => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some(fault.message),
-                };
+                return refused(fault.message);
             }
         }
     }
 
     if !applied {
-        return SetTabSelectionResponse {
-            ok: false,
-            error: Some("tab_not_found".to_owned()),
-        };
+        return refused("tab_not_found");
     }
 
     SetTabSelectionResponse {
@@ -750,11 +688,8 @@ fn rpc_accounts_list(_call: Call) -> Answer {
 }
 
 fn rpc_accounts_probe_host(call: Call) -> Answer {
-    let opts: ProbeHostArgs = match call.params::<Option<ProbeHostArgs>>() {
-        Ok(opts) => opts.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let opts: ProbeHostArgs = call.params::<Option<ProbeHostArgs>>()?.unwrap_or_default();
         let res = super::shared_registry()
             .probe_host(opts.probe_versions, opts.timeout_ms.unwrap_or(2_000))
             .await;
@@ -763,22 +698,16 @@ fn rpc_accounts_probe_host(call: Call) -> Answer {
 }
 
 fn rpc_accounts_add_cli_start(call: Call) -> Answer {
-    let request = match call.params() {
-        Ok(request) => request,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request = call.params()?;
         let response = cli_sign_in(super::shared_registry(), request, "local").await?;
         Reply::json(&response)
     })
 }
 
 fn rpc_accounts_add_cli_cancel(call: Call) -> Answer {
-    let req: AddCliCancelRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: AddCliCancelRequest = call.params()?;
         let reg = super::shared_registry();
         let res = reg.add_cli_cancel(&req.login_id).await;
         if res.ok {
@@ -789,11 +718,8 @@ fn rpc_accounts_add_cli_cancel(call: Call) -> Answer {
 }
 
 fn rpc_accounts_add_api(call: Call) -> Answer {
-    let req: AddApiRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: AddApiRequest = call.params()?;
         let reg = super::shared_registry();
         let res = reg.add_api(req);
         if let Some(account) = &res.account {
@@ -805,11 +731,8 @@ fn rpc_accounts_add_api(call: Call) -> Answer {
 }
 
 fn rpc_accounts_add_omp(call: Call) -> Answer {
-    let req: AddOmpRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: AddOmpRequest = call.params()?;
         let reg = super::shared_registry();
         let res = reg.add_omp(req);
         if let Some(account) = &res.account {
@@ -821,11 +744,8 @@ fn rpc_accounts_add_omp(call: Call) -> Answer {
 }
 
 fn rpc_accounts_update(call: Call) -> Answer {
-    let req: UpdateAccountRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: UpdateAccountRequest = call.params()?;
         let disabled_id = (req.enabled == Some(false)).then(|| req.id.clone());
         let reg = super::shared_registry();
         let res = reg.update(req);
@@ -837,11 +757,8 @@ fn rpc_accounts_update(call: Call) -> Answer {
 }
 
 fn rpc_accounts_verify(call: Call) -> Answer {
-    let req: VerifyRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: VerifyRequest = call.params()?;
         let reg = super::shared_registry();
         let res = verify_request(&reg, req).await;
         if res.account.is_some() {
@@ -852,11 +769,8 @@ fn rpc_accounts_verify(call: Call) -> Answer {
 }
 
 fn rpc_accounts_remove(call: Call) -> Answer {
-    let req: AccountIdRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: AccountIdRequest = call.params()?;
         let reg = super::shared_registry();
         let res = reg.remove(&req.id);
         Reply::json(&res)
@@ -870,10 +784,13 @@ fn rpc_accounts_ensure_initialized(call: Call) -> Answer {
         .flatten()
         .unwrap_or(SubscribeParams { user_data: None });
     Box::pin(async move {
-        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
-            Some(dir) => super::registry_for_dir(Path::new(dir)),
-            None => super::shared_registry(),
-        };
+        let reg = registry_for(
+            params
+                .user_data
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(Path::new),
+        );
         reg.ensure_initialized()
             .map_err(|err| Fault::new("accounts_init_failed", err))?;
         Reply::json(&json!({ "ok": true }))
@@ -891,15 +808,15 @@ struct SyncOmpModelsParams {
 }
 
 fn rpc_accounts_sync_omp_models(call: Call) -> Answer {
-    let params: SyncOmpModelsParams = match call.params() {
-        Ok(params) => params,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
-        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
-            Some(dir) => super::registry_for_dir(Path::new(dir)),
-            None => super::shared_registry(),
-        };
+        let params: SyncOmpModelsParams = call.params()?;
+        let reg = registry_for(
+            params
+                .user_data
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(Path::new),
+        );
         let target_account_id = params
             .account_id
             .as_deref()
@@ -927,9 +844,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
         .unwrap_or(SubscribeParams { user_data: None });
     let events = call.events.clone();
     Box::pin(async move {
-        *MAIN_EVENTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(events);
+        *MAIN_EVENTS.relock() = Some(events);
         let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
             Some(dir) => {
                 super::configure_profile_dir(Path::new(dir));
@@ -988,15 +903,15 @@ struct ResolveSessionParams {
 }
 
 fn rpc_accounts_resolve_session(call: Call) -> Answer {
-    let params: ResolveSessionParams = match call.params() {
-        Ok(params) => params,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
-        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
-            Some(dir) => super::registry_for_dir(Path::new(dir)),
-            None => super::shared_registry(),
-        };
+        let params: ResolveSessionParams = call.params()?;
+        let reg = registry_for(
+            params
+                .user_data
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(Path::new),
+        );
         let resolved = reg
             .resolve_session(&params.account_id)
             .map_err(|msg| Fault::new("invalid_account", msg))?;
@@ -1019,15 +934,9 @@ fn rpc_orchestration_get(_call: Call) -> Answer {
 }
 
 fn rpc_orchestration_update(call: Call) -> Answer {
-    let raw: Value = match call.params() {
-        Ok(raw) => raw,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
-    let (config, expected_revision) = match parse_orchestration_update_value(&raw) {
-        Ok(parsed) => parsed,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let (config, expected_revision) =
+            parse_orchestration_update_value(&call.params::<Value>()?)?;
         let reg = super::shared_registry();
         let res = reg.orchestration_update_checked(config, expected_revision);
         if res.ok {
@@ -1038,11 +947,8 @@ fn rpc_orchestration_update(call: Call) -> Answer {
 }
 
 fn rpc_tabs_set_selection(call: Call) -> Answer {
-    let req: SetTabSelectionRequest = match call.params() {
-        Ok(req) => req,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let req: SetTabSelectionRequest = call.params()?;
         let reg = super::shared_registry();
         let res = apply_tab_selection(&reg, None, req).await;
         Reply::json(&res)

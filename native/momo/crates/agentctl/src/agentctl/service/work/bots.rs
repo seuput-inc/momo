@@ -5,6 +5,7 @@
 //! V1 subscribers get `botsChanged {state}` or `botsShared {change}`. A paused bot's chats are in `Host::held`:
 //! a report to one is kept in the mail outbox and handed over by the pass its resume runs.
 
+use crate::relock::RelockRw;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -264,11 +265,7 @@ impl AgentControl {
     /// Keeps `Host::held` in step with the paused bots.
     pub fn hold_paused(&self) {
         let paused: HashSet<String> = self.bots().paused_sessions().into_iter().collect();
-        *self
-            .host
-            .held
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = paused;
+        *self.host.held.rewrite() = paused;
     }
 
     /// Something of the bots or their items changed: held mail follows the pauses, paired devices hear what changed of

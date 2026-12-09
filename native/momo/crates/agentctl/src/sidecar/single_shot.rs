@@ -313,7 +313,7 @@ fn session_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
         "momo-suggest-{}-{}",
-        now_ms(),
+        crate::clock::wall_ms(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
 }
@@ -455,12 +455,6 @@ async fn wait_started(
         stop(adapter, &mut session).await;
     }
     Err(failure)
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::Read;
@@ -9,7 +10,6 @@ use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 
-use super::locked;
 use super::snippet::{Query, excerpt, lowercase};
 use crate::fs::disk::mtime_ms;
 
@@ -135,13 +135,13 @@ pub(super) struct ContentCache {
 
 impl ContentCache {
     pub(super) fn invalidate(&self, path: &Path) {
-        let mut entries = locked(&self.entries);
+        let mut entries = self.entries.relock();
         entries.generation += 1;
         entries.remove(path);
     }
 
     pub(super) fn clear(&self) {
-        let mut entries = locked(&self.entries);
+        let mut entries = self.entries.relock();
         *entries = Entries {
             generation: entries.generation + 1,
             ..Default::default()
@@ -149,14 +149,14 @@ impl ContentCache {
     }
 
     fn text(&self, root: &Path, path: &Path) -> Option<Arc<Text>> {
-        let generation = locked(&self.entries).generation;
+        let generation = self.entries.relock().generation;
         let (mut file, metadata) = open_journal(root, path)?;
         let stamp = Stamp::from(&metadata);
-        if let Some(text) = locked(&self.entries).get(path, stamp) {
+        if let Some(text) = self.entries.relock().get(path, stamp) {
             return Some(text);
         }
         let text = Arc::new(Text::read(&mut file, stamp.size)?);
-        locked(&self.entries).store(path, stamp, &text, generation);
+        self.entries.relock().store(path, stamp, &text, generation);
         Some(text)
     }
 

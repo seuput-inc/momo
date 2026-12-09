@@ -11,6 +11,7 @@
 //!   re-authentication, or removals drain matching shared servers cleanly without interrupting in-flight
 //!   sessions.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
@@ -108,10 +109,7 @@ impl<T> LeaseQueue<T> {
         if sole_lease && !is_control {
             loop {
                 let notified = {
-                    let mut guard = self
-                        .inner
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut guard = self.inner.relock();
                     if guard.closed {
                         return LeasePushOutcome::Closed;
                     }
@@ -127,10 +125,7 @@ impl<T> LeaseQueue<T> {
             }
         }
 
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.inner.relock();
         if guard.closed {
             return LeasePushOutcome::Closed;
         }
@@ -148,10 +143,7 @@ impl<T> LeaseQueue<T> {
 
     /// Non-blocking control push (used when closing or broadcasting server exit).
     pub fn push_control_now(&self, item: T) -> bool {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.inner.relock();
         if guard.closed {
             return false;
         }
@@ -165,10 +157,7 @@ impl<T> LeaseQueue<T> {
     pub async fn recv(&self) -> Option<T> {
         loop {
             let notified = {
-                let mut guard = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut guard = self.inner.relock();
                 if let Some(item) = guard.items.pop_front() {
                     let woke_space = guard.items.len() < self.soft_cap;
                     drop(guard);
@@ -188,20 +177,14 @@ impl<T> LeaseQueue<T> {
 
     /// Returns whether this queue ever hit `hard_cap` while sharing a server with sibling leases.
     pub fn take_overflowed(&self) -> bool {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.inner.relock();
         std::mem::take(&mut guard.overflowed)
     }
 
     /// Marks the queue closed (clearing unconsumed streaming items when `drop_pending` is true)
     /// and wakes both reader and consumer tasks.
     pub fn close(&self, drop_pending: bool) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.inner.relock();
         guard.closed = true;
         if drop_pending {
             guard.items.clear();
@@ -227,20 +210,13 @@ pub fn account_revision(account_id: Option<&str>) -> u64 {
     let Some(id) = account_id else {
         return 0;
     };
-    ACCOUNT_REVISIONS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(id)
-        .copied()
-        .unwrap_or(0)
+    ACCOUNT_REVISIONS.relock().get(id).copied().unwrap_or(0)
 }
 
 /// Registers a pool drain callback invoked whenever an account's credentials or configuration
 /// change. Returning `false` unregisters the hook (when its owning pool has been dropped).
 pub fn register_drain_hook(hook: impl Fn(&str) -> bool + Send + Sync + 'static) {
-    let mut hooks = DRAIN_HOOKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut hooks = DRAIN_HOOKS.relock();
     hooks.push(Box::new(hook));
 }
 
@@ -250,9 +226,7 @@ pub fn register_drain_hook(hook: impl Fn(&str) -> bool + Send + Sync + 'static) 
 pub fn register_profile_evict_hook(
     hook: impl Fn(&Path) -> Option<Vec<tokio::sync::watch::Receiver<bool>>> + Send + Sync + 'static,
 ) {
-    let mut hooks = PROFILE_EVICT_HOOKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut hooks = PROFILE_EVICT_HOOKS.relock();
     hooks.push(Box::new(hook));
 }
 
@@ -261,15 +235,11 @@ pub fn register_profile_evict_hook(
 /// immediately.
 pub fn notify_account_changed(account_id: &str) {
     {
-        let mut revs = ACCOUNT_REVISIONS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut revs = ACCOUNT_REVISIONS.relock();
         let next = revs.entry(account_id.to_owned()).or_insert(0);
         *next = next.saturating_add(1);
     }
-    let mut hooks = DRAIN_HOOKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut hooks = DRAIN_HOOKS.relock();
     hooks.retain(|hook| hook(account_id));
 }
 
@@ -277,9 +247,7 @@ pub fn notify_account_changed(account_id: &str) {
 /// and awaits their shutdown so re-authentication is never blocked by a warm idle server.
 pub async fn evict_idle_for_profile_dir(profile_dir: &Path) {
     let waiters: Vec<tokio::sync::watch::Receiver<bool>> = {
-        let mut hooks = PROFILE_EVICT_HOOKS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut hooks = PROFILE_EVICT_HOOKS.relock();
         let mut out = Vec::new();
         hooks.retain(|hook| match hook(profile_dir) {
             Some(mut list) => {
