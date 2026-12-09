@@ -44,17 +44,10 @@ export interface VisualShown {
 	session: "web" | "visual";
 }
 
-interface VisualFile {
-	file: string;
-	type: string;
-}
-
 /** What the core answers an `omp-visual:` request (`visual.file`): the response main passes on, body in `bin`. */
 interface VisualResponse {
 	status: number;
 	headers: Record<string, string>;
-	file: string | null;
-	type: string | null;
 }
 
 /**
@@ -100,18 +93,12 @@ export class VisualStore {
 		return (await this.#call<VisualShown | null>("visual.show", { id, version: version ?? null })).result;
 	}
 
-	/** The file an `omp-visual:` request reads, or null (unknown visual, outside its folder, missing). */
-	async resolve(url: string): Promise<VisualFile | null> {
-		const { file, type } = (await this.#call<VisualResponse>("visual.file", { url, bytes: false })).result;
-		return file && type ? { file, type } : null;
-	}
-
 	/**
-	 * The response for an `omp-visual:` request as the core makes it (`visual.file`: the file `resolve` allows or 404,
-	 * both limited to the page's own origin). Without the core there is no page: an empty 404.
+	 * The response for an `omp-visual:` request as the core makes it (`visual.file`: the visual's snapshot or an asset
+	 * of its folder, else 404, both limited to the page's own origin). Without the core there is no page: an empty 404.
 	 */
 	async serve(url: string): Promise<Response> {
-		const served = await this.#call<VisualResponse>("visual.file", { url, bytes: true }).catch(() => null);
+		const served = await this.#call<VisualResponse>("visual.file", { url }).catch(() => null);
 		if (!served) return new Response(null, { status: 404 });
 		const body = served.bin?.buffer instanceof ArrayBuffer ? served.bin.buffer : null;
 		return new Response(body, { status: served.result.status, headers: served.result.headers });
