@@ -88,7 +88,7 @@ pub(crate) async fn developer_dir(
             env,
             timeout_ms,
             max_bytes: runtime::EXEC_FILE_MAX_BUFFER as usize,
-            spawn_env: false,
+            ..Default::default()
         };
         let exec = Exec::new(runner, scope, "xcode_select");
         match exec.run(cwd, &["-p"], Opts::default()).await {

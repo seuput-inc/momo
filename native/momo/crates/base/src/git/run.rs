@@ -329,7 +329,7 @@ pub mod test_support {
             env,
             timeout_ms: 60_000,
             max_bytes: 8 * 1024 * 1024,
-            spawn_env: false,
+            ..Default::default()
         }
     }
 

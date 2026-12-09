@@ -106,7 +106,7 @@ fn launch(call: &Call) -> Result<Reply, Fault> {
         env,
         timeout_ms: 0,
         max_bytes: 0,
-        spawn_env: false,
+        ..Default::default()
     };
     let mut command = Command::new(&runner.bin);
     command
@@ -215,7 +215,11 @@ pub(super) async fn precheck(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    shell.environment(&mut started, &[(SPEC_ENV, &spec)]);
+    shell
+        .clone()
+        .resolved()
+        .await
+        .environment(&mut started, &[(SPEC_ENV, &spec)]);
     #[cfg(unix)]
     crate::sys::own_group(started.as_std_mut());
     #[cfg(windows)]
