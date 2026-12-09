@@ -145,37 +145,6 @@ export function ompBunDefaults(platform: NodeJS.Platform = process.platform): Re
 	return platform === "win32" ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : {};
 }
 
-/**
- * Bun's root when `bin` is the launcher of its global omp package (`<root>/bin/omp` beside
- * `<root>/install/global/node_modules/@oh-my-pi/pi-coding-agent`); null for any other omp (npm's, a checkout's).
- * Only that omp can be installed at a version Momo names: `bun install -g <package>@<version>` under
- * `BUN_INSTALL=<root>` replaces it in place.
- */
-export function ompBunRoot(bin: string): string | null {
-	const root = dirname(dirname(bin));
-	return existsSync(join(root, "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent", "package.json"))
-		? root
-		: null;
-}
-
-/**
- * What points stock `omp update` (and `--check`) at `bin`'s own install. Stock updates the first `omp` on PATH
- * (`resolveOmpPath` = `$which("omp")`) and calls it a Bun install only when that launcher sits in `bun pm bin -g`
- * (BUN_INSTALL's `bin`); otherwise it routes through npm, Homebrew or a standalone-binary replacement. So `bin`'s
- * directory goes first on `basePath`, and a `bun install -g` launcher (`ompBunRoot`) gets `BUN_INSTALL=<root>`;
- * without these an update could install into another omp than the one Momo runs, or judge the wrong one up to
- * date.
- */
-export function ompUpdateEnv(bin: string, basePath: string): { PATH: string; BUN_INSTALL?: string } {
-	const own = dirname(bin);
-	const rest = basePath.split(delimiter).filter(entry => entry && entry !== own);
-	const root = ompBunRoot(bin);
-	return {
-		PATH: ompPathEnv(bin, [own, ...rest].join(delimiter)),
-		...(root ? { BUN_INSTALL: root } : {}),
-	};
-}
-
 /** Every location omp may be installed at, in lookup order. */
 export function ompCandidates(pathEnv: string, home: string, platform: NodeJS.Platform): string[] {
 	const names = launcherNames("omp", platform);

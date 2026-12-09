@@ -102,6 +102,52 @@ pub async fn over_spawn_env(own: &BTreeMap<String, String>) -> BTreeMap<String, 
     env
 }
 
+/// `basePath` plus the omp folder and Bun's bin folder (`ompPathEnv`).
+pub fn omp_path_env(bin: &str, base: &str, bun_install: &str) -> String {
+    use crate::fs::path::{DELIMITER, dirname, host_join};
+    let mut entries: Vec<String> = base
+        .split(DELIMITER)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for dir in [
+        dirname(cfg!(windows), bin),
+        host_join(&[bun_install, "bin"]),
+    ] {
+        if !entries.contains(&dir) {
+            entries.push(dir);
+        }
+    }
+    entries.join(&DELIMITER.to_string())
+}
+
+/// Bun's root in `env` (`bunInstallDir`): `BUN_INSTALL`, else `.bun` in the home folder.
+pub fn bun_install_dir(env: &BTreeMap<String, String>) -> String {
+    let named = |key: &str| env.get(key).filter(|value| !value.is_empty()).cloned();
+    named("BUN_INSTALL").unwrap_or_else(|| {
+        let home = named(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .or_else(|| std::env::home_dir().map(|dir| dir.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        crate::fs::path::host_join(&[&home, ".bun"])
+    })
+}
+
+/// The environment an omp the core starts runs with (main's `ompRunEnv`, which read main's spawn PATH for it): `own`
+/// (what main set since the core started, the call's own variables) over the spawn environment ([`spawn_env_base`]),
+/// omp's folder and Bun's bin folder after that PATH, and OTLP telemetry off. Main never asks for the PATH first.
+pub async fn omp_run_env(bin: &str, own: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env = spawn_env_base().await;
+    env.extend(own.iter().map(|(key, value)| (key.clone(), value.clone())));
+    let path = omp_path_env(
+        bin,
+        env.get("PATH").map_or("", String::as_str),
+        &bun_install_dir(&env),
+    );
+    env.insert("PATH".to_owned(), path);
+    env.insert("OTEL_SDK_DISABLED".to_owned(), "true".to_owned());
+    env
+}
+
 fn is_test_switch(key: &str) -> bool {
     key.as_bytes()
         .get(..10)
@@ -563,6 +609,41 @@ pub mod tests {
 
     fn exec(runner: Runner, scope: Scope) -> Exec {
         Exec::new(runner, scope, "git")
+    }
+
+    #[tokio::test]
+    async fn an_omp_runs_over_the_spawn_environment_with_its_folders_last_on_path_and_telemetry_off()
+     {
+        use crate::fs::path::{DELIMITER, host_join};
+        let root = std::env::temp_dir().join("momo-omp-run-env");
+        let bin = root.join("bin").join("omp").to_string_lossy().into_owned();
+        let bun = root.join("bun").to_string_lossy().into_owned();
+        let own: BTreeMap<String, String> = [
+            ("PATH", "/usr/bin"),
+            ("BUN_INSTALL", bun.as_str()),
+            ("OTEL_SDK_DISABLED", "false"),
+            ("MOMO_OWN", "1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let env = omp_run_env(&bin, &own).await;
+        let path: Vec<&str> = env["PATH"].split(DELIMITER).collect();
+        let omp_dir = root.join("bin").to_string_lossy().into_owned();
+        assert_eq!(
+            path,
+            [
+                "/usr/bin",
+                omp_dir.as_str(),
+                host_join(&[&bun, "bin"]).as_str()
+            ]
+        );
+        assert_eq!(env["OTEL_SDK_DISABLED"], "true");
+        assert_eq!(env["MOMO_OWN"], "1");
+        // Nothing of its own: the spawn environment's PATH, omp's folder after it once.
+        let env = omp_run_env(&bin, &BTreeMap::new()).await;
+        let entries: Vec<&str> = env["PATH"].split(DELIMITER).collect();
+        assert_eq!(entries.iter().filter(|entry| **entry == omp_dir).count(), 1);
     }
 
     #[tokio::test]

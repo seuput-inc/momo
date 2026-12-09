@@ -27,7 +27,7 @@ src/main/ai-memory/care.ts	mixed	Native readiness starts care after five minutes
 src/main/ai-memory/client.test.ts	exception	Exercises memory configuration, token reads and HTTP results against controlled server responses.
 src/main/ai-memory/client.ts	mixed	aimemory owns HTTP, including health checks. §1.3: server() reads current URL/dataDir synchronously for each caller; token/status/health also report when the core itself is unreachable, which only its caller can observe.
 src/main/ai-memory/core-asks.test.ts	exception	Checks the omp launch environment and arguments before and after configuring model spending.
-src/main/ai-memory/core-asks.ts	mixed	Core reads journal and prompt facts through the stock worker. Main supplies the installed omp launch environment, credit preferences, current settings and a launch-wide repair claim; injected test drivers answer explicitly requested fake asks.
+src/main/ai-memory/core-asks.ts	mixed	Core reads journal and prompt facts through the stock worker. Main supplies the installed omp, its own variables since the core started (the core lays its spawn environment, omp's folders on PATH and telemetry off under them), credit preferences, current settings and a launch-wide repair claim; injected test drivers answer explicitly requested fake asks.
 src/main/ai-memory/curate.test.ts	exception	Tests which page a curation judgment retires, including its successor and skipped projects.
 src/main/ai-memory/curate.ts	native-client	Passes page, judge and rules callbacks, limits and dry-run options to care.curate and returns its report.
 src/main/ai-memory/distill-model.test.ts	exception	Checks the smol invocation, prompt input, result accounting and command failure behavior.
@@ -193,7 +193,7 @@ src/main/local/mcp-live-changes.test.ts	exception	Tests which successful MCP ope
 src/main/local/mcp-token-keeper.test.ts	tooling	Tests that one refresh timer runs per folder from the first hold to the last release, refreshing at once and then on each tick.
 src/main/local/mcp-token-keeper.ts	port	sidecar.ts holds it for a tab on another backend (#186): per folder, a hold count and one timer refresh the folder's MCP sign-ins through the stock helper's mcp.refresh at once and every 4 min until the last tab releases. Moves with the sidecar lane (C): the core keeps the holds and the timer and calls the stock helper.
 src/main/local/misc.test.ts	exception	Tests filtering stock plugin doctor output and confirms that only the host, not a local handler, installs omp updates.
-src/main/local/misc.ts	mixed	omp.pluginDoctor and omp.checkUpdate execute and project stock reports. Hub's spawn-bound dispatcher takes browser_relay_start, browser_relay_stop, get_security_dashboard and get_ssh_hosts: forward every field except type/id. The validation follow-up still goes to the live stock session.
+src/main/local/misc.ts	mixed	omp.pluginDoctor and omp.checkUpdate execute and project stock reports; the core points the update check at the resolved install (its folder first on PATH, its Bun root). Hub's spawn-bound dispatcher takes browser_relay_start, browser_relay_stop, get_security_dashboard and get_ssh_hosts: forward every field except type/id. The validation follow-up still goes to the live stock session.
 src/main/local/modes.test.ts	exception	Checks retired mode commands on a tab's RpcClient without forwarding them to stock.
 src/main/local/modes.ts	port	Hub batch with the spawn-bound dispatcher: get_delegation forwards every field except type/id. Resume refreshes the limit before sending stock goal resume; creation/replacement sets the requested limit before starting an idle objective turn. Bridge and stock replies must come from the captured clients, not a later spawn (§1.3b,c).
 src/main/local/next-prompt.test.ts	exception	Tests bridge routing, invalid draft flags and handling of suggestion and inline completion commands.
@@ -261,7 +261,7 @@ src/main/ssh/test-fake-ssh.ts	exception	Test fixture writes a substitute SSH exe
 src/main/tailscale/cli.test.ts	exception	Test coverage for native Tailscale CLI responses.
 src/main/tailscale/cli.ts	native-client	Supplies main's environment and step cancellation to native tailscale methods. Rust starts the Windows tray app outside the core job.
 src/main/tailscale/locate.test.ts	exception	Test coverage for Tailscale executable lookup precedence.
-src/main/tailscale/locate.ts	native-client	Supplies platform, preferences and environment to tailscale.locate; Rust selects the executable.
+src/main/tailscale/locate.ts	native-client	Supplies platform, preferences and environment to tailscale.locate; Rust searches its own spawn PATH unless a caller names one and selects the executable.
 src/main/tailscale/service-restart.test.ts	exception	Test coverage for mobile web recovery after core exit.
 src/main/tailscale/service.test.ts	exception	Test coverage for mobile web serve publication and cleanup.
 src/main/tailscale/service.ts	mixed	The core decides mobile web phases, actions and poll delays. state() joins the desktop setup snapshot and live preferences synchronously; dispose and coreLost clear the refresh timer before the server is stopped or reopened. Move that lifecycle with its desktop callers (§1.3a,c).
