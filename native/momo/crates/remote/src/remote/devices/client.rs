@@ -9,7 +9,8 @@
 //! Main's callers send by `remote.client.send` and hear `remote.client.answer` on the writer the link's events take:
 //! a reply's answer is told in the drain, before the frames behind it (as main's `#onMessage` resolved it within one
 //! chunk, `formal/session-listing` A1/F7), and a link's end after its `offline`. Each `tab.event` goes to the
-//! device's tab in the core (`tabs.rs`); every other event goes to main as `remote.message`.
+//! device's tab in the core (`tabs.rs`), the host's names (`host.name`, `device.rename`) to the devices instance
+//! (`naming.rs`); every other event goes to main as `remote.message`.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -27,7 +28,9 @@ use super::super::handshake::{self, Expected, Failure};
 use super::super::identity::Identity;
 use super::super::link::{self as wire, Command, Conn, LinkOptions, Liveness, Reason};
 use super::super::store::Store;
-use super::section_order::{CHANGED as ORDER_CHANGED, Exchanger};
+use super::Devices;
+use super::naming::{DEVICE_RENAME_EVENT, HOST_NAME_EVENT};
+use super::section_order::CHANGED as ORDER_CHANGED;
 use super::tab::LinkError;
 use crate::clock;
 use crate::server::{Events, Scope};
@@ -175,9 +178,9 @@ pub struct Client {
     /// The pinned record's file (`remote-hosts.json`): read on every attempt, told the working address and name.
     store: Option<Arc<Mutex<Store>>>,
     addresses: Box<dyn Addresses>,
-    /// A devices instance's: the sidebar order is exchanged with the host as the link comes up and when the host
-    /// says it changed (`section_order.rs`).
-    exchange: Option<Exchanger>,
+    /// The devices instance that holds this client: the sidebar order is exchanged with the host as the link comes up
+    /// and when the host says it changed (`section_order.rs`), and the host's names on the link are its (`naming.rs`).
+    devices: Option<Weak<Devices>>,
     inner: Mutex<Inner>,
     me: Weak<Client>,
 }
@@ -192,7 +195,7 @@ pub struct ClientOptions {
     pub liveness: Liveness,
     pub store: Option<Arc<Mutex<Store>>>,
     pub addresses: Box<dyn Addresses>,
-    pub exchange: Option<Exchanger>,
+    pub devices: Option<Weak<Devices>>,
 }
 
 impl Client {
@@ -212,7 +215,7 @@ impl Client {
             liveness: options.liveness,
             store: options.store,
             addresses: options.addresses,
-            exchange: options.exchange,
+            devices: options.devices,
             inner: Mutex::new(Inner {
                 host: options.host,
                 name: options.name,
@@ -243,6 +246,17 @@ impl Client {
 
     fn this(&self) -> Arc<Client> {
         self.me.upgrade().expect("a client is held while it runs")
+    }
+
+    fn devices(&self) -> Option<Arc<Devices>> {
+        self.devices.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// The sidebar order is exchanged with the host (a devices instance's client).
+    fn exchange_order(&self) {
+        if let Some(devices) = self.devices() {
+            tokio::spawn(devices.exchange_order(self.device_id.clone()));
+        }
     }
 
     fn log(&self, event: &str, details: Value) {
@@ -302,6 +316,11 @@ impl Client {
 
     pub fn state(&self) -> LinkState {
         self.inner().state
+    }
+
+    /// The host's name as its record says.
+    pub fn host_name(&self) -> String {
+        text(&self.inner().host, "name")
     }
 
     /// The device name the next hello carries.
@@ -628,9 +647,7 @@ impl Client {
             weak.upgrade()
                 .is_some_and(|client| client.route(id, kind, json))
         })));
-        if let Some(exchange) = &self.exchange {
-            exchange(&self.device_id);
-        }
+        self.exchange_order();
     }
 
     fn dropped(&self, link: u64, reason: Reason) {
@@ -939,7 +956,8 @@ impl Client {
         })
     }
 
-    /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab. False: main's.
+    /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab, the host's names
+    /// and order changes to the devices instance. False: main's.
     fn route(&self, link: u64, kind: &str, json: &[u8]) -> bool {
         match kind {
             "res" => {
@@ -979,10 +997,16 @@ impl Client {
                 let Ok(head) = serde_json::from_slice::<Head>(json) else {
                     return false;
                 };
-                if head.event == ORDER_CHANGED
-                    && let Some(exchange) = &self.exchange
-                {
-                    exchange(&self.device_id);
+                if head.event == ORDER_CHANGED && self.devices.is_some() {
+                    self.exchange_order();
+                    return true;
+                }
+                if head.event == HOST_NAME_EVENT || head.event == DEVICE_RENAME_EVENT {
+                    if let Some(devices) = self.devices()
+                        && let Ok(frame) = serde_json::from_slice::<Value>(json)
+                    {
+                        devices.host_named(self, &head.event, &frame["data"]);
+                    }
                     return true;
                 }
                 if head.event != TAB_EVENT {
@@ -1170,7 +1194,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::clone(&release))),
-            exchange: None,
+            devices: None,
         });
         clock::set_manual(10_000);
         client.connect();
@@ -1234,7 +1258,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::new(Notify::new()))),
-            exchange: None,
+            devices: None,
         });
         let (link, commands) = wire::Link::detached();
         client.inner().state = LinkState::Online;
@@ -1436,6 +1460,9 @@ mod tests {
         let event = |name: &str| json!({"t": "evt", "event": name, "data": {}}).to_string();
         assert!(!client.route(1, "evt", event("host.sessions").as_bytes()));
         assert!(client.route(1, "evt", event(TAB_EVENT).as_bytes()));
+        // The host's names are the core's even outside a devices instance, where nothing takes them.
+        assert!(client.route(1, "evt", event(HOST_NAME_EVENT).as_bytes()));
+        assert!(client.route(1, "evt", event(DEVICE_RENAME_EVENT).as_bytes()));
         assert!(!client.route(1, "req", b"{}"));
         client.close();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1556,7 +1583,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::clone(&release))),
-            exchange: None,
+            devices: None,
         });
         clock::set_manual(10_000);
         client.connect();

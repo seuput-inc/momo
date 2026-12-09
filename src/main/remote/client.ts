@@ -287,13 +287,6 @@ export class RemoteClient {
 		);
 	}
 
-	/** The host announced a new name (`host.name`): show and remember it. */
-	hostRenamed(name: string): void {
-		this.#host.name = name;
-		if (this.#hello) this.#hello = { ...this.#hello, name };
-		this.#push("remote.client.hostRenamed", { name });
-	}
-
 	/** Start (or keep) the link; while waiting out a backoff, retry now. */
 	connect(): void {
 		this.#running = true;
