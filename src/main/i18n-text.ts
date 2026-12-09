@@ -53,13 +53,6 @@ export const MAIN_TEXT = {
 		en: "Only {gb} GB is free. Free up space before Momo and your sessions can no longer save.",
 		ko: "남은 공간이 {gb} GB뿐이에요. Momo와 세션이 저장하지 못하게 되기 전에 공간을 확보하세요.",
 	},
-	// macOS showed its folder dialog on Momo's account (the shell's folder_prompts.rs): once ever; a click opens Full
-	// Disk Access.
-	"folderAccess.title": { en: "macOS keeps asking about folders", ko: "macOS가 폴더 접근을 계속 물어봐요" },
-	"folderAccess.body": {
-		en: "Sessions read your Documents, Desktop or Downloads, so macOS asks for Momo each time. Click to turn on Full Disk Access for Momo and stop the dialogs.",
-		ko: "세션이 문서·데스크탑·다운로드 폴더를 읽을 때마다 macOS가 Momo 이름으로 물어봐요. 눌러서 Momo에 전체 디스크 접근 권한을 켜면 더 이상 묻지 않아요.",
-	},
 	// An omp runners found breaking this release, which Momo holds back (the core's tools/omp/hold.rs): once, then after a day.
 	"ompHold.title": { en: "omp {version} is on hold", ko: "omp {version} 판을 보류하고 있어요" },
 	"ompHold.body": {
@@ -83,9 +76,6 @@ export const MAIN_TEXT = {
 		en: "It has waited {days} day(s) (checks usually take under an hour), so this computer stays on omp {installed}. Update now in Settings › Updates & about installs it anyway.",
 		ko: "{days}일째 기다리고 있어서(보통 한 시간 안에 끝나요) 이 컴퓨터는 omp {installed} 판을 그대로 써요. 설정 › 업데이트 및 정보에서 지금 업데이트를 누르면 바로 설치돼요.",
 	},
-	// A window whose page stopped answering a second time within the hour and was started again (the shell's, `native_labels.json`).
-	"rendererHang.title": NATIVE_LABELS["rendererHang.title"],
-	"rendererHang.body": NATIVE_LABELS["rendererHang.body"],
 	// Tabs a lost core took that have no omp again minutes later (sidecar.ts `onRecoveryStuck`): one notice per loss.
 	"recovery.stuckTitle": { en: "Sessions did not come back", ko: "세션이 다시 열리지 않았어요" },
 	"recovery.stuckBody": {
@@ -113,11 +103,6 @@ export const MAIN_TEXT = {
 	},
 	"menu.addToDictionary": { en: "Add to dictionary", ko: "사전에 추가" },
 	"menu.copyImage": { en: "Copy Image", ko: "이미지 복사" },
-	// The repeated-crash dialog (the shell's, `native_labels.json`).
-	"crash.body": NATIVE_LABELS["crash.body"],
-	"crash.bodyMemory": NATIVE_LABELS["crash.bodyMemory"],
-	"crash.close": NATIVE_LABELS["crash.close"],
-	"crash.title": NATIVE_LABELS["crash.title"],
 	// The text-field context menu's edit items have the app menu's words (the shell's, `native_labels.json`).
 	"menu.undo": NATIVE_LABELS["menu.undo"],
 	"menu.redo": NATIVE_LABELS["menu.redo"],
@@ -366,11 +351,6 @@ export const MAIN_TEXT = {
 		ko: "{windows}개 창에서 세션 {total}개 중 {working}개가 아직 실행 중이에요. 종료하면 세션과 에이전트가 모두 중단돼요.",
 	},
 	"quit.workingTitle": { en: "Sessions are still running", ko: "아직 실행 중인 세션이 있어요" },
-	// The resource-change restart dialog's text: the shell builds it (`window.notice` `resources`, native_sink.rs).
-	"restart.body": NATIVE_LABELS["restart.body"],
-	"restart.later": NATIVE_LABELS["restart.later"],
-	"restart.now": NATIVE_LABELS["restart.now"],
-	"restart.title": NATIVE_LABELS["restart.title"],
 	// Batched completion notifications (notification-batch.ts): "3 tasks finished · 1 needs you".
 	"batch.finished.one": { en: "{count} task finished", ko: "작업 {count}개 완료" },
 	"batch.finished.other": { en: "{count} tasks finished", ko: "작업 {count}개 완료" },

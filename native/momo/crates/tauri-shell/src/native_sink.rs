@@ -12,8 +12,9 @@
 //! event, returns `RequestRoute::Fallback` / `EventRoute::Fallback` for payloads that still need Node's state; every
 //! other one falls through to `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and
 //! cancel semantics. Fully native now: `window.notice` (every kind; `resources` reads the tab counts from the core's
-//! pool, `pool.quitRisk`) and `app.closeToTrayNoticeShown` (stored through the core's `prefs.update`, which tells
-//! main's prefs copies `changed`), both over the shell's own core connection (`core_ipc`). The `node_owned` ledger
+//! pool, `pool.quitRisk`), `app.closeToTrayNoticeShown` (stored through the core's `prefs.update`, which tells
+//! main's prefs copies `changed`), both over the shell's own core connection (`core_ipc`), and `system.folderPrompt`
+//! (the one Full Disk Access notice: the watch stops, `folderAccessNoticeShown` is stored the same way). The `node_owned` ledger
 //! below names the Node state each other outbound name still reads (full or partial), and the `NATIVE` list the names
 //! that no longer reach Node, so every port here has its own equivalence test.
 //!
@@ -28,7 +29,7 @@ use serde_json::{Value, json};
 use shell_core::wire::WireError;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -291,18 +292,63 @@ const CLOSE_TO_TRAY_NOTICE_PREF: &str = "closeToTrayNoticeShown";
 /// copies `changed`, so main's next read sees it. `last_close.rs` already holds it as shown. The write's answer is
 /// waited for off the caller's (UI) thread and only logged.
 fn native_close_to_tray_notice_shown(_data: Value, _bin: Option<&[u8]>) -> EventRoute {
-    let file = prefs_file();
-    let started = match &file {
+    set_pref_true(CLOSE_TO_TRAY_NOTICE_PREF);
+    EventRoute::Handled
+}
+
+/// Stores `true` at `key` of `<userData>/prefs.json` through the core's `prefs.update` (main's open prefs copies hear
+/// `changed`). Sent on the caller's thread; the answer is waited for off it and only logged.
+fn set_pref_true(key: &str) {
+    let started = match prefs_file() {
         Some(file) => call_core(
             "prefs.update",
-            json!({"file": file, "key": CLOSE_TO_TRAY_NOTICE_PREF, "value": true}),
+            json!({"file": file, "key": key, "value": true}),
         ),
         None => Err(json!({"code": "core_exited", "message": "momo-core has not started"})),
     };
     std::thread::spawn(move || {
         let _ = wait_core("prefs.update", started);
     });
+}
+
+/// `folderAccessNoticeShown` (main's `prefsStore()` key; main starts the watch only while it is not `true`).
+const FOLDER_ACCESS_NOTICE_PREF: &str = "folderAccessNoticeShown";
+
+/// System Settings › Privacy & Security › Full Disk Access.
+const FULL_DISK_ACCESS_PANE: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+
+/// Whether this run showed the Full Disk Access notice.
+static FOLDER_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Native `system.folderPrompt {service, responsible}` handler (was main's `watchFolderPrompts` listener in
+/// `src/main/index.ts`): the first folder dialog macOS shows on Momo's account stops the watch
+/// (`folder_prompts::stop`), stores `folderAccessNoticeShown: true` through the core's `prefs.update` and shows the
+/// one notice (`folderAccess.title`/`.body`, in the shell's UI language) whose click opens Full Disk Access. A dialog
+/// the stopping watch still read changes nothing. The line main wrote to `gui-runtime.jsonl` (`background-task`,
+/// `mac-folder-prompt`) is the shell log's `folder_prompts.notice` now.
+fn native_folder_prompt(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+    folder_prompt_once(&FOLDER_NOTICE_SHOWN, &data);
     EventRoute::Handled
+}
+
+fn folder_prompt_once(shown: &AtomicBool, data: &Value) {
+    if shown.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    crate::folder_prompts::stop();
+    log::log(
+        "folder_prompts.notice",
+        json!({"service": data["service"], "responsible": data["responsible"]}),
+    );
+    set_pref_true(FOLDER_ACCESS_NOTICE_PREF);
+    let lang = crate::tray::language();
+    crate::notification_popup::window::show_native_opening(
+        native_id(),
+        crate::labels::text(lang, "folderAccess.title").to_owned(),
+        crate::labels::text(lang, "folderAccess.body").to_owned(),
+        FULL_DISK_ACCESS_PANE,
+    );
 }
 
 /// One of the core's own methods on the shell's core connection (`core_ipc::call_method`), sent on the caller's
@@ -363,10 +409,13 @@ thread_local! {
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[("window.notice", native_window_notice)],
-    events: &[(
-        "app.closeToTrayNoticeShown",
-        native_close_to_tray_notice_shown,
-    )],
+    events: &[
+        (
+            "app.closeToTrayNoticeShown",
+            native_close_to_tray_notice_shown,
+        ),
+        ("system.folderPrompt", native_folder_prompt),
+    ],
 };
 
 /// The bit every natively answered request's id carries; Node's host ids never reach it.
@@ -765,11 +814,12 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_router_routes_window_notice_and_the_tray_notice_natively() {
+    fn the_installed_router_routes_the_notices_natively() {
         assert_eq!(ROUTES.requests.len(), 1);
         assert!(ROUTES.request("window.notice").is_some());
-        assert_eq!(ROUTES.events.len(), 1);
+        assert_eq!(ROUTES.events.len(), 2);
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
+        assert!(ROUTES.event("system.folderPrompt").is_some());
         assert_eq!(REQUESTS.name, "native");
         assert_eq!(EVENTS.name, "native");
     }
@@ -1252,6 +1302,85 @@ mod tests {
     }
 
     #[test]
+    fn folder_prompt_shows_one_notice_opening_full_disk_access_and_stores_the_pref() {
+        use crate::labels::Lang;
+        use crate::notification_popup::window::{NotifyIconPolicy, test_click, with_test_capture};
+
+        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = take();
+        let prompt = json!({"service": "kTCCServiceSystemPolicyDocumentsFolder", "responsible": "com.seuput.momo"});
+        for (lang, title, body_start) in [
+            (
+                Lang::En,
+                "macOS keeps asking about folders",
+                "Sessions read your Documents",
+            ),
+            (
+                Lang::Ko,
+                "macOS가 폴더 접근을 계속 물어봐요",
+                "세션이 문서·데스크탑·다운로드",
+            ),
+        ] {
+            crate::tray::set_language(lang);
+            let shown_once = AtomicBool::new(false);
+            let (((), calls), shown) =
+                with_test_capture(Some(NotifyIconPolicy::SystemIcon), || {
+                    with_test_core(
+                        Some("/profile/prefs.json"),
+                        |_, _| Ok(json!({"value": true})),
+                        || {
+                            folder_prompt_once(&shown_once, &prompt);
+                            // The watch may still read a dialog or two before it stops: no second notice, no write.
+                            folder_prompt_once(&shown_once, &prompt);
+                        },
+                    )
+                });
+            assert_eq!(
+                calls,
+                vec![(
+                    "prefs.update".to_owned(),
+                    json!({"file": "/profile/prefs.json", "key": "folderAccessNoticeShown", "value": true}),
+                )]
+            );
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].title, title);
+            assert!(shown[0].body.starts_with(body_start), "{}", shown[0].body);
+            assert_ne!(shown[0].id & NATIVE_ID, 0);
+            // Its click opens Full Disk Access, once; a click of an id it never showed opens nothing.
+            assert_eq!(test_click(shown[0].id), vec![FULL_DISK_ACCESS_PANE]);
+            assert!(test_click(shown[0].id).is_empty());
+            assert!(take().is_empty());
+        }
+        crate::tray::set_language(Lang::En);
+    }
+
+    #[test]
+    fn folder_prompt_never_reaches_node() {
+        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
+
+        let _ = take();
+        let (((), _calls), _shown) = with_test_capture(Some(NotifyIconPolicy::Off), || {
+            with_test_core(
+                Some("/profile/prefs.json"),
+                |_, _| Ok(json!({"value": true})),
+                || {
+                    for _ in 0..2 {
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "system.folderPrompt",
+                            json!({"service": "kTCCServiceSystemPolicyDesktopFolder", "responsible": "com.seuput.momo"}),
+                            None,
+                        );
+                    }
+                },
+            )
+        });
+        assert!(take().is_empty());
+        assert!(FOLDER_NOTICE_SHOWN.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn native_ids_never_collide_with_the_hosts() {
         let a = native_id();
         let b = native_id();
@@ -1588,12 +1717,6 @@ mod node_owned {
             "disk-full.ts and core-saves.ts: the waiting saves",
         ),
         (
-            "system.folderPrompt",
-            Event,
-            All,
-            "the folder prompt's listener",
-        ),
-        (
             "theme.changed",
             Event,
             All,
@@ -1660,6 +1783,7 @@ mod node_owned {
     const NATIVE: &[(&str, Kind)] = &[
         ("window.notice", Request),
         ("app.closeToTrayNoticeShown", Event),
+        ("system.folderPrompt", Event),
     ];
 
     /// The calls that send a name, and what they send.
@@ -1771,7 +1895,7 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 11);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 22);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 21);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
