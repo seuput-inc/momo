@@ -5,6 +5,7 @@
  * it can say (`policy`: Mobile web's allowed accounts and blocks; `admit`: the person's approval; `tailnet`: a test
  * rig's Tailscale). A device's limits and counts are the core's `quota` hub instance's (`peer-quota.ts`).
  */
+import { IPC_ERROR_CODES } from "../../shared/ipc-error-codes";
 import type { RemoteTailnetPhase, TailnetComputer } from "../../shared/ipc-types";
 import { CORE_EXITED, CoreError, core } from "../core/process";
 import { openAgain } from "../core/reopen";
@@ -300,6 +301,8 @@ export class SharingCore {
 			portSetting: process.env.MOMO_REMOTE_PORT,
 			traffic: options.traffic === true,
 			keepAwakeEnabled: this.#settings.keepAwakeEnabled,
+			// A paired host's failure with one of these reaches a window with its code (`remote:list-dirs`, `remote:accounts`).
+			knownCodes: IPC_ERROR_CODES,
 			...(options.port !== undefined ? { port: options.port } : {}),
 			...(options.refusePorts ? { refuse: options.refusePorts } : {}),
 			...(options.liveness ? { liveness: options.liveness } : {}),

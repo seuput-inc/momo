@@ -22,7 +22,6 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { pairedAccountRequest } from "../../shared/account-channels";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { botRowOwners, orphanBotRow } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
@@ -36,7 +35,6 @@ import {
 	type IpcHostSchedules,
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
-	type RemoteDirListing,
 	type RemoteOpenedTab,
 	type RemoteState,
 	type SessionInfo,
@@ -677,20 +675,6 @@ export class RemoteDevices {
 		await (await this.#sharing).removeHost(deviceId);
 		this.#deps.broadcast(IPC_EVENTS.SESSIONS_CHANGED, { device: deviceId } satisfies IpcSessionsChanged);
 		return this.#broadcastState();
-	}
-
-	listDirs(deviceId: unknown, path: unknown, query: unknown): Promise<RemoteDirListing> {
-		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		return this.request<RemoteDirListing>(deviceId, "fs.listDirs", {
-			...(typeof path === "string" && path ? { path } : {}),
-			...(typeof query === "string" && query.trim() ? { query } : {}),
-		});
-	}
-
-	pairedAccounts(raw: unknown): Promise<unknown> {
-		if (!raw || typeof raw !== "object" || !("device" in raw) || typeof raw.device !== "string" || !raw.device)
-			throw new Error("Missing target device");
-		return this.request(raw.device, "host.accounts", pairedAccountRequest(raw), 120_000);
 	}
 
 	/**

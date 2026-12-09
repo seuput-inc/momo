@@ -20,7 +20,7 @@ it("hands the host's Autopilot notice to the device's listeners with the host's 
 		resolve();
 	});
 	// Any request of the device gives the host its connection.
-	await a.devices.listDirs(hostId, "/", "").catch(() => undefined);
+	await a.devices.request(hostId, "fs.listDirs", { path: "/" }).catch(() => undefined);
 	const conn = b.services.call.mock.calls.at(-1)?.[3] as HostConnection | undefined;
 	if (!conn) throw new Error("the device made no request");
 	conn.emit(AUTOPILOT_NOTICE_EVENT, { kind: "error", title: 42 });
