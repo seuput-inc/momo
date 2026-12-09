@@ -12,8 +12,6 @@
 export type PluginUiKind = "panel" | "editor";
 /** `held`: approved before, and an update asks for more (`growth`); it stays unmounted until approved again. */
 export type PluginUiState = "approved" | "pending" | "held" | "declined" | "invalid";
-/** What an editor may ask for beyond reading the open file's text: `edit` hands edited text to the host's Save. */
-export type PluginUiPermission = "edit";
 
 export interface PluginUiGrowth {
 	patterns: string[];

@@ -141,13 +141,6 @@ export function primaryWindow(entry: UsageEntry): UsageWindowInfo | undefined {
 	);
 }
 
-/** The tightest model cap of an entry (Claude's weekly Fable cap), shown beside its primary window. */
-export function modelWindow(entry: UsageEntry): UsageWindowInfo | undefined {
-	return entry.windows
-		.filter(window => window.kind === "model" && window.used !== undefined && window.id !== entry.primary)
-		.sort((a, b) => (b.used ?? 0) - (a.used ?? 0))[0];
-}
-
 const PERMANENT_REFRESH_FAILURE_CODES = new Set([
 	"agy_missing",
 	"agy_update",
