@@ -32,6 +32,8 @@ struct Host {
 }
 
 impl Main for Host {
+    crate::tools::test_env!();
+
     fn push(&self, item: Value) {
         self.items.borrow_mut().push(item);
     }

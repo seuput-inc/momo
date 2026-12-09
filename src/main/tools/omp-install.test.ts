@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { stopCore } from "../core/process";
+import { nativeBinPath } from "../native-bin";
 import { MIN_OMP_VERSION, OMP_PACKAGE, resolveOmpAmong, TESTED_OMP_VERSION } from "../omp-runtime";
 import { type OmpRegistry, type OmpRelease, ompRegistry, ompRelease } from "../test-omp-registry";
 import { ToolsClient, type ToolsState } from "./client";
@@ -128,7 +129,6 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 				cwd: root,
 			},
 			asks: {
-				env: () => ({ ...env }),
 				refreshPath: async () => {},
 				ompResolution: async () =>
 					(await resolveOmpAmong([ownOmp], env.PATH ?? "")) ?? { ok: false, error: "omp was not found" },
@@ -176,9 +176,18 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 			expect(installed.code, installed.output).toBe(0);
 		}
 		latest = newer.version;
+		// The core computes the spawn environment from its own variables (main's, `tools/env.rs`): it starts again on
+		// exactly this one, and probes no login shell (`false` answers nothing).
+		// The core binary is staged first: the test's PATH has no `cargo`.
+		nativeBinPath("momo-core");
+		await stopCore();
+		for (const key of Object.keys(process.env)) if (!(key in env)) vi.stubEnv(key, undefined);
+		for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+		if (!windows) vi.stubEnv("SHELL", "/usr/bin/false");
 	}, 120_000);
 
 	afterAll(async () => {
+		vi.unstubAllEnvs();
 		await registry?.close();
 		rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	});

@@ -2297,6 +2297,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "momo-shellenv"
+version = "0.1.0"
+
+[[package]]
 name = "momo-sysproxy"
 version = "0.1.0"
 dependencies = [
@@ -2317,6 +2321,7 @@ dependencies = [
  "libc",
  "momo-shell",
  "momo-shell-preview",
+ "momo-shellenv",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

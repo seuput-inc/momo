@@ -1,17 +1,19 @@
-//! The login shell's environment for programs the shell starts (main's `src/main/shell-env.ts`).
+//! The login shell's environment for the programs Momo starts (main's `src/main/shell-env.ts`), linked by the core
+//! (the tools' spawn environment) and the shells (the external editor).
 //!
 //! A Finder-launched app inherits launchd's bare environment (`PATH=/usr/bin:/bin:/usr/sbin:/sbin`, none of the rc
 //! files' exports): `$VISUAL`/`$EDITOR` and the person's tool folders are missing. `$SHELL -ilc` dumps the login shell's
 //! environment once between markers (rc files may print anything), the answer is kept for the process, and any failure
 //! (no shell, a non-zero exit, 4 s without an answer, no markers) reads as an empty probe: resolution never blocks a
-//! spawn. Windows has no probe: the inherited environment is complete there.
+//! spawn. [`reset_login_shell_env`] drops the kept answer (an installer just changed the rc files). Windows has no
+//! probe: the inherited environment is complete there.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -36,18 +38,27 @@ pub struct LoginShellEnv {
     pub editor: Option<String>,
 }
 
-/// The login shell's environment, probed on first use and kept for the process (empty on Windows).
-pub fn login_shell_env() -> &'static LoginShellEnv {
-    static CACHED: OnceLock<LoginShellEnv> = OnceLock::new();
-    CACHED.get_or_init(|| {
+/// The kept probe. Held while a probe runs, so callers that ask meanwhile wait for the same shell.
+static CACHED: Mutex<Option<Arc<LoginShellEnv>>> = Mutex::new(None);
+
+/// The login shell's environment, probed on first use and kept until [`reset_login_shell_env`] (empty on Windows).
+/// Blocks up to the probe's 4 s: an async caller runs it on a blocking thread.
+pub fn login_shell_env() -> Arc<LoginShellEnv> {
+    let mut cached = CACHED.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(cached.get_or_insert_with(|| {
         if cfg!(windows) {
-            return LoginShellEnv::default();
+            return Arc::default();
         }
         let shell = std::env::var_os("SHELL")
             .filter(|shell| !shell.is_empty())
             .map_or_else(|| PathBuf::from("/bin/zsh"), PathBuf::from);
-        probe(&shell, PROBE_TIMEOUT)
-    })
+        Arc::new(probe(&shell, PROBE_TIMEOUT))
+    }))
+}
+
+/// Drops the kept probe: the next spawn reads the rc files again (an installer added `~/.bun/bin` there).
+pub fn reset_login_shell_env() {
+    *CACHED.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 /// `shell -ilc` printing its environment between the markers; empty on any failure. `command` bypasses rc aliases.
@@ -139,11 +150,15 @@ pub fn merge_spawn_path<'a>(
 /// The spawn PATH: `inherited` merged with the probed login shell's PATH, or with the well-known user tool folders that
 /// exist when the probe failed (Windows always).
 pub fn spawn_path(inherited: &str) -> String {
-    let windows = cfg!(windows);
+    spawn_path_with(inherited, &login_shell_env(), cfg!(windows))
+}
+
+/// [`spawn_path`] over a given probe.
+pub fn spawn_path_with(inherited: &str, probed: &LoginShellEnv, windows: bool) -> String {
     let separator = if windows { ';' } else { ':' };
     let inherited: Vec<&str> = inherited.split(separator).collect();
     let fallback;
-    let shell: Vec<&str> = match &login_shell_env().path {
+    let shell: Vec<&str> = match &probed.path {
         Some(path) => path.split(separator).collect(),
         None => {
             fallback =
@@ -156,6 +171,99 @@ pub fn spawn_path(inherited: &str) -> String {
         }
     };
     merge_spawn_path(&inherited, &shell, windows).join(&separator.to_string())
+}
+
+/// Variables a spawn never takes from the shell probe: the process identity and launch context the app or launchd own.
+const OVERLAY_DENYLIST: [&str; 9] = [
+    "HOME", "LOGNAME", "OLDPWD", "PWD", "SHELL", "SHLVL", "TMPDIR", "USER", "_",
+];
+
+/// The proxy variables: a spawn takes the shell's only when it applies Momo's proxy policy and inherits none.
+const PROXY_KEYS: [&str; 9] = [
+    "PI_PROXY",
+    "ALL_PROXY",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "all_proxy",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+];
+
+/// The environment a spawn gets over `process` (`shellSpawnEnv`): every variable the probe found that `process` lacks
+/// (API keys, locale, tool config) and the merged spawn PATH. What `process` defines wins: an exported launch
+/// environment always beats rc files. A proxy variable of the shell comes only with `include_proxy` and when `process`
+/// has it in neither case. Windows reads `process`' names case-insensitively, as Windows does.
+pub fn spawn_env_overlay(
+    process: &BTreeMap<String, String>,
+    probed: &LoginShellEnv,
+    include_proxy: bool,
+    windows: bool,
+) -> BTreeMap<String, String> {
+    let has = |key: &str| {
+        if windows {
+            process.keys().any(|name| name.eq_ignore_ascii_case(key))
+        } else {
+            process.contains_key(key)
+        }
+    };
+    let mut overlay: BTreeMap<String, String> = probed
+        .env
+        .iter()
+        .filter(|(key, _)| {
+            !OVERLAY_DENYLIST.contains(&key.as_str()) && key.as_str() != "PATH" && !has(key)
+        })
+        .filter(|(key, _)| {
+            !PROXY_KEYS.contains(&key.as_str())
+                || (include_proxy && !has(&key.to_lowercase()) && !has(&key.to_uppercase()))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let inherited = process
+        .iter()
+        .find(|(key, _)| {
+            if windows {
+                key.eq_ignore_ascii_case("PATH")
+            } else {
+                key.as_str() == "PATH"
+            }
+        })
+        .map_or("", |(_, value)| value.as_str());
+    overlay.insert(
+        "PATH".to_owned(),
+        spawn_path_with(inherited, probed, windows),
+    );
+    overlay
+}
+
+/// `base` plus every entry of `additions` it lacks, in order (`mergePathLists`): Windows compares case- and
+/// trailing-separator-insensitively.
+pub fn merge_path_lists(base: &str, additions: &[&str], windows: bool) -> String {
+    let separator = if windows { ';' } else { ':' };
+    let key = |entry: &str| {
+        if windows {
+            entry.trim_end_matches(['\\', '/']).to_lowercase()
+        } else {
+            entry.to_owned()
+        }
+    };
+    let mut entries: Vec<&str> = base
+        .split(separator)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let mut seen: Vec<String> = entries.iter().map(|entry| key(entry)).collect();
+    for entry in additions
+        .iter()
+        .flat_map(|addition| addition.split(separator))
+        .filter(|entry| !entry.is_empty())
+    {
+        if !seen.contains(&key(entry)) {
+            seen.push(key(entry));
+            entries.push(entry);
+        }
+    }
+    entries.join(&separator.to_string())
 }
 
 /// The well-known user bin folders that exist, used when the shell probe failed.
@@ -296,6 +404,54 @@ mod tests {
         assert_eq!(
             merge_spawn_path(&["/", "//"], &["/a"], false),
             vec!["/", "//", "/a"]
+        );
+    }
+
+    #[test]
+    fn overlay_adds_what_the_process_lacks_and_proxies_only_when_asked() {
+        let probed = parse_dump(&format!(
+            "{BEGIN}\nPATH=/opt/homebrew/bin:/usr/bin\nHOME=/elsewhere\nAPI_KEY=k\nLANG=ko\nHTTPS_PROXY=http://p\nno_proxy=x\n{END}"
+        ))
+        .unwrap();
+        let process: BTreeMap<String, String> = [
+            ("PATH", "/app/shim:/usr/bin:/bin"),
+            ("LANG", "en"),
+            ("NO_PROXY", "y"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .into();
+        let overlay = spawn_env_overlay(&process, &probed, false, false);
+        assert_eq!(
+            overlay,
+            [
+                ("API_KEY", "k"),
+                ("PATH", "/app/shim:/opt/homebrew/bin:/usr/bin:/bin")
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .into()
+        );
+        // With the proxy policy the shell's HTTPS_PROXY comes; its no_proxy does not (NO_PROXY is inherited).
+        let overlay = spawn_env_overlay(&process, &probed, true, false);
+        assert_eq!(
+            overlay.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://p")
+        );
+        assert!(!overlay.contains_key("no_proxy"));
+        // Windows reads the inherited `Path` whatever its case.
+        let windows: BTreeMap<String, String> = [("Path".to_owned(), "C:\\a".to_owned())].into();
+        let empty = LoginShellEnv::default();
+        assert!(spawn_env_overlay(&windows, &empty, false, true)["PATH"].starts_with("C:\\a"));
+    }
+
+    #[test]
+    fn path_lists_append_what_is_missing() {
+        assert_eq!(
+            merge_path_lists("/a::/b", &["/b:/c", "/a:/d"], false),
+            "/a:/b:/c:/d"
+        );
+        assert_eq!(
+            merge_path_lists("C:\\Git\\cmd\\", &["c:\\git\\CMD;D:\\x"], true),
+            "C:\\Git\\cmd\\;D:\\x"
         );
     }
 

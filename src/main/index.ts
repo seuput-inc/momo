@@ -2086,11 +2086,6 @@ const appStartup = app.whenReady().then(async () => {
 					: {},
 		},
 		asks: {
-			// The core adds the proxy itself; detection reads main's own environment with the spawn PATH (detectMachine).
-			env: async (detect, includeProxy) =>
-				detect
-					? { ...process.env, PATH: await spawnPath() }
-					: { ...process.env, ...(await shellSpawnEnv(process.platform, includeProxy)) },
 			refreshPath: () => refreshPath(platform, toolsDir),
 			ompResolution: installedOmpForProfile,
 			ompReady: () => {

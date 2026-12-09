@@ -1,0 +1,227 @@
+//! The environment the tools' installs, checks and detection run with, computed in the core (was main's `env`
+//! answer: `process.env` with `shellSpawnEnv`'s overlay, or for detection with `spawnPath`).
+//!
+//! The core was started with main's `process.env` (`core/process.ts` `coreEnvironment`), so its own variables are
+//! main's, minus the addresses and tokens of the core's own listeners. Over them: the managed tools' bin folders that
+//! exist (`managedToolEnv`, appended as main appended them to its own PATH; Git for Windows' `GIT_INSTALL_ROOT`), on
+//! Windows the registry's PATH once an install changed it, then the login shell's variables and the merged spawn PATH
+//! (`momo_shellenv`, #189's order). [`refresh`] after an install drops the kept shell probe (POSIX) or reads the
+//! registry's PATH again (Windows); main still refreshes its own for its own spawns (`refreshPath`).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::setup::paths::{managed_bin_dirs, managed_git_root};
+use super::spawn::off_hub;
+
+/// The core's own launch variables, which main's environment never held.
+const CORE_ONLY: [&str; 6] = [
+    "MOMO_HUB",
+    "MOMO_HUB_TOKEN",
+    "MOMO_CLIENTS",
+    "MOMO_CLIENTS_TOKEN",
+    "MOMO_SHELL_TOKEN",
+    "MOMO_LEFT_BEHIND",
+];
+
+/// Windows: a PATH another installer put in the registry is read again at most this often (main read it when a window
+/// gained focus, at most once a minute); an install of setup's reads it at once.
+const REGISTRY_EVERY: Duration = Duration::from_secs(60);
+
+/// Windows: when the registry's PATH was last read (the core's first ask counts as a read: its inherited PATH is fresh)
+/// and what it held.
+static REGISTRY: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, None));
+
+/// Where the tools live and how this computer names its platform (`Opts`).
+#[derive(Clone)]
+pub struct Place {
+    /// The managed tools dir; none when no tools instance is open.
+    pub tools_dir: Option<String>,
+    pub platform: String,
+    /// Main's working directory (reg.exe runs there, as main ran it).
+    pub cwd: Option<String>,
+}
+
+/// The spawn environment. `detect`: setup's detection reads the process's own variables with the spawn PATH only;
+/// otherwise the login shell's variables come too, its proxy variables only with `include_proxy`.
+pub async fn spawn_env(
+    place: Place,
+    detect: bool,
+    include_proxy: bool,
+) -> BTreeMap<String, String> {
+    let registry = if cfg!(windows) {
+        registry_path(&place, false).await
+    } else {
+        None
+    };
+    off_hub(move || compute(&place, registry.as_deref(), detect, include_proxy)).await
+}
+
+/// After an install: the login shell is probed again at the next spawn (POSIX), the registry's PATH read now (Windows).
+pub async fn refresh(place: &Place) {
+    if cfg!(windows) {
+        registry_path(place, true).await;
+    } else {
+        off_hub(momo_shellenv::reset_login_shell_env).await;
+    }
+}
+
+/// The registry's PATH as last read, read again when `now` or when the last read is older than [`REGISTRY_EVERY`].
+async fn registry_path(place: &Place, now: bool) -> Option<String> {
+    let (due, kept) = {
+        let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = *registry.0.get_or_insert_with(Instant::now);
+        (now || read.elapsed() >= REGISTRY_EVERY, registry.1.clone())
+    };
+    if !due {
+        return kept;
+    }
+    let base = process_env();
+    let cwd = place.cwd.clone().unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let read = crate::setup::registry_path::resolved(&cwd, &base).await;
+    let read = (!read.is_empty()).then_some(read).or(kept);
+    *REGISTRY.lock().unwrap_or_else(PoisonError::into_inner) = (Some(Instant::now()), read.clone());
+    read
+}
+
+/// The core's variables without its own listeners', PATH under one name on Windows.
+fn process_env() -> BTreeMap<String, String> {
+    let windows = cfg!(windows);
+    let mut path = None;
+    let mut env = BTreeMap::new();
+    for (key, value) in std::env::vars_os() {
+        let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) else {
+            continue;
+        };
+        if CORE_ONLY.contains(&key.as_str()) {
+            continue;
+        }
+        if windows && key.eq_ignore_ascii_case("PATH") {
+            // Node keeps the first in sorted order (`PATH`) when both spellings are set.
+            if path.is_none() || key == "PATH" {
+                path = Some(value);
+            }
+            continue;
+        }
+        env.insert(key, value);
+    }
+    if let Some(path) = path {
+        env.insert("PATH".to_owned(), path);
+    }
+    env
+}
+
+/// [`spawn_env`] over the process's variables and the kept probe (blocking: the probe runs on first use).
+fn compute(
+    place: &Place,
+    registry: Option<&str>,
+    detect: bool,
+    include_proxy: bool,
+) -> BTreeMap<String, String> {
+    let windows = cfg!(windows);
+    let mut env = with_managed_tools(process_env(), place, registry, windows, |dir| {
+        Path::new(dir).exists()
+    });
+    let probed = momo_shellenv::login_shell_env();
+    if detect {
+        let path = env.get("PATH").map_or("", String::as_str);
+        let path = momo_shellenv::spawn_path_with(path, &probed, windows);
+        env.insert("PATH".to_owned(), path);
+    } else {
+        let overlay = momo_shellenv::spawn_env_overlay(&env, &probed, include_proxy, windows);
+        env.extend(overlay);
+    }
+    env
+}
+
+/// `env` with the registry's PATH and the managed tools' existing bin folders appended to its PATH (`refreshPath`,
+/// then `managedToolEnv`), and on Windows `GIT_INSTALL_ROOT` at the managed Git when none is set and it is installed.
+fn with_managed_tools(
+    mut env: BTreeMap<String, String>,
+    place: &Place,
+    registry: Option<&str>,
+    windows: bool,
+    exists: impl Fn(&str) -> bool,
+) -> BTreeMap<String, String> {
+    let managed = place.tools_dir.as_deref().map_or_else(Vec::new, |dir| {
+        managed_bin_dirs(dir, &place.platform)
+            .into_iter()
+            .filter(|dir| exists(dir))
+            .collect()
+    });
+    let mut additions: Vec<&str> = registry.into_iter().collect();
+    additions.extend(managed.iter().map(String::as_str));
+    let path = env.get("PATH").map_or("", String::as_str);
+    let path = momo_shellenv::merge_path_lists(path, &additions, windows);
+    env.insert("PATH".to_owned(), path);
+    if place.platform == "win32"
+        && !env.contains_key("GIT_INSTALL_ROOT")
+        && let Some(dir) = &place.tools_dir
+    {
+        let root = managed_git_root(true, dir);
+        if exists(&format!("{root}\\bin\\bash.exe")) {
+            env.insert("GIT_INSTALL_ROOT".to_owned(), root);
+        }
+    }
+    env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(platform: &str, tools_dir: Option<&str>) -> Place {
+        Place {
+            tools_dir: tools_dir.map(str::to_owned),
+            platform: platform.to_owned(),
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn managed_tools_append_what_exists_after_the_registry() {
+        let env: BTreeMap<String, String> =
+            [("PATH".to_owned(), "/usr/bin:/t/gh/bin".to_owned())].into();
+        let got = with_managed_tools(env, &place("darwin", Some("/t")), None, false, |dir| {
+            dir != "/t/agent-desktop"
+        });
+        assert_eq!(got["PATH"], "/usr/bin:/t/gh/bin:/t/node/bin");
+        let env: BTreeMap<String, String> = [("PATH".to_owned(), "C:\\Windows".to_owned())].into();
+        let got = with_managed_tools(
+            env,
+            &place("win32", Some("C:\\t")),
+            Some("C:\\Windows\\;D:\\new"),
+            true,
+            |_| true,
+        );
+        assert_eq!(
+            got["PATH"],
+            "C:\\Windows;D:\\new;C:\\t\\git\\cmd;C:\\t\\agent-desktop"
+        );
+        assert_eq!(got["GIT_INSTALL_ROOT"], "C:\\t\\git");
+        // An inherited GIT_INSTALL_ROOT stays; no tools dir adds nothing.
+        let env: BTreeMap<String, String> = [
+            ("PATH".to_owned(), "C:\\a".to_owned()),
+            ("GIT_INSTALL_ROOT".to_owned(), "C:\\Git".to_owned()),
+        ]
+        .into();
+        let got = with_managed_tools(env, &place("win32", None), None, true, |_| true);
+        assert_eq!(got["PATH"], "C:\\a");
+        assert_eq!(got["GIT_INSTALL_ROOT"], "C:\\Git");
+    }
+
+    #[test]
+    fn the_cores_own_listeners_never_reach_a_spawn() {
+        let env = process_env();
+        for key in CORE_ONLY {
+            assert!(!env.contains_key(key));
+        }
+        assert!(env.contains_key("PATH") || std::env::var_os("PATH").is_none());
+    }
+}
