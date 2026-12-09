@@ -6,8 +6,6 @@ pub mod comthread;
 mod crypt;
 pub mod desk;
 pub mod dialogs;
-mod pipe;
 pub mod system;
 
 pub use crypt::{dpapi_protect, dpapi_unprotect, known_folder};
-pub use pipe::{PipeConn, PipeListener, pipe_connect};

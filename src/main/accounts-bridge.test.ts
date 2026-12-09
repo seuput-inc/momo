@@ -818,8 +818,8 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 
 		const pool: TabSelectionPool = {
 			sidecarForTab: (_win, tabId) => (tabId === "tab-1" ? (fakeSidecar as never) : null),
-			setTabBackend: (_win, _tabId, backend) => {
-				switchCalls.push(backend);
+			recordTabSelection: (_win, _tabId, sel) => {
+				switchCalls.push(sel.backend);
 				return true;
 			},
 			tabInventory: () => [{ tabId: "tab-1", inFlight: isRunning } as never],
@@ -919,7 +919,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		const recordedSelections: Array<Record<string, unknown>> = [];
 		const readyPool: TabSelectionPool = {
 			sidecarForTab: () => readySidecar as never,
-			setTabBackend: () => true,
 			recordTabSelection: (_win, _tabId, sel) => {
 				recordedSelections.push(sel as unknown as Record<string, unknown>);
 				return true;
@@ -1006,8 +1005,7 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(applySpy).not.toHaveBeenCalled();
 		expect(restoreCommands).toHaveLength(0);
 
-		// R5 P1-2: On `backendChanged`, pool busy/ownership check runs BEFORE `setTabBackend` or sidecar restart!
-		const setTabBackendSpy = vi.fn(() => true);
+		// R5 P1-2: On `backendChanged`, pool busy/ownership check runs BEFORE the sidecar restarts!
 		const backendRejected = await applyTabAccountSelection(
 			caller,
 			{
@@ -1020,13 +1018,11 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					...rejectingPool,
-					setTabBackend: setTabBackendSpy,
 					sidecarForTab: () => guardedSidecar as never,
 				},
 			},
 		);
 		expect(backendRejected.ok).toBe(false);
-		expect(setTabBackendSpy).not.toHaveBeenCalled();
 		expect(applySpy).not.toHaveBeenCalled();
 
 		// R5 P1-3 & P1-4 & P2-11: OMP strips matching `<provider>/` prefix, preserves explicit
@@ -1242,7 +1238,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		};
 		const pool: TabSelectionPool = {
 			sidecarForTab: () => failingSidecar as never,
-			setTabBackend: () => true,
 			recordTabSelection: (_win, _tabId, sel) => {
 				recordedCalls.push(sel as unknown as Record<string, unknown>);
 				return true;
@@ -1407,7 +1402,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		};
 		const racingPool: TabSelectionPool = {
 			sidecarForTab: () => sidecarState as never,
-			setTabBackend: () => true,
 			recordTabSelection: (_w, _t, sel) => {
 				poolCommits.push({ modelId: sel.modelId ?? "", rollback: sel.rollback });
 				return true;
@@ -1834,7 +1828,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					sidecarForTab: () => fakeSidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: (_w, _t, opts) => {
@@ -1887,7 +1880,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					sidecarForTab: () => snapFailSidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: recordSpy,
@@ -1924,7 +1916,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					sidecarForTab: () => rejectSidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: (_w, _t, opts) => {
@@ -1968,7 +1959,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					sidecarForTab: () => emptyTabSidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: (_w, _t, opts) => {
@@ -2002,7 +1992,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					sidecarForTab: () => rejectSidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [{ tabId: tabBusy, inFlight: true } as never],
 					resumeFacts: () => [],
 					recordTabSelection: () => true,
@@ -2031,7 +2020,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			{
 				sidecarPool: {
 					sidecarForTab: () => okSidecar as never,
-					setTabBackend: () => true,
 					tabInventory: () => [],
 					resumeFacts: () => [],
 					recordTabSelection: () => true,

@@ -1,7 +1,7 @@
 // UNVERIFIED on macOS: written against objc2 0.6 / objc2-foundation 0.3 and AppKit's headers; never compiled.
 //! macOS counterpart of `sys::dialogs`: NSAlert for the message box, NSOpenPanel / NSSavePanel for files. AppKit is
 //! reached with runtime `msg_send!` calls (no per-class cargo feature, as in `desk`). Everything runs on the main
-//! thread (CEF's UI thread) and is modal.
+//! thread (the UI thread) and is modal.
 #![allow(unsafe_code)]
 
 use block2::RcBlock;
