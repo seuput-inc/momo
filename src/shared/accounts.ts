@@ -24,7 +24,6 @@ export const AccountStatusSchema = z.discriminatedUnion("state", [
 	z.object({ state: z.literal("binary_missing") }),
 	z.object({ state: z.literal("error"), message: z.string() }),
 ]);
-export type AccountStatus = z.infer<typeof AccountStatusSchema>;
 
 export const AccountIdentitySchema = z.object({
 	email: z.optional(z.nullable(z.string())),
@@ -33,7 +32,6 @@ export const AccountIdentitySchema = z.object({
 	orgId: z.optional(z.nullable(z.string())),
 	subject: z.optional(z.nullable(z.string())),
 });
-export type AccountIdentity = z.infer<typeof AccountIdentitySchema>;
 
 export const AccountModelDescriptorSchema = z.object({
 	id: z.string(),
@@ -57,7 +55,6 @@ export const AccountStorageSummarySchema = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("encrypted_secret") }),
 	z.object({ kind: z.literal("omp_profile"), isolated: z.boolean() }),
 ]);
-export type AccountStorageSummary = z.infer<typeof AccountStorageSummarySchema>;
 
 export const RegisteredAccountSchema = z.object({
 	id: z.string(),
@@ -85,7 +82,6 @@ export const HostCliProbeItemSchema = z.object({
 	version: z.optional(z.nullable(z.string())),
 	hasExistingHostLogin: z.boolean(),
 });
-export type HostCliProbeItem = z.infer<typeof HostCliProbeItemSchema>;
 
 export const AccountsListResponseSchema = z.object({
 	accounts: z.array(RegisteredAccountSchema),

@@ -12,8 +12,6 @@
 export const AUTO_CLEANUP_STARTUP_DELAY_MS = 2 * 60_000;
 export const AUTO_CLEANUP_INTERVAL_MS = 60 * 60_000;
 export const AUTO_CLEANUP_SETTINGS_DEBOUNCE_MS = 10_000;
-/** Orca's `WORKSPACE_CLEANUP_RULE_GRACE_MS`: a workspace used within this long stays. */
-export const AUTO_CLEANUP_GRACE_MS = 60 * 60_000;
 export const AUTO_CLEANUP_MIN_DAYS = 1;
 export const AUTO_CLEANUP_MAX_DAYS = 3650;
 
