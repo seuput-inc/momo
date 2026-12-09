@@ -1,6 +1,7 @@
 //! This computer's one device name and the hosts the migration forgot (was `RemoteDevices`' `deviceName`,
 //! `setDeviceName`, `renameHost`, `renamePeer` and `dismissForgotten` in `src/main/remote/devices.ts`, reached through
-//! main's `remote.ipcPort`). The instance keeps prefs `remote.deviceName` and `remote.forgottenHosts` (main's
+//! main's `remote.ipcPort`). The instance keeps prefs `remote.deviceName`, `remote.forgottenHosts` and
+//! `remote.tailnetMigratedAt` (main's
 //! `prefs.json`, through `hooks`) and tells both in its state; main shows what it is told.
 //!
 //! - The name is the stored one, else the computer's tailnet name, else its host name. A new one is stored, carried
@@ -28,6 +29,8 @@ use crate::server::{Call, Fault, Registry, Reply};
 const NAME_KEY: &str = "remote.deviceName";
 /// Pref: names of code-paired hosts that were not found on the tailnet and were forgotten.
 const FORGOTTEN_KEY: &str = "remote.forgottenHosts";
+/// Pref: when code-paired hosts were matched to tailnet nodes (epoch ms); unset = not yet.
+const MIGRATED_KEY: &str = "remote.tailnetMigratedAt";
 /// `MAX_DEVICE_NAME` (app-protocol.ts), in UTF-16 units.
 pub const MAX_DEVICE_NAME: usize = 64;
 /// Events and methods on a link (`HOST_NAME_EVENT`, `DEVICE_RENAME_EVENT`, `NAME_METHODS`).
@@ -70,15 +73,17 @@ fn parse_rename(payload: &Value) -> Result<(String, String), Fault> {
 impl Devices {
     /// Reads the stored name and the forgotten hosts at open.
     pub(super) fn read_prefs(&self) {
-        let (stored, forgotten) = match &self.prefs_file {
+        let (stored, forgotten, migrated_at) = match &self.prefs_file {
             Some(file) => (
                 crate::hooks::pref(file, NAME_KEY),
                 crate::hooks::pref(file, FORGOTTEN_KEY),
+                crate::hooks::pref(file, MIGRATED_KEY),
             ),
-            None => (None, None),
+            None => (None, None, None),
         };
         {
             let mut inner = self.inner();
+            inner.migrated_at = migrated_at.as_ref().and_then(Value::as_f64);
             inner.stored_name = stored.and_then(|stored| stored.as_str().map(str::to_owned));
             inner.forgotten = match forgotten {
                 Some(Value::Array(names)) => names
@@ -122,21 +127,26 @@ impl Devices {
         true
     }
 
-    /// The migration forgot these code-paired hosts: named once, until the person read it.
-    pub(super) fn forget_hosts(&self, names: Vec<String>) {
-        let _ = self.set_pref(FORGOTTEN_KEY, json!(names));
-        self.inner().forgotten = names;
+    /// Code-paired hosts were matched to nodes at `at` (once: a core that opens the instance again reads it), and the
+    /// migration forgot `names`: named once, until the person read it.
+    pub(super) fn migrated(&self, at: u64, names: Vec<String>) {
+        let _ = self.set_pref(MIGRATED_KEY, json!(at));
+        self.inner().migrated_at = Some(at as f64);
+        if !names.is_empty() {
+            let _ = self.set_pref(FORGOTTEN_KEY, json!(names));
+            self.inner().forgotten = names;
+        }
     }
 
-    /// Sends event `event` on every link of device `device` that uses this computer (each, when `device` is None).
-    /// How many links it went on.
-    fn announce(&self, device: Option<&str>, event: &str, data: Value) -> usize {
+    /// Sends event `event` on every link of a device that uses this computer and that `to` takes. How many links it
+    /// went on.
+    pub(super) fn announce(&self, to: impl Fn(&str) -> bool, event: &str, data: Value) -> usize {
         let links: Vec<u64> = self
             .inner()
             .host
             .links
             .iter()
-            .filter(|(_, linked)| device.is_none_or(|device| *linked == device))
+            .filter(|(_, linked)| to(linked))
             .map(|(link, _)| *link)
             .collect();
         let Ok(frame) = serde_json::to_vec(&json!({"t": "evt", "event": event, "data": data}))
@@ -158,7 +168,7 @@ impl Devices {
             self.set_pref(NAME_KEY, Value::from(next.as_str()))?;
             self.inner().stored_name = Some(next.clone());
             self.renamed();
-            self.announce(None, HOST_NAME_EVENT, json!({"name": next}));
+            self.announce(|_| true, HOST_NAME_EVENT, json!({"name": next}));
             let online: Vec<Arc<Client>> = self
                 .inner()
                 .clients
@@ -195,7 +205,12 @@ impl Devices {
         if self.peers.relock().get(&device).is_none() {
             return Err(Fault::new("remote_unknown_device", "Unknown device"));
         }
-        if self.announce(Some(&device), DEVICE_RENAME_EVENT, json!({"name": name})) == 0 {
+        if self.announce(
+            |linked| linked == device,
+            DEVICE_RENAME_EVENT,
+            json!({"name": name}),
+        ) == 0
+        {
             return Err(Fault::new(
                 "remote_offline",
                 "The device must be connected to rename it",
