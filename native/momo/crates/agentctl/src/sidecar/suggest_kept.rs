@@ -7,6 +7,7 @@
 //! [`MAX_AGE_MS`]), written off the lane (`spawn_blocking`) through `write_kept` (a full disk keeps the content and
 //! tries again), each save writing the newest state. Without a file (tests) nothing is kept.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -129,15 +130,7 @@ static STORES: LazyLock<Mutex<HashMap<PathBuf, Store>>> = LazyLock::new(Mutex::d
 static WRITES: Mutex<()> = Mutex::new(());
 
 fn stores() -> MutexGuard<'static, HashMap<PathBuf, Store>> {
-    STORES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
+    STORES.relock()
 }
 
 /// Runs `work` on `file`'s entries (`change`, if any, applied first) and saves them when they changed and the file
@@ -148,7 +141,7 @@ fn with<T>(
     work: impl FnOnce(&[Entry]) -> T,
 ) -> Option<T> {
     let file = file?;
-    let now = now_ms();
+    let now = crate::clock::wall_ms();
     let (value, save) = {
         let mut stores = stores();
         let store = stores
@@ -182,9 +175,7 @@ fn with<T>(
 }
 
 fn flush(file: &Path) {
-    let _turn = WRITES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _turn = WRITES.relock();
     let bytes = {
         let mut stores = stores();
         let Some(store) = stores.get_mut(file) else {
@@ -214,7 +205,7 @@ pub(super) fn keep(file: Option<&Path>, session: &str, last: &Value) {
     let entry = Entry {
         session: session.to_owned(),
         last: last.clone(),
-        at: now_ms(),
+        at: crate::clock::wall_ms(),
     };
     with(file, Some(Change::Keep(entry)), |_| ());
 }
@@ -227,9 +218,7 @@ pub(super) fn forget(file: Option<&Path>, session: &str) {
 /// Drops this process's copy of `file`, so the next read is the disk's (a test's relaunch).
 #[cfg(test)]
 pub(super) fn reload(file: &Path) {
-    let _turn = WRITES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _turn = WRITES.relock();
     stores().remove(file);
 }
 

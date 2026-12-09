@@ -43,6 +43,7 @@ pub mod wrap;
 #[cfg(test)]
 mod tests;
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -298,56 +299,50 @@ impl Deref for AgentControl {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 impl Inner {
     /// The maps of `Mem`.
     pub fn mem(&self) -> MutexGuard<'_, Mem> {
-        lock(&self.mem)
+        self.mem.relock()
     }
 
     /// `#fates`.
     pub fn fates(&self) -> MutexGuard<'_, SessionFates> {
-        lock(&self.fates)
+        self.fates.relock()
     }
 
     /// `#cleanups`.
     pub fn cleanups(&self) -> MutexGuard<'_, PendingCleanups> {
-        lock(&self.cleanups)
+        self.cleanups.relock()
     }
 
     /// `host.calls`: None where main records no calls.
     pub fn calls(&self) -> Option<MutexGuard<'_, CallJournal>> {
-        self.calls.as_ref().map(lock)
+        self.calls.as_ref().map(Relock::relock)
     }
 
     /// The bots.
     pub fn bots(&self) -> MutexGuard<'_, Bots> {
-        lock(&self.bots)
+        self.bots.relock()
     }
 
     /// The items.
     pub fn items(&self) -> MutexGuard<'_, Items> {
-        lock(&self.items)
+        self.items.relock()
     }
 
     /// The bot groups and their rooms.
     pub fn rooms(&self) -> MutexGuard<'_, Rooms> {
-        lock(&self.rooms)
+        self.rooms.relock()
     }
 
     /// The bots shared with paired devices and the paired hosts' copies.
     pub fn across(&self) -> MutexGuard<'_, work::bots_share::Across> {
-        lock(&self.across)
+        self.across.relock()
     }
 
     /// Each bot's Look around suggestions.
     pub fn looks(&self) -> MutexGuard<'_, Looks> {
-        lock(&self.looks)
+        self.looks.relock()
     }
 
     /// `Date.now()`.
@@ -1247,7 +1242,7 @@ impl AgentControl {
                     if name.is_empty() {
                         continue;
                     }
-                    lock(&names).insert(key.clone(), name.clone());
+                    names.relock().insert(key.clone(), name.clone());
                     host.set_task(tab_id, &name);
                 }
             }));
@@ -1258,7 +1253,7 @@ impl AgentControl {
             }
         };
         let _ = tokio::time::timeout(Duration::from_millis(self.tuning.name_lookup_ms), all).await;
-        let names = lock(&names).clone();
+        let names = names.relock().clone();
         for index in nameless {
             if let Some(name) = names.get(&key(&tabs[index])) {
                 tabs[index].title = name.clone();
@@ -1696,7 +1691,8 @@ pub fn native_host(
 /// MCP discovery can run while the provider is opening the session, before it has a conversation id: the control
 /// tools while their switch is on, and the GUI tools always (`gui_tools.rs`).
 pub fn available_host_tools() -> Vec<crate::agent::ToolSchema> {
-    let mut tools = lock(&INSTANCES)
+    let mut tools = INSTANCES
+        .relock()
         .values()
         .find(|ctl| ctl.host.state().enabled && !ctl.native_tools().is_empty())
         .map_or_else(Vec::new, |ctl| ctl.native_tools().to_vec());
@@ -1709,7 +1705,7 @@ pub fn native_lane(
     backend: crate::agent::BackendId,
     session: Option<&str>,
 ) -> Option<(AgentControl, ControlTab)> {
-    let instances = lock(&INSTANCES);
+    let instances = INSTANCES.relock();
     let mut owners = instances.values().flat_map(|control| {
         let state = control.host.state();
         state
@@ -1791,7 +1787,7 @@ impl AgentControl {
 }
 
 pub fn instance(port: u64) -> Result<AgentControl, Fault> {
-    lock(&INSTANCES).get(&port).cloned().ok_or_else(|| {
+    INSTANCES.relock().get(&port).cloned().ok_or_else(|| {
         Fault::new(
             "no_instance",
             format!("no agent-control service on port {port}"),
@@ -1801,12 +1797,12 @@ pub fn instance(port: u64) -> Result<AgentControl, Fault> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_register(port: u64, control: AgentControl) {
-    lock(&INSTANCES).insert(port, control);
+    INSTANCES.relock().insert(port, control);
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_unregister(port: u64) {
-    lock(&INSTANCES).remove(&port);
+    INSTANCES.relock().remove(&port);
 }
 
 #[derive(Deserialize)]
@@ -1866,11 +1862,11 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         }
         crate::agentctl::runtime::start(control.clone(), params.port, config);
     }
-    lock(&INSTANCES).insert(params.port, control);
+    INSTANCES.relock().insert(params.port, control);
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
-        if let Some(control) = lock(&INSTANCES).remove(&id) {
+        if let Some(control) = INSTANCES.relock().remove(&id) {
             sessions::queue::clear_for(&control);
         }
     });
@@ -1884,7 +1880,7 @@ struct PortParams {
 
 async fn close(call: Call) -> Result<Reply, Fault> {
     let params: PortParams = call.params()?;
-    if let Some(control) = lock(&INSTANCES).remove(&params.port) {
+    if let Some(control) = INSTANCES.relock().remove(&params.port) {
         control.host.port().close();
         sessions::queue::clear_for(&control);
     }
@@ -1955,7 +1951,7 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             if !state.enabled {
                 return reply::<Value>(fail("Agent control is disabled."));
             }
-            reply(lock(&control.peer_receipts).apply(
+            reply(control.peer_receipts.relock().apply(
                 &peer,
                 &tab,
                 args_of(args["step"].clone(), method)?,
@@ -1976,7 +1972,9 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                 return reply::<Value>(fail("Agent control is disabled."));
             }
             let (effect, root) =
-                match lock(&control.peer_receipts)
+                match control
+                    .peer_receipts
+                    .relock()
                     .artifact_root(&peer, &tab, |p| state.deleted_at_path(p, None).is_some())
                 {
                     Ok(found) => found,
@@ -2294,7 +2292,7 @@ pub type Transcript = Vec<AgentMessage>;
 pub type ClosedChildren = Vec<ClosedChild>;
 
 pub fn promote_item_session(file: &std::path::Path, old: &str, new: &str) {
-    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     for control in controls {
         let mut store = control.items();
         if !store.stored_at(file) {
@@ -2343,7 +2341,7 @@ pub fn promote_item_session(file: &std::path::Path, old: &str, new: &str) {
 
 pub fn stopping_worker_tags() -> HashSet<String> {
     let mut tags = HashSet::new();
-    for ctl in lock(&INSTANCES).values() {
+    for ctl in INSTANCES.relock().values() {
         tags.extend(ctl.items().stopping_tags().map(str::to_owned));
     }
     tags
@@ -2351,7 +2349,7 @@ pub fn stopping_worker_tags() -> HashSet<String> {
 
 /// Number of active local worker/session lanes running on this host (minimum 1), used to divide build/memory budgets.
 pub fn active_host_workers() -> usize {
-    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     let mut active_tabs = HashSet::new();
     for ctl in &controls {
         let state = ctl.host.state();
@@ -2382,7 +2380,7 @@ pub fn active_host_workers() -> usize {
 /// opened that are starting, working or still owe their opener a report, plus opens admitted and not a tab yet. A
 /// worker that reported and idles holds no slot (#146 puts it to sleep).
 pub fn host_worker_load() -> usize {
-    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     let mut workers = HashSet::new();
     for ctl in &controls {
         let state = ctl.host.state();
@@ -2403,14 +2401,14 @@ pub fn host_worker_load() -> usize {
 /// every bot's folder: a non-OMP chat of a bot gets only the person's omp MCP servers its owner allows
 /// (`agent::user_mcp`), as an omp chat does (`MOMO_BOT_HOST_MCP`).
 pub fn bot_host_mcp(cwd: &str) -> Option<Option<Vec<String>>> {
-    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     controls
         .iter()
         .find_map(|ctl| ctl.bots().of_folder(cwd).map(|bot| bot.host_mcp.clone()))
 }
 
 pub fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {
-    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     controls.iter().any(|ctl| {
         ctl.host.state().tabs.iter().any(|t| {
             !t.viewing
@@ -2435,7 +2433,7 @@ pub fn launch_assignment(
             .bound_worker(tab, session)
             .map(|(id, generation)| (id.to_owned(), generation))
     };
-    for control in lock(&INSTANCES).values() {
+    for control in INSTANCES.relock().values() {
         let store = control.items();
         if store.stored_at(file) {
             return find(&store);
@@ -2463,7 +2461,7 @@ impl AgentControl {
 
 /// Only the core's live bridge lane supplies the process id. A copied path or a peer's tab is not a lease.
 pub fn permits_item_tool(pid: u32, check: &paired_item::Check) -> bool {
-    let instances = lock(&INSTANCES);
+    let instances = INSTANCES.relock();
     let mut matches = instances.values().filter_map(|ctl| {
         ctl.worker_lease(pid, &check.item, check.generation, &check.session)
             .map(|held| held && ctl.mail_granted(check, None))

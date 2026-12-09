@@ -24,6 +24,7 @@
 //! written whenever an entry changes, off the lane (`spawn_blocking`), so a save never delays a Stop, and through
 //! `write_kept`: a full disk keeps the content and tries again. Never written in a quit hook.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -182,9 +183,7 @@ static STORES: LazyLock<Mutex<HashMap<Option<PathBuf>, Store>>> = LazyLock::new(
 static WRITES: Mutex<()> = Mutex::new(());
 
 fn stores() -> MutexGuard<'static, HashMap<Option<PathBuf>, Store>> {
-    STORES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STORES.relock()
 }
 
 /// Runs `work` on `file`'s store and saves it when `work` says it changed.
@@ -215,9 +214,7 @@ fn with<T>(file: Option<&Path>, now: u64, work: impl FnOnce(&mut Store) -> (T, b
 }
 
 fn flush(file: &Path) {
-    let _turn = WRITES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _turn = WRITES.relock();
     let bytes = {
         let mut stores = stores();
         let Some(store) = stores.get_mut(&Some(file.to_path_buf())) else {

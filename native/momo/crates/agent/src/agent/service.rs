@@ -5,6 +5,7 @@
 //! [`crate::agent::backends::detect`] while guaranteeing deterministic ordering and strict secret
 //! redaction across every returned field.
 
+use crate::relock::Relock;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -338,11 +339,7 @@ impl AgentBackendService {
     /// and auth readiness. Uses the cached discovery snapshot if `detect_backends()` has run;
     /// otherwise probes registered adapters directly.
     pub async fn list_backends(&self) -> ListBackendsResponse {
-        let cached = self
-            .cached_discovery
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let cached = self.cached_discovery.relock().clone();
 
         let ids = self.registry.list_ids();
         let mut backends = Vec::with_capacity(ids.len());
@@ -409,10 +406,7 @@ impl AgentBackendService {
             backends.push(build_backend_summary(&*adapter, &installed));
         }
 
-        *self
-            .cached_discovery
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cache_map);
+        *self.cached_discovery.relock() = Some(cache_map);
 
         let available_count = backends.iter().filter(|b| b.available).count();
         DetectBackendsResponse {
@@ -538,11 +532,7 @@ impl AgentBackendService {
     }
 
     async fn current_discovery_snapshot(&self) -> Vec<InstalledBackend> {
-        let cached = self
-            .cached_discovery
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let cached = self.cached_discovery.relock().clone();
         if let Some(map) = cached {
             return map.into_values().collect();
         }

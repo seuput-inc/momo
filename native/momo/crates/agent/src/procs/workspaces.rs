@@ -9,6 +9,7 @@
 //! `phys_footprint` (`sys::footprint`), as the memory watch does; elsewhere the scan's resident bytes (Windows: the
 //! working set). Each read adds a point to the series (`memory/series.rs`) and answers the points kept.
 
+use crate::relock::Relock;
 pub use crate::stock::pty_registry::PtyUse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -573,7 +574,7 @@ fn remember(sample: &Counters, at: std::time::Instant) -> Option<(std::time::Ins
     use std::sync::{LazyLock, Mutex};
     static LAST: LazyLock<Mutex<Option<(std::time::Instant, Counters)>>> =
         LazyLock::new(Default::default);
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let mut last = LAST.relock();
     last.replace((at, sample.clone())).filter(|(then, _)| {
         (FIRST_SAMPLE..=STALE_SAMPLE).contains(&at.saturating_duration_since(*then))
     })

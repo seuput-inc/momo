@@ -19,6 +19,7 @@
 //! - Crash recovery: unexpected process exit evicts the dead server, fails pending RPC waiters,
 //!   notifies every attached lease, and lets the next turn acquire a fresh shared server and resume.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -204,10 +205,7 @@ impl AcpSharedServer {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        *self
-            .pid
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.pid.relock()
     }
 
     pub fn next_id(&self) -> u64 {
@@ -215,24 +213,17 @@ impl AcpSharedServer {
     }
 
     pub fn is_alive(&self) -> bool {
-        let lc = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lc = self.lifecycle.relock();
         !lc.dead
             && self
                 .stdin_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .relock()
                 .as_ref()
                 .is_some_and(|tx| !tx.is_closed())
     }
 
     fn try_add_lease(&self) -> bool {
-        let mut lc = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut lc = self.lifecycle.relock();
         if lc.dead || lc.draining {
             return false;
         }
@@ -242,17 +233,11 @@ impl AcpSharedServer {
     }
 
     fn active_leases(&self) -> usize {
-        self.lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_leases
+        self.lifecycle.relock().active_leases
     }
 
     fn mark_draining(&self) -> bool {
-        let mut lc = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut lc = self.lifecycle.relock();
         lc.draining = true;
         lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
         lc.active_leases == 0
@@ -260,19 +245,13 @@ impl AcpSharedServer {
 
     fn initiate_shutdown(&self) {
         let shutdown_tx = {
-            let mut lc = self
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lc = self.lifecycle.relock();
             lc.dead = true;
             lc.draining = true;
             lc.idle_epoch = lc.idle_epoch.wrapping_add(1);
             lc.shutdown_tx.take()
         };
-        self.stdin_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        self.stdin_tx.relock().take();
         if let Some(tx) = shutdown_tx {
             let _ = tx.send(());
         }
@@ -308,8 +287,7 @@ impl AcpSharedServer {
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
         let tx = self
             .stdin_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .clone()
             .ok_or_else(|| AgentError::Transport {
                 message: "agy acp stdin pipe closed".to_owned(),
@@ -327,25 +305,16 @@ impl AcpSharedServer {
             })
         })?;
         let (tx, rx) = oneshot::channel();
-        self.rpc_waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, tx);
+        self.rpc_waiters.relock().insert(id, tx);
         if let Err(err) = self.send_frame(frame) {
-            self.rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
+            self.rpc_waiters.relock().remove(&id);
             return Err(AcpRpcFailure::Agent(err));
         }
         Ok((id, rx))
     }
 
     pub fn remove_rpc_waiter(&self, id: u64) {
-        self.rpc_waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&id);
+        self.rpc_waiters.relock().remove(&id);
     }
 
     pub async fn rpc_call_timed(
@@ -370,19 +339,12 @@ impl AcpSharedServer {
     }
 
     fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<AcpLeaseEvent>>) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .leases
-            .insert(lease_id, queue);
+        self.routes.relock().leases.insert(lease_id, queue);
     }
 
     fn unregister_lease(&self, lease_id: u64) {
         let (queue, orphaned_perms) = {
-            let mut routes = self
-                .routes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut routes = self.routes.relock();
             routes
                 .by_session_id
                 .retain(|_, &mut owner| owner != lease_id);
@@ -411,39 +373,25 @@ impl AcpSharedServer {
 
     fn bind_session(&self, lease_id: u64, session_id: &str) {
         self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .by_session_id
             .insert(session_id.to_owned(), lease_id);
     }
 
     fn unbind_session(&self, lease_id: u64, session_id: &str) {
-        let mut routes = self
-            .routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut routes = self.routes.relock();
         if routes.by_session_id.get(session_id).copied() == Some(lease_id) {
             routes.by_session_id.remove(session_id);
         }
     }
 
     fn clear_perm_req(&self, key: &str) {
-        self.routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .by_perm_req
-            .remove(key);
+        self.routes.relock().by_perm_req.remove(key);
     }
 
     fn broadcast_stderr_warning(&self, warning: &str) {
-        let queues: Vec<Arc<LeaseQueue<AcpLeaseEvent>>> = self
-            .routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .leases
-            .values()
-            .cloned()
-            .collect();
+        let queues: Vec<Arc<LeaseQueue<AcpLeaseEvent>>> =
+            self.routes.relock().leases.values().cloned().collect();
         for queue in queues {
             let _ = queue.push_control_now(AcpLeaseEvent::StderrWarning(warning.to_owned()));
         }
@@ -481,10 +429,7 @@ impl AcpSharedServer {
             ProviderCliKind::Antigravity,
             &self.key.binary,
         )?;
-        *self
-            .pid
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = child.id();
+        *self.pid.relock() = child.id();
 
         let mut child_stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
             message: "agy acp child stdin pipe unavailable".to_owned(),
@@ -495,10 +440,7 @@ impl AcpSharedServer {
         let stderr_task = spawn_shared_agy_stderr(child.stderr.take(), Arc::downgrade(self));
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        *self
-            .stdin_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stdin_tx);
+        *self.stdin_tx.relock() = Some(stdin_tx);
 
         let writer_task = tokio::spawn(async move {
             while let Some(line) = stdin_rx.recv().await {
@@ -513,10 +455,7 @@ impl AcpSharedServer {
         });
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-        self.lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .shutdown_tx = Some(shutdown_tx);
+        self.lifecycle.relock().shutdown_tx = Some(shutdown_tx);
 
         let server = Arc::clone(self);
         tokio::spawn(async move {
@@ -554,19 +493,12 @@ impl AcpSharedServer {
             drop(_ephemeral_auth_guard);
 
             {
-                let mut lc = server
-                    .lifecycle
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut lc = server.lifecycle.relock();
                 lc.dead = true;
                 lc.draining = true;
                 lc.shutdown_tx = None;
             }
-            server
-                .stdin_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            server.stdin_tx.relock().take();
 
             if let Some(pool) = pool.upgrade() {
                 pool.evict_server(server.server_id);
@@ -593,8 +525,7 @@ impl AcpSharedServer {
 
             let waiters: Vec<AcpRpcWaiter> = server
                 .rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .relock()
                 .drain()
                 .map(|(_, w)| w)
                 .collect();
@@ -605,10 +536,7 @@ impl AcpSharedServer {
             }
 
             let queues: Vec<Arc<LeaseQueue<AcpLeaseEvent>>> = {
-                let mut routes = server
-                    .routes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut routes = server.routes.relock();
                 routes.by_session_id.clear();
                 routes.by_perm_req.clear();
                 routes.leases.drain().map(|(_, q)| q).collect()
@@ -673,11 +601,7 @@ impl AcpSharedServer {
             && let Some(id) = id_val
         {
             if let Some(num_id) = id.as_u64() {
-                let waiter = self
-                    .rpc_waiters
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&num_id);
+                let waiter = self.rpc_waiters.relock().remove(&num_id);
                 if let Some(waiter) = waiter {
                     let answer = match obj.get("error") {
                         Some(err) if !err.is_null() => {
@@ -708,10 +632,7 @@ impl AcpSharedServer {
                 let params_val = params.cloned().unwrap_or(Value::Null);
                 let req_key = acp_request_key(id);
                 let target = {
-                    let mut routes = self
-                        .routes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut routes = self.routes.relock();
                     let lease_id = resolve_acp_lease_id(&routes, session_id.as_deref());
                     if let Some(lid) = lease_id {
                         routes.by_perm_req.insert(
@@ -750,10 +671,7 @@ impl AcpSharedServer {
 
         // 3. Notification (e.g. `session/update`).
         let target = {
-            let routes = self
-                .routes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let routes = self.routes.relock();
             resolve_acp_lease_id(&routes, session_id.as_deref()).and_then(|lid| {
                 routes
                     .leases
@@ -958,11 +876,7 @@ impl AcpServerLease {
         if let Some(pool) = self.pool.upgrade() {
             pool.release_server_lease(&self.server)
         } else {
-            let mut lc = self
-                .server
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lc = self.server.lifecycle.relock();
             lc.active_leases = lc.active_leases.saturating_sub(1);
             let should_shutdown = lc.active_leases == 0;
             drop(lc);
@@ -1033,10 +947,7 @@ impl AcpSharedServerPool {
         key: AcpServerKey,
     ) -> Result<Arc<AcpServerLease>, AgentError> {
         let (server, is_creator) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             if let Some(existing) = state.active.get(&key).cloned() {
                 if existing.try_add_lease() {
                     (existing, false)
@@ -1121,10 +1032,7 @@ impl AcpSharedServerPool {
     fn release_server_lease(self: &Arc<Self>, server: &Arc<AcpSharedServer>) -> bool {
         let still_initializing = matches!(*server.init_rx.borrow(), AcpInitState::Pending);
         let (shut_down_now, idle_arm) = {
-            let mut lc = server
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lc = server.lifecycle.relock();
             lc.active_leases = lc.active_leases.saturating_sub(1);
             if lc.active_leases > 0 {
                 (false, None)
@@ -1154,10 +1062,7 @@ impl AcpSharedServerPool {
                     return;
                 };
                 let should_stop = {
-                    let mut lc = server
-                        .lifecycle
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut lc = server.lifecycle.relock();
                     if lc.active_leases == 0 && lc.idle_epoch == expected_epoch && !lc.dead {
                         lc.draining = true;
                         true
@@ -1178,10 +1083,7 @@ impl AcpSharedServerPool {
 
     pub fn drain_server(&self, server: &Arc<AcpSharedServer>) {
         let shut_down_now = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             if state
                 .active
                 .get(&server.key)
@@ -1209,10 +1111,7 @@ impl AcpSharedServerPool {
     /// Marks every active server bound to `account_id` as draining; idle ones shut down at once.
     pub fn drain_account(&self, account_id: &str) {
         let to_shutdown: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let matching_keys: Vec<AcpServerKey> = state
                 .active
                 .keys()
@@ -1240,10 +1139,7 @@ impl AcpSharedServerPool {
     /// `profile_dir` and returns their exit watches so re-authentication can await cleanup.
     fn evict_idle_for_profile(&self, profile_dir: &Path) -> Vec<watch::Receiver<bool>> {
         let to_shutdown: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let matching_keys: Vec<AcpServerKey> = state
                 .active
                 .keys()
@@ -1275,10 +1171,7 @@ impl AcpSharedServerPool {
     pub fn bump_revision_and_drain_all(&self) -> u64 {
         let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
         let to_shutdown: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let drained: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
             let mut immediate = Vec::new();
             for server in drained {
@@ -1297,20 +1190,14 @@ impl AcpSharedServerPool {
     }
 
     fn evict_server(&self, server_id: u64) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.state.relock();
         state.active.retain(|_, s| s.server_id() != server_id);
         state.draining.retain(|s| s.server_id() != server_id);
     }
 
     fn shutdown_all(&self) {
         let servers: Vec<Arc<AcpSharedServer>> = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.relock();
             let mut all: Vec<_> = state.active.drain().map(|(_, s)| s).collect();
             all.append(&mut state.draining);
             all
@@ -1323,10 +1210,7 @@ impl AcpSharedServerPool {
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)]
     pub fn stats(&self) -> (usize, usize) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self.state.relock();
         (state.active.len(), state.draining.len())
     }
 }

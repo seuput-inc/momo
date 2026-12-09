@@ -31,11 +31,12 @@ pub use momo_base::sessions::source;
 mod title;
 mod watch;
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -70,12 +71,6 @@ struct Index {
 }
 
 static INDEXES: LazyLock<Mutex<HashMap<String, Index>>> = LazyLock::new(Default::default);
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 pub fn register(registry: &mut Registry) {
     ipc::register(registry);
@@ -169,7 +164,7 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add_push("sessions.forgetText", |push| {
         if let Ok(change) = serde_json::from_str::<ChangedPaths>(push.params.get())
-            && let Some(index) = locked(&INDEXES).get_mut(&change.index)
+            && let Some(index) = INDEXES.relock().get_mut(&change.index)
         {
             for path in change.paths {
                 index.search.invalidate(Path::new(&path));
@@ -224,7 +219,7 @@ fn wsl_fault(e: std::io::Error) -> Fault {
 
 /// Called only after a durable change. Each watch owns its subscription; closing the index drops both.
 pub fn wsl_changed(session_dir: &Path) {
-    for (name, index) in locked(&INDEXES).iter() {
+    for (name, index) in INDEXES.relock().iter() {
         if let Some((root, events)) = &index.wsl
             && Some(root.as_path()) == session_dir.parent()
         {
@@ -248,7 +243,7 @@ fn watch(call: &Call) -> Result<Reply, Fault> {
         .wsl_profile
         .as_deref()
         .and_then(|profile| crate::wsl_copy::catalog::root(profile).ok());
-    let mut indexes = locked(&INDEXES);
+    let mut indexes = INDEXES.relock();
     let index = indexes.entry(params.index.clone()).or_default();
     index.wsl = wsl_root.map(|root| (root, call.events.clone()));
     index.native = params.profile.map(|profile| {
@@ -307,7 +302,7 @@ fn watch(call: &Call) -> Result<Reply, Fault> {
             Report::Changed(settled) => {
                 // A file that went takes its flag with it: another session may be written at that path.
                 let gone = settled.iter().filter(|entry| entry.gone);
-                let mut flags = locked(&legacy);
+                let mut flags = legacy.relock();
                 for entry in gone {
                     flags.remove(folder.join(&entry.name).to_string_lossy().as_ref());
                 }
@@ -334,7 +329,7 @@ struct CloseParams {
 /// Stops the index's watch and forgets what was read for it.
 fn close(call: &Call) -> Result<Reply, Fault> {
     let params: CloseParams = call.params()?;
-    locked(&INDEXES).remove(&params.index);
+    INDEXES.relock().remove(&params.index);
     Reply::json(&Done {})
 }
 
@@ -382,7 +377,8 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
     let mut rows = params.rows;
     let kept = rules::first_of_each_id(rows.iter().map(|row| row.id.as_str()));
     let flags = Arc::clone(
-        &locked(&INDEXES)
+        &INDEXES
+            .relock()
             .entry(params.index.clone())
             .or_default()
             .legacy,
@@ -390,7 +386,7 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
     let mut listed: Vec<ListedRow> = Vec::with_capacity(kept.len());
     let mut unread = Vec::new();
     {
-        let known = locked(&flags);
+        let known = flags.relock();
         for row in kept {
             let entry = &rows[row];
             let owner = bots
@@ -421,7 +417,7 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
             .collect();
         read_flags(&paths)
     };
-    let mut known = locked(&flags);
+    let mut known = flags.relock();
     for (at, chat) in unread.into_iter().zip(read) {
         // No header read (unreadable, or not written yet): asked again next time.
         let Some(chat) = chat else { continue };
@@ -451,7 +447,7 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
         .map(|entry| std::mem::take(&mut rows[entry.row].path))
         .collect();
     // The index might have closed while a large list's headers were read.
-    if let Some(index) = locked(&INDEXES).get_mut(&params.index)
+    if let Some(index) = INDEXES.relock().get_mut(&params.index)
         && Arc::ptr_eq(&index.legacy, &flags)
     {
         index.searchable = Some((params.root, paths));
@@ -475,7 +471,7 @@ struct SearchParams {
 async fn search(call: Call) -> Result<Reply, Fault> {
     let mut params: SearchParams = call.params()?;
     let (cache, root) = {
-        let indexes = locked(&INDEXES);
+        let indexes = INDEXES.relock();
         let Some(Index {
             search,
             searchable: Some((root, allowed)),
@@ -748,7 +744,7 @@ mod tests {
             .expect("the server ends with its input while a watch still runs")
             .unwrap()
             .unwrap();
-        locked(&INDEXES).remove("unit-wire");
+        INDEXES.relock().remove("unit-wire");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

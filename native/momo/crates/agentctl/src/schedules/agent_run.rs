@@ -1,4 +1,5 @@
 //! A fresh CLI or Direct API scheduled turn. Account credentials stay inside the registered adapter.
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -36,7 +37,7 @@ struct Params {
 }
 
 pub(super) fn stop(run: &str) -> bool {
-    super::locked(&RUNS).remove(run).is_some()
+    RUNS.relock().remove(run).is_some()
 }
 
 fn refused(message: impl ToString) -> Fault {
@@ -110,7 +111,7 @@ pub(super) async fn launch(call: &Call) -> Result<Reply, Fault> {
         let _ = writeln!(log, "$ momo schedule {}\n# {}\n", p.backend, p.cwd);
     }
     let (cancel, cancelled) = oneshot::channel();
-    super::locked(&RUNS).insert(p.run.clone(), cancel);
+    RUNS.relock().insert(p.run.clone(), cancel);
     let events = call.events.clone();
     tokio::spawn(async move {
         let mut facts = RunFacts::default();

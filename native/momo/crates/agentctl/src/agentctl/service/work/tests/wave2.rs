@@ -3,6 +3,7 @@
 //! wait across a restart.
 
 use super::*;
+use crate::relock::Relock;
 
 type Receiver = Arc<Mutex<Option<AgentControl>>>;
 
@@ -486,9 +487,9 @@ async fn cancelling_a_sleeping_worker_reassigns_on_the_first_request_using_its_s
     let tag = crate::hex(&[115; 16]);
     let (control, asked, id) = prior_worker(&root, Some(&tag)).await;
     // Normal host setup registers the journal owner before opening a lane. Do the same for this test port.
-    use crate::agentctl::service::{INSTANCES, lock};
+    use crate::agentctl::service::INSTANCES;
     let port = control.host.port().id();
-    lock(&INSTANCES).insert(port, control.clone());
+    INSTANCES.relock().insert(port, control.clone());
     crate::sidecar::tests::with_sleeping_item_worker(
         &root.0.join("items.json"),
         None,
@@ -518,13 +519,13 @@ async fn cancelling_a_sleeping_worker_reassigns_on_the_first_request_using_its_s
         },
     )
     .await;
-    lock(&INSTANCES).remove(&port);
+    INSTANCES.relock().remove(&port);
     control.host.port().close();
 }
 
 #[tokio::test]
 async fn restarted_native_worker_with_new_tab_and_tag_releases_the_persisted_generation() {
-    use crate::agentctl::service::{INSTANCES, lock};
+    use crate::agentctl::service::INSTANCES;
     let root = Scratch::new();
     let saved = crate::hex(&[119; 16]);
     let current = crate::hex(&[120; 16]);
@@ -556,7 +557,7 @@ async fn restarted_native_worker_with_new_tab_and_tag_releases_the_persisted_gen
     );
     *receiver.lock().unwrap() = Some(control.clone());
     let port = control.host.port().id();
-    lock(&INSTANCES).insert(port, control.clone());
+    INSTANCES.relock().insert(port, control.clone());
     crate::sidecar::tests::with_sleeping_item_worker(
         &root.0.join("items.json"),
         Some((session, &current)),
@@ -587,7 +588,7 @@ async fn restarted_native_worker_with_new_tab_and_tag_releases_the_persisted_gen
         },
     )
     .await;
-    lock(&INSTANCES).remove(&port);
+    INSTANCES.relock().remove(&port);
     control.host.port().close();
 }
 
@@ -954,7 +955,7 @@ async fn direct_api_parent_dispatches_one_managed_item_open_from_its_own_convers
         AgentAdapter, AgentEvent, ApprovalMode, DirectApiAdapter, DirectApiProvider,
         NoopToolExecutor, SessionSpec, TurnInput,
     };
-    use crate::agentctl::service::{INSTANCES, lock};
+    use crate::agentctl::service::INSTANCES;
     let root = Scratch::new();
     let receiver = Receiver::default();
     let (control, asked, bot) = ada(
@@ -999,7 +1000,7 @@ async fn direct_api_parent_dispatches_one_managed_item_open_from_its_own_convers
         "name":"momo_session_open","description":"Open a worker","parameters":{"type":"object"}
     })).unwrap()])
         .unwrap();
-    lock(&INSTANCES).insert(port, control.clone());
+    INSTANCES.relock().insert(port, control.clone());
     let mut events = session.take_events().unwrap();
     adapter
         .send_turn(&session, TurnInput::text("Open item #1"))
@@ -1010,7 +1011,7 @@ async fn direct_api_parent_dispatches_one_managed_item_open_from_its_own_convers
         finished_turn(&mut events),
     )
     .await;
-    lock(&INSTANCES).remove(&port);
+    INSTANCES.relock().remove(&port);
     receiver.lock().unwrap().take();
     let events = result.unwrap();
     assert!(

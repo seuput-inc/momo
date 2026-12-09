@@ -13,9 +13,9 @@
 //! 3. **Proactive Idle Window**: hibernates quiet hidden tabs past `proactiveQuietMs` even while
 //!    RAM is plentiful, preventing unbounded background sidecar accumulation across long workdays.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -760,15 +760,7 @@ static ENGINE: LazyLock<Mutex<HibernateEngine>> =
     LazyLock::new(|| Mutex::new(HibernateEngine::default()));
 
 fn engine() -> MutexGuard<'static, HibernateEngine> {
-    ENGINE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    ENGINE.relock()
 }
 
 #[derive(Deserialize)]
@@ -862,7 +854,7 @@ pub(super) fn register(registry: &mut Registry) {
                         session_path,
                         cwd,
                         label,
-                        hibernated_at_ms: hibernated_at_ms.unwrap_or_else(now_epoch_ms),
+                        hibernated_at_ms: hibernated_at_ms.unwrap_or_else(crate::clock::wall_ms),
                         freed_bytes,
                         reason,
                         backend,
@@ -872,7 +864,8 @@ pub(super) fn register(registry: &mut Registry) {
                     Reply::json(&meta)
                 }
                 MarkParams::Woken { tab_id, now_ms } => {
-                    let prev = guard.mark_woken(&tab_id, now_ms.unwrap_or_else(now_epoch_ms));
+                    let prev =
+                        guard.mark_woken(&tab_id, now_ms.unwrap_or_else(crate::clock::wall_ms));
                     Reply::json(&prev)
                 }
                 MarkParams::Forget { tab_id } => {
@@ -919,7 +912,7 @@ async fn evaluate_rpc(call: Call) -> Result<Reply, Fault> {
                 .unwrap_or_default();
         }
     }
-    let now_ms = params.now_ms.unwrap_or_else(now_epoch_ms);
+    let now_ms = params.now_ms.unwrap_or_else(crate::clock::wall_ms);
     let pass = engine().evaluate(now_ms, reading.as_ref(), &params.tabs, &sample);
     Reply::json(&pass)
 }
