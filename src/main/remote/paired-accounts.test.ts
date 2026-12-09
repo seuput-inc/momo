@@ -11,8 +11,8 @@ import {
 } from "../../shared/account-channels";
 import { createOmpApi } from "../../shared/omp-api";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { USAGE_HISTORY, USAGE_OVERVIEW, USAGE_REFRESH } from "../../shared/usage-overview";
 import { AccountsCoreBridge } from "../accounts-bridge";
-import { CorePort } from "../core/ports";
 import { CoreProcess, core } from "../core/process";
 import { setOmpAccountSwitchHandler } from "../local/settings";
 import { nativeBinPath } from "../native-bin";
@@ -57,7 +57,6 @@ describe("paired account settings", () => {
 			host = core();
 		const bridge = new AccountsCoreBridge(join(dir, "host"));
 		let lane: SidecarManager | undefined;
-		let port: CorePort | undefined;
 		const endpoint = createServer((_req, res) => {
 			res.setHeader("Content-Type", "application/json");
 			res.end(
@@ -84,15 +83,10 @@ describe("paired account settings", () => {
 						? lane?.rpcClient?.command(raw.command)
 						: null,
 			);
-			port = new CorePort(
-				{ accounts: (call: { arg: unknown }) => a.devices.pairedAccounts(call.arg) },
-				undefined,
-				local,
-			);
-			await local.call("remote.ipcPort", { port: port.id });
+			// `remote:accounts` is the core's own (`devices/host_call.rs`): it asks the core holding device A's link to the host.
 			const api = createOmpApi({
 				async invoke<T>(channel: string, ...args: unknown[]) {
-					const { result } = await local.call<{ value: T }>("ipc.call", {
+					const { result } = await host.call<{ value: T }>("ipc.call", {
 						caller: { key: "w1", window: 1 },
 						channel,
 						dir: "invoke",
@@ -104,7 +98,7 @@ describe("paired account settings", () => {
 				on: () => () => {},
 			}).accountTarget!(hostId);
 			await expect(
-				local.call("ipc.call", {
+				host.call("ipc.call", {
 					caller: { key: "c1", connId: "1", deviceId: "phone" },
 					channel: REMOTE_ACCOUNTS,
 					dir: "invoke",
@@ -248,12 +242,28 @@ describe("paired account settings", () => {
 			setOmpAccountSwitchHandler(undefined);
 			endpoint.closeAllConnections();
 			await new Promise<void>(resolve => endpoint.close(() => resolve()));
-			port?.close();
 			await rig.dispose();
 			await Promise.all([local.stop(), host.stop()]);
 			await rm(dir, { recursive: true, force: true });
 		}
 	}, 30_000);
+	it("lets the core send a paired computer the same account channels as pairedAccountRequest", async () => {
+		const source = await readFile(
+			join(__dirname, "../../../native/momo/crates/remote/src/remote/devices/host_call.rs"),
+			"utf8",
+		);
+		const list = /PAIRED_ACCOUNT_CHANNELS: &\[&str\] = &\[([^\]]*)\]/.exec(source)?.[1] ?? "";
+		const rust = [...list.matchAll(/"([^"]+)"/g)].map(m => m[1]!);
+		const allowed = [USAGE_OVERVIEW, USAGE_HISTORY, USAGE_REFRESH, ...ACCOUNT_IPC_CHANNELS].filter(channel => {
+			try {
+				pairedAccountRequest({ channel, args: [] });
+				return true;
+			} catch {
+				return false;
+			}
+		});
+		expect(rust.sort()).toEqual(allowed.sort());
+	});
 	it("refuses non-account operations and attempts to redirect a stored secret", () => {
 		for (const channel of ["accounts.resolveSession", "tabs:set-selection", "shell:open-external", ACCOUNTS_UPDATE])
 			expect(() => pairedAccountRequest({ channel, args: [{ customBaseUrl: "https://example.test" }] })).toThrow();

@@ -12,6 +12,7 @@
 
 pub mod client;
 pub mod gate;
+pub mod host_call;
 mod order;
 pub mod tab;
 pub mod tabs;
@@ -126,6 +127,9 @@ pub struct Devices {
     hosts: Arc<Mutex<Store>>,
     order: Mutex<order::Order>,
     order_write: tokio::sync::Mutex<()>,
+    /// The codes `isIpcErrorCode` knows (`IPC_ERROR_CODES`, ipc-error-codes.ts), handed in by main: a host's failure
+    /// with one of them reaches a window with its code (`host_call`).
+    known_codes: Arc<HashSet<String>>,
     inner: Mutex<Inner>,
     /// One rebind, migration and scan pass at a time; a call during one waits for it (false: none running).
     binding: Pass,
@@ -1091,6 +1095,8 @@ struct OpenParams {
     migrated_at: Option<f64>,
     #[serde(default)]
     order_rows: Value,
+    #[serde(default)]
+    known_codes: Vec<String>,
 }
 
 async fn open(call: Call) -> Result<Reply, Fault> {
@@ -1115,6 +1121,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         hosts: store::open(&params.user_data, Kind::Hosts),
         order: Mutex::new(order),
         order_write: tokio::sync::Mutex::const_new(()),
+        known_codes: Arc::new(params.known_codes.into_iter().collect()),
         inner: Mutex::new(Inner {
             name: params.name,
             loopback: params.loopback,
