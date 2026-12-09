@@ -4475,7 +4475,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// ========================================================================
 	// Remote devices — this computer as a host, and the hosts it is paired with.
 	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
-	// and `remote:accounts` are answered there on the host's link, the rest ask main here.
+	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
+	// (`devices/naming.rs`, answered with `getState` here), the rest ask main here.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -4488,12 +4489,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		getState: () => remoteDevices.state(),
 		setDeviceSectionOrder: (call: RemotePortCall) => remoteDevices.setDeviceSectionOrder(argOf(call)),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
-		setDeviceName: (call: RemotePortCall) => remoteDevices.setDeviceName(argOf(call)),
 		revokePeer: (call: RemotePortCall) => remoteDevices.revokePeer(argOf(call)),
 		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
 		setPeerLimits: (call: RemotePortCall) => remoteDevices.setPeerLimits(argOf(call)),
-		renameHost: (call: RemotePortCall) => remoteDevices.renameHost(argOf(call)),
-		renamePeer: (call: RemotePortCall) => remoteDevices.renamePeer(argOf(call)),
 		watchTailnet: (call: RemotePortCall) => {
 			const id = typeof call.window === "number" ? call.window : 0;
 			const on = argOf(call);
@@ -4514,7 +4512,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		connect: (call: RemotePortCall) => remoteDevices.connect(argOf(call)),
 		tailscaleAction: (call: RemotePortCall) => remoteDevices.tailscaleAction(argOf(call)),
-		dismissForgotten: () => remoteDevices.dismissForgotten(),
 		removeHost: (call: RemotePortCall) => remoteDevices.removeHost(argOf(call)),
 	});
 
