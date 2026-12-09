@@ -28,71 +28,38 @@ use serde_json::Value;
 
 use crate::server::{Fault, Registry, Reply};
 
+/// Methods whose work runs whole on the blocking pool (`blocking`).
+macro_rules! on_disk {
+    ($registry:expr, $($name:literal => |$call:ident| $work:expr),+ $(,)?) => {
+        $($registry.add($name, |$call| Box::pin(blocking(move || $work)));)+
+    };
+}
+
 pub fn register(registry: &mut Registry) {
-    registry.add("fs.offerPickedBotPackage", |call| {
-        Box::pin(blocking(move || bot_package_pick::native(call)))
-    });
-    registry.add("fs.agentFile", |call| {
-        Box::pin(blocking(move || agent_files::run(call)))
-    });
-    registry.add("fs.initialCwd", |call| {
-        Box::pin(blocking(move || launch::initial_cwd(call.params()?)))
-    });
-    registry.add("fs.defaultWorkspace", |call| {
-        Box::pin(blocking(move || launch::workspace(call.params()?)))
-    });
-    registry.add("fs.isLauncherPath", |call| {
-        Box::pin(blocking(move || launcher_path::classify(call.params()?)))
-    });
-    registry.add("fs.list", |call| {
-        Box::pin(blocking(move || list::list(&call.params()?)))
-    });
-    registry.add("fs.listDirs", |call| {
-        Box::pin(blocking(move || list::list_dirs(&call.params()?)))
-    });
-    registry.add("fs.readText", |call| {
-        Box::pin(blocking(move || read::read_text(&call.params()?)))
-    });
-    registry.add("fs.readBinary", |call| {
-        Box::pin(blocking(move || read::read_binary(&call.params()?)))
-    });
-    registry.add("fs.readRange", |call| {
-        Box::pin(blocking(move || read::read_range(&call.params()?)))
-    });
-    registry.add("fs.readImage", |call| {
-        Box::pin(blocking(move || read::read_image(&call.params()?)))
-    });
-    registry.add("fs.resolveMedia", |call| {
-        Box::pin(blocking(move || read::resolve_media(&call.params()?)))
-    });
-    registry.add("fs.stat", |call| {
-        Box::pin(blocking(move || read::stat(&call.params()?)))
-    });
-    registry.add("fs.directory", |call| {
-        Box::pin(blocking(move || read::directory(&call.params()?)))
-    });
-    registry.add("fs.mutate", |call| {
-        Box::pin(blocking(move || mutate::mutate(call)))
-    });
-    registry.add("fs.formatInspect", |call| {
-        Box::pin(blocking(move || format::inspect(call)))
-    });
-    registry.add("fs.formatTrust", |call| {
-        Box::pin(blocking(move || format::trust(call)))
-    });
+    on_disk!(registry,
+        "fs.offerPickedBotPackage" => |call| bot_package_pick::native(call),
+        "fs.agentFile" => |call| agent_files::run(call),
+        "fs.initialCwd" => |call| launch::initial_cwd(call.params()?),
+        "fs.defaultWorkspace" => |call| launch::workspace(call.params()?),
+        "fs.isLauncherPath" => |call| launcher_path::classify(call.params()?),
+        "fs.list" => |call| list::list(&call.params()?),
+        "fs.listDirs" => |call| list::list_dirs(&call.params()?),
+        "fs.readText" => |call| read::read_text(&call.params()?),
+        "fs.readBinary" => |call| read::read_binary(&call.params()?),
+        "fs.readRange" => |call| read::read_range(&call.params()?),
+        "fs.readImage" => |call| read::read_image(&call.params()?),
+        "fs.resolveMedia" => |call| read::resolve_media(&call.params()?),
+        "fs.stat" => |call| read::stat(&call.params()?),
+        "fs.directory" => |call| read::directory(&call.params()?),
+        "fs.mutate" => |call| mutate::mutate(call),
+        "fs.formatInspect" => |call| format::inspect(call),
+        "fs.formatTrust" => |call| format::trust(call),
+        "editor.prepare" => |call| editor::prepare(call),
+        "editor.finish" => |call| editor::finish(call),
+        "fs.saveCopy" => |call| save_copy::save(call.params()?),
+        "fs.sidebarFolder" => |call| sidebar::folder(call.params()?),
+    );
     registry.add("fs.formatRun", |call| Box::pin(format::run(call)));
-    registry.add("editor.prepare", |call| {
-        Box::pin(blocking(move || editor::prepare(call)))
-    });
-    registry.add("editor.finish", |call| {
-        Box::pin(blocking(move || editor::finish(call)))
-    });
-    registry.add("fs.saveCopy", |call| {
-        Box::pin(blocking(move || save_copy::save(call.params()?)))
-    });
-    registry.add("fs.sidebarFolder", |call| {
-        Box::pin(blocking(move || sidebar::folder(call.params()?)))
-    });
     ipc::register(registry);
 }
 
@@ -100,9 +67,7 @@ pub fn register(registry: &mut Registry) {
 async fn blocking(
     work: impl FnOnce() -> Result<Reply, Fault> + Send + 'static,
 ) -> Result<Reply, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The file system call panicked"))?
+    crate::server::on_pool(work, "The file system call panicked").await?
 }
 
 /// `clampInt`: a finite number floored into `[min, max]`; anything else (absent, not a number) is `fallback`.

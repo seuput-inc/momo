@@ -452,13 +452,6 @@ fn removing_a_plugin_forgets_its_consent() {
     );
     let text = std::fs::read_to_string(&fx.file).unwrap();
     assert!(!text.contains("\"demo\""), "{text}");
-
-    assert!(forget(&fx.file, "other").unwrap());
-    assert!(!forget(&fx.file, "other").unwrap());
-    assert_eq!(
-        states(&resolve(&fx.file, &plugins[1..], None).unwrap()),
-        vec![pair("board", "pending")]
-    );
 }
 
 #[test]

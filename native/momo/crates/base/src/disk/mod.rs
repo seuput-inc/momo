@@ -36,7 +36,7 @@ mod temp_sweep;
 pub mod tree;
 mod usage;
 
-use crate::handle;
+use crate::{handle, with_git};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -171,21 +171,10 @@ pub fn register(registry: &mut Registry) {
     registry.add("disk.processFolders", |call| {
         Box::pin(async move { Reply::json(&facts::process_folders(&call.scope).await?) })
     });
-    handle!(registry, "disk.worktreeFiles", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&facts::files(&git, &worktree).await?)
-    });
-    handle!(registry, "disk.inProgress", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&facts::in_progress(&git, &worktree).await?)
-    });
-    handle!(registry, "disk.head", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&facts::head(&git, &worktree).await?)
-    });
+    with_git!(registry, "disk.worktreeFiles", WorktreeParams { git, worktree }
+        => facts::files(&git, &worktree));
+    with_git!(registry, "disk.inProgress", WorktreeParams { git, worktree }
+        => facts::in_progress(&git, &worktree));
     handle!(registry, "disk.lastActivity", |call| async move {
         let ActivityParams {
             git,
@@ -256,11 +245,8 @@ pub fn register(registry: &mut Registry) {
         let scope = call.scope;
         Reply::json(&blocking(move || scratch::sweep(&dir, &sessions, &scope)).await??)
     });
-    handle!(registry, "disk.restoreCheckout", |call| async move {
-        let CheckoutParams { git, record } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&saved::checkout(&git, record).await?)
-    });
+    with_git!(registry, "disk.restoreCheckout", CheckoutParams { git, record }
+        => saved::checkout(&git, record));
     handle!(registry, "disk.carePort", |call| async move {
         let CarePortParams { port } = call.params()?;
         let opened = Port::open(&call.events, port, Value::Null)?;

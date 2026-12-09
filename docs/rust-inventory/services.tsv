@@ -162,7 +162,7 @@ src/main/local/git/github.ts	port	gh.github executes the validated request. The 
 src/main/local/git/gitlab.ts	native-client	glab.request runs every glab of Agents › GitHub › GitLab in the core; main validates what the page sent with the shared project and host patterns and hands over how glab runs (glabRunner), as github.ts does.
 src/main/local/git/nested.ts	native-client	Forwards get_nested_repos to git.nestedRepos, whose bounded walk runs in the core.
 src/main/local/git/origin.test.ts	exception	Tests project identity and worktree classification for ordinary, Autopilot and agent checkouts.
-src/main/local/git/origin.ts	native-client	project-origin:get routes directly tauri-shell -> momo-core via H(c) (crates/base/src/git/project.rs). git.cachedProjectOrigin checks folder presence and the native cache before the host resolves git; git.projectOrigin coalesces misses and canonicalizes the checkout; only shared page naming and the uncached git.originFacts client remain.
+src/main/local/git/origin.ts	native-client	project-origin:get routes directly tauri-shell -> momo-core via H(c) (crates/base/src/git/project.rs). git.cachedProjectOrigin checks folder presence and the native cache before the host resolves git; git.projectOrigin coalesces misses and canonicalizes the checkout; only shared page naming remains.
 src/main/local/git/parse.test.ts	exception	Tests path containment, ref validity and worktree slug generation.
 src/main/local/git/parse.ts	port	Host callers synchronously validate refs, test containment and derive a worktree slug. None reads the filesystem or invokes Git (§1.3a,b).
 src/main/local/git/pr-create-stock.test.ts	exception	Compares the gh pr create arguments and resulting PR number with stock behavior.
