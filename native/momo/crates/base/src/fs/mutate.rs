@@ -4,6 +4,7 @@
 //! overwritten; a write whose file changed since the editor loaded it is `changed_on_disk` unless forced. A move
 //! answers each entry on its own, so the panel's undo moves back exactly the entries that moved (F02).
 
+use crate::relock::Relock;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
 
@@ -351,18 +352,14 @@ fn record_save(from: String, new: String) {
     if from.ends_with(UNKNOWN_BIRTH) || new.ends_with(UNKNOWN_BIRTH) || from == new {
         return;
     }
-    let mut saved_from = SAVED_FROM
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut saved_from = SAVED_FROM.relock();
     let root = saved_from.remove(&from).unwrap_or(from);
     saved_from.insert(new, root);
 }
 
 /// The identity the entry whose identity is now `id` had when it was first saved; itself when it was never saved.
 fn root_of(id: String) -> String {
-    let saved_from = SAVED_FROM
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let saved_from = SAVED_FROM.relock();
     saved_from.get(&id).cloned().unwrap_or(id)
 }
 
@@ -523,12 +520,10 @@ fn write_file(
         move |error: std::io::Error| fs_fault(NodeError::new(&error, op, Some(&spelled)))
     };
     let lock = {
-        let mut writing = WRITING
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut writing = WRITING.relock();
         writing.entry(real.to_path_buf()).or_default().clone()
     };
-    let held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let held = lock.relock();
     let result = (|| {
         // A folder is no file to save, before anything opens it as one (defect 26).
         let before = std::fs::metadata(real).map_err(io("stat"))?;
@@ -637,9 +632,7 @@ fn write_file(
         written.map(|mtime| (mtime, crate::sha256_hex(content)))
     })();
     drop(held);
-    let mut writing = WRITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut writing = WRITING.relock();
     if Arc::strong_count(&lock) <= 2 {
         writing.remove(real);
     }

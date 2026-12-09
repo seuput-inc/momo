@@ -44,11 +44,12 @@ mod shells;
 mod terminal;
 
 use momo_base::handle;
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -84,15 +85,9 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "stock.launched", |call| async move {
         tokio::task::spawn_blocking(move || launched(&call))
             .await
-            .map_err(|err| Fault::new("internal", err.to_string()))?
+            .map_err(Fault::internal)?
     });
     registry.add("stock.stop", |call| Box::pin(stop(call)));
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -354,7 +349,7 @@ fn place(call: &mut Call) -> Result<Placed, Fault> {
     let (reply, answer) = oneshot::channel();
     let inbox = {
         // Sent under the table's lock, so a stop that takes the lane out never leaves a request behind it.
-        let mut lanes = locked(&LANES);
+        let mut lanes = LANES.relock();
         let entry = lanes
             .entry((host.clone(), worker))
             .or_insert_with(|| Entry {
@@ -404,7 +399,7 @@ fn viewer_seen(call: Call) -> crate::server::Answer {
     if ids.iter().any(|id| !id.get().starts_with('"')) {
         return at_once(Err(Fault::new("invalid_params", "Expected terminal ids")));
     }
-    let lanes = locked(&LANES);
+    let lanes = LANES.relock();
     let Some(entry) = lanes.get(&(host, Worker::Terminals)) else {
         return at_once(Reply::json(&vec!["free"; ids.len()]));
     };
@@ -476,7 +471,7 @@ fn launched(call: &Call) -> Result<Reply, Fault> {
         )),
     };
     // A lane that was stopped since it asked has nobody left to tell.
-    if let Some(entry) = locked(&LANES).get(&(host, worker)) {
+    if let Some(entry) = LANES.relock().get(&(host, worker)) {
         let _ = entry.inbox.send(Msg::Launched { launch, how });
     }
     Reply::json(&Done {})
@@ -497,7 +492,7 @@ pub async fn close_all(events: &Events) {
 /// Takes the chosen lanes out of the table, stops each and waits, at most `wait`, for their workers to exit.
 async fn end_lanes(chosen: impl Fn(&(String, Worker), &Entry) -> bool, wait: Duration) {
     let stopping: Vec<_> = {
-        let mut lanes = locked(&LANES);
+        let mut lanes = LANES.relock();
         let keys: Vec<_> = lanes
             .iter()
             .filter(|(key, entry)| chosen(key, entry))
@@ -878,7 +873,7 @@ impl Lane {
         let stdout = stdout.into_owned_fd().map(std::fs::File::from);
         #[cfg(windows)]
         let stdout = stdout.into_owned_handle().map(std::fs::File::from);
-        let stdout = stdout.map_err(|error| Fault::new("internal", error.to_string()))?;
+        let stdout = stdout.map_err(Fault::internal)?;
         self.generations += 1;
         let generation = self.generations;
         let (lines, written) = mpsc::unbounded_channel();
@@ -1126,15 +1121,14 @@ pub async fn request_in_process(
     timeout: Duration,
 ) -> Result<serde_json::Value, Fault> {
     // `Value`'s compact JSON never holds a raw line break, which a worker would read as two requests.
-    let text =
-        serde_json::to_vec(params).map_err(|error| Fault::new("internal", error.to_string()))?;
+    let text = serde_json::to_vec(params).map_err(Fault::internal)?;
     let worker = Worker::of(method);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let input = Input::new(id, method, Some(text))?;
     let (reply, answer) = oneshot::channel();
     let inbox = {
         // Sent under the table's lock, so a stop that takes the lane out never leaves a request behind it.
-        let mut lanes = locked(&LANES);
+        let mut lanes = LANES.relock();
         let entry = lanes
             .entry((host.to_owned(), worker))
             .or_insert_with(|| Entry {

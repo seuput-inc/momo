@@ -299,13 +299,13 @@ where
     let _turn = folder.turn(key).await;
     let path = file(dir, "j", key);
     let from_byte = RawValue::from_string(crate::remote::events::js::stringify(from_byte))
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        .map_err(Fault::internal)?;
     let merge = read_journal_with(&folder, path, from_byte, limit, |asked| async move {
         let tail = asked.known_tail.as_deref().map(raw_value);
         let data = fetch(raw_value(&asked.from_byte), tail).await?;
         data.map(|data| {
             RawValue::from_string(crate::remote::events::js::stringify(&data))
-                .map_err(|error| Fault::new("internal", error.to_string()))
+                .map_err(Fault::internal)
         })
         .transpose()
     })

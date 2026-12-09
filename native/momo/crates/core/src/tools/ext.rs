@@ -229,7 +229,7 @@ impl Default for Deps {
                     let params = serde_json::from_value(json!({
                         "kind": "mcp", "command": command, "binary": binary, "commands": commands,
                     }))
-                    .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+                    .map_err(Fault::invalid_params)?;
                     Ok(off_hub_async(move || crate::ext::running::update_running(params)).await)
                 })
             }),
@@ -480,7 +480,7 @@ async fn environment(tools: &Tools) -> Result<Environment, Fault> {
 }
 
 fn invalid(error: serde_json::Error) -> Fault {
-    Fault::new("invalid_params", error.to_string())
+    Fault::invalid_params(error)
 }
 
 fn seed_records(

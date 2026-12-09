@@ -22,6 +22,7 @@ pub mod slim;
 #[cfg(test)]
 mod tests;
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -200,9 +201,7 @@ static STREAMS: LazyLock<Mutex<HashMap<u64, Stream>>> = LazyLock::new(Mutex::def
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn streams() -> std::sync::MutexGuard<'static, HashMap<u64, Stream>> {
-    STREAMS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STREAMS.relock()
 }
 
 pub fn register(registry: &mut Registry) {

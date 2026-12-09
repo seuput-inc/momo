@@ -25,13 +25,14 @@ mod rules;
 mod store;
 
 use momo_base::handle;
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -53,12 +54,6 @@ use crate::server::{Call, Events, Fault, Registry, Reply, Scope};
 const MAX_OUTPUT: usize = 1024 * 1024;
 /// The longest answer to a question, in UTF-16 units.
 const ANSWER_UNITS: usize = 4000;
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// `bytes` bytes from the system's random generator in hex, as node's `randomBytes(n).toString("hex")`: a token, a
 /// question's id, a socket's name.
@@ -89,7 +84,7 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "ssh.toolsPort", |call| async move {
         let ToolsPortParams { port } = params(&call)?;
         let opened = Port::open(&call.events, port, serde_json::Value::Null)?;
-        if let Some(prev) = locked(&TOOLS_PORT).replace(opened) {
+        if let Some(prev) = TOOLS_PORT.relock().replace(opened) {
             prev.close();
         }
         Reply::json(&Done {})
@@ -108,7 +103,7 @@ async fn ask_tools(
     method: &str,
     args: serde_json::Value,
 ) -> Result<Option<serde_json::Value>, Fault> {
-    let port = locked(&TOOLS_PORT).clone();
+    let port = TOOLS_PORT.relock().clone();
     let Some(port) = port else {
         return Err(Fault::new(
             "ssh_tools_unavailable",
@@ -216,7 +211,7 @@ fn write_config(dir: &str, home: &str) -> Result<Config, Fault> {
         known_hosts: joined(dir, &["known_hosts"]),
     };
     let text = rules::config_text(&config.known_hosts, &joined(home, &[".ssh", "config"]))?;
-    let _one_writer = locked(&WRITING);
+    let _one_writer = WRITING.relock();
     make_dir(dir)?;
     if std::fs::read(&config.file).is_ok_and(|written| written == text.as_bytes()) {
         return Ok(config);
@@ -265,7 +260,7 @@ fn closed_fault() -> Fault {
 
 /// The service `name`, opened by its first run.
 fn service(name: &str, events: &Events) -> Result<Arc<Service>, Fault> {
-    let mut services = locked(&SERVICES);
+    let mut services = SERVICES.relock();
     if services.closed.contains(name) {
         return Err(closed_fault());
     }
@@ -284,7 +279,7 @@ fn service(name: &str, events: &Events) -> Result<Arc<Service>, Fault> {
 /// Ends everything of the service `name` for good: its runs, its waiting questions, its listener.
 fn end(name: &str) {
     let service = {
-        let mut services = locked(&SERVICES);
+        let mut services = SERVICES.relock();
         services.closed.insert(name.to_owned());
         let removed = services.open.remove(name);
         if services.active.as_deref() == Some(name) {
@@ -294,10 +289,10 @@ fn end(name: &str) {
     };
     let Some(service) = service else { return };
     service.closed.store(true, Ordering::SeqCst);
-    for stop in locked(&service.runs).values() {
+    for stop in service.runs.relock().values() {
         stop.notify_one();
     }
-    if let Some(askpass) = locked(&service.askpass).take() {
+    if let Some(askpass) = service.askpass.relock().take() {
         askpass.close();
     }
 }
@@ -306,17 +301,16 @@ fn end(name: &str) {
 pub fn ipc_prompts(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
         let askpass = {
-            let services = locked(&SERVICES);
+            let services = SERVICES.relock();
             services
                 .active
                 .as_deref()
                 .and_then(|name| services.open.get(name))
                 .or_else(|| services.open.values().next())
-                .and_then(|svc| locked(&svc.askpass).clone())
+                .and_then(|svc| svc.askpass.relock().clone())
         };
         let prompts = askpass.map(|a| a.prompts()).unwrap_or_default();
-        let value = serde_json::to_value(prompts)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let value = serde_json::to_value(prompts).map_err(Fault::internal)?;
         Ok(Some(value))
     })
 }
@@ -325,7 +319,8 @@ pub fn ipc_prompts(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
 /// a main that died never asks for the close, and what stays must not outlive the input (each ssh is asked to end,
 /// the listeners' sockets go).
 pub fn close_all(events: &Events) {
-    let ending: Vec<String> = locked(&SERVICES)
+    let ending: Vec<String> = SERVICES
+        .relock()
         .open
         .iter()
         .filter(|(_, service)| !service.events.reaches_another(events))
@@ -345,7 +340,7 @@ struct Prompts<'a> {
 impl Service {
     /// The service's listener for questions, started by its first run (inside the runtime).
     fn askpass(&self, name: &str, timeout: Duration) -> Result<Arc<Askpass>, Fault> {
-        let mut slot = locked(&self.askpass);
+        let mut slot = self.askpass.relock();
         if self.closed.load(Ordering::SeqCst) {
             return Err(closed_fault());
         }
@@ -367,7 +362,7 @@ impl Service {
     }
 
     fn add_run(&self, run: &str, stop: &Arc<Notify>) -> Result<(), Fault> {
-        let mut runs = locked(&self.runs);
+        let mut runs = self.runs.relock();
         if self.closed.load(Ordering::SeqCst) {
             return Err(closed_fault());
         }
@@ -525,7 +520,7 @@ async fn stay(
     let (token, env) = askpass
         .grant(&destination.name, display)
         .inspect_err(|_| {
-            locked(&service.runs).remove(&run);
+            service.runs.relock().remove(&run);
         })
         .map_err(|error| Fault::new("io", format!("random {}", uv_code(&error))))?;
     let mut all = vec!["-F".to_owned(), config.file];
@@ -564,7 +559,7 @@ async fn stay(
         };
         let secrets = askpass.release(&token);
         let failure = rules::classify_failure(&rules::scrub(stderr, &secrets));
-        locked(&service.runs).remove(&run);
+        service.runs.relock().remove(&run);
         events.send(
             "ssh.exit",
             &ExitEvent {
@@ -586,9 +581,9 @@ struct StopParams {
 /// Asks a run to end; its `ssh.exit` says when it is gone. A run that already ended is nothing to stop.
 fn stop(call: &Call) -> Result<Reply, Fault> {
     let params: StopParams = params(call)?;
-    let service = locked(&SERVICES).open.get(&params.service).cloned();
+    let service = SERVICES.relock().open.get(&params.service).cloned();
     if let Some(service) = service
-        && let Some(stop) = locked(&service.runs).get(&params.run)
+        && let Some(stop) = service.runs.relock().get(&params.run)
     {
         stop.notify_one();
     }
@@ -625,8 +620,8 @@ fn answer(call: &Call) -> Result<Reply, Fault> {
     {
         return Err(refused("Invalid SSH tools request"));
     }
-    let service = locked(&SERVICES).open.get(&params.service).cloned();
-    let askpass = service.and_then(|service| locked(&service.askpass).clone());
+    let service = SERVICES.relock().open.get(&params.service).cloned();
+    let askpass = service.and_then(|service| service.askpass.relock().clone());
     if let Some(askpass) = askpass {
         askpass.answer(&params.id, params.value);
     }
@@ -1379,7 +1374,7 @@ esac",
     #[tokio::test]
     async fn ipc_command_and_agent_forward_over_port() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = locked(&TOOLS_PORT).take() {
+        if let Some(prev) = TOOLS_PORT.relock().take() {
             prev.close();
         }
         let ctx = || IpcContext {
@@ -1400,7 +1395,7 @@ esac",
 
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 91_004, serde_json::Value::Null).unwrap();
-        *locked(&TOOLS_PORT) = Some(Arc::clone(&port));
+        *TOOLS_PORT.relock() = Some(Arc::clone(&port));
 
         let cmd = tokio::spawn(ipc_command(ctx(), vec![json!({"op": "list"})]));
         let frame = frames.recv().await.unwrap();
@@ -1431,7 +1426,7 @@ esac",
             Some(json!({"keys": []}))
         );
 
-        if let Some(prev) = locked(&TOOLS_PORT).take() {
+        if let Some(prev) = TOOLS_PORT.relock().take() {
             prev.close();
         }
     }

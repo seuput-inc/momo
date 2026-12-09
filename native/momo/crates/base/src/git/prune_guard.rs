@@ -7,10 +7,11 @@
 //! prune per repository at a time: an overlapping one would outlive the other's unlock. A relative `gitdir`
 //! (`worktree.useRelativePaths`) resolves for both and is left alone.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::run::Git;
 
@@ -94,13 +95,7 @@ pub async fn guarded<T>(git: &Git, cwd: &str, prune: impl Future<Output = T>) ->
         .ok()
         .map(|text| PathBuf::from(text.trim()));
     let common = common?;
-    let gate = Arc::clone(
-        REPOS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(common.clone())
-            .or_default(),
-    );
+    let gate = Arc::clone(REPOS.relock().entry(common.clone()).or_default());
     let _held = gate.lock().await;
     let written = lock_foreign(&common, cfg!(windows))?;
     let result = prune.await;

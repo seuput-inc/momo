@@ -1,6 +1,7 @@
 //! Memory care's engine (7d; was `src/main/ai-memory/care.ts`): the schedule (one unit per tick), the state file, the
 //! recording client every unit changes pages through, the line Settings › Memory › Maintenance shows and its undo.
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -49,9 +50,7 @@ impl Recording {
     }
 
     fn changes(&self) -> MutexGuard<'_, Vec<Value>> {
-        self.changes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.changes.relock()
     }
 
     /// The changes recorded so far, in order, as `care.json` keeps them.
@@ -149,9 +148,7 @@ pub struct Service {
 static SERVICES: LazyLock<Mutex<HashMap<String, Arc<Service>>>> = LazyLock::new(Default::default);
 
 fn services() -> MutexGuard<'static, HashMap<String, Arc<Service>>> {
-    SERVICES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    SERVICES.relock()
 }
 
 /// The service named `name`, made when it is the first request that names it.
@@ -255,7 +252,7 @@ impl State {
             write_atomic_if(Path::new(&file), text.as_bytes(), None, 0o777, &|| true).map(drop)
         })
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?
+        .map_err(Fault::internal)?
     }
 }
 
@@ -512,8 +509,7 @@ pub struct Run {
 impl Run {
     pub fn start(service: &str, recording: &Arc<Recording>) -> Run {
         let number = NEXT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        RUNS.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        RUNS.relock()
             .insert((service.to_owned(), number), Arc::clone(recording));
         Run {
             number,
@@ -524,16 +520,11 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        RUNS.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&(self.service.clone(), self.number));
+        RUNS.relock().remove(&(self.service.clone(), self.number));
     }
 }
 
 /// The recording client of a unit's run, while it runs.
 pub fn run_of(service: &str, number: u64) -> Option<Arc<Recording>> {
-    RUNS.lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&(service.to_owned(), number))
-        .cloned()
+    RUNS.relock().get(&(service.to_owned(), number)).cloned()
 }

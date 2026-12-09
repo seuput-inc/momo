@@ -25,6 +25,7 @@
 //! computer stands in for its loopback callback ([`SignInStandIn`], `remotebytes/signin.rs`) and hands the browser's
 //! callback to the host over the link (`host.signIn.callback`).
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -208,7 +209,7 @@ pub struct PendingTabCloses {
 
 impl PendingTabCloses {
     pub fn defer(&self, rtab: &str) {
-        let mut rtabs = self.rtabs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rtabs = self.rtabs.relock();
         if !rtabs.iter().any(|held| held == rtab) {
             rtabs.push(rtab.into());
         }
@@ -216,14 +217,11 @@ impl PendingTabCloses {
 
     /// A tab opened again under this id supersedes its pending close.
     pub fn cancel(&self, rtab: &str) {
-        self.rtabs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|held| held != rtab);
+        self.rtabs.relock().retain(|held| held != rtab);
     }
 
     pub fn pending(&self) -> Vec<String> {
-        self.rtabs.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.rtabs.relock().clone()
     }
 
     /// Send every pending close; one the link refuses `remote_offline` again stays pending.
@@ -231,7 +229,7 @@ impl PendingTabCloses {
     where
         F: Fn(&str) -> BoxFuture<'static, Result<Value, LinkError>>,
     {
-        let rtabs = std::mem::take(&mut *self.rtabs.lock().unwrap_or_else(|e| e.into_inner()));
+        let rtabs = std::mem::take(&mut *self.rtabs.relock());
         for rtab in rtabs {
             let sent = send(&rtab);
             let this = self.clone();
@@ -820,7 +818,7 @@ impl RemoteTab {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.relock()
     }
 
     fn emit(&self, name: &str, arg: Value) {
@@ -2070,7 +2068,7 @@ impl RemoteTab {
                                 _ => None,
                             };
                             let failed = answer.as_ref().err().cloned();
-                            *kept.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+                            *kept.relock() = Some(answer);
                             match failed {
                                 Some(error) => {
                                     Err(crate::server::Fault::new(error.code, error.message))
@@ -2081,7 +2079,7 @@ impl RemoteTab {
                     },
                 )
                 .await;
-                let fetched = fetched.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let fetched = fetched.relock().take();
                 let fetched = match fetched {
                     Some(fetched) => fetched?,
                     None => {

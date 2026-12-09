@@ -10,7 +10,7 @@ pub mod hooks;
 pub mod memory;
 pub mod prefs;
 pub mod procs;
-pub mod relock;
+pub use momo_base::relock;
 pub mod resume;
 pub mod usage;
 

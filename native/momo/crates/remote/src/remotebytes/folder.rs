@@ -2,10 +2,11 @@
 //! `image-blob-cache.ts` each carried (`#grew`, `#measure`, `#entries`, `#trim`), one copy for both. Nothing here is
 //! ever authoritative: a file that cannot be written, read or removed is the host's to send again.
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::disk::tree::write_atomic_if;
@@ -39,15 +40,10 @@ struct Counted {
 
 static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Folder>>>> = LazyLock::new(Mutex::default);
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// The one `Folder` of `dir` in this process (main makes one cache per folder).
 pub fn folder(dir: &Path) -> Arc<Folder> {
-    locked(&FOLDERS)
+    FOLDERS
+        .relock()
         .entry(dir.to_path_buf())
         .or_insert_with(|| {
             Arc::new(Folder {
@@ -69,7 +65,7 @@ pub struct Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let mut turns = locked(&self.folder.turns);
+        let mut turns = self.folder.turns.relock();
         // The map's and this turn's own: nobody else holds or waits for the key.
         if turns
             .get(&self.key)
@@ -90,7 +86,9 @@ struct Entry {
 impl Folder {
     /// Waits for the reads of `key` before this one (in the order asked), then holds the key.
     pub async fn turn(self: &Arc<Self>, key: &str) -> Turn {
-        let lock = locked(&self.turns)
+        let lock = self
+            .turns
+            .relock()
             .entry(key.to_owned())
             .or_default()
             .clone();
@@ -152,7 +150,7 @@ impl Folder {
     /// runs beside the request, as the TypeScript's `void this.#trim()` did.
     fn grew(self: &Arc<Self>, bytes: u64, limit: u64) {
         let over = {
-            let mut state = locked(&self.state);
+            let mut state = self.state.relock();
             let size = match state.size {
                 None => entries(&self.dir).iter().map(|entry| entry.size).sum(),
                 Some(size) => size + bytes,
@@ -170,7 +168,7 @@ impl Folder {
     /// A file it cannot remove (Windows: one being read) stays and counts.
     fn trim(&self, limit: u64) {
         {
-            let mut state = locked(&self.state);
+            let mut state = self.state.relock();
             if state.trimming {
                 return;
             }
@@ -208,7 +206,7 @@ impl Folder {
                 );
             }
         }
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         state.size = Some(total);
         state.trimming = false;
     }
@@ -258,7 +256,7 @@ fn stamp(dir: &Path) -> SystemTime {
             seeded: HashSet::new(),
         })
     });
-    let mut stamps = locked(&STAMPS);
+    let mut stamps = STAMPS.relock();
     let now = SystemTime::now();
     if stamps.seeded.insert(dir.to_path_buf()) {
         let stored = entries(dir)

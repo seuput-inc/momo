@@ -1,6 +1,6 @@
 //! Live PTY identities from the worker that owns their portable-pty handles. Each stdout
 //! reader owns one generation, so its EOF cannot erase a replacement worker's registrations.
-use super::locked;
+use momo_base::relock::Relock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -14,7 +14,7 @@ pub(super) struct Reader {
 impl Reader {
     pub(super) fn new(host: String) -> Self {
         let handles = Handles::default();
-        locked(&HOSTS).insert(host.clone(), Arc::clone(&handles));
+        HOSTS.relock().insert(host.clone(), Arc::clone(&handles));
         Self { host, handles }
     }
     pub(super) fn apply(&self, line: &[u8]) {
@@ -25,7 +25,7 @@ impl Reader {
             pty_handle: Option<PtyUse>,
         }
         if let Ok(update) = serde_json::from_slice::<Update>(line) {
-            let mut handles = locked(&self.handles);
+            let mut handles = self.handles.relock();
             if let Some(handle) = update.pty_handle {
                 if handle.id == update.id {
                     handles.insert(update.id, handle);
@@ -38,7 +38,7 @@ impl Reader {
 }
 impl Drop for Reader {
     fn drop(&mut self) {
-        let mut hosts = locked(&HOSTS);
+        let mut hosts = HOSTS.relock();
         if hosts
             .get(&self.host)
             .is_some_and(|h| Arc::ptr_eq(h, &self.handles))
@@ -48,14 +48,15 @@ impl Drop for Reader {
     }
 }
 pub fn list(host: &str) -> Vec<PtyUse> {
-    locked(&HOSTS)
+    HOSTS
+        .relock()
         .get(host)
-        .map(|h| locked(h).values().cloned().collect())
+        .map(|h| h.relock().values().cloned().collect())
         .unwrap_or_default()
 }
 pub fn matches(host: &str, id: &str, incarnation: &str) -> bool {
-    locked(&HOSTS).get(host).is_some_and(|h| {
-        locked(h)
+    HOSTS.relock().get(host).is_some_and(|h| {
+        h.relock()
             .get(id)
             .is_some_and(|p| p.incarnation == incarnation)
     })
