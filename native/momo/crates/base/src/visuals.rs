@@ -217,18 +217,17 @@ impl Request {
     }
 }
 
-/// The response to an `omp-visual:` request, which main passes on as it is: status, headers (`CSP` on every one) and,
-/// when `bytes`, the body as the `bin` tail. 200 with the file `resolve` allows and its type, else 404.
-async fn file(p: Option<Request>, bytes: bool) -> Result<Reply, Fault> {
+/// The response to an `omp-visual:` request, which main passes on as it is: status, headers (`CSP` on every one) and the
+/// body as the `bin` tail. 200 with the file `resolve` allows and its type, else 404.
+async fn file(p: Option<Request>) -> Result<Reply, Fault> {
     let resolved = match p {
         Some(p) => p.resolve().await,
         None => None,
     };
-    let body = match (&resolved, bytes) {
-        (Some((file, _)), true) => tokio::fs::read(file).await.ok(),
-        _ => None,
+    let found = match resolved {
+        Some((file, kind)) => tokio::fs::read(file).await.ok().map(|body| (body, kind)),
+        None => None,
     };
-    let found = resolved.filter(|_| !bytes || body.is_some());
     let content_type = match &found {
         Some((_, kind)) if kind.starts_with("text/") => format!("{kind}; charset=utf-8"),
         Some((_, kind)) => (*kind).to_owned(),
@@ -242,14 +241,8 @@ async fn file(p: Option<Request>, bytes: bool) -> Result<Reply, Fault> {
             "X-Content-Type-Options": "nosniff",
             "Content-Type": content_type,
         },
-        "file": found.as_ref().map(|(file, _)| file),
-        "type": found.as_ref().map(|(_, kind)| kind),
     }))?;
-    Ok(match (bytes, body) {
-        (false, _) => reply,
-        (true, Some(body)) => reply.with_bin(body),
-        (true, None) => reply.with_bin(b"Not found".to_vec()),
-    })
+    Ok(reply.with_bin(found.map_or_else(|| b"Not found".to_vec(), |(body, _)| body)))
 }
 
 #[cfg(test)]
@@ -285,11 +278,10 @@ mod tests {
 
     #[tokio::test]
     async fn every_response_carries_the_policy_and_a_miss_is_a_404_body() {
-        let missing = file(None, true).await.unwrap();
+        let missing = file(None).await.unwrap();
         assert_eq!(missing.bin.as_deref(), Some(&b"Not found"[..]));
         let result: serde_json::Value = serde_json::from_str(missing.result.get()).unwrap();
         assert_eq!(result["status"], 404);
-        assert_eq!(result["file"], serde_json::Value::Null);
         assert_eq!(result["headers"]["Content-Security-Policy"], CSP);
         assert_eq!(result["headers"]["Cache-Control"], "no-store");
         assert_eq!(result["headers"]["X-Content-Type-Options"], "nosniff");
@@ -297,7 +289,6 @@ mod tests {
             result["headers"]["Content-Type"],
             "text/plain; charset=utf-8"
         );
-        assert!(file(None, false).await.unwrap().bin.is_none());
         assert!(!CSP.contains("http") && !CSP.contains('*'));
     }
 }
