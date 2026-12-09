@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	loadRemoteState: vi.fn(async () => {}),
 	refreshHeldSessionLists: vi.fn(async () => true),
 	refreshReview: vi.fn(async (_tabId: string) => {}),
+	reloadBotFeeds: vi.fn(),
 }));
 
 vi.mock("../stores/tabs", () => ({
@@ -30,6 +31,7 @@ vi.mock("../hooks/session-hydration", () => ({
 }));
 vi.mock("../stores/remote", () => ({ loadRemoteState: mocks.loadRemoteState }));
 vi.mock("../stores/session-list", () => ({ refreshHeldSessionLists: mocks.refreshHeldSessionLists }));
+vi.mock("../stores/bots", () => ({ reloadBotFeeds: mocks.reloadBotFeeds }));
 vi.mock("../stores/agent-review", () => ({
 	useAgentReviewStore: { getState: () => ({ refresh: mocks.refreshReview }) },
 }));
@@ -69,6 +71,8 @@ describe("resyncPage (one in-place catch-up pass after a reconnect that missed e
 		expect(mocks.refreshHeldSessionLists).toHaveBeenCalledOnce();
 		// The sessions each shown tab opened: main's pushes of that list went down with the socket.
 		expect(mocks.refreshReview.mock.calls.map(call => call[0])).toEqual(["a", "b", "c"]);
+		// The bots and items feeds (#183): a bot a paired device or the CLI made here is known only by a push.
+		expect(mocks.reloadBotFeeds).toHaveBeenCalledOnce();
 	});
 
 	it("asks no opened-sessions list of a tab waiting for an account, so its omp-less read cannot fail the pass", async () => {

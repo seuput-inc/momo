@@ -25,6 +25,9 @@
 //! null when nothing moved), `moveSidebarPin {file, from, to}` → whether a pin moved. The session-links file's rules
 //! (`session_links.rs`): `sessionLinks {file, sessionPath?}`, `sessionLinkAdd {file, sessionPath, link}` → the link,
 //! `sessionLinkRemove {file, sessionPath, url}` → the session's links left.
+//!
+//! On a connection of its own (not the hub): `prefs.update {file, key, value}` (below) and `prefs.watch {file, keys}`
+//! (`watch.rs`: the values now, then `prefs.changed` on that connection whenever one of them changes), the shell's.
 
 pub mod ipc;
 mod launch_profile;
@@ -36,6 +39,7 @@ mod sidebar;
 mod terminal_commands;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use crate::relock::Relock;
 use std::collections::HashMap;
@@ -57,6 +61,7 @@ pub use path::{Part, parts_of};
 
 pub fn register(registry: &mut Registry) {
     ipc::register(registry);
+    watch::register(registry);
     registry.add("prefs.update", |call| {
         let set = call
             .params::<Write>()
@@ -222,11 +227,13 @@ impl Prefs {
                 state.dirty = true;
                 hand_to_writer(Arc::clone(self));
             }
+            watch::changed(self, &state.store);
         }
         Ok(state)
     }
 
     fn changed(self: &Arc<Self>, mut state: MutexGuard<'_, State>) {
+        watch::changed(self, &state.store);
         if state.dirty {
             return;
         }
