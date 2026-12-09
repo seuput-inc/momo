@@ -128,8 +128,12 @@ export function sourceSha256(root = REPO_ROOT): string {
 		hash.update("\0");
 	}
 	const cargoEnvKey = /^CARGO_(BUILD_|PROFILE_|TARGET_|ENCODED_RUSTFLAGS$)/;
+	// GitHub's `ImageOS` (macos15, ubuntu24, win25) names the OS a binary is built for; `ImageVersion` (the weekly image
+	// build) does not: the toolchain is pinned by rust-toolchain.toml, the macOS floor by MACOSX_DEPLOYMENT_TARGET.
+	// Keying on it split the `momo-bin` cache while a new image rolled out, `bins-mac` and `mac`/`mac-native` landing
+	// on different builds of the same image and each building its own copy.
 	const compilerEnvKey =
-		/^(RUSTFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTUP_TOOLCHAIN|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CFLAGS|LDFLAGS|ImageOS|ImageVersion)$/;
+		/^(RUSTFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTUP_TOOLCHAIN|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CFLAGS|LDFLAGS|ImageOS)$/;
 	for (const key of Object.keys(process.env).sort()) {
 		if (cargoEnvKey.test(key) || compilerEnvKey.test(key)) hash.update(`${key}\0${process.env[key]}\0`);
 	}
