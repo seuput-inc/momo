@@ -3,7 +3,7 @@
  * code-controlled-flag denylist (which guarantees a profile can never
  * override sidecar-owned argv like --session/--mode), and the
  * effective-command-line preview shown in Settings. Parsing stored profiles
- * is the core's (`crates/core/src/prefs/launch_profile.rs`).
+ * is the core's (`crates/agent/src/prefs/launch_profile.rs`).
  */
 import { describe, expect, it } from "vitest";
 import {

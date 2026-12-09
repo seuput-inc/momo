@@ -65,6 +65,15 @@ pub fn utf16_prefix(text: &str, units: usize) -> String {
     out
 }
 
+/// A number as `JSON.stringify` prints it: a whole number has no fraction digits.
+pub fn js_number(n: f64) -> serde_json::Value {
+    if n.fract() == 0.0 && n.abs() < 9e15 {
+        serde_json::Value::from(n as i64)
+    } else {
+        serde_json::Number::from_f64(n).map_or(serde_json::Value::Null, serde_json::Value::Number)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

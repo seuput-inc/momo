@@ -129,8 +129,8 @@ Spawn(s) ==
 \* Its own tag and what the last launch left for its session end, unless a quit is underway.
 \* @code src/main/session-processes.ts:262-266 close
 \* @code src/main/session-processes.ts:274-277 sessionReleased
-\* @code native/momo/crates/core/src/sidecar/lane.rs:2860-2867 Lane::dispose: stops the omp; the lane tells main once every omp it stopped has exited (`sidecar.disposed`)
-\* @code native/momo/crates/core/src/sidecar/lane.rs:2871-2883 Lane::when_all_exited: the close follows the omp's exit (main closes the tag on the event)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:2860-2867 Lane::dispose: stops the omp; the lane tells main once every omp it stopped has exited (`sidecar.disposed`)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:2871-2883 Lane::when_all_exited: the close follows the omp's exit (main closes the tag on the event)
 Dispose(s) ==
     /\ app = "up"
     /\ tab[s] # "closed"

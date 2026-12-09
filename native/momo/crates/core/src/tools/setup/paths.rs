@@ -6,45 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::fs::path::{normalize_parts, normalize_win32};
-
-/// `path.posix.normalize`.
-fn normalize_posix(path: &str) -> String {
-    if path.is_empty() {
-        return ".".to_owned();
-    }
-    let absolute = path.starts_with('/');
-    let trailing = path.ends_with('/');
-    let chars: Vec<char> = path.chars().collect();
-    let mut out = normalize_parts(&chars, !absolute, '/', |c| c == '/');
-    if out.is_empty() {
-        if absolute {
-            return "/".to_owned();
-        }
-        out.push('.');
-    } else if trailing {
-        out.push('/');
-    }
-    if absolute { format!("/{out}") } else { out }
-}
-
-/// node's `path.join` of `win32` (`win`) or `posix`: the non-empty parts, normalized.
-pub fn join(win: bool, parts: &[&str]) -> String {
-    let joined = parts
-        .iter()
-        .filter(|part| !part.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(if win { "\\" } else { "/" });
-    if joined.is_empty() {
-        return ".".to_owned();
-    }
-    if win {
-        normalize_win32(&joined)
-    } else {
-        normalize_posix(&joined)
-    }
-}
+pub use crate::fs::path::{host_join, join};
 
 /// node's `path.dirname` of `win32` (`win`) or `posix`.
 pub fn dirname(win: bool, path: &str) -> String {
@@ -69,11 +31,6 @@ pub fn dirname(win: bool, path: &str) -> String {
         None if root > 0 => path[..root].to_owned(),
         None => ".".to_owned(),
     }
-}
-
-/// Joins on the platform this core runs on (node's own `path.join` in main).
-pub fn host_join(parts: &[&str]) -> String {
-    join(cfg!(windows), parts)
 }
 
 /// The separator of a PATH list on this computer (node's `path.delimiter`).

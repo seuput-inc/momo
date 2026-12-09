@@ -1,6 +1,6 @@
 ---
 name: session-processes-verify
-description: "Checks that Momo ends only the processes of a tab that is gone, never those of an open tab, and forgets no tag with running processes. Use when changing src/main/session-processes.ts, Lane::dispose / when_all_exited in native/momo/crates/core/src/sidecar/lane.rs, the pool's release_entry (native/momo/crates/core/src/pool/windows.rs) or the tag's spawn in native/momo/crates/core/src/sidecar/lane.rs, the sweep's keep set or frozen in src/main/index.ts, or when asked whether closing a tab, a quit or a relaunch can kill a live session's processes or leave a finished one's behind."
+description: "Checks that Momo ends only the processes of a tab that is gone, never those of an open tab, and forgets no tag with running processes. Use when changing src/main/session-processes.ts, Lane::dispose / when_all_exited in native/momo/crates/agentctl/src/sidecar/lane.rs, the pool's release_entry (native/momo/crates/core/src/pool/windows.rs) or the tag's spawn in native/momo/crates/agentctl/src/sidecar/lane.rs, the sweep's keep set or frozen in src/main/index.ts, or when asked whether closing a tab, a quit or a relaunch can kill a live session's processes or leave a finished one's behind."
 ---
 
 # Session processes verification
@@ -13,7 +13,7 @@ Momo ends a tag's processes only when the tab that held the tag was closed outsi
 
 | Check id | Tool | Covers | Model |
 |---|---|---|---|
-| `session-processes` | TLC 1.8.0 | `src/main/session-processes.ts` (`open`, `close`, `sessionReleased`, `sweep`, `#endEntry`), `native/momo/crates/core/src/sidecar/lane.rs` `Lane::dispose`, `when_all_exited`; the pool's `release_entry` (`pool/windows.rs`) | `formal/session-processes/tla/SessionProcesses.tla`, `@code` tags on each action |
+| `session-processes` | TLC 1.8.0 | `src/main/session-processes.ts` (`open`, `close`, `sessionReleased`, `sweep`, `#endEntry`), `native/momo/crates/agentctl/src/sidecar/lane.rs` `Lane::dispose`, `when_all_exited`; the pool's `release_entry` (`pool/windows.rs`) | `formal/session-processes/tla/SessionProcesses.tla`, `@code` tags on each action |
 
 Sync commit: see `syncCommit` of `session-processes` in `formal/manifest.json` (the manifest wins).
 
@@ -21,7 +21,7 @@ Sync commit: see `syncCommit` of `session-processes` in `formal/manifest.json` (
 
 - 2 sessions, 3 tags, 3 launches (1.8M states, about 40 s; 7 mutations, about 2 minutes in all); any order of start, spawn, close, quit, crash, launch, sweep, the core's answers and the retry.
 - Assumptions: the marks (`live`, `ending`) are synchronous and only `procs.end`'s answer is awaited; the tag file equals the registry's entries; the sweep's keep set is the restored layouts and the markers. Full table: `formal/session-processes/CORRESPONDENCE.md`.
-- Not covered: which processes carry a tag and how they are ended (the core's `procs.*`, tested on real processes in `crates/core/src/procs/mod.rs` and `session-processes.test.ts`), hosted tabs' delayed sweep, a tab with no session file yet, liveness. `formal/session-processes/SCOPE.md`.
+- Not covered: which processes carry a tag and how they are ended (the core's `procs.*`, tested on real processes in `crates/agent/src/procs/mod.rs` and `session-processes.test.ts`), hosted tabs' delayed sweep, a tab with no session file yet, liveness. `formal/session-processes/SCOPE.md`.
 
 ## Run it
 

@@ -54,7 +54,7 @@ const { hydrateSession } = await import("../../hooks/session-hydration");
 /** The frames of a bridge fixture `agent-live-work*.json`. */
 function fixture(name: string): AgentSessionEvent[] {
 	return JSON.parse(
-		readFileSync(new URL(`../../../../native/momo/crates/core/src/sidecar/tests/${name}`, import.meta.url), "utf8"),
+		readFileSync(new URL(`../../../../native/momo/crates/agentctl/src/sidecar/tests/${name}`, import.meta.url), "utf8"),
 	);
 }
 

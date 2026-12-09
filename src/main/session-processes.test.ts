@@ -18,7 +18,7 @@ import {
 	type TaggedProcess,
 } from "./session-processes";
 
-// Real processes through the real core (native/momo/crates/core/src/procs): what a session's omp started is found by
+// Real processes through the real core (native/momo/crates/agent/src/procs): what a session's omp started is found by
 // the tag in its environment, also once its parent is gone, and ended when its tab closes or did not come back.
 
 /** A process that does nothing and ends by itself after two minutes, so a failed case leaves nothing behind for long. */

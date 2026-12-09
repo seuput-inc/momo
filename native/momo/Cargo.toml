@@ -59,6 +59,16 @@ opt-level = 0
 # Autopilot's runs, split out of `momo-core` (`crates/autopilot`), kept at the `opt-level = 0` they had there.
 opt-level = 0
 
+[profile.release.package.momo-agent]
+# The agents, their accounts, processes, preferences and memory, split out of `momo-core` (`crates/agent`), kept at
+# the `opt-level = 0` they had there.
+opt-level = 0
+
+[profile.release.package.momo-agentctl]
+# Agent control, the sidecar lanes, the control socket, the session catalog, schedules and routines, split out of
+# `momo-core` (`crates/agentctl`), kept at the `opt-level = 0` they had there.
+opt-level = 0
+
 [profile.release.package.momo-services]
 # Subsystems split out of `momo-core` (`crates/services`), kept at the `opt-level = 0` they had there.
 opt-level = 0

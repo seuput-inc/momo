@@ -666,7 +666,7 @@ describe("InputArea suggestion footer hint", () => {
 
 /**
  * A tab on another backend (Claude Code, Codex CLI, Antigravity, a direct API): no bridge, the core's lane makes the
- * suggestions (`native/momo/crates/core/src/sidecar/suggest.rs`) and reports `inline: false`. The composer reads them
+ * suggestions (`native/momo/crates/agentctl/src/sidecar/suggest.rs`) and reports `inline: false`. The composer reads them
  * exactly as an OMP tab's.
  */
 describe("InputArea suggestions of a tab on another backend", () => {

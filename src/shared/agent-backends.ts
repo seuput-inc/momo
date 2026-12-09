@@ -1,5 +1,5 @@
 /**
- * Shared contract for the 3-backend multi-agent Rust runtime (`crates/core/src/agent/{types,service,registry}.rs`).
+ * Shared contract for the 3-backend multi-agent Rust runtime (`crates/agent/src/agent/{types,service,registry}.rs`).
  *
  * Uses `zod/mini` so first-screen renderer bundles never pull classic Zod's authoring/JSON-Schema code.
  * Every field name and discriminated-union tag mirrors Rust serde serialization byte for byte.

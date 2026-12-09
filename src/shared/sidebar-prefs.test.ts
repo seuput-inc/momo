@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isMutedFolder, readSidebarPrefs, type SidebarChange, sidebarPatch } from "./sidebar-prefs";
 
-/** The rows the core's owner of the blob is held to (`crates/core/src/prefs/sidebar.rs`), captured from these. */
+/** The rows the core's owner of the blob is held to (`crates/agent/src/prefs/sidebar.rs`), captured from these. */
 interface Captured {
 	now: number;
 	states: unknown[];
@@ -13,7 +13,7 @@ interface Captured {
 }
 
 const table: Captured = JSON.parse(
-	readFileSync(join(__dirname, "../../native/momo/crates/core/src/prefs/sidebar-captured.json"), "utf8"),
+	readFileSync(join(__dirname, "../../native/momo/crates/agent/src/prefs/sidebar-captured.json"), "utf8"),
 );
 /** `undefined` was captured as `{"absent": true}`. */
 const given = (value: unknown) => (JSON.stringify(value) === JSON.stringify({ absent: true }) ? undefined : value);

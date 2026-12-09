@@ -5,7 +5,7 @@ import { stopCore } from "../core/process";
 import { type Connected, ControlRig, TestBackend } from "./control-test-rig";
 import type { ControlTuning } from "./server";
 
-// The event stream is the core's (native/momo/crates/core/src/control/events.rs): every case subscribes over a real
+// The event stream is the core's (native/momo/crates/agentctl/src/control/events.rs): every case subscribes over a real
 // connection and hears what main's backend does. Each connection is its own outside caller, named by its hello, so a
 // report reaches the subscriptions of the connection it is addressed to.
 

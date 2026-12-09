@@ -7,7 +7,7 @@
  * (`permission_scope_cases.json`), so the omp bridge and the core refuse the same calls.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import CASES from "../../native/momo/crates/core/src/agent/permission_scope_cases.json" with { type: "json" };
+import CASES from "../../native/momo/crates/agent/src/agent/permission_scope_cases.json" with { type: "json" };
 import { methods } from "../../resources/gui-bridge/agent-control";
 import {
 	clearScopedTurn,

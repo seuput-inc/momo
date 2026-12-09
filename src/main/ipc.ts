@@ -2831,7 +2831,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// factory hands over; index.ts reaches it through `deps.autopilotRef` (TurnResume, the factory).
 	autopilot.attachControl(agentControl.control);
 
-	// `control-socket:failure` routes directly from tauri-shell to momo-core (`crates/core/src/control/mod.rs`).
+	// `control-socket:failure` routes directly from tauri-shell to momo-core (`crates/agentctl/src/control/mod.rs`).
 
 	// RPC and extension-UI channels (`rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 	// `extension-ui:open`, `extension-ui:state`) route directly from tauri-shell to momo-core
@@ -2928,7 +2928,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// Sessions and window-open channels route directly from tauri-shell to momo-core (`crates/core/src/sessions/ipc.rs`).
+	// Sessions and window-open channels route directly from tauri-shell to momo-core (`crates/agentctl/src/sessions/ipc.rs`).
 	bindCorePort("sessions.ipcPort", {
 		// `device` names the paired host whose session index answers; its sessions come back tagged with it.
 		// `versioned`: the whole list with the version a SESSIONS_CHANGED `list` change applies to (the renderer's feed).
@@ -3133,7 +3133,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// All sessions › Resources (Orca's resource usage and sleep): `resources:read`, `resources:end-process`, and
-	// `resources:give-back` route directly from tauri-shell to momo-core (`crates/core/src/procs/ipc.rs`).
+	// `resources:give-back` route directly from tauri-shell to momo-core (`crates/agent/src/procs/ipc.rs`).
 	// `resources:read` with a view answers the status bar's Resources popover: `"workspaces"` (memory per workspace
 	// and chat) or `{ space: true, scan }` (disk space per workspace). Read only.
 	bindCorePort("procs.resourcesIpcPort", {
@@ -3431,7 +3431,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// `sessions:summaries`, `sessions:remote-opened`, `sessions:held`, `sessions:search`, and `sessions:messages`
-	// are bound on `sessions.ipcPort` above (`crates/core/src/sessions/ipc.rs`).
+	// are bound on `sessions.ipcPort` above (`crates/agentctl/src/sessions/ipc.rs`).
 
 	// Stats, `omp bench`, and model-setup research route directly from tauri-shell to momo-core
 	// (`crates/core/src/stats/ipc.rs`).
@@ -3512,7 +3512,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// All system, editor, and app-quit/remove channels route directly from tauri-shell to momo-core
-	// (`crates/core/src/procs/ipc.rs`).
+	// (`crates/agent/src/procs/ipc.rs`).
 	bindCorePort("procs.systemIpcPort", {
 		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
 		// `window.close()`: closing the focused window only hides the rest of the
@@ -3713,7 +3713,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			throw codedError("invalid_preference_key", "Invalid judge assist preference");
 		}
 		// Saved terminal commands run in a shell as typed: the core's write keeps only a list that reads whole
-		// (crates/core/src/prefs/terminal_commands.rs) and refuses any other with `invalid_preference_key`.
+		// (crates/agent/src/prefs/terminal_commands.rs) and refuses any other with `invalid_preference_key`.
 		if (payload.key === DELEGATION_PREF && !isDelegationMode(payload.value)) {
 			throw codedError("invalid_preference_key", "Invalid delegation strength");
 		}
@@ -3779,7 +3779,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		prefChanged(caller.win, payload.key);
 		return undefined;
 	};
-	// All `prefs:*` channels route directly from tauri-shell to momo-core (`crates/core/src/prefs/ipc.rs`).
+	// All `prefs:*` channels route directly from tauri-shell to momo-core (`crates/agent/src/prefs/ipc.rs`).
 	bindCorePort("prefs.ipcPort", {
 		get: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -4053,7 +4053,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		getBridgeHealth: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).bridgeHealth(),
 	});
 	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
-	// tauri-shell to momo-core (`crates/core/src/routines/ipc.rs`).
+	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`).
 	bindCorePort("routines.ipcPort", {
 		botsItemsChange: async (call: CoreIpcPortCall) => {
 			const [source, raw] = call.args ?? [];

@@ -6,7 +6,7 @@
  * prompt is being set up, refuses it instead of steering it into that turn). `turn_scope.clear` with the same token
  * asks how that turn stands and releases what is left of it; `turn_scope.stop` with it stops that turn alone. The `tool_call` guard refuses, on every bind (the main
  * agent, a subagent's rebind, a task worker), what `turn-scope-policy.json` refuses. The core reads the same policy
- * (`native/momo/crates/core/src/agent/permission_scope.rs`) and both check `permission_scope_cases.json`.
+ * (`native/momo/crates/agent/src/agent/permission_scope.rs`) and both check `permission_scope_cases.json`.
  *
  * The scope follows the one turn it admitted: it never lifts while that turn runs, and it lifts at that turn's terminal
  * `agent_end` (stock's `willContinue: true`, an automatic retry's or a compaction's continuation, is not one). An

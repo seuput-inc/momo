@@ -1,0 +1,74 @@
+[package]
+name = "momo-agentctl"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The core's (`momo-core`) agent control and the lanes it drives: the agent-control service, its journals and apps
+# (`agentctl`), the sidecar lanes (`sidecar`), the control socket (`control`), the session catalog (`sessions`,
+# `wsl_copy`), the schedules and routines (`schedules`, `routines`) and a turn's edits (`turn_edits`). Split out of
+# `momo-core` so its `rustc --test` holds less of the core at once (7.7 GiB on the 7 GB macOS arm64 runner). What it
+# asks of the layer above (the pool, omp's ledger, the host tools, the page's tabs) is installed by `momo-core` through
+# `hooks::install`; `momo-core` re-exports every module here under the same name.
+
+[lib]
+name = "momo_agentctl"
+path = "src/lib.rs"
+
+[features]
+# The test hooks and helpers `momo-core`'s own unit tests use (its dev-dependency turns this on). Off in every build
+# that ships.
+test-support = ["momo-base/test-support", "momo-agent/test-support"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The lower layers: the server's types, files, git and the shared runner (`lib.rs`), the remote devices and pages,
+# the services, Autopilot and the agents.
+momo-base = { path = "../base" }
+momo-remote = { path = "../remote" }
+momo-services = { path = "../services" }
+momo-autopilot = { path = "../autopilot" }
+momo-agent = { path = "../agent" }
+# The machine's build budget a worker's limits read (`agentctl/resources.rs`).
+momo-checks = { path = "../checks" }
+# Items commit a batch and its per-chat notices together. Use the same SQLite on both supported OSes.
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
+# MIME headers and snippets use the same charset labels as TextDecoder (`routines/imap`).
+encoding_rs = "0.8"
+icu_properties = "2"
+url = "2"
+# The routines' IMAP over TLS (`routines/imap`): rustls with ring's cryptography, as the core's `http.rs`.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+sha2 = "0.11"
+base64 = "0.23"
+# Constant-time compares of a secret (the control socket's token).
+subtle = "2"
+# Slack's Socket Mode WebSocket (`routines/runtime/slack.rs`), with permessage-deflate as the web edge's.
+yawc = { version = "0.5", default-features = false, features = ["zlib"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# The sessions tree is watched (FSEvents on macOS, inotify on Linux).
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+
+[target.'cfg(unix)'.dependencies]
+# `O_NOFOLLOW` opens and a lane's signal names.
+libc = "0.2"
+
+[dev-dependencies]
+# The test hooks and helpers of the lower layers this crate's own tests use.
+momo-base = { path = "../base", features = ["test-support"] }
+momo-remote = { path = "../remote", features = ["test-support"] }
+momo-services = { path = "../services", features = ["test-support"] }
+momo-autopilot = { path = "../autopilot", features = ["test-support"] }
+momo-agent = { path = "../agent", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
+# Certificates for the IMAP stand-in of `routines/imap`'s tests, made per run.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
