@@ -290,11 +290,6 @@ function settle(command: RpcCommand, data: Promise<unknown>): Promise<RpcRespons
 	);
 }
 
-/** True for a command this module answers for a tab on another backend. */
-export function isAgentHostCommand(type: string): boolean {
-	return type in ROUTES || type in CLI;
-}
-
 /** The answer to `command` for a tab on another backend, or undefined when it is the tab's own (its lane answers). */
 export function agentHostCommand(
 	command: RpcCommand,

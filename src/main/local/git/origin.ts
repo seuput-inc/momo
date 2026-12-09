@@ -1,11 +1,6 @@
 /** Project identity and its per-folder cache live in git/project.rs. */
 import * as path from "node:path";
-import {
-	type OriginFacts,
-	type ProjectOrigin,
-	worktreeFolderSlug,
-	worktreeKindOf,
-} from "../../../shared/project-origin";
+import { type ProjectOrigin, worktreeFolderSlug, worktreeKindOf } from "../../../shared/project-origin";
 import { core } from "../../core/process";
 import { coreGit } from "./exec";
 
@@ -16,19 +11,6 @@ interface Checkout {
 	project: string;
 	root: string;
 	worktree: { branch: string | null; folder: string } | null;
-}
-
-/**
- * What git says about `cwd`'s checkout (common dir, git dir, branch, top level), uncached; null outside a repository,
- * and whenever git cannot answer.
- */
-export function readOriginFacts(cwd: string): Promise<OriginFacts | null> {
-	return coreGit<OriginFacts | null>(
-		"git.originFacts",
-		{ cwd: path.resolve(cwd), timeoutMs: GIT_MS },
-		0,
-		2 * GIT_MS,
-	).catch(() => null);
 }
 
 /** Do not resolve git or transmit its environment for cached sidebar rows. */

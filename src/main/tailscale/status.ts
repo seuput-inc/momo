@@ -15,12 +15,6 @@ export type BackendKind =
 	| "in-use-other-user"
 	| "unknown";
 
-/** The serve CLI changed in 1.52. */
-export const MIN_TAILSCALE_VERSION = "1.52.0";
-/** The admin pages the user is sent to. */
-export const ADMIN_DNS_URL = "https://login.tailscale.com/admin/dns";
-export const ADMIN_MACHINES_URL = "https://login.tailscale.com/admin/machines";
-
 export interface TailscaleStatus {
 	/** `BackendState` as Tailscale spelled it. */
 	backendState: string;

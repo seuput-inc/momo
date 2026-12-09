@@ -76,9 +76,6 @@ export function dataFormatOf(version: string, steps: readonly DataFormatStep[]):
 	return found?.format;
 }
 
-/** `<userData>/data-format.json`: the newest data format any build that started on this data wrote. */
-export const DATA_FORMAT_FILE = "data-format.json";
-
 export function parseDataFormatRecord(raw: string): number | undefined {
 	try {
 		const value: unknown = JSON.parse(raw);

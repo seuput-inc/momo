@@ -18,8 +18,6 @@ import type { AiMemoryPage, AiMemoryPageRef, AiMemoryProjectRef, AiMemorySession
 import { gitRunner } from "../local/git/exec";
 import { coreSide, oneShot } from "./core-asks";
 
-export const FRESHNESS_KINDS = ["decision", "gotcha", "procedure"] as const;
-
 export interface FreshnessClient {
 	pages(project: AiMemoryProjectRef): Promise<AiMemoryPageRef[]>;
 	page(ref: AiMemoryProjectRef & { path: string }): Promise<AiMemoryPage>;

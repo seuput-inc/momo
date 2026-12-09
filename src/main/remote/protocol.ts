@@ -185,15 +185,4 @@ export function tabHolderOf(error: unknown): TabHolder | null {
 	return parsed.success ? parsed.data : null;
 }
 
-export const WireResponse = z.discriminatedUnion("ok", [
-	z.object({ t: z.literal("res"), id: z.number(), ok: z.literal(true), result: z.unknown() }),
-	z.object({
-		t: z.literal("res"),
-		id: z.number(),
-		ok: z.literal(false),
-		// `holder` is read with `tabHolderOf`: a malformed one from a newer host must not drop the whole answer.
-		error: z.object({ code: z.string(), message: z.string(), holder: z.unknown().optional() }),
-	}),
-]);
-
 export const WireEvent = z.object({ t: z.literal("evt"), event: z.string().min(1).max(128), data: z.unknown() });

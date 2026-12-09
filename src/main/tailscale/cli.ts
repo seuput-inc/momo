@@ -92,14 +92,6 @@ export interface AppStart {
 	line: string | null;
 }
 
-/** What Momo published: the prefs record `mobileWeb.serve`. */
-export interface ServeRecord {
-	host: string;
-	port: number;
-	/** `http://127.0.0.1:<local port>`, without the secret path. */
-	target: string;
-}
-
 export type Published =
 	/** The serve configuration could not be read, or no port is free. */
 	| { kind: "blocked"; detail: string }

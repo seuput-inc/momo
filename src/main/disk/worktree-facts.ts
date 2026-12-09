@@ -3,13 +3,12 @@
  * them, when anyone last changed anything in it, whether a git operation is half done, its HEAD, and which running
  * processes sit inside it. Read-only. The reads run in the core process (`native/momo/crates/base/src/disk/facts.rs`
  * and `regenerable.rs`, the rule table of what a project makes again). Main supplies its profile and filesystem roots,
- * checks whether a process folder is inside a worktree, and reads the central redactor.
+ * and checks whether a process folder is inside a worktree.
  */
 import * as os from "node:os";
 import * as path from "node:path";
-import { redactDiagnosticsText } from "../../../resources/gui-bridge/redactor";
 import { agentDir } from "../agent-paths";
-import { coreGit, coreHeld, heldAnswer } from "../local/git/exec";
+import { coreGit, coreHeld } from "../local/git/exec";
 import { isInside } from "../local/git/parse";
 import { stepStalled } from "../serial-chain";
 import { realFolder } from "../worktree-removals";
@@ -63,11 +62,6 @@ export function inProgressOperation(worktree: string): Promise<string | null> {
 	return coreGit("disk.inProgress", { worktree }, 2);
 }
 
-/** The worktree's HEAD commit. */
-export function worktreeHead(worktree: string): Promise<string> {
-	return coreGit("disk.head", { worktree }, 1);
-}
-
 /**
  * When anything in the worktree last changed (epoch ms): its HEAD commit, its git dir's HEAD, index and reflog, the
  * folder, every tracked and untracked file, every ignored entry no tool makes again (a seeded `.env` someone edited)
@@ -111,38 +105,4 @@ export function processInside(worktree: string, folders: readonly string[] | nul
 	if (folders === null) return true;
 	const real = realFolder(worktree);
 	return folders.some(folder => folder === real || isInside(real, folder));
-}
-
-/** A file whose name says it holds a secret: never committed, kept in the private archive instead. */
-const SECRET_NAME =
-	/(?:^|\/)(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[^/]*|[^/]*secret[^/]*|[^/]*\.(?:pem|key|p12|pfx|keystore|jks|kdbx))$/i;
-const MARKERS = /<secret>|<token>/g;
-
-/**
- * The text holds a credential by the central redactor's rules (`resources/gui-bridge/redactor.ts`, the one diagnostics
- * and memory use): it puts a `<secret>` or `<token>` where there was none. That also catches a long hex or base64
- * run (a lockfile's hashes), which only sends that file to the archive instead of the commit: nothing is lost.
- */
-function holdsCredential(text: string): boolean {
-	return (redactDiagnosticsText(text).match(MARKERS)?.length ?? 0) > (text.match(MARKERS)?.length ?? 0);
-}
-
-/**
- * Whether a file named `relative` with these bytes may never enter a commit: its name says secret, its content holds a
- * credential, or it was not read whole (`complete` false).
- */
-export function secretIn(relative: string, bytes: Buffer, complete = true): boolean {
-	return !complete || SECRET_NAME.test(relative) || holdsCredential(bytes.toString("latin1"));
-}
-
-/** Only regular files can contribute secret contents to a commit. Never read a link target or send these bytes to a page. */
-export async function looksSecret(worktree: string, relative: string): Promise<boolean> {
-	const { result, bin } = await heldAnswer<"skip" | "archive" | "scan">(
-		"disk.worktreeBlob",
-		async () => ({ worktree, path: relative, namedSecret: SECRET_NAME.test(relative) }),
-		60_000,
-	);
-	if (result === "skip") return false;
-	if (result !== "scan" || !bin?.byteLength) return true;
-	return holdsCredential(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString("latin1"));
 }
