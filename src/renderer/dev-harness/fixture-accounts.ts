@@ -55,6 +55,22 @@ export const ACCOUNT_PROVIDERS = [
 		modelCount: 3,
 	},
 	{
+		id: "google-ai-ultra",
+		name: "Sign in with Google (AI Ultra)",
+		authenticated: false,
+		loginAvailable: true,
+		disabled: false,
+		modelCount: 0,
+	},
+	{
+		id: "google",
+		name: "Gemini API key",
+		authenticated: false,
+		loginAvailable: true,
+		disabled: false,
+		modelCount: 0,
+	},
+	{
 		id: "xai-oauth",
 		name: "xAI Grok OAuth (SuperGrok or X Premium+)",
 		authenticated: false,
