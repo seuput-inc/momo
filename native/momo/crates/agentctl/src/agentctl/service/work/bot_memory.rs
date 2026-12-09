@@ -24,6 +24,7 @@
 //!   in that turn ask for it. The owner's own writes are never guarded. A guard that cannot write tries again next pass.
 //! - Every file is read and written inside the bot's folder only (`bot_files::inside`): a link is never followed.
 
+use crate::relock::Relock;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -1200,10 +1201,7 @@ impl AgentControl {
 
     /// `momo_bot memory_tidy {changes}`: the bot's tidy-up, checked and written by the core.
     pub fn memory_tidy(&self, bot: &BotRecord, changes: Vec<TidyOp>) -> R<String> {
-        let _queue = self
-            .memory_queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _queue = self.memory_queue.relock();
         let folder = Self::memory_folder(bot);
         let now = self.now();
         let stamp = tidy_stamp(now);
@@ -1269,10 +1267,7 @@ impl AgentControl {
     /// The owner reads or writes one of `bot`'s files through the Bots page (`BotsRequest` `file`): a write of
     /// MEMORY.md is recorded as theirs at once and never guarded. The answer of the request.
     pub fn memory_owner_file(&self, bot: &BotRecord, request: &Value) -> R<Value> {
-        let _queue = self
-            .memory_queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _queue = self.memory_queue.relock();
         let folder = Self::memory_folder(bot);
         let memory = request["file"] == MEMORY_FILE && request.get("content").is_some();
         let before = if memory {
@@ -1472,10 +1467,7 @@ impl AgentControl {
         lines: &[String],
         at: f64,
     ) -> Option<String> {
-        let _queue = self
-            .memory_queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _queue = self.memory_queue.relock();
         let folder = Self::memory_folder(bot);
         let today = &crate::aimemory::value::iso(at.max(0.0) as u64)[..10];
         let marked: Vec<String> = lines

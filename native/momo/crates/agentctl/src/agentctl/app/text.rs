@@ -157,9 +157,7 @@ pub fn iso_ms(ms: f64) -> String {
 
 /// `Date.now()`.
 pub fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |elapsed| elapsed.as_millis() as f64)
+    crate::clock::wall_ms() as f64
 }
 
 #[cfg(test)]

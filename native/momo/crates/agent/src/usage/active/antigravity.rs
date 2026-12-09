@@ -16,6 +16,7 @@
 //! agy runs as a managed process tree (`spawn_managed_child`): stdout is read up to [`OUTPUT_CAP`] and drained past it,
 //! stderr keeps a bounded tail, and on the deadline the whole tree (a Windows command wrapper's children too) is ended.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -514,11 +515,7 @@ pub async fn read(registry: Arc<AccountRegistry>, target: &Target) -> Outcome {
 
 /// Reads one account's usage with `binary`.
 pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: &Path) -> Outcome {
-    if UNSUPPORTED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(binary)
-    {
+    if UNSUPPORTED.relock().contains(binary) {
         return Outcome::failed("agy_update");
     }
     let mutex = oauth::account_mutex("agy", &target.account_id);
@@ -608,10 +605,7 @@ pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: 
             Some(windows) if windows.is_empty() => return Outcome::failed("no_quota"),
             Some(windows) => return Outcome::Reading(reading(windows, now)),
             None if ran_model_turn(&stdout) => {
-                UNSUPPORTED
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(binary.to_path_buf());
+                UNSUPPORTED.relock().insert(binary.to_path_buf());
                 return Outcome::failed("agy_update");
             }
             None => {

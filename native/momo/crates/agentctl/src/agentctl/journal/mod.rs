@@ -42,11 +42,7 @@ pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 /// The wall clock (`Date.now`).
 pub fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-    })
+    Arc::new(|| crate::clock::wall_ms() as f64)
 }
 
 /// Three days: how long a record the host never took may wait (`3 * 24 * 60 * 60_000`).

@@ -111,85 +111,77 @@ pub fn register(registry: &mut Registry) {
     google::register(registry);
     ipc::register(registry);
     // The computer woke or came back online: a bot's Slack socket waiting to reconnect goes at once.
-    registry.add("routines.wake", |_call| {
-        Box::pin(async move {
-            runtime::wake_sockets();
-            Reply::json(&Value::Null)
-        })
+    momo_base::handle!(registry, "routines.wake", |_call| async move {
+        runtime::wake_sockets();
+        Reply::json(&Value::Null)
     });
     // Settings' check of a bot's Slack app before main keeps its tokens: whose workspace and bot user the bot token
     // is (Slack's `auth.test`). The tokens come with the request and go nowhere else.
-    registry.add("connectors.slackCheck", |call| {
-        Box::pin(async move {
-            let params: Value = call.params()?;
-            let token = params["botToken"].as_str().unwrap_or_default();
-            if !token.starts_with("xoxb-") {
-                return Err(Fault::new(
-                    "invalid_params",
-                    "The bot token starts with xoxb-",
-                ));
-            }
-            let app = params["appToken"].as_str().unwrap_or_default();
-            if !app.is_empty() && !app.starts_with("xapp-") {
-                return Err(Fault::new(
-                    "invalid_params",
-                    "The app-level token starts with xapp-",
-                ));
-            }
-            let said = connectors::slack_api(token, "auth.test", &serde_json::json!({}))
-                .await
-                .map_err(|error| Fault::new("slack_refused", error))?;
-            let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
-            Reply::json(&serde_json::json!({
-                "teamId": text("team_id"),
-                "team": text("team"),
-                "userId": text("user_id"),
-                "botId": text("bot_id"),
-                "url": text("url"),
-            }))
+    momo_base::handle!(registry, "connectors.slackCheck", |call| async move {
+        let params: Value = call.params()?;
+        let token = params["botToken"].as_str().unwrap_or_default();
+        if !token.starts_with("xoxb-") {
+            return Err(Fault::new(
+                "invalid_params",
+                "The bot token starts with xoxb-",
+            ));
+        }
+        let app = params["appToken"].as_str().unwrap_or_default();
+        if !app.is_empty() && !app.starts_with("xapp-") {
+            return Err(Fault::new(
+                "invalid_params",
+                "The app-level token starts with xapp-",
+            ));
+        }
+        let said = connectors::slack_api(token, "auth.test", &serde_json::json!({}))
+            .await
+            .map_err(|error| Fault::new("slack_refused", error))?;
+        let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
+        Reply::json(&serde_json::json!({
+            "teamId": text("team_id"),
+            "team": text("team"),
+            "userId": text("user_id"),
+            "botId": text("bot_id"),
+            "url": text("url"),
+        }))
+    });
+    momo_base::handle!(registry, "routines.github", |call| async move {
+        let params: GithubParams = call.params()?;
+        let kind = github::Kind::parse(&params.kind)
+            .ok_or_else(|| Fault::new("invalid_params", "unknown GitHub event kind"))?;
+        let mut state = match params.state {
+            Some(state) => state,
+            None => github::State::restore(params.mark.as_ref()),
+        };
+        // A trigger's read is never the person's own: it waits behind the GitHub gate (`gh/gate.rs`).
+        let gh = Gh::paced(params.gh, call.scope, true);
+        let api = GhApi {
+            gh: &gh,
+            home: &params.home,
+            timeout_ms: params.timeout_ms,
+        };
+        let outcome = github::read(&api, &params.repo, kind, &mut state).await;
+        let (lines, error) = match outcome {
+            Ok(lines) => (lines, None),
+            Err(message) => (Vec::new(), Some(message)),
+        };
+        Reply::json(&GithubAnswer {
+            mark: error.is_none().then(|| state.mark()),
+            state,
+            lines,
+            error,
         })
     });
-    registry.add("routines.github", |call| {
-        Box::pin(async move {
-            let params: GithubParams = call.params()?;
-            let kind = github::Kind::parse(&params.kind)
-                .ok_or_else(|| Fault::new("invalid_params", "unknown GitHub event kind"))?;
-            let mut state = match params.state {
-                Some(state) => state,
-                None => github::State::restore(params.mark.as_ref()),
-            };
-            // A trigger's read is never the person's own: it waits behind the GitHub gate (`gh/gate.rs`).
-            let gh = Gh::paced(params.gh, call.scope, true);
-            let api = GhApi {
-                gh: &gh,
-                home: &params.home,
-                timeout_ms: params.timeout_ms,
-            };
-            let outcome = github::read(&api, &params.repo, kind, &mut state).await;
-            let (lines, error) = match outcome {
-                Ok(lines) => (lines, None),
-                Err(message) => (Vec::new(), Some(message)),
-            };
-            Reply::json(&GithubAnswer {
-                mark: error.is_none().then(|| state.mark()),
-                state,
-                lines,
-                error,
-            })
-        })
-    });
-    registry.add("routines.filesScan", |call| {
-        Box::pin(async move {
-            let ScanParams {
-                path,
-                ignored,
-                mut mark,
-            } = call.params()?;
-            let scan = tokio::task::spawn_blocking(move || files::scan(&path, &ignored, &mut mark))
-                .await
-                .map_err(|error| Fault::new("internal", error.to_string()))??;
-            Reply::json(&scan)
-        })
+    momo_base::handle!(registry, "routines.filesScan", |call| async move {
+        let ScanParams {
+            path,
+            ignored,
+            mut mark,
+        } = call.params()?;
+        let scan = tokio::task::spawn_blocking(move || files::scan(&path, &ignored, &mut mark))
+            .await
+            .map_err(|error| Fault::new("internal", error.to_string()))??;
+        Reply::json(&scan)
     });
 }
 

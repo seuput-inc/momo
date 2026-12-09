@@ -3,9 +3,10 @@
 //! restored ten tabs and started ten omps at once (8 Nov 2026, and 2 Nov 2026 on another Mac); every one of them
 //! stalled. `hold` keeps every start back until the launch's reap of leftover omps is over.
 
+use crate::relock::Relock;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{oneshot, watch};
@@ -27,12 +28,6 @@ pub struct StartQueue {
     state: Mutex<State>,
     /// How many `hold`s have not been lifted: starts wait for it to reach 0.
     holds: watch::Sender<usize>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The app's queue.
@@ -57,7 +52,7 @@ impl SlotInner {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some(timer) = locked(&self.timer).take() {
+        if let Some(timer) = self.timer.relock().take() {
             timer.abort();
         }
         self.queue.pass_on();
@@ -85,7 +80,7 @@ impl StartQueue {
 
     /// Sets the limit and the cap for the starts that ask from now on (a test's seam).
     pub fn configure(&self, limit: Option<usize>, cap: Option<Duration>) {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         if let Some(limit) = limit {
             state.limit = limit.max(1);
         }
@@ -105,7 +100,7 @@ impl StartQueue {
     }
 
     fn pass_on(&self) {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         // The place passes on: the count of starts under way stays the same.
         while let Some(next) = state.waiting.pop_front() {
             if next.send(()).is_ok() {
@@ -118,7 +113,7 @@ impl StartQueue {
     /// Resolves with the place once a start may go, first come first served; `on_wait` runs first when it must wait.
     pub async fn acquire(self: &Arc<Self>, on_wait: impl FnOnce()) -> Slot {
         let busy = {
-            let state = locked(&self.state);
+            let state = self.state.relock();
             state.running >= state.limit
         };
         if busy || *self.holds.borrow() > 0 {
@@ -127,7 +122,7 @@ impl StartQueue {
         let mut holds = self.holds.subscribe();
         let _ = holds.wait_for(|holds| *holds == 0).await;
         let handoff = {
-            let mut state = locked(&self.state);
+            let mut state = self.state.relock();
             if state.running < state.limit {
                 state.running += 1;
                 None
@@ -140,14 +135,14 @@ impl StartQueue {
         if let Some(take) = handoff {
             let _ = take.await;
         }
-        let cap = locked(&self.state).cap;
+        let cap = self.state.relock().cap;
         let slot = Arc::new(SlotInner {
             queue: Arc::clone(self),
             released: AtomicBool::new(false),
             timer: Mutex::new(None),
         });
         let timed = Arc::downgrade(&slot);
-        *locked(&slot.timer) = Some(tokio::spawn(async move {
+        *slot.timer.relock() = Some(tokio::spawn(async move {
             tokio::time::sleep(cap).await;
             if let Some(slot) = timed.upgrade() {
                 slot.release();

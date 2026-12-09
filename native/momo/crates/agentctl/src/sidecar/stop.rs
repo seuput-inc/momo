@@ -9,7 +9,8 @@
 //! (`kill_tree`), unless it said it waits to save (`EXIT_HOLD`): then the kill waits for the time it named, at most
 //! `hold_max`. The shim waits for the omp on Windows, so its exit means the omp is gone.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use crate::relock::Relock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
@@ -60,12 +61,6 @@ pub enum StdinMsg {
 pub enum Signal {
     /// SIGTERM (`child.kill()`'s default); `TerminateProcess` on Windows.
     Term,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Until when the omp asked not to be killed, read from its stderr once its stop began (none: it asked for nothing). A
@@ -199,7 +194,7 @@ impl Proc {
     /// Stderr text of this omp, for the exit hold (a no-op until its stop began).
     pub fn feed_stderr(&self, chunk: &str) {
         if let Some(pid) = self.pid {
-            locked(&self.hold).feed(chunk, Instant::now(), pid);
+            self.hold.relock().feed(chunk, Instant::now(), pid);
         }
     }
 
@@ -210,7 +205,7 @@ impl Proc {
             return true;
         }
         loop {
-            let until = locked(&self.hold).until();
+            let until = self.hold.relock().until();
             let left = until.map_or(Duration::ZERO, |until| {
                 until.saturating_duration_since(Instant::now())
             });
@@ -227,7 +222,7 @@ impl Proc {
     /// signal: stock emits `session_shutdown`, ai-memory's `session-end` hook, which writes the handoff, only when its
     /// stdin ends). The receiver turns true once the stop is over: the process exited or the kill's wait ran out.
     pub fn stop(self: &Arc<Proc>, stdin_grace: Duration) -> watch::Receiver<bool> {
-        let mut stopped = locked(&self.stopped);
+        let mut stopped = self.stopped.relock();
         if let Some(known) = stopped.as_ref() {
             return known.clone();
         }
@@ -247,7 +242,9 @@ impl Proc {
 
     async fn run_stop(&self, stdin_grace: Duration) {
         let Some(pid) = self.pid else { return };
-        locked(&self.hold).begin(Instant::now() + self.timing.hold_max);
+        self.hold
+            .relock()
+            .begin(Instant::now() + self.timing.hold_max);
         if !stdin_grace.is_zero() {
             let _ = self.stdin.send(StdinMsg::End).await;
             if self.within_grace(stdin_grace).await {

@@ -12,6 +12,7 @@ pub mod store;
 mod tests;
 pub mod types;
 
+use crate::relock::RelockRw;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,17 +84,10 @@ pub fn default_user_data_dir() -> PathBuf {
 /// Returns the shared [`AccountRegistry`] for a specific `<userData>` directory, reusing any live
 /// instance for the same path so pool, lane, and IPC callers stay coherent without leaking temp dirs.
 pub fn registry_for_dir(user_data: &Path) -> Arc<AccountRegistry> {
-    if let Some(existing) = BY_DIR
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(user_data)
-        .and_then(Weak::upgrade)
-    {
+    if let Some(existing) = BY_DIR.reread().get(user_data).and_then(Weak::upgrade) {
         return existing;
     }
-    let mut map = BY_DIR
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = BY_DIR.rewrite();
     map.retain(|_, weak| weak.strong_count() > 0);
     if let Some(existing) = map.get(user_data).and_then(Weak::upgrade) {
         return existing;
@@ -106,9 +100,7 @@ pub fn registry_for_dir(user_data: &Path) -> Arc<AccountRegistry> {
 /// Configures the shared process-wide [`AccountRegistry`] rooted at `<userData>`.
 pub fn configure_profile_dir(user_data: &Path) {
     let reg = registry_for_dir(user_data);
-    let mut guard = REGISTRY
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = REGISTRY.rewrite();
     *guard = Some(reg);
     PROFILE_CONFIGURED.store(true, Ordering::Release);
 }
@@ -117,9 +109,7 @@ pub fn configure_profile_dir(user_data: &Path) {
 /// Does not flip `PROFILE_CONFIGURED` so unrelated parallel tests in the same binary are unaffected.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_shared_registry_for_test(registry: Option<Arc<AccountRegistry>>) {
-    let mut guard = REGISTRY
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = REGISTRY.rewrite();
     *guard = registry;
 }
 
@@ -148,16 +138,10 @@ pub fn raw_profile_configured_flag() -> bool {
 
 /// Returns the shared process-wide [`AccountRegistry`].
 pub fn shared_registry() -> Arc<AccountRegistry> {
-    if let Some(existing) = REGISTRY
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
+    if let Some(existing) = REGISTRY.reread().as_ref() {
         return Arc::clone(existing);
     }
-    let mut guard = REGISTRY
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = REGISTRY.rewrite();
     Arc::clone(guard.get_or_insert_with(|| Arc::new(AccountRegistry::new(default_user_data_dir()))))
 }
 

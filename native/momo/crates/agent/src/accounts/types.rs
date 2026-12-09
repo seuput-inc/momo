@@ -518,6 +518,19 @@ pub struct AddCliStartResponse {
     pub error: Option<String>,
 }
 
+impl AddCliStartResponse {
+    /// The answer of the sign-in `login_id` that failed with `error`.
+    pub fn failed(login_id: Option<String>, error: impl Into<String>) -> Self {
+        Self {
+            login_id,
+            account: None,
+            auth_url: None,
+            status: "error".to_owned(),
+            error: Some(error.into()),
+        }
+    }
+}
+
 /// Request payload for `accounts:cli-login-status` (local-desktop-only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -556,6 +569,16 @@ pub struct AddCliCancelResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl AddCliCancelResponse {
+    /// The answer of a cancel that did not finish, for `error`.
+    pub fn refused(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(error.into()),
+        }
+    }
 }
 
 /// Request payload for `accounts:add-api`.
@@ -655,6 +678,17 @@ pub struct AccountMutationResponse {
     pub error: Option<String>,
 }
 
+impl AccountMutationResponse {
+    /// The answer of a change that was not made, for `error`.
+    pub fn refused(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            account: None,
+            error: Some(error.into()),
+        }
+    }
+}
+
 /// Response payload for `accounts:remove`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -663,6 +697,17 @@ pub struct RemoveAccountResponse {
     pub cleared_roles: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl RemoveAccountResponse {
+    /// The answer of a removal that was not made, for `error`.
+    pub fn refused(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            cleared_roles: Vec::new(),
+            error: Some(error.into()),
+        }
+    }
 }
 
 /// Response payload for `orchestration:get`.
