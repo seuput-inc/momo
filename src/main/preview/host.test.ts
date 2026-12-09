@@ -627,12 +627,7 @@ describe("preview host", () => {
 			visuals as never,
 			undefined,
 			undefined,
-			{
-				add,
-				list: async () => [],
-				remove: async () => null,
-				clear: async () => null,
-			},
+			{ add },
 		);
 		const { ask, pages } = openWindow();
 		await ask({ action: "load", url: "http://localhost:5173/" });

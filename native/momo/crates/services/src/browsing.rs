@@ -59,20 +59,55 @@ pub fn register(registry: &mut Registry) {
     registry.add("preview.hostIpcPort", |call| {
         PREVIEW_HOST_PORT.open_call(call)
     });
+    // Main records a page's committed address (`preview/host.ts`); the page's own list, remove and clear are
+    // `preview:history` below.
     registry.add("previewHistory.add", |call| Box::pin(add(call)));
-    registry.add("previewHistory.list", |call| Box::pin(list(call)));
-    registry.add("previewHistory.remove", |call| Box::pin(remove(call)));
-    registry.add("previewHistory.clear", |call| Box::pin(clear(call)));
 }
 
-/// Direct core IPC `preview:open-file`.
+/// `[tabId, file]` of `preview:open-file`: two strings, else nothing reaches main.
+fn open_file_args(args: &[Value]) -> Result<Vec<Value>, Fault> {
+    match args {
+        [Value::String(tab), Value::String(file), ..] => {
+            Ok(vec![Value::from(tab.as_str()), Value::from(file.as_str())])
+        }
+        _ => Err(Fault::new("invalid_params", "Invalid file")),
+    }
+}
+
+/// `[tabId, port]` of `preview:host-port`: a tab id and a TCP port (1–65535, a whole number), else nothing reaches
+/// main.
+fn host_port_args(args: &[Value]) -> Result<Vec<Value>, Fault> {
+    let invalid = || Fault::new("invalid_params", "Invalid port");
+    let [Value::String(tab), port, ..] = args else {
+        return Err(invalid());
+    };
+    let port = port
+        .as_u64()
+        .or_else(|| {
+            let f = port.as_f64()?;
+            (f.is_finite() && f.fract() == 0.0 && f >= 0.0).then_some(f as u64)
+        })
+        .filter(|port| (1..=65_535).contains(port))
+        .ok_or_else(invalid)?;
+    Ok(vec![Value::from(tab.as_str()), Value::from(port)])
+}
+
+/// Direct core IPC `preview:open-file`: the arguments are checked here; main finds the tab's own computer and folder
+/// and opens the file as a visual (its tabs' visuals live there).
 pub fn ipc_open_file(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_PORT.ask_void("openFile", ctx, args)
+    match open_file_args(&args) {
+        Ok(args) => PREVIEW_PORT.ask_void("openFile", ctx, args),
+        Err(fault) => Box::pin(async move { Err(fault) }),
+    }
 }
 
-/// Direct core IPC `preview:host-port`.
+/// Direct core IPC `preview:host-port`: the arguments are checked here; main asks the tab's paired host for the
+/// forward.
 pub fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_PORT.ask_value("hostPort", ctx, args)
+    match host_port_args(&args) {
+        Ok(args) => PREVIEW_PORT.ask_value("hostPort", ctx, args),
+        Err(fault) => Box::pin(async move { Err(fault) }),
+    }
 }
 
 /// Direct core IPC `preview:command`.
@@ -233,29 +268,6 @@ struct AddParams {
     title: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ListParams {
-    user_data: PathBuf,
-    #[serde(default)]
-    query: String,
-    #[serde(default)]
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RemoveParams {
-    user_data: PathBuf,
-    url: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClearParams {
-    user_data: PathBuf,
-}
-
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
@@ -283,46 +295,6 @@ async fn add(call: Call) -> Result<Reply, Fault> {
         visited(&mut store, &url, &title, now_ms());
         save(&file, &store)?;
         Reply::json(&true)
-    })
-    .await
-}
-
-async fn list(call: Call) -> Result<Reply, Fault> {
-    let ListParams {
-        user_data,
-        query,
-        limit,
-    } = call.params()?;
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_ENTRIES);
-    blocking(move || {
-        let _held = LOCK.relock();
-        Reply::json(&suggestions(&load(&user_data.join(FILE)), &query, limit))
-    })
-    .await
-}
-
-async fn remove(call: Call) -> Result<Reply, Fault> {
-    let RemoveParams { user_data, url } = call.params()?;
-    blocking(move || {
-        let _held = LOCK.relock();
-        let file = user_data.join(FILE);
-        let mut store = load(&file);
-        let before = store.entries.len();
-        store.entries.retain(|entry| entry.url != url);
-        if store.entries.len() != before {
-            save(&file, &store)?;
-        }
-        Reply::json(&())
-    })
-    .await
-}
-
-async fn clear(call: Call) -> Result<Reply, Fault> {
-    let ClearParams { user_data } = call.params()?;
-    blocking(move || {
-        let _held = LOCK.relock();
-        save(&user_data.join(FILE), &Store::default())?;
-        Reply::json(&())
     })
     .await
 }
@@ -653,9 +625,42 @@ mod tests {
         };
 
         assert_eq!(
-            ipc_host_port(ctx.clone(), vec![]).await.err().unwrap().code,
+            ipc_host_port(ctx.clone(), vec![json!("tab-2"), json!(3000)])
+                .await
+                .err()
+                .unwrap()
+                .code,
             "preview_unavailable"
         );
+        // Malformed arguments are refused here, before main is asked (no frame is sent for them below).
+        for args in [
+            vec![],
+            vec![json!("tab-1")],
+            vec![json!(1), json!("index.html")],
+            vec![json!("tab-1"), json!(null)],
+        ] {
+            let fault = ipc_open_file(ctx.clone(), args).await.err().unwrap();
+            assert_eq!(
+                (&*fault.code, fault.message.as_str()),
+                ("invalid_params", "Invalid file")
+            );
+        }
+        for args in [
+            vec![],
+            vec![json!("tab-2")],
+            vec![json!(2), json!(3000)],
+            vec![json!("tab-2"), json!(0)],
+            vec![json!("tab-2"), json!(65_536)],
+            vec![json!("tab-2"), json!(-1)],
+            vec![json!("tab-2"), json!(80.5)],
+            vec![json!("tab-2"), json!("3000")],
+        ] {
+            let fault = ipc_host_port(ctx.clone(), args).await.err().unwrap();
+            assert_eq!(
+                (&*fault.code, fault.message.as_str()),
+                ("invalid_params", "Invalid port")
+            );
+        }
 
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 93_005, Value::Null).unwrap();
@@ -675,7 +680,11 @@ mod tests {
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(open.await.unwrap().unwrap(), None);
 
-        let host_port = tokio::spawn(ipc_host_port(ctx, vec![json!("tab-2"), json!(3000)]));
+        // A whole number sent as a float (a JS number) reaches main as the integer port; extra arguments are dropped.
+        let host_port = tokio::spawn(ipc_host_port(
+            ctx,
+            vec![json!("tab-2"), json!(3000.0), json!("extra")],
+        ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "hostPort");
