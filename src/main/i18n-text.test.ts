@@ -25,7 +25,7 @@ describe("main's English counts of one", () => {
 });
 
 describe("shell-shared notice strings", () => {
-	it("shares rendererHang.*, crash.* and restart.now directly from native_labels.json", () => {
+	it("shares rendererHang.*, crash.* and restart.* directly from native_labels.json", () => {
 		expect(MAIN_TEXT["rendererHang.title"]).toBe(NATIVE_LABELS["rendererHang.title"]);
 		expect(MAIN_TEXT["rendererHang.body"]).toBe(NATIVE_LABELS["rendererHang.body"]);
 		expect(MAIN_TEXT["crash.title"]).toBe(NATIVE_LABELS["crash.title"]);
@@ -33,5 +33,8 @@ describe("shell-shared notice strings", () => {
 		expect(MAIN_TEXT["crash.bodyMemory"]).toBe(NATIVE_LABELS["crash.bodyMemory"]);
 		expect(MAIN_TEXT["crash.close"]).toBe(NATIVE_LABELS["crash.close"]);
 		expect(MAIN_TEXT["restart.now"]).toBe(NATIVE_LABELS["restart.now"]);
+		expect(MAIN_TEXT["restart.title"]).toBe(NATIVE_LABELS["restart.title"]);
+		expect(MAIN_TEXT["restart.body"]).toBe(NATIVE_LABELS["restart.body"]);
+		expect(MAIN_TEXT["restart.later"]).toBe(NATIVE_LABELS["restart.later"]);
 	});
 });

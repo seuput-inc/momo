@@ -112,8 +112,8 @@ pub fn requested(win: u64) -> Action {
     chosen
 }
 
-/// Node writes `closeToTrayNoticeShown` (it owns the prefs file's writes until the core's prefs owner takes the
-/// shell's), then the notice shows.
+/// `closeToTrayNoticeShown` is stored (`native_sink`'s handler has the core's prefs owner write it), then the notice
+/// shows.
 fn show_notice() {
     crate::native_sink::emit("app.closeToTrayNoticeShown", json!({}));
     let lang = tray::language();

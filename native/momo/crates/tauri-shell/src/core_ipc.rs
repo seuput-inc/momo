@@ -37,13 +37,36 @@ const CONNECT_RETRY_PAUSE: Duration = Duration::from_millis(5);
 type Completion = (Option<AfterPush>, Result<Option<Value>, Value>);
 type Reply = mpsc::Sender<Completion>;
 
+/// What a call sends: a page channel through `ipc.call`, or one of the core's own methods the shell asks itself
+/// (`call_method`: `prefs.update`, `pool.quitRisk`).
+enum Outbound {
+    Ipc {
+        caller: Value,
+        dir: Dir,
+        channel: String,
+        args: Value,
+    },
+    Method {
+        method: &'static str,
+        params: Value,
+    },
+}
+
 struct Held {
-    caller: Value,
-    dir: Dir,
-    channel: String,
-    args: Value,
+    out: Outbound,
     reply: Reply,
 }
+
+/// How a waiting id's answer reads: an `ipc.call`'s `result.value` (absent: `undefined`), or a core method's whole
+/// `result`.
+#[derive(Clone, Copy)]
+enum Answered {
+    Ipc,
+    Method,
+}
+
+/// The ids sent on the ready connection whose answer is still to come.
+type Waiting = Arc<Mutex<HashMap<u64, (Reply, Answered)>>>;
 
 #[derive(Clone)]
 struct PolicyConfig {
@@ -76,7 +99,7 @@ enum Phase {
     Ready {
         generation: u64,
         writer: async_mpsc::UnboundedSender<WireFrame>,
-        pending: Arc<Mutex<HashMap<u64, Reply>>>,
+        pending: Waiting,
         next_id: u64,
         _shutdown: oneshot::Sender<()>,
     },
@@ -94,6 +117,17 @@ pub(crate) struct PendingCall {
 }
 
 impl PendingCall {
+    /// A call already answered with `outcome` (a test's scripted core).
+    #[cfg(test)]
+    pub(crate) fn answered(outcome: Result<Option<Value>, Value>) -> Self {
+        let (reply, wait) = mpsc::channel();
+        let _ = reply.send((None, outcome));
+        Self {
+            wait,
+            desktop: false,
+        }
+    }
+
     pub(crate) fn wait(self) -> Result<Option<Value>, Value> {
         let (after, outcome) = self
             .wait
@@ -363,10 +397,12 @@ impl CoreIpc {
                 Phase::Idle => return Err(core_exited("momo-core is not running")),
                 Phase::Starting { held, .. } => {
                     held.push(Held {
-                        caller,
-                        dir,
-                        channel: channel.to_owned(),
-                        args: args.clone(),
+                        out: Outbound::Ipc {
+                            caller,
+                            dir,
+                            channel: channel.to_owned(),
+                            args: args.clone(),
+                        },
                         reply,
                     });
                 }
@@ -383,6 +419,47 @@ impl CoreIpc {
             }
         }
         Ok(PendingCall { wait, desktop })
+    }
+
+    /// Sends one of the core's own methods (`prefs.update`, `pool.quitRisk`) on the shell connection, in order with the
+    /// page calls: held while a generation starts, `core_exited` with no running core. Not a page call, so its answer
+    /// never waits for the pushes it stamps. Its `Ok` is the method's whole `result`.
+    pub(crate) fn call_method(
+        &self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<PendingCall, Value> {
+        let (reply, wait) = mpsc::channel();
+        let mut inner = self.lock();
+        match &mut inner.phase {
+            Phase::Idle => return Err(core_exited("momo-core is not running")),
+            Phase::Starting { held, .. } => held.push(Held {
+                out: Outbound::Method { method, params },
+                reply,
+            }),
+            Phase::Ready {
+                writer,
+                pending,
+                next_id,
+                ..
+            } => {
+                let id = *next_id;
+                *next_id += 1;
+                dispatch_method(writer, pending, id, method, &params, reply);
+            }
+        }
+        Ok(PendingCall {
+            wait,
+            desktop: false,
+        })
+    }
+
+    /// `<userData>` as `ipc.routes` handed it over, once it has.
+    fn user_data(&self) -> Option<PathBuf> {
+        self.lock()
+            .policy
+            .as_ref()
+            .map(|config| config.user_data.clone())
     }
 
     /// Calls `channel` directly on the running `momo-core`. Blocks off the UI thread until answered (for `invoke`)
@@ -491,7 +568,7 @@ impl CoreIpc {
         }
 
         let (writer, mut write_rx) = async_mpsc::unbounded_channel::<WireFrame>();
-        let pending: Arc<Mutex<HashMap<u64, Reply>>> = Arc::default();
+        let pending: Waiting = Arc::default();
         let promoted = {
             let mut inner = self.lock();
             match &mut inner.phase {
@@ -509,16 +586,19 @@ impl CoreIpc {
                     for item in queued {
                         let id = next_id;
                         next_id += 1;
-                        dispatch_to_ready(
-                            &writer,
-                            &pending,
-                            id,
-                            item.caller,
-                            item.dir,
-                            &item.channel,
-                            &item.args,
-                            item.reply,
-                        );
+                        match item.out {
+                            Outbound::Ipc {
+                                caller,
+                                dir,
+                                channel,
+                                args,
+                            } => dispatch_to_ready(
+                                &writer, &pending, id, caller, dir, &channel, &args, item.reply,
+                            ),
+                            Outbound::Method { method, params } => {
+                                dispatch_method(&writer, &pending, id, method, &params, item.reply);
+                            }
+                        }
                     }
                     inner.phase = Phase::Ready {
                         generation,
@@ -765,12 +845,7 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-fn deliver_reply(
-    pending: &Arc<Mutex<HashMap<u64, Reply>>>,
-    generation: u64,
-    frame: Value,
-    bin: Option<Vec<u8>>,
-) {
+fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, bin: Option<Vec<u8>>) {
     let Some(id) = frame["id"].as_u64() else {
         return;
     };
@@ -778,7 +853,7 @@ fn deliver_reply(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&id);
-    let Some(reply) = reply else {
+    let Some((reply, answered)) = reply else {
         return;
     };
     let after = frame["pushed"]
@@ -786,7 +861,10 @@ fn deliver_reply(
         .filter(|&n| n > 0)
         .map(|pushed| AfterPush { generation, pushed });
     let outcome = if frame["ok"] == true {
-        let mut value = frame["result"].get("value").cloned();
+        let mut value = match answered {
+            Answered::Ipc => frame["result"].get("value").cloned(),
+            Answered::Method => frame.get("result").cloned(),
+        };
         if let (Some(v), Some(bytes)) = (&mut value, bin.as_deref())
             && let Err(err) = unpack_bin_refs(v, bytes)
         {
@@ -807,7 +885,7 @@ fn deliver_reply(
 #[allow(clippy::too_many_arguments)]
 fn dispatch_to_ready(
     writer: &async_mpsc::UnboundedSender<WireFrame>,
-    pending: &Arc<Mutex<HashMap<u64, Reply>>>,
+    pending: &Waiting,
     id: u64,
     caller: Value,
     dir: Dir,
@@ -851,20 +929,7 @@ fn dispatch_to_ready(
         }
     };
     match dir {
-        Dir::Invoke => {
-            pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(id, reply);
-            if writer.send(frame).is_err()
-                && let Some(reply) = pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&id)
-            {
-                let _ = reply.send((None, Err(core_exited("momo-core ended"))));
-            }
-        }
+        Dir::Invoke => send_waiting(writer, pending, id, frame, reply, Answered::Ipc),
         Dir::Send => {
             // A send acknowledges once queued for the core's writer stream (docs/rust-node-removal.md §4).
             if writer.send(frame).is_ok() {
@@ -874,6 +939,45 @@ fn dispatch_to_ready(
             }
         }
     }
+}
+
+/// Sends `frame` and waits for `id`'s answer; a connection already gone fails it at once.
+fn send_waiting(
+    writer: &async_mpsc::UnboundedSender<WireFrame>,
+    pending: &Waiting,
+    id: u64,
+    frame: WireFrame,
+    reply: Reply,
+    answered: Answered,
+) {
+    pending
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id, (reply, answered));
+    if writer.send(frame).is_err()
+        && let Some((reply, _)) = pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id)
+    {
+        let _ = reply.send((None, Err(core_exited("momo-core ended"))));
+    }
+}
+
+/// One of the core's own methods (`{id, method, params}`), answered with its whole `result`.
+fn dispatch_method(
+    writer: &async_mpsc::UnboundedSender<WireFrame>,
+    pending: &Waiting,
+    id: u64,
+    method: &str,
+    params: &Value,
+    reply: Reply,
+) {
+    let frame = WireFrame {
+        line: json!({"id": id, "method": method, "params": params}).to_string(),
+        bin: None,
+    };
+    send_waiting(writer, pending, id, frame, reply, Answered::Method);
 }
 
 fn fail_phase(phase: Phase, error: Value) {
@@ -891,7 +995,7 @@ fn fail_phase(phase: Phase, error: Value) {
             drop(_shutdown);
             let waiting =
                 std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
-            for (_, reply) in waiting {
+            for (_, (reply, _)) in waiting {
                 let _ = reply.send((None, Err(error.clone())));
             }
         }
@@ -955,6 +1059,16 @@ pub(crate) fn ended(generation: u64) {
 
 pub(crate) fn reset() {
     GLOBAL.reset();
+}
+
+/// `CoreIpc::call_method` on the running core.
+pub(crate) fn call_method(method: &'static str, params: Value) -> Result<PendingCall, Value> {
+    GLOBAL.call_method(method, params)
+}
+
+/// `<userData>/prefs.json`, which the core's `prefs.update` writes, once `ipc.routes` named `<userData>`.
+pub(crate) fn prefs_file() -> Option<PathBuf> {
+    GLOBAL.user_data().map(|dir| dir.join("prefs.json"))
 }
 
 pub(crate) fn reserve_order(key: &str) -> OrderTicket {
@@ -1044,7 +1158,7 @@ mod tests {
 
     #[test]
     fn direct_desktop_answers_wait_off_the_reader_and_paired_answers_can_pass_them() {
-        let pending: Arc<Mutex<HashMap<u64, Reply>>> = Arc::default();
+        let pending: Waiting = Arc::default();
         let generation = 711;
         let (done, finished) = mpsc::channel();
         for (id, desktop, ok) in [(1, true, true), (2, true, false), (3, false, true)] {
@@ -1053,7 +1167,7 @@ mod tests {
             let done = done.clone();
             thread::spawn(move || done.send((id, call.wait())).unwrap());
             let frame = json!({"id":id, "ok":ok, "result":{"value":id}, "error":{"code":"gone","message":"gone"}, "pushed":4});
-            pending.lock().unwrap().insert(id, reply);
+            pending.lock().unwrap().insert(id, (reply, Answered::Ipc));
             deliver_reply(&pending, generation, frame, None);
         }
         assert_eq!(
@@ -1073,6 +1187,92 @@ mod tests {
                 (2, Err(json!({"code":"gone", "message":"gone"})))
             ]
         );
+    }
+
+    #[test]
+    fn core_methods_go_in_order_with_page_calls_and_answer_their_whole_result() {
+        let ipc = Arc::new(CoreIpc::new());
+        assert_eq!(
+            ipc.call_method("pool.quitRisk", json!({}))
+                .err()
+                .map(|err| err["code"].clone()),
+            Some(json!("core_exited"))
+        );
+        assert_eq!(ipc.user_data(), None);
+
+        let addr = test_addr("method");
+        let mut listener = conn::Listener::bind(&addr).unwrap();
+        ipc.starting(1);
+        ipc.started(1, addr.clone(), "tok-m".into());
+        // Held while the generation starts, in the order they were made.
+        let page = ipc
+            .start_call(
+                &page_caller(3),
+                Dir::Invoke,
+                "draft-pictures:read",
+                &json!([]),
+            )
+            .unwrap();
+        let method = ipc
+            .call_method(
+                "prefs.update",
+                json!({"file": "/p/prefs.json", "key": "k", "value": true}),
+            )
+            .unwrap();
+
+        let server = thread::spawn(move || {
+            let conn = listener.accept().unwrap();
+            let mut out = conn.try_clone().unwrap();
+            let mut reader = StdBufReader::new(conn);
+            let _hello = read_std_frame(&mut reader).unwrap().unwrap();
+            writeln!(out, "{}", json!({"event": "ready", "data": {}})).unwrap();
+            let start = read_std_frame(&mut reader).unwrap().unwrap();
+            writeln!(
+                out,
+                "{}",
+                json!({"id": start["id"], "ok": true, "result": {}})
+            )
+            .unwrap();
+            out.flush().unwrap();
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                let req = read_std_frame(&mut reader).unwrap().unwrap();
+                let reply = if req["method"] == "ipc.call" {
+                    json!({"id": req["id"], "ok": true, "result": {"value": "page"}})
+                } else if req["method"] == "pool.quitRisk" {
+                    json!({"id": req["id"], "ok": false, "error": {"code": "internal", "message": "no hub"}})
+                } else {
+                    json!({"id": req["id"], "ok": true, "result": {"value": true}})
+                };
+                seen.push((req["method"].clone(), req["params"].clone()));
+                writeln!(out, "{reply}").unwrap();
+                out.flush().unwrap();
+            }
+            seen
+        });
+        ipc.set_policy(json!({}), Path::new("/p"));
+        assert_eq!(page.wait(), Ok(Some(json!("page"))));
+        assert_eq!(method.wait(), Ok(Some(json!({"value": true}))));
+        assert_eq!(ipc.user_data(), Some(PathBuf::from("/p")));
+        // Sent at once on the ready connection; a refusal is the core's error.
+        let refused = ipc.call_method("pool.quitRisk", json!({})).unwrap().wait();
+        assert_eq!(
+            refused,
+            Err(json!({"code": "internal", "message": "no hub"}))
+        );
+        let seen = server.join().unwrap();
+        assert_eq!(seen[0].0, "ipc.call");
+        assert_eq!(
+            seen[1],
+            (
+                json!("prefs.update"),
+                json!({"file": "/p/prefs.json", "key": "k", "value": true})
+            )
+        );
+        assert_eq!(seen[2], (json!("pool.quitRisk"), json!({})));
+        ipc.ended(1);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(&addr);
     }
 
     #[test]
