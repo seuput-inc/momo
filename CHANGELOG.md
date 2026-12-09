@@ -8,6 +8,9 @@ Mobbin 같은 원격 OAuth MCP 서버에 로그인한 뒤에도 `disconnected, 0
 - **macOS `PATH` 순서**: GUI 앱에서 시작한 세션에서 `launchd`의 `/usr/bin`이 로그인 셸(`mise`·Homebrew)의 경로보다 앞에 오던 문제를 고쳤습니다.
 - **사이드바 · 봇 목록**: 삭제된 워커 워크트리(`agent-*`)가 사이드바 최상위 폴더로 남던 문제와, 다른 기기나 CLI에서 만든 봇이 이 컴퓨터의 사이드바에 바로 나타나지 않던 문제를 고쳤습니다.
 - **Claude Code 워커 재개**: 앱을 다시 시작한 뒤 재개한 Claude Code 워커가 이전 턴의 답을 돌려주고 작업을 하지 않던 문제를 고쳤습니다.
+- **채팅 도구 행**: 도구 호출 행의 긴 파일 경로 때문에 채팅 화면 전체가 좌우로 스크롤되던 문제를 고쳤습니다.
+- **세션 열기**: Claude Code·Codex 같은 채팅 탭 옆에서 저장된 세션을 열 때 `switch_session` 미지원 오류가 나던 문제를 고쳤습니다.
+- **문구 정비**: 오류 메시지와 안내 문구, 도구 설명을 어떤 에이전트를 쓰든 똑같이 읽히도록 다듬었습니다.
 - **기타**: Windows Rust 테스트 샤드의 중복 빌드를 없앴고, 네이티브(Rust) 전환을 이어 가며 코드를 줄였습니다.
 
 <!-- en -->
@@ -18,6 +21,9 @@ Remote OAuth MCP servers such as Mobbin no longer stay `disconnected, 0 tools` a
 - **macOS `PATH` order**: Sessions started from the app no longer put launchd's `/usr/bin` ahead of the login shell's paths (`mise`, Homebrew).
 - **Sidebar and bot list**: A deleted worker worktree (`agent-*`) no longer stays as a top-level sidebar folder, and a bot made on another device or from the CLI shows in this computer's sidebar right away.
 - **Claude Code worker resume**: A Claude Code worker resumed after an app restart no longer returns the previous turn's answer without doing the work.
+- **Chat tool rows**: A long file path in a tool call row no longer makes the whole chat scroll sideways.
+- **Opening sessions**: Opening a saved session beside a Claude Code or Codex chat tab no longer fails with an unsupported `switch_session` error.
+- **Wording**: Error messages, hints and tool descriptions now read the same whichever agent you use.
 - **Also**: Windows Rust test shards no longer build twice, and the move to native Rust continues with less code.
 
 ## [0.13.1] - 2026-12-09
