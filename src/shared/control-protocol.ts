@@ -44,14 +44,12 @@ export interface Endpoint {
  * failed.
  */
 export type SessionState = "working" | "blocked" | "idle" | "starting" | "stopped";
-export const SESSION_STATES: readonly SessionState[] = ["working", "blocked", "idle", "starting", "stopped"];
 
 /**
  * What a wait waits for. `idle` and `blocked`: the session is in that state (at once when it already is); `done`: a
  * turn ended after the wait began; `any`: the next change of state or a turn's end.
  */
 export type WaitUntil = "idle" | "blocked" | "done" | "any";
-export const WAIT_UNTIL: readonly WaitUntil[] = ["idle", "blocked", "done", "any"];
 
 export interface SessionStatus {
 	/** The tab id: every tool and every later request names the session by it. */
@@ -105,8 +103,6 @@ export type ControlRequest =
 	  }
 	| { id: number; method: "subscribe" };
 
-export type ControlMethod = ControlRequest["method"];
-
 export type ControlErrorCode =
 	| "unauthorized"
 	| "bad_request"
@@ -150,7 +146,3 @@ export type ControlEvent =
 export type EventFrame =
 	| { sub: number; seq: number; event: ControlEvent }
 	| { sub: number; error: ControlError & { lost?: number } };
-
-export function isControlResponse(frame: unknown): frame is ControlResponse {
-	return typeof frame === "object" && frame !== null && "id" in frame && "ok" in frame;
-}
