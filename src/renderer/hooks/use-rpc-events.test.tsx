@@ -3251,3 +3251,47 @@ describe("useRpcEvents background tabs", () => {
 		expect(asked.filter(call => !call.startsWith("t-later:"))).toEqual([]);
 	});
 });
+
+it("opens a new window's pending session as its own tab, never switch_session, on a Claude Code lane (#196)", async () => {
+	const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+	const route = commandForTab.getMockImplementation()!;
+	commandForTab.mockImplementation(async (tabId, command) => {
+		if (command.type === "get_state")
+			return success({
+				sessionId: "t0",
+				sessionFile: null,
+				cwd: "/alpha",
+				isStreaming: false,
+				isCompacting: false,
+				messageCount: 0,
+				queuedMessageCount: 0,
+				backend: { kind: "provider_cli", provider: "claude_code" },
+			});
+		if (command.type === "switch_session")
+			return {
+				type: "response",
+				command: "switch_session",
+				success: false,
+				error: "Command `switch_session` is only available on the OMP backend (active backend: claude_code)",
+			};
+		return route(tabId, command);
+	});
+	window.omp.sessions.consumePendingOpen = vi.fn(async () => "/alpha/saved.jsonl");
+	const openTab = vi.fn(async () => "t1");
+	useTabsStore.setState({
+		tabs: [{ id: "t0", kind: "agent", cwd: "/alpha", status: "ready", unreadDone: false }],
+		activeTabId: "t0",
+		openTab,
+	});
+	useToastStore.setState({ toasts: [] });
+	ensureTabRuntime("t0");
+	setFocusedSessionRuntime("t0");
+	await mount(<RpcEventsProbe />);
+	emitTabStatus({ status: "ready", cwd: "/alpha" }, "t0");
+	await flush();
+	await flush();
+
+	expect(commandForTab.mock.calls.some(([, command]) => command.type === "switch_session")).toBe(false);
+	expect(openTab).toHaveBeenCalledWith({ sessionPath: "/alpha/saved.jsonl", kind: "agent" });
+	expect(useToastStore.getState().toasts.some(toast => toast.variant === "error")).toBe(false);
+});

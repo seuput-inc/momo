@@ -22,6 +22,7 @@ import { useSubagentGraphStore } from "../stores/subagent-graph";
 
 import type { IpcSessionOwner, SessionInfo, SessionKind } from "../../shared/ipc-types";
 import { parseModelRestoreFailure, type SessionModelOverride } from "../../shared/model-restore";
+import { isNativeSessionId } from "../../shared/native-session";
 import type { RpcResponse } from "../../shared/rpc-types";
 import { translate } from "../lib/i18n";
 import { sessionDisplayTitle } from "../lib/session-title";
@@ -30,7 +31,7 @@ import { useComposerStore } from "../stores/composer";
 import { useExtensionUiStore } from "../stores/extension-ui";
 import { useForkHandoffStore } from "../stores/fork-handoff";
 import { useMessagesStore } from "../stores/messages";
-import { useModelStore } from "../stores/model";
+import { type ModelStore, useModelStore } from "../stores/model";
 import { useQueueStore } from "../stores/queue";
 import { useSessionStore } from "../stores/session";
 import { useSubagentsStore } from "../stores/subagents";
@@ -125,15 +126,33 @@ export async function routeToSessionOwner(
 }
 
 /**
+ * Only a stock omp tab switches sessions in place (`switch_session`): a Provider CLI / Direct API lane answers it
+ * `unsupported_backend_command` ("only available on the OMP backend"), and stock omp cannot load a Provider CLI /
+ * Direct API conversation (`momo-journal:` ref or a native conversation id). Either way the pick opens as a tab of its
+ * own, where main's spawn resumes it on the backend it belongs to (`spawnTabForWindow`).
+ */
+function cannotSwitchInPlace(
+	session: SessionInfo,
+	activeTab: { backend?: { kind: string } } | undefined,
+	tabId: string | null | undefined,
+): boolean {
+	if (/^momo-(?:journal|live):/.test(session.path) || isNativeSessionId(session.path)) return true;
+	if (activeTab?.backend && activeTab.backend.kind !== "omp") return true;
+	return tabId ? sessionRuntimeStore<ModelStore>(tabId, "model")?.getState().nativeBackend === true : false;
+}
+
+/**
  * Stock's RPC `switch_session` refuses a session recorded in another folder than the focused tab's
  * (SESSION_CWD_CHANGE_REJECTED, answered `cancelled`; stock compares `path.resolve` of both), so such a pick opens it
- * as a tab in its own folder, as a sidebar row does, and aborts nothing.
+ * as a tab in its own folder, as a sidebar row does, and aborts nothing. So does any pick a non-OMP tab, or stock omp,
+ * cannot switch to in place (`cannotSwitchInPlace`).
  */
 export function opensInOwnTab(session: SessionInfo): boolean {
 	const runtime = focusedSessionRuntime();
 	const store = runtime ? sessionRuntimeStore<SessionStore>(runtime.tabId, "session") : null;
 	const tabsState = useTabsStore.getState();
 	const activeTab = tabsState.tabs.find(tab => tab.id === (runtime?.tabId ?? tabsState.activeTabId));
+	if (cannotSwitchInPlace(session, activeTab, runtime?.tabId ?? tabsState.activeTabId)) return true;
 	const tabCwd = (store ?? useSessionStore).getState().cwd || activeTab?.cwd;
 	if (!tabCwd || !session.cwd) return false;
 	const trim = (folder: string) => folder.replace(/[\\/]+$/, "") || folder;
@@ -215,7 +234,8 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
 		}
 		return tabId !== null;
 	}
-	// Another folder than the tab's: stock would refuse it in place, so it opens as its own tab there (the main spawn
+	// Another folder than the tab's, a non-OMP tab, or a non-OMP conversation: no `switch_session` can take it in place,
+	// so it opens as its own tab there (the main spawn
 	// says why, or offers Restore, when that folder is gone).
 	if (opensInOwnTab(session)) {
 		const tabId = await tabsState.openTab({
