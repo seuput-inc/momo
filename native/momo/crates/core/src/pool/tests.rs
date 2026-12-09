@@ -149,6 +149,22 @@ impl Main {
         .await
     }
 
+    /// `tab:close`'s idle-only release (`ipc_release_tab` with `reject_if_busy`), served while it waits on the core.
+    async fn release_if_idle(&mut self, tab: &str) -> bool {
+        let task = tokio::spawn(crate::pool::ipc_release_tab(
+            Some(self.instance),
+            tab.to_string(),
+            None,
+            None,
+            true,
+        ));
+        while !task.is_finished() {
+            self.request("hub.sync", json!({})).await;
+            tokio::task::yield_now().await;
+        }
+        task.await.unwrap().unwrap()
+    }
+
     async fn acquire(&mut self, tab: &str, win: i64, session: Option<&str>, defer: bool) -> Value {
         self.call(
             "acquire",
@@ -2628,21 +2644,17 @@ async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_b
     )
     .await;
 
-    // Active turn: releaseTab with rejectIfBusy=true refuses and keeps the tab alive.
+    // Active turn: an idle-only tab:close release refuses and keeps the tab alive.
     main.call(
         "feed",
         json!({"tab": "t-busy", "event": "events", "payload": [{"type": "agent_start"}]}),
     )
     .await;
-    assert_eq!(
-        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
-            .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-busy").await);
     let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
     assert_eq!(layout["tabs"].as_array().map(Vec::len), Some(1));
 
-    // Active compaction (even after agent_end): releaseTab with rejectIfBusy=true still refuses.
+    // Active compaction (even after agent_end): an idle-only tab:close release still refuses.
     main.call(
         "feed",
         json!({"tab": "t-busy", "event": "events", "payload": [
@@ -2651,23 +2663,15 @@ async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_b
         ]}),
     )
     .await;
-    assert_eq!(
-        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
-            .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-busy").await);
 
-    // Once compaction ends and the tab is idle, releaseTab with rejectIfBusy=true succeeds.
+    // Once compaction ends and the tab is idle, an idle-only tab:close release succeeds.
     main.call(
         "feed",
         json!({"tab": "t-busy", "event": "events", "payload": [{"type": "auto_compaction_end"}]}),
     )
     .await;
-    assert_eq!(
-        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
-            .await,
-        true
-    );
+    assert!(main.release_if_idle("t-busy").await);
     let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
     assert!(layout.is_null());
 }
@@ -2755,14 +2759,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
             .await,
         true
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-submit").await);
     // closeSessionTab must also respect pending_starts tokens during delete teardown (P1-2).
     main.call(
         "closeSessionTab",
@@ -2866,14 +2863,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         .await,
         false
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-submit").await);
 
     // Cancelling sibling_prep releases it so sessionRunning becomes false.
     assert_eq!(
@@ -2949,14 +2939,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
             .await,
         true
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-submit").await);
     // Exact match for gui-m-10 clears dispatched_first while still preserving a preparing sibling.
     let sibling_still_preparing = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
@@ -2995,14 +2978,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
             .await,
         false
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        true
-    );
+    assert!(main.release_if_idle("t-submit").await);
 }
 
 /// A held Provider CLI tab bound to the account its handle records as its owner keeps that thread; bound to another
