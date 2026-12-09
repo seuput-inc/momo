@@ -113,8 +113,9 @@ pub struct Context {
     pub app_version: String,
     pub platform: String,
     pub pid: u64,
+    /// A window's webContents id; a paired page's is negative (`ipc_router.rs`'s `Caller::Main`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_id: Option<u64>,
+    pub window_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 }

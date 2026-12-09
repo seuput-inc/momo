@@ -11,5 +11,5 @@
     "system:save-image",
     "updater:version"
   ],
-  "send": ["progress:set", "tray:state-push"]
+  "send": ["progress:set", "runtime:error-report", "tray:state-push"]
 }

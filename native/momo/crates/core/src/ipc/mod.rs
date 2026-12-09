@@ -788,10 +788,6 @@ const OWNED: &[Owned] = &[
         handler: rpc::ipc_command_for_tab,
     },
     Owned {
-        channel: "runtime:error-report",
-        handler: runtime::ipc_error_report,
-    },
-    Owned {
         channel: "runtime:startup-mark",
         handler: runtime::ipc_startup_mark,
     },

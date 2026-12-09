@@ -246,7 +246,6 @@ import { RemoteImageReads } from "./remote/image-reads";
 import { readResources } from "./resource-usage";
 import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
-import { normalizeRuntimeErrorReport } from "./runtime-log-core";
 import { fileNameOf, readRemoteFile, type SaveCopyRemote, saveCopy } from "./save-copy";
 import type { RunProcess, ScheduleService } from "./schedules";
 import { handOffDeps } from "./session-handoff";
@@ -1154,17 +1153,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// ========================================================================
 	// IPC Command Handlers
 	// ========================================================================
-	// `runtime:error-report` and `runtime:startup-mark` sends route directly from tauri-shell to momo-core
-	// (`crates/core/src/ipc/runtime.rs`).
+	// `runtime:error-report` is the shell's own (`tauri-shell/src/native_sink.rs`, written through the core's
+	// `logs.runtime`). `runtime:startup-mark` routes from tauri-shell to momo-core (`crates/core/src/ipc/runtime.rs`)
+	// and back here: the mark's `sinceLaunchMs` is main's clock and it moves main's hang-watchdog step.
 	bindCorePort("runtime.ipcPort", {
-		errorReport: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const win = caller.win;
-			writeRuntimeLog(normalizeRuntimeErrorReport(call.args?.[0]), {
-				windowId: win?.webContents.id,
-				cwd: win ? windowManager.recordFor(win)?.cwd : undefined,
-			});
-		},
 		startupMark: (call: CoreIpcPortCall) => markStartupFromRenderer(call.args?.[0]),
 	});
 
