@@ -4,6 +4,7 @@
 //! `<journal_dir>/<journal_id>.jsonl` so [`ResumeHandle`] (`direct:<journal_id>`) survives app
 //! restarts and idle hibernation with crash-safe corrupt-tail recovery.
 
+use crate::relock::Relock;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
@@ -11,7 +12,6 @@ use std::hash::{Hash as _, Hasher as _};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -754,7 +754,7 @@ impl JournalStore {
     pub fn create_new(&self, header: &JournalHeader) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&header.journal_id)?;
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         fs::create_dir_all(&self.root)?;
         let mut line = serde_json::to_vec(&JournalEntry::Header(header.clone()))?;
         line.push(b'\n');
@@ -790,7 +790,7 @@ impl JournalStore {
     pub fn create_if_absent(&self, header: &JournalHeader) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&header.journal_id)?;
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         fs::create_dir_all(&self.root)?;
         let mut line = serde_json::to_vec(&JournalEntry::Header(header.clone()))?;
         line.push(b'\n');
@@ -823,7 +823,7 @@ impl JournalStore {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         fs::create_dir_all(&self.root)?;
         let mut line = serde_json::to_vec(entry)?;
         line.push(b'\n');
@@ -894,7 +894,7 @@ impl JournalStore {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         let raw = fs::read(&path)?;
         let (snapshot, _) = parse_journal_bytes(clean_id, &raw)?;
         Ok(snapshot)
@@ -906,7 +906,7 @@ impl JournalStore {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         let raw = fs::read(&path)?;
         let (snapshot, clean_bytes) = parse_journal_bytes(clean_id, &raw)?;
         let missing_trailing_newline = !raw.is_empty() && !raw.ends_with(b"\n");
@@ -969,7 +969,7 @@ impl JournalStore {
     pub fn save_snapshot_atomic(&self, snapshot: &JournalSnapshot) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&snapshot.journal_id)?;
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         let mut buf = Vec::new();
 
         if let Some(backend) = snapshot.backend {
@@ -1186,7 +1186,7 @@ impl JournalStore {
     ) -> Result<(), AgentError> {
         let path = self.path_for(id)?;
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock.relock();
         let Some(file) = self.open_catalog_file(id)? else {
             return Ok(());
         };
@@ -1290,7 +1290,7 @@ impl JournalStore {
     pub fn delete(&self, journal_id: &str, backend: Option<BackendId>) -> Result<bool, AgentError> {
         let path = self.path_for(journal_id)?;
         let lock = journal_lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = lock.relock();
         if !self.trusted_root()? {
             return Ok(false);
         }
@@ -1414,9 +1414,7 @@ pub fn accumulate_usage(total: &mut TokenUsage, delta: &TokenUsage) {
 }
 
 pub fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |dur| u64::try_from(dur.as_millis()).unwrap_or(u64::MAX))
+    crate::clock::wall_ms()
 }
 
 fn encode_jsonl_line(buf: &mut Vec<u8>, entry: &JournalEntry) -> Result<(), AgentError> {

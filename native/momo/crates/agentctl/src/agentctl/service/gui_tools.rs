@@ -5,11 +5,12 @@
 //! follow the control tools' switch. A turn the core scoped (a bot's Look around) runs one only when its scope allows it
 //! (`permission_scope::tool_refusal`), as omp's bridge guard and a direct API's tool loop decide.
 
+use crate::relock::Relock;
 use serde_json::{Value, json};
 
 use super::fail::{Fail, outcome_of};
 use super::types::ToolOutcome;
-use super::{AgentControl, INSTANCES, TAB_GONE, lock};
+use super::{AgentControl, INSTANCES, TAB_GONE};
 use crate::agent::{BackendId, ToolSchema};
 
 impl AgentControl {
@@ -69,7 +70,8 @@ impl AgentControl {
 
 /// The GUI tools a session's MCP server lists, whatever the control tools' switch says.
 pub fn available_gui_tools() -> Vec<ToolSchema> {
-    lock(&INSTANCES)
+    INSTANCES
+        .relock()
         .values()
         .find(|control| !control.gui_tools().is_empty())
         .map_or_else(Vec::new, |control| control.gui_tools().to_vec())
@@ -78,7 +80,7 @@ pub fn available_gui_tools() -> Vec<ToolSchema> {
 /// The service and tab of the non-OMP lane `lane` holding conversation `session` on this computer, for its GUI tools:
 /// [`super::native_host`] without the control tools' switch.
 pub fn gui_host(lane: &str, backend: BackendId, session: &str) -> Option<(AgentControl, String)> {
-    let instances = lock(&INSTANCES);
+    let instances = INSTANCES.relock();
     let mut owners = instances.values().flat_map(|control| {
         let state = control.host.state();
         state
@@ -108,7 +110,8 @@ pub async fn run_caller_gui_tool(
     tool: &str,
     args: Value,
 ) -> Option<ToolOutcome> {
-    let control = lock(&INSTANCES)
+    let control = INSTANCES
+        .relock()
         .values()
         .find(|control| control.is_gui_tool(tool))
         .cloned()?;

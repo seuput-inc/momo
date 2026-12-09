@@ -9,6 +9,7 @@
 //! damaged record, bytes the store no longer holds and an expired upload that cannot land again are a `Problem`: the
 //! entry stays queued and retried, and the sender is told once per cause.
 
+use crate::relock::Relock;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -229,19 +230,12 @@ impl Host {
         told_key: &str,
         text: &str,
     ) {
-        let known = self
-            .troubled
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(told_key);
+        let known = self.troubled.relock().contains(told_key);
         if known {
             return;
         }
         if self.tell_sender(key, device, text, told_key).await {
-            self.troubled
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(told_key.to_owned());
+            self.troubled.relock().insert(told_key.to_owned());
         }
     }
 

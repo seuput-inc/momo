@@ -1,4 +1,5 @@
 //! Linux CI uses procfs to identify the actual provider process groups it starts.
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{LazyLock, Mutex};
@@ -30,7 +31,7 @@ pub(super) fn started(pid: u32, tag: &str) {
     if let Ok((group, start)) = identity(pid)
         && group == pid
     {
-        let mut groups = GROUPS.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = GROUPS.relock();
         groups.retain(|pid, _| crate::sys::group_empty(*pid).ok() != Some(true));
         groups.insert(pid, (start, tag.into()));
     }
@@ -38,8 +39,7 @@ pub(super) fn started(pid: u32, tag: &str) {
 
 pub(super) fn worker_groups(tag: &str) -> Vec<(u32, u64)> {
     GROUPS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .relock()
         .iter()
         .filter_map(|(&pid, (start, owner))| (owner == tag).then_some((pid, *start)))
         .collect()

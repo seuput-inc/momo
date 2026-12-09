@@ -1,4 +1,5 @@
 //! The execution host's receipts. Only the authenticated owner of a receipt can use it.
+use crate::relock::Relock;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::fail::{Fail, R, fail};
 use super::types::{DeviceState, ItemOpen};
-use super::{AgentControl, INSTANCES, lock};
+use super::{AgentControl, INSTANCES};
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Receipt {
@@ -426,19 +427,20 @@ pub fn assignment(
         let row = receipts.bound(peer, tab, session)?;
         Some((row.effect.item.clone(), row.effect.generation))
     };
-    let control = lock(&INSTANCES)
+    let control = INSTANCES
+        .relock()
         .values()
         .find(|c| c.items().stored_at(file))
         .cloned();
     match control {
-        Some(ctl) => from(&lock(&ctl.peer_receipts)),
+        Some(ctl) => from(&ctl.peer_receipts.relock()),
         None => from(&Receipts::new(Some(file))),
     }
 }
 
 pub async fn permitted(file: &Path, peer: &str, tab: &str, pid: u32, check: &Check) -> bool {
     let control = {
-        let instances = lock(&INSTANCES);
+        let instances = INSTANCES.relock();
         instances
             .values()
             .find(|c| c.items().stored_at(file))
@@ -453,7 +455,7 @@ pub async fn permitted(file: &Path, peer: &str, tab: &str, pid: u32, check: &Che
         return false;
     }
     let accepted = {
-        let receipts = lock(&control.peer_receipts);
+        let receipts = control.peer_receipts.relock();
         let Some(row) = receipts.bound(peer, Some(tab), Some(&check.session)) else {
             return false;
         };

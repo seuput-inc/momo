@@ -38,6 +38,7 @@ pub mod recipes;
 mod tests;
 pub mod versions;
 
+use crate::relock::{Relock, RelockRw};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
@@ -232,13 +233,6 @@ fn binary_of(kind: ProviderCliKind) -> &'static str {
     cli_descriptor(BackendId::ProviderCli(kind)).map_or("", |d| d.binary_name)
 }
 
-fn now_ms_system() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn newer(latest: &str, installed: Option<&str>) -> bool {
     self::versions::is_newer(latest, installed)
 }
@@ -321,7 +315,7 @@ impl CliManager {
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.relock()
     }
 
     fn arc(&self) -> Option<Arc<Self>> {
@@ -361,11 +355,11 @@ impl CliManager {
 
     /// Who hears every state change (`cliTools.state` to main).
     pub fn set_sink(&self, sink: Option<Sink>) {
-        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+        *self.sink.relock() = sink;
     }
 
     fn emit(&self) {
-        let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let sink = self.sink.relock().clone();
         if let Some(sink) = sink {
             sink(&self.state());
         }
@@ -428,10 +422,7 @@ impl CliManager {
 
     /// The overlay discovery adds (managed folders; CLIs whose managed copy outranks the person's).
     pub fn overlay(&self) -> Overlay {
-        self.overlay
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.overlay.reread().clone()
     }
 
     fn publish_overlay(&self) {
@@ -450,7 +441,7 @@ impl CliManager {
                 }
             }
         }
-        *self.overlay.write().unwrap_or_else(|e| e.into_inner()) = next;
+        *self.overlay.rewrite() = next;
     }
 
     /// Discovery as every caller sees it: the host's environment plus the overlay.
@@ -517,21 +508,11 @@ impl CliManager {
     }
 
     fn flight(&self, kind: ProviderCliKind) -> Arc<tokio::sync::Mutex<()>> {
-        self.flights
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(kind)
-            .or_default()
-            .clone()
+        self.flights.relock().entry(kind).or_default().clone()
     }
 
     fn layout_lock(&self, kind: ProviderCliKind) -> Arc<Mutex<()>> {
-        self.layout_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(kind)
-            .or_default()
-            .clone()
+        self.layout_locks.relock().entry(kind).or_default().clone()
     }
 
     // ----- install -----
@@ -584,7 +565,7 @@ impl CliManager {
         &self,
         kind: ProviderCliKind,
     ) -> Option<tokio::sync::watch::Receiver<Option<InstallResult>>> {
-        let mut installs = self.installs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut installs = self.installs.relock();
         if let Some(outcome) = installs.get(&kind) {
             return Some(outcome.clone());
         }
@@ -593,10 +574,7 @@ impl CliManager {
         installs.insert(kind, rx.clone());
         runtime.spawn(async move {
             let result = me.install_job(kind).await;
-            me.installs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&kind);
+            me.installs.relock().remove(&kind);
             tx.send_replace(Some(result));
         });
         Some(rx)
@@ -727,7 +705,7 @@ impl CliManager {
         let last = Mutex::new(0_u64);
         let progress = |received: u64, total: Option<u64>| {
             let now = (self.now_ms)();
-            let mut at = last.lock().unwrap_or_else(|e| e.into_inner());
+            let mut at = last.relock();
             if received != 0
                 && total != Some(received)
                 && now.saturating_sub(*at) < PROGRESS_EVERY_MS
@@ -802,7 +780,7 @@ impl CliManager {
         let bin = binary_of(kind);
         let exe_rel = recipes::exe_rel_path(kind, layout.platform).ok_or("no CLI")?;
         let lock = self.layout_lock(kind);
-        let promoting = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let promoting = lock.relock();
         let final_dir = layout.version_dir(bin, version);
         if let Some(pkg) = pkg {
             let versions = layout.versions_dir(bin);
@@ -1066,7 +1044,7 @@ impl CliManager {
             return (path, None);
         }
         let lock = self.layout_lock(kind);
-        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let held = lock.relock();
         let path = if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             path
         } else {
@@ -1099,7 +1077,7 @@ impl CliManager {
         if let Some(layout) = &self.layout {
             // Under the layout lock: a promotion is either done (its `current` read here) or not begun.
             let lock = self.layout_lock(kind);
-            let removing = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let removing = lock.relock();
             let bin = binary_of(kind);
             if let Some(current) = layout.current(bin) {
                 layout.prune(bin, Some(&current), &self.in_use(kind));
@@ -1154,8 +1132,7 @@ impl CliManager {
 
     fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
         self.runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .relock()
             .clone()
             .or_else(|| tokio::runtime::Handle::try_current().ok())
     }
@@ -1163,7 +1140,7 @@ impl CliManager {
     /// The background timer: a first pass after [`STARTUP_DELAY`], then every [`CHECK_INTERVAL`]. Started once.
     pub fn start_scheduler(&self) {
         {
-            let mut started = self.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+            let mut started = self.scheduler.relock();
             if *started {
                 return;
             }
@@ -1246,12 +1223,7 @@ pub fn cli_running(tool: &str) -> bool {
 pub fn system_update_lock(tool: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: LazyLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         LazyLock::new(|| Mutex::new(BTreeMap::new()));
-    LOCKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(tool.to_owned())
-        .or_default()
-        .clone()
+    LOCKS.relock().entry(tool.to_owned()).or_default().clone()
 }
 
 // ----- the process's manager -----
@@ -1284,15 +1256,15 @@ pub fn configure_profile_dir(user_data: &Path) {
             prefs_file: Some(prefs_file),
         }),
         system_env: Arc::new(DiscoveryEnv::from_host_system),
-        now_ms: Arc::new(now_ms_system),
+        now_ms: Arc::new(crate::clock::wall_ms),
         network: network_allowed(),
     });
-    *SHARED.write().unwrap_or_else(|e| e.into_inner()) = Some(manager);
+    *SHARED.rewrite() = Some(manager);
 }
 
 /// The process's manager, once a profile is configured.
 pub fn shared() -> Option<Arc<CliManager>> {
-    SHARED.read().unwrap_or_else(|e| e.into_inner()).clone()
+    SHARED.reread().clone()
 }
 
 /// The overlay [`DiscoveryEnv::from_host`] adds.

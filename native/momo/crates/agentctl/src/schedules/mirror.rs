@@ -227,12 +227,10 @@ async fn action(call: Call) -> Result<Reply, Fault> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("schedules.threadChat", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, ThreadChatParams) = asked(&call)?;
-            service.with(|engine| engine.thread_chat(&params.run.run, &params.session, now));
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.threadChat", |call| async move {
+        let (service, now, params): (_, _, ThreadChatParams) = asked(&call)?;
+        service.with(|engine| engine.thread_chat(&params.run.run, &params.session, now));
+        Reply::json(&())
     });
     registry.add("schedules.mirror", |call| Box::pin(mirror(call)));
     registry.add("schedules.mirrorAction", |call| Box::pin(action(call)));

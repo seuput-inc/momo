@@ -6,6 +6,8 @@
 //! `max_in_flight` requests running, and past that, or while the connection's output backs up, nothing more is read
 //! from it until a request answers or the output drains.
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::relock::Relock;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -600,8 +602,7 @@ pub async fn turn_away<R, W>(
 fn stopping_worker_tags(link: &Arc<Link>) -> std::collections::HashSet<String> {
     #[cfg(any(test, feature = "test-support"))]
     if IGNORES_STOPPING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .relock()
         .iter()
         .any(|held| Arc::ptr_eq(held, link))
     {
@@ -623,10 +624,7 @@ pub struct IgnoreStopping(Arc<Link>);
 #[cfg(any(test, feature = "test-support"))]
 impl IgnoreStopping {
     pub fn new(link: &Arc<Link>) -> IgnoreStopping {
-        IGNORES_STOPPING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Arc::clone(link));
+        IGNORES_STOPPING.relock().push(Arc::clone(link));
         IgnoreStopping(Arc::clone(link))
     }
 }
@@ -635,8 +633,7 @@ impl IgnoreStopping {
 impl Drop for IgnoreStopping {
     fn drop(&mut self) {
         IGNORES_STOPPING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .relock()
             .retain(|held| !Arc::ptr_eq(held, &self.0));
     }
 }

@@ -1,5 +1,6 @@
 //! Momo's two display fields, read against the stock listing's size and original mtime.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::activity::last_activity;
 use super::search::open_journal;
 use super::title::{TitleScan, read_title};
-use super::{INDEXES, blocking, locked};
+use super::{INDEXES, blocking};
 use crate::server::{Call, Fault, Reply};
 use crate::stock::request_in_process;
 
@@ -147,7 +148,8 @@ impl Cache {
 pub(super) async fn listed(call: Call) -> Result<Reply, Fault> {
     let mut params: Params = call.params()?;
     let cache = Arc::clone(
-        &locked(&INDEXES)
+        &INDEXES
+            .relock()
             .entry(std::mem::take(&mut params.index))
             .or_default()
             .enrichment,

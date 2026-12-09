@@ -1,6 +1,7 @@
 //! One generation per live source. Editing, pausing or deleting its schedule retires the generation
 //! under the same engine lock that accepts a mark, a failure or a fire.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{Engine, Service, locked, marks::Marks, system_now};
+use super::{Engine, Service, marks::Marks, system_now};
 use crate::remote::events::js;
 use crate::routines::runtime::{
     Source, Timing,
@@ -226,7 +227,8 @@ pub struct Context {
 impl Context {
     pub fn current(&self) -> bool {
         self.service.upgrade().is_some_and(|s| {
-            locked(&s.triggers)
+            s.triggers
+                .relock()
                 .as_ref()
                 .is_some_and(|t| t.current(&self.token))
         })
@@ -234,7 +236,8 @@ impl Context {
 
     pub fn running(&self) -> bool {
         self.service.upgrade().is_some_and(|s| {
-            locked(&s.triggers)
+            s.triggers
+                .relock()
                 .as_ref()
                 .is_some_and(|t| t.running.contains(&self.token.id))
         })
@@ -243,7 +246,8 @@ impl Context {
     pub fn quiet(&self) -> bool {
         self.service.upgrade().is_none_or(|s| {
             let now = s.at(None);
-            locked(&s.triggers)
+            s.triggers
+                .relock()
                 .as_ref()
                 .is_none_or(|t| !t.current(&self.token) || t.quiet(&self.token.id, now))
         })
@@ -255,7 +259,7 @@ impl Context {
     ) -> Option<T> {
         let service = self.service.upgrade()?;
         service.with(|engine| {
-            let mut triggers = locked(&service.triggers);
+            let mut triggers = service.triggers.relock();
             let triggers = triggers.as_mut().filter(|t| t.current(&self.token))?;
             let now = if service.manual {
                 engine.now()
@@ -349,7 +353,7 @@ impl Context {
     ) -> Result<T, Fault> {
         let answered = {
             let service = self.service.upgrade().ok_or_else(Fault::cancelled)?;
-            let mut triggers = locked(&service.triggers);
+            let mut triggers = service.triggers.relock();
             let live = triggers
                 .as_mut()
                 .and_then(|t| t.live.get_mut(&self.token.id))
@@ -399,7 +403,7 @@ pub(super) fn register(registry: &mut Registry) {
         Box::pin(async move {
             let (service, now, ready): (_, _, Ready) = super::asked(&call)?;
             service.with(|engine| {
-                let mut slot = locked(&service.triggers);
+                let mut slot = service.triggers.relock();
                 if slot.is_none() && !engine.closed() {
                     let mut triggers = Triggers::new(&service, ready.file, ready.timing);
                     let state = engine.state();
@@ -410,42 +414,38 @@ pub(super) fn register(registry: &mut Registry) {
             Reply::json(&())
         })
     });
-    registry.add("schedules.routineAnswer", |call| {
-        Box::pin(async move {
-            let (service, _, reply): (_, _, Answered) = super::asked(&call)?;
-            let mut triggers = locked(&service.triggers);
+    momo_base::handle!(registry, "schedules.routineAnswer", |call| async move {
+        let (service, _, reply): (_, _, Answered) = super::asked(&call)?;
+        let mut triggers = service.triggers.relock();
+        if let Some(live) = triggers
+            .as_mut()
+            .and_then(|t| t.live.get_mut(&reply.token.id))
+            && live.generation == reply.token.generation
+            && live.ask == reply.ask
+            && let Some(tx) = live.answer.take()
+        {
+            let _ = tx.send(match reply.error {
+                Some(error) => Err(Fault::new("routine_host", error)),
+                None => Ok(reply.value.unwrap_or(Value::Null)),
+            });
+        }
+        Reply::json(&())
+    });
+    momo_base::handle!(registry, "schedules.routineActivity", |call| async move {
+        let (service, now, notice): (_, _, Notice) = super::asked(&call)?;
+        service.with(|engine| {
+            let mut triggers = service.triggers.relock();
             if let Some(live) = triggers
                 .as_mut()
-                .and_then(|t| t.live.get_mut(&reply.token.id))
-                && live.generation == reply.token.generation
-                && live.ask == reply.ask
-                && let Some(tx) = live.answer.take()
+                .and_then(|t| t.live.get_mut(&notice.token.id))
+                && live.generation == notice.token.generation
+                && let Source::Session(session) = &mut live.source
+                && let Some(line) =
+                    session.notice(notice.activity, notice.tab, live.wake.as_deref())
             {
-                let _ = tx.send(match reply.error {
-                    Some(error) => Err(Fault::new("routine_host", error)),
-                    None => Ok(reply.value.unwrap_or(Value::Null)),
-                });
+                engine.fire(&notice.token.id, &line, now);
             }
-            Reply::json(&())
-        })
-    });
-    registry.add("schedules.routineActivity", |call| {
-        Box::pin(async move {
-            let (service, now, notice): (_, _, Notice) = super::asked(&call)?;
-            service.with(|engine| {
-                let mut triggers = locked(&service.triggers);
-                if let Some(live) = triggers
-                    .as_mut()
-                    .and_then(|t| t.live.get_mut(&notice.token.id))
-                    && live.generation == notice.token.generation
-                    && let Source::Session(session) = &mut live.source
-                    && let Some(line) =
-                        session.notice(notice.activity, notice.tab, live.wake.as_deref())
-                {
-                    engine.fire(&notice.token.id, &line, now);
-                }
-            });
-            Reply::json(&())
-        })
+        });
+        Reply::json(&())
     });
 }

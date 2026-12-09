@@ -3,6 +3,7 @@
 //! Uses boxed futures ([`BoxFuture`]) rather than `async-trait` so `Cargo.lock` stays unchanged
 //! while every adapter remains dyn-compatible (`Arc<dyn AgentAdapter>`).
 
+use crate::relock::Relock;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex as StdMutex;
@@ -414,10 +415,7 @@ impl Default for LivenessClock {
 impl LivenessClock {
     /// The turn showed a sign of life now.
     pub fn touch(&self) {
-        *self
-            .last
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+        *self.last.relock() = Instant::now();
     }
 
     /// Whether a tool or background task runs now.
@@ -432,10 +430,7 @@ impl LivenessClock {
     }
 
     pub fn snapshot(&self, alive: bool) -> TurnLiveness {
-        let last = *self
-            .last
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let last = *self.last.relock();
         TurnLiveness {
             alive,
             quiet_ms: u64::try_from(last.elapsed().as_millis()).unwrap_or(u64::MAX),

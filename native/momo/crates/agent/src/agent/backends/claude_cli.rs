@@ -5,6 +5,7 @@
 //! across turns and hibernation via `--resume`, and cleanly kills active child processes on
 //! `interrupt`, `hibernate`, or `stop`.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -358,13 +359,7 @@ pub async fn pump_claude_stream<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }
@@ -387,16 +382,7 @@ async fn forward_claude_event(
     event: AgentEvent,
 ) -> bool {
     if let Err(error) = runtime.observe_event(&event, my_gen) {
-        let _ = tx
-            .send((
-                my_gen,
-                AgentEvent::Error {
-                    code: error.code().to_owned(),
-                    message: error.to_string(),
-                    retryable: false,
-                },
-            ))
-            .await;
+        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
     }
     tx.send((my_gen, event)).await.is_ok()
 }
@@ -474,16 +460,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 {
                     synced_resume_id = Some(handle.native_id.clone());
                     if let Err(error) = runtime.set_resume_handle(handle) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                 }
                 for event in events {
@@ -500,16 +477,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send((
-                        my_gen,
-                        AgentEvent::Error {
-                            code: error.code().to_owned(),
-                            message: error.to_string(),
-                            retryable: false,
-                        },
-                    ))
-                    .await;
+                let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
             }
         }
     }
@@ -580,15 +548,8 @@ impl Instructions {
         let Some(text) = text else {
             return prompt;
         };
-        *self
-            .carried
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text.to_owned());
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        *self.carried.relock() = Some(text.to_owned());
+        let held = self.held.relock().clone();
         if resumed && held.as_deref() != Some(text) {
             format!("{text}\n\n{prompt}")
         } else {
@@ -597,16 +558,9 @@ impl Instructions {
     }
 
     fn settle(&self, delivered: bool) {
-        let carried = self
-            .carried
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let carried = self.carried.relock().take();
         if let Some(text) = carried.filter(|_| delivered) {
-            *self
-                .held
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text);
+            *self.held.relock() = Some(text);
         }
     }
 }
@@ -641,17 +595,11 @@ struct ClaudeSessionRuntime {
 
 impl ClaudeSessionRuntime {
     fn current_approval_mode(&self) -> ApprovalMode {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.approval_mode.relock()
     }
 
     fn set_approval_mode_value(&self, mode: ApprovalMode) {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        *self.approval_mode.relock() = mode;
     }
 
     fn cancel_active_turn(&self) -> bool {
@@ -659,49 +607,33 @@ impl ClaudeSessionRuntime {
     }
 
     fn current_resume_handle(&self) -> Option<ResumeHandle> {
-        self.resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.resume_handle.relock().clone()
     }
 
     fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
         if let Some(acct) = &self.spec.account_id {
             handle.set_account_id(acct.clone());
         }
-        *self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .bind_native_id(&handle.native_id)
+        *self.resume_handle.relock() = Some(handle.clone());
+        self.transcript.relock().bind_native_id(&handle.native_id)
     }
 
     fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
         self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .flush_checkpoint(&handle.native_id)?;
-        *self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+        *self.resume_handle.relock() = Some(handle.clone());
         Ok(())
     }
 
     /// Records the turn's input: the message, and the record that the turn began (crash recovery).
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record_user(
-                &input.prompt,
-                &input.attachments,
-                input.turn_id.as_deref(),
-                input.turn_gen,
-            )
+        self.transcript.relock().record_user(
+            &input.prompt,
+            &input.attachments,
+            input.turn_id.as_deref(),
+            input.turn_gen,
+        )
     }
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
@@ -709,10 +641,7 @@ impl ClaudeSessionRuntime {
         if let AgentEvent::TurnFinished { reason, .. } = event {
             self.instructions.settle(reason.delivered());
         }
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_event(event, turn_gen)
+        self.transcript.relock().observe_event(event, turn_gen)
     }
 
     /// Ends the turn of generation `turn_gen` whose message Claude Code never got, with `notice` saying why.
@@ -723,16 +652,12 @@ impl ClaudeSessionRuntime {
         turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
         self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .record_not_sent(notice, outcome, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .omp_messages()
+        self.transcript.relock().omp_messages()
     }
 }
 
@@ -828,8 +753,7 @@ impl ClaudeCliAdapter {
 
     fn lookup_session(&self, instance_id: u64) -> Result<Arc<ClaudeSessionRuntime>, AgentError> {
         self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .get(&instance_id)
             .cloned()
             .ok_or(AgentError::SessionNotReady {
@@ -953,10 +877,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 session.set_resume_handle(handle);
             }
             session.track_runtime(&runtime);
-            sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session.instance_id(), runtime);
+            sessions.relock().insert(session.instance_id(), runtime);
 
             let _ = tx
                 .send((
@@ -1059,12 +980,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
                 let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
-                let handoff = std::mem::take(
-                    &mut *runtime
-                        .pending_handoff_history
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                );
+                let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
                 let effective_prompt =
                     crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
                 let effective_prompt = runtime.instructions.message(
@@ -1145,11 +1061,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                                     let _ = tx
                                         .send((
                                             my_gen,
-                                            AgentEvent::Error {
-                                                code: error.code().to_owned(),
-                                                message: error.to_string(),
-                                                retryable: false,
-                                            },
+                                            AgentEvent::failed(&error),
                                         ))
                                         .await;
                                 }
@@ -1259,16 +1171,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 if let Some(handle) = parser.resume_handle()
                     && let Err(error) = runtime_bg.set_resume_handle(handle)
                 {
-                    let _ = tx
-                        .send((
-                            my_gen,
-                            AgentEvent::Error {
-                                code: error.code().to_owned(),
-                                message: error.to_string(),
-                                retryable: false,
-                            },
-                        ))
-                        .await;
+                    let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                 }
                 if interrupted {
                     let ev = AgentEvent::TurnFinished {
@@ -1277,16 +1180,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                         resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                     };
                     if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                     let _ = tx.send((my_gen, ev)).await;
                 } else if let Some(status) = exit_status
@@ -1309,16 +1203,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                             resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                            let _ = tx
-                                .send((
-                                    my_gen,
-                                    AgentEvent::Error {
-                                        code: error.code().to_owned(),
-                                        message: error.to_string(),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
+                            let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                         }
                         let _ = tx.send((my_gen, ev)).await;
                     }
@@ -1350,26 +1235,14 @@ impl AgentAdapter for ClaudeCliAdapter {
                         resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                     };
                     if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                     let _ = tx.send((my_gen, ev)).await;
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
                 end_guard.armed = false;
             });
-            *runtime
-                .active_turn_task
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+            *runtime.active_turn_task.relock() = Some(handle);
             drop(launching);
 
             Ok(())
@@ -1379,8 +1252,7 @@ impl AgentAdapter for ClaudeCliAdapter {
     fn turn_liveness(&self, session_id: &str) -> Option<crate::agent::TurnLiveness> {
         let runtime = self
             .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .values()
             .find(|runtime| runtime.spec.session_id == session_id)
             .cloned()?;
@@ -1388,8 +1260,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         let alive = runtime.launching.load(Ordering::Relaxed)
             || runtime
                 .active_turn_task
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .relock()
                 .as_ref()
                 .is_some_and(|task| !task.is_finished());
         Some(runtime.liveness.snapshot(alive))
@@ -1418,11 +1289,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             // under broader flags before confirming success (#4).
             if mode.strictness() > prev_mode.strictness() {
                 let _ = runtime.cancel_active_turn();
-                let in_flight = runtime
-                    .active_turn_task
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take();
+                let in_flight = runtime.active_turn_task.relock().take();
                 if let Some(task) = in_flight {
                     let _ = task.await;
                 }
@@ -1437,11 +1304,7 @@ impl AgentAdapter for ClaudeCliAdapter {
     ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
         let instance_id = session.instance_id();
         let sessions = Arc::clone(&self.sessions);
-        let runtime = sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&instance_id)
-            .cloned();
+        let runtime = sessions.relock().get(&instance_id).cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let found = rt
@@ -1456,10 +1319,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 };
                 rt.flush_checkpoint(&handle)?;
                 let _ = rt.cancel_active_turn();
-                sessions
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&instance_id);
+                sessions.relock().remove(&instance_id);
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -1513,11 +1373,7 @@ impl AgentAdapter for ClaudeCliAdapter {
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         let instance_id = session.instance_id();
-        let runtime = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&instance_id);
+        let runtime = self.sessions.relock().remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();

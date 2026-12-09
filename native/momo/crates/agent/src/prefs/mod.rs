@@ -37,6 +37,7 @@ mod terminal_commands;
 #[cfg(test)]
 mod tests;
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -93,12 +94,6 @@ struct Prefs {
     state: Mutex<State>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 fn stamp(file: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(file).ok()?;
     Some((meta.len(), meta.modified().ok()))
@@ -131,9 +126,7 @@ fn backup_of(file: &Path) -> PathBuf {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    crate::clock::wall_ms() as i64
 }
 
 /// Keeps `store` as the file's last good copy, at most once per `BACKUP_EVERY`. An empty store (a file not there yet,
@@ -196,7 +189,7 @@ fn recover(file: &Path) -> Result<Map<String, Value>, Fault> {
             .or_insert_with(|| Value::String(powers::APPROVAL_MODE_STRICT.to_owned()));
     }
     write_kept(file, document(&store).as_bytes(), None, 0o777)?;
-    lock(&RECOVERED).push(json!({
+    RECOVERED.relock().push(json!({
         "file": file.file_name().map(|name| name.to_string_lossy().into_owned()),
         "quarantined": quarantined,
         "restored": backup.is_some(),
@@ -207,13 +200,13 @@ fn recover(file: &Path) -> Result<Map<String, Value>, Fault> {
 
 /// The files repaired since the last call, each once: `[{file, quarantined, restored, backupAt}]`.
 pub fn recovered() -> Vec<Value> {
-    std::mem::take(&mut *lock(&RECOVERED))
+    std::mem::take(&mut *RECOVERED.relock())
 }
 
 impl Prefs {
     /// The held store, read again when the file changed under the core.
     fn current(self: &Arc<Self>) -> Result<MutexGuard<'_, State>, Fault> {
-        let mut state = lock(&self.state);
+        let mut state = self.state.relock();
         let now = stamp(&self.file);
         let settled = !state.dirty && !state.writing && waiting_content(&self.file).is_none();
         if state.seen.is_none() || (settled && state.seen != Some(now)) {
@@ -243,7 +236,7 @@ impl Prefs {
     }
 
     fn save(&self) {
-        let mut state = lock(&self.state);
+        let mut state = self.state.relock();
         if !state.dirty {
             return;
         }
@@ -252,7 +245,7 @@ impl Prefs {
         state.writing = true;
         drop(state);
         let result = write_kept(&self.file, text.as_bytes(), None, 0o777);
-        let mut state = lock(&self.state);
+        let mut state = self.state.relock();
         state.writing = false;
         state.seen = Some(stamp(&self.file));
         if result.is_ok() {
@@ -361,7 +354,7 @@ fn prefs(file: &str) -> Result<Arc<Prefs>, Fault> {
     }
     let file = clean_path(&file);
     let key = file_key(&file);
-    let mut files = lock(&FILES);
+    let mut files = FILES.relock();
     Ok(Arc::clone(files.entry(key).or_insert_with(|| {
         Arc::new(Prefs {
             file,
@@ -387,7 +380,7 @@ static WRITER: LazyLock<Mutex<mpsc::Sender<Arc<Prefs>>>> = LazyLock::new(|| {
             for prefs in receive {
                 prefs.save();
                 let (owed, settled) = &*OWED;
-                *lock(owed) -= 1;
+                *owed.relock() -= 1;
                 settled.notify_all();
             }
         })
@@ -396,9 +389,9 @@ static WRITER: LazyLock<Mutex<mpsc::Sender<Arc<Prefs>>>> = LazyLock::new(|| {
 });
 
 fn hand_to_writer(prefs: Arc<Prefs>) {
-    *lock(&OWED.0) += 1;
-    if lock(&WRITER).send(prefs).is_err() {
-        *lock(&OWED.0) -= 1;
+    *OWED.0.relock() += 1;
+    if WRITER.relock().send(prefs).is_err() {
+        *OWED.0.relock() -= 1;
     }
 }
 
@@ -406,7 +399,7 @@ fn hand_to_writer(prefs: Arc<Prefs>) {
 pub fn flush(limit: Duration) {
     let deadline = Instant::now() + limit;
     let (owed, settled) = &*OWED;
-    let mut owed = lock(owed);
+    let mut owed = owed.relock();
     while *owed > 0 {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {

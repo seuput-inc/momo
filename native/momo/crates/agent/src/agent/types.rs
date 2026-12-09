@@ -1486,6 +1486,17 @@ pub enum AgentError {
     },
 }
 
+impl AgentEvent {
+    /// The error event that reports `error`, which retrying the turn does not mend.
+    pub fn failed(error: &AgentError) -> AgentEvent {
+        AgentEvent::Error {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+            retryable: false,
+        }
+    }
+}
+
 impl AgentError {
     /// Stable machine-readable error code matching the serde discriminator.
     pub const fn code(&self) -> &'static str {
