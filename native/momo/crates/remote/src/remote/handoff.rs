@@ -18,6 +18,7 @@
 //! here: a refused transfer leaves nothing behind on either side.
 
 use momo_base::handle;
+use momo_base::relock::Relock;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -97,8 +98,7 @@ impl Record {
 
     /// Keep every terminal decision: a sender can reconnect after arbitrarily many other transfers.
     fn save(&self) -> Result<(), Fault> {
-        let bytes = serde_json::to_vec(&self.transfers)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let bytes = serde_json::to_vec(&self.transfers).map_err(Fault::internal)?;
         write_atomic_if(&self.file, &bytes, Some(0o600), 0o700, &|| true).map(|_| ())
     }
 }
@@ -106,7 +106,7 @@ impl Record {
 static LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
 fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.relock()
 }
 
 fn io_fault(error: &std::io::Error, path: &Path) -> Fault {
@@ -313,10 +313,7 @@ fn with_cwd(journal: &[u8], cwd: &str, file_name: &str) -> Result<Vec<u8>, Fault
         }
         entry["cwd"] = json!(cwd);
         let mut out = journal[..start].to_vec();
-        out.extend(
-            serde_json::to_vec(&entry)
-                .map_err(|error| Fault::new("internal", error.to_string()))?,
-        );
+        out.extend(serde_json::to_vec(&entry).map_err(Fault::internal)?);
         out.extend_from_slice(&journal[end..]);
         return Ok(out);
     }
@@ -620,7 +617,7 @@ async fn blocking(
 ) -> Result<Reply, Fault> {
     let value = tokio::task::spawn_blocking(work)
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))??;
+        .map_err(Fault::internal)??;
     Reply::json(&value)
 }
 

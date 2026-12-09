@@ -19,6 +19,7 @@ mod jira;
 mod linear;
 
 use crate::handle;
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -129,9 +130,7 @@ pub fn rate_limited(until: u64) -> Fault {
 }
 
 fn paused_until(key: &str) -> Option<u64> {
-    let mut paused = PAUSED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut paused = PAUSED.relock();
     let now = now_ms();
     paused.retain(|_, until| *until > now);
     paused.get(key).copied()
@@ -139,10 +138,7 @@ fn paused_until(key: &str) -> Option<u64> {
 
 pub fn pause(key: &str, ms: u64) -> u64 {
     let until = now_ms() + ms.clamp(1000, LONGEST_PAUSE_MS);
-    PAUSED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key.to_owned(), until);
+    PAUSED.relock().insert(key.to_owned(), until);
     until
 }
 
@@ -284,10 +280,7 @@ pub async fn send(ctx: &Ctx, call: Exchange<'_>) -> Result<Answer, Fault> {
 /// The app's proxy (`proxy.rs`), picked once a minute per preference (dictation's service requests use it too).
 pub async fn proxy(pref: &Value) -> Option<String> {
     let key = pref.to_string();
-    if let Some((at, when, url)) = PROXY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
+    if let Some((at, when, url)) = PROXY.relock().as_ref()
         && *at == key
         && when.elapsed() < PROXY_REUSE
     {
@@ -301,10 +294,7 @@ pub async fn proxy(pref: &Value) -> Option<String> {
     let url = crate::proxy::pick(pref, |name| std::env::var(name).ok(), system)
         .await
         .url;
-    *PROXY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-        Some((key, Instant::now(), url.clone()));
+    *PROXY.relock() = Some((key, Instant::now(), url.clone()));
     url
 }
 
@@ -611,8 +601,7 @@ pub async fn linear_asks(account: &Account, keyword: &str, since: &str) -> Resul
 pub fn register(registry: &mut Registry) {
     handle!(registry, "trackers.request", |call| async move {
         let params: Value = call.params()?;
-        let op = Op::deserialize(&params)
-            .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        let op = Op::deserialize(&params).map_err(Fault::invalid_params)?;
         let ctx = Ctx {
             proxy: proxy(params.get("proxyPref").unwrap_or(&Value::Null)).await,
         };

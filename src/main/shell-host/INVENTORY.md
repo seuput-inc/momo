@@ -19,14 +19,12 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `dialog` | `showMessageBox`, `showOpenDialog`, `showSaveDialog` (with and without an owner window) |
 | `clipboard`, `shell` | `writeText`; `openExternal`, `openPath`, `showItemInFolder`, `trashItem` |
 | `Notification` | `new`, `show`, `close`, `on("click"/"close")` |
-| `screen`, `nativeTheme`, `powerMonitor`, `powerSaveBlocker` | `getPrimaryDisplay`, `getAllDisplays`; `shouldUseDarkColors`, `themeSource`; `on("suspend"/"resume"/"unlock-screen"/"on-ac"/"on-battery")`, `isOnBatteryPower`; `start`, `stop` |
-| `net` | `fetch`, `request` (`redirect: "manual"`, `setHeader`, `on("redirect"/"response"/"error")`, `abort`), `isOnline`, `resolveHost` |
+| `screen`, `nativeTheme`, `powerMonitor`, `powerSaveBlocker` | `getPrimaryDisplay`, `getAllDisplays`; `themeSource`; `on("suspend"/"resume"/"unlock-screen"/"on-ac"/"on-battery")`, `isOnBatteryPower`; `start`, `stop` |
+| `net` | `isOnline`, `resolveHost` (`fetch` and `request` left the shim with the shell's HTTP transport, H final's twenty-second unit) |
 | `nativeImage` | `createFromPath`, `createFromDataURL`; `addRepresentation`, `setTemplateImage` |
 | `safeStorage` | `isEncryptionAvailable`, `encryptString`, `decryptString` |
-| `systemPreferences` | `getAnimationSettings` |
-| `autoUpdater` (native) | `on`, `emit` only; nothing in main listens since electron-updater left the app (U1, 25 Nov 2026) |
 | `electron-store` | `app.getPath("userData")`, `app.getVersion()`, `ipcMain.on("electron-store-get-data")`, `shell.openPath` |
-| `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) has no caller left in main |
+| `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) had no caller left in main and is deleted, with `net.fetch` (H final's twenty-second unit) |
 | `process` | `resourcesPath` (defined by the shim from the facts), `versions.chrome` (CEF's), `versions.shell`, `versions.cef` |
 
 ## Made different, and what each call site does now
@@ -35,6 +33,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 |---|---|---|
 | `clipboard.readText()` | the clipboard is the shell's; a socket round trip is asynchronous | the shim's `readText()` throws; `shell-host/shell-calls.ts` `readClipboardText()` asks. Callers: `index.ts` (`readClipboard` of the Memory password copy, whose check now awaits) and `ipc.ts` (`gui_clipboard_read`, whose tool result now settles on the answer) |
 | `powerMonitor.getSystemIdleTime()` | same | throws; `systemIdleSeconds()` is read just before each auto-install look (`updater.ts` `tickAutoInstall`), and the scheduler's synchronous facts hold that last value: never ahead of the moment of decision, so a person who just touched the computer is not taken for idle (it can only be older) |
+| `nativeTheme.shouldUseDarkColors`, `systemPreferences.getAnimationSettings()` | the theme is the shell's and nothing pushes it since `theme.changed` left (H final's nineteenth unit) | throw; `shouldUseDarkColorsAsync()` / `getAnimationSettingsAsync()` ask `theme.facts`. Callers: the diagnostics' Reduce motion line (`index.ts`, `prefersReducedMotion()`, unknown when the shell does not answer) and `e2e/window-theme.e2e.ts` |
 | `systemPreferences.isTrustedAccessibilityClient`, `getMediaAccessStatus` | same (macOS) | throw; `accessibilityTrusted()` / `screenRecordingGranted()`; `MacPermissionDeps` accept a promise |
 | `NativeImage#resize/toPNG/toJPEG` on a captured or painted page | no bitmap codec in main; the shell holds the pixels | `capturePage` returns PNG bytes that remember how to be captured again at another scale (`fitImage()` in `shell-host/image.ts`: `Page.captureScreenshot` `clip.scale`); a paint is a frame the shell encodes on request (`encodeImage()`, `wc.frame`). `preview/host.ts` (`paintImage`, region capture, the Preview check) and `web/preview-stream.ts` (`PaintImage.jpeg()` is asynchronous; `PageStream` encodes one frame at a time, drops a frame whose page navigated meanwhile, and parks one whose poll left) |
 | `session.setPermissionRequestHandler(fn)` | a function cannot cross the socket | probed once with every permission: deny-all becomes the shell's `setPermissions deny-all` policy; a handler that grants anything throws |
@@ -45,7 +44,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `original-fs` / `node:original-fs` | no asar: nothing patches `fs` | every import is `node:fs`; `user-folder-fs.test.ts` (the guard against the patched `fs`) and the vitest alias are gone |
 | `app.asar` identity (window.ts' "resources changed" restart) | no archive | the renderer entry `out/renderer/index.html`'s identity |
 | `win.webContents` `preload` option | the shell injects `window.omp` itself | dropped from `window.ts`; `src/preload/index.ts` (contextBridge + `webUtils`) is deleted once `src/preload/shell.ts` exists (`fs.pathForFile` is the shell's) |
-| `autoUpdater` (Squirrel) | not in the shell | emitter only; its methods throw. macOS "relaunch"/"manual" modes never call them |
+| `autoUpdater` (Squirrel) | not in the shell | gone from the shim (H final's twenty-third unit): nothing in main used it since electron-updater left the app (U1). macOS "relaunch"/"manual" modes never called it |
 | HTTP cache folder (`<userData>/Cache`, disk care) | CEF keeps it under `<userData>/shell-webview` | `shell-calls.ts` `defaultSessionCachePath()` (the shim `Session.getCachePath()`, from `session.create`'s `cachePath`) feeds `DiskCare`'s `httpCachePath`; null → the Electron path |
 
 ## Deleted

@@ -6,6 +6,7 @@
 //! (the 0600 file, the events to main) is `store.rs`'s. `MemoryDevices` and `MemoryBlocks` are the edge's
 //! doubles over the same rules, for tests that need no file.
 
+use momo_base::relock::Relock;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Map, Number, Value};
@@ -678,7 +679,7 @@ impl MemoryDevices {
     }
 
     fn lock(&self) -> MutexGuard<'_, Book> {
-        self.book.lock().unwrap_or_else(|e| e.into_inner())
+        self.book.relock()
     }
 }
 

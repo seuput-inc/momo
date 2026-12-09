@@ -23,7 +23,7 @@ const TTL: Duration = Duration::from_secs(300);
 pub fn offer(caller: &str, path: &Path) -> Result<String, Fault> {
     let file = super::editor::regular_file(path)?;
     let mut bytes = [0; 16];
-    crate::sys::random(&mut bytes).map_err(|error| Fault::new("io", error.to_string()))?;
+    crate::sys::random(&mut bytes).map_err(Fault::io)?;
     let id = crate::hex(&bytes);
     let mut picks = PICKS.lock().unwrap();
     picks.retain(|p| p.caller != caller && p.issued.elapsed() < TTL);

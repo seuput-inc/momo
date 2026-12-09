@@ -1,4 +1,3 @@
-mod cookie_spec;
 pub mod cookies;
 #[cfg(target_os = "macos")]
 mod cookies_macos;
@@ -59,21 +58,11 @@ pub fn policy(partition: &str) -> Result<Policy, String> {
     with(|r| Ok(r.get(partition)?.policy.clone()))
 }
 
-/// The canonical partition's network facts the native `net.*` transport applies to each request.
+/// The canonical partition's network fact `net.resolveHost` applies: a denied partition resolves no host.
 pub fn network_policy(partition: &str) -> Result<crate::network::session::NetworkPolicy, String> {
     with(|r| {
-        let policy = &r.get(partition)?.policy;
-        let deny_network = policy.deny_network();
         Ok(crate::network::session::NetworkPolicy {
-            deny_network,
-            user_agent: policy.user_agent.clone(),
-            accept_languages: policy.accept_languages.clone(),
-            // A denied partition never reaches a transport, so its stand-in proxy is not parsed.
-            proxy: if deny_network {
-                Ok(Default::default())
-            } else {
-                shell_core::netproxy::parse_proxy(policy.proxy.as_ref())
-            },
+            deny_network: r.get(partition)?.policy.deny_network(),
         })
     })
 }

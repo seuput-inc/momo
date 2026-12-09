@@ -1,15 +1,16 @@
 //! An app window's OS-level state, the shell's since unit W1 of docs/rust-node-removal.md: where it opens
 //! (window_state.rs), its Mica backdrop, its slot, how it first shows, the run progress on its taskbar button or the
-//! Dock, and what happens when its page crashes or stops answering. Node keeps the window's tabs and cwd; it learns the
-//! slot and Mica as the page does, from the page's URL (`?slot=N&mica=1`).
+//! Dock, and what happens when its page crashes or stops answering. Node keeps the window's tabs and cwd, and tells the
+//! shell the cwd (`window.cwd`, [`set_cwd`]); it learns the slot and Mica as the page does, from the page's URL
+//! (`?slot=N&mica=1`).
 //!
 //! Recovery: a page whose process ended loads again, unless it crashed again inside the cooldown (then a dialog offers
 //! a restart, once per window). A page that stopped answering (page_watch) gets [`HANG_RESTART`] to answer again before
 //! its process is ended and it loads again; a second such restart within the hour also tells the person. When an update
 //! replaced the packaged page under the running app, a reload would serve a page whose asset names this run's files do
-//! not have, so the app asks to restart instead, once per run. Each step writes Node's `gui-runtime.jsonl` line
-//! (`window.log`), which Node completes with the window's cwd; the dialogs' and the notice's text is `window.notice`'s,
-//! in the app's language (answered in the shell, `native_sink.rs`).
+//! not have, so the app asks to restart instead, once per run. Each step writes main's `gui-runtime.jsonl` line
+//! (`window.log`, written by the core with the window's id and cwd); the dialogs' and the notice's text is
+//! `window.notice`'s, in the app's language (both answered in the shell, `native_sink.rs`).
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -207,6 +208,9 @@ struct Record {
 }
 
 static RECORDS: LazyLock<Mutex<HashMap<u64, Record>>> = LazyLock::new(Mutex::default);
+/// Each app window's cwd as Node last told it (`window.cwd`), by its page's id. Apart from [`RECORDS`]: Node tells it
+/// before its window's `win.create` reaches the UI thread.
+static CWDS: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::default);
 impl Record {
     /// The `win.op` that first shows the window, and the window; nothing once it was shown, nor for one its launch
     /// keeps in the tray.
@@ -335,6 +339,23 @@ pub fn opened(win: u64, wc: u64, plan: Plan, shown_while_built: bool) -> Option<
 /// The window closed: its slot is free and its pending restart lapses.
 pub fn closed(wc: u64) {
     records().remove(&wc);
+    cwds().remove(&wc);
+}
+
+fn cwds() -> MutexGuard<'static, HashMap<u64, String>> {
+    CWDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Node's `window.cwd {wcId, cwd}`: the folder window `wc` works in (main's `WindowRecord.cwd`), set when Node makes the
+/// window and each time its tab moves to another project.
+pub fn set_cwd(wc: u64, cwd: String) {
+    cwds().insert(wc, cwd);
+}
+
+/// The cwd window `wc`'s runtime log lines carry; none before Node told it, as main wrote none for a window it had no
+/// record of.
+pub fn cwd(wc: u64) -> Option<String> {
+    cwds().get(&wc).cloned()
 }
 
 /// The URL an app window's page loads, with the window's query; remembered for a reload.
@@ -436,7 +457,7 @@ pub fn set_run_progress(state: &str) {
     }
 }
 
-/// A `gui-runtime.jsonl` line about window `wc`'s page, written by Node with the window's cwd.
+/// A `gui-runtime.jsonl` line about window `wc`'s page (`window.log`, written by the core with the window's cwd).
 fn runtime_log(wc: u64, source: &str, message: &str, details: Option<Value>) {
     let url = runtime()
         .registry
@@ -665,12 +686,12 @@ fn restart(asker: &str) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     log::log("relaunch.stored", json!({"args": args, "asker": asker}));
     *runtime().relaunch.lock().expect("relaunch") = Some(args);
-    // Node logs who asked and freezes its state before the chain's first step reaches it on the same stream.
-    crate::native_sink::emit(
-        "app.quitAsked",
-        json!({"asker": asker, "ask": {"relaunch": true}, "approved": true}),
+    // Logged with its asker; the chain's step tells Node, which freezes its state before its listeners run.
+    quit_chain::asked(
+        asker,
+        &json!({"relaunch": true}),
+        quit_chain::Admission::Approved,
     );
-    quit_chain::admit(&runtime().quit, quit_chain::Admission::Approved);
 }
 
 #[cfg(test)]

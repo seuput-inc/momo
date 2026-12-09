@@ -6,8 +6,8 @@ import { precompressPlugin } from "./scripts/precompress-plugin";
 import { pwaPlugin } from "./scripts/pwa-plugin";
 
 /**
- * Main runs under Node, as a child of the Rust shell (docs: native-rust › Ledger › S): the `electron` it imports, and
- * the one electron-updater `require`, is `src/main/shell-host/electron`, which speaks the host
+ * Main runs under Node, as a child of the Rust shell (docs: native-rust › Ledger › S): the `electron` it imports is
+ * `src/main/shell-host/electron`, which speaks the host
  * protocol to the shell. It is bundled like any other module, so there is no `electron` left to resolve at runtime.
  */
 const ELECTRON_SHIM = resolve(__dirname, "src/main/shell-host/electron/index.ts");

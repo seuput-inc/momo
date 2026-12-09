@@ -1,5 +1,6 @@
 //! Main obtains the checkout's reservation before taking its repository lock. Only the core
 //! connection that reserved it can consume it, once. Closing the connection abandons unspent leases.
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -259,7 +260,7 @@ pub(super) async fn admit(call: Call) -> Result<Reply, Fault> {
         request.wait_id.take().map(|id| (call.events.clone(), id)),
     )
     .await?;
-    let mut ready = READY.lock().unwrap_or_else(|p| p.into_inner());
+    let mut ready = READY.relock();
     if call.scope.cancelled() {
         return Err(Fault::cancelled());
     }
@@ -279,7 +280,7 @@ pub(super) async fn admit(call: Call) -> Result<Reply, Fault> {
 
 fn take(call: &Call) -> Result<Option<Ready>, Fault> {
     let Id { id } = call.params()?;
-    let mut ready = READY.lock().unwrap_or_else(|p| p.into_inner());
+    let mut ready = READY.relock();
     Ok(match ready.entry(id) {
         Entry::Occupied(e) if !e.get().connection.reaches_another(&call.events) => Some(e.remove()),
         _ => None,
@@ -292,8 +293,7 @@ pub(super) fn release(call: Call) -> Result<Reply, Fault> {
 }
 pub fn close_all(connection: &Events) {
     READY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .relock()
         .retain(|_, r| r.connection.reaches_another(connection));
 }
 

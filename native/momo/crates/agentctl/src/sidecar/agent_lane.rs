@@ -2220,6 +2220,34 @@ impl AgentBackend {
         }
     }
 
+    /// The model, provider, speed and effort `request` asks of its turn, over the tab's own; the transcript notes
+    /// the effort.
+    fn choose_turn_options(&mut self, request: &Value, input: &mut TurnInput) {
+        input.model_override = request
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.model.clone());
+        let effective_sub_provider = if let Some(val) = request.get("subProvider") {
+            val.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            self.sub_provider.clone()
+        };
+        input.sub_provider = effective_sub_provider.clone();
+        input.sub_provider_override = Some(effective_sub_provider);
+        input.speed = self.turn_speed();
+        input.effort = self
+            .thinking_level
+            .clone()
+            .filter(|level| self.turn_levels(request).contains(level));
+        self.transcript.set_turn_effort(input.effort.clone());
+    }
+
     /// What a turn says about speed: the chat's speed on a model that has tiers, nothing on one that has none.
     pub(super) fn turn_speed(&self) -> Option<SpeedMode> {
         self.speed_support().any().then_some(self.speed)
@@ -4381,29 +4409,7 @@ impl AgentBackend {
                 input.attachments = attachments;
                 self.include_mail_notes(&mut input);
                 self.include_bot_note(&mut input);
-                input.model_override = parsed
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| self.model.clone());
-                let effective_sub_provider = if let Some(val) = parsed.get("subProvider") {
-                    val.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                } else {
-                    self.sub_provider.clone()
-                };
-                input.sub_provider = effective_sub_provider.clone();
-                input.sub_provider_override = Some(effective_sub_provider);
-                input.speed = self.turn_speed();
-                input.effort = self
-                    .thinking_level
-                    .clone()
-                    .filter(|level| self.turn_levels(parsed).contains(level));
-                self.transcript.set_turn_effort(input.effort.clone());
+                self.choose_turn_options(parsed, &mut input);
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let mut submitted = false;
@@ -4591,29 +4597,7 @@ impl AgentBackend {
                     .as_ref()
                     .and_then(autopilot::NativeAutopilot::tool_guard);
                 input.attachments = attachments;
-                input.model_override = parsed
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| self.model.clone());
-                let effective_sub_provider = if let Some(val) = parsed.get("subProvider") {
-                    val.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                } else {
-                    self.sub_provider.clone()
-                };
-                input.sub_provider = effective_sub_provider.clone();
-                input.sub_provider_override = Some(effective_sub_provider);
-                input.speed = self.turn_speed();
-                input.effort = self
-                    .thinking_level
-                    .clone()
-                    .filter(|level| self.turn_levels(parsed).contains(level));
-                self.transcript.set_turn_effort(input.effort.clone());
+                self.choose_turn_options(parsed, &mut input);
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {
@@ -5681,10 +5665,7 @@ impl AgentBackend {
                             ApprovalMode::FullAccess,
                             Some("yolo".to_owned()),
                         );
-                        self.outbox.push(json!({
-                            "type": "autopilot_update",
-                            "status": status,
-                        }));
+                        self.outbox.push(autopilot::update_frame(&status));
                         ok(status)
                     }
                     Err(err) => fail(err),
@@ -5699,10 +5680,7 @@ impl AgentBackend {
                 if let Some((prev_mode, prev_setting)) = restore {
                     self.apply_runtime_approval_override(prev_mode, prev_setting);
                 }
-                self.outbox.push(json!({
-                    "type": "autopilot_update",
-                    "status": status,
-                }));
+                self.outbox.push(autopilot::update_frame(&status));
                 ok(status)
             }
             "modes.autopilot_set_state" => {
@@ -5710,10 +5688,7 @@ impl AgentBackend {
                     return fail("This session is not an autopilot run.".to_owned());
                 };
                 let (status, entered_stopping) = ap.set_state(params, now_ms);
-                self.outbox.push(json!({
-                    "type": "autopilot_update",
-                    "status": status,
-                }));
+                self.outbox.push(autopilot::update_frame(&status));
                 if entered_stopping
                     && self.is_streaming()
                     && self
@@ -5731,77 +5706,6 @@ impl AgentBackend {
                 }
                 ok(status)
             }
-            "modes.autopilot_configure" => {
-                let Some(ap) = self.autopilot.as_mut() else {
-                    return fail("This session is not an autopilot run.".to_owned());
-                };
-                let status = ap.configure(params, now_ms);
-                self.outbox.push(json!({
-                    "type": "autopilot_update",
-                    "status": status,
-                }));
-                ok(status)
-            }
-            "modes.autopilot_note" => {
-                let Some(ap) = self.autopilot.as_mut() else {
-                    return fail("This session is not an autopilot run.".to_owned());
-                };
-                match ap.add_note(params, now_ms) {
-                    Ok(status) => {
-                        self.outbox.push(json!({
-                            "type": "autopilot_update",
-                            "status": status,
-                        }));
-                        ok(status)
-                    }
-                    Err(err) => fail(err),
-                }
-            }
-            "modes.autopilot_dismiss" => {
-                let Some(ap) = self.autopilot.as_mut() else {
-                    return fail("This session is not an autopilot run.".to_owned());
-                };
-                match ap.dismiss_followup(params, now_ms) {
-                    Ok(status) => {
-                        self.outbox.push(json!({
-                            "type": "autopilot_update",
-                            "status": status,
-                        }));
-                        ok(status)
-                    }
-                    Err(err) => fail(err),
-                }
-            }
-            "modes.autopilot_ship_action" => {
-                let Some(ap) = self.autopilot.as_mut() else {
-                    return fail("This session is not an autopilot run.".to_owned());
-                };
-                match ap.record_ship_action(params, now_ms) {
-                    Ok(status) => {
-                        self.outbox.push(json!({
-                            "type": "autopilot_update",
-                            "status": status,
-                        }));
-                        ok(status)
-                    }
-                    Err(err) => fail(err),
-                }
-            }
-            "modes.autopilot_mark_reverted" => {
-                let Some(ap) = self.autopilot.as_mut() else {
-                    return fail("This session is not an autopilot run.".to_owned());
-                };
-                match ap.mark_reverted(params, now_ms) {
-                    Ok(status) => {
-                        self.outbox.push(json!({
-                            "type": "autopilot_update",
-                            "status": status,
-                        }));
-                        ok(status)
-                    }
-                    Err(err) => fail(err),
-                }
-            }
             "modes.autopilot_take_ship_requests" => {
                 let data = self.autopilot.as_mut().map_or_else(
                     || json!({ "requests": [] }),
@@ -5809,16 +5713,26 @@ impl AgentBackend {
                 );
                 ok(data)
             }
-            "modes.autopilot_cycle_amend" => {
+            "modes.autopilot_configure"
+            | "modes.autopilot_note"
+            | "modes.autopilot_dismiss"
+            | "modes.autopilot_ship_action"
+            | "modes.autopilot_mark_reverted"
+            | "modes.autopilot_cycle_amend" => {
                 let Some(ap) = self.autopilot.as_mut() else {
                     return fail("This session is not an autopilot run.".to_owned());
                 };
-                match ap.amend_cycle(params, now_ms) {
+                let changed = match method {
+                    "modes.autopilot_configure" => Ok(ap.configure(params, now_ms)),
+                    "modes.autopilot_note" => ap.add_note(params, now_ms),
+                    "modes.autopilot_dismiss" => ap.dismiss_followup(params, now_ms),
+                    "modes.autopilot_ship_action" => ap.record_ship_action(params, now_ms),
+                    "modes.autopilot_mark_reverted" => ap.mark_reverted(params, now_ms),
+                    _ => ap.amend_cycle(params, now_ms),
+                };
+                match changed {
                     Ok(status) => {
-                        self.outbox.push(json!({
-                            "type": "autopilot_update",
-                            "status": status,
-                        }));
+                        self.outbox.push(autopilot::update_frame(&status));
                         ok(status)
                     }
                     Err(err) => fail(err),

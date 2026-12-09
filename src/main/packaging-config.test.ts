@@ -14,6 +14,17 @@ import { type PlistObject, parsePlistFile, savePlistFile } from "app-builder-lib
 import { UUID } from "builder-util-runtime";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import {
+	batchNames,
+	discoverTestBinaries,
+	MAX_BATCH_CHARS,
+	missingLibBinaries,
+	parseShardSpec,
+	parseTestList,
+	runPool,
+	selectShard,
+	workspaceLibManifests,
+} from "../../.github/actions/native-check/unit-shard.mjs";
 import { AGENT_DESKTOP_SERVER } from "../../resources/gui-bridge/modes/computer-use-contracts";
 import {
 	assembleBundle,
@@ -1820,11 +1831,27 @@ describe("workflows", () => {
 		// Unit sharding support: deterministic sorted round-robin with Windows-safe batched `--exact` invocations.
 		const nativeCheckInputs = (nativeCheck as { inputs?: Record<string, unknown> }).inputs;
 		expect(nativeCheckInputs).toHaveProperty("shard");
-		const shardedUnitRun = steps.find(step => step.name?.startsWith("cargo test (unit shard"))?.run ?? "";
-		expect(shardedUnitRun).toContain("--message-format=json-render-diagnostics");
-		expect(shardedUnitRun).toContain("--list");
-		expect(shardedUnitRun).toContain("--exact");
-		expect(shardedUnitRun).toContain("MAX_BATCH_CHARS");
+		// The shard runs .github/actions/native-check/unit-shard.mjs: one workspace --lib --no-run build, then the built
+		// test executables directly. A per-crate `cargo test --manifest-path`/`-p` re-resolves features and rebuilt each
+		// crate (Windows unit shards took 18 min, 10.5 of them rebuilds, in run 48234635067).
+		const shardedUnitStep = steps.find(step => step.name?.startsWith("cargo test (unit shard"));
+		expect(shardedUnitStep?.run).toBe('node "$UNIT_SHARD_SCRIPT" "$SHARD_SPEC"');
+		expect(String((shardedUnitStep as { env?: Record<string, unknown> })?.env?.UNIT_SHARD_SCRIPT)).toBe(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, matched as written
+			"${{ github.action_path }}/unit-shard.mjs",
+		);
+		const unitShardScript = fs.readFileSync(
+			path.join(PACKAGE_ROOT, ".github", "actions", "native-check", "unit-shard.mjs"),
+			"utf8",
+		);
+		expect(unitShardScript).toContain(
+			'["test", "--locked", "--workspace", "--lib", "--no-run", "--message-format=json-render-diagnostics"]',
+		);
+		expect(unitShardScript).toContain('["metadata", "--locked", "--format-version", "1", "--no-deps"]');
+		expect(unitShardScript).toContain("missingLibBinaries(");
+		expect(unitShardScript).toContain('"--exact"');
+		expect(unitShardScript).not.toMatch(/"--manifest-path"|"-p"|"--package"/);
+		expect(unitShardScript.match(/\["test",/g)).toHaveLength(1);
 
 		// Preview browser staging caches and verifies with `--check` on both macOS and Windows.
 		const previewActionText = actions.find(entry => entry.name === "actions/stage-preview-browser")?.text ?? "";
@@ -2566,5 +2593,129 @@ describe("the Tauri host's version", () => {
 		expect(fs.readFileSync(path.join(tauriDir, "build.rs"), "utf8")).toContain(
 			"cargo:rerun-if-changed=../../../../package.json",
 		);
+	});
+});
+
+describe("native-check unit shards (.github/actions/native-check/unit-shard.mjs)", () => {
+	const names = (count: number) =>
+		Array.from({ length: count }, (_, i) => `module_${i % 7}::tests::case_${String(i).padStart(4, "0")}`).sort();
+
+	it("deals every listed test to exactly one shard for any shard count", () => {
+		for (const count of [0, 1, 2, 35, 556, 1117]) {
+			const tests = names(count);
+			for (const total of [1, 2, 3, 5]) {
+				const dealt = Array.from({ length: total }, (_, i) => selectShard(tests, i + 1, total)).flat();
+				expect(dealt.sort()).toEqual(tests);
+				expect(new Set(dealt).size).toBe(tests.length);
+			}
+		}
+	});
+
+	it("rejects malformed shard specifiers", () => {
+		expect(parseShardSpec("2/2")).toEqual({ shard: 2, total: 2 });
+		for (const bad of ["", "0/2", "3/2", "1", "a/b", undefined]) expect(() => parseShardSpec(bad)).toThrow();
+	});
+
+	it("batches names under the Windows command-line limit without dropping or reordering any", () => {
+		const tests = Array.from(
+			{ length: 3000 },
+			(_, i) => `a::very::long::module::path::tests::case_${i}_${"x".repeat(40)}`,
+		);
+		const batches = batchNames(tests);
+		expect(batches.length).toBeGreaterThan(1);
+		expect(batches.flat()).toEqual(tests);
+		for (const batch of batches)
+			expect(batch.reduce((sum, name) => sum + name.length + 3, 0)).toBeLessThanOrEqual(MAX_BATCH_CHARS);
+		expect(batchNames([])).toEqual([]);
+	});
+
+	it("reads test executables from cargo's JSON and the test names from libtest's terse list", () => {
+		const artifact = (name: string, manifest: string, executable: string | null, test = true) =>
+			JSON.stringify({
+				reason: "compiler-artifact",
+				profile: { test },
+				target: { name },
+				manifest_path: manifest,
+				executable,
+			});
+		const stdout = [
+			artifact("serde", "/r/serde/Cargo.toml", null, false),
+			artifact("momo_core", "/w/crates/core/Cargo.toml", "/w/target/debug/deps/momo_core-1.exe"),
+			artifact("momo_agent", "/w/crates/agent/Cargo.toml", "/w/target/debug/deps/momo_agent-2.exe"),
+			artifact("momo_agent", "/w/crates/agent/Cargo.toml", "/w/target/debug/deps/momo_agent-2.exe"),
+			JSON.stringify({ reason: "build-finished", success: true }),
+			"",
+		].join("\r\n");
+		expect(discoverTestBinaries(stdout)).toEqual([
+			{
+				name: "momo_agent",
+				manifestPath: "/w/crates/agent/Cargo.toml",
+				executable: "/w/target/debug/deps/momo_agent-2.exe",
+			},
+			{
+				name: "momo_core",
+				manifestPath: "/w/crates/core/Cargo.toml",
+				executable: "/w/target/debug/deps/momo_core-1.exe",
+			},
+		]);
+		expect(parseTestList("b::tests::two: test\r\na::one: test\nsome_bench: benchmark\n")).toEqual([
+			"a::one",
+			"b::tests::two",
+		]);
+	});
+
+	it("fails the shard when a workspace lib crate built no unit-test binary", () => {
+		const metadata = JSON.stringify({
+			workspace_members: ["agent", "core", "cli", "nolibtest"],
+			packages: [
+				{ id: "agent", manifest_path: "/w/crates/agent/Cargo.toml", targets: [{ kind: ["lib"] }] },
+				{ id: "core", manifest_path: "/w/crates/core/Cargo.toml", targets: [{ kind: ["lib"] }, { kind: ["bin"] }] },
+				{ id: "cli", manifest_path: "/w/crates/cli/Cargo.toml", targets: [{ kind: ["bin"] }] },
+				{ id: "nolibtest", manifest_path: "/w/crates/x/Cargo.toml", targets: [{ kind: ["lib"], test: false }] },
+				{ id: "dep", manifest_path: "/r/dep/Cargo.toml", targets: [{ kind: ["lib"] }] },
+			],
+		});
+		const libs = workspaceLibManifests(metadata);
+		expect(libs).toEqual(["/w/crates/agent/Cargo.toml", "/w/crates/core/Cargo.toml"]);
+		const core = { name: "momo_core", manifestPath: "/w/crates/core/Cargo.toml", executable: "core" };
+		expect(missingLibBinaries(libs, [core])).toEqual(["/w/crates/agent/Cargo.toml"]);
+		expect(missingLibBinaries(libs, [core, { ...core, manifestPath: "/w/crates/agent/Cargo.toml" }])).toEqual([]);
+	});
+
+	it("runs every pooled task once with at most the given concurrency", async () => {
+		let running = 0;
+		let peak = 0;
+		const results = await runPool(
+			Array.from({ length: 7 }, (_, i) => async () => {
+				running++;
+				peak = Math.max(peak, running);
+				await new Promise(resolve => setTimeout(resolve, 5));
+				running--;
+				return i;
+			}),
+			2,
+		);
+		expect(results).toEqual([0, 1, 2, 3, 4, 5, 6]);
+		expect(peak).toBe(2);
+	});
+
+	it("covers every workspace crate with a lib: no member opts its lib out of unit tests", () => {
+		const nativeRoot = path.join(PACKAGE_ROOT, "native", "momo");
+		const workspace = fs.readFileSync(path.join(nativeRoot, "Cargo.toml"), "utf8");
+		expect(workspace).toMatch(/^members = \["crates\/\*"\]$/m);
+		const excluded = new Set(
+			[...(/^exclude = \[(.*)\]$/m.exec(workspace)?.[1] ?? "").matchAll(/"crates\/([^"]+)"/g)].map(m => m[1]),
+		);
+		const libCrates = fs
+			.readdirSync(path.join(nativeRoot, "crates"))
+			.filter(name => !excluded.has(name) && fs.existsSync(path.join(nativeRoot, "crates", name, "src", "lib.rs")));
+		expect(libCrates.length).toBeGreaterThanOrEqual(9);
+		for (const name of libCrates) {
+			const manifest = fs.readFileSync(path.join(nativeRoot, "crates", name, "Cargo.toml"), "utf8");
+			const libSection = /^\[lib\]\s*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(manifest)?.[1] ?? "";
+			expect(libSection, `${name} must keep its lib unit tests in the native unit leg`).not.toMatch(
+				/^\s*test\s*=\s*false/m,
+			);
+		}
 	});
 });

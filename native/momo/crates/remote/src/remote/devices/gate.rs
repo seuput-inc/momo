@@ -8,9 +8,10 @@
 use serde_json::{Map, Value, json};
 
 use super::super::tailnet;
-use super::{Devices, instance, locked, text};
+use super::{Devices, instance, text};
 use crate::clock;
 use crate::fs::order::js_trim;
+use momo_base::relock::Relock;
 
 /// The visitor's facts for the record and the approval question, or the refusal code.
 pub async fn gate(devices: u64, ip: &str) -> Result<(Value, String), String> {
@@ -149,7 +150,7 @@ impl Devices {
         );
         let (node, login) = (get(visitor, "nodeId"), get(visitor, "login"));
         let conflict = |devices: &Devices| {
-            locked(&devices.peers).by_node(&node).is_some_and(|held| {
+            devices.peers.relock().by_node(&node).is_some_and(|held| {
                 text(&held, "deviceId").as_deref() != Some(device.as_str())
                     || text(&held, "staticPub").as_deref() != Some(static_pub.as_str())
             })
@@ -157,7 +158,7 @@ impl Devices {
         if conflict(self) {
             return Err("key_mismatch".into());
         }
-        let known = locked(&self.peers).get(&device);
+        let known = self.peers.relock().get(&device);
         if let Some(known) = known {
             if text(&known, "staticPub").as_deref() != Some(static_pub.as_str()) {
                 return Err("key_mismatch".into());
@@ -166,7 +167,9 @@ impl Devices {
                 Some(held) if held != node => return Err("key_mismatch".into()),
                 Some(_) => return Ok(known),
                 None => {
-                    let bound = locked(&self.peers)
+                    let bound = self
+                        .peers
+                        .relock()
                         .update(
                             &device,
                             vec![
@@ -191,7 +194,7 @@ impl Devices {
             return Err("declined".into());
         }
         // Another connection of this node may have been recorded while the person was asked.
-        if conflict(self) || locked(&self.peers).get(&device).is_some() {
+        if conflict(self) || self.peers.relock().get(&device).is_some() {
             return Err("key_mismatch".into());
         }
         let mut peer = Map::new();
@@ -201,7 +204,8 @@ impl Devices {
         peer.insert("nodeId".into(), node.into());
         peer.insert("login".into(), login.into());
         peer.insert("pairedAt".into(), clock::now_ms().into());
-        locked(&self.peers)
+        self.peers
+            .relock()
             .put(peer.clone())
             .map_err(|_| "protocol".to_owned())?;
         self.tell();

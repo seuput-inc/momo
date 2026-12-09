@@ -16,6 +16,7 @@ mod order;
 pub mod tab;
 pub mod tabs;
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
@@ -141,7 +142,7 @@ impl Pass {
     /// Runs `pass` unless one is running, which is waited for instead.
     async fn run<F: Future<Output = ()>>(&self, pass: impl FnOnce() -> F) {
         let waiting = {
-            let mut running = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            let mut running = self.0.relock();
             if let Some(receiver) = running.as_ref() {
                 Err(receiver.clone())
             } else {
@@ -164,7 +165,7 @@ impl Pass {
     }
 
     async fn wait(&self) {
-        let waiting = self.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let waiting = self.0.relock().clone();
         if let Some(mut receiver) = waiting {
             let _ = receiver.wait_for(|done| *done).await;
         }
@@ -179,7 +180,7 @@ struct Ended<'a> {
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
-        *self.pass.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.pass.0.relock() = None;
         let _ = self.sender.send(true);
     }
 }
@@ -189,17 +190,13 @@ static CLIENTS: LazyLock<Mutex<HashMap<u64, Arc<Client>>>> = LazyLock::new(Mutex
 /// Listens run one at a time in the order asked, as node's binds did (a test's two computers start together).
 static LISTENS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 /// Client `id` (`remote.client.open`'s number), while it is open.
 pub fn client_of(id: u64) -> Option<Arc<Client>> {
-    locked(&CLIENTS).get(&id).cloned()
+    CLIENTS.relock().get(&id).cloned()
 }
 
 pub fn instance(id: u64) -> Option<Arc<Devices>> {
-    locked(&INSTANCES).get(&id).cloned()
+    INSTANCES.relock().get(&id).cloned()
 }
 
 fn instance_or_fault(id: u64) -> Result<Arc<Devices>, Fault> {
@@ -216,7 +213,7 @@ fn is_ip(text: &str) -> bool {
 
 impl Devices {
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        locked(&self.inner)
+        self.inner.relock()
     }
 
     fn this(&self) -> Arc<Devices> {
@@ -282,9 +279,9 @@ impl Devices {
     }
 
     fn snapshot(&self) -> Value {
-        let peers = locked(&self.peers).list();
-        let hosts = locked(&self.hosts).list();
-        let order = locked(&self.order).view(&host_ids(&hosts));
+        let peers = self.peers.relock().list();
+        let hosts = self.hosts.relock().list();
+        let order = self.order.relock().view(&host_ids(&hosts));
         let inner = self.inner();
         let addresses = inner.host.addresses();
         json!({
@@ -368,7 +365,7 @@ impl Devices {
     /// A host whose node was offline in the last poll and is online now: its link checks or retries at once.
     fn wake_returned_hosts(&self, status: &Value) {
         let peers = status.get("peers").and_then(Value::as_array);
-        let hosts = locked(&self.hosts).list();
+        let hosts = self.hosts.relock().list();
         for host in hosts {
             let (Some(device), Some(node)) = (text(&host, "deviceId"), text(&host, "nodeId"))
             else {
@@ -417,7 +414,7 @@ impl Devices {
         let lower = |text: &str| crate::fs::order::js_trim(text).to_lowercase();
         let mut forgotten = Vec::new();
         let mut removed = Vec::new();
-        let hosts = locked(&self.hosts).list();
+        let hosts = self.hosts.relock().list();
         for host in hosts {
             if host.get("nodeId").is_some_and(|node| !node.is_null()) {
                 continue;
@@ -447,7 +444,7 @@ impl Devices {
                 });
             if let Some(node) = node {
                 // Its stored addresses (LAN, old ports) are of no use any more: the node's tailnet address is.
-                let _ = locked(&self.hosts).update(
+                let _ = self.hosts.relock().update(
                     &device,
                     vec![
                         (
@@ -464,7 +461,7 @@ impl Devices {
                 continue;
             }
             self.unlink(&device);
-            let _ = locked(&self.hosts).remove(&device);
+            let _ = self.hosts.relock().remove(&device);
             forgotten.push(text(&host, "name").unwrap_or_default());
             removed.push(device);
         }
@@ -484,7 +481,7 @@ impl Devices {
         if (clock::now_ms() as f64) - migrated_at < LEGACY_PEER_GRACE_MS as f64 {
             return;
         }
-        let mut peers = locked(&self.peers);
+        let mut peers = self.peers.relock();
         for peer in peers.list() {
             if peer.get("nodeId").is_none_or(Value::is_null)
                 && let Some(device) = text(&peer, "deviceId")
@@ -504,7 +501,7 @@ impl Devices {
     fn unlink(&self, device: &str) {
         let client = self.inner().clients.remove(device);
         if let Some(client) = client {
-            locked(&CLIENTS).remove(&client.id);
+            CLIENTS.relock().remove(&client.id);
             client.close();
         }
     }
@@ -738,7 +735,7 @@ impl Devices {
             workers.spawn(async move {
                 loop {
                     let index = {
-                        let mut next = locked(&next);
+                        let mut next = next.relock();
                         let index = *next;
                         *next += 1;
                         index
@@ -747,12 +744,12 @@ impl Devices {
                         break;
                     };
                     let (address, probe) = this.probe_node(node).await;
-                    locked(&results)[index] = Some(computer(node, address.as_deref(), &probe));
+                    results.relock()[index] = Some(computer(node, address.as_deref(), &probe));
                 }
             });
         }
         while workers.join_next().await.is_some() {}
-        let computers: Vec<Map<String, Value>> = locked(&results).drain(..).flatten().collect();
+        let computers: Vec<Map<String, Value>> = results.relock().drain(..).flatten().collect();
         // A host whose gate refused this device and whose probe now lets it in (its person allowed or unblocked it):
         // its link attempts at once, the fast path while a view watches the tailnet (the client's own gate probe is
         // the slow one). The probe answers the refusal for as long as the gate refuses, so this wakes once.
@@ -776,7 +773,9 @@ impl Devices {
 
     /// Mark the computers this device already uses, and push the list.
     fn mark_computers(&self) {
-        let nodes: HashSet<String> = locked(&self.hosts)
+        let nodes: HashSet<String> = self
+            .hosts
+            .relock()
             .list()
             .iter()
             .filter_map(|host| text(host, "nodeId"))
@@ -897,11 +896,11 @@ impl Devices {
             inner.clients.drain().map(|(_, client)| client).collect()
         };
         for client in clients {
-            locked(&CLIENTS).remove(&client.id);
+            CLIENTS.relock().remove(&client.id);
             client.close();
         }
         self.stop_host().await;
-        locked(&INSTANCES).remove(&self.id);
+        INSTANCES.relock().remove(&self.id);
     }
 }
 
@@ -1005,7 +1004,7 @@ pub fn arriving(devices: u64, link: u64) -> Option<(Map<String, Value>, u64)> {
     let devices = instance(devices)?;
     let (at, peer) = devices.inner().host.arriving.get(&link).cloned()?;
     let device = text(peer.as_ref()?, "deviceId")?;
-    let current = locked(&devices.peers).get(&device)?;
+    let current = devices.peers.relock().get(&device)?;
     Some((current, clock::now_ms().saturating_sub(at)))
 }
 
@@ -1025,7 +1024,7 @@ pub fn opened(devices: u64, link: u64, name: Option<&str>) {
         patch.push(("name".into(), Some(Value::from(name))));
     }
     patch.push(("lastSeenAt".into(), Some(Value::from(clock::now_ms()))));
-    let _ = locked(&devices.peers).update(&device, patch);
+    let _ = devices.peers.relock().update(&device, patch);
     devices.inner().host.links.insert(link, device.clone());
     let weak = Arc::downgrade(&devices);
     super::on_link_end(link, move |_| {
@@ -1054,7 +1053,7 @@ impl Devices {
         let Some(device) = self.inner().host.links.remove(&link) else {
             return;
         };
-        let _ = locked(&self.peers).update(
+        let _ = self.peers.relock().update(
             &device,
             vec![("lastSeenAt".into(), Some(Value::from(clock::now_ms())))],
         );
@@ -1139,9 +1138,9 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         scanning: Pass::default(),
         me: me.clone(),
     });
-    locked(&INSTANCES).insert(id, Arc::clone(&devices));
+    INSTANCES.relock().insert(id, Arc::clone(&devices));
     Reply::json(
-        &json!({"devices": id, "state": devices.snapshot(), "orderRows": locked(&devices.order).wire()}),
+        &json!({"devices": id, "state": devices.snapshot(), "orderRows": devices.order.relock().wire()}),
     )
 }
 
@@ -1173,11 +1172,11 @@ async fn edit_order(call: Call) -> Result<Reply, Fault> {
     let req: OrderRequest = call.params()?;
     let devices = instance_or_fault(req.devices)?;
     let _writer = devices.order_write.lock().await;
-    let mut next = locked(&devices.order).clone();
+    let mut next = devices.order.relock().clone();
     let changed = match req.op {
         OrderEdit::Merge => next.merge(&req.value),
         op => {
-            let hosts = host_ids(&locked(&devices.hosts).list());
+            let hosts = host_ids(&devices.hosts.relock().list());
             match op {
                 OrderEdit::Set => next.set(&req.value, &hosts)?,
                 OrderEdit::Migrate => next.migrate(&req.value, &hosts),
@@ -1206,7 +1205,7 @@ async fn edit_order(call: Call) -> Result<Reply, Fault> {
                 .unwrap_or("The sidebar device order could not be saved"),
         ));
     }
-    *locked(&devices.order) = next;
+    *devices.order.relock() = next;
     devices.tell();
     Reply::json(&true)
 }
@@ -1346,9 +1345,11 @@ struct DeviceParams {
 async fn revoke(call: Call) -> Result<Reply, Fault> {
     let params: DeviceParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
-    let removed = locked(&devices.peers)
+    let removed = devices
+        .peers
+        .relock()
         .remove(&params.device_id)
-        .map_err(|error| Fault::new("io", error.to_string()))?;
+        .map_err(Fault::io)?;
     let links: Vec<u64> = devices
         .inner()
         .host
@@ -1371,9 +1372,11 @@ async fn remove_host(call: Call) -> Result<Reply, Fault> {
     let params: DeviceParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
     devices.unlink(&params.device_id);
-    locked(&devices.hosts)
+    devices
+        .hosts
+        .relock()
         .remove(&params.device_id)
-        .map_err(|error| Fault::new("io", error.to_string()))?;
+        .map_err(Fault::io)?;
     devices.mark_computers();
     devices.tell();
     Reply::json(&Value::Null)
@@ -1391,12 +1394,14 @@ struct PeerNameParams {
 async fn peer_name(call: Call) -> Result<Reply, Fault> {
     let params: PeerNameParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
-    let updated = locked(&devices.peers)
+    let updated = devices
+        .peers
+        .relock()
         .update(
             &params.device_id,
             vec![("name".into(), Some(Value::from(params.name)))],
         )
-        .map_err(|error| Fault::new("io", error.to_string()))?;
+        .map_err(Fault::io)?;
     devices.tell();
     Reply::json(&updated)
 }
@@ -1507,14 +1512,14 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
         store,
         addresses,
     });
-    locked(&CLIENTS).insert(client.id, Arc::clone(&client));
+    CLIENTS.relock().insert(client.id, Arc::clone(&client));
     if let Some(devices) = devices {
         let old = devices
             .inner()
             .clients
             .insert(client.device_id.clone(), Arc::clone(&client));
         if let Some(old) = old {
-            locked(&CLIENTS).remove(&old.id);
+            CLIENTS.relock().remove(&old.id);
             old.close();
         }
     }
@@ -1532,7 +1537,7 @@ fn on_client(push: &PushCall, act: impl FnOnce(&Arc<Client>, &ClientPush)) {
     let Ok(params) = serde_json::from_str::<ClientPush>(push.params.get()) else {
         return;
     };
-    let client = locked(&CLIENTS).get(&params.client).cloned();
+    let client = CLIENTS.relock().get(&params.client).cloned();
     if let Some(client) = client {
         act(&client, &params);
     }
@@ -1540,8 +1545,8 @@ fn on_client(push: &PushCall, act: impl FnOnce(&Arc<Client>, &ClientPush)) {
 
 fn client_close(push: PushCall) {
     on_client(&push, |client, _| {
-        locked(&CLIENTS).remove(&client.id);
-        for devices in locked(&INSTANCES).values() {
+        CLIENTS.relock().remove(&client.id);
+        for devices in INSTANCES.relock().values() {
             let mut inner = devices.inner();
             if inner
                 .clients
@@ -1736,20 +1741,20 @@ mod tests {
             let (pass, runs) = (Arc::clone(&pass), Arc::clone(&runs));
             tokio::spawn(async move {
                 pass.run(|| async move {
-                    *locked(&runs) += 1;
+                    *runs.relock() += 1;
                     let _ = released.await;
                 })
                 .await;
             })
         };
-        while locked(&runs).eq(&0) {
+        while runs.relock().eq(&0) {
             tokio::task::yield_now().await;
         }
         let second = {
             let (pass, runs) = (Arc::clone(&pass), Arc::clone(&runs));
             tokio::spawn(async move {
                 pass.run(|| async move {
-                    *locked(&runs) += 1;
+                    *runs.relock() += 1;
                 })
                 .await;
             })
@@ -1758,8 +1763,8 @@ mod tests {
         let _ = release.send(());
         first.await.expect("first");
         second.await.expect("second");
-        assert_eq!(*locked(&runs), 1);
-        pass.run(|| async { *locked(&runs) += 1 }).await;
-        assert_eq!(*locked(&runs), 2);
+        assert_eq!(*runs.relock(), 1);
+        pass.run(|| async { *runs.relock() += 1 }).await;
+        assert_eq!(*runs.relock(), 2);
     }
 }

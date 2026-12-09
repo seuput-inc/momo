@@ -6,6 +6,7 @@
 //! (`worktree-orphans.ts`), and `mergeProblem`, a rule over facts that `service.ts` reads too.
 //! A `BranchError` of the TypeScript is the fault `branch_error`, with its message.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -189,9 +190,7 @@ struct Verdicts {
 static VERDICTS: LazyLock<Mutex<Verdicts>> = LazyLock::new(Mutex::default);
 
 fn verdicts() -> std::sync::MutexGuard<'static, Verdicts> {
-    VERDICTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    VERDICTS.relock()
 }
 
 /// A private object store `<temp>/momo-merge-tree-XXXXXX` that `merge-tree --write-tree` writes the trees it builds

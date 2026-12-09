@@ -31,6 +31,7 @@ pub mod ipc;
 #[cfg(test)]
 mod tests;
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,7 @@ const RESERVED: [&str; 22] = [
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.relock()
 }
 
 /// A failure the renderer names by its code (`ipcError.<code>`): the message carries the `[code] ` marker.
@@ -385,8 +386,7 @@ impl<'w> Profiles<'w> {
         crate::disk::tree::make_dirs(dir, 0o700)?;
         refuse_link(dir)?;
         self.contained(dir)?;
-        let text = serde_json::to_string_pretty(value)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let text = serde_json::to_string_pretty(value).map_err(Fault::internal)?;
         (self.write)(file, text.as_bytes())
     }
 
@@ -739,7 +739,7 @@ impl<'w> Profiles<'w> {
     fn fresh_id(&self, registry: &Registry) -> Result<String, Fault> {
         for _ in 0..8 {
             let mut bytes = [0u8; 5];
-            crate::sys::random(&mut bytes).map_err(|error| Fault::new("io", error.to_string()))?;
+            crate::sys::random(&mut bytes).map_err(Fault::io)?;
             let id = format!(
                 "p-{}",
                 bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()

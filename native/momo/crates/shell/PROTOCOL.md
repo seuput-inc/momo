@@ -15,7 +15,7 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
 - request `{"id": n, "method": "...", "params": {...}}`, answer `{"id": n, "ok": true, "result": ...}` or
   `{"id": n, "ok": false, "error": {"code": "...", "message": "..."}}`, event `{"event": "...", "data": {...}}`;
 - `"bin": n` on any frame (request, answer, event): exactly `n` raw bytes follow the newline and belong to that frame;
-- `{"cancel": id}`: the sender no longer waits for request `id` (a `net.fetch` aborted, a `protocol.request` the page
+- `{"cancel": id}`: the sender no longer waits for request `id` (a `protocol.request` the page
   dropped); the other side may stop work and need not answer;
 - **both sides send requests**; ids are per direction (the shell's ids and Node's ids are independent counters). One
   writer per side, so frames never interleave. A malformed line is logged and skipped.
@@ -28,7 +28,7 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
   finds its target; a request about an id the shell does not know answers `gone`.
 - Requests that need CEF (`win.*`, `wc.*`, `view.*`, `session.*`, `menu.*`, `tray.*`, `dialog.*`, `clipboard.*`,
   `shell.*`, `notification.*`, `theme.*`, `power.*`, `shortcut.*`, `net.*`, `system.*`) are sent by the shim only
-  **after `app.ready`** (it holds earlier calls, in order); `hello` and `app.*` are never held. The shell therefore
+  **after `app.init` is answered** (it holds earlier calls, in order); `hello` and `app.*` are never held. The shell therefore
   never has to queue work for a CEF that is not up.
 - Rects are `{x, y, width, height}` in DIP (device independent pixels, Electron's unit); colours are CSS strings
   (`#rrggbb`, `#rrggbbaa`, `rgb(…)`).
@@ -62,8 +62,7 @@ pushed event.
   argv: string[],               // the shell's own argv, exe first (what a second launch would send as `argv`)
   locale: { appLocale, systemLocale, preferredLanguages: string[] },
   displays: Display[], primaryDisplayId: number,
-  theme: { dark: boolean, highContrast: boolean, inverted: boolean },
-  system: { reducedMotion: boolean, onBattery: boolean, online: boolean },
+  system: { onBattery: boolean, online: boolean },
   versions: { chrome: string, cef: string, shell: string },
   safeStorage: { kind: "win-v10", key: base64(32 bytes) }
              | { kind: "mac-v10-lazy" }                      // macOS: no key at launch, see §11
@@ -83,19 +82,18 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 
 | Method | Asks | Params | Result / notes |
 |---|---|---|---|
-| `app.init` | Node | `{name, switches: [[name, value\|null]], schemes: Scheme[], disableHardwareAcceleration: boolean, appUserModelId?: string, activationPolicy?: "regular"\|"accessory"\|"prohibited", aboutPanel?: {applicationName?, iconPath?}}` | `{}` — sent once, on the first macrotask after main's top-level code ran (everything Electron's main does before `whenReady`). The shell then initialises CEF with these switches and schemes and sends `app.ready`. |
-| `app.ready` (event) | shell→Node | `{}` | CEF's context is up; windows may be created. `app.whenReady()` resolves here. |
+| `app.init` | Node | `{name, switches: [[name, value\|null]], schemes: Scheme[], disableHardwareAcceleration: boolean, appUserModelId?: string, activationPolicy?: "regular"\|"accessory"\|"prohibited", aboutPanel?: {applicationName?, iconPath?}}` | `{}` — sent once, on the first macrotask after main's top-level code ran (everything Electron's main does before `whenReady`). The shell answers once it applied them (CEF: initialised with these switches and schemes); the answer is Node's `ready` (`app.whenReady()` resolves, held requests go). |
 | `app.exit` | Node | `{code, setup?}` | `{}` after the shell accepts the exit and preceding `app.relaunch`. Node waits for this receipt before ending. The shell closes windows without asking, tears CEF down and exits with `code`; a pending relaunch starts after teardown. |
 | `app.relaunch` (event) | Node | `{args: string[] \| null}` | After the shell exits, start `exe` again with `args`, or its own launch args when `null` (Electron's default). Last call wins. |
 | `app.focus` | Node | `{steal?: boolean}` | `{}` |
 | `app.hide` / `app.show` | Node | `{}` | macOS `NSApp hide/unhide`; no-op elsewhere. |
 | `app.setBadge` | Node | `{text}` | macOS Dock badge (`app.dock.setBadge`); no-op elsewhere. |
 | `app.setRunProgress` | Node | `{state: "working"\|"waiting"\|"idle"}` | CEF only. Tauri: the pages' `progress:set` reaches the shell itself (`tauri-shell/src/tray.rs`, one waiting window outranks one working), which sets the macOS Dock badge (● working, ! waiting) and Dock progress, Windows taskbar progress on every app window (0.5 working, 0.75 waiting, none idle; `app_window.rs`). |
-| `app.quitAsked` (event) | shell→Node | `{asker, ask: {relaunch?}, approved}` | Tauri: who asked for a quit the shell starts, before the chain's first step. `approved: true`: a window's restart dialog was answered "Restart now" (`asker` `restart-prompt` or `crash-recovery`); Node logs the asker and freezes, then the shell's approved quit with relaunch reaches `app.quitHook`. `approved: false`: Quit in the app menu (`app-menu`), the tray (`tray`) or the last shown window's close (`last-window`); Node logs the asker (`logQuitAsked`) and the chain asks (`confirm`). |
 | `app.language` (event) | Node→shell | `{language: "en"\|"ko"}` | Tauri: main's UI language, at start (before `session.ready`) and on every change. The shell installs its app menu in it (`app_menu.rs`); the tray's menu uses it until a page reported its own, and the tray notice speaks it. |
 | `app.closeToTrayNoticeShown` (event) | shell (native) | `{}` | Tauri: the shell showed the one-time "keeps running in the tray" notice; answered in the shell (`native_sink.rs`), never sent to Node: the core's `prefs.update` stores `closeToTrayNoticeShown: true` and tells main's prefs copies `changed`. |
 | `window.notice` | shell (native) | `{kind: "hang"\|"resources"\|"crash"}` | Tauri: answered in the shell (`native_sink.rs`), never sent to Node. `hang` shows the stuck-page notification (`null`); `resources` and `crash` answer the restart dialog's `{message, detail, buttons: [restart, other]}` in the app's language, the first with the running and total tabs (the core's `pool.quitRisk`). |
-| `window.log` (event) | shell→Node | `{wcId, entry: {source, message, url?, details?, stack?}}` | Tauri: a `gui-runtime.jsonl` line about an app window's page (`preload`, `renderer-process`, `renderer-unresponsive`, `application-resources`); Node writes it with the window's id and cwd. |
+| `window.log` (event) | shell (native) | `{wcId, entry: {source, message, url?, details?, stack?}}` | Tauri: a `gui-runtime.jsonl` line about an app window's page (`preload`, `renderer-process`, `renderer-unresponsive`, `application-resources`); never reaches Node: `native_sink.rs` has the core write it (`logs.runtime`) with the window's id and the cwd of `window.cwd`. |
+| `window.cwd` (event) | Node→shell | `{wcId, cwd}` | Tauri: the folder an app window works in (main's window record), when the window is made and on each change; the shell's `window.log` lines carry it. |
 | `app.setDockIcon` | Node | `{}` + `bin` PNG | macOS `app.dock.setIcon`. |
 | `app.setAppUserModelId` | Node | `{id}` | Windows AppUserModelID (also in `app.init`). |
 | `app.setAsDefaultProtocolClient` | Node | `{protocol}` | `{ok: boolean}` — CEF only; Node no longer asks (W2): `momo://` is registered once, by the Windows installer (`electron-builder.win.yml` `protocols`) and the macOS bundle's `CFBundleURLTypes`. The CEF shell registers its own exe: Windows `HKCU\Software\Classes\<protocol>` (`shell\open\command` = `"exe" "%1"`), macOS LaunchServices (`LSSetDefaultHandlerForURLScheme`). |
@@ -107,10 +105,9 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.consumeHangReports` | Node | `{}` | Tauri: zero to two log records from the previous main-thread hang. The primary instance consumes the marker before starting its new heartbeat. |
 | `app.diagnosticBundleFileName` | Node | `{title, localDate: [year, month, day], anonymized}` | Tauri returns the suggested `.zip` filename for the save dialog or Downloads. The month is 1-based. The title slug fits 40 UTF-16 code units without splitting a character. |
 | `app.secondInstance` (event) | shell→Node | `{kind:"url", url}` / `{kind:"path", path}` / `{kind:"focus"}` | CEF only. After skipping the executable, the first `momo://` URL wins; otherwise the first non-switch directory in the running shell’s cwd, else focus. A relative path is passed unchanged and ignored by main, not resolved in the second launch’s cwd. Tauri: the shell opens the same request itself (`tauri-shell/src/entry.rs`) and sends no event. |
-| `app.openUrl` (event) | shell→Node | `{url}` | CEF only: macOS `kAEGetURL` (and Windows protocol launches arrive as `secondInstance`). Tauri: the shell opens it itself; a `file:` URL is a folder or file (`session.openPath`). |
+| `app.openUrl` (event) | shell→Node | `{url}` | CEF only: macOS `kAEGetURL` (and Windows protocol launches arrive as `secondInstance`). Tauri: the shell opens it itself; a `file:` URL is a folder or file (the window on it, else `session.spawnWindow {cwd}`). |
 | `app.openFile` (event) | shell→Node | `{path}` | CEF only: macOS `kAEOpenDocuments`. |
-| `session.spawnWindow` | shell→Node | `{cwd?, from?: win}` | Tauri: `{win}` once Node made a window and its tab (no `cwd`: window `from`'s cwd, New Window in the app menu; with neither, the saved layout, as a launch restores it), or `null` (a quit is approved, no tab could start). A Dock click with no window, the window shortcut, the tray or a menu item with none, an `momo://` link with none. |
-| `session.openPath` | shell→Node | `{path}` | Tauri: `{focus: win}` when a window's cwd is the resolved path (the shell restores, shows and focuses it), `{spawned: win}` when Node opened one there, `null` for a relative path or a refused spawn. |
+| `session.spawnWindow` | shell→Node | `{cwd?}` | Tauri: `{win}` once Node made a window and its tab at `cwd` (with none, the saved layout, as a launch restores it), or `null` (a quit is approved, no tab could start). A Dock click with no window, the window shortcut, the tray or a menu item with none, an `momo://` link with none; New Window with the cwd `window.cwd` last told for the window it was chosen over; a folder (second launch, macOS open-file) no window's cwd is, resolved by the shell (`entry.rs` `resolve_absolute`, as `path.resolve`; a relative path is refused without asking). A folder some window's cwd is never reaches Node: the shell restores, shows and focuses that window. (`session.openPath` and `from` are gone, H final's twentieth unit.) |
 | `session.ready` (event) | Node→shell | `{}` | Tauri: Node's startup windows exist and it answers `session.*`. Links, folders and second launches that reached the shell before wait for it and then run one at a time, in order; a spawn asked before it is dropped. The tray appears now (never under `MOMO_HEADLESS=1`). |
 | `tray.update` | shell (native) | `{}` | Tauri: `{status: UpdateStatus, notAvailableAt: number\|null}` — asked each time the tray's menu opens (2 s; unanswered, the update item offers a check). `notAvailableAt`: epoch ms of the last check that found nothing (the item says "up to date" for 30 s after it). Answered in the shell (`native_sink.rs`), never sent to Node: the core's `appUpdate.tray` reads its updater owner (idle before main opened it). |
 | `tray.runUpdate` (event) | shell (native) | `{action: "check"\|"download"\|"install"}` | Tauri: the tray's update item was clicked; answered in the shell (`native_sink.rs`), never sent to Node: the core's `appUpdate.run` runs the owner's `check` (manual), `download` or `apply` (this computer), as main's `checkForUpdate`, `downloadUpdate` and `applyUpdate` did. |
@@ -120,9 +117,9 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.startUpdateSwap` | Node | `{app, version, relaunch, trigger, local}` | macOS. On the ordered reader the shell starts the swap helper, records the pending install before the following exit, and returns the helper log fields. |
 | `app.updateReceipt` | Node | `{action}` or `{action:"record", mode:"nsis", trigger, version, local}` | `capture` remembers window presence before teardown. `record` writes the Windows install receipt and returns the helper log fields. `presence` reads a recent relaunch's presentation before restore. On the first loaded page `started` writes the start mark, consumes the prior receipt, and returns its log entries, local build outcome and held version. |
 | `app.openUpdateImage` | Node | `{file}` | macOS. Reveals the downloaded manual DMG in Finder and opens it. |
-| `app.quitHook` | shell→Node | `{step, update, code?}` | One step at a time, each committing step (`finalize`, `teardown`) at most once; a stale answer is dropped. `before`/`confirm`/`close`/`will` answer a boolean (false vetoes; a later request resumes at `before`, never re-sending a committed step), `finalize`/`teardown`/`exit` `null`, `settle` 0 or 1 (the `exit` code). Any other answer stops the quit and is logged (`quit.fault`). |
+| `app.quitHook` | shell→Node | `{step, update, code?, asked?: {approved}}` | `asked`: the shell asked for the quit itself since its last step (Tauri: Quit in the app menu `app-menu`, the tray `tray`, the last shown window's close `last-window`, a window's restart dialog answered "Restart now" `restart-prompt`/`crash-recovery`, a termination signal `signal`) and already wrote who asked to `gui-runtime.jsonl` (main's `app-quit` line, through the core's `logs.runtime`); Node takes it before the step's work: on `before` its `before-quit` writes no `shell` asker, and `approved: true` (no `confirm` follows) freezes main's state (`quitApproved`). One step at a time, each committing step (`finalize`, `teardown`) at most once; a stale answer is dropped. `before`/`confirm`/`close`/`will` answer a boolean (false vetoes; a later request resumes at `before`, never re-sending a committed step), `finalize`/`teardown`/`exit` `null`, `settle` 0 or 1 (the `exit` code). Any other answer stops the quit and is logged (`quit.fault`). |
 | `app.activate` (event) | shell→Node | `{hasVisibleWindows: boolean}` | CEF only: macOS Dock click. Tauri: the shell decides (`RunEvent::Reopen`): no window → `session.spawnWindow`, none visible → the focused or first window comes back, else nothing; nothing at all once a quit is approved. |
-| `app.childProcessGone` (event) | shell→Node | `{type, reason, exitCode, name?, serviceName?, launchDecision?}` | A WebView2 GPU failure can carry `{log, relaunch?}` after the guard writes the marker/history. Renderer crashes use `wc.event render-process-gone`. |
+| `app.childProcessGone` (event) | shell (native) | `{type, reason, exitCode, name?, serviceName?, launchDecision?}` | Never reaches Node on the Tauri shell: `native_sink.rs` writes main's `child-process` line and the guard's `{log}` through the core's `logs.runtime`, and a `relaunch` relaunches the shell. A WebView2 GPU failure can carry `{log, relaunch?}` after the guard writes the marker/history. Renderer crashes use `wc.event render-process-gone`. |
 
 `Scheme = {scheme, privileges: {standard?, secure?, bypassCSP?, allowServiceWorkers?, supportFetchAPI?, corsEnabled?, stream?, codeCache?}}`
 (Electron's `CustomScheme`). `app://momo` is the shell's own and is not registered here.
@@ -353,8 +350,8 @@ when no item has that label; any other run answers `unsupported`.
 |---|---|---|---|
 | `screen.changed` (event) | shell→Node | `{displays: Display[], primaryDisplayId, reason: "added"\|"removed"\|"metrics"}` | mirrors `screen.*`; the first value is in `facts` |
 | `screen.cursorPoint` | Node | `{}` | `{x, y}` |
-| `theme.setSource` | Node | `{source: "system"\|"light"\|"dark"}` | `{dark, highContrast, inverted, system?}` — pushed again as `theme.changed` if the effective scheme moved |
-| `theme.changed` (event) | shell→Node | `{dark, highContrast, inverted, reducedMotion, system?}` | OS change or `setSource` effect; mirrors `nativeTheme.shouldUseDarkColors`, `systemPreferences.getAnimationSettings()`. `system?` is `{dark, highContrast, inverted}` as the OS itself reports (a forced source hides it from the effective facts): the shim answers `themeSource = "system"` from it at once. A shell that sends none is read as the OS's facts while the source is `system` |
+| `theme.setSource` | Node | `{source: "system"\|"light"\|"dark"}` | what `theme.facts` answers under the new source |
+| `theme.facts` | Node | `{}` | `{dark, highContrast, inverted, reducedMotion, system}`: the effective facts under the current source, `system` the OS's own `{dark, highContrast, inverted}` (a forced source hides it from the effective ones). Nothing pushes them (no `theme.changed` since H final's nineteenth unit): Node asks for `nativeTheme.shouldUseDarkColorsAsync()` and `systemPreferences.getAnimationSettingsAsync()` |
 | `power.event` (event) | shell→Node | `{name: "suspend"\|"resume"\|"lock-screen"\|"unlock-screen"\|"on-ac"\|"on-battery"\|"shutdown", onBattery?: boolean}` | `on-ac`/`on-battery` update the mirrored `isOnBatteryPower()` |
 | `power.idleTime` | Node | `{}` | `{seconds}` — idle input time (`GetLastInputInfo` / `CGEventSourceSecondsSinceLastEventType`) |
 | `power.desktopAway` | Node | `{}` | `{away}`: `true` the screen locked or no input for 180 s, `false` input within that time, `null` when the idle time cannot be read |
@@ -381,18 +378,14 @@ stores `folderAccessNoticeShown: true` through the core's `prefs.update` and sto
 
 ## 10. `net.*` (Electron's `net`)
 
-Chromium's network stack through CEF's `CefURLRequest`, so the system proxy, PAC and certificate store are Electron's.
+What main still uses of Electron's `net`: `isOnline()` (the launch fact `system.online`, then the shell's `net.online`
+events) and `resolveHost`. `net.fetch`, `net.chunk`/`net.end`, `net.cancel` and `net.login` (and the shim's
+`net.fetch()`/`net.request`, with the shell's CFNetwork/WinHTTP transport behind them) are gone: nothing in main called
+them once the core read the release and downloaded the installer (U1); H final's twenty-second unit deleted them.
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
-| `net.fetch` | Node | `{reqId, url, method, headers: [[k, v]], hasBody, redirect: "follow"\|"manual"\|"error", partition?, credentials?: "include"\|"omit"\|"same-origin", bypassCustomProtocolHandlers?: boolean}` + `bin` = the body when `hasBody` | `{status, statusText, url, redirected, headers: [[k, v]]}` once the head arrived; the body follows as events `net.chunk {reqId}` (`bin`) and `net.end {reqId, error?: string}`, shell → Node. `redirect: "manual"` answers the 3xx itself. A `{cancel: id}` frame (or `net.cancel {reqId}` event, Node → shell) aborts. Network failure before the head → `error.code "failed"`, `message` = Chromium's `net::ERR_…`. |
-| `net.chunk` / `net.end` (events) | shell→Node | | |
-| `net.cancel` (event) | Node | `{reqId}` | |
-| `net.login` | shell | `{reqId, isProxy, scheme, host, port, realm}` | `{username, password}` or `{cancel: true}`: an HTTP authentication challenge (server or proxy) of the `net.fetch` `reqId` in flight (CEF `GetAuthCredentials`; answered asynchronously, no timeout on the shell's side beyond the request's own end). The shim raises Electron's `login` on that `net.request` with `authInfo` `{isProxy, scheme, host, port, realm}` and a `callback(username?, password?)`; no listener, or `callback()` with nothing, answers `{cancel: true}` and the challenge's 401/407 is the response, as in Electron. A `net.fetch` made by `net.fetch()` (no `ClientRequest`) always gets `{cancel: true}` |
 | `net.resolveHost` | Node | `{host, cacheUsage?}` | `{endpoints: [{address, family: "ipv4"\|"ipv6"}]}` |
-
-`net.request` (the streaming `ClientRequest` API `updater.ts` and electron-updater use) is built by the shim on
-`net.fetch` (`redirect: "manual"` + `net.chunk`), with `response`, `redirect`, `error`, `abort` semantics.
 
 ## 11. safeStorage
 
@@ -485,8 +478,7 @@ The shell ends every core it holds before it exits.
 | `app.getPath(name)`, `getLocale`, `getSystemLocale`, `getPreferredSystemLanguages`, `getAppPath`, `isPackaged`, `process.resourcesPath` | `facts` |
 | `app.getGPUFeatureStatus()` | last `app.getGPUInfo` answer (`{}` before) |
 | `screen.getPrimaryDisplay/getAllDisplays/getDisplayMatching/getDisplayNearestPoint` | `facts.displays` + `screen.changed` |
-| `nativeTheme.shouldUseDarkColors`, `…HighContrastColors`, `…InvertedColorScheme`, `themeSource` | `facts.theme` + `theme.changed`; `themeSource` is what Node last set |
-| `systemPreferences.getAnimationSettings().prefersReducedMotion` | `facts.system.reducedMotion` + `theme.changed` |
+| `nativeTheme.themeSource` | what Node last set (`nativeTheme.shouldUseDarkColors` and `systemPreferences.getAnimationSettings()` throw: their `…Async` forms ask `theme.facts`) |
 | `powerMonitor.isOnBatteryPower()` | `facts.system.onBattery` + `power.event` |
 | `net.isOnline()` | `facts.system.online` + `net.online` |
 | `BrowserWindow#getBounds/isMaximized/isMinimized/isVisible/isFocused/isFullScreen/getContentSize/getTitle/getOpacity` | `win.state` |
@@ -506,7 +498,7 @@ What the Rust shell does differently from this table or from Electron. README.md
 - **Startup**: `hello`'s answer carries `facts` (also `rendererRoot`, the folder served as `app://momo/`:
   `<appDir>/out/renderer`, or `<dirname(MOMO_APP_ENTRY)>/../renderer` for a pinned snapshot; the app folder is found by
   `out/preload/tauri.js`, never by the main bundle, `startup::layout`).
-  `app.init` is answered `{}` after CEF initialised; `app.ready` follows `on_context_initialized`. Node's argv after the
+  `app.init` is answered `{}` once applied; that answer is Node's `ready` (there is no `app.ready` event). Node's argv after the
   executable is the shell's own argv after it. `MOMO_APP_ENTRY`, `MOMO_APP_DIR`, `MOMO_NODE`,
   `MOMO_TEST_USER_DATA_DIR`, `MOMO_TEST_NODE_INSPECT` are the shell's environment seams.
 - **Ids**: Node's `winId`/`wcId`/`viewId` are used as sent; the shell's own counters only serve a create that omits them.
@@ -593,7 +585,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   context and every partition's, in force before a page loads (a page's `<head>` script reads `prefers-color-scheme`
   synchronously), plus CDP `Emulation.setEmulatedMedia` on each page as a second hold; it reaches
   native chrome: Windows sets `DWMWA_USE_IMMERSIVE_DARK_MODE` on every window (when the source changes, on window creation
-  and on `theme.changed`), macOS sets `NSApp.appearance` (UNVERIFIED).
+  and on an OS theme change), macOS sets `NSApp.appearance` (UNVERIFIED).
 - **`app.childProcessGone`**: CEF has no callback for a helper process ending, so a thread polls the shell's children once
   a second and reports a gone non-renderer, non-crashpad child. Windows: ToolHelp plus `--type=` from the command line, the
   exit code from the process handle; reasons come from the NTSTATUS table in `shell_core::childproc::reason` (exit code 1 is
@@ -609,8 +601,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   Preview pages produce only the `wc.event`.
 - **`wc.event preload-error`** `[preloadPath, {message, stack}]` is produced for `shell.js` throwing in an app page, via
   `POST /__shell/preload-error`; a throw in a Preview partition's preload (`app.rs`) is not reported.
-- **`net.fetch`**: `credentials: "same-origin"` behaves as `include`; `resolveHost` with `cacheUsage: "disallowed"` (or `"disabled"`) resolves with the OS resolver (`getaddrinfo`) on a worker thread, bypassing Chromium's host cache (it ignores Chromium's own DNS configuration, the OS resolver's cache still applies, and it answers `net::ERR_NAME_NOT_RESOLVED` after at most 15 s; `staleAllowed` behaves as `allowed`); an HTTP 401/407 challenge of a `net.fetch` is asked of Node with `net.login` (CEF re-asks after wrong credentials); request headers
-  `Content-Length`, `Host`, `Connection`, `Transfer-Encoding` are not forwarded; a body is streamed without back-pressure.
+- **`net.resolveHost`**: `cacheUsage: "disallowed"` (or `"disabled"`) resolves with the OS resolver (`getaddrinfo`) on a worker thread, bypassing any host cache (the OS resolver's cache still applies, and it answers `net::ERR_NAME_NOT_RESOLVED` after at most 15 s; `staleAllowed` behaves as `allowed`).
 - **Application menu accelerators** are matched by a message hook for typed keys; a key sent through the DevTools protocol
   (the e2e harness) reaches the shell as an unhandled key event and is matched there.
 - **`MOMO_TEST_SHELL_FAIL_START=1`** (test seam): the shell exits 1 right after CEF initialised, before `app.init` is

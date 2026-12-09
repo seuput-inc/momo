@@ -3,6 +3,7 @@
 //! before finishing a restore.
 
 use crate::handle;
+use crate::relock::Relock;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -84,7 +85,7 @@ enum Change<'a> {
 }
 
 fn change(dir: &Path, edit: Change<'_>, scope: &Scope) -> Result<(), Fault> {
-    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let _writer = WRITER.relock();
     tree::live(scope)?;
     let file = dir.join("saved.json");
     // A broken or unreadable existing file is not an empty one that a mutation may overwrite.

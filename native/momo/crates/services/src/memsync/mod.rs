@@ -38,9 +38,10 @@ mod store;
 mod tests;
 mod wire;
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -63,12 +64,6 @@ const INTERVAL_MS: u64 = 5 * 60_000;
 /// (`MEMORY_REQUEST_TIMEOUT_MS`).
 const REQUEST_TIMEOUT_MS: u64 = 120_000;
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[derive(Default)]
 struct Asks {
     next: u64,
@@ -82,7 +77,7 @@ struct Asked(u64);
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        lock(&ASKS).waiting.remove(&self.0);
+        ASKS.relock().waiting.remove(&self.0);
     }
 }
 
@@ -90,7 +85,7 @@ impl Drop for Asked {
 async fn ask(events: &Events, kind: &str, fields: Map<String, Value>) -> Option<Value> {
     let (answer, answered) = oneshot::channel();
     let call = {
-        let mut asks = lock(&ASKS);
+        let mut asks = ASKS.relock();
         asks.next += 1;
         let call = asks.next;
         asks.waiting.insert(call, answer);
@@ -199,22 +194,24 @@ impl Instance {
     }
 
     fn events(&self) -> Events {
-        lock(&self.events).clone()
+        self.events.relock().clone()
     }
 
     fn unsupported(&self, host: &str) {
-        lock(&self.inner).unsupported.insert(host.to_owned());
+        self.inner.relock().unsupported.insert(host.to_owned());
     }
 
     fn conclusions_unsupported(&self, host: &str) {
-        lock(&self.inner)
+        self.inner
+            .relock()
             .conclusions_unsupported
             .insert(host.to_owned());
     }
 
     /// The skipped projects already logged for `host` in this run.
     fn skipped_logged(&self, host: &str) -> HashSet<SkippedKey> {
-        lock(&self.inner)
+        self.inner
+            .relock()
             .skipped_logged
             .get(host)
             .cloned()
@@ -223,42 +220,44 @@ impl Instance {
 
     /// What a round with `host` skipped (`remember_skipped`).
     fn note_skipped(&self, host: &str, seen: HashSet<SkippedKey>, complete: bool) {
-        let mut inner = lock(&self.inner);
+        let mut inner = self.inner.relock();
         let logged = inner.skipped_logged.entry(host.to_owned()).or_default();
         remember_skipped(logged, seen, complete);
     }
 
     fn conclusions_unsupported_for(&self, host: &str) -> bool {
-        lock(&self.inner).conclusions_unsupported.contains(host)
+        self.inner.relock().conclusions_unsupported.contains(host)
     }
 
     /// The host's state, from `sync.json` the first time (a file that does not read starts over).
     async fn host_state(&self, host: &str) -> HostState {
-        if lock(&self.inner).file.is_none() {
+        if self.inner.relock().file.is_none() {
             let file = self.state_file.clone();
             let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(file).ok())
                 .await
                 .ok()
                 .flatten();
             let parsed = text.as_deref().and_then(SyncFile::parse);
-            let mut inner = lock(&self.inner);
+            let mut inner = self.inner.relock();
             if inner.file.is_none() {
                 inner.file = Some(parsed.unwrap_or_default());
             }
         }
-        let mut inner = lock(&self.inner);
+        let mut inner = self.inner.relock();
         inner.file.get_or_insert_default().host(host).clone()
     }
 
     fn put_host_state(&self, host: &str, state: HostState) {
-        let mut inner = lock(&self.inner);
+        let mut inner = self.inner.relock();
         *inner.file.get_or_insert_default().host(host) = state;
     }
 
     /// Writes `sync.json` as it is now (0600); saves run one after another, and a failed one is dropped.
     async fn save(&self) {
         let _turn = self.saving.lock().await;
-        let Some(bytes) = lock(&self.inner)
+        let Some(bytes) = self
+            .inner
+            .relock()
             .file
             .as_ref()
             .and_then(|file| serde_json::to_vec(file).ok())
@@ -307,7 +306,7 @@ fn remember_skipped(logged: &mut HashSet<SkippedKey>, seen: HashSet<SkippedKey>,
 
 /// The instance main names, made on its first call (or the first after this core started).
 fn instance(params: &SyncParams, events: &Events) -> Arc<Instance> {
-    let instance = Arc::clone(lock(&SYNCS).entry(params.sync).or_insert_with(|| {
+    let instance = Arc::clone(SYNCS.relock().entry(params.sync).or_insert_with(|| {
         Arc::new(Instance {
             id: params.sync,
             state_file: params.state_file.clone(),
@@ -317,9 +316,9 @@ fn instance(params: &SyncParams, events: &Events) -> Arc<Instance> {
             saving: tokio::sync::Mutex::new(()),
         })
     }));
-    *lock(&instance.events) = events.clone();
+    *instance.events.relock() = events.clone();
     if params.started {
-        let mut inner = lock(&instance.inner);
+        let mut inner = instance.inner.relock();
         if inner.timer.is_none() && !inner.disposed {
             let ticking = Arc::clone(&instance);
             inner.timer = Some(tokio::spawn(async move {
@@ -365,7 +364,7 @@ async fn here(instance: &Instance) -> Option<(Here, Vec<String>)> {
 fn sync(instance: &Arc<Instance>, host: String) -> oneshot::Receiver<Option<Report>> {
     let (report, reported) = oneshot::channel();
     {
-        let mut inner = lock(&instance.inner);
+        let mut inner = instance.inner.relock();
         if let Some(waiting) = inner.running.get_mut(&host) {
             waiting.push(report);
             return reported;
@@ -382,7 +381,9 @@ fn sync(instance: &Arc<Instance>, host: String) -> oneshot::Receiver<Option<Repo
             Some((here, _)) => device::round(&instance, &host, here).await,
             None => None,
         };
-        let waiting = lock(&instance.inner)
+        let waiting = instance
+            .inner
+            .relock()
             .running
             .remove(&host)
             .unwrap_or_default();
@@ -402,7 +403,7 @@ async fn sync_all(instance: &Arc<Instance>) {
 }
 
 fn params<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T, Fault> {
-    serde_json::from_str(raw.get()).map_err(|error| Fault::new("invalid_params", error.to_string()))
+    serde_json::from_str(raw.get()).map_err(Fault::invalid_params)
 }
 
 /// What every host-side request carries: this computer's server (null while memory is off), its device id, the
@@ -418,7 +419,7 @@ struct HostParams {
 }
 
 fn invalid(error: impl std::fmt::Display) -> Fault {
-    Fault::new("invalid_params", error.to_string())
+    Fault::invalid_params(error)
 }
 
 fn field<'v>(value: &'v Value, name: &str) -> Result<&'v Value, Fault> {
@@ -494,7 +495,7 @@ async fn host_online(call: Call) -> Result<Reply, Fault> {
     let instance = instance(&p, &call.events);
     // Its link came up: it may run a newer Momo now, and its pages and conclusions may have changed meanwhile.
     {
-        let mut inner = lock(&instance.inner);
+        let mut inner = instance.inner.relock();
         inner.unsupported.remove(&host);
         inner.conclusions_unsupported.remove(&host);
     }
@@ -516,8 +517,8 @@ struct DisposeParams {
 
 async fn dispose(call: Call) -> Result<Reply, Fault> {
     let p: DisposeParams = params(&call.params)?;
-    if let Some(instance) = lock(&SYNCS).remove(&p.sync) {
-        let mut inner = lock(&instance.inner);
+    if let Some(instance) = SYNCS.relock().remove(&p.sync) {
+        let mut inner = instance.inner.relock();
         inner.disposed = true;
         if let Some(timer) = inner.timer.take() {
             timer.abort();
@@ -534,7 +535,7 @@ struct AnswerParams {
 
 async fn answer(call: Call) -> Result<Reply, Fault> {
     let p: AnswerParams = params(&call.params)?;
-    if let Some(waiting) = lock(&ASKS).waiting.remove(&p.call) {
+    if let Some(waiting) = ASKS.relock().waiting.remove(&p.call) {
         let _ = waiting.send(serde_json::from_str(p.result.get()).unwrap_or(Value::Null));
     }
     Reply::json(&Value::Null)

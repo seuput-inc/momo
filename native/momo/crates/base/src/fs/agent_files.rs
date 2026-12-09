@@ -135,7 +135,7 @@ impl Destination {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
         let (temp, mut staged) = loop {
             let mut nonce = [0; 8];
-            crate::sys::random(&mut nonce[2..]).map_err(|err| Fault::new("io", err.to_string()))?;
+            crate::sys::random(&mut nonce[2..]).map_err(Fault::io)?;
             let suffix = u64::from_be_bytes(nonce);
             let temp = self.dir.join(format!(".{}.{suffix:012x}.tmp", self.name));
             match options.open(&temp) {

@@ -172,10 +172,7 @@ impl Client {
         let body = match body {
             Some(body) => {
                 headers.push(("content-type", "application/json"));
-                Some(
-                    serde_json::to_vec(body)
-                        .map_err(|error| Fault::new("internal", error.to_string()))?,
-                )
+                Some(serde_json::to_vec(body).map_err(Fault::internal)?)
             }
             None => None,
         };

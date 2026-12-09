@@ -287,7 +287,7 @@ async fn run_smol_within(
     let folder = cwd.to_owned();
     tokio::task::spawn_blocking(move || std::fs::create_dir_all(folder))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?
+        .map_err(Fault::internal)?
         .map_err(|error| {
             NodeError::new(&error, "mkdir", Some(&cwd.to_string_lossy())).fault(Codes::None)
         })?;

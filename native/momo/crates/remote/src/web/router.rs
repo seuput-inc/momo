@@ -21,6 +21,7 @@
 //! A host's router lives from its first `web.start` to the core's end: a page coming back after Mobile web was
 //! turned off and on again can still resume.
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
@@ -380,7 +381,7 @@ impl Coalesced {
             return first.data.as_deref().map(|raw| Arc::from(raw.get()));
         };
         let ids: Vec<usize> = self.from.iter().map(Pushed::id).collect();
-        let mut texts = first.texts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut texts = first.texts.relock();
         if let Some((_, text)) = texts.iter().find(|(from, _)| *from == ids) {
             return Some(Arc::clone(text));
         }
@@ -648,7 +649,7 @@ pub struct Host {
 static HOSTS: LazyLock<Mutex<HashMap<u64, Arc<Host>>>> = LazyLock::new(Mutex::default);
 
 fn hosts() -> MutexGuard<'static, HashMap<u64, Arc<Host>>> {
-    HOSTS.lock().unwrap_or_else(|e| e.into_inner())
+    HOSTS.relock()
 }
 
 pub(super) fn host_of(host: u64) -> Option<Arc<Host>> {
@@ -688,12 +689,7 @@ static WINDOWS: LazyLock<Mutex<HashMap<i64, (u64, String)>>> = LazyLock::new(Mut
 
 /// Live paired page ids for C4 pushes addressed to every updater view.
 pub fn paired_windows() -> Vec<i64> {
-    WINDOWS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .keys()
-        .copied()
-        .collect()
+    WINDOWS.relock().keys().copied().collect()
 }
 
 /// A push the core made to a paired device's window (`pages.rs`), under the rules of main's (`deliver_push`). A
@@ -701,18 +697,13 @@ pub fn paired_windows() -> Vec<i64> {
 /// Whether a paired device's window id names a device of a live router (its pushes reach the device).
 pub fn names(win: i64) -> bool {
     WINDOWS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .relock()
         .get(&win)
         .is_some_and(|(host, _)| host_of(*host).is_some())
 }
 
 pub fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
-    let named = WINDOWS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&win)
-        .cloned();
+    let named = WINDOWS.relock().get(&win).cloned();
     let Some((host, device)) = named else {
         return;
     };
@@ -847,7 +838,7 @@ pub fn open(
 ) -> Arc<Host> {
     let mut all = hosts();
     if let Some(existing) = all.get(&host) {
-        *existing.events.lock().unwrap_or_else(|e| e.into_inner()) = events;
+        *existing.events.relock() = events;
         return Arc::clone(existing);
     }
     let made = Host::new(host, events, config, grants, blobs, Arc::new(now_ms), false);
@@ -886,7 +877,7 @@ impl Host {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.relock()
     }
 
     fn now(&self) -> i64 {
@@ -894,11 +885,7 @@ impl Host {
     }
 
     fn tell(&self, event: &str, data: Value) {
-        let events = self
-            .events
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let events = self.events.relock().clone();
         events.send(event, &data);
     }
 
@@ -1587,11 +1574,7 @@ impl Host {
                 },
             );
         }
-        let events = self
-            .events
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let events = self.events.relock().clone();
         events.send_bin(
             "web.call",
             &json!({
@@ -1995,7 +1978,7 @@ fn window(push: PushCall) {
     let Ok(params) = serde_json::from_str::<WindowParams>(push.params.get()) else {
         return;
     };
-    let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut windows = WINDOWS.relock();
     match (params.host, params.device) {
         (Some(host), Some(device)) if params.win < 0 => {
             windows.insert(params.win, (host, device));
@@ -2028,11 +2011,7 @@ mod test_hooks {
 
     impl Grants for TestDevices {
         fn grants(&self, device_id: &str) -> Option<Vec<String>> {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(device_id)
-                .cloned()
+            self.0.relock().get(device_id).cloned()
         }
     }
 
@@ -2048,17 +2027,14 @@ mod test_hooks {
     static RIGS: LazyLock<Mutex<HashMap<u64, Arc<Rig>>>> = LazyLock::new(Mutex::default);
 
     fn rig(host: u64) -> Option<Arc<Rig>> {
-        RIGS.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&host)
-            .cloned()
+        RIGS.relock().get(&host).cloned()
     }
 
     impl Host {
         /// What the test's sockets were sent, as `web.router.test.sent` events, before the call or push answers.
         pub(super) fn drain_test(&self) {
             let Some(rig) = rig(self.host) else { return };
-            let mut sockets = rig.sockets.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sockets = rig.sockets.relock();
             for (socket, inbox, outbox) in sockets.iter_mut() {
                 while let Ok(outgoing) = inbox.try_recv() {
                     let sent = match outgoing {
@@ -2121,8 +2097,7 @@ mod test_hooks {
             sockets: Mutex::default(),
         });
         let clock_rig = Arc::clone(&rig);
-        let clock: Clock =
-            Arc::new(move || *clock_rig.now.lock().unwrap_or_else(|e| e.into_inner()));
+        let clock: Clock = Arc::new(move || *clock_rig.now.relock());
         let host = Host::new(
             params.host,
             call.events.clone(),
@@ -2138,9 +2113,7 @@ mod test_hooks {
             clock,
             params.manual_timers,
         );
-        RIGS.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(params.host, rig);
+        RIGS.relock().insert(params.host, rig);
         hosts().insert(params.host, host);
         Reply::json(&Value::Null)
     }
@@ -2151,11 +2124,11 @@ mod test_hooks {
             return Err(Fault::new("invalid_params", "no router test host"));
         };
         if let Some(now) = params.now {
-            *rig.now.lock().unwrap_or_else(|e| e.into_inner()) = now;
+            *rig.now.relock() = now;
         }
         let result = match params.op.as_str() {
             "device" => {
-                let mut table = rig.devices.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut table = rig.devices.0.relock();
                 match params.grants {
                     Some(grants) => table.insert(params.device.clone(), grants),
                     None => table.remove(&params.device),
@@ -2171,10 +2144,7 @@ mod test_hooks {
                     params.resume_from.as_deref(),
                 ) {
                     Some(conn) => {
-                        rig.sockets
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push((conn, inbox, outbox));
+                        rig.sockets.relock().push((conn, inbox, outbox));
                         json!({ "socket": conn })
                     }
                     None => Value::Null,

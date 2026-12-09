@@ -253,8 +253,9 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aimemory::service::{SERVICE_TEST_LOCK, SERVICES, locked, open};
+    use crate::aimemory::service::{SERVICE_TEST_LOCK, SERVICES, open};
     use crate::server::{Call, Events};
+    use momo_base::relock::Relock;
 
     #[tokio::test(start_paused = true)]
     async fn a_tick_after_publication_survives_the_running_pass() {
@@ -281,7 +282,7 @@ mod tests {
             events,
         })
         .unwrap();
-        let service = locked(&SERVICES).remove(name).unwrap();
+        let service = SERVICES.relock().remove(name).unwrap();
         let trigger = || {
             let mut inner = service.inner();
             let schedule = inner.quality.as_mut().unwrap();

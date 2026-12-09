@@ -125,12 +125,11 @@ pub async fn refresh(
         }
         if changed {
             tokio::task::spawn_blocking(move || {
-                let bytes = serde_json::to_vec(&state)
-                    .map_err(|error| Fault::new("internal", error.to_string()))?;
+                let bytes = serde_json::to_vec(&state).map_err(Fault::internal)?;
                 write_atomic(&file, &bytes, 0o600, 0o777, &scope)
             })
             .await
-            .map_err(|error| Fault::new("internal", error.to_string()))??;
+            .map_err(Fault::internal)??;
         }
         return Ok(());
     }

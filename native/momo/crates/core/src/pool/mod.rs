@@ -279,8 +279,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         "setTabBackend" => later(async move {
             let win = p.i("win")?;
             let tab = p.s("tab")?;
-            let backend: crate::agent::BackendId = serde_json::from_value(p.v("backend"))
-                .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
+            let backend: crate::agent::BackendId =
+                serde_json::from_value(p.v("backend")).map_err(Fault::invalid_params)?;
             Ok(ctx.set_tab_backend(win, &tab, backend).await?.to_value())
         }),
         "setTabSelection" => later(async move {
@@ -301,10 +301,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             let account_id = p.os("accountId").filter(|s| !s.is_empty());
             let backend: Option<crate::agent::BackendId> =
                 if p.has("backend") && !p.v("backend").is_null() {
-                    Some(
-                        serde_json::from_value(p.v("backend"))
-                            .map_err(|err| Fault::new("invalid_params", err.to_string()))?,
-                    )
+                    Some(serde_json::from_value(p.v("backend")).map_err(Fault::invalid_params)?)
                 } else {
                     None
                 };

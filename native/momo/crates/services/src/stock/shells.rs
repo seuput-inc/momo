@@ -18,7 +18,7 @@ pub(super) fn register(registry: &mut Registry) {
     handle!(registry, "terminal.shells", |_| async {
         let shells = tokio::task::spawn_blocking(list)
             .await
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+            .map_err(Fault::internal)?;
         Reply::json(&shells)
     });
 }

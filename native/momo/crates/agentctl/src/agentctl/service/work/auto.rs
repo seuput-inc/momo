@@ -28,6 +28,10 @@ use crate::agentctl::rules::tab_close::{TabCloseFacts, TabCloseStep, tab_close_s
 /// How many ids of a closed child's tab its record keeps (`MAX_CLOSED_TAB_IDS`).
 const MAX_CLOSED_TAB_IDS: usize = 9;
 
+/// The reason a child's turn that never replied to the message it was handed reports (#185).
+const UNREPLIED: &str =
+    "its turn ended without replying to the last message; send the message again";
+
 fn close_facts(tab: &ControlTab) -> TabCloseFacts {
     TabCloseFacts {
         web_edits: tab.web_edits.map(|edits| edits.to_rules()),
@@ -597,9 +601,13 @@ impl AgentControl {
         } else {
             false
         };
+        // A turn that ended with no word or call after the message it was handed never took it (its backend ended the
+        // turn before the reply, #185): the last answer is an earlier message's, never told as this one's.
+        let unreplied = ending.as_ref().is_some_and(|e| !e.replied);
         let last = session_last
             .or_else(|| tab.last_run.as_ref().and_then(|run| run.reply.as_deref()))
-            .or_else(|| ending.as_ref().and_then(|e| e.last.as_deref()));
+            .or_else(|| ending.as_ref().and_then(|e| e.last.as_deref()))
+            .filter(|_| !unreplied);
         let branch = match &tab.worktree {
             Some(worktree) => Some(
                 match self
@@ -642,6 +650,10 @@ impl AgentControl {
             format!("{}\nResult: problem — {reason}", last.unwrap_or(""))
                 .trim()
                 .to_owned()
+        } else if unreplied {
+            format!(
+                "The worker's turn ended without replying to the last message it was sent; its last answer belongs to an earlier message.\nResult: problem — {UNREPLIED}"
+            )
         } else {
             last.filter(|s| !s.trim().is_empty())
                 .unwrap_or("The worker ended its turn without an answer.")
@@ -671,6 +683,7 @@ impl AgentControl {
                 answered: !trim(last.unwrap_or("")).is_empty(),
                 ended: if failed { Ended::Failed } else { Ended::Ok },
                 result: match parse_worker_result(last) {
+                    _ if unreplied && !failed => Verdict::Problem,
                     Some(WorkerResult::Ok) => Verdict::Ok,
                     Some(WorkerResult::Problem { .. }) => Verdict::Problem,
                     None if mailbox_done || ending.as_ref().is_some_and(|e| e.reported_done) => {

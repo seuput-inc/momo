@@ -1,5 +1,5 @@
 /**
- * The `electron` module main, electron-store and electron-updater import (the main bundle aliases `electron` to this
+ * The `electron` module main and electron-store import (the main bundle aliases `electron` to this
  * file). Importing it connects to the shell (`MOMO_SHELL_SOCKET`, `MOMO_SHELL_TOKEN`), says `hello` and waits
  * for the facts before any main code runs, so Electron's synchronous `app.getPath()` and friends work at module top
  * level, as they do there.
@@ -10,7 +10,7 @@ import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
 import type { WatchdogSignal } from "../../hang-watchdog";
 import type { AdmitNotification } from "../../notify-triage";
-import { exitReport, type QuitAsk, type QuitAsker } from "../../quit-log";
+import { exitReport } from "../../quit-log";
 import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from "../../runtime-log-core";
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
@@ -57,40 +57,25 @@ export function onPairedPagePush(
 }
 
 /**
- * The shell's app windows: a `gui-runtime.jsonl` line about a window's page, and who asked for a quit the shell starts
- * (a restart dialog's approved one, the app menu's or the tray's ask). The stuck-page notice and the restart dialogs'
- * text are the shell's own (`window.notice`, native_sink.rs); the window geometry file's disk-full notice comes from the
- * core, which writes it (`core-saves.ts`).
+ * The lines about a window's page (`window.log`) and the stuck-page notice and restart dialogs' text (`window.notice`)
+ * are the shell's own (native_sink.rs); it writes the lines with the window's cwd main tells it (`publishWindowCwd`).
  */
-export function serveWindows(windows: {
-	log(wcId: number, entry: RuntimeLogReport): void;
-	quitAsked(asker: QuitAsker, ask: QuitAsk, approved: boolean): void;
-}): void {
-	client.on("window.log", ({ wcId, entry }: { wcId: number; entry: RuntimeLogReport }) => windows.log(wcId, entry));
-	client.on("app.quitAsked", ({ asker, ask, approved }: { asker: QuitAsker; ask: QuitAsk; approved: boolean }) =>
-		windows.quitAsked(asker, ask, approved),
-	);
+/** The folder window `wcId` works in, which the shell's `gui-runtime.jsonl` lines about its page carry: at its start and each change. */
+export function publishWindowCwd(wcId: number, cwd: string): void {
+	void client.event("window.cwd", { wcId, cwd });
 }
 
 /**
- * The windows the shell's entry points ask for (`tauri-shell/src/entry.rs`): a new window, or the one showing a folder.
- * `from` is the window New Window was chosen over (the app menu). `session.ready` tells the shell the startup windows
+ * The windows the shell's entry points ask for (`tauri-shell/src/entry.rs`): a new one, at `cwd` (a folder no window is
+ * on, New Window in its window's project) or, with none, the saved layout. The shell matches a folder to the window
+ * already on it itself, from the cwds `publishWindowCwd` tells it. `session.ready` tells the shell the startup windows
  * exist, so the links and folders it held run now, and its tray appears.
  */
-export function serveSessions(sessions: {
-	spawnWindow(cwd?: string, from?: number): Promise<number | null>;
-	openPath(path: string): Promise<{ focus: number } | { spawned: number } | null>;
-}): void {
-	client.handle("session.spawnWindow", async ({ cwd, from }: { cwd?: unknown; from?: unknown }) => {
-		const win = await sessions.spawnWindow(
-			typeof cwd === "string" ? cwd : undefined,
-			typeof from === "number" ? from : undefined,
-		);
+export function serveSessions(sessions: { spawnWindow(cwd?: string): Promise<number | null> }): void {
+	client.handle("session.spawnWindow", async ({ cwd }: { cwd?: unknown }) => {
+		const win = await sessions.spawnWindow(typeof cwd === "string" ? cwd : undefined);
 		return win === null ? null : { win };
 	});
-	client.handle("session.openPath", ({ path }: { path?: unknown }) =>
-		typeof path === "string" ? sessions.openPath(path) : null,
-	);
 	void client.event("session.ready");
 }
 
@@ -249,7 +234,6 @@ export const {
 	systemPreferences,
 	powerMonitor,
 	powerSaveBlocker,
-	autoUpdater,
 	net,
 	nativeImage,
 	safeStorage,

@@ -412,7 +412,7 @@ fn pr_number(number: Option<f64>) -> Option<u64> {
 }
 
 fn to_value(value: impl Serialize) -> Result<serde_json::Value, Fault> {
-    serde_json::to_value(value).map_err(|error| Fault::new("internal", error.to_string()))
+    serde_json::to_value(value).map_err(Fault::internal)
 }
 
 /// The checkout's root and its `origin` URL, none outside a repository or without an origin.

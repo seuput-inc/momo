@@ -11,6 +11,7 @@
 //! Every push about a tab leaves here (C5, `pool/page.rs`). A test core started with `MOMO_TEST_PAGES_ECHO` set also
 //! hands the pool's pushes to main as items (`echo`), so a test's windows hear them in the call that made them.
 
+use momo_base::relock::Relock;
 use std::sync::{LazyLock, Mutex};
 
 use serde_json::{Value, json};
@@ -22,7 +23,7 @@ static ECHO: LazyLock<bool> = LazyLock::new(|| std::env::var_os("MOMO_TEST_PAGES
 
 /// The core's stdio, when it is its owner's and not main's (`serve_as`).
 pub fn attach(events: Events) {
-    *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(events);
+    *OWNER.relock() = Some(events);
 }
 
 /// Whether a test core also hands main what the pool pushes to pages.
@@ -40,7 +41,7 @@ pub fn send(wins: &[i64], channel: &str, data: &Value) {
     let Ok(text) = serde_json::to_vec(data) else {
         return;
     };
-    let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = OWNER.relock();
     for &win in wins {
         if win < 0 {
             crate::web::router::deliver_window(win, channel, text.clone());

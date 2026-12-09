@@ -1,6 +1,7 @@
 //! One Bun catalog probe per omp install and version. Only the first call asks main for its launch
 //! environment: even a failed lookup is cached, and the installed stock catalog stays Bun's to read.
 
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -13,7 +14,6 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use super::locked;
 use crate::fs::error::uv_code;
 use crate::fs::order::{is_js_space, js_trim};
 use crate::ports::Port;
@@ -47,7 +47,7 @@ pub(super) fn handle(call: Call) -> Answer {
 
 fn lookup(call: &Call) -> Result<Lookup, Fault> {
     let p: Params = call.params()?;
-    let mut cache = locked(&CACHE);
+    let mut cache = CACHE.relock();
     match cache.entry(format!("{}@{}", p.bin, p.version)) {
         Entry::Occupied(entry) => Ok(entry.get().clone()),
         Entry::Vacant(entry) => {
