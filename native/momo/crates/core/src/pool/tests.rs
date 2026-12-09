@@ -1089,6 +1089,89 @@ async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_
 }
 
 #[tokio::test]
+async fn tab_set_view_and_session_owner_are_answered_by_the_core_pool() {
+    let mut main = Main::start(opts()).await;
+    for (tab, win, session) in [("a", 1, Some("/s/a.jsonl")), ("b", 1, None), ("x", 2, None)] {
+        main.acquire(tab, win, session, true).await;
+    }
+    let instance = main.instance;
+    let view = move |focused: &str, visible: &[&str]| {
+        crate::pool::ipc_set_tab_view(
+            Some(instance),
+            1,
+            focused.to_string(),
+            visible.iter().map(|id| (*id).to_string()).collect(),
+            Value::Null,
+            None,
+        )
+    };
+    // Another window's tab, a focus outside the visible list, or nothing visible: refused, the window's focus kept.
+    for (focused, visible) in [("x", &["x"][..]), ("a", &["b"]), ("a", &[])] {
+        let refused = tokio::spawn(view(focused, visible));
+        while !refused.is_finished() {
+            main.request("hub.sync", json!({})).await;
+            tokio::task::yield_now().await;
+        }
+        assert!(!refused.await.unwrap().unwrap(), "{focused} {visible:?}");
+    }
+    let before = main.call("activeTabForWindow", json!({"win": 1})).await;
+    assert_ne!(before, "b");
+    let shown = tokio::spawn(view("b", &["b", "a"]));
+    while !shown.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(shown.await.unwrap().unwrap());
+    // The same focus main's `activeTabForWindow` reads.
+    assert_eq!(
+        main.call("activeTabForWindow", json!({"win": 1})).await,
+        "b"
+    );
+    // A pool main never opened shows nothing.
+    assert!(
+        !crate::pool::ipc_set_tab_view(
+            Some(u64::MAX),
+            1,
+            "a".into(),
+            vec!["a".into()],
+            Value::Null,
+            None
+        )
+        .await
+        .unwrap()
+    );
+
+    // The file's owner is what main's `sessionOwner` reads; another device's same path is another file.
+    let owner = crate::pool::ipc_session_owner(Some(main.instance), "/s/a.jsonl".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(owner, json!({"tabId": "a", "winId": 1}));
+    assert_eq!(
+        owner,
+        main.call("sessionOwner", json!({"path": "/s/a.jsonl"}))
+            .await
+    );
+    for (path, device) in [("/s/a.jsonl", Some("host")), ("/s/none.jsonl", None)] {
+        assert_eq!(
+            crate::pool::ipc_session_owner(
+                Some(main.instance),
+                path.into(),
+                device.map(str::to_owned)
+            )
+            .await
+            .unwrap(),
+            Value::Null
+        );
+    }
+    assert_eq!(
+        crate::pool::ipc_session_owner(Some(u64::MAX), "/s/a.jsonl".into(), None)
+            .await
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
 async fn tab_get_all_reads_the_window_tabs_with_their_bot_chat_from_the_core() {
     let mut main = Main::start(opts()).await;
     main.answer = Box::new(|q, item| match q {
