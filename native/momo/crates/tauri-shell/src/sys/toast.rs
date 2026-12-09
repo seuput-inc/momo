@@ -2,7 +2,7 @@
 //! process (`system::set_app_user_model_id`). An unpackaged app only shows toasts when a Start-menu shortcut carries
 //! that same ID (the installer makes it); without one `Show` succeeds and nothing appears, which Windows does not report.
 //!
-//! `show` and `close` belong to one thread (CEF's UI thread, a COM apartment): the WinRT objects live in a
+//! `show` and `close` belong to one thread (the UI thread, a COM apartment): the WinRT objects live in a
 //! thread-local. The toast's events arrive on other threads and only carry the id, so they go straight to `emit`.
 
 use std::cell::RefCell;

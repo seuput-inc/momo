@@ -2100,7 +2100,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             .as_str()
             .ok_or("no Downloads path")?,
     );
-    // Do not advertise CEF/Chromium versions for WKWebView. The shim can diagnose the actual engine.
+    // The engine is the system WebView's: its own version, never a Chromium one.
     facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
     facts["nativeIpc"] = ipc_router::native_facts();
     let system_info = system_info::Fixed::from_facts(&facts, packaged);
