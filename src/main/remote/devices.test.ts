@@ -240,12 +240,12 @@ describe("shared sidebar device order", () => {
 
 	it("imports legacy ranks only when the store has no rows, not when its rows are malformed", async () => {
 		const orderStore = new Map<string, unknown>();
-		const prefs = new Map<string, unknown>([["sidebarFolds", { deviceOrder: ["local"] }]]);
-		const first = await rig.computer("first", fakeTailnet(), { prefs, orderStore });
+		const seedPrefs = { sidebarFolds: { deviceOrder: ["local"] } };
+		const first = await rig.computer("first", fakeTailnet(), { seedPrefs, orderStore });
 		expect(first.devices.state().deviceSectionOrder).toEqual(["local"]);
 		expect(orderStore.get("rows")).toEqual([[expect.any(String), 0, 0, expect.any(String)]]);
 		const malformed = new Map<string, unknown>([["rows", "invalid"]]);
-		const second = await rig.computer("second", fakeTailnet(), { prefs, orderStore: malformed });
+		const second = await rig.computer("second", fakeTailnet(), { seedPrefs, orderStore: malformed });
 		expect(second.devices.state().deviceSectionOrder).toEqual([]);
 		expect(malformed.get("rows")).toBe("invalid");
 	});
@@ -567,8 +567,9 @@ describe("code-paired computers", () => {
 		expect(await peerStore(bDir).get(deviceIdentity.deviceId)).toMatchObject({ nodeId: "nLAPTOP", login: LOGIN });
 		expect(peers[0]?.limits).toEqual({ requestsPerDay: 9 });
 
-		a.devices.dismissForgotten();
+		await a.naming("dismissForgotten");
 		expect(a.devices.state().forgotten).toEqual([]);
+		expect(a.prefs.get("remote.forgottenHosts")).toEqual([]);
 	});
 
 	it("keeps a host code pairing stored by its LAN address and old ports, and reaches it at its tailnet address", async () => {

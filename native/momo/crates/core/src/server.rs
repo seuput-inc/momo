@@ -27,6 +27,8 @@ pub fn registry() -> Registry {
         feed_remote: crate::pool::feed_remote_hook,
         main_reads_whole: crate::pool::main_reads_whole,
         clear_deleted: crate::sessions::deleted::clear,
+        pref: |file, key| crate::prefs::get(file, key).ok().flatten(),
+        set_pref: |file, key, value| crate::prefs::update(file, key, |_| Some(value)).map(|_| ()),
     });
     registry.add("core.echo", |call| Box::pin(echo(call)));
     crate::accounts::register(&mut registry);

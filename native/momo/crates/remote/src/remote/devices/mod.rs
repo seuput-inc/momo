@@ -13,6 +13,7 @@
 pub mod client;
 pub mod gate;
 pub mod host_call;
+pub mod naming;
 mod order;
 pub mod tab;
 pub mod tabs;
@@ -90,7 +91,12 @@ impl HostRole {
 }
 
 struct Inner {
+    /// This computer's one device name (`naming`): the stored one, else its tailnet name, else its host name.
     name: String,
+    /// Pref `remote.deviceName`, as stored.
+    stored_name: Option<String>,
+    /// Pref `remote.forgottenHosts`: the code-paired hosts the migration did not find, until the person read it.
+    forgotten: Vec<String>,
     loopback: bool,
     keep_awake_enabled: bool,
     running_tabs: bool,
@@ -121,6 +127,10 @@ pub struct Devices {
     liveness: Option<Liveness>,
     traffic: bool,
     traffic_ms: Option<u64>,
+    /// Main's `prefs.json`, where this computer's name and the forgotten hosts are kept (`naming`).
+    prefs_file: Option<String>,
+    /// The computer's host name without `.local`: its name while it has neither a stored nor a tailnet one.
+    host_name: String,
     source: Source,
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
@@ -300,6 +310,8 @@ impl Devices {
                 "peers": peers,
                 "hosts": hosts,
                 "deviceSectionOrder": order,
+                "name": inner.name,
+                "forgotten": inner.forgotten,
         })
     }
 
@@ -341,6 +353,7 @@ impl Devices {
             }
             if let Some(name) = status.get("selfName").and_then(Value::as_str) {
                 self.inner().tailnet_name = Some(name.to_owned());
+                self.renamed();
             }
             let this = self.this();
             let status = status.clone();
@@ -471,6 +484,9 @@ impl Devices {
         }
         let at = clock::now_ms();
         self.inner().migrated_at = Some(at as f64);
+        if !forgotten.is_empty() {
+            self.forget_hosts(forgotten.clone());
+        }
         self.events.send(
             "remote.devices.migrated",
             &json!({"devices": self.id, "at": at, "forgotten": forgotten, "removed": removed}),
@@ -1074,7 +1090,9 @@ struct OpenParams {
     identity: String,
     user_data: PathBuf,
     app_version: String,
-    name: String,
+    prefs_file: Option<String>,
+    #[serde(default)]
+    host_name: String,
     #[serde(default)]
     loopback: bool,
     port: Option<u32>,
@@ -1115,6 +1133,8 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         liveness: params.liveness,
         traffic: params.traffic,
         traffic_ms: params.traffic_ms,
+        prefs_file: params.prefs_file,
+        host_name: params.host_name,
         source: params.tailnet.map_or(Source::Main, Source::Core),
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
@@ -1123,7 +1143,9 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         order_write: tokio::sync::Mutex::const_new(()),
         known_codes: Arc::new(params.known_codes.into_iter().collect()),
         inner: Mutex::new(Inner {
-            name: params.name,
+            name: String::new(),
+            stored_name: None,
+            forgotten: Vec::new(),
             loopback: params.loopback,
             keep_awake_enabled: params.keep_awake_enabled,
             running_tabs: false,
@@ -1145,6 +1167,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         scanning: Pass::default(),
         me: me.clone(),
     });
+    devices.read_prefs();
     INSTANCES.relock().insert(id, Arc::clone(&devices));
     Reply::json(
         &json!({"devices": id, "state": devices.snapshot(), "orderRows": devices.order.relock().wire()}),
@@ -1417,7 +1440,6 @@ async fn peer_name(call: Call) -> Result<Reply, Fault> {
 #[serde(rename_all = "camelCase")]
 struct ConfigureParams {
     devices: u64,
-    name: Option<String>,
     loopback: Option<bool>,
     keep_awake_enabled: Option<bool>,
     running: Option<bool>,
@@ -1430,7 +1452,7 @@ fn configure(push: PushCall) {
     let Some(devices) = instance(params.devices) else {
         return;
     };
-    let clients: Vec<Arc<Client>> = {
+    {
         let mut inner = devices.inner();
         if let Some(loopback) = params.loopback {
             inner.loopback = loopback;
@@ -1440,18 +1462,6 @@ fn configure(push: PushCall) {
         }
         if let Some(running) = params.running {
             inner.running_tabs = running;
-        }
-        match &params.name {
-            Some(name) => {
-                inner.name = name.clone();
-                inner.clients.values().cloned().collect()
-            }
-            None => Vec::new(),
-        }
-    };
-    if let Some(name) = &params.name {
-        for client in clients {
-            client.set_name(name);
         }
     }
     devices.keep_awake();
@@ -1620,6 +1630,7 @@ pub fn register(registry: &mut Registry) {
         Box::pin(remove_host(call))
     });
     registry.add("remote.devices.peerName", |call| Box::pin(peer_name(call)));
+    naming::register(registry);
     registry.add("remote.devices.dispose", |call| Box::pin(dispose(call)));
     registry.add_push("remote.devices.configure", configure);
     registry.add_push("remote.devices.wake", wake_push);
