@@ -740,6 +740,26 @@ pub mod tests {
         (url, served)
     }
 
+    /// A loopback address where nothing listens and a connect is refused at once. A socket only bound to the port
+    /// would keep others off it, but macOS (unlike Linux) drops a SYN to a bound socket that is not listening, so
+    /// the connect waits out the TCP timeout (~75s) instead of being refused. So the port is let go, and each pick
+    /// is checked to answer a refusal before it is handed out, in case another test took it meanwhile.
+    fn refusing_address() -> std::net::SocketAddr {
+        for _ in 0..16 {
+            let address = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            // Windows retries a refused SYN for about two seconds before it reports the refusal.
+            let tried =
+                std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(5));
+            if tried.is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused) {
+                return address;
+            }
+        }
+        panic!("no free loopback port refused a connect");
+    }
+
     fn get(url: &str) -> Request<'_> {
         Request {
             url,
@@ -930,9 +950,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_a_failed_connect() {
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let url = format!("http://{}", reserved.local_addr().unwrap());
+        let url = format!("http://{}", refusing_address());
         assert_eq!(send(get(&url)).await.err(), Some(Failure::Connect));
         assert_eq!(status(get(&url)).await.err(), Some(Failure::Connect));
     }
@@ -1530,9 +1548,7 @@ pub mod tests {
         );
         assert_eq!(lines(&asked), ["CONNECT upstream.test:443 HTTP/1.1"]);
         // A proxy that is not there is no connection, not a direct one.
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let gone = format!("http://{}", reserved.local_addr().unwrap());
+        let gone = format!("http://{}", refusing_address());
         assert_eq!(
             send(via("http://upstream.test/x", &gone)).await.err(),
             Some(Failure::Connect)
