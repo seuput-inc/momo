@@ -1,7 +1,7 @@
 //! Closing the last shown app window (docs/rust-node-removal.md W4; was `quit-guard.ts` `lastWindowCloseAction`, the
-//! `close` handler of `window.ts` and its wiring in `index.ts`). Settings › General › Window's close-to-tray prefs are
-//! read from the core's prefs store as each core connection opens (`prefs.read`), and Node pushes each later change
-//! (`app.closeToTray`), so a close decides at once, also while Node is busy.
+//! `close` handler of `window.ts` and its wiring in `index.ts`). Settings › General › Window's close-to-tray prefs come
+//! from the core's prefs store: read as each core connection opens and then told on every change, whoever made it
+//! (`prefs.watch` and its `prefs.changed` events on the shell's connection), so a close decides at once, with no Node.
 
 use crate::labels::text;
 use crate::{entry, quit_chain, tray};
@@ -17,7 +17,7 @@ pub enum Action {
     Quit,
 }
 
-/// The prefs as last read from the core or pushed by Node.
+/// The prefs as the core last answered or told them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Prefs {
     /// `closeToTray`: on unless stored `false` (Settings › General › Window).
@@ -27,10 +27,11 @@ struct Prefs {
 }
 
 impl Prefs {
-    fn parse(data: &Value) -> Self {
+    /// From the stored values by key (`{closeToTray, closeToTrayNoticeShown}`, `null` when unset).
+    fn parse(values: &Value) -> Self {
         Self {
-            close_to_tray: data["closeToTray"] != false,
-            notice_shown: data["noticeShown"] == true,
+            close_to_tray: values[CLOSE_TO_TRAY_PREF] != false,
+            notice_shown: values[crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF] == true,
         }
     }
 }
@@ -41,8 +42,8 @@ static PREFS: Mutex<Prefs> = Mutex::new(Prefs {
     notice_shown: true,
 });
 
-/// Counts Node's pushes, so a core read sent before one never replaces what it pushed.
-static PUSHES: AtomicU64 = AtomicU64::new(0);
+/// Counts the core's change events, so a watch's answer sent before one never replaces what it told.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// The app icon the notice carries, as Node's notifications do on Windows (`hello`'s `appIcon.path`).
 static ICON: OnceLock<String> = OnceLock::new();
@@ -71,30 +72,31 @@ fn take_notice(prefs: &mut Prefs, macos: bool) -> bool {
     true
 }
 
-/// `app.closeToTray` from Node: `{closeToTray, noticeShown}` as stored (absent when unset), on each change.
-pub fn prefs_pushed(data: &Value) {
-    push(&PREFS, &PUSHES, data);
+/// `prefs.changed {file, values}` from the core (`core_ipc`'s read loop): both prefs as now stored, after any change.
+pub fn prefs_changed(data: &Value) {
+    told(&PREFS, &CHANGES, &data["values"]);
 }
 
-fn push(prefs: &Mutex<Prefs>, pushes: &AtomicU64, data: &Value) {
+fn told(prefs: &Mutex<Prefs>, changes: &AtomicU64, values: &Value) {
     let mut prefs = prefs.lock().expect("close prefs");
-    pushes.fetch_add(1, Ordering::SeqCst);
-    *prefs = Prefs::parse(data);
+    changes.fetch_add(1, Ordering::SeqCst);
+    *prefs = Prefs::parse(values);
 }
 
 /// `closeToTray` (`src/shared/desktop-prefs.ts` `CLOSE_TO_TRAY_PREF`).
 const CLOSE_TO_TRAY_PREF: &str = "closeToTray";
 
-/// Reads both prefs from the core's store (`prefs.read`), off the caller's thread. Called whenever the shell's core
-/// connection may have opened (`core_ipc`'s `set_policy` and `started`): without `<userData>` or a running core it
-/// does nothing, and a call held while the core starts is answered once it is ready.
+/// Watches both prefs in the core's store (`prefs.watch`: their values now, then `prefs.changed` on each change),
+/// answered off the caller's thread. Called whenever the shell's core connection may have opened (`core_ipc`'s
+/// `set_policy` and `started`): without `<userData>` or a running core it does nothing, a call held while the core
+/// starts is answered once it is ready, and a second watch on the same connection replaces the first.
 pub fn load() {
     let Some(file) = crate::core_ipc::prefs_file() else {
         return;
     };
-    let before = PUSHES.load(Ordering::SeqCst);
+    let before = CHANGES.load(Ordering::SeqCst);
     let started = crate::core_ipc::call_method(
-        "prefs.read",
+        "prefs.watch",
         json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF]}),
     );
     let Ok(started) = started else {
@@ -102,23 +104,21 @@ pub fn load() {
     };
     std::thread::spawn(move || match started.wait() {
         Ok(Some(read)) => {
-            read_answered(&PREFS, &PUSHES, before, &read);
+            read_answered(&PREFS, &CHANGES, before, &read);
         }
         Ok(None) => {}
         Err(error) => crate::log::log("closeToTray.read_failed", json!({"error": error})),
     });
 }
 
-/// The core's answer to a read sent after `before` pushes: kept unless Node pushed since.
-fn read_answered(prefs: &Mutex<Prefs>, pushes: &AtomicU64, before: u64, read: &Value) -> bool {
+/// The core's answer to a watch sent after `before` change events: kept unless one came since (its values are newer:
+/// the core may send an event before the answer of the watch that registered it).
+fn read_answered(prefs: &Mutex<Prefs>, changes: &AtomicU64, before: u64, read: &Value) -> bool {
     let mut prefs = prefs.lock().expect("close prefs");
-    if pushes.load(Ordering::SeqCst) != before {
+    if changes.load(Ordering::SeqCst) != before {
         return false;
     }
-    *prefs = Prefs::parse(&json!({
-        "closeToTray": read[CLOSE_TO_TRAY_PREF],
-        "noticeShown": read[crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF],
-    }));
+    *prefs = Prefs::parse(read);
     true
 }
 
@@ -214,8 +214,9 @@ mod tests {
         assert!(!read(json!({"closeToTray":false})).close_to_tray);
         // index.ts: `prefs.get(CLOSE_TO_TRAY_NOTICE_PREF) === true`.
         assert!(!read(json!({})).notice_shown);
-        assert!(!read(json!({"noticeShown":"true"})).notice_shown);
-        assert!(read(json!({"noticeShown":true})).notice_shown);
+        assert!(!read(json!({"closeToTrayNoticeShown":null})).notice_shown);
+        assert!(!read(json!({"closeToTrayNoticeShown":"true"})).notice_shown);
+        assert!(read(json!({"closeToTrayNoticeShown":true})).notice_shown);
     }
 
     #[test]
@@ -225,7 +226,7 @@ mod tests {
         assert!(take_notice(&mut prefs, false));
         assert!(!take_notice(&mut prefs, false));
         assert!(!take_notice(
-            &mut Prefs::parse(&json!({"noticeShown":true})),
+            &mut Prefs::parse(&json!({"closeToTrayNoticeShown":true})),
             false
         ));
         // Before the first read nothing could record it, so it does not show.
@@ -234,11 +235,11 @@ mod tests {
     }
 
     #[test]
-    fn the_cores_read_sets_both_prefs_unless_node_pushed_since() {
-        let prefs = Mutex::new(Prefs::parse(&json!({"noticeShown": true})));
-        let pushes = AtomicU64::new(0);
+    fn the_watchs_answer_sets_both_prefs_unless_the_core_told_a_change_since() {
+        let prefs = Mutex::new(Prefs::parse(&json!({"closeToTrayNoticeShown": true})));
+        let changes = AtomicU64::new(0);
         let read = json!({"closeToTray": false, "closeToTrayNoticeShown": null});
-        assert!(read_answered(&prefs, &pushes, 0, &read));
+        assert!(read_answered(&prefs, &changes, 0, &read));
         let now = |prefs: &Mutex<Prefs>| *prefs.lock().expect("close prefs");
         assert_eq!(
             now(&prefs),
@@ -247,12 +248,13 @@ mod tests {
                 notice_shown: false
             }
         );
-        push(
+        // A `prefs.changed` event's values (a change in Settings, with no Node in between).
+        told(
             &prefs,
-            &pushes,
-            &json!({"closeToTray": true, "noticeShown": true}),
+            &changes,
+            &json!({"closeToTray": true, "closeToTrayNoticeShown": true}),
         );
-        assert!(!read_answered(&prefs, &pushes, 0, &read));
+        assert!(!read_answered(&prefs, &changes, 0, &read));
         assert_eq!(
             now(&prefs),
             Prefs {
