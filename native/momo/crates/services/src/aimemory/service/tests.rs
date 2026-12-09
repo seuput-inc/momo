@@ -2,6 +2,7 @@
 //! TypeScript before it was deleted), and the cases of `binary.test.ts`, `root.test.ts`, `terminal.test.ts`,
 //! `unit.test.ts` and `recall-state.test.ts`, whose functions now live here.
 
+use momo_base::relock::Relock;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -622,7 +623,7 @@ async fn extension_args_rejects_the_v078_memory_hub_before_the_first_wiring_pass
         events,
     })
     .unwrap();
-    let service = super::locked(&super::SERVICES).remove(name).unwrap();
+    let service = super::SERVICES.relock().remove(name).unwrap();
     // An obsolete root must be rejected before the host is asked for terminal wiring.
     assert!(
         tokio::time::timeout(Duration::from_secs(1), service.extension_args(None))

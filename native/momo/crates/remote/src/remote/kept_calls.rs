@@ -1,6 +1,7 @@
 //! Calls a hosted session made for an absent device. The committed JSON file is the queue;
 //! a rejected keep must not be retried in the background after the session was told to retry it.
 
+use momo_base::relock::Relock;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -47,7 +48,7 @@ pub fn register(registry: &mut Registry) {
 fn ordered(call: Call) -> Answer {
     static TAIL: Mutex<Option<oneshot::Receiver<()>>> = Mutex::new(None);
     let (done, next) = oneshot::channel();
-    let previous = TAIL.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
+    let previous = TAIL.relock().replace(next);
     Box::pin(async move {
         if let Some(previous) = previous {
             let _ = previous.await;
@@ -57,7 +58,7 @@ fn ordered(call: Call) -> Answer {
             run(call.params()?, crate::clock::now_ms(), &call.scope)
         })
         .await
-        .map_err(|e| Fault::new("internal", e.to_string()))?
+        .map_err(Fault::internal)?
     })
 }
 
@@ -71,7 +72,7 @@ fn run(request: Request, now: u64, scope: &Scope) -> Result<Reply, Fault> {
     let mut rows: Vec<Value> = match std::fs::read(&file) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(Fault::new("io", e.to_string())),
+        Err(e) => return Err(Fault::io(e)),
     };
     let oldest = now.saturating_sub(TTL_MS) as f64;
     rows.retain(|row| {
@@ -112,7 +113,7 @@ fn run(request: Request, now: u64, scope: &Scope) -> Result<Reply, Fault> {
             }
         }
     }
-    let bytes = serde_json::to_vec(&rows).map_err(|e| Fault::new("internal", e.to_string()))?;
+    let bytes = serde_json::to_vec(&rows).map_err(Fault::internal)?;
     if !write_atomic(&file, &bytes, 0o600, 0o700, scope)? {
         return Err(Fault::cancelled());
     }

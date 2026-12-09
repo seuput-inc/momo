@@ -8,6 +8,7 @@
 //! A damaged file reads as no history and is replaced on the next visit. Saved through `write_kept`: on a full disk the
 //! list stays in memory and is saved when there is room.
 
+use momo_base::relock::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -278,9 +279,7 @@ async fn add(call: Call) -> Result<Reply, Fault> {
         return Reply::json(&false);
     }
     blocking(move || {
-        let _held = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = LOCK.relock();
         let file = user_data.join(FILE);
         let mut store = load(&file);
         visited(&mut store, &url, &title, now_ms());
@@ -298,9 +297,7 @@ async fn list(call: Call) -> Result<Reply, Fault> {
     } = call.params()?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_ENTRIES);
     blocking(move || {
-        let _held = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = LOCK.relock();
         Reply::json(&suggestions(&load(&user_data.join(FILE)), &query, limit))
     })
     .await
@@ -309,9 +306,7 @@ async fn list(call: Call) -> Result<Reply, Fault> {
 async fn remove(call: Call) -> Result<Reply, Fault> {
     let RemoveParams { user_data, url } = call.params()?;
     blocking(move || {
-        let _held = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = LOCK.relock();
         let file = user_data.join(FILE);
         let mut store = load(&file);
         let before = store.entries.len();
@@ -327,9 +322,7 @@ async fn remove(call: Call) -> Result<Reply, Fault> {
 async fn clear(call: Call) -> Result<Reply, Fault> {
     let ClearParams { user_data } = call.params()?;
     blocking(move || {
-        let _held = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = LOCK.relock();
         save(&user_data.join(FILE), &Store::default())?;
         Reply::json(&())
     })
@@ -404,21 +397,16 @@ pub fn ipc_history(ctx: IpcContext, args: Vec<Value>) -> Handled {
         match parse_history_request(raw)? {
             HistoryRequest::List { query, limit } => {
                 let entries = blocking(move || {
-                    let _held = LOCK
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _held = LOCK.relock();
                     Ok(suggestions(&load(&user_data.join(FILE)), &query, limit))
                 })
                 .await?;
-                let value = serde_json::to_value(&entries)
-                    .map_err(|error| Fault::new("internal", error.to_string()))?;
+                let value = serde_json::to_value(&entries).map_err(Fault::internal)?;
                 Ok(Some(value))
             }
             HistoryRequest::Remove { url } => {
                 blocking(move || {
-                    let _held = LOCK
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _held = LOCK.relock();
                     let file = user_data.join(FILE);
                     let mut store = load(&file);
                     let before = store.entries.len();
@@ -433,9 +421,7 @@ pub fn ipc_history(ctx: IpcContext, args: Vec<Value>) -> Handled {
             }
             HistoryRequest::Clear => {
                 blocking(move || {
-                    let _held = LOCK
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _held = LOCK.relock();
                     save(&user_data.join(FILE), &Store::default())
                 })
                 .await?;

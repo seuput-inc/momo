@@ -11,8 +11,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::pin::Pin;
-use std::task::Poll;
 
 use serde::{Deserialize, Serialize};
 
@@ -262,29 +260,7 @@ fn judge(paths: &[(&str, NameStatus)], symbols: &[(&str, NameStatus)]) -> Verdic
     }
 }
 
-/// Runs every future at once and answers their outputs in order (`Promise.all` of futures that never fail).
-async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
-    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
-    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
-    std::future::poll_fn(|context| {
-        let mut pending = false;
-        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
-            if output.is_none() {
-                match future.as_mut().poll(context) {
-                    Poll::Ready(value) => *output = Some(value),
-                    Poll::Pending => pending = true,
-                }
-            }
-        }
-        if pending {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
-    })
-    .await;
-    outputs.into_iter().flatten().collect()
-}
+use crate::run::join_all;
 
 /// `names` not yet known, once each, in order.
 fn unknown<'a>(names: &'a [String], known: &HashMap<String, NameStatus>) -> Vec<&'a str> {

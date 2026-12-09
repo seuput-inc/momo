@@ -13,13 +13,11 @@
 //! and what a `MemoryUpkeep` remembers between them (which conversations were seen, which wait for their person to go
 //! quiet, when the names were last repaired, whether a tick runs) lives here, per `service`.
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::task::Poll;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::{Map, Value, json};
 
@@ -66,23 +64,17 @@ pub struct Memory {
     pub(super) running: AtomicBool,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 static SERVICES: LazyLock<Mutex<HashMap<String, Arc<Memory>>>> = LazyLock::new(Default::default);
 
 impl Memory {
     /// The memory of `service`, made on its first request.
     pub fn of(service: &str) -> Arc<Memory> {
-        Arc::clone(locked(&SERVICES).entry(service.to_owned()).or_default())
+        Arc::clone(SERVICES.relock().entry(service.to_owned()).or_default())
     }
 
     /// `upkeep.close`: the service is gone.
     pub fn forget(service: &str) {
-        locked(&SERVICES).remove(service);
+        SERVICES.relock().remove(service);
     }
 }
 
@@ -96,18 +88,7 @@ impl Drop for Running {
 }
 
 /// The clock the TypeScript read as `now()`: the time the request carried (a test drives it), else the system's.
-#[derive(Clone, Copy)]
-pub struct Clock(pub Option<f64>);
-
-impl Clock {
-    pub fn now(self) -> f64 {
-        self.0.unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |since| since.as_millis() as f64)
-        })
-    }
-}
+pub use crate::care::Clock;
 
 /// `upkeep.json`: which conversations were read up to which message, and when the runs were.
 struct State {
@@ -186,7 +167,7 @@ async fn write_state(file: &Path, state: &State) -> Result<(), Fault> {
         write_atomic_if(&file, text.as_bytes(), None, 0o777, &|| true)
     })
     .await
-    .map_err(|error| Fault::new("internal", error.to_string()))?
+    .map_err(Fault::internal)?
     .map(drop)
 }
 
@@ -197,29 +178,7 @@ struct Candidate {
     fresh: Vec<DigestPrompt>,
 }
 
-/// Runs every future at once and answers their outputs in order (`Promise.all` of futures that never fail).
-async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
-    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
-    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
-    std::future::poll_fn(|context| {
-        let mut pending = false;
-        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
-            if output.is_none() {
-                match future.as_mut().poll(context) {
-                    Poll::Ready(value) => *output = Some(value),
-                    Poll::Pending => pending = true,
-                }
-            }
-        }
-        if pending {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
-    })
-    .await;
-    outputs.into_iter().flatten().collect()
-}
+use crate::care::join_all;
 
 /// `Number(x.toFixed(4))`. JavaScript takes the larger of two equally near results where Rust rounds a tie to even; a
 /// tie is exact only for a multiple of 1/32.
@@ -269,7 +228,7 @@ impl Upkeep {
     /// Ambiguous names renamed (`names.rs`), at launch and then at most once an hour from a tick: a paired computer's
     /// sync can make one while the app runs, and every read of it fails until it is renamed. Never fails.
     async fn repair_names(&self) {
-        *locked(&self.memory.names_at) = Some(self.clock.now());
+        *self.memory.names_at.relock() = Some(self.clock.now());
         match rename_ambiguous_projects(&self.store).await {
             Ok(repair) => {
                 for done in &repair.renamed {
@@ -314,7 +273,7 @@ impl Upkeep {
 
     /// One look at the conversations: at most one model call.
     pub async fn tick(&self) -> Result<Value, Fault> {
-        let names_at = *locked(&self.memory.names_at);
+        let names_at = *self.memory.names_at.relock();
         if names_at.is_none_or(|at| self.clock.now() - at >= NAME_REPAIR_GAP_MS) {
             self.repair_names().await;
         }
@@ -375,24 +334,27 @@ impl Upkeep {
             };
             for session in sessions {
                 let observations = session.observations.as_f64().unwrap_or(f64::NAN);
-                let unchanged = locked(&self.memory.seen).get(&session.id) == Some(&observations);
-                if unchanged && !locked(&self.memory.waiting).contains(&session.id) {
+                let unchanged = self.memory.seen.relock().get(&session.id) == Some(&observations);
+                if unchanged && !self.memory.waiting.relock().contains(&session.id) {
                     continue;
                 }
                 let all = self.person_prompts(&at, &session.id).await?;
-                locked(&self.memory.seen).insert(session.id.clone(), observations);
+                self.memory
+                    .seen
+                    .relock()
+                    .insert(session.id.clone(), observations);
                 let done = state.done(&session.id);
                 let fresh: Vec<DigestPrompt> = all
                     .into_iter()
                     .filter(|prompt| f64::from(prompt.n) > done)
                     .collect();
                 if fresh.len() < DISTILL_MIN_PROMPTS {
-                    locked(&self.memory.waiting).remove(&session.id);
+                    self.memory.waiting.relock().remove(&session.id);
                     continue;
                 }
                 // Enough to read: it stays on the list until a run has settled it, whether it is quiet yet or another one
                 // went first.
-                locked(&self.memory.waiting).insert(session.id.clone());
+                self.memory.waiting.relock().insert(session.id.clone());
                 let Some(last) = fresh.last().and_then(|prompt| prompt.at) else {
                     continue;
                 };
@@ -740,7 +702,7 @@ impl Upkeep {
                 json!({ "done": done, "at": iso(now as u64) }),
             );
             write_state(&self.state_file, state).await?;
-            locked(&self.memory.waiting).remove(&session.id);
+            self.memory.waiting.relock().remove(&session.id);
         }
         let project_name = format!("{}/{}", project.workspace, project.project);
         let outcome = json!({

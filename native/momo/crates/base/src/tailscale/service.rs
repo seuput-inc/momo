@@ -27,9 +27,9 @@
 //!
 //! The clock is the system's unless a request says what time it is (`now`: a test's), as `schedules`' manual clock.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -71,9 +71,7 @@ const PREF_CONFIRM_NEW_DEVICES: &str = "mobileWeb.confirmNewDevices";
 const PREF_SERVE: &str = "mobileWeb.serve";
 
 fn system_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    crate::clock::wall_ms() as i64
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -121,7 +119,7 @@ struct Asks {
 static ASKS: LazyLock<Mutex<Asks>> = LazyLock::new(Mutex::default);
 
 fn asks() -> MutexGuard<'static, Asks> {
-    ASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    ASKS.relock()
 }
 
 /// Sends the question `op` and returns the call number and where the answer comes.
@@ -774,9 +772,7 @@ type Svc = Service<Port>;
 static SERVICES: LazyLock<Mutex<HashMap<u64, Arc<Svc>>>> = LazyLock::new(Mutex::default);
 
 fn services() -> MutexGuard<'static, HashMap<u64, Arc<Svc>>> {
-    SERVICES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    SERVICES.relock()
 }
 
 /// The service main named, made with its first request.
@@ -793,9 +789,7 @@ fn service(id: u64, os: Os) -> Arc<Svc> {
 
 impl<P: WebServerPort> Service<P> {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner.relock()
     }
 
     /// One uninterrupted stretch of state work: JavaScript ran such a stretch between two awaits.

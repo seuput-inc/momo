@@ -68,16 +68,7 @@ pub(super) fn is_version(text: &str) -> bool {
     count == 3
 }
 
-/// JavaScript's truthiness of a parsed JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use momo_base::json::truthy;
 
 /// The first stable LTS in nodejs.org's newest-first `dist/index.json`.
 pub fn pick_node_lts(index: &Value) -> Option<String> {

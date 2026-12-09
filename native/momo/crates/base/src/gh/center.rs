@@ -648,7 +648,7 @@ pub async fn command(
     timeouts: Timeouts,
 ) -> Result<Reply, Fault> {
     tools.gh.require()?;
-    let invalid = |error: serde_json::Error| Fault::new("invalid_params", error.to_string());
+    let invalid = |error: serde_json::Error| Fault::invalid_params(error);
     let op = Op::deserialize(request).map_err(invalid)?;
     let target = Target::deserialize(request).map_err(invalid)?;
     let center = Center {
@@ -1178,6 +1178,7 @@ pub async fn command(
 /// a taken destination), so it is removed, but only while that clone is still the newest one of the destination and
 /// gh did not say the place already exists: a newer clone's folder, or one that appeared meanwhile, is never touched.
 mod clones {
+    use crate::relock::Relock;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex};
@@ -1186,9 +1187,7 @@ mod clones {
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     fn newest() -> std::sync::MutexGuard<'static, HashMap<String, u64>> {
-        NEWEST
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        NEWEST.relock()
     }
 
     /// This clone is now the newest of `destination`.

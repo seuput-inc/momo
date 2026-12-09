@@ -101,8 +101,7 @@ pub(super) fn register(registry: &mut Registry) {
             .bin
             .as_deref()
             .ok_or_else(|| Fault::new("invalid_params", "Missing legacy terminal rows"))?;
-        let result =
-            text::legacy(input).map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        let result = text::legacy(input).map_err(Fault::invalid_params)?;
         Ok(Reply::json(&())?.with_bin(result))
     });
 }

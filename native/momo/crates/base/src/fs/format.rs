@@ -12,6 +12,7 @@
 //! output past the cap, output that is not UTF-8 and empty output for a non-empty buffer each fail with their own
 //! code and nothing changes. A path that is a link, or whose real path is outside the workspace, is refused.
 
+use crate::relock::Relock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -192,9 +193,7 @@ fn read_trust(store: &Path) -> TrustFile {
 }
 
 fn trusted(store: &Path, root: &str, digest: &str) -> bool {
-    let _guard = TRUST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = TRUST.relock();
     read_trust(store)
         .roots
         .get(root)
@@ -204,9 +203,7 @@ fn trusted(store: &Path, root: &str, digest: &str) -> bool {
 use crate::clock::wall_ms as now_ms;
 
 fn record_trust(store: &Path, root: &str, digest: &str) -> Result<(), Fault> {
-    let _guard = TRUST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = TRUST.relock();
     let mut file = read_trust(store);
     // Strictly newer than every other, so the oldest goes first even within one millisecond.
     let latest = file.roots.values().map(|entry| entry.at).max().unwrap_or(0);

@@ -1578,7 +1578,7 @@ fn install_for_connection(
                 run_optional(&tools, &ctx, &[item], true).await;
             }
             serde_json::to_value(with_item(&tools, item, |item| item.clone()))
-                .map_err(|error| Fault::new("internal", error.to_string()))
+                .map_err(Fault::internal)
         })
     })
 }

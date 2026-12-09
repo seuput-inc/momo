@@ -9,6 +9,7 @@
 //! bookkeeping lock is never held across a write: `waiting_content` runs on the hub thread (every prefs read), so one
 //! store's save on a busy disk must not stall the hub past main's 2 s answer deadline.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -76,16 +77,11 @@ impl Saves {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.relock()
     }
 
     fn turn(&self, file: &Path) -> Arc<Mutex<()>> {
-        let mut turns = self
-            .turns
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut turns = self.turns.relock();
         Arc::clone(turns.entry(file.to_path_buf()).or_default())
     }
 
@@ -114,7 +110,7 @@ impl Saves {
         dir_mode: u32,
     ) -> Result<bool, Fault> {
         let turn = self.turn(file);
-        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _turn = turn.relock();
         let result = (self.writer)(file, bytes, mode, dir_mode);
         let mut state = self.lock();
         if matches!(&result, Err(fault) if disk_full(fault)) {
@@ -137,7 +133,7 @@ impl Saves {
     /// unless the new bytes actually replaced the file, under the same turn as its retry.
     pub fn commit(&self, file: &Path, bytes: &[u8], mode: u32) -> Result<(), Fault> {
         let turn = self.turn(file);
-        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _turn = turn.relock();
         if !(self.writer)(file, bytes, Some(mode), 0o777)? {
             return Err(Fault::new("not_saved", "The file was not replaced."));
         }
@@ -178,7 +174,7 @@ impl Saves {
 
     pub fn retry_once(&self, file: &Path) -> bool {
         let turn = self.turn(file);
-        let held = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = turn.relock();
         // Only a write of this file changes what it keeps, and that write waits for this turn.
         let Some((bytes, mode, dir_mode)) = self
             .lock()
@@ -217,7 +213,7 @@ impl Saves {
     /// its store removed (a closed terminal's history).
     fn remove(&self, file: &Path) -> std::io::Result<()> {
         let turn = self.turn(file);
-        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _turn = turn.relock();
         {
             let mut state = self.lock();
             if state.kept.remove(file).is_some() {

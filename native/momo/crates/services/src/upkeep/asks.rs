@@ -8,6 +8,7 @@
 //! line; it is sent before the answer of the request it belongs to, so main logs the lines in the order the
 //! TypeScript did.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -27,9 +28,7 @@ static WAITING: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Answered>>>> =
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn waiting() -> MutexGuard<'static, HashMap<u64, oneshot::Sender<Answered>>> {
-    WAITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    WAITING.relock()
 }
 
 /// Forgets an ask when the future that waits for it ends, answered or dropped.

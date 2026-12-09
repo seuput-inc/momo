@@ -15,6 +15,7 @@
 //!
 //! Methods: `remote.tailnet.open` `{}` → `{tailnet}`, `remote.tailnet.status|phase|whois` `{tailnet, ip?, nowMs?}`.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -160,9 +161,7 @@ impl<R: Reads> Tailnet<R> {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.relock()
     }
 
     /// The CLI's runner; located once, and a missing CLI is looked for again next time. Callers that ask while one
@@ -318,9 +317,7 @@ impl Reads for Live {
 static INSTANCES: LazyLock<Mutex<HashMap<u64, Arc<Tailnet<Live>>>>> = LazyLock::new(Mutex::default);
 
 fn instances() -> MutexGuard<'static, HashMap<u64, Arc<Tailnet<Live>>>> {
-    INSTANCES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    INSTANCES.relock()
 }
 
 fn instance(id: u64) -> Option<Arc<Tailnet<Live>>> {

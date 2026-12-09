@@ -127,7 +127,7 @@ pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .ok_or_else(|| Fault::new("profiles_unavailable", "No userData for profiles"))?;
         let request: Request =
             serde_json::from_value(args.into_iter().next().unwrap_or(Value::Null))
-                .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+                .map_err(Fault::invalid_params)?;
         let answer = match request {
             Request::List => {
                 return Ok(Some(json!(
@@ -140,7 +140,7 @@ pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
                     .await?
                     .map(serde_json::from_value::<Guard>)
                     .transpose()
-                    .map_err(|error| Fault::new("internal", error.to_string()))?
+                    .map_err(Fault::internal)?
                     .unwrap_or_default();
                 if guard.busy {
                     return Err(refusal(

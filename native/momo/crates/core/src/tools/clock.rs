@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -64,9 +64,7 @@ impl Clock {
     pub fn now_ms(&self) -> u64 {
         match &self.manual {
             Some(manual) => manual.now.get(),
-            None => SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as u64),
+            None => momo_base::clock::wall_ms(),
         }
     }
 
