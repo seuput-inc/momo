@@ -1,31 +1,25 @@
 /**
  * Session-bound commands use the gui-bridge. For plugin doctor and the update check, the core
- * runs the resolved stock CLI. `ompUpdateEnv` points stock at this install and its registry.
+ * runs the resolved stock CLI; for the check it points stock at this install and its registry (`facts.rs`).
  * Installing stays with the computer's OmpUpdater, including on a paired host.
  */
 import type { RpcOmpUpdateResult, RpcPluginDoctorResult, RpcWebPeek } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees, type OmpCliLaunch } from "../agent-worktrees";
 import { CoreError, core } from "../core/process";
-import { ompRunEnv, ompUpdateEnv } from "../omp-runtime";
-import { spawnPath } from "../spawn-env";
+import { ompRunEnv } from "../omp-runtime";
 import { TranscriptionError, transcriptionTargets } from "../transcription-target";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
-export function ompLaunch(
-	{ omp }: Pick<LocalCommandContext, "omp">,
-	action: string,
-	env?: Record<string, string>,
-): OmpCliLaunch {
+export function ompLaunch({ omp }: Pick<LocalCommandContext, "omp">, action: string): OmpCliLaunch {
 	if (omp.basePath === undefined) throw new Error(`No resolved omp launcher for ${action}`);
-	return { bin: omp.bin, env: ompRunEnv(omp.bin, omp.basePath, env) };
+	return { bin: omp.bin, env: ompRunEnv(omp.bin, omp.basePath) };
 }
 
 export async function ompFact(
 	method: "omp.pluginDoctor" | "omp.checkUpdate",
 	ctx: Pick<LocalCommandContext, "omp" | "cwd">,
 ) {
-	const env = method === "omp.checkUpdate" ? ompUpdateEnv(ctx.omp.bin, await spawnPath()) : undefined;
-	const launch = ompLaunch(ctx, method, env);
+	const launch = ompLaunch(ctx, method);
 	try {
 		// Stock has 60 seconds. Leave the core time to return its own timeout.
 		const { result } = await core().call<RpcOmpUpdateResult | RpcPluginDoctorResult>(

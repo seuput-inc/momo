@@ -33,7 +33,7 @@
 mod detect;
 mod git_aslr;
 mod ledger;
-pub(super) mod paths;
+pub(crate) mod paths;
 mod plans;
 #[cfg(test)]
 mod tests;

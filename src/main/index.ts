@@ -210,7 +210,6 @@ import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
 import {
 	installedOmpForProfile,
 	ompPackageRoot,
-	ompPathEnv,
 	refreshSystemOmp,
 	setOmpAccountCheck,
 	systemOmp,
@@ -288,7 +287,7 @@ import { FORWARDED_TAB_EVENT_KEYS, SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
 import { nextSnowflake } from "./snowflake";
-import { shellSpawnEnv, spawnPath } from "./spawn-env";
+import { shellSpawnEnv } from "./spawn-env";
 import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
@@ -1821,7 +1820,6 @@ const appStartup = app.whenReady().then(async () => {
 			? locateTailscale({
 					platform: tailscaleOs,
 					pref: stringPref("mobileWeb.tailscaleBin"),
-					pathEnv: await spawnPath(),
 					bundle: true,
 				})
 			: null;
@@ -1960,8 +1958,8 @@ const appStartup = app.whenReady().then(async () => {
 	const launchStats = async () => {
 		if (!hasOmpAccount()) return;
 		await afterFirstTab()
-			.then(() => Promise.all([systemOmp(), spawnPath()]))
-			.then(([resolution, basePath]) => {
+			.then(systemOmp)
+			.then(resolution => {
 				// A quit tears the stats server down: a launch that resolves after it must not start a new one.
 				if (!resolution.ok || statsServer || quitApproved() || !hasOmpAccount()) return;
 				hostOmpVersion = resolution.runtime.version;
@@ -1973,7 +1971,8 @@ const appStartup = app.whenReady().then(async () => {
 				statsServer = new StatsServerManager({
 					command: "bun",
 					args: [join(bridgeDir, "stats-host.ts")],
-					env: { PATH: ompPathEnv(resolution.runtime.bin, basePath), OMP_PACKAGE_ROOT: packageRoot },
+					env: { OMP_PACKAGE_ROOT: packageRoot },
+					omp: resolution.runtime.bin,
 				});
 				return statsServer.start();
 			})
