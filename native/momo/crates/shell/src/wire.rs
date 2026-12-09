@@ -188,8 +188,10 @@ pub fn cancel(id: u64) -> Vec<u8> {
     encode(json!({ "cancel": id }), None)
 }
 
-pub fn event(name: &str, data: Value, bin: Option<&[u8]>) -> Vec<u8> {
-    encode(json!({ "event": name, "data": data }), bin)
+/// An event this side sends is JSON only (the shell's events to Node carry no tail); one *read* may still carry
+/// `bin` (Node's `protocol.chunk`).
+pub fn event(name: &str, data: Value) -> Vec<u8> {
+    encode(json!({ "event": name, "data": data }), None)
 }
 
 pub fn write_all<W: Write>(writer: &mut W, frame: &[u8]) -> io::Result<()> {
@@ -216,11 +218,7 @@ mod tests {
         let mut wire = request(7, "win.op", json!({ "winId": 1, "op": "show" }), None);
         wire.extend(answer_ok(7, json!({ "value": 3 }), None));
         wire.extend(answer_err(8, &WireError::new("no_window", "no window 9")));
-        wire.extend(event(
-            "win.state",
-            json!({ "winId": 1, "focused": true }),
-            None,
-        ));
+        wire.extend(event("win.state", json!({ "winId": 1, "focused": true })));
         let frames = read_all(wire);
         assert_eq!(
             frames[0],
@@ -261,7 +259,7 @@ mod tests {
     fn a_bin_tail_belongs_to_its_frame_and_may_hold_newlines() {
         let tail = b"line one\nline two\r\n{\"id\":1}".to_vec();
         let mut wire = answer_ok(3, json!({ "format": "png" }), Some(&tail));
-        wire.extend(event("wc.paint", json!({ "wcId": 2 }), None));
+        wire.extend(event("wc.paint", json!({ "wcId": 2 })));
         let frames = read_all(wire);
         assert_eq!(frames.len(), 2);
         assert_eq!(
@@ -277,10 +275,16 @@ mod tests {
 
     #[test]
     fn the_head_names_the_tail_length() {
-        let wire = event("wc.chunk", json!({}), Some(b"abc"));
+        let wire = encode(
+            json!({ "event": "protocol.chunk", "data": {} }),
+            Some(b"abc"),
+        );
         let split = wire.iter().position(|b| *b == b'\n').unwrap();
         let head: Value = serde_json::from_slice(&wire[..split]).unwrap();
-        assert_eq!(head, json!({ "event": "wc.chunk", "data": {}, "bin": 3 }));
+        assert_eq!(
+            head,
+            json!({ "event": "protocol.chunk", "data": {}, "bin": 3 })
+        );
         assert_eq!(&wire[split + 1..], b"abc");
     }
 
@@ -305,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_tail_cut_short_is_an_error_and_an_absurd_one_is_refused() {
-        let mut wire = event("x", json!({}), Some(b"abcdef"));
+        let mut wire = encode(json!({ "event": "x", "data": {} }), Some(b"abcdef"));
         wire.truncate(wire.len() - 2);
         assert!(read_frame(&mut Cursor::new(wire)).is_err());
         let huge = b"{\"event\":\"x\",\"bin\":99999999999}\n".to_vec();
