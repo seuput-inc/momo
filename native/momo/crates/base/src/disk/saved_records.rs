@@ -5,7 +5,7 @@
 use crate::handle;
 use crate::relock::Relock;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -225,58 +225,6 @@ fn finish_restore(p: Restore, scope: &Scope) -> Result<Restored, Fault> {
     Ok(Restored { restored, skipped })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Blob {
-    worktree: String,
-    path: String,
-    named_secret: bool,
-}
-
-fn worktree_blob(p: Blob, scope: &Scope) -> Result<Reply, Fault> {
-    tree::live(scope)?;
-    tree::relative_entries([p.path.as_str()])?;
-    use saved::entry::{Entry, Kind};
-    let path = Path::new(&p.path);
-    let candidate = match Entry::at(Path::new(&p.worktree), path, false) {
-        Ok(entry) => entry,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Reply::json(&"skip"),
-        Err(e) => return Err(tree::fault(&e, "open", path)),
-    };
-    match candidate.kind() {
-        Ok(Kind::Directory | Kind::Link) => return Reply::json(&"skip"),
-        Ok(Kind::Other) => return Err(saved::keep("a changed entry is not an ordinary file")),
-        Ok(Kind::File) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Reply::json(&"skip"),
-        Err(e) => return Err(tree::fault(&e, "lstat", path)),
-    }
-    if p.named_secret {
-        return Reply::json(&"archive");
-    }
-    let Ok(file) = candidate.file(false) else {
-        return Reply::json(&"archive");
-    };
-    let Ok(meta) = file.metadata() else {
-        return Reply::json(&"archive");
-    };
-    let limit = saved::SECRET_SCAN_MAX_BYTES as u64;
-    if meta.len() > limit {
-        return Reply::json(&"archive");
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    if (&file).take(limit + 1).read_to_end(&mut bytes).is_err()
-        || bytes.len() > saved::SECRET_SCAN_MAX_BYTES
-        || !candidate.still_names(&file).unwrap_or(false)
-    {
-        return Reply::json(&"archive");
-    }
-    tree::live(scope)?;
-    if bytes.is_empty() {
-        return Reply::json(&"skip");
-    }
-    Ok(Reply::json(&"scan")?.with_bin(bytes))
-}
-
 pub(super) fn register(registry: &mut Registry) {
     handle!(registry, "disk.savedWorktrees", |call| async move {
         let p = call.params()?;
@@ -285,10 +233,6 @@ pub(super) fn register(registry: &mut Registry) {
     handle!(registry, "disk.findSavedWorktree", |call| async move {
         let p = call.params()?;
         blocking(move || Reply::json(&find(p, &call.scope)?)).await?
-    });
-    handle!(registry, "disk.worktreeBlob", |call| async move {
-        let p = call.params()?;
-        blocking(move || worktree_blob(p, &call.scope)).await?
     });
     handle!(registry, "disk.finishRestore", |call| async move {
         let p = call.params()?;

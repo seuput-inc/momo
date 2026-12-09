@@ -92,9 +92,7 @@ pub enum Request {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The profile call panicked"))?
+    crate::server::on_pool(work, "The profile call panicked").await?
 }
 
 /// A paired page's connection or a paired device never manages this computer's profiles.

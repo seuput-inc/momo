@@ -199,9 +199,7 @@ pub(super) fn lane(call: &Call) -> Result<StockLane, Fault> {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The models file's work panicked"))?
+    crate::server::on_pool(work, "The models file's work panicked").await?
 }
 
 /// What stock read of a text: as parsed, and normalized.

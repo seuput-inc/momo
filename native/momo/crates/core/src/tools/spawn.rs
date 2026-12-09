@@ -7,7 +7,7 @@
 //!
 //! Windows starts a native `.exe` directly but a `.cmd`/`.bat` shim (npm's) only through cmd.exe, and the bare `<bin>`
 //! npm writes beside a shim is a POSIX shell script it cannot start. `platform` is the opts' `"darwin"` or `"win32"`;
-//! an owner is the `CliOwner` JSON `ext.binaryFacts` answers (`{method, …}`).
+//! an owner is the `CliOwner` JSON `ext::binary_facts` answers (`{method, …}`).
 
 use momo_base::relock::RelockRw;
 use std::collections::BTreeMap;
@@ -426,7 +426,7 @@ pub(crate) async fn probe_output(
     }
 }
 
-/// What `ext.binaryFacts` reads an install with (`InstallContext` without the bundle).
+/// What `ext::binary_facts` reads an install with (`InstallContext` without the bundle).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InstallContext {
     pub platform: String,
@@ -434,7 +434,7 @@ pub(crate) struct InstallContext {
     pub brew: Option<String>,
 }
 
-/// `readInstall`: who owns the launcher at `path` and what it says of itself (`ext.binaryFacts` in process).
+/// `readInstall`: who owns the launcher at `path` and what it says of itself (`ext::binary_facts`).
 /// `source` is `InstallSource` (`{kind: "cli", spec}`, `{kind: "ghExtension" | "omp" | "bundle"}`, `{kind: "mcp",
 /// command}`). Node resolved a relative or drive-relative launcher in its current directory: so does the core.
 pub(crate) async fn read_install(

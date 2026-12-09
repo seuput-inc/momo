@@ -42,7 +42,7 @@ pub mod worktree;
 #[cfg(any(test, feature = "test-support"))]
 pub use scm::test_support::{repo_at, sh};
 
-use crate::handle;
+use crate::{handle, with_git};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -462,15 +462,6 @@ struct RoutineHeadParams {
 }
 
 #[derive(Deserialize)]
-struct RoutineCommitsParams {
-    git: Runner,
-    repo: String,
-    branch: String,
-    from: String,
-    to: String,
-}
-
-#[derive(Deserialize)]
 struct AutopilotStatusParams {
     git: Runner,
     root: String,
@@ -483,26 +474,6 @@ struct CheckoutStatusParams {
     git: Runner,
     toplevel: String,
     paths: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FreshnessCheckoutParams {
-    git: Runner,
-    cwds: Vec<String>,
-    timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FreshnessVerdictParams {
-    git: Runner,
-    checkout: String,
-    #[serde(rename = "ref")]
-    reference: String,
-    page: freshness::Named,
-    state: Option<freshness::State>,
-    timeout_ms: u64,
 }
 
 /// `budgetMs`: how long the seed may start new entries, main's to choose. `pretendClones`: a test's stand-in for the
@@ -533,44 +504,12 @@ struct HookParams {
 /// A method whose params are `At` and whose answer is `$read(&git, &cwd)`.
 macro_rules! at {
     ($registry:expr, $name:literal, $read:path) => {
-        handle!($registry, $name, |call| async move {
-            let At { git, cwd } = call.params()?;
-            Reply::json(&$read(&Git::new(git, call.scope), &cwd).await?)
-        })
+        with_git!($registry, $name, At { git, cwd } => $read(&git, &cwd))
     };
 }
 
 pub fn register(registry: &mut Registry) {
     checkout_peers::register(registry);
-    handle!(registry, "git.freshnessCheckout", |call| async move {
-        let FreshnessCheckoutParams {
-            git,
-            cwds,
-            timeout_ms,
-        } = call.params()?;
-        Reply::json(&freshness::checkout(&Git::new(git, call.scope), &cwds, timeout_ms).await)
-    });
-    handle!(registry, "git.freshnessVerdict", |call| async move {
-        let FreshnessVerdictParams {
-            git,
-            checkout,
-            reference,
-            page,
-            state,
-            timeout_ms,
-        } = call.params()?;
-        Reply::json(
-            &freshness::verdict(
-                &Git::new(git, call.scope),
-                &checkout,
-                &reference,
-                &page,
-                state,
-                timeout_ms,
-            )
-            .await,
-        )
-    });
     handle!(registry, "git.checkoutStatus", |call| async move {
         let CheckoutStatusParams {
             git,
@@ -589,27 +528,8 @@ pub fn register(registry: &mut Registry) {
         let git = Git::new(git, call.scope);
         fingerprints::read(&git, &cwd, key.as_deref().unwrap_or(&cwd), root.as_deref()).await
     });
-    handle!(registry, "git.routineHead", |call| async move {
-        let RoutineHeadParams {
-            git,
-            repo,
-            branch,
-            mark,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&triggers::routine_head(&git, &repo, &branch, &mark).await?)
-    });
-    handle!(registry, "git.routineCommits", |call| async move {
-        let RoutineCommitsParams {
-            git,
-            repo,
-            branch,
-            from,
-            to,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&triggers::routine_commits(&git, &repo, &branch, &from, &to).await?)
-    });
+    with_git!(registry, "git.routineHead", RoutineHeadParams { git, repo, branch, mark }
+        => triggers::routine_head(&git, &repo, &branch, &mark));
     handle!(registry, "git.autopilotBranchStatus", |call| async move {
         let AutopilotStatusParams {
             git,
@@ -643,16 +563,8 @@ pub fn register(registry: &mut Registry) {
         Reply::json(&read::diff(&git, &cwd, path, against.as_deref()).await?)
     });
     at!(registry, "git.compare", compare::compare);
-    handle!(registry, "git.submodule", |call| async move {
-        let SubmoduleParams {
-            git,
-            cwd,
-            path,
-            against,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&submodule::expand(&git, &cwd, &path, against.as_deref()).await?)
-    });
+    with_git!(registry, "git.submodule", SubmoduleParams { git, cwd, path, against }
+        => submodule::expand(&git, &cwd, &path, against.as_deref()));
     handle!(registry, "git.submoduleDiff", |call| async move {
         let SubmoduleDiffParams {
             git,
@@ -685,68 +597,22 @@ pub fn register(registry: &mut Registry) {
         let (answer, bytes) = compare::picture(&git, &root, &rev, path).await?;
         Ok(Reply::json(&answer)?.with_bin(bytes))
     });
-    handle!(registry, "git.stage", |call| async move {
-        let PathsParams { git, root, paths } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::stage(&git, &root, &paths).await?)
-    });
-    handle!(registry, "git.unstage", |call| async move {
-        let PathsParams { git, root, paths } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::unstage(&git, &root, &paths).await?)
-    });
-    handle!(registry, "git.discard", |call| async move {
-        let PathsParams { git, root, paths } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::discard(&git, &root, &paths).await?)
-    });
-    handle!(registry, "git.commit", |call| async move {
-        let CommitParams {
-            git,
-            root,
-            message,
-            amend,
-            slow_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::commit(&git, &root, &message, amend, slow_ms).await?)
-    });
-    handle!(registry, "git.lastCommitMessage", |call| async move {
-        let Root { git, root } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::last_commit_message(&git, &root).await?)
-    });
-    handle!(registry, "git.undoCommit", |call| async move {
-        let Root { git, root } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::undo_commit(&git, &root).await?)
-    });
-    handle!(registry, "git.staged", |call| async move {
-        let Root { git, root } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::staged(&git, &root).await?)
-    });
-    handle!(registry, "git.remote", |call| async move {
-        let RemoteParams {
-            git,
-            root,
-            action,
-            rebase,
-            slow_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::remote(&git, &root, action, rebase, slow_ms).await?)
-    });
-    handle!(registry, "git.rebaseOnto", |call| async move {
-        let RebaseParams {
-            git,
-            root,
-            base,
-            slow_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::rebase_onto(&git, &root, &base, slow_ms).await?)
-    });
+    with_git!(registry, "git.stage", PathsParams { git, root, paths }
+        => scm::stage(&git, &root, &paths));
+    with_git!(registry, "git.unstage", PathsParams { git, root, paths }
+        => scm::unstage(&git, &root, &paths));
+    with_git!(registry, "git.discard", PathsParams { git, root, paths }
+        => scm::discard(&git, &root, &paths));
+    with_git!(registry, "git.commit", CommitParams { git, root, message, amend, slow_ms }
+        => scm::commit(&git, &root, &message, amend, slow_ms));
+    with_git!(registry, "git.lastCommitMessage", Root { git, root }
+        => scm::last_commit_message(&git, &root));
+    with_git!(registry, "git.undoCommit", Root { git, root } => scm::undo_commit(&git, &root));
+    with_git!(registry, "git.staged", Root { git, root } => scm::staged(&git, &root));
+    with_git!(registry, "git.remote", RemoteParams { git, root, action, rebase, slow_ms }
+        => scm::remote(&git, &root, action, rebase, slow_ms));
+    with_git!(registry, "git.rebaseOnto", RebaseParams { git, root, base, slow_ms }
+        => scm::rebase_onto(&git, &root, &base, slow_ms));
     handle!(registry, "git.resolveConflict", |call| async move {
         let ResolveParams {
             git,
@@ -759,32 +625,11 @@ pub fn register(registry: &mut Registry) {
         conflicts::resolve(&git, &root, path, side).await?;
         Reply::json(&())
     });
-    handle!(registry, "git.stash", |call| async move {
-        let StashParams {
-            git,
-            root,
-            action,
-            message,
-            slow_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::stash(&git, &root, action, message.as_deref(), slow_ms).await?)
-    });
-    handle!(registry, "git.operation", |call| async move {
-        let OperationParams {
-            git,
-            root,
-            action,
-            slow_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::operation(&git, &root, action, slow_ms).await?)
-    });
-    handle!(registry, "git.branches", |call| async move {
-        let Root { git, root } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::branches(&git, &root).await?)
-    });
+    with_git!(registry, "git.stash", StashParams { git, root, action, message, slow_ms }
+        => scm::stash(&git, &root, action, message.as_deref(), slow_ms));
+    with_git!(registry, "git.operation", OperationParams { git, root, action, slow_ms }
+        => scm::operation(&git, &root, action, slow_ms));
+    with_git!(registry, "git.branches", Root { git, root } => scm::branches(&git, &root));
     handle!(registry, "git.branch", |call| async move {
         let BranchParams {
             git,
@@ -824,56 +669,18 @@ pub fn register(registry: &mut Registry) {
         let path = parse::relative_path(&path)?;
         Reply::json(&blame::blame(&Git::new(git, call.scope), &cwd, path).await?)
     });
-    handle!(registry, "git.commitDetail", |call| async move {
-        let ShaParams { git, root, sha } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::commit_detail(&git, &root, &sha).await?)
-    });
-    handle!(registry, "git.commitDiff", |call| async move {
-        let CommitDiffParams {
-            git,
-            root,
-            sha,
-            path,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::commit_diff(&git, &root, &sha, parse::relative_path(&path)?).await?)
-    });
-    handle!(registry, "git.historyAction", |call| async move {
-        let HistoryParams {
-            git,
-            root,
-            action,
-            sha,
-            mode,
-            name,
-            slow_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&scm::history_action(&git, &root, action, &sha, &mode, &name, slow_ms).await?)
-    });
+    with_git!(registry, "git.commitDetail", ShaParams { git, root, sha }
+        => scm::commit_detail(&git, &root, &sha));
+    with_git!(registry, "git.commitDiff", CommitDiffParams { git, root, sha, path }
+        => scm::commit_diff(&git, &root, &sha, parse::relative_path(&path)?));
+    with_git!(registry, "git.historyAction",
+        HistoryParams { git, root, action, sha, mode, name, slow_ms }
+        => scm::history_action(&git, &root, action, &sha, &mode, &name, slow_ms));
     at!(registry, "git.primaryRoot", read::primary_root);
     at!(registry, "git.unlanded", unlanded::unlanded);
     project::register(registry);
-    handle!(registry, "git.originFacts", |call| async move {
-        let OriginParams {
-            git,
-            cwd,
-            timeout_ms,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&origin::facts(&git, &cwd, timeout_ms).await)
-    });
-    handle!(registry, "git.worktreePlan", |call| async move {
-        let PlanParams {
-            git,
-            cwd,
-            checkout_spelling,
-            base_ref,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&worktree::plan(&git, &cwd, checkout_spelling, base_ref.as_deref()).await?)
-    });
+    with_git!(registry, "git.worktreePlan", PlanParams { git, cwd, checkout_spelling, base_ref }
+        => worktree::plan(&git, &cwd, checkout_spelling, base_ref.as_deref()));
     handle!(registry, "git.renameUnpushed", |call| async move {
         let RenameParams { git, cwd, from, to } = call.params()?;
         let git = Git::new(git, call.scope);
@@ -889,17 +696,8 @@ pub fn register(registry: &mut Registry) {
     registry.add("git.worktreeAdd", |call| {
         Box::pin(admission::checkout(call))
     });
-    handle!(registry, "git.worktreeRemoval", |call| async move {
-        let RemovalParams {
-            git,
-            path,
-            roots,
-            force,
-            branch,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&worktree::removal(&git, &path, &roots, force, branch.as_deref()).await?)
-    });
+    with_git!(registry, "git.worktreeRemoval", RemovalParams { git, path, roots, force, branch }
+        => worktree::removal(&git, &path, &roots, force, branch.as_deref()));
     handle!(registry, "git.leftBehind", |_call| async move {
         let entries = left_behind::file()
             .map(|file| left_behind::list(&file))
@@ -916,27 +714,15 @@ pub fn register(registry: &mut Registry) {
         };
         Reply::json(&left_behind::sweep_one(&git, &file, &path).await?)
     });
-    handle!(registry, "git.worktreeRemove", |call| async move {
-        let RemoveParams {
-            git,
-            primary,
-            path,
-            expect,
-            work,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&worktree::remove(&git, &primary, &path, expect, work.as_ref()).await?)
-    });
+    with_git!(registry, "git.worktreeRemove", RemoveParams { git, primary, path, expect, work }
+        => worktree::remove(&git, &primary, &path, expect, work.as_ref()));
     handle!(registry, "git.sessionWorktreeSnapshot", |call| async move {
         let SnapshotParams { session, policy } = call.params()?;
         let git = Git::new(session.git, call.scope);
         Reply::json(&worktree::snapshot(&git, &session.worktree, policy).await?)
     });
-    handle!(registry, "git.sessionWorktreeRemoval", |call| async move {
-        let LifecycleParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&worktree::session_removal(&git, &worktree).await?)
-    });
+    with_git!(registry, "git.sessionWorktreeRemoval", LifecycleParams { git, worktree }
+        => worktree::session_removal(&git, &worktree));
     handle!(registry, "git.sessionWorktreeRemove", |call| async move {
         let SessionRemoveParams {
             git,
@@ -962,101 +748,34 @@ pub fn register(registry: &mut Registry) {
         .await?;
         Reply::json(&())
     });
-    handle!(registry, "git.branchFacts", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::facts(&git, &worktree).await?)
-    });
-    handle!(registry, "git.branchEvidence", |call| async move {
-        let EvidenceParams {
-            git,
-            worktree,
-            diff_chars,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::evidence(&git, &worktree, diff_chars).await?)
-    });
-    handle!(registry, "git.mergeCheck", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::merge_check(&git, &worktree).await?)
-    });
-    handle!(registry, "git.predictMerge", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::predict(&git, &worktree).await?)
-    });
-    handle!(registry, "git.landingFacts", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::landing_facts(&git, &worktree).await?)
-    });
-    handle!(registry, "git.dropPublishedWork", |call| async move {
-        let PublishedWork {
-            git,
-            cwd,
-            branch,
-            accepted,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::drop_landed_remote(&git, &cwd, &branch, Some(&accepted)).await?)
-    });
-    handle!(registry, "git.mergeBranch", |call| async move {
-        let MergeParams {
-            git,
-            worktree,
-            base_branch,
-            label,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::merge(&git, &worktree, &base_branch, &label).await?)
-    });
-    handle!(registry, "git.removeSafeWorktree", |call| async move {
-        let SafeRemoveParams {
-            git,
-            worktree,
-            keep_branch,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::remove_safe(&git, &worktree, keep_branch, None).await?)
-    });
-    handle!(registry, "git.discardCheck", |call| async move {
-        let WorktreeParams { git, worktree } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::discard_check(&git, &worktree).await?)
-    });
-    handle!(registry, "git.discardRemove", |call| async move {
-        let DiscardRemoveParams { git, worktree, tip } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&branches::discard_remove(&git, &worktree, &tip).await?)
-    });
-    handle!(registry, "git.orphanRepositories", |call| async move {
-        let OrphanRoots { git, roots } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&orphans::repositories(&git, roots).await?)
-    });
+    with_git!(registry, "git.branchFacts", WorktreeParams { git, worktree }
+        => branches::facts(&git, &worktree));
+    with_git!(registry, "git.branchEvidence", EvidenceParams { git, worktree, diff_chars }
+        => branches::evidence(&git, &worktree, diff_chars));
+    with_git!(registry, "git.mergeCheck", WorktreeParams { git, worktree }
+        => branches::merge_check(&git, &worktree));
+    with_git!(registry, "git.predictMerge", WorktreeParams { git, worktree }
+        => branches::predict(&git, &worktree));
+    with_git!(registry, "git.landingFacts", WorktreeParams { git, worktree }
+        => branches::landing_facts(&git, &worktree));
+    with_git!(registry, "git.dropPublishedWork", PublishedWork { git, cwd, branch, accepted }
+        => branches::drop_landed_remote(&git, &cwd, &branch, Some(&accepted)));
+    with_git!(registry, "git.mergeBranch", MergeParams { git, worktree, base_branch, label }
+        => branches::merge(&git, &worktree, &base_branch, &label));
+    with_git!(registry, "git.removeSafeWorktree", SafeRemoveParams { git, worktree, keep_branch }
+        => branches::remove_safe(&git, &worktree, keep_branch, None));
+    with_git!(registry, "git.discardCheck", WorktreeParams { git, worktree }
+        => branches::discard_check(&git, &worktree));
+    with_git!(registry, "git.discardRemove", DiscardRemoveParams { git, worktree, tip }
+        => branches::discard_remove(&git, &worktree, &tip));
+    with_git!(registry, "git.orphanRepositories", OrphanRoots { git, roots }
+        => orphans::repositories(&git, roots));
     at!(registry, "git.orphanProject", orphans::project);
-    handle!(registry, "git.orphanCandidates", |call| async move {
-        let CandidatesParams {
-            git,
-            primary,
-            roots,
-            open,
-            only,
-            include_locked,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&orphans::candidates(&git, &primary, roots, open, only, include_locked).await?)
-    });
-    handle!(registry, "git.orphanInspect", |call| async move {
-        let InspectParams {
-            git,
-            primary,
-            candidates,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&orphans::inspect(&git, &primary, &candidates).await?)
-    });
+    with_git!(registry, "git.orphanCandidates",
+        CandidatesParams { git, primary, roots, open, only, include_locked }
+        => orphans::candidates(&git, &primary, roots, open, only, include_locked));
+    with_git!(registry, "git.orphanInspect", InspectParams { git, primary, candidates }
+        => orphans::inspect(&git, &primary, &candidates));
     handle!(registry, "git.removeOrphanWorktree", |call| async move {
         let OrphanRemoveParams {
             git,
@@ -1103,15 +822,6 @@ pub fn register(registry: &mut Registry) {
         let git = Git::new(git, call.scope.clone());
         Reply::json(&seed::seed(git, call.scope, primary, target, limits).await?)
     });
-    handle!(registry, "git.worktreeHook", |call| async move {
-        let HookParams {
-            git,
-            primary,
-            worktree,
-            script,
-            log,
-        } = call.params()?;
-        let git = Git::new(git, call.scope);
-        Reply::json(&seed::hook(&git, &primary, &worktree, &script, &log).await?)
-    });
+    with_git!(registry, "git.worktreeHook", HookParams { git, primary, worktree, script, log }
+        => seed::hook(&git, &primary, &worktree, &script, &log));
 }

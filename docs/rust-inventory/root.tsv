@@ -428,7 +428,7 @@ src/main/shell-env.ts	port	2	resolveLoginShellEnv caches shell exports; shellSpa
 src/main/shell-policy-test-rig.ts	tooling	-	Vitest drives the Rust shell policies in a test-only process without starting a WebView.
 src/main/sidebar-layout.ts	port	1	SidebarProjects builds the sender's scope from current sessions and prefs, reorders only visible slots, writes the preference and republishes. This synchronous projection uses the page's chat classifier and performs no I/O.
 src/main/sidebar-projects.test.ts	tooling	-	Vitest suite: SidebarProjects.
-src/main/sidebar-projects.ts	mixed	2	fs.sidebarFolder resolves linked checkout files and missing folders; git.originFacts supplies Git facts. index.ts reads SidebarProjects.state() synchronously for local and paired snapshots; ipc.ts applies layoutChanged() in the preference update, using page-shared project rules.
+src/main/sidebar-projects.ts	mixed	2	fs.sidebarFolder resolves linked checkout files and missing folders; readProjectOrigin (git.cachedProjectOrigin, git.projectOrigin) supplies Git facts. index.ts reads SidebarProjects.state() synchronously for local and paired snapshots; ipc.ts applies layoutChanged() in the preference update, using page-shared project rules.
 src/main/sidecar-backend.test.ts	tooling	-	Vitest suite: SidecarManager multi-backend wiring, backend selection and command rejection codes.
 src/main/sidecar-core-loss.test.ts	tooling	-	Vitest suite: tabs whose core ended under them.
 src/main/sidecar-exit-hold.test.ts	tooling	-	Vitest suite: is not killed at the stop's bound while it says it waits to save, and ends by itself once it saved.

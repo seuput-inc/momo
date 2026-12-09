@@ -141,9 +141,7 @@ fn params<T: DeserializeOwned>(call: &Call) -> Result<T, Fault> {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The ssh tools' disk work panicked"))?
+    crate::server::on_pool(work, "The ssh tools' disk work panicked").await?
 }
 
 #[derive(Serialize)]

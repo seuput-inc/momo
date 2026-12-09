@@ -16,8 +16,8 @@
 //!   pattern or a permission, a pattern widened to every file, a panel turned editor) is `held` with what grew, and
 //!   stays unmounted until approved again; one within a declined fingerprint stays `declined`; anything else is
 //!   `pending`. A pattern that matches every file needs its own acknowledgement on approval.
-//! - **Removal**: a resolve that names the installed plugins forgets the consent of every plugin no longer installed,
-//!   and `forget` drops one at once; nothing of it is kept aside.
+//! - **Removal**: a resolve that names the installed plugins forgets the consent of every plugin no longer installed;
+//!   nothing of it is kept aside.
 //! - **Surfaces** are read only through `surface`, which resolves the declaration again and answers only an approved
 //!   one, so a window holding a stale list can never load what was not consented.
 
@@ -655,14 +655,6 @@ pub fn decide(
     })
 }
 
-/// Forgets every decision on `plugin`'s contributions.
-pub fn forget(file: &Path, plugin: &str) -> Result<bool, Fault> {
-    with_record(file, |record| {
-        let removed = record.plugins.remove(plugin).is_some();
-        (removed, removed)
-    })
-}
-
 /// The approved contribution's surface, read again from inside the plugin's folder.
 pub fn surface(file: &Path, plugins: &[Plugin], plugin: &str, id: &str) -> Result<Value, Fault> {
     let (found, declared) = find(plugins, plugin, id)?;
@@ -728,13 +720,6 @@ struct DecideParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ForgetParams {
-    user_data: String,
-    plugin: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SurfaceParams {
     user_data: String,
     plugins: Vec<Plugin>,
@@ -745,9 +730,7 @@ struct SurfaceParams {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The plugin UI read panicked"))?
+    crate::server::on_pool(work, "The plugin UI read panicked").await?
 }
 
 pub fn register(registry: &mut Registry) {
@@ -789,14 +772,6 @@ pub fn register(registry: &mut Registry) {
             })
             .await?;
             Reply::json(&answer)
-        })
-    });
-    registry.add("ext.pluginUi.forget", |call| {
-        Box::pin(async move {
-            let params: ForgetParams = super::params(&call.params)?;
-            let file = store_file(&params.user_data)?;
-            let removed = blocking(move || forget(&file, &params.plugin)).await?;
-            Reply::json(&json!({ "removed": removed }))
         })
     });
     registry.add("ext.pluginUi.surface", |call| {

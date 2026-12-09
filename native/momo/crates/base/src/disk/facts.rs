@@ -238,11 +238,6 @@ pub async fn in_progress(git: &Git, worktree: &str) -> Result<Option<&'static st
     .await
 }
 
-/// `git rev-parse HEAD`.
-pub async fn head(git: &Git, worktree: &str) -> Result<String, Fault> {
-    Ok(js_trim(&git.text(worktree, &["rev-parse", "HEAD"]).await?).to_owned())
-}
-
 /// Main sends the two file lists as git returned them and only the ignored paths that need a walk.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

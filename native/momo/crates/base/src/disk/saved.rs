@@ -24,8 +24,6 @@ use crate::server::{Fault, Scope};
 
 /// A worktree whose private archive would be this big is kept, not saved.
 const ARCHIVE_MAX_BYTES: u64 = 512 * 1024 * 1024;
-/// Each file is read whole up to this size for main's secret check.
-pub(super) const SECRET_SCAN_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// The slow gits of a save and a restore (`add -A` of a big tree, `worktree add`, `worktree remove`).
 const SLOW_MS: u64 = 300_000;
 /// Why a worktree is left in place (`KeepWorktree`); main logs it.
