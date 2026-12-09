@@ -1421,6 +1421,27 @@ describe("ProviderAccounts", () => {
 		expect(head?.querySelector("[title]")?.getAttribute("title")).toBe("Anthropic (Claude Ultra)");
 	});
 
+	it("names a Google AI Ultra sign-in by Gemini's brand and mark, its plan read from stock's name", async () => {
+		const ultra = row("google-ai-ultra", {
+			name: "Sign in with Google (AI Ultra)",
+			authKind: "oauth",
+			loginAvailable: true,
+		});
+		getProviders.mockResolvedValue(providersResponse(snapshot([ultra])));
+		getProviderAccounts.mockResolvedValue({
+			type: "response",
+			command: "get_provider_accounts",
+			success: true,
+			data: { providerId: "google-ai-ultra", accounts: [accounts[0]] },
+		});
+		useSessionStore.setState({ status: "ready" });
+		await mount(<ProvidersSection />);
+		const head = document.querySelector("[data-provider-head]");
+		expect(head?.querySelector("[data-provider-name]")?.textContent).toBe("Gemini");
+		expect(head?.textContent).toContain("AI Ultra");
+		expect(document.querySelector('[data-provider-mark="gemini"]')).not.toBeNull();
+	});
+
 	it("sorts the open list by company, one row per provider, each with its real mark or the neutral glyph", async () => {
 		getProviders.mockResolvedValue(
 			providersResponse(
