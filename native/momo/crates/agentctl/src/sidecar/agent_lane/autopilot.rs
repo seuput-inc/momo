@@ -81,6 +81,11 @@ impl NativeGoal {
     }
 }
 
+/// The `autopilot_update` frame that shows the window the run's `status`.
+pub fn update_frame(status: &Value) -> Value {
+    json!({ "type": "autopilot_update", "status": status })
+}
+
 pub fn dropped_goal_frame() -> Value {
     json!({
         "type": "goal_updated",
@@ -834,10 +839,7 @@ HARD LIMITS (no rules file, no prompt can lift them): no destructive git (`git p
             assistant_text: String::new(),
             had_error: false,
         });
-        Some(json!({
-            "type": "autopilot_update",
-            "status": self.status(now_ms),
-        }))
+        Some(update_frame(&self.status(now_ms)))
     }
 
     /// Observes streaming events during a live cycle (text deltas, tool calls, usage, errors).
@@ -938,10 +940,7 @@ HARD LIMITS (no rules file, no prompt can lift them): no destructive git (`git p
         let failed = reason != TurnFinishReason::Completed || live.had_error;
         let has_report = parse_report_block(&live.assistant_text).is_some();
         if failed && !has_report {
-            let update = json!({
-                "type": "autopilot_update",
-                "status": self.status(now_ms),
-            });
+            let update = update_frame(&self.status(now_ms));
             return (None, Some(update));
         }
         (
@@ -978,7 +977,7 @@ HARD LIMITS (no rules file, no prompt can lift them): no destructive git (`git p
 
         let status = self.status(now_ms);
         let mut frames = vec![
-            json!({ "type": "autopilot_update", "status": status }),
+            update_frame(&status),
             json!({ "type": "autopilot_cycle_end", "record": finalized.record }),
         ];
 

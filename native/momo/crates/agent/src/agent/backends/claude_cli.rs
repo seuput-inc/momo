@@ -880,13 +880,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             sessions.relock().insert(session.instance_id(), runtime);
 
             let _ = tx
-                .send((
-                    None,
-                    AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Ready,
-                        detail: None,
-                    },
-                ))
+                .send((None, AgentEvent::state(SessionLifecycleState::Ready)))
                 .await;
 
             Ok(session)
@@ -1320,13 +1314,9 @@ impl AgentAdapter for ClaudeCliAdapter {
                 rt.flush_checkpoint(&handle)?;
                 let _ = rt.cancel_active_turn();
                 sessions.relock().remove(&instance_id);
-                let _ = rt.event_tx.try_send((
-                    None,
-                    AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Hibernated,
-                        detail: None,
-                    },
-                ));
+                let _ = rt
+                    .event_tx
+                    .try_send((None, AgentEvent::state(SessionLifecycleState::Hibernated)));
                 handle
             } else {
                 let Some(handle) = session.resume_handle().cloned() else {
@@ -1338,29 +1328,16 @@ impl AgentAdapter for ClaudeCliAdapter {
                 handle
             };
 
-            session.set_pid(None);
-            session.set_state(SessionLifecycleState::Hibernated);
-            session.set_resume_handle(handle.clone());
-            Ok(handle)
+            Ok(session.mark_hibernated(handle))
         })
     }
 
     fn resume(
         &self,
         handle: ResumeHandle,
-        mut spec: SessionSpec,
+        spec: SessionSpec,
     ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        let expected = self.id();
-        if handle.backend != expected {
-            return Box::pin(async move {
-                Err(AgentError::InvalidResumeHandle {
-                    expected,
-                    found: handle.backend,
-                })
-            });
-        }
-        spec.resume = Some(handle);
-        self.start(spec)
+        crate::agent::adapter::resume_by_start(self, handle, spec)
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
@@ -1377,16 +1354,11 @@ impl AgentAdapter for ClaudeCliAdapter {
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();
-                let _ = rt.event_tx.try_send((
-                    None,
-                    AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Stopped,
-                        detail: None,
-                    },
-                ));
+                let _ = rt
+                    .event_tx
+                    .try_send((None, AgentEvent::state(SessionLifecycleState::Stopped)));
             }
-            session.set_pid(None);
-            session.set_state(SessionLifecycleState::Stopped);
+            session.mark_stopped();
             Ok(())
         })
     }

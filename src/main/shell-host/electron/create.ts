@@ -23,7 +23,7 @@ export interface CreateOptions {
 	patchProcess?: boolean;
 }
 
-/** Requests that need CEF wait for `app.ready` (the shell has no context before it); `app.*` and `hello` never wait. */
+/** Requests for windows and pages wait for `app.init`'s answer (the shell's `ready`); `app.*` and `hello` never wait. */
 function gated(client: HostClient, ready: Promise<void>): HostClient {
 	const isEarly = (method: string): boolean => method === "hello" || method.startsWith("app.");
 	return {
@@ -47,7 +47,6 @@ function gated(client: HostClient, ready: Promise<void>): HostClient {
 
 export function createElectron(client: HostClient, facts: HostFacts, options: CreateOptions = {}) {
 	const { promise: ready, resolve: markReady } = Promise.withResolvers<void>();
-	client.on("app.ready", () => markReady());
 	const host = new Host(gated(client, ready), facts);
 	if (options.patchProcess) {
 		Object.defineProperty(process, "resourcesPath", {
@@ -64,6 +63,7 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 	let closeAll: () => Promise<boolean> = async () => true;
 	const app = new App(host, initState, {
 		closeWindows: () => closeAll(),
+		initAnswered: () => markReady(),
 		...(options.exitProcess ? { exitProcess: options.exitProcess } : {}),
 	});
 

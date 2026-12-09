@@ -57,19 +57,19 @@ export function onPairedPagePush(
 }
 
 /**
- * The shell's app windows: a `gui-runtime.jsonl` line about a window's page, and who asked for a quit the shell starts
- * (a restart dialog's approved one, the app menu's or the tray's ask). The stuck-page notice and the restart dialogs'
- * text are the shell's own (`window.notice`, native_sink.rs); the window geometry file's disk-full notice comes from the
- * core, which writes it (`core-saves.ts`).
+ * Who asked for a quit the shell starts (a restart dialog's approved one, the app menu's or the tray's ask). The lines
+ * about a window's page (`window.log`) and the stuck-page notice and restart dialogs' text (`window.notice`) are the
+ * shell's own (native_sink.rs); it writes the lines with the window's cwd main tells it (`publishWindowCwd`).
  */
-export function serveWindows(windows: {
-	log(wcId: number, entry: RuntimeLogReport): void;
-	quitAsked(asker: QuitAsker, ask: QuitAsk, approved: boolean): void;
-}): void {
-	client.on("window.log", ({ wcId, entry }: { wcId: number; entry: RuntimeLogReport }) => windows.log(wcId, entry));
+export function serveQuitAsks(quitAsked: (asker: QuitAsker, ask: QuitAsk, approved: boolean) => void): void {
 	client.on("app.quitAsked", ({ asker, ask, approved }: { asker: QuitAsker; ask: QuitAsk; approved: boolean }) =>
-		windows.quitAsked(asker, ask, approved),
+		quitAsked(asker, ask, approved),
 	);
+}
+
+/** The folder window `wcId` works in, which the shell's `gui-runtime.jsonl` lines about its page carry: at its start and each change. */
+export function publishWindowCwd(wcId: number, cwd: string): void {
+	void client.event("window.cwd", { wcId, cwd });
 }
 
 /**

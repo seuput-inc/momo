@@ -136,19 +136,7 @@ impl Frame {
 
 /// JavaScript's `String.prototype.trim`: its whitespace set, which is not Unicode's `White_Space`.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-                ..='\u{200a}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202f}'
-                    | '\u{205f}'
-                    | '\u{3000}'
-                    | '\u{feff}'
-        )
-    })
+    crate::agentctl::service::js::trim(text)
 }
 
 /// Strict base64 (`decodeBase64`): standard alphabet, padded, and the canonical spelling of its bytes.
