@@ -1,6 +1,7 @@
-//! Handing a URL to the system's own handler (the default browser, the mail app, a settings pane). Every opening the
-//! shell starts itself goes through [`open`], so a test build can record them instead of opening anything
-//! (`automation::record_external`); `system:open-external` is the page's way in ([`page_link`]).
+//! Handing a URL to the system's own handler (the default browser, the mail app, a settings pane). Every opening goes
+//! through [`open`] (the shell's own, main's `shell.openExternal`/`shell.openPageExternal` in `shellops.rs`), so a
+//! test build can record them instead of opening anything (`automation::record_external`); `system:open-external` is
+//! the page's way in ([`page_link`]).
 
 use serde_json::{Value, json};
 use shell_core::shell_args::page_external_url;
