@@ -11,10 +11,11 @@
 //!      channel needs (`guard.rs`, `channels.rs`), so a nested route is refused like a direct one;
 //!   5. a change is journaled in the caller's session, shown as a quiet toast and, with a previous value, undoable.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use serde::{Deserialize, Serialize};
@@ -222,12 +223,6 @@ struct Inner<P> {
     sign_ins: Mutex<HashSet<String>>,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 static CHANNEL_RISK: LazyLock<HashMap<&'static str, &'static Risk>> =
     LazyLock::new(|| CHANNELS.iter().map(|(name, risk)| (*name, risk)).collect());
 
@@ -385,7 +380,7 @@ impl<P: AppPorts> AppControl<P> {
 
     /// A session closed: its undo is gone.
     pub fn released(&self, caller: &str) {
-        locked(&self.inner.last).remove(caller);
+        self.inner.last.relock().remove(caller);
     }
 }
 
@@ -494,7 +489,7 @@ impl<P: AppPorts> Inner<P> {
             .await?;
         match &change.undo {
             Some(undo) => {
-                locked(&self.last).insert(
+                self.last.relock().insert(
                     caller.to_string(),
                     LastChange {
                         undo: undo.clone(),
@@ -504,7 +499,7 @@ impl<P: AppPorts> Inner<P> {
                 );
             }
             None => {
-                locked(&self.last).remove(caller);
+                self.last.relock().remove(caller);
             }
         }
         // The window's Undo button writes through its focused tab, which may run on another computer than the one a
@@ -528,7 +523,7 @@ impl<P: AppPorts> Inner<P> {
     }
 
     async fn undo(self: &Arc<Self>, caller: &str) -> Result<ActionResult, Fault> {
-        let last = locked(&self.last).get(caller).cloned();
+        let last = self.last.relock().get(caller).cloned();
         let Some(last) = last else {
             return Err(refusal(
                 "Nothing to undo: your last change had no previous value, or you made none.",
@@ -599,7 +594,7 @@ impl<P: AppPorts> Inner<P> {
                 .await?;
             }
         }
-        locked(&self.last).remove(caller);
+        self.last.relock().remove(caller);
         let value = match undo.value() {
             Value::String(text) => text.clone(),
             other => json(other),
@@ -752,7 +747,7 @@ impl<P: AppPorts> Ctx<P> {
             &self.caller,
             &json!({"kind": "provider-sign-in", "tabId": self.caller, "providerId": provider_id}),
         );
-        if !locked(&self.app.sign_ins).insert(self.caller.clone()) {
+        if !self.app.sign_ins.relock().insert(self.caller.clone()) {
             return Ok(());
         }
         let ctx = self.clone();
@@ -773,7 +768,7 @@ impl<P: AppPorts> Ctx<P> {
                     .ports
                     .send(&ctx.caller, &json!({"kind": "toast", "message": message}));
             }
-            locked(&ctx.app.sign_ins).remove(&ctx.caller);
+            ctx.app.sign_ins.relock().remove(&ctx.caller);
         });
         Ok(())
     }

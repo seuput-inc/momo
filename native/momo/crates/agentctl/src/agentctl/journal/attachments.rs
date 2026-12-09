@@ -12,6 +12,7 @@
 //! is swept of what no entry names. A record of attachments that cannot be read is `Attached::Corrupt`, never "none":
 //! the message would go without what it carries.
 
+use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -342,9 +343,7 @@ impl AttachmentStore {
     }
 
     fn memory(&self) -> std::sync::MutexGuard<'_, Held> {
-        self.memory
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.memory.relock()
     }
 
     /// Keep `bytes`; resolves once they can be read back. The same bytes are one file.
@@ -442,9 +441,7 @@ pub struct LandedCache {
 
 impl LandedCache {
     fn paths(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, f64)>> {
-        self.paths
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.paths.relock()
     }
 
     /// Whether a file landed at `landed_at` is still in the store at `now`.

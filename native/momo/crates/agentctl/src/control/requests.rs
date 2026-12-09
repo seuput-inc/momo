@@ -44,11 +44,7 @@ const FILE: &str = "requests.json";
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-    })
+    Arc::new(|| crate::clock::wall_ms() as f64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

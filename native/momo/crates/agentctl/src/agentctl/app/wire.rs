@@ -2,6 +2,7 @@
 //! `momo_app_list` and `momo_app` on it, `app.released` drops a closed session's undo, and `app.catalog` and
 //! `app.tier` read the tables the page-side tests check against the renderer.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -24,7 +25,7 @@ type Instance = Arc<AppControl<PortPorts>>;
 static APPS: LazyLock<Mutex<HashMap<u64, Instance>>> = LazyLock::new(Default::default);
 
 fn apps() -> MutexGuard<'static, HashMap<u64, Instance>> {
-    APPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    APPS.relock()
 }
 
 pub fn register(registry: &mut Registry) {

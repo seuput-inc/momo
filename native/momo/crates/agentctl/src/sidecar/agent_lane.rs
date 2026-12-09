@@ -14,6 +14,7 @@ pub(super) mod stall;
 mod turn_scope;
 pub(super) use queue::QueuedPrompt;
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2905,11 +2906,7 @@ impl AgentBackend {
     }
 
     pub(super) fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
-        let (turn_gen, turn_id) = self
-            .turn_state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .begin_turn(requested_turn_id);
+        let (turn_gen, turn_id) = self.turn_state.relock().begin_turn(requested_turn_id);
         let closed = self.follow_turn(turn_gen, Some(turn_id.clone()));
         self.outbox.extend(closed);
         self.note_scope_turn_begun(turn_gen);
@@ -2933,18 +2930,12 @@ impl AgentBackend {
     }
 
     pub(super) fn current_turn_gen(&self) -> u64 {
-        self.turn_state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .turn_gen
+        self.turn_state.relock().turn_gen
     }
 
     /// The current turn generation, whether the lane waits for its end, and its id.
     pub(super) fn turn_flight(&self) -> (u64, bool, Option<String>) {
-        let state = self
-            .turn_state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self.turn_state.relock();
         (
             state.turn_gen,
             state.active_turn_in_flight,
@@ -2958,10 +2949,7 @@ impl AgentBackend {
     }
 
     pub(super) fn active_turn_in_flight(&self) -> bool {
-        self.turn_state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_turn_in_flight
+        self.turn_state.relock().active_turn_in_flight
     }
 
     /// Gates incoming non-OMP [`AgentEvent`]s by per-turn generation so a delayed start, delta,
@@ -2973,10 +2961,7 @@ impl AgentBackend {
         msg_turn_gen: Option<u64>,
         event: &AgentEvent,
     ) -> Option<u64> {
-        let mut state = self
-            .turn_state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.turn_state.relock();
         state
             .accept_event(msg_turn_gen, event)
             .then_some(state.turn_gen)
@@ -3053,10 +3038,7 @@ impl AgentBackend {
     /// open ([`Self::follow_turn`]).
     pub(super) fn sync_turn_observer(&mut self) -> Vec<Value> {
         let (turn_gen, in_flight, turn_id) = {
-            let state = self
-                .turn_state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let state = self.turn_state.relock();
             (
                 state.turn_gen,
                 state.active_turn_in_flight,
@@ -3130,11 +3112,7 @@ impl AgentBackend {
     }
 
     fn sync_shared_approval_policy(&self) {
-        *self
-            .approval_policy_shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            (self.approval_mode, self.allows_session_grants());
+        *self.approval_policy_shared.relock() = (self.approval_mode, self.allows_session_grants());
     }
 
     /// Applies a validated stock `tools.approvalMode` string to this lane (used on open/tests).
@@ -3585,9 +3563,7 @@ impl AgentBackend {
                 };
                 let mut spec = spec?;
                 let resume_handle = spec.resume.clone();
-                let (start_mode, start_allow) = *policy_shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let (start_mode, start_allow) = *policy_shared.relock();
                 spec.approval_mode = start_mode;
                 spec.allow_session_grants = start_allow;
                 crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
@@ -3601,9 +3577,7 @@ impl AgentBackend {
                     return Err(Fault::new("superseded", "Adapter start was superseded"));
                 }
                 // Re-check approval policy in case `set_setting` updated it while starting (#9).
-                let (cur_mode, cur_allow) = *policy_shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let (cur_mode, cur_allow) = *policy_shared.relock();
                 if (cur_mode, cur_allow) != (start_mode, start_allow)
                     && let Err(err) = adapter
                         .set_approval_policy(&session, cur_mode, cur_allow)
@@ -4045,8 +4019,7 @@ impl AgentBackend {
                             };
                             let mut spec = spec;
                             let (start_mode, start_allow) = *policy_shared
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                .relock();
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
                             crate::agent::backends::detect::with_host_tool_env(&mut spec.env)
@@ -4064,8 +4037,7 @@ impl AgentBackend {
                             }
                             // Re-check approval policy in case `set_setting` raced account switch (#9).
                             let (cur_mode, cur_allow) = *policy_shared
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                .relock();
                             if (cur_mode, cur_allow) != (start_mode, start_allow)
                                 && let Err(err) = adapter
                                     .set_approval_policy(&session, cur_mode, cur_allow)
@@ -4416,9 +4388,7 @@ impl AgentBackend {
                             })
                         } else {
                             let mut spec = spec;
-                            let (start_mode, start_allow) = *policy_shared
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let (start_mode, start_allow) = *policy_shared.relock();
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
                             crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
@@ -4433,9 +4403,7 @@ impl AgentBackend {
                                         })
                                     } else {
                                         // Re-check approval policy before sending the first prompt (#9).
-                                        let (cur_mode, cur_allow) = *policy_shared
-                                            .lock()
-                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        let (cur_mode, cur_allow) = *policy_shared.relock();
                                         let sync_res = if (cur_mode, cur_allow)
                                             != (start_mode, start_allow)
                                         {
@@ -4687,9 +4655,7 @@ impl AgentBackend {
                                     return;
                                 }
                                 let fallback_turn = {
-                                    let mut state = turn_state
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    let mut state = turn_state.relock();
                                     if state.turn_gen == expected_turn_gen {
                                         Some(state.begin_turn(requested_turn_id))
                                     } else {
@@ -4744,11 +4710,7 @@ impl AgentBackend {
                             let message = error.to_string();
                             let retryable = error.is_retryable();
                             let superseded_untagged = effective_turn_gen.is_none()
-                                && turn_state
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                    .turn_gen
-                                    != expected_turn_gen;
+                                && turn_state.relock().turn_gen != expected_turn_gen;
                             if !superseded_untagged {
                                 let _ = inbox.send(super::lane::Msg::AgentEvent {
                                     generation,
@@ -5164,9 +5126,7 @@ impl AgentBackend {
                         // Serialize concurrent `set_setting` updates and capture `prev_mode`
                         // inside the lock so overlapping windows never race rollback state (#6).
                         let _update_guard = update_lock.lock().await;
-                        let (prev_mode, prev_allow_session) = *policy_shared
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let (prev_mode, prev_allow_session) = *policy_shared.relock();
                         let mut guard = session.lock().await;
                         let mut drop_active_on_error = false;
                         let result = match adapter
@@ -5192,10 +5152,7 @@ impl AgentBackend {
                                     }
                                     Err(Fault::new("io", err))
                                 } else {
-                                    *policy_shared
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                                        (next_mode, next_allow_session);
+                                    *policy_shared.relock() = (next_mode, next_allow_session);
                                     Ok(response)
                                 }
                             }
@@ -5600,9 +5557,7 @@ impl AgentBackend {
                     .await
                     .is_ok()
                 {
-                    *policy_shared
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = (mode, allow_session);
+                    *policy_shared.relock() = (mode, allow_session);
                 }
             });
         }
@@ -6208,10 +6163,7 @@ impl AgentBackend {
         self.revoke_start();
         self.start_in_flight = false;
         {
-            let mut state = self
-                .turn_state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.turn_state.relock();
             state.active_turn_in_flight = false;
             state.superseded_turns = 0;
         }

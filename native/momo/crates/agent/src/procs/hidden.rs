@@ -17,8 +17,9 @@
 //! before the watcher listed it: its starter's unique id is a session's. A child of another user, or one that started
 //! before its parent, is never recorded.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex};
 
 use super::{Row, begot};
 
@@ -51,7 +52,7 @@ fn remember_lineage(env: &str, pid: u32, tag: &str) {
     let Some((unique, _)) = crate::sys::unique_ids(pid) else {
         return;
     };
-    let mut lineage = locked(&LINEAGE);
+    let mut lineage = LINEAGE.relock();
     if lineage.tags.contains_key(&unique) {
         return;
     }
@@ -78,7 +79,7 @@ static EVENTS: LazyLock<Option<std::sync::Arc<crate::sys::ProcEvents>>> = LazyLo
                     match event {
                         crate::sys::ProcEvent::Forked(pid) => adopt(&waiting, pid),
                         crate::sys::ProcEvent::Exited(pid) => {
-                            locked(&WATCHED).remove(&pid);
+                            WATCHED.relock().remove(&pid);
                         }
                     }
                 }
@@ -88,25 +89,22 @@ static EVENTS: LazyLock<Option<std::sync::Arc<crate::sys::ProcEvents>>> = LazyLo
     Some(events)
 });
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// The core started `pid` (a tab's omp) with `tag` in `env`, as the leader of a group of its own.
 pub fn started_leader(env: &str, pid: u32, tag: &str) {
     if let Some((group, _, started)) = crate::sys::group_owner_start(pid)
         && group == pid
     {
-        locked(&GROUPS).insert((env.to_owned(), pid), (started, tag.to_owned(), true));
+        GROUPS
+            .relock()
+            .insert((env.to_owned(), pid), (started, tag.to_owned(), true));
         watch(env, pid, tag, started);
     }
 }
 
 /// Only process groups learned under this session tag; a reused leader PID never identifies the old group.
 pub(super) fn worker_groups(tag: &str) -> Vec<(u32, u64)> {
-    locked(&GROUPS)
+    GROUPS
+        .relock()
         .iter()
         .filter_map(|((name, group), (start, owner, spawned))| {
             (*spawned && name == super::SESSION_TAG_ENV && owner == tag).then_some((*group, *start))
@@ -131,7 +129,7 @@ fn watch(env: &str, pid: u32, tag: &str, started: u64) {
         return;
     };
     {
-        let mut watched = locked(&WATCHED);
+        let mut watched = WATCHED.relock();
         if watched.get(&pid).is_some_and(|(at, _, _)| *at == started) {
             return;
         }
@@ -139,7 +137,7 @@ fn watch(env: &str, pid: u32, tag: &str, started: u64) {
     }
     remember_lineage(env, pid, tag);
     if !events.watch(pid) {
-        locked(&WATCHED).remove(&pid);
+        WATCHED.relock().remove(&pid);
         return;
     }
     adopt(events, pid);
@@ -148,7 +146,7 @@ fn watch(env: &str, pid: u32, tag: &str, started: u64) {
 /// The watched `parent` started processes: each child of it now, of this user and started no earlier than it, is the
 /// parent's session's, recorded by its id and start, and watched in turn.
 fn adopt(events: &crate::sys::ProcEvents, parent: u32) {
-    let Some((parent_start, env, tag)) = locked(&WATCHED).get(&parent).cloned() else {
+    let Some((parent_start, env, tag)) = WATCHED.relock().get(&parent).cloned() else {
         return;
     };
     // The parent's id may name another process by now: it must still have the start it was watched with.
@@ -163,20 +161,23 @@ fn adopt(events: &crate::sys::ProcEvents, parent: u32) {
         if owner != uid || started < parent_start {
             continue;
         }
-        if locked(&WATCHED)
+        if WATCHED
+            .relock()
             .get(&child)
             .is_some_and(|(at, _, _)| *at == started)
         {
             continue;
         }
-        locked(&FOUND).insert((env.clone(), child), (started, tag.clone()));
+        FOUND
+            .relock()
+            .insert((env.clone(), child), (started, tag.clone()));
         {
-            let mut watched = locked(&WATCHED);
+            let mut watched = WATCHED.relock();
             watched.insert(child, (started, env.clone(), tag.clone()));
         }
         remember_lineage(&env, child, &tag);
         if !events.watch(child) {
-            locked(&WATCHED).remove(&child);
+            WATCHED.relock().remove(&child);
             continue;
         }
         adopt(events, child);
@@ -201,9 +202,9 @@ pub(super) fn attribute(rows: &mut [Row], hidden: &[usize], env: &str) {
 /// `attribute` under the locks; the group, owner and start of each row it read.
 fn learn(rows: &mut [Row], hidden: &[usize], env: &str) -> HashMap<u32, (u32, u32, u64)> {
     let uid = crate::sys::own_uid();
-    let mut groups = locked(&GROUPS);
-    let mut found = locked(&FOUND);
-    let lineage = locked(&LINEAGE);
+    let mut groups = GROUPS.relock();
+    let mut found = FOUND.relock();
+    let lineage = LINEAGE.relock();
     // A tagged leader of its own group seen now is learned; one whose id now names another start is forgotten.
     let mut facts: HashMap<u32, (u32, u32, u64)> = HashMap::new();
     for row in rows.iter() {

@@ -9,6 +9,7 @@
 //! `phys_footprint` (`sys::footprint`), as the memory watch does; elsewhere the scan's resident bytes (Windows: the
 //! working set). Each read adds a point to the series (`memory/series.rs`) and answers the points kept.
 
+use crate::relock::Relock;
 pub use crate::stock::pty_registry::PtyUse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -161,31 +162,29 @@ pub struct Group {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("procs.closePty", |call| {
-        Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Target {
-                host: String,
-                id: String,
-                incarnation: String,
-            }
-            let target: Target = call.params()?;
-            if !crate::stock::pty_registry::matches(&target.host, &target.id, &target.incarnation) {
-                return Err(Fault::new(
-                    "terminal_changed",
-                    "Terminal ended or restarted",
-                ));
-            }
-            crate::stock::request_in_process(
-                &call.events,
-                &target.host,
-                "terminal.closeResource",
-                &serde_json::json!({"id":target.id,"incarnation":target.incarnation}),
-                std::time::Duration::from_secs(10),
-            )
-            .await?;
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "procs.closePty", |call| async move {
+        #[derive(Deserialize)]
+        struct Target {
+            host: String,
+            id: String,
+            incarnation: String,
+        }
+        let target: Target = call.params()?;
+        if !crate::stock::pty_registry::matches(&target.host, &target.id, &target.incarnation) {
+            return Err(Fault::new(
+                "terminal_changed",
+                "Terminal ended or restarted",
+            ));
+        }
+        crate::stock::request_in_process(
+            &call.events,
+            &target.host,
+            "terminal.closeResource",
+            &serde_json::json!({"id":target.id,"incarnation":target.incarnation}),
+            std::time::Duration::from_secs(10),
+        )
+        .await?;
+        Reply::json(&())
     });
     registry.add("procs.workspaceFootprints", |call| {
         Box::pin(workspace_footprints(call))
@@ -573,7 +572,7 @@ fn remember(sample: &Counters, at: std::time::Instant) -> Option<(std::time::Ins
     use std::sync::{LazyLock, Mutex};
     static LAST: LazyLock<Mutex<Option<(std::time::Instant, Counters)>>> =
         LazyLock::new(Default::default);
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let mut last = LAST.relock();
     last.replace((at, sample.clone())).filter(|(then, _)| {
         (FIRST_SAMPLE..=STALE_SAMPLE).contains(&at.saturating_duration_since(*then))
     })

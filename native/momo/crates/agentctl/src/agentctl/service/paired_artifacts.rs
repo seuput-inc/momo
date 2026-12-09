@@ -16,6 +16,7 @@
 //!
 //! Lock order: `items` before `artifacts`, never the other way round.
 
+use crate::relock::Relock;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +24,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::AgentControl;
 use super::fail::{Fail, R, fail};
-use super::{AgentControl, lock};
 use crate::agentctl::journal::attachments::sha256_hex;
 use crate::remotebytes::artifact::{
     self, ARTIFACT_CHUNK_BYTES, ARTIFACT_MAX_BYTES, Incoming, Refused,
@@ -609,7 +610,7 @@ impl AgentControl {
             return fail("The paired worker has not started yet.");
         };
         let (dispatch, dir) = {
-            let mut ledger = lock(&self.artifacts);
+            let mut ledger = self.artifacts.relock();
             ledger.begin(
                 &live.effect_key,
                 item,
@@ -623,7 +624,7 @@ impl AgentControl {
         };
         let fence = || {
             let now = self.live_work(item);
-            let mut ledger = lock(&self.artifacts);
+            let mut ledger = self.artifacts.relock();
             ledger.observe(item, now.as_ref())?;
             ledger
                 .fence(&dispatch.id, dispatch.generation, &dispatch.device)
@@ -659,7 +660,9 @@ impl AgentControl {
         })
         .await?;
         let now = self.live_work(item);
-        lock(&self.artifacts).keep(item, now.as_ref(), &dispatch, name, incoming, self.now())
+        self.artifacts
+            .relock()
+            .keep(item, now.as_ref(), &dispatch, name, incoming, self.now())
     }
 
     /// `BOTS_COMMAND` `artifacts`, `artifactRecall`, `artifactPreview`, `artifactShare`, `artifactRevoke`: the owner's
@@ -673,7 +676,7 @@ impl AgentControl {
                     return fail("Name the item whose artifacts to list.");
                 }
                 let live = self.live_work(item);
-                let mut ledger = lock(&self.artifacts);
+                let mut ledger = self.artifacts.relock();
                 ledger.observe(item, live.as_ref())?;
                 let holder = live.filter(|l| l.device.is_some()).map(|l| {
                     json!({"device": l.device, "generation": l.generation, "dispatch": l.effect_key})
@@ -683,17 +686,17 @@ impl AgentControl {
             "artifactRecall" => {
                 Ok(json!({"artifact": self.recall_artifact(text("id"), text("path")).await?}))
             }
-            "artifactPreview" => lock(&self.artifacts).preview(text("artifact")),
+            "artifactPreview" => self.artifacts.relock().preview(text("artifact")),
             "artifactShare" => {
                 let device = text("device");
                 if self.host.state().device(device).is_none() {
                     return fail("Select a paired computer by its id.");
                 }
-                Ok(json!({"artifact": lock(&self.artifacts).share(text("artifact"), device)?}))
+                Ok(json!({"artifact": self.artifacts.relock().share(text("artifact"), device)?}))
             }
-            "artifactRevoke" => {
-                Ok(json!({"artifact": lock(&self.artifacts).revoke(text("artifact"), self.now())?}))
-            }
+            "artifactRevoke" => Ok(
+                json!({"artifact": self.artifacts.relock().revoke(text("artifact"), self.now())?}),
+            ),
             other => fail(format!("No artifact action {other}.")),
         }
     }
@@ -701,7 +704,7 @@ impl AgentControl {
     /// A paired device's read of an artifact shared with it (`host.artifacts.read`; `device` is the link's
     /// authenticated peer, never a parameter it sent).
     pub(super) fn read_shared_artifact(&self, device: &str, id: &str) -> R<Value> {
-        let (found, bytes) = lock(&self.artifacts).read(device, id)?;
+        let (found, bytes) = self.artifacts.relock().read(device, id)?;
         Ok(json!({
             "artifact": found,
             "dataBase64": base64::engine::general_purpose::STANDARD.encode(bytes),

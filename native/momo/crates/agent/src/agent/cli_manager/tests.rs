@@ -843,7 +843,7 @@ async fn installs_each_cli_from_its_vendor() {
         platform: Platform::host(),
         io: Arc::new(io::SystemIo { prefs_file: None }),
         system_env: Arc::new(move || env.clone()),
-        now_ms: Arc::new(now_ms_system),
+        now_ms: Arc::new(crate::clock::wall_ms),
         network: true,
     });
     for kind in MANAGED {

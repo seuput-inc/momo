@@ -16,6 +16,7 @@
 //! | Read only    | `agy acp`, `modeId: "plan"`            | 1.5.0+ | Plans without acting; auto-denies mutating tools |
 //! | Full access  | `agy acp --dangerously-skip-permissions`| 1.5.0+ | Runs tools without prompting                     |
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1749,13 +1750,7 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }
@@ -1769,16 +1764,7 @@ async fn send_tagged(
     event: AgentEvent,
 ) -> bool {
     if let Err(error) = runtime.observe_event(&event, my_gen) {
-        let _ = tx
-            .send((
-                my_gen,
-                AgentEvent::Error {
-                    code: error.code().to_owned(),
-                    message: error.to_string(),
-                    retryable: false,
-                },
-            ))
-            .await;
+        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
     }
     tx.send((my_gen, event)).await.is_ok()
 }
@@ -2099,9 +2085,7 @@ impl AcpSessionHandle {
     }
 
     fn sync_from_live_cache(&mut self, cache: &StdMutex<AcpLiveCache>) {
-        let mut guard = cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = cache.relock();
         if guard.child_gen != self.child_gen {
             return;
         }
@@ -2222,10 +2206,7 @@ struct AntigravitySessionRuntime {
 
 impl AntigravitySessionRuntime {
     fn current_approval_mode(&self) -> ApprovalMode {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.approval_mode.relock()
     }
 
     fn allows_session_grants(&self) -> bool {
@@ -2233,10 +2214,7 @@ impl AntigravitySessionRuntime {
     }
 
     fn set_approval_policy_values(&self, mode: ApprovalMode, allow_session_grants: bool) {
-        *self
-            .approval_mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        *self.approval_mode.relock() = mode;
         self.allow_session_grants.store(
             allow_session_grants && mode != ApprovalMode::ReadOnly,
             Ordering::SeqCst,
@@ -2245,16 +2223,14 @@ impl AntigravitySessionRuntime {
 
     fn current_acp_lease(&self) -> Option<Arc<AcpServerLease>> {
         self.active_acp_lease
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .as_ref()
             .map(|(_, lease)| Arc::clone(lease))
     }
 
     fn current_acp_session_id(&self) -> Option<String> {
         self.active_acp_session_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .as_ref()
             .map(|(_, id)| id.clone())
     }
@@ -2274,20 +2250,11 @@ impl AntigravitySessionRuntime {
         request_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), AgentError> {
-        let pending = self
-            .pending_permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(request_id);
+        let pending = self.pending_permissions.relock().remove(request_id);
         let Some(pending) = pending else {
             return Ok(());
         };
-        let Some((active_gen, lease)) = self
-            .active_acp_lease
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-        else {
+        let Some((active_gen, lease)) = self.active_acp_lease.relock().clone() else {
             return Ok(());
         };
         if active_gen != pending.child_gen {
@@ -2326,13 +2293,7 @@ impl AntigravitySessionRuntime {
     }
 
     fn cancel_pending_permissions(&self) {
-        let keys: Vec<String> = self
-            .pending_permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .keys()
-            .cloned()
-            .collect();
+        let keys: Vec<String> = self.pending_permissions.relock().keys().cloned().collect();
         for key in keys {
             let _ = self.answer_permission(&key, &ApprovalDecision::Cancelled);
         }
@@ -2340,10 +2301,7 @@ impl AntigravitySessionRuntime {
 
     fn clear_active_slots_for(&self, child_gen: u64) {
         {
-            let mut slot = self
-                .active_acp_lease
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut slot = self.active_acp_lease.relock();
             if slot
                 .as_ref()
                 .is_some_and(|(gen_id, _)| *gen_id == child_gen)
@@ -2352,10 +2310,7 @@ impl AntigravitySessionRuntime {
             }
         }
         {
-            let mut slot = self
-                .active_acp_session_id
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut slot = self.active_acp_session_id.relock();
             if slot
                 .as_ref()
                 .is_some_and(|(gen_id, _)| *gen_id == child_gen)
@@ -2364,8 +2319,7 @@ impl AntigravitySessionRuntime {
             }
         }
         self.pending_permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .retain(|_, pending| pending.child_gen != child_gen);
     }
 
@@ -2395,25 +2349,15 @@ impl AntigravitySessionRuntime {
     }
 
     fn current_resume_handle(&self) -> Option<ResumeHandle> {
-        self.resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.resume_handle.relock().clone()
     }
 
     fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
         if let Some(acct) = &self.spec.account_id {
             handle.set_account_id(acct.clone());
         }
-        let previous = self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(handle.clone());
-        let mut transcript = self
-            .transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = self.resume_handle.relock().replace(handle.clone());
+        let mut transcript = self.transcript.relock();
         transcript.bind_native_id(&handle.native_id)?;
         // The tab's Momo id served until agy named the conversation: its journal was just copied to agy's id.
         if let Some(previous) = previous
@@ -2434,49 +2378,35 @@ impl AntigravitySessionRuntime {
         turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
         self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .record_not_sent(notice, outcome, turn_gen)
     }
 
     fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
         self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .flush_checkpoint(&handle.native_id)?;
-        *self
-            .resume_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+        *self.resume_handle.relock() = Some(handle.clone());
         Ok(())
     }
 
     /// Records the turn's input: the message, and the record that the turn began (crash recovery).
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .record_user(
-                &input.prompt,
-                &input.attachments,
-                input.turn_id.as_deref(),
-                input.turn_gen,
-            )
+        self.transcript.relock().record_user(
+            &input.prompt,
+            &input.attachments,
+            input.turn_id.as_deref(),
+            input.turn_gen,
+        )
     }
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe_event(event, turn_gen)
+        self.transcript.relock().observe_event(event, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .omp_messages()
+        self.transcript.relock().omp_messages()
     }
 }
 
@@ -2919,15 +2849,8 @@ async fn ensure_acp_session(
         }
 
         let child_gen = runtime.next_child_gen.fetch_add(1, Ordering::Relaxed);
-        *runtime
-            .active_acp_lease
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((child_gen, Arc::clone(&lease)));
-        *runtime
-            .live_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = AcpLiveCache {
+        *runtime.active_acp_lease.relock() = Some((child_gen, Arc::clone(&lease)));
+        *runtime.live_cache.relock() = AcpLiveCache {
             child_gen,
             current_mode: None,
             config_options: None,
@@ -2943,10 +2866,7 @@ async fn ensure_acp_session(
                 match item {
                     AcpLeaseEvent::Line(trimmed) => {
                         if queue.take_overflowed() {
-                            let my_gen = *runtime_sup
-                                .active_turn_gen
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let my_gen = *runtime_sup.active_turn_gen.relock();
                             let _ = runtime_sup
                                 .event_tx
                                 .send((
@@ -2994,18 +2914,14 @@ async fn ensure_acp_session(
                                 continue;
                             };
                             let key = typed_id.to_wire_key();
-                            runtime_sup
-                                .pending_permissions
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .insert(
-                                    key,
-                                    AcpPendingPermission {
-                                        child_gen,
-                                        id: typed_id,
-                                        params,
-                                    },
-                                );
+                            runtime_sup.pending_permissions.relock().insert(
+                                key,
+                                AcpPendingPermission {
+                                    child_gen,
+                                    id: typed_id,
+                                    params,
+                                },
+                            );
                         }
 
                         // 2. Sync server-pushed mode & config option updates into live cache (#3).
@@ -3021,10 +2937,7 @@ async fn ensure_acp_session(
                                     if let Some(mode_id) = non_empty_str(update, "currentModeId")
                                         .or_else(|| non_empty_str(update, "modeId"))
                                     {
-                                        let mut live = runtime_sup
-                                            .live_cache
-                                            .lock()
-                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        let mut live = runtime_sup.live_cache.relock();
                                         if live.child_gen == child_gen {
                                             live.current_mode = Some(mode_id.to_owned());
                                             if let Some(opts) = live.config_options.as_mut() {
@@ -3045,10 +2958,7 @@ async fn ensure_acp_session(
                                     if let Some(options) =
                                         parse_acp_config_options(&Value::Object(update.clone()))
                                     {
-                                        let mut live = runtime_sup
-                                            .live_cache
-                                            .lock()
-                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        let mut live = runtime_sup.live_cache.relock();
                                         if live.child_gen == child_gen {
                                             if let Some(mode_val) =
                                                 find_mode_config_option(&options)
@@ -3073,20 +2983,14 @@ async fn ensure_acp_session(
                             continue;
                         }
                         // Drop late notifications from a superseded lease generation (#8).
-                        let owns_active_turn = *runtime_sup
-                            .active_turn_child
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            == Some(child_gen);
+                        let owns_active_turn =
+                            *runtime_sup.active_turn_child.relock() == Some(child_gen);
                         if !owns_active_turn
                             && non_empty_str(obj, "method") == Some("session/update")
                         {
                             continue;
                         }
-                        let my_gen = *runtime_sup
-                            .active_turn_gen
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let my_gen = *runtime_sup.active_turn_gen.relock();
                         if let Ok(events) = parser.parse_line(&trimmed) {
                             for event in events {
                                 if !send_tagged(&runtime_sup.event_tx, my_gen, &runtime_sup, event)
@@ -3100,15 +3004,11 @@ async fn ensure_acp_session(
                     AcpLeaseEvent::StderrWarning(warning) => {
                         let is_current_lease = runtime_sup
                             .active_acp_lease
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .relock()
                             .as_ref()
                             .is_some_and(|(gen_id, _)| *gen_id == child_gen);
                         if is_current_lease {
-                            let my_gen = *runtime_sup
-                                .active_turn_gen
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let my_gen = *runtime_sup.active_turn_gen.relock();
                             let _ = runtime_sup
                                 .event_tx
                                 .send((
@@ -3284,11 +3184,7 @@ async fn ensure_acp_session(
                     handle.detach(true, false).await;
                     return Err(err);
                 }
-                *runtime
-                    .active_acp_session_id
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some((handle.child_gen, session_id));
+                *runtime.active_acp_session_id.relock() = Some((handle.child_gen, session_id));
                 *guard = Some(handle);
             }
             Err(err) => {
@@ -3349,7 +3245,7 @@ pub async fn with_inactive_profile(
     replace: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     super::shared_server::evict_idle_for_profile_dir(dir).await;
-    let active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let active = ACTIVE_LOGINS.relock();
     if active.contains_key(&dir.join(".gemini").join(crate::accounts::store::AGY_TOKEN)) {
         return Err("Close active Antigravity sessions before signing in again.".into());
     }
@@ -3364,7 +3260,7 @@ pub struct EphemeralAntigravityAuth {
 
 impl Drop for EphemeralAntigravityAuth {
     fn drop(&mut self) {
-        let mut active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = ACTIVE_LOGINS.relock();
         let Some((count, original)) = active.get_mut(&self.auth_path) else {
             return;
         };
@@ -3402,7 +3298,7 @@ pub fn has_active_antigravity_lease(env: &BTreeMap<String, String>) -> bool {
         return false;
     };
     let path = PathBuf::from(root).join(crate::accounts::store::AGY_TOKEN);
-    let active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let active = ACTIVE_LOGINS.relock();
     active.get(&path).is_some_and(|(count, _)| *count > 0)
 }
 
@@ -3411,7 +3307,7 @@ pub fn materialize_antigravity_auth(
     account_id: &str,
     env: &BTreeMap<String, String>,
 ) -> Result<EphemeralAntigravityAuth, AgentError> {
-    let mut active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut active = ACTIVE_LOGINS.relock();
     let invalid = |message| AgentError::InvalidSpec { message };
     let root = env
         .get("ANTIGRAVITY_GEMINI_DIR")
@@ -3547,8 +3443,7 @@ impl AntigravityCliAdapter {
         instance_id: u64,
     ) -> Result<Arc<AntigravitySessionRuntime>, AgentError> {
         self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .get(&instance_id)
             .cloned()
             .ok_or(AgentError::SessionNotReady {
@@ -3672,10 +3567,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             session.set_resume_handle(journal_handle);
             session.track_runtime(&runtime);
-            sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session.instance_id(), runtime);
+            sessions.relock().insert(session.instance_id(), runtime);
 
             let _ = tx
                 .send((
@@ -3705,12 +3597,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             let my_gen = input.turn_gen;
             runtime.record_user(&input)?;
 
-            let handoff = std::mem::take(
-                &mut *runtime
-                    .pending_handoff_history
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            );
+            let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
             let effective_prompt =
                 crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
 
@@ -3767,10 +3654,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     return;
                 }
 
-                *runtime_bg
-                    .active_turn_gen
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = my_gen;
+                *runtime_bg.active_turn_gen.relock() = my_gen;
 
                 let session_ready = tokio::select! {
                     res = ensure_acp_session(&runtime_bg, &shared_pool, &input) => Some(res),
@@ -3836,10 +3720,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                 };
 
-                *runtime_bg
-                    .active_turn_child
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child_gen);
+                *runtime_bg.active_turn_child.relock() = Some(child_gen);
 
                 let prompt_frame = acp_session_prompt_frame(
                     lease.next_id(),
@@ -3850,10 +3731,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let (prompt_id, mut prompt_rx) = match lease.start_rpc_call(&prompt_frame) {
                     Ok(pair) => pair,
                     Err(err) => {
-                        *runtime_bg
-                            .active_turn_child
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                        *runtime_bg.active_turn_child.relock() = None;
                         let (err_code, err_msg) = err.into_turn_error();
                         let _ = send_tagged(&tx, my_gen, &runtime_bg, failure(&err_code, err_msg))
                             .await;
@@ -3917,10 +3795,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                 }
 
-                *runtime_bg
-                    .active_turn_child
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                *runtime_bg.active_turn_child.relock() = None;
                 for event in closing {
                     if !send_tagged(&tx, my_gen, &runtime_bg, event).await {
                         break;
@@ -3949,8 +3824,7 @@ impl AgentAdapter for AntigravityCliAdapter {
     fn offers_session_approval(&self, session_id: &str, request_id: &str) -> bool {
         let Some(runtime) = self
             .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .relock()
             .iter()
             .filter(|(_, runtime)| runtime.spec.session_id == session_id)
             .max_by_key(|(instance, _)| **instance)
@@ -3963,10 +3837,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         {
             return false;
         }
-        let held = runtime
-            .pending_permissions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = runtime.pending_permissions.relock();
         held.get(request_id)
             .is_some_and(|pending| acp_offers_session_approval(&pending.params))
     }
@@ -4066,11 +3937,7 @@ impl AgentAdapter for AntigravityCliAdapter {
     ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
         let instance_id = session.instance_id();
         let sessions = Arc::clone(&self.sessions);
-        let runtime = sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&instance_id)
-            .cloned();
+        let runtime = sessions.relock().get(&instance_id).cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let found = rt
@@ -4081,11 +3948,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                         // A reserved journal id alone gives a never-started tab nothing to hibernate.
                         !is_pending_conversation(&handle.native_id)
                             || rt.spec.resume.is_some()
-                            || rt
-                                .transcript
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .has_messages()
+                            || rt.transcript.relock().has_messages()
                     });
                 let Some(handle) = found else {
                     return Err(AgentError::InvalidSpec {
@@ -4096,10 +3959,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 rt.flush_checkpoint(&handle)?;
                 let _ = rt.cancel_active_turn();
                 rt.detach_acp(true, false).await;
-                sessions
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&instance_id);
+                sessions.relock().remove(&instance_id);
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -4153,11 +4013,7 @@ impl AgentAdapter for AntigravityCliAdapter {
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         let instance_id = session.instance_id();
-        let runtime = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&instance_id);
+        let runtime = self.sessions.relock().remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();

@@ -45,11 +45,12 @@ pub mod rules;
 mod tests;
 pub mod triggers;
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -99,16 +100,8 @@ async fn dark_wake() -> bool {
     }
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 pub fn system_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+    crate::clock::wall_ms() as i64
 }
 
 /// `randomUUID()`.
@@ -218,7 +211,7 @@ impl Journal {
     }
 
     fn keep(&self, text: String) {
-        if let Some(queue) = &*locked(&self.queue) {
+        if let Some(queue) = &*self.queue.relock() {
             let _ = queue.send(JournalWrite {
                 text,
                 persisted: None,
@@ -228,7 +221,8 @@ impl Journal {
 
     fn checkpoint(&self, text: String) -> Result<(), String> {
         let (answer, persisted) = mpsc::channel();
-        locked(&self.queue)
+        self.queue
+            .relock()
             .as_ref()
             .ok_or("The schedule journal is closed.")?
             .send(JournalWrite {
@@ -244,8 +238,8 @@ impl Journal {
     /// The last content, written before this returns, once the writer thread ended: nothing older lands after it.
     fn close(&self, text: &str) {
         self.closed.store(true, Ordering::SeqCst);
-        locked(&self.queue).take();
-        if let Some(writer) = locked(&self.writer).take() {
+        self.queue.relock().take();
+        if let Some(writer) = self.writer.relock().take() {
             let _ = writer.join();
         }
         if let Err(fault) = write_kept(&self.file, text.as_bytes(), self.mode, 0o777) {
@@ -312,14 +306,14 @@ impl Service {
     fn at(&self, given: Option<f64>) -> i64 {
         match given {
             Some(now) if self.manual => now as i64,
-            _ if self.manual => locked(&self.engine).now(),
+            _ if self.manual => self.engine.relock().now(),
             _ => system_now(),
         }
     }
 
     /// One entry into the engine, and everything it left to do.
     fn with<T>(&self, entry: impl FnOnce(&mut Engine) -> T) -> T {
-        let mut engine = locked(&self.engine);
+        let mut engine = self.engine.relock();
         let answer = entry(&mut engine);
         self.settle(&mut engine);
         answer
@@ -338,7 +332,7 @@ impl Service {
     }
 
     fn publish_state(&self, engine: &mut Engine, state: Value) {
-        if let Some(triggers) = locked(&self.triggers).as_mut() {
+        if let Some(triggers) = self.triggers.relock().as_mut() {
             let now = engine.now();
             triggers.sync(self, engine, &state, now);
         }
@@ -356,7 +350,7 @@ impl Service {
     /// Register under the engine lock so the answer cannot overtake its waiter.
     fn wait_for(&self, ask: u64) -> oneshot::Receiver<Result<(), Fault>> {
         let (answer, waiting) = oneshot::channel();
-        locked(&self.waits).insert(ask, answer);
+        self.waits.relock().insert(ask, answer);
         waiting
     }
 
@@ -382,7 +376,7 @@ impl Service {
             // A trigger not watching yet (sources start once the first window loaded) is asked again at the next
             // check; the deadline runs unchecked only after `VERIFY_WAIT_MS` without an answer.
             Out::Verify { ask, schedule, by } => {
-                if let Some(triggers) = locked(&self.triggers).as_mut() {
+                if let Some(triggers) = self.triggers.relock().as_mut() {
                     triggers.verify(&schedule, ask, by);
                 }
             }
@@ -515,16 +509,18 @@ impl Service {
     async fn close(&self, given: Option<f64>) {
         let now = self.at(given);
         let drained = self.with(|engine| {
-            let drained = locked(&self.triggers)
+            let drained = self
+                .triggers
+                .relock()
                 .take()
                 .map(|triggers| triggers.close(self));
             engine.close(now);
             drained
         });
-        if let Some(clock) = locked(&self.clock).take() {
+        if let Some(clock) = self.clock.relock().take() {
             clock.abort();
         }
-        locked(&self.waits).clear();
+        self.waits.relock().clear();
         if let Some(mut drained) = drained {
             while drained.recv().await.is_some() {}
         }
@@ -533,14 +529,16 @@ impl Service {
 }
 
 fn service(name: &str) -> Result<Arc<Service>, Fault> {
-    locked(&SERVICES)
+    SERVICES
+        .relock()
         .get(name)
         .cloned()
         .ok_or_else(|| Fault::new("schedules_closed", "These schedules are not open"))
 }
 
 fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
-    locked(&SERVICES)
+    SERVICES
+        .relock()
         .values()
         .find(|s| s.journal.file == file)
         .cloned()
@@ -552,7 +550,7 @@ fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
 /// None while those schedules are not open, or hold no such schedule.
 pub fn starts_on_event(file: &Path, id: &str) -> Option<bool> {
     let service = bot_schedule_service(file).ok()?;
-    let engine = locked(&service.engine);
+    let engine = service.engine.relock();
     engine.starts_on_event(id)
 }
 
@@ -582,7 +580,7 @@ pub fn open_for_test(file: &Path, stored: &Value) -> String {
 /// Forgets the service `open_for_test` opened.
 #[cfg(any(test, feature = "test-support"))]
 pub fn close_for_test(name: &str) {
-    locked(&SERVICES).remove(name);
+    SERVICES.relock().remove(name);
 }
 
 /// Called only with the host's pinned home, never through `schedules.command` or a peer's create draft.
@@ -592,7 +590,7 @@ pub fn install_bot_routines(
 ) -> Result<(), String> {
     let service = bot_schedule_service(file)?;
     let now = service.at(None);
-    let mut engine = locked(&service.engine);
+    let mut engine = service.engine.relock();
     engine
         .install_peer_routines(bot, now)
         .map_err(|fault| fault.message)?;
@@ -607,7 +605,7 @@ pub fn stamp_look_arounds(
     bots: &[crate::agentctl::journal::bots::BotRecord],
 ) -> Result<Vec<String>, String> {
     let service = bot_schedule_service(file)?;
-    let mut engine = locked(&service.engine);
+    let mut engine = service.engine.relock();
     let stamped = engine.stamp_look_arounds(bots);
     if !stamped.is_empty() {
         service.checkpoint(&mut engine)?;
@@ -624,7 +622,7 @@ pub fn move_dormant_routine(
     moved_home: Option<&str>,
 ) -> Result<bool, String> {
     let service = bot_schedule_service(file)?;
-    let mut engine = locked(&service.engine);
+    let mut engine = service.engine.relock();
     if !engine
         .move_dormant_routine(bot, id, title, moved_home)
         .map_err(|fault| fault.message)?
@@ -639,7 +637,7 @@ pub fn move_dormant_routine(
 /// ended: a main that died never asks, and the request it keeps open on each service would keep the core alive.
 pub async fn close_all(events: &Events) {
     let ending: Vec<Arc<Service>> = {
-        let mut services = locked(&SERVICES);
+        let mut services = SERVICES.relock();
         let names: Vec<String> = services
             .iter()
             .filter(|(_, service)| !service.events.reaches_another(events))
@@ -791,9 +789,9 @@ fn open(call: &Call) -> Result<Reply, Fault> {
         clock: Mutex::default(),
         closed: watch::channel(false).0,
     });
-    let mut engine = locked(&service.engine);
+    let mut engine = service.engine.relock();
     {
-        let mut services = locked(&SERVICES);
+        let mut services = SERVICES.relock();
         if services.contains_key(&params.service) {
             return Err(Fault::new(
                 "invalid_params",
@@ -835,7 +833,7 @@ fn open(call: &Call) -> Result<Reply, Fault> {
                 service.with(|engine| engine.tick(system_now()));
             }
         });
-        *locked(&service.clock) = Some(clock);
+        *service.clock.relock() = Some(clock);
     }
     Reply::json(&state)
 }
@@ -843,7 +841,7 @@ fn open(call: &Call) -> Result<Reply, Fault> {
 async fn command(call: Call) -> Result<Reply, Fault> {
     let (service, now, params): (_, _, CommandParams) = asked(&call)?;
     let waiting = {
-        let mut engine = locked(&service.engine);
+        let mut engine = service.engine.relock();
         let commanded = if params.host_window && params.origin.is_none() {
             engine.host_window_command(&params.request, now)
         } else {
@@ -865,7 +863,7 @@ async fn command(call: Call) -> Result<Reply, Fault> {
             .await
             .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))??;
     }
-    Reply::json(&locked(&service.engine).state())
+    Reply::json(&service.engine.relock().state())
 }
 
 fn create(call: &Call) -> Result<Reply, Fault> {
@@ -881,7 +879,7 @@ fn reserved(call: &Call) -> Result<Reply, Fault> {
     let (service, now, params): (_, _, ReservedParams) = asked(call)?;
     let outcome =
         service.with(|engine| engine.reserved(params.ask, params.refused.as_deref(), now));
-    if let (Some(outcome), Some(waiting)) = (outcome, locked(&service.waits).remove(&params.ask)) {
+    if let (Some(outcome), Some(waiting)) = (outcome, service.waits.relock().remove(&params.ask)) {
         let _ = waiting.send(outcome);
     }
     Reply::json(&())
@@ -891,7 +889,7 @@ fn reserved(call: &Call) -> Result<Reply, Fault> {
 fn log(call: &Call) -> Result<Reply, Fault> {
     use std::io::{Read, Seek, SeekFrom};
     let (service, _, params): (_, _, RunParams) = asked(call)?;
-    if !locked(&service.engine).has_run(&params.run) {
+    if !service.engine.relock().has_run(&params.run) {
         return Err(Fault::new("schedule_error", "Run not found"));
     }
     let path = service.log_file(&params.run);
@@ -922,114 +920,102 @@ async fn closed(call: Call) -> Result<Reply, Fault> {
 
 pub fn register(registry: &mut Registry) {
     mirror::register(registry);
-    registry.add("schedules.open", |call| {
-        Box::pin(async move { open(&call) })
-    });
+    momo_base::handle!(
+        registry,
+        "schedules.open",
+        |call| async move { open(&call) }
+    );
     registry.add("schedules.command", |call| Box::pin(command(call)));
-    registry.add("schedules.create", |call| {
-        Box::pin(async move { create(&call) })
-    });
-    registry.add("schedules.webhook", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, WebhookParams) = asked(&call)?;
-            let body = base64::engine::general_purpose::STANDARD
-                .decode(params.body.as_bytes())
-                .map_err(|_| Fault::new("invalid_params", "A webhook body is base64"))?;
-            let hook = HookCall {
-                bearer: params.bearer,
-                headers: params.headers,
-                body,
-                secret: params.secret,
-            };
-            let (answer, waiting) =
-                service.with(|engine| match engine.webhook(&params.id, &hook, now) {
-                    Hooked::Answer(verdict) => (verdict, None),
-                    Hooked::Asked(ask) => ("fired", Some(service.wait_for(ask))),
-                });
-            if let Some(waiting) = waiting {
-                match waiting
-                    .await
-                    .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))?
-                {
-                    Err(fault) if fault.code == "quota_duplicate" => {
-                        return Reply::json(&"duplicate");
-                    }
-                    result => result?,
+    momo_base::handle!(
+        registry,
+        "schedules.create",
+        |call| async move { create(&call) }
+    );
+    momo_base::handle!(registry, "schedules.webhook", |call| async move {
+        let (service, now, params): (_, _, WebhookParams) = asked(&call)?;
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(params.body.as_bytes())
+            .map_err(|_| Fault::new("invalid_params", "A webhook body is base64"))?;
+        let hook = HookCall {
+            bearer: params.bearer,
+            headers: params.headers,
+            body,
+            secret: params.secret,
+        };
+        let (answer, waiting) =
+            service.with(|engine| match engine.webhook(&params.id, &hook, now) {
+                Hooked::Answer(verdict) => (verdict, None),
+                Hooked::Asked(ask) => ("fired", Some(service.wait_for(ask))),
+            });
+        if let Some(waiting) = waiting {
+            match waiting
+                .await
+                .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))?
+            {
+                Err(fault) if fault.code == "quota_duplicate" => {
+                    return Reply::json(&"duplicate");
                 }
+                result => result?,
             }
-            Reply::json(&answer)
-        })
+        }
+        Reply::json(&answer)
     });
-    registry.add("schedules.prune", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, PruneParams) = asked(&call)?;
-            service.with(|engine| engine.prune(params.at as i64, now));
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.prune", |call| async move {
+        let (service, now, params): (_, _, PruneParams) = asked(&call)?;
+        service.with(|engine| engine.prune(params.at as i64, now));
+        Reply::json(&())
     });
     // The computer woke from sleep (main's `powerMonitor` `resume`): timed starts wait for the settle, and a bot's
     // Slack socket waiting to reconnect goes at once.
-    registry.add("schedules.resumed", |call| {
-        Box::pin(async move {
-            let (service, now, _): (_, _, Value) = asked(&call)?;
-            service.with(|engine| engine.resumed(now));
-            crate::routines::runtime::wake_sockets();
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.resumed", |call| async move {
+        let (service, now, _): (_, _, Value) = asked(&call)?;
+        service.with(|engine| engine.resumed(now));
+        crate::routines::runtime::wake_sockets();
+        Reply::json(&())
     });
-    registry.add("schedules.tick", |call| {
-        Box::pin(async move {
-            let (service, now, _): (_, _, Value) = asked(&call)?;
-            service.with(|engine| engine.tick(now));
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.tick", |call| async move {
+        let (service, now, _): (_, _, Value) = asked(&call)?;
+        service.with(|engine| engine.tick(now));
+        Reply::json(&())
     });
-    registry.add("schedules.remembered", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, RememberedParams) = asked(&call)?;
-            let outcome = service.with(|engine| {
-                engine.remembered(params.ask, params.accepted, params.refused.as_deref(), now)
-            });
-            if let Some(waiting) = locked(&service.waits).remove(&params.ask) {
-                let _ = waiting.send(outcome);
+    momo_base::handle!(registry, "schedules.remembered", |call| async move {
+        let (service, now, params): (_, _, RememberedParams) = asked(&call)?;
+        let outcome = service.with(|engine| {
+            engine.remembered(params.ask, params.accepted, params.refused.as_deref(), now)
+        });
+        if let Some(waiting) = service.waits.relock().remove(&params.ask) {
+            let _ = waiting.send(outcome);
+        }
+        Reply::json(&())
+    });
+    momo_base::handle!(registry, "schedules.reserved", |call| async move {
+        reserved(&call)
+    });
+    momo_base::handle!(registry, "schedules.started", |call| async move {
+        let (service, now, params): (_, _, RunParams) = asked(&call)?;
+        service.with(|engine| engine.started(&params.run, now));
+        Reply::json(&())
+    });
+    momo_base::handle!(registry, "schedules.ended", |call| async move {
+        let (service, now, params): (_, _, EndedParams) = asked(&call)?;
+        service.with(|engine| {
+            if let Some(usage) = params.usage {
+                engine.usage(&params.run, usage);
             }
-            Reply::json(&())
-        })
-    });
-    registry.add("schedules.reserved", |call| {
-        Box::pin(async move { reserved(&call) })
-    });
-    registry.add("schedules.started", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, RunParams) = asked(&call)?;
-            service.with(|engine| engine.started(&params.run, now));
-            Reply::json(&())
-        })
-    });
-    registry.add("schedules.ended", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, EndedParams) = asked(&call)?;
-            service.with(|engine| {
-                if let Some(usage) = params.usage {
-                    engine.usage(&params.run, usage);
-                }
-                engine.run_facts(&params.run, params.session, params.worktree);
-                engine.ended(&params.run, params.code, params.error, now)
-            });
-            Reply::json(&())
-        })
+            engine.run_facts(&params.run, params.session, params.worktree);
+            engine.ended(&params.run, params.code, params.error, now)
+        });
+        Reply::json(&())
     });
     registry.add("schedules.log", |call| Box::pin(async move { log(&call) }));
-    registry.add("schedules.close", |call| {
-        Box::pin(async move {
-            let at: At = call.params()?;
-            // Closing twice, or after the core's input ended, has nothing left to close.
-            let service = locked(&SERVICES).remove(&at.service);
-            if let Some(service) = service {
-                service.close(at.now).await;
-            }
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.close", |call| async move {
+        let at: At = call.params()?;
+        // Closing twice, or after the core's input ended, has nothing left to close.
+        let service = SERVICES.relock().remove(&at.service);
+        if let Some(service) = service {
+            service.close(at.now).await;
+        }
+        Reply::json(&())
     });
     registry.add("schedules.closed", |call| Box::pin(closed(call)));
     triggers::register(registry);
