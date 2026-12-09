@@ -10,7 +10,7 @@ use crate::server::{Call, Fault, Registry, Reply, Scope};
 
 pub mod project;
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub use momo_base::setup::wsl::package_version;
 pub use momo_base::setup::wsl::{Distribution, Inventory, guid, triplet};
 
