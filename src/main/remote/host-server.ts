@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import { core } from "../core/process";
-import { DEVICE_ORDER_CHANGED, DEVICE_ORDER_EXCHANGE, NAME_METHODS, NameParams } from "./app-protocol";
+import { DEVICE_ORDER_EXCHANGE, NAME_METHODS, NameParams } from "./app-protocol";
 import { type CoreAsk, onCoreAsk } from "./core-asks";
 import type { PeerInfo } from "./peers-store";
 import { type LinkSlim, SLIM_LOG_NAMES, type TabHolder, tabHolderOf, WireCancel, WireRequest } from "./protocol";
@@ -372,13 +372,6 @@ export class RemoteHost {
 			reply = { t: "res", id, ok: false, error: errorPayload(error) };
 		}
 		conn.link.send(reply);
-	}
-
-	/** Invalidate only. A fresh, authorized exchange supplies the ranks. */
-	deviceOrderChanged(except?: string): void {
-		for (const conn of this.#connections) {
-			if (conn.peer.deviceId !== except) conn.emit(DEVICE_ORDER_CHANGED, null);
-		}
 	}
 
 	async #serve(conn: PeerConnection, id: number, method: string, params: unknown, requestId: string): Promise<void> {
