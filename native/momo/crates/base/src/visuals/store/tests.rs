@@ -24,9 +24,11 @@ async fn enospc_at_v21_prunes_only_after_the_latest_history_lands() {
         with_catalog(dir.clone(), move |catalog| {
             let p = Open {
                 cwd: "project".into(),
-                label: Some("한글".into()),
-                visual: None,
                 tab: "tab".into(),
+                input: Input {
+                    label: Some("한글".into()),
+                    ..Input::default()
+                },
             };
             let page = Page {
                 kind: Kind::Inline,
@@ -96,9 +98,12 @@ fn each_tab_keeps_its_own_visuals_and_no_more_than_the_limit() {
     let open = |catalog: &mut Catalog, tab: &str, label: &str, visual: Option<String>, n: u8| {
         let p = Open {
             cwd: "project".into(),
-            label: Some(label.into()),
-            visual,
             tab: tab.into(),
+            input: Input {
+                label: Some(label.into()),
+                visual,
+                ..Input::default()
+            },
         };
         catalog
             .add(p, inline(n), |file, bytes| {
@@ -207,40 +212,38 @@ async fn opens_take_their_turn_in_the_order_they_came() {
 
 #[tokio::test]
 async fn prepare_tells_target_from_html_and_holds_the_limits() {
-    let input = |target: Option<&str>| Input {
+    let input = |target: Option<&str>, html: Option<String>| Input {
         target: target.map(str::to_owned),
+        html,
+        ..Input::default()
     };
     let message = |result: Result<Page, Fault>| result.err().map(|f| f.message);
     let either = Some("Give either target or html".to_owned());
-    assert_eq!(message(input(None).prepare("/", None).await), either);
+    assert_eq!(message(input(None, None).prepare("/").await), either);
     assert_eq!(
-        message(input(Some("")).prepare("/", Some(Vec::new())).await),
+        message(input(Some(""), Some(String::new())).prepare("/").await),
+        either
+    );
+    assert_eq!(
+        message(input(Some("a.html"), Some("<p>".into())).prepare("/").await),
         either
     );
     assert_eq!(
         message(
-            input(Some("a.html"))
-                .prepare("/", Some(b"<p>".to_vec()))
-                .await
-        ),
-        either
-    );
-    assert_eq!(
-        message(
-            input(None)
-                .prepare("/", Some(vec![b' '; super::super::MAX_HTML + 1]))
+            input(None, Some(" ".repeat(super::super::MAX_HTML + 1)))
+                .prepare("/")
                 .await
         ),
         Some("html is larger than 2 MB".to_owned())
     );
-    let inline = input(None)
-        .prepare("/", Some(vec![b' '; super::super::MAX_HTML]))
+    let inline = input(None, Some(" ".repeat(super::super::MAX_HTML)))
+        .prepare("/")
         .await
         .unwrap();
     assert!(inline.kind == Kind::Inline && inline.label == "Visual");
 
-    let web = input(Some("HTTPS://Example.com:443/a b"))
-        .prepare("/", None)
+    let web = input(Some("HTTPS://Example.com:443/a b"), None)
+        .prepare("/")
         .await
         .unwrap();
     assert!(web.kind == Kind::Url && web.content.is_none());
@@ -248,8 +251,8 @@ async fn prepare_tells_target_from_html_and_holds_the_limits() {
         (web.target.as_str(), web.label.as_str()),
         ("https://example.com/a%20b", "example.com")
     );
-    let port = input(Some("http://localhost:3000"))
-        .prepare("/", None)
+    let port = input(Some("http://localhost:3000"), None)
+        .prepare("/")
         .await
         .unwrap();
     assert_eq!(
@@ -258,8 +261,8 @@ async fn prepare_tells_target_from_html_and_holds_the_limits() {
     );
     assert_eq!(
         message(
-            input(Some("https://me:pw@example.com/"))
-                .prepare("/", None)
+            input(Some("https://me:pw@example.com/"), None)
+                .prepare("/")
                 .await
         ),
         Some("Not a web address the preview opens: https://me:pw@example.com/".to_owned())
@@ -269,8 +272,8 @@ async fn prepare_tells_target_from_html_and_holds_the_limits() {
     let cwd = project.path().to_str().unwrap();
     fs::create_dir(project.path().join("site")).unwrap();
     fs::write(project.path().join("site/index.html"), "<p>").unwrap();
-    let file = input(Some("./site/../site/index.html"))
-        .prepare(cwd, None)
+    let file = input(Some("./site/../site/index.html"), None)
+        .prepare(cwd)
         .await
         .unwrap();
     assert!(file.kind == Kind::File && file.label == "index.html");
