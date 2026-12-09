@@ -154,11 +154,10 @@ async function main() {
 	const ipc = new IpcRegistry({ handle: () => {}, on: () => {} });
 	const visuals = {
 		parse: parseVisualUrl,
-		view: () => null,
-		url: () => null,
+		show: async () => null,
 		serve: async () => new Response("", { status: 404 }),
 		list: async () => [],
-		forTab: () => [],
+		forTab: async () => [],
 		addToTab: async () => false,
 	} as unknown as VisualStore;
 	registerPreviewHost(

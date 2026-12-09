@@ -13,6 +13,7 @@ import { IPC_EVENTS } from "../../shared/ipc-types";
 import type { SessionSummary } from "../../shared/session-summary";
 import { stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
+import { PrefsStore } from "../prefs-store";
 import {
 	DEVICE_ORDER_EXCHANGE,
 	MOBILE_WEB_LINK_EVENT,
@@ -192,7 +193,7 @@ describe("shared sidebar device order", () => {
 		const clientId = a.devices.deviceId;
 		await b.devices.setHostEnabled(false);
 		await until(a, state => state.hosts[0]?.state !== "online");
-		await a.devices.setDeviceSectionOrder([hostId, "local"]);
+		await a.setOrder([hostId, "local"]);
 
 		// B learns A's order while A is only an inbound peer, not a section on B's sidebar.
 		await b.devices.setHostEnabled(true);
@@ -208,30 +209,19 @@ describe("shared sidebar device order", () => {
 		expect(b.devices.state().deviceSectionOrder).toEqual(["local", clientId]);
 		await a.devices.setHostEnabled(false);
 		await until(b, state => state.hosts[0]?.state !== "online");
-		await b.devices.setDeviceSectionOrder([clientId, "local"]);
+		await b.setOrder([clientId, "local"]);
 		await until(a, state => state.deviceSectionOrder?.[0] === "local");
 		expect(a.devices.state().deviceSectionOrder).toEqual(["local", hostId]);
 	}, 20_000);
 
-	it("does not publish a refused save; after core restart it restores the store's latest accepted rows", async () => {
-		const pending = new Map<string, unknown>();
-		let fail = true;
-		const store = {
-			get: (key: string) => pending.get(key),
-			set: (key: string, value: unknown) => {
-				if (fail) throw new Error("synthetic store refusal");
-				pending.set(key, value);
-			},
-		};
-		const { a, b, hostId } = await rig.connected({ orderStore: store });
-		await expect(b.devices.setDeviceSectionOrder(["local"])).rejects.toThrow("synthetic store refusal");
-		expect(b.devices.state().deviceSectionOrder).toEqual([]);
-		expect(pending.has("rows")).toBe(false);
-		fail = false;
-		await b.devices.setDeviceSectionOrder(["local"]);
+	it("stores the order in its file before spreading it; after core restart it restores the stored rows", async () => {
+		const { a, b, hostId } = await rig.connected();
+		await expect(b.setOrder("not an order")).rejects.toThrow(/Invalid device section order/);
+		expect(b.order.has("rows")).toBe(false);
+		await b.setOrder(["local"]);
 		await until(a, state => state.deviceSectionOrder?.[0] === hostId);
 		const before = await a.devices.request(hostId, DEVICE_ORDER_EXCHANGE, []);
-		expect(before).toEqual(pending.get("rows"));
+		expect(before).toEqual(b.order.get("rows"));
 		await stopCore();
 		await until(a, state => state.hosts[0]?.state === "online", 30_000);
 		expect(await a.devices.request(hostId, DEVICE_ORDER_EXCHANGE, [])).toEqual(before);
@@ -239,13 +229,15 @@ describe("shared sidebar device order", () => {
 	}, 60_000);
 
 	it("imports legacy ranks only when the store has no rows, not when its rows are malformed", async () => {
-		const orderStore = new Map<string, unknown>();
-		const prefs = new Map<string, unknown>([["sidebarFolds", { deviceOrder: ["local"] }]]);
-		const first = await rig.computer("first", fakeTailnet(), { prefs, orderStore });
+		const seedPrefs = { sidebarFolds: { deviceOrder: ["local"] } };
+		const first = await rig.computer("first", fakeTailnet(), { seedPrefs });
 		expect(first.devices.state().deviceSectionOrder).toEqual(["local"]);
-		expect(orderStore.get("rows")).toEqual([[expect.any(String), 0, 0, expect.any(String)]]);
-		const malformed = new Map<string, unknown>([["rows", "invalid"]]);
-		const second = await rig.computer("second", fakeTailnet(), { prefs, orderStore: malformed });
+		expect(first.order.get("rows")).toEqual([[expect.any(String), 0, 0, expect.any(String)]]);
+		const userData = await fs.mkdtemp(path.join(os.tmpdir(), "momo-devices-"));
+		dirs.push(userData);
+		const malformed = new PrefsStore(path.join(userData, "sidebar-device-order.json"));
+		malformed.set("rows", "invalid");
+		const second = await rig.computer("second", fakeTailnet(), { seedPrefs, userData });
 		expect(second.devices.state().deviceSectionOrder).toEqual([]);
 		expect(malformed.get("rows")).toBe("invalid");
 	});
@@ -567,8 +559,9 @@ describe("code-paired computers", () => {
 		expect(await peerStore(bDir).get(deviceIdentity.deviceId)).toMatchObject({ nodeId: "nLAPTOP", login: LOGIN });
 		expect(peers[0]?.limits).toEqual({ requestsPerDay: 9 });
 
-		a.devices.dismissForgotten();
+		await a.naming("dismissForgotten");
 		expect(a.devices.state().forgotten).toEqual([]);
+		expect(a.prefs.get("remote.forgottenHosts")).toEqual([]);
 	});
 
 	it("keeps a host code pairing stored by its LAN address and old ports, and reaches it at its tailnet address", async () => {
