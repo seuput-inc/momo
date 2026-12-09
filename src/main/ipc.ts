@@ -275,7 +275,7 @@ import {
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
-import { closeAgentTab, prepareTabClose, type TabReleaseDeps } from "./tab-release";
+import { prepareTabClose, type TabClosePrep, type TabReleaseDeps } from "./tab-release";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import {
@@ -2535,12 +2535,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		if (activity.type === "busy" || activity.type === "idle" || activity.type === "released") refreshCheckoutPeers();
 	});
 
-	// The steps of closing a tab, for the window's own close and for main closing a paired web page's tab (below).
+	// Main's step of closing a tab (`tabs.ipcPort.prepareClose` below), for the window's own close and an agent's.
 	const tabRelease: TabReleaseDeps = {
 		sidecarPool: deps.sidecarPool,
 		worktreeLifecycle: deps.worktreeLifecycle,
-		closeTabTerminals,
 	};
+	// An agent's close in flight in the core (`tabs.agentClose`): its "still wanted" test, asked after the exit-policy
+	// read by `prepareClose` under the `check` it was sent with.
+	const agentCloseChecks = new Map<number, () => boolean>();
+	let nextAgentCloseCheck = 0;
 	const fileEditReports = deps.fileEditReports;
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
@@ -2554,8 +2557,24 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				released: (owner: string) => ledger.released(owner),
 			};
 		})(),
-		releaseTab: (win, tabId, unlessDirty, expectedTurn, stillUnsaved) =>
-			closeAgentTab(tabRelease, win, tabId, unlessDirty, expectedTurn, stillUnsaved),
+		// The core closes the tab as the window's own close does (`crates/core/src/ipc/tabs.rs`): it asks `prepareClose`
+		// and `closed` below, keeps a tab the page names dirty in the step that removes it, and tells the window.
+		releaseTab: async (win, tabId, unlessDirty, expectedTurn, stillUnsaved) => {
+			const check = stillUnsaved ? ++nextAgentCloseCheck : undefined;
+			if (check !== undefined && stillUnsaved) agentCloseChecks.set(check, stillUnsaved);
+			try {
+				const closed = await core().call<boolean>("tabs.agentClose", {
+					win: win.webContents.id,
+					tab: tabId,
+					...(unlessDirty ? { unlessDirty } : {}),
+					...(expectedTurn !== undefined ? { expectedTurn } : {}),
+					...(check !== undefined ? { check } : {}),
+				});
+				return closed.result === true;
+			} finally {
+				if (check !== undefined) agentCloseChecks.delete(check);
+			}
+		},
 		isStopping: callerTabId => autopilot.isStopping(callerTabId),
 		beforeFirstPrompt: child => autopilot.beforeFirstPrompt(child),
 		isAutopilotRun: tabId => autopilot.runRootOf(tabId) !== undefined,
@@ -3262,15 +3281,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				payload?.background ? { ...payload, background: undefined } : payload,
 			);
 		},
-		// `tab:close` is the core pool's (`crates/core/src/ipc/tabs.rs`): a viewer window's close and every refusal end
-		// there, and so does the release. The owner's close asks here first for what only main holds, the step an
-		// agent's close takes too (`prepareTabClose`: the `worktree.onExit` re-read, a paired host's close). False
-		// refuses the close.
+		// `tab:close` and an agent's close (`tabs.agentClose`) are the core pool's (`crates/core/src/ipc/tabs.rs`): a
+		// viewer window's close and every refusal end there, and so does the release. The owner's close asks here first
+		// for what only main holds (`prepareTabClose`: the `worktree.onExit` re-read, a paired host's close; an agent's
+		// close adds its page's guard and its "still wanted" test). False refuses the close.
 		prepareClose: (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
 			const win = callerFromPort(call).win;
-			const { tabId, expectedTurn, rejectIfBusy } = (call.args?.[0] ?? {}) as Partial<IpcCloseTabPayload>;
+			const { tabId, expectedTurn, rejectIfBusy, unlessDirty, check } = (call.args?.[0] ??
+				{}) as Partial<IpcCloseTabPayload> & Pick<TabClosePrep, "unlessDirty"> & { check?: number };
 			if (!win || typeof tabId !== "string") return Promise.resolve(false);
-			return prepareTabClose(tabRelease, win, tabId, { expectedTurn, rejectIfBusy });
+			const stillUnsaved = check === undefined ? undefined : (agentCloseChecks.get(check) ?? (() => false));
+			return prepareTabClose(tabRelease, win, tabId, { expectedTurn, rejectIfBusy, unlessDirty, stillUnsaved });
 		},
 		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
 		closed: (call: CoreIpcPortCall) => {

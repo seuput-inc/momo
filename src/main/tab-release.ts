@@ -1,7 +1,7 @@
 /**
- * The part of closing a tab only main can do, shared by the window's own `tab:close` (the core pool judges and
- * releases it, `crates/core/src/ipc/tabs.rs`, and asks `tabs.ipcPort.prepareClose`) and by main closing a paired web
- * page's tab on an agent's behalf (`AgentControlHostDeps.releaseTab`), so the two never drift.
+ * The part of closing a tab only main can do. The core pool judges and releases the tab
+ * (`crates/core/src/ipc/tabs.rs`), both for the window's own `tab:close` and for main closing a tab on an agent's
+ * behalf (`tabs.agentClose`, `AgentControlHostDeps.releaseTab`), and asks this step as `tabs.ipcPort.prepareClose`.
  */
 import type { AutoCloseTurn } from "../shared/ipc-types";
 import type { SidecarPool } from "./sidecar-pool";
@@ -10,20 +10,9 @@ import type { FileEditTarget } from "./web/file-edit-reports";
 import { readLiveLifecycleSettings, type WorktreeLifecycle } from "./worktree-lifecycle";
 
 export interface TabReleaseDeps {
-	sidecarPool: Pick<
-		SidecarPool,
-		| "sidecarForTab"
-		| "windowOfTab"
-		| "detachViewer"
-		| "isHostedView"
-		| "canReleaseTab"
-		| "releaseTab"
-		| "fileEdits"
-		| "announceClosed"
-	>;
+	sidecarPool: Pick<SidecarPool, "sidecarForTab" | "isHostedView" | "canReleaseTab" | "fileEdits">;
 	/** A tab owning a `worktree.onStart` worktree re-reads `worktree.onExit` from its live session before it goes. */
 	worktreeLifecycle: Pick<WorktreeLifecycle, "refreshExitPolicy">;
-	closeTabTerminals(windowId: number, tabId: string): void;
 }
 
 export interface TabClosePrep {
@@ -67,34 +56,4 @@ export async function prepareTabClose(
 	if (prep.rejectIfBusy !== true || !sidecar.closeHostIfIdle) return true;
 	if (!(await sidecar.closeHostIfIdle())) return false;
 	return pool.sidecarForTab(win, tabId) === sidecar && "hostClosed";
-}
-
-/**
- * Main closes `tabId` of `win` for an agent, the steps of the core's `tab:close`: a viewer window only leaves another
- * window's tab (never on an automatic close's `expectedTurn`, the owner's alone); the owner's tab is prepared
- * (`prepareTabClose`), released by the pool, and its terminals closed; the window then hears it closed. `unlessDirty`:
- * false when a live connection of that page names the tab dirty, which the core checks in the step that removes the
- * tab (`releaseTab`), so a report landing during the exit-policy read or the host close still keeps it.
- */
-export async function closeAgentTab(
-	deps: TabReleaseDeps,
-	win: ClientWindow,
-	tabId: string,
-	unlessDirty?: FileEditTarget,
-	expectedTurn?: AutoCloseTurn,
-	stillUnsaved?: () => boolean,
-): Promise<boolean> {
-	const pool = deps.sidecarPool;
-	if (!pool.sidecarForTab(win, tabId)) return false;
-	if (expectedTurn !== undefined) {
-		if (pool.windowOfTab(tabId)?.webContents.id !== win.webContents.id) return false;
-	} else if (pool.detachViewer(win, tabId)) {
-		pool.announceClosed(win, tabId);
-		return true;
-	}
-	if (!(await prepareTabClose(deps, win, tabId, { expectedTurn, unlessDirty, stillUnsaved }))) return false;
-	if (!pool.releaseTab(tabId, expectedTurn, unlessDirty)) return false;
-	deps.closeTabTerminals(win.webContents.id, tabId);
-	pool.announceClosed(win, tabId);
-	return true;
 }
