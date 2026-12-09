@@ -91,7 +91,7 @@ fn own_bundle() -> Option<std::path::PathBuf> {
     if runtime().packaged {
         std::env::current_exe()
             .ok()
-            .and_then(|exe| shell_core::startup::mac_bundle_paths(&exe).map(|(bundle, _)| bundle))
+            .and_then(|exe| shell_core::startup::mac_bundle_path(&exe))
     } else {
         std::env::var_os("OMP_DEV_UPDATE_BUNDLE").map(std::path::PathBuf::from)
     }

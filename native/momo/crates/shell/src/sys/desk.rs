@@ -1,7 +1,7 @@
 //! The hidden window that receives the system's broadcasts (power, session, settings, display, hotkeys), plus the small
 //! calls the screen / power / shortcut namespaces make. A message-only window would not get the broadcasts
 //! (`WM_POWERBROADCAST`, `WM_QUERYENDSESSION`, `WM_SETTINGCHANGE`, `WM_DISPLAYCHANGE`), so this is a never-shown
-//! top-level popup. Every function here runs on the thread that called `init` (CEF's UI thread).
+//! top-level popup. Every function here runs on the thread that called `init` (the UI thread).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
