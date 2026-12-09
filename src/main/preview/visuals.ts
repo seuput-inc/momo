@@ -20,7 +20,6 @@ import {
 	type PreviewVisualRecord,
 	type PreviewVisualView,
 	previewUrl,
-	VISUAL_SCHEME,
 } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import { core } from "../core/process";
@@ -102,13 +101,6 @@ const argsSchema = z.discriminatedUnion("action", [
 	z.object({ action: z.literal("close"), visual: z.string() }),
 ]);
 
-interface CatalogItem {
-	record: PreviewVisualRecord;
-	entry: string;
-	latest: number;
-	versions: PreviewVisualView["versions"];
-}
-
 interface OpenInput {
 	target?: string;
 	html?: string;
@@ -122,6 +114,12 @@ interface OpenResult {
 	added: boolean;
 }
 
+/** A visual's view at one version and the address its page loads (`visual.show`). */
+export interface VisualShown {
+	view: PreviewVisualView;
+	url: string;
+}
+
 class VisualError extends Error {}
 
 interface VisualFile {
@@ -130,43 +128,27 @@ interface VisualFile {
 }
 
 /**
- * The visuals of this computer and file serving for the scheme. The core keeps the records on disk and which tabs show
- * which (`crates/base/src/visuals/store.rs`); this keeps a copy of the records for the synchronous `view` and `url`.
+ * The visuals of this computer and file serving for the scheme: a client of the core's catalog
+ * (`crates/base/src/visuals/store.rs`), which keeps the records on disk, which tabs show which, and runs opens one at a
+ * time.
  */
 export class VisualStore {
 	readonly #dir: string;
-	#items: CatalogItem[] = [];
-	#loaded: Promise<void> | null = null;
-	#opening = Promise.resolve();
 
 	constructor(dir: string) {
 		this.#dir = dir;
 	}
 
-	#load(): Promise<void> {
-		this.#loaded ??= core()
-			.call<CatalogItem[]>("visual.history", { dir: this.#dir })
-			.then(({ result }) => {
-				this.#items = result;
-			})
-			.catch(error => {
-				this.#loaded = null;
-				throw error;
-			});
-		return this.#loaded;
-	}
-
-	#item(id: string): CatalogItem | undefined {
-		return this.#items.find(item => item.record.id === id);
+	async #call<T>(method: string, params: Record<string, unknown>, bin?: Buffer) {
+		return core().call<T>(method, { dir: this.#dir, ...params }, bin ? { bin } : undefined);
 	}
 
 	async list(): Promise<PreviewVisualRecord[]> {
-		await this.#load();
-		return this.#items.map(item => item.record);
+		return (await this.#call<PreviewVisualRecord[]>("visual.history", {})).result;
 	}
 
 	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add" | "remove"; id: string }): Promise<T> {
-		return (await core().call<T>("visual.tab", { dir: this.#dir, tab: tabId, ...action })).result;
+		return (await this.#call<T>("visual.tab", { tab: tabId, ...action })).result;
 	}
 
 	/** The visuals `tabId` shows, oldest first. */
@@ -175,9 +157,7 @@ export class VisualStore {
 	}
 
 	/** Show a visual from "All visuals" in `tabId` too: false when there is no such visual. */
-	async addToTab(tabId: string, id: string): Promise<boolean> {
-		// The tab's page reads the record next (`view`, `url`).
-		await this.#load();
+	addToTab(tabId: string, id: string): Promise<boolean> {
 		return this.#tab(tabId, { action: "add", id });
 	}
 
@@ -185,27 +165,9 @@ export class VisualStore {
 		return this.#tab(tabId, { action: "remove", id });
 	}
 
-	view(id: string, version?: number): PreviewVisualView | null {
-		const item = this.#item(id);
-		if (!item) return null;
-		return {
-			id,
-			label: item.record.label,
-			version: this.#shown(item, version),
-			versions: item.versions,
-		};
-	}
-
-	#shown(item: CatalogItem, version?: number): number {
-		return version && item.versions.some(v => v.version === version) ? version : item.latest;
-	}
-
-	/** The address a page loads for `version` (default latest). */
-	url(id: string, version?: number): string | null {
-		const item = this.#item(id);
-		if (!item) return null;
-		if (item.record.kind === "url") return item.record.target;
-		return `${VISUAL_SCHEME}://v${this.#shown(item, version)}-${id}/${item.entry.split("/").map(encodeURIComponent).join("/")}`;
+	/** The view of `version` (default, or when not kept, the latest) and the address its page loads; null when unknown. */
+	async show(id: string, version?: number): Promise<VisualShown | null> {
+		return (await this.#call<VisualShown | null>("visual.show", { id, version: version ?? null })).result;
 	}
 
 	/** Which visual and version an `omp-visual:` address names, or null. */
@@ -219,7 +181,6 @@ export class VisualStore {
 	}
 
 	async #file(url: string, bytes: boolean) {
-		await this.#load();
 		const named = this.parse(url);
 		if (!named) return null;
 		let relative: string;
@@ -228,8 +189,7 @@ export class VisualStore {
 		} catch {
 			return null;
 		}
-		return core().call<VisualFile | null>("visual.file", {
-			dir: this.#dir,
+		return this.#call<VisualFile | null>("visual.file", {
 			id: named.id,
 			version: Number.isSafeInteger(named.version) ? named.version : null,
 			relative,
@@ -256,18 +216,8 @@ export class VisualStore {
 		return new Response(served.bin.buffer, { headers: { ...headers, "Content-Type": type } });
 	}
 
-	/** `open`: a new visual or a new version of the tab's matching one. */
-	open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
-		const opened = this.#opening.then(() => this.#open(tabId, cwd, input));
-		this.#opening = opened.then(
-			() => {},
-			() => {},
-		);
-		return opened;
-	}
-
-	async #open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
-		await this.#load();
+	/** `open`: a new visual or a new version of the tab's matching one (the core runs opens in the order they come). */
+	async open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
 		if (Boolean(input.target) === Boolean(input.html)) throw new VisualError("Give either target or html");
 		let source:
 			| { kind: "inline" }
@@ -286,30 +236,8 @@ export class VisualStore {
 		} else {
 			source = { kind: "file", raw, path: path.resolve(cwd, raw) };
 		}
-		const { result } = await core()
-			.call<{ item: CatalogItem; added: boolean; evicted: string[] }>(
-				"visual.open",
-				{
-					dir: this.#dir,
-					cwd,
-					label: input.label,
-					visual: input.visual,
-					tab: tabId,
-					input: source,
-				},
-				{ bin },
-			)
-			.catch(error => {
-				this.#loaded = null;
-				throw error;
-			});
-		const { item, added, evicted } = result;
-		const { record, latest: version } = item;
-		this.#items = [
-			item,
-			...this.#items.filter(old => old.record.id !== record.id && !evicted.includes(old.record.id)),
-		];
-		return { record, version, added };
+		const params = { cwd, label: input.label, visual: input.visual, tab: tabId, input: source };
+		return (await this.#call<OpenResult>("visual.open", params, bin)).result;
 	}
 }
 

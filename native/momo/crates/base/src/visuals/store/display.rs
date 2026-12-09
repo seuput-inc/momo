@@ -15,14 +15,7 @@ struct Summary<'a> {
     versions: usize,
 }
 
-#[derive(Serialize)]
-struct Item<'a> {
-    record: Summary<'a>,
-    entry: &'a str,
-    latest: u64,
-    versions: Menu<'a>,
-}
-
+/// The version menu of a visual: none for a web visual (it browses on).
 struct Menu<'a>(&'a [Version]);
 impl Serialize for Menu<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -39,63 +32,72 @@ impl Serialize for Menu<'_> {
     }
 }
 
-fn item(r: &Record) -> Item<'_> {
-    Item {
-        record: Summary {
-            id: &r.id,
-            label: &r.label,
-            kind: r.kind,
-            target: &r.target,
-            cwd: &r.cwd,
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-            versions: r.versions.len(),
-        },
-        entry: &r.entry,
-        latest: r.versions.last().map_or(0, |v| v.version),
-        versions: Menu(if r.kind == Kind::Url {
-            &[]
-        } else {
-            &r.versions
-        }),
+fn summary(r: &Record) -> Summary<'_> {
+    Summary {
+        id: &r.id,
+        label: &r.label,
+        kind: r.kind,
+        target: &r.target,
+        cwd: &r.cwd,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        versions: r.versions.len(),
     }
 }
 
-pub(super) struct History<'a>(pub(super) &'a [Record]);
-impl Serialize for History<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(item))
-    }
+fn latest(r: &Record) -> u64 {
+    r.versions.last().map_or(0, |v| v.version)
 }
 
-/// Just `record` of each catalog item, matching `VisualStore.list()` for `preview:visuals`.
+/// Just the records, `PreviewVisualRecord[]` (`VisualStore.list()`, `preview:visuals`).
 pub(super) struct Summaries<'a>(pub(super) &'a [Record]);
 impl Serialize for Summaries<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(|r| item(r).record))
+        serializer.collect_seq(self.0.iter().map(summary))
     }
 }
 
+/// `VisualStore.show`: the `PreviewVisualView` of `version` (latest when absent or not kept) and the address its page
+/// loads: a web visual's own address, else `omp-visual://v<N>-<id>/<entry>` with every entry segment encoded.
+pub(super) fn shown(r: &Record, version: Option<u64>) -> serde_json::Value {
+    let version = version
+        .filter(|&n| r.versions.iter().any(|v| v.version == n))
+        .unwrap_or_else(|| latest(r));
+    let url = if r.kind == Kind::Url {
+        r.target.clone()
+    } else {
+        let entry: Vec<String> = r
+            .entry
+            .split('/')
+            .map(crate::http::encode_uri_component)
+            .collect();
+        format!("omp-visual://v{version}-{}/{}", r.id, entry.join("/"))
+    };
+    serde_json::json!({
+        "view": {
+            "id": r.id,
+            "label": r.label,
+            "version": version,
+            "versions": Menu(if r.kind == Kind::Url { &[] } else { &r.versions }),
+        },
+        "url": url,
+    })
+}
+
+/// What `visual.open` answers: the record, the version it shows and whether that version is new.
 pub(super) fn opened(
     record: &Record,
     added: bool,
-    evicted: &[Record],
 ) -> Result<crate::server::Reply, crate::server::Fault> {
-    struct Ids<'a>(&'a [Record]);
-    impl Serialize for Ids<'_> {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.collect_seq(self.0.iter().map(|r| &r.id))
-        }
-    }
     #[derive(Serialize)]
     struct Opened<'a> {
-        item: Item<'a>,
+        record: Summary<'a>,
+        version: u64,
         added: bool,
-        evicted: Ids<'a>,
     }
     crate::server::Reply::json(&Opened {
-        item: item(record),
+        record: summary(record),
+        version: latest(record),
         added,
-        evicted: Ids(evicted),
     })
 }

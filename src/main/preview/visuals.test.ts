@@ -36,6 +36,10 @@ const pages = (overrides: Partial<VisualPages> = {}): VisualPages => ({
 	...overrides,
 });
 
+/** What `VisualStore.show` answers, apart. */
+const view = async (from: VisualStore, id: string, version?: number) => (await from.show(id, version))?.view ?? null;
+const url = async (from: VisualStore, id: string, version?: number) => (await from.show(id, version))?.url ?? null;
+
 describe("VisualStore", () => {
 	it("keeps a version per change of a file, serves each version's snapshot and the folder's assets", async () => {
 		const first = await store.open("tab", project, { target: "site/index.html" });
@@ -48,19 +52,19 @@ describe("VisualStore", () => {
 		expect(second).toMatchObject({ version: 2, added: true });
 
 		const id = first.record.id;
-		expect(store.view(id)).toMatchObject({
+		expect(await view(store, id)).toMatchObject({
 			label: "index.html",
 			version: 2,
 			versions: [{ version: 1 }, { version: 2 }],
 		});
-		expect(store.view(id, 1)?.version).toBe(1);
-		const v1 = store.url(id, 1);
+		expect((await view(store, id, 1))?.version).toBe(1);
+		const v1 = await url(store, id, 1);
 		expect(v1).toBe(`omp-visual://v1-${id}/site/index.html`);
 		expect(store.parse(v1 ?? "")).toEqual({ id, version: 1 });
 		const snapshot = await store.resolve(v1 ?? "");
 		expect(snapshot?.type).toBe("text/html");
 		expect(await fs.readFile(snapshot?.file ?? "", "utf8")).toBe("<title>One</title>");
-		expect(await fs.readFile((await store.resolve(store.url(id) ?? ""))?.file ?? "", "utf8")).toBe(
+		expect(await fs.readFile((await store.resolve((await url(store, id)) ?? ""))?.file ?? "", "utf8")).toBe(
 			"<title>Two</title>",
 		);
 		expect(await store.resolve(`omp-visual://v2-${id}/site/assets/app.css`)).toMatchObject({ type: "text/css" });
@@ -80,7 +84,7 @@ describe("VisualStore", () => {
 			const snapshot = path.join(root, "visuals", record.id, "v1.html");
 			await fs.rm(snapshot);
 			await fs.symlink(path.join(root, "outside.css"), snapshot);
-			const missing = await store.serve(store.url(record.id) ?? "");
+			const missing = await store.serve((await url(store, record.id)) ?? "");
 			expect(missing.status).toBe(404);
 			expect(await missing.text()).toBe("Not found");
 			expect(await store.resolve("omp-visual://v1-0000000000000000/site/index.html")).toBeNull();
@@ -147,7 +151,7 @@ describe("VisualStore", () => {
 		expect(moved.record.id).toBe(first.record.id);
 		expect(moved).toMatchObject({ version: 2, added: true });
 		expect(moved.record.target).toBe(await fs.realpath(path.join(project, "site", "two.html")));
-		expect(store.url(first.record.id)).toBe(`omp-visual://v2-${first.record.id}/site/two.html`);
+		expect(await url(store, first.record.id)).toBe(`omp-visual://v2-${first.record.id}/site/two.html`);
 		// Opening the new path again finds the same visual instead of adding a second one.
 		const again = await store.open("tab", project, { target: "site/two.html" });
 		expect(again.record.id).toBe(first.record.id);
@@ -158,7 +162,7 @@ describe("VisualStore", () => {
 		const next = await store.open("tab", project, { target: "https://example.com/b", visual: web.record.id });
 		expect(next.record.id).toBe(web.record.id);
 		expect(next.added).toBe(true);
-		expect(store.url(web.record.id)).toBe("https://example.com/b");
+		expect(await url(store, web.record.id)).toBe("https://example.com/b");
 		expect((await store.open("tab", project, { target: "https://example.com/b" })).record.id).toBe(web.record.id);
 		expect((await store.list()).length).toBe(2);
 	});
@@ -178,12 +182,12 @@ describe("VisualStore", () => {
 		const { record } = await store.open("tab", project, { target });
 		await fs.appendFile(file, "x");
 		await expect(store.open("tab", project, { target })).rejects.toThrow("is larger than 5 MB");
-		const url = store.url(record.id) ?? "";
-		const response = await store.serve(url);
+		const address = (await url(store, record.id)) ?? "";
+		const response = await store.serve(address);
 		expect(response.headers.get("Content-Type")).toBe("image/png");
 		expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
 		await fs.rm(path.join(root, "visuals", record.id, "v1.png"));
-		expect((await store.serve(url)).status).toBe(404);
+		expect((await store.serve(address)).status).toBe(404);
 	});
 
 	it("continues a pre-native history, retaining user labels and bytes across pruning and restart", async () => {
@@ -235,10 +239,10 @@ describe("VisualStore", () => {
 			expect.objectContaining({ id, label, cwd: project, createdAt: 1, versions: 20 }),
 			expect.objectContaining({ id: referenced.record.id, label: "사용자가 연 파일" }),
 		]);
-		expect(reopened.view(id, 1)?.version).toBe(22);
-		expect(reopened.view(id, 3)?.versions[0]).toEqual({ version: 3, createdAt: 3 });
+		expect((await view(reopened, id, 1))?.version).toBe(22);
+		expect((await view(reopened, id, 3))?.versions[0]).toEqual({ version: 3, createdAt: 3 });
 		for (const version of [3, 20, 21, 22]) {
-			const response = await reopened.serve(reopened.url(id, version) ?? "");
+			const response = await reopened.serve((await url(reopened, id, version)) ?? "");
 			expect(await response.text()).toBe(html(version));
 		}
 	});
@@ -250,8 +254,8 @@ describe("VisualStore", () => {
 		expect(inline2.version).toBe(2);
 		expect(await store.resolve(`omp-visual://v2-${inline.record.id}/assets/x.css`)).toBeNull();
 		const web = await store.open("tab", project, { target: "https://example.com/a" });
-		expect(store.url(web.record.id)).toBe("https://example.com/a");
-		expect(store.view(web.record.id)?.versions).toEqual([]);
+		expect(await url(store, web.record.id)).toBe("https://example.com/a");
+		expect((await view(store, web.record.id))?.versions).toEqual([]);
 		await expect(store.open("tab", project, { target: "javascript:alert(1)" })).rejects.toThrow();
 		expect(await store.forTab("tab")).toEqual([inline.record.id, web.record.id]);
 
@@ -261,7 +265,7 @@ describe("VisualStore", () => {
 		const list = await reloaded.list();
 		expect(list.map(entry => entry.label)).toEqual(["example.com", "Chart"]);
 		expect(list[0]).toMatchObject({ kind: "url", versions: 1 });
-		expect(reloaded.view(web.record.id, 999)).toEqual({
+		expect(await view(reloaded, web.record.id, 999)).toEqual({
 			id: web.record.id,
 			label: "example.com",
 			version: 1,
