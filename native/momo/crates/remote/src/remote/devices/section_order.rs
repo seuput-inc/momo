@@ -12,7 +12,7 @@
 //!   (`sidebar.deviceOrder.exchange` with this computer's rows → the host's merged rows, merged here). The computer
 //!   the change came from is skipped.
 //! - **Exchanged on the links themselves.** A host link coming up, or its host saying its order changed, exchanges
-//!   ([`exchanger`], held by the link's client). A device's exchange on this computer's host never reaches main
+//!   ([`Devices::exchange_order`], started by the link's client). A device's exchange on this computer's host never reaches main
 //!   (the link's router, `routes.rs`, calls [`Devices::serve_exchange`]): its device must still be a pinned peer whose node main's policy does not block and whose login
 //!   the allowed list names (any login while the list is unset), checked before and after the merge
 //!   (`remote_blocked` otherwise).
@@ -173,8 +173,9 @@ impl Devices {
                 .is_some_and(|held| Arc::ptr_eq(held, client))
     }
 
-    /// Exchanges ranks with host `host` and merges its answer; a change is spread to the others.
-    fn exchange_order(self: Arc<Self>, host: String) -> BoxFuture<'static, ()> {
+    /// Exchanges ranks with host `host` and merges its answer; a change is spread to the others. A host link's client
+    /// starts one as it comes up and when its host says its order changed ([`CHANGED`]).
+    pub(super) fn exchange_order(self: Arc<Self>, host: String) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             let Some(client) = self.inner().clients.get(&host).cloned() else {
                 return;
@@ -200,19 +201,6 @@ impl Devices {
             }
         })
     }
-}
-
-/// What a host link's client calls as it comes up or hears [`CHANGED`]: an exchange with that host.
-pub type Exchanger = Arc<dyn Fn(&str) + Send + Sync>;
-
-/// The exchanger of `devices`' clients.
-pub(super) fn exchanger(devices: &Arc<Devices>) -> Exchanger {
-    let devices = Arc::downgrade(devices);
-    Arc::new(move |host: &str| {
-        if let Some(devices) = devices.upgrade() {
-            tokio::spawn(devices.exchange_order(host.to_owned()));
-        }
-    })
 }
 
 #[derive(Deserialize)]

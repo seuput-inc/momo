@@ -416,8 +416,6 @@ export const RemoteOpenedReply = z.object({ tabs: z.array(z.unknown()) });
 export const MOBILE_WEB_LINK_EVENT = "host.mobileWeb.changed";
 export const MOBILE_WEB_LINK_METHOD = "host.mobileWeb.link";
 export const MobileWebLinkReply = z.object({ url: z.string().url().startsWith("https://").nullable() });
-/** This computer's device name changed (data: `{name}`); sent to every connected device. */
-export const HOST_NAME_EVENT = "host.name";
 /**
  * An Autopilot run of the host stopped, ended or released (data: {@link AutopilotNoticeEvent}): sent to the device that
  * started it and to every device with a tab on the run's session, so its person hears of it like of the host's own.
@@ -431,11 +429,10 @@ export const AutopilotNoticeEvent = z.object({
 	sessionPath: z.string().max(4096).optional(),
 });
 export type AutopilotNoticeEvent = z.infer<typeof AutopilotNoticeEvent>;
-/** The host asks this connected device to rename itself (data: `{name}`). */
-export const DEVICE_RENAME_EVENT = "device.rename";
 /*
- * A device names itself (`peer.name`, `{name}`) or renames its host (`host.rename`, `{name}`) on the link: both are
- * sent and answered by the cores (`devices/naming.rs`, `devices/routes.rs`), never by main.
+ * A device names itself (`peer.name`, `{name}`) or renames its host (`host.rename`, `{name}`) on the link, and a host
+ * tells its devices its new name (event `host.name`, `{name}`) or asks one to rename itself (event `device.rename`,
+ * `{name}`): all four are sent and read by the cores (`devices/naming.rs`, `routes.rs`, `client.rs`), never by main.
  */
 export const MAX_DEVICE_NAME = 64;
 /** Git the host runs for an agent of the device on the host's own checkouts (`host.git.*` above). */
@@ -456,7 +453,6 @@ export const WorktreeCreateReply = z
 	.passthrough();
 /** A device name on the link: trimmed, 1–64 characters. */
 export const DeviceNameSchema = z.string().trim().min(1).max(MAX_DEVICE_NAME);
-export const NameParams = z.object({ name: DeviceNameSchema });
 
 /** Memory sync (the core's `memsync`, ai-memory/sync.ts): the device drives both directions over its link to the host. */
 export const MEMORY_METHODS = {
