@@ -686,12 +686,12 @@ fn restart(asker: &str) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     log::log("relaunch.stored", json!({"args": args, "asker": asker}));
     *runtime().relaunch.lock().expect("relaunch") = Some(args);
-    // Node logs who asked and freezes its state before the chain's first step reaches it on the same stream.
-    crate::native_sink::emit(
-        "app.quitAsked",
-        json!({"asker": asker, "ask": {"relaunch": true}, "approved": true}),
+    // Logged with its asker; the chain's step tells Node, which freezes its state before its listeners run.
+    quit_chain::asked(
+        asker,
+        &json!({"relaunch": true}),
+        quit_chain::Admission::Approved,
     );
-    quit_chain::admit(&runtime().quit, quit_chain::Admission::Approved);
 }
 
 #[cfg(test)]

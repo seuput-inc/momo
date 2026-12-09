@@ -10,7 +10,7 @@ import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
 import type { WatchdogSignal } from "../../hang-watchdog";
 import type { AdmitNotification } from "../../notify-triage";
-import { exitReport, type QuitAsk, type QuitAsker } from "../../quit-log";
+import { exitReport } from "../../quit-log";
 import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from "../../runtime-log-core";
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
@@ -57,16 +57,9 @@ export function onPairedPagePush(
 }
 
 /**
- * Who asked for a quit the shell starts (a restart dialog's approved one, the app menu's or the tray's ask). The lines
- * about a window's page (`window.log`) and the stuck-page notice and restart dialogs' text (`window.notice`) are the
- * shell's own (native_sink.rs); it writes the lines with the window's cwd main tells it (`publishWindowCwd`).
+ * The lines about a window's page (`window.log`) and the stuck-page notice and restart dialogs' text (`window.notice`)
+ * are the shell's own (native_sink.rs); it writes the lines with the window's cwd main tells it (`publishWindowCwd`).
  */
-export function serveQuitAsks(quitAsked: (asker: QuitAsker, ask: QuitAsk, approved: boolean) => void): void {
-	client.on("app.quitAsked", ({ asker, ask, approved }: { asker: QuitAsker; ask: QuitAsk; approved: boolean }) =>
-		quitAsked(asker, ask, approved),
-	);
-}
-
 /** The folder window `wcId` works in, which the shell's `gui-runtime.jsonl` lines about its page carry: at its start and each change. */
 export function publishWindowCwd(wcId: number, cwd: string): void {
 	void client.event("window.cwd", { wcId, cwd });

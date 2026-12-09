@@ -478,6 +478,16 @@ fn native_window_log(data: Value, _bin: Option<&[u8]>) -> EventRoute {
     EventRoute::Handled
 }
 
+/// A `gui-runtime.jsonl` line of the shell's own (`quit_chain`'s asker), with main's context: sent on the caller's
+/// thread, so it is written before anything the caller sends Node after it; its answer is waited for off it and only
+/// logged.
+pub(crate) fn write_runtime_line(report: Value) {
+    let written = write_runtime_log(runtime_log_context(), report);
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+}
+
 /// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
 /// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
 fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
@@ -2106,12 +2116,6 @@ mod node_owned {
             "web-contents.ts: the WebContents' window-open handler",
         ),
         (
-            "app.quitAsked",
-            Event,
-            All,
-            "app-quit.ts: who asked for the quit (approveQuit/logQuitAsked)",
-        ),
-        (
             "ipc.send",
             Event,
             All,
@@ -2312,7 +2316,7 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 14);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 13);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
