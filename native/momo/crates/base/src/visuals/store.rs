@@ -569,12 +569,11 @@ fn remove_if_exists(result: std::io::Result<()>, path: &Path) -> Result<(), Faul
     }
 }
 
-/// An `omp-visual:` request as the visual session got it: `url` its address, `bytes` whether to answer the body too.
+/// An `omp-visual:` request as the visual session got it: `url` its address.
 #[derive(Deserialize)]
 struct FileQuery {
     dir: PathBuf,
     url: String,
-    bytes: bool,
 }
 
 async fn file(p: FileQuery) -> Result<Reply, Fault> {
@@ -618,7 +617,7 @@ async fn file(p: FileQuery) -> Result<Reply, Fault> {
         }
         None => None,
     };
-    super::file(selected, p.bytes).await
+    super::file(selected).await
 }
 
 pub fn register(registry: &mut Registry) {
