@@ -62,14 +62,13 @@ export type WindowNotice = "hang" | "resources" | "crash";
 
 /**
  * The shell's app windows: a `gui-runtime.jsonl` line about a window's page, the stuck-page notice or a restart
- * dialog's text, who asked for a quit the shell starts (a restart dialog's approved one, the app menu's or the tray's
- * ask), and the window geometry file waiting for disk space.
+ * dialog's text, and who asked for a quit the shell starts (a restart dialog's approved one, the app menu's or the
+ * tray's ask). The window geometry file's disk-full notice comes from the core, which writes it (`core-saves.ts`).
  */
 export function serveWindows(windows: {
 	log(wcId: number, entry: RuntimeLogReport): void;
 	notice(kind: WindowNotice, reason?: string): unknown;
 	quitAsked(asker: QuitAsker, ask: QuitAsk, approved: boolean): void;
-	saves(file: string, waiting: boolean): void;
 }): void {
 	client.on("window.log", ({ wcId, entry }: { wcId: number; entry: RuntimeLogReport }) => windows.log(wcId, entry));
 	client.handle("window.notice", ({ kind, reason }: { kind: WindowNotice; reason?: string | null }) =>
@@ -78,8 +77,6 @@ export function serveWindows(windows: {
 	client.on("app.quitAsked", ({ asker, ask, approved }: { asker: QuitAsker; ask: QuitAsk; approved: boolean }) =>
 		windows.quitAsked(asker, ask, approved),
 	);
-	client.on("store.saveFailed", ({ file }: { file: string }) => windows.saves(file, true));
-	client.on("store.saved", ({ file }: { file: string }) => windows.saves(file, false));
 }
 
 /**
@@ -125,17 +122,12 @@ export function serveTray(tray: {
 
 /**
  * Settings › General › Window's close-to-tray prefs as stored, which the shell's last-window close reads
- * (`tauri-shell/src/last_close.rs`): pushed now (`app.closeToTray`) and on every call of the returned function, never
- * asked for on a close. The shell's one-time tray notice is recorded through `noticeShown`.
+ * (`tauri-shell/src/last_close.rs`): the shell reads them from the core when its core connection opens (`prefs.read`),
+ * and each call of the returned function pushes a change (`app.closeToTray`), so a close never asks. The shell stores
+ * its one-time tray notice through the core itself (`prefs.update`).
  */
-export function serveCloseToTray(prefs: {
-	read(): { closeToTray: unknown; noticeShown: unknown };
-	noticeShown(): void;
-}): () => void {
-	client.on("app.closeToTrayNoticeShown", () => prefs.noticeShown());
-	const publish = (): void => void client.event("app.closeToTray", prefs.read());
-	publish();
-	return publish;
+export function serveCloseToTray(read: () => { closeToTray: unknown; noticeShown: unknown }): () => void {
+	return (): void => void client.event("app.closeToTray", read());
 }
 
 export const diagnosticBundleFileName: DiagnosticBundleDeps["fileName"] = params =>

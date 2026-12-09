@@ -57,6 +57,7 @@ pub fn registry() -> Registry {
     crate::omp::register(&mut registry);
     crate::pool::register(&mut registry);
     crate::prefs::register(&mut registry);
+    crate::prefs_read::register(&mut registry);
     crate::profiles::ipc::register(&mut registry);
     crate::procs::register(&mut registry);
     crate::vms::ipc::register(&mut registry);

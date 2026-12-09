@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { BrowserWindow, Menu, Notification, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
 import { approveQuit, logQuitAsked, quitRisk } from "./app-quit";
-import { diskFull } from "./disk-full";
 import { editableContextMenuTemplate } from "./editable-context-menu";
 import { editLabels, getMainLanguage, mainT } from "./i18n";
 import { runtimeLogPath, writeRuntimeLog } from "./runtime-log";
@@ -64,7 +63,6 @@ export class WindowManager {
 			log: (wcId, entry) => writeRuntimeLog(entry, { windowId: wcId, cwd: this.#records.get(wcId)?.cwd }),
 			notice: (kind, reason) => this.#notice(kind, reason),
 			quitAsked: (asker, ask, approved) => (approved ? approveQuit(asker, ask) : logQuitAsked(asker, ask)),
-			saves: (file, waiting) => (waiting ? diskFull.report(file) : diskFull.clear(file)),
 		});
 	}
 
