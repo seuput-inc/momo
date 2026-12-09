@@ -78,8 +78,6 @@ import {
 	BOTS_EVENT,
 	BOTS_ROOM_EVENT,
 	BotsRoomPostSchema,
-	DEVICE_RENAME_EVENT,
-	HOST_NAME_EVENT,
 	ITEMS_CHANGE_METHOD,
 	ITEMS_V2_CHANGED,
 	ITEMS_V2_METHOD,
@@ -92,7 +90,6 @@ import {
 	MODEL_WAIT_EVENT,
 	MODELS_CHANGED_EVENT,
 	MobileWebLinkReply,
-	NameParams,
 	OMP_UPDATE_EVENT,
 	OmpUpdateStateSchema,
 	PORT_TUNNEL_EVENT,
@@ -424,11 +421,6 @@ export class RemoteDevices {
 	/** The core's devices instance once open (`remote.devices.*` takes it as `devices`). */
 	async coreInstance(): Promise<number> {
 		return (await this.#sharing).opened();
-	}
-
-	/** A host this computer uses renamed it (`device.rename`): the core stores and announces the name. */
-	async #renameSelf(name: string): Promise<void> {
-		await (await this.#sharing).setName(name);
 	}
 
 	/** This computer's Momo device id (what the computers it shares with know it by). */
@@ -1243,20 +1235,6 @@ export class RemoteDevices {
 			if (event === AUTOPILOT_NOTICE_EVENT) {
 				const notice = AutopilotNoticeEvent.safeParse(data);
 				if (notice.success) for (const listener of this.#autopilotNotices) listener(deviceId, notice.data);
-				return;
-			}
-			if (event === HOST_NAME_EVENT || event === DEVICE_RENAME_EVENT) {
-				const named = NameParams.safeParse(data);
-				if (!named.success) return;
-				if (event === DEVICE_RENAME_EVENT) {
-					console.info(`[remote] ${client.host.name} renamed this computer to "${named.data.name}"`);
-					this.#renameSelf(named.data.name).catch(error =>
-						console.warn("[remote] could not rename this computer", error),
-					);
-					return;
-				}
-				client.hostRenamed(named.data.name);
-				this.#broadcastState();
 				return;
 			}
 			if (event === PREVIEW_RELAY_EVENT) {

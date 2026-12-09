@@ -1462,7 +1462,7 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
         liveness: params.liveness.unwrap_or_default(),
         store,
         addresses,
-        exchange: devices.as_ref().map(section_order::exchanger),
+        devices: devices.as_ref().map(Arc::downgrade),
     });
     CLIENTS.relock().insert(client.id, Arc::clone(&client));
     if let Some(devices) = devices {
@@ -1482,7 +1482,6 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
 struct ClientPush {
     client: u64,
     trigger: Option<String>,
-    name: Option<String>,
 }
 
 fn on_client(push: &PushCall, act: impl FnOnce(&Arc<Client>, &ClientPush)) {
@@ -1577,13 +1576,6 @@ pub fn register(registry: &mut Registry) {
         });
     });
     registry.add_push("remote.client.close", client_close);
-    registry.add_push("remote.client.hostRenamed", |push| {
-        on_client(&push, |client, params| {
-            if let Some(name) = &params.name {
-                client.host_renamed(name);
-            }
-        });
-    });
 }
 
 #[cfg(test)]
