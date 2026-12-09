@@ -73,24 +73,16 @@ export function publishWindowCwd(wcId: number, cwd: string): void {
 }
 
 /**
- * The windows the shell's entry points ask for (`tauri-shell/src/entry.rs`): a new window, or the one showing a folder.
- * `from` is the window New Window was chosen over (the app menu). `session.ready` tells the shell the startup windows
+ * The windows the shell's entry points ask for (`tauri-shell/src/entry.rs`): a new one, at `cwd` (a folder no window is
+ * on, New Window in its window's project) or, with none, the saved layout. The shell matches a folder to the window
+ * already on it itself, from the cwds `publishWindowCwd` tells it. `session.ready` tells the shell the startup windows
  * exist, so the links and folders it held run now, and its tray appears.
  */
-export function serveSessions(sessions: {
-	spawnWindow(cwd?: string, from?: number): Promise<number | null>;
-	openPath(path: string): Promise<{ focus: number } | { spawned: number } | null>;
-}): void {
-	client.handle("session.spawnWindow", async ({ cwd, from }: { cwd?: unknown; from?: unknown }) => {
-		const win = await sessions.spawnWindow(
-			typeof cwd === "string" ? cwd : undefined,
-			typeof from === "number" ? from : undefined,
-		);
+export function serveSessions(sessions: { spawnWindow(cwd?: string): Promise<number | null> }): void {
+	client.handle("session.spawnWindow", async ({ cwd }: { cwd?: unknown }) => {
+		const win = await sessions.spawnWindow(typeof cwd === "string" ? cwd : undefined);
 		return win === null ? null : { win };
 	});
-	client.handle("session.openPath", ({ path }: { path?: unknown }) =>
-		typeof path === "string" ? sessions.openPath(path) : null,
-	);
 	void client.event("session.ready");
 }
 
