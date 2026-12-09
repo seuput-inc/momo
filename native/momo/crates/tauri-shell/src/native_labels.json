@@ -406,5 +406,17 @@
 	"restart.now": {
 		"en": "Restart now",
 		"ko": "지금 재시작"
+	},
+	"restart.title": {
+		"en": "Restart to finish updating",
+		"ko": "업데이트를 마치려면 재시작하세요"
+	},
+	"restart.body": {
+		"en": "Momo's installed files were replaced while it was running, so this window can no longer load them reliably. Still working: {working} of {total} session{totalPlural}.",
+		"ko": "Momo 실행 중에 설치 파일이 교체되어 이 창에서 더 이상 안정적으로 불러올 수 없어요. 세션 {total}개 중 {working}개가 아직 실행 중이에요."
+	},
+	"restart.later": {
+		"en": "Later",
+		"ko": "나중에"
 	}
 }
