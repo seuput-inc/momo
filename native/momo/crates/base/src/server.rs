@@ -213,6 +213,14 @@ impl Reply {
 pub type Answer = Pin<Box<dyn Future<Output = Result<Reply, Fault>> + Send>>;
 pub type Handler = fn(Call) -> Answer;
 
+/// Adds a method whose handler is an async block over its call: `handle!(registry, "x.y", |call| async move { … })`.
+#[macro_export]
+macro_rules! handle {
+    ($registry:expr, $name:expr, |$call:pat_param| $body:expr $(,)?) => {
+        $registry.add($name, |$call| ::std::boxed::Box::pin($body))
+    };
+}
+
 /// The answer of a handler whose work was done in the handler's own call, which the read loop makes as the line is
 /// read. A handler written as `Box::pin(async move { … })` starts only when its task is first polled, and two such
 /// tasks start in either order: a call whose effect a later call of the same caller reads (a tab's busy edge, then

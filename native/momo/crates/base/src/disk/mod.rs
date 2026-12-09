@@ -35,6 +35,7 @@ mod temp_sweep;
 pub mod tree;
 mod usage;
 
+use crate::handle;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -143,93 +144,75 @@ pub fn register(registry: &mut Registry) {
         Box::pin(history_usage::handle(call))
     });
     saved_records::register(registry);
-    registry.add("disk.sizesOpen", |call| {
-        Box::pin(async move {
-            let OpenParams { file, now } = call.params()?;
-            let (reading, reused) =
-                blocking(move || sizes::open(std::path::Path::new(&file), now)).await?;
-            Reply::json(&Opened { reading, reused })
-        })
+    handle!(registry, "disk.sizesOpen", |call| async move {
+        let OpenParams { file, now } = call.params()?;
+        let (reading, reused) =
+            blocking(move || sizes::open(std::path::Path::new(&file), now)).await?;
+        Reply::json(&Opened { reading, reused })
     });
-    registry.add("disk.sizesBytes", |call| {
-        Box::pin(async move {
-            let BytesParams {
-                reading,
-                path,
-                reuse,
-            } = call.params()?;
-            let scope = call.scope;
-            let walked = blocking(move || sizes::bytes(reading, &path, reuse, &scope)).await??;
-            Reply::json(&walked)
-        })
+    handle!(registry, "disk.sizesBytes", |call| async move {
+        let BytesParams {
+            reading,
+            path,
+            reuse,
+        } = call.params()?;
+        let scope = call.scope;
+        let walked = blocking(move || sizes::bytes(reading, &path, reuse, &scope)).await??;
+        Reply::json(&walked)
     });
-    registry.add("disk.sizesSave", |call| {
-        Box::pin(async move {
-            let SaveSizesParams { reading, now } = call.params()?;
-            let scope = call.scope;
-            blocking(move || sizes::save(reading, now, &scope)).await??;
-            Reply::json(&())
-        })
+    handle!(registry, "disk.sizesSave", |call| async move {
+        let SaveSizesParams { reading, now } = call.params()?;
+        let scope = call.scope;
+        blocking(move || sizes::save(reading, now, &scope)).await??;
+        Reply::json(&())
     });
     registry.add("disk.processFolders", |call| {
         Box::pin(async move { Reply::json(&facts::process_folders(&call.scope).await?) })
     });
-    registry.add("disk.worktreeFiles", |call| {
-        Box::pin(async move {
-            let WorktreeParams { git, worktree } = call.params()?;
-            let git = Git::new(git, call.scope);
-            Reply::json(&facts::files(&git, &worktree).await?)
-        })
+    handle!(registry, "disk.worktreeFiles", |call| async move {
+        let WorktreeParams { git, worktree } = call.params()?;
+        let git = Git::new(git, call.scope);
+        Reply::json(&facts::files(&git, &worktree).await?)
     });
-    registry.add("disk.inProgress", |call| {
-        Box::pin(async move {
-            let WorktreeParams { git, worktree } = call.params()?;
-            let git = Git::new(git, call.scope);
-            Reply::json(&facts::in_progress(&git, &worktree).await?)
-        })
+    handle!(registry, "disk.inProgress", |call| async move {
+        let WorktreeParams { git, worktree } = call.params()?;
+        let git = Git::new(git, call.scope);
+        Reply::json(&facts::in_progress(&git, &worktree).await?)
     });
-    registry.add("disk.head", |call| {
-        Box::pin(async move {
-            let WorktreeParams { git, worktree } = call.params()?;
-            let git = Git::new(git, call.scope);
-            Reply::json(&facts::head(&git, &worktree).await?)
-        })
+    handle!(registry, "disk.head", |call| async move {
+        let WorktreeParams { git, worktree } = call.params()?;
+        let git = Git::new(git, call.scope);
+        Reply::json(&facts::head(&git, &worktree).await?)
     });
-    registry.add("disk.lastActivity", |call| {
-        Box::pin(async move {
-            let ActivityParams {
-                git,
-                worktree,
-                activity,
-            } = call.params()?;
-            let scope = call.scope.clone();
-            let git = Git::new(git, call.scope);
-            Reply::json(&facts::last_activity(&git, &worktree, activity, &scope).await?)
-        })
+    handle!(registry, "disk.lastActivity", |call| async move {
+        let ActivityParams {
+            git,
+            worktree,
+            activity,
+        } = call.params()?;
+        let scope = call.scope.clone();
+        let git = Git::new(git, call.scope);
+        Reply::json(&facts::last_activity(&git, &worktree, activity, &scope).await?)
     });
-    registry.add("disk.dropArtifacts", |call| {
-        Box::pin(async move {
-            let DropParams { worktree, entries } = call.params()?;
-            let scope = call.scope;
-            Reply::json(&blocking(move || saved::drop_entries(&worktree, entries, &scope)).await??)
-        })
+    handle!(registry, "disk.dropArtifacts", |call| async move {
+        let DropParams { worktree, entries } = call.params()?;
+        let scope = call.scope;
+        Reply::json(&blocking(move || saved::drop_entries(&worktree, entries, &scope)).await??)
     });
-    registry.add("disk.pruneCheckInputs", |call| {
-        Box::pin(async move {
-            let scope = call.scope;
-            let bytes = blocking(move || {
-                tree::live(&scope)?;
-                let bytes = momo_checks::check::prune_idle_inputs(
-                    &momo_checks::check::checks_dir(),
-                    crate::clock::now_ms(),
-                    || scope.cancelled(),
-                );
-                tree::live(&scope)?;
-                Ok::<_, crate::server::Fault>(bytes)
-            })
-            .await??;
-            Reply::json(&bytes)
+    handle!(registry, "disk.pruneCheckInputs", |call| async move {
+        let scope = call.scope;
+        let bytes = blocking(move || {
+            tree::live(&scope)?;
+            let bytes = momo_checks::check::prune_idle_inputs(
+                &momo_checks::check::checks_dir(),
+                crate::clock::now_ms(),
+                || scope.cancelled(),
+            );
+            tree::live(&scope)?;
+            Ok::<_, crate::server::Fault>(bytes)
         })
+        .await??;
+        Reply::json(&bytes)
     });
     registry.add("disk.locateCaches", |call| {
         Box::pin(cache_policy::locate(call))
@@ -240,65 +223,53 @@ pub fn register(registry: &mut Registry) {
     registry.add("disk.clearCache", |call| {
         Box::pin(cache_policy::clear(call))
     });
-    registry.add("disk.scratchTags", |call| {
-        Box::pin(async move {
-            let ScratchRoot { root } = call.params()?;
-            let scope = call.scope;
-            Reply::json(&blocking(move || scratch::tags(&root, &scope)).await??)
-        })
+    handle!(registry, "disk.scratchTags", |call| async move {
+        let ScratchRoot { root } = call.params()?;
+        let scope = call.scope;
+        Reply::json(&blocking(move || scratch::tags(&root, &scope)).await??)
     });
-    registry.add("disk.scratchSessions", |call| {
-        Box::pin(async move {
-            let ScratchSessions { candidates, idle } = call.params()?;
-            let scope = call.scope;
-            blocking(move || Reply::json(&scratch::sessions(candidates.as_deref(), idle, &scope)?))
-                .await?
-        })
+    handle!(registry, "disk.scratchSessions", |call| async move {
+        let ScratchSessions { candidates, idle } = call.params()?;
+        let scope = call.scope;
+        blocking(move || Reply::json(&scratch::sessions(candidates.as_deref(), idle, &scope)?))
+            .await?
     });
-    registry.add("disk.scratchIdle", |call| {
-        Box::pin(async move {
-            let ScratchIdle {
-                dir,
-                known,
-                now,
-                days,
-            } = call.params()?;
-            let scope = call.scope;
-            Reply::json(&blocking(move || scratch::idle(&dir, known, now, days, &scope)).await??)
-        })
+    handle!(registry, "disk.scratchIdle", |call| async move {
+        let ScratchIdle {
+            dir,
+            known,
+            now,
+            days,
+        } = call.params()?;
+        let scope = call.scope;
+        Reply::json(&blocking(move || scratch::idle(&dir, known, now, days, &scope)).await??)
     });
-    registry.add("disk.scratchSweep", |call| {
-        Box::pin(async move {
-            let ScratchParams {
-                dir,
-                sessions,
-                running,
-            } = call.params()?;
-            scratch::check_processes(running)?;
-            let scope = call.scope;
-            Reply::json(&blocking(move || scratch::sweep(&dir, &sessions, &scope)).await??)
-        })
+    handle!(registry, "disk.scratchSweep", |call| async move {
+        let ScratchParams {
+            dir,
+            sessions,
+            running,
+        } = call.params()?;
+        scratch::check_processes(running)?;
+        let scope = call.scope;
+        Reply::json(&blocking(move || scratch::sweep(&dir, &sessions, &scope)).await??)
     });
-    registry.add("disk.restoreCheckout", |call| {
-        Box::pin(async move {
-            let CheckoutParams { git, record } = call.params()?;
-            let git = Git::new(git, call.scope);
-            Reply::json(&saved::checkout(&git, record).await?)
-        })
+    handle!(registry, "disk.restoreCheckout", |call| async move {
+        let CheckoutParams { git, record } = call.params()?;
+        let git = Git::new(git, call.scope);
+        Reply::json(&saved::checkout(&git, record).await?)
     });
-    registry.add("disk.carePort", |call| {
-        Box::pin(async move {
-            let CarePortParams { port } = call.params()?;
-            let opened = Port::open(&call.events, port, Value::Null)?;
-            if let Some(prev) = CARE_PORT
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .replace(opened)
-            {
-                prev.close();
-            }
-            Reply::json(&())
-        })
+    handle!(registry, "disk.carePort", |call| async move {
+        let CarePortParams { port } = call.params()?;
+        let opened = Port::open(&call.events, port, Value::Null)?;
+        if let Some(prev) = CARE_PORT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(opened)
+        {
+            prev.close();
+        }
+        Reply::json(&())
     });
 }
 

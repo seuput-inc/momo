@@ -201,13 +201,7 @@ fn trusted(store: &Path, root: &str, digest: &str) -> bool {
         .is_some_and(|entry| entry.digest == digest)
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| {
-            u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+use crate::clock::wall_ms as now_ms;
 
 fn record_trust(store: &Path, root: &str, digest: &str) -> Result<(), Fault> {
     let _guard = TRUST

@@ -24,6 +24,7 @@ mod live;
 mod rules;
 mod store;
 
+use momo_base::handle;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
@@ -85,15 +86,13 @@ pub fn register(registry: &mut Registry) {
     registry.add("ssh.loadKeys", |call| Box::pin(load_keys(call)));
     registry.add("ssh.forgetHostKey", |call| Box::pin(forget_host_key(call)));
     registry.add("ssh.terminal", |call| Box::pin(terminal(call)));
-    registry.add("ssh.toolsPort", |call| {
-        Box::pin(async move {
-            let ToolsPortParams { port } = params(&call)?;
-            let opened = Port::open(&call.events, port, serde_json::Value::Null)?;
-            if let Some(prev) = locked(&TOOLS_PORT).replace(opened) {
-                prev.close();
-            }
-            Reply::json(&Done {})
-        })
+    handle!(registry, "ssh.toolsPort", |call| async move {
+        let ToolsPortParams { port } = params(&call)?;
+        let opened = Port::open(&call.events, port, serde_json::Value::Null)?;
+        if let Some(prev) = locked(&TOOLS_PORT).replace(opened) {
+            prev.close();
+        }
+        Reply::json(&Done {})
     });
 }
 
