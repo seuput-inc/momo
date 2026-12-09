@@ -352,10 +352,6 @@ const OWNED: &[Owned] = &[
         handler: crate::draft_pictures::ipc_remove,
     },
     Owned {
-        channel: "editor:open-external",
-        handler: crate::procs::ipc::ipc_editor_open_external,
-    },
-    Owned {
         channel: "extension-ui:open",
         handler: rpc::ipc_extension_ui_open,
     },

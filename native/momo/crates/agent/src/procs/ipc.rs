@@ -1,5 +1,5 @@
-//! Direct core IPC handlers for all host system, editor, app-quit/remove, and resources channels
-//! (13 channels, H(c), routed `tauri-shell -> momo-core`).
+//! Direct core IPC handlers for all host system, app-quit/remove, and resources channels
+//! (12 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -29,10 +29,6 @@ pub fn ipc_app_quit(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("removeFromComputer", ctx, args)
-}
-
-pub fn ipc_editor_open_external(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openExternalEditor", ctx, args)
 }
 
 pub fn ipc_system_info(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -105,7 +101,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_system_editor_and_app_remove_channels_over_port() {
+    async fn forwards_system_and_app_remove_channels_over_port() {
         let _guard = crate::TEST_LOCK.lock().await;
         PORT.replace(None);
 
@@ -148,27 +144,6 @@ mod tests {
             Ok(r#"{"ok":true}"#),
         );
         assert_eq!(remove.await.unwrap().unwrap(), Some(json!({"ok": true})));
-
-        let editor = tokio::spawn(ipc_editor_open_external(
-            ctx(Some(1), None),
-            vec![json!({"content": "hello"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "openExternalEditor");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"content": "hello"}])
-        );
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true,"unavailable":false,"text":"hello!"}"#),
-        );
-        assert_eq!(
-            editor.await.unwrap().unwrap(),
-            Some(json!({"ok": true, "unavailable": false, "text": "hello!"}))
-        );
 
         let quit = tokio::spawn(ipc_app_quit(ctx(Some(-1), Some("conn-q")), vec![]));
         let frame = frames.recv().await.unwrap();
