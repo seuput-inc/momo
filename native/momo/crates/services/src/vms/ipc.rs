@@ -1,6 +1,7 @@
 //! `vms:command` (H(c), routed `tauri-shell -> momo-core`): the Settings page's local VM recipes and the VMs they
-//! own, served from the files and the runner in `mod.rs`. Every change is pushed to main through `vms.ipcPort`
-//! (`vmsChanged`), which tells every desktop window, so no window acts on a list it read before.
+//! own, served from the files and the runner in `mod.rs`. Every change is pushed as `vms:changed` to every desktop
+//! window through the shell (`momo_base::ipc::pages`; was main's `vms.ipcPort` `vmsChanged`), so no window acts on a
+//! list it read before.
 //!
 //! Only this computer's own windows may call it: a paired page's connection, a paired device and a caller main acts
 //! for (an agent's `momo_app`, `nativeWindow: false`) are refused here as well as by the page policy (`mode:
@@ -15,19 +16,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{RecipeInput, Vms, VmsState, refusal};
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Caller, Handled, IpcContext};
-use crate::server::{Fault, Registry};
+use crate::server::Fault;
 
-static PORT: IpcPort = IpcPort::new("vms_unavailable", "The VM service is not connected");
+/// `VMS_CHANGED` (`src/shared/ephemeral-vms.ts`).
+const VMS_CHANGED: &str = "vms:changed";
 
 /// One service per `<userData>`: its ledger and its operations in flight.
 static SERVICES: LazyLock<Mutex<HashMap<PathBuf, Arc<Vms>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn register(registry: &mut Registry) {
-    registry.add("vms.ipcPort", |call| PORT.open_call(call));
-}
 
 /// The service of `user_data`, opened (and its ledger reconciled) on first use.
 fn service(user_data: &Path) -> Result<Arc<Vms>, Fault> {
@@ -35,38 +32,14 @@ fn service(user_data: &Path) -> Result<Arc<Vms>, Fault> {
     if let Some(vms) = services.get(user_data) {
         return Ok(Arc::clone(vms));
     }
-    let runtime = tokio::runtime::Handle::try_current().ok();
-    let vms = Vms::open(
-        Vms::dir_of(user_data),
-        Box::new(move |state: &VmsState| tell(runtime.as_ref(), state)),
-    )?;
+    let vms = Vms::open(Vms::dir_of(user_data), Box::new(tell))?;
     services.insert(user_data.to_owned(), Arc::clone(&vms));
     Ok(vms)
 }
 
-/// Tells main, which tells every desktop window; a main not yet connected reads the state when a page asks.
-fn tell(runtime: Option<&tokio::runtime::Handle>, state: &VmsState) {
-    let Some(runtime) = runtime else { return };
-    if !PORT.is_connected() {
-        return;
-    }
-    let state = json!(state);
-    runtime.spawn(async move {
-        let ctx = IpcContext {
-            caller: Caller {
-                key: "core".to_owned(),
-                window: None,
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-        if let Err(fault) = PORT.ask_value("vmsChanged", ctx, vec![state]).await {
-            eprintln!("momo-core: vms changed, main not told: {}", fault.message);
-        }
-    });
+/// Tells every desktop window; with no shell connected, a page reads the state when it asks.
+fn tell(state: &VmsState) {
+    crate::ipc::pages::broadcast(VMS_CHANGED, json!(state));
 }
 
 /// When the core starts (`ipc.start` names `<userData>`): what a previous run left in flight is resolved now, not at

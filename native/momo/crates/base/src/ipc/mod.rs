@@ -1,6 +1,7 @@
 //! The types of the core's IPC channels (the channel table and its lanes are `momo-core`'s `ipc`): who called, what
-//! a handler receives and answers, and a port a channel forwards over.
+//! a handler receives and answers, a port a channel forwards over, and the pushes to every desktop window (`pages`).
 
+pub mod pages;
 pub mod port;
 
 use std::path::PathBuf;
