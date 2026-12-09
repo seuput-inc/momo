@@ -1,11 +1,16 @@
-//! What a host announces to its devices that main only passes on, checked by the link's client (was `RemoteDevices`'
+//! What a host announces to its devices, checked by the link's client before main acts on it (was `RemoteDevices`'
 //! event branches and `#readSummaries` in `src/main/remote/devices.ts`, with `ModelWaitCountsSchema`,
-//! `VersionedSummariesSchema` and `SummaryDeltaSchema`): the sessions waiting on each of its providers
-//! (`host.modelWait.changed`), a change of its sessions' links (`host.sessionLinks.changed`) and of its models.yml
-//! (`host.models.changed`), and its sessions' summaries (`host.summaries`, read whole as `sessions.summaries` as the link
-//! comes up and whenever a change was made on a version this computer does not hold). Main hears each as
-//! `remote.client.notice {client, kind, data}`, a summary change only when it applies on the copy main holds, which
-//! main builds with the one `applySummaryChange` (`src/shared/session-summary.ts`) the windows use.
+//! `VersionedSummariesSchema`, `SummaryDeltaSchema`, `AutopilotNoticeEvent`, `SharedBotsDeltaSchema` and
+//! `ItemsV2Changed`): the sessions waiting on each of its providers (`host.modelWait.changed`), a change of its
+//! sessions' links (`host.sessionLinks.changed`) and of its models.yml (`host.models.changed`), its sidebar projects
+//! (`host.projects.changed`), the sessions it deleted (`host.sessionsDeleted`), an Autopilot run's notice
+//! (`host.autopilotNotice`), a change of its bots on the version a legacy reader holds (`host.bots.changed`) and of its
+//! item feed (`host.bots.itemsV2Changed`), and its sessions' summaries (`host.summaries`, read whole as
+//! `sessions.summaries` as the link comes up and whenever a change was made on a version this computer does not hold).
+//! Main hears each as `remote.client.notice {client, kind, data}`, a summary change only when it applies on the copy
+//! main holds, which main builds with the one `applySummaryChange` (`src/shared/session-summary.ts`) the windows use.
+//! The project list is passed on as sent: main checks it with the `SidebarProjectsStateSchema` its own reads of
+//! `host.projects.command` share. The bots' version is the core's bots mirror's (`bots_share.rs`), not the link's.
 
 use serde_json::{Map, Value, json};
 
@@ -20,8 +25,28 @@ pub const MODELS_CHANGED_EVENT: &str = "host.models.changed";
 pub const SUMMARIES_EVENT: &str = "host.summaries";
 pub const SUMMARIES_METHOD: &str = "sessions.summaries";
 
+/// The host's sidebar project list changed (`PROJECTS_EVENT`: a `SidebarProjectsState`, checked by main).
+pub const PROJECTS_EVENT: &str = "host.projects.changed";
+/// Sessions the host deleted (`SESSIONS_DELETED_EVENT`: `{ paths, backend? }`).
+pub const SESSIONS_DELETED_EVENT: &str = "host.sessionsDeleted";
+/// An Autopilot run of the host stopped, ended or released (`AUTOPILOT_NOTICE_EVENT`).
+pub const AUTOPILOT_NOTICE_EVENT: &str = "host.autopilotNotice";
+/// What a legacy reader lists of the host's bots changed (`BOTS_EVENT`: a `SharedBotsDelta`).
+pub const BOTS_EVENT: &str = "host.bots.changed";
+/// The host's item feed changed (`ITEMS_V2_CHANGED`: exactly `{ protocol: 2 }`).
+pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
+
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 3] = [MODEL_WAIT_EVENT, SESSION_LINKS_EVENT, MODELS_CHANGED_EVENT];
+pub const NOTICES: [&str; 8] = [
+    MODEL_WAIT_EVENT,
+    SESSION_LINKS_EVENT,
+    MODELS_CHANGED_EVENT,
+    PROJECTS_EVENT,
+    SESSIONS_DELETED_EVENT,
+    AUTOPILOT_NOTICE_EVENT,
+    BOTS_EVENT,
+    ITEMS_V2_CHANGED,
+];
 
 /// What main is told of one of the host's plain notices: `(kind, data)`. None: not one of them, or malformed, so main
 /// hears nothing of it.
@@ -30,8 +55,78 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         MODEL_WAIT_EVENT => model_wait(data).map(|counts| ("modelWait", json!({"counts": counts}))),
         SESSION_LINKS_EVENT => Some(("sessionLinks", Value::Null)),
         MODELS_CHANGED_EVENT => Some(("models", Value::Null)),
+        PROJECTS_EVENT => data.is_object().then(|| ("projects", data.clone())),
+        SESSIONS_DELETED_EVENT => sessions_deleted(data).map(|data| ("sessionsDeleted", data)),
+        AUTOPILOT_NOTICE_EVENT => autopilot(data).map(|data| ("autopilot", data)),
+        BOTS_EVENT => bots_delta(data).then(|| ("bots", data.clone())),
+        ITEMS_V2_CHANGED => items_changed(data).then_some(("itemsV2", Value::Null)),
         _ => None,
     }
+}
+
+/// `{ paths, backend? }` (`SessionsDeletedReply`): the paths that name a session; None when none does. `backend` as
+/// sent, which main reads as a backend id (an unreadable one records the path's tombstone, as an older host's push).
+fn sessions_deleted(data: &Value) -> Option<Value> {
+    let paths: Vec<&Value> = data
+        .get("paths")?
+        .as_array()?
+        .iter()
+        .filter(|path| path.as_str().is_some_and(|path| !path.is_empty()))
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let mut told = json!({"paths": paths});
+    if let Some(backend) = data.get("backend").filter(|backend| !backend.is_null()) {
+        told["backend"] = backend.clone();
+    }
+    Some(told)
+}
+
+/// `{ kind, title, body, sessionPath? }` (`AutopilotNoticeEvent`), only those fields.
+fn autopilot(data: &Value) -> Option<Value> {
+    let kind = data.get("kind")?.as_str()?;
+    if !matches!(kind, "completion" | "error") {
+        return None;
+    }
+    let text = |key: &str, max: usize| {
+        data.get(key)
+            .and_then(Value::as_str)
+            .filter(|text| units(text) <= max)
+    };
+    let mut told = json!({"kind": kind, "title": text("title", 200)?, "body": text("body", 2000)?});
+    if data.get("sessionPath").is_some() {
+        told["sessionPath"] = json!(text("sessionPath", 4096)?);
+    }
+    Some(told)
+}
+
+/// `{ base, version, set: { bots, items }, remove: { bots, items } }` (`SharedBotsDeltaSchema`): every row set has a
+/// string id and every one removed is an id; other fields are kept as sent, and the core's mirror checks every row.
+fn bots_delta(data: &Value) -> bool {
+    let rows = |part: &str, check: &dyn Fn(&Value) -> bool| {
+        data.get(part).is_some_and(|part| {
+            ["bots", "items"].iter().all(|list| {
+                part.get(list)
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| rows.iter().all(check))
+            })
+        })
+    };
+    data.is_object()
+        && filled(data.get("base"), usize::MAX)
+        && filled(data.get("version"), usize::MAX)
+        && rows("set", &|row| {
+            row.is_object() && row.get("id").is_some_and(Value::is_string)
+        })
+        && rows("remove", &Value::is_string)
+}
+
+/// Exactly `{ protocol: 2 }` (`ItemsV2Changed`).
+fn items_changed(data: &Value) -> bool {
+    data.as_object().is_some_and(|data| {
+        data.len() == 1 && data.get("protocol").and_then(Value::as_f64) == Some(2.0)
+    })
 }
 
 /// `{ counts: { [provider]: non-negative integer } }` (`ModelWaitCountsSchema`): the counts as sent.
@@ -259,7 +354,82 @@ mod tests {
             notice(MODELS_CHANGED_EVENT, &Value::Null),
             Some(("models", Value::Null))
         );
-        assert!(!NOTICES.contains(&"host.projects.changed"));
+        assert!(!NOTICES.contains(&"host.schedules.changed"));
+    }
+
+    #[test]
+    fn checks_projects_deletes_autopilot_and_bots_notices() {
+        let projects = json!({"projects": [], "removed": []});
+        assert_eq!(
+            notice(PROJECTS_EVENT, &projects),
+            Some(("projects", projects))
+        );
+        assert_eq!(notice(PROJECTS_EVENT, &json!([])), None);
+
+        assert_eq!(
+            notice(
+                SESSIONS_DELETED_EVENT,
+                &json!({"paths": ["/s/a", "", 3], "backend": {"kind": "codex"}})
+            ),
+            Some((
+                "sessionsDeleted",
+                json!({"paths": ["/s/a"], "backend": {"kind": "codex"}})
+            ))
+        );
+        assert_eq!(
+            notice(SESSIONS_DELETED_EVENT, &json!({"paths": ["", 1]})),
+            None
+        );
+        assert_eq!(
+            notice(SESSIONS_DELETED_EVENT, &json!({"paths": "/s"})),
+            None
+        );
+
+        let run = json!({"kind": "error", "title": "Paused", "body": "Gone.", "sessionPath": "/s/r", "x": 1});
+        assert_eq!(
+            notice(AUTOPILOT_NOTICE_EVENT, &run),
+            Some((
+                "autopilot",
+                json!({"kind": "error", "title": "Paused", "body": "Gone.", "sessionPath": "/s/r"})
+            ))
+        );
+        for bad in [
+            json!({"kind": "error", "title": 42, "body": ""}),
+            json!({"kind": "done", "title": "", "body": ""}),
+            json!({"kind": "error", "title": "x".repeat(201), "body": ""}),
+            json!({"kind": "error", "title": "", "body": "", "sessionPath": null}),
+        ] {
+            assert_eq!(notice(AUTOPILOT_NOTICE_EVENT, &bad), None, "{bad}");
+        }
+
+        let delta = json!({
+            "base": "v1", "version": "v2", "legacyOnly": true,
+            "set": {"bots": [{"id": "b", "name": "x"}], "items": []},
+            "remove": {"bots": [], "items": ["i"]},
+        });
+        assert_eq!(notice(BOTS_EVENT, &delta), Some(("bots", delta.clone())));
+        for (key, value) in [
+            ("base", json!("")),
+            ("set", json!({"bots": [{"id": 1}], "items": []})),
+            ("remove", json!({"bots": [], "items": [2]})),
+            ("remove", json!({"bots": []})),
+        ] {
+            let mut bad = delta.clone();
+            bad[key] = value;
+            assert_eq!(notice(BOTS_EVENT, &bad), None, "{bad}");
+        }
+
+        assert_eq!(
+            notice(ITEMS_V2_CHANGED, &json!({"protocol": 2})),
+            Some(("itemsV2", Value::Null))
+        );
+        for bad in [
+            json!({"protocol": 1}),
+            json!({"protocol": 2, "x": 1}),
+            json!(null),
+        ] {
+            assert_eq!(notice(ITEMS_V2_CHANGED, &bad), None);
+        }
     }
 
     #[test]
