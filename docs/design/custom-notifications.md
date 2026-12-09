@@ -10,7 +10,7 @@ Four notifications on GitHub's runners (26 Nov 2026; three cards and "+1 more", 
 
 ## Where it lives
 
-The admission rules stay where they are: main's `maybeNotify`, the batch, per-session mute, dropped, presence and seen, and the shell's `app.admitNotification`. What reaches the shell is the same `notification.show {id, title, body, icon, silent, tab}` call as today, and Node hears the same `notification.event {id, name, reason}` events. The popup replaces the OS banner behind that call. It is one more destination in `crates/shell/src/notification.rs`. Nothing changes in `src/main`. A click reaches main's existing `click` listener, so it opens the tab through today's path. Closing a banner once its tab is seen (`notification.closeTab`) closes the popup's card through the same `close_any(id)`.
+The admission rules stay where they are: main's `maybeNotify`, the batch, per-session mute, dropped, presence and seen, and the shell's `app.admitNotification`. What reaches the shell is the same `notification.show {id, title, body, icon, silent, tab}` call as today, and Node hears the same `notification.event {id, name, reason}` events. The popup replaces the OS banner behind that call. It is one more destination in `crates/tauri-shell/src/native_chrome/notification.rs`. Nothing changes in `src/main`. A click reaches main's existing `click` listener, so it opens the tab through today's path. Closing a banner once its tab is seen (`notification.closeTab`) closes the popup's card through the same `close_any(id)`.
 
 Each `show` takes one route, decided by one pure function (`route` in `notification_popup/mod.rs`) and logged as `notification.route {id, route, reason}`:
 
