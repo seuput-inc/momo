@@ -14,7 +14,8 @@ use shell_core::wire::{self, Incoming, WireError};
 
 use crate::log::log;
 
-type Callback = Box<dyn FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send>;
+/// Node's answers to the shell's requests are JSON only (no `bin` tail; PROTOCOL.md).
+type Callback = Box<dyn FnOnce(Result<Value, WireError>) + Send>;
 
 /// An answer path shared by the writer queue; cloned into every `Call`.
 pub struct Host {
@@ -51,10 +52,10 @@ pub fn request(
     method: &str,
     params: Value,
     bin: Option<&[u8]>,
-    callback: impl FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send + 'static,
+    callback: impl FnOnce(Result<Value, WireError>) + Send + 'static,
 ) -> u64 {
     let Some(h) = host() else {
-        callback(Err(WireError::new("gone", "Node is not connected")), None);
+        callback(Err(WireError::new("gone", "Node is not connected")));
         return 0;
     };
     let id = h.next_id.fetch_add(1, Ordering::Relaxed);
@@ -79,7 +80,7 @@ pub fn request_blocking(
     timeout: Duration,
 ) -> Result<Value, WireError> {
     let (tx, rx) = mpsc::channel();
-    let id = request(method, params, None, move |result, _| {
+    let id = request(method, params, None, move |result| {
         let _ = tx.send(result);
     });
     match rx.recv_timeout(timeout) {
@@ -263,10 +264,10 @@ fn read_loop<R: Read + std::io::BufRead>(mut reader: R, handlers: Handlers) {
                     answered: false,
                 });
             }
-            Ok(Some(Incoming::Answer { id, result, bin })) => {
+            Ok(Some(Incoming::Answer { id, result, .. })) => {
                 let callback = host().and_then(|h| h.pending.lock().unwrap().remove(&id));
                 if let Some(callback) = callback {
-                    callback(result, bin);
+                    callback(result);
                 }
             }
             Ok(Some(Incoming::Event { event, data, bin })) => (handlers.event)(&event, data, bin),
