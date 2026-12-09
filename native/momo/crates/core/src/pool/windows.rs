@@ -11,7 +11,7 @@ use super::split::{
 use super::state::{Closer, Ctx, Entry, Pool, R};
 use crate::web::router;
 
-/// The paired page an agent's release must not take a dirty tab from (`releaseTab`'s `unlessDirty`): the router
+/// The paired page an agent's release must not take a dirty tab from (`tabs.agentClose`'s `unlessDirty`): the router
 /// (main's `WsRouter.host`) and the device whose live connections are asked.
 pub(super) struct FileEditGuard {
     pub host: u64,
