@@ -12,7 +12,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSArray, NSString};
 
-use shell_core::notify_spec::ToastSpec;
+use crate::notify_spec::ToastSpec;
 
 /// Where a toast's events go: `(id, "click" | "close" | "failed", reason)`. Called from any thread.
 pub type Emit = fn(u64, &'static str, Option<String>);

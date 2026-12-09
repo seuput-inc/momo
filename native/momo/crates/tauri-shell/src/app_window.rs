@@ -422,13 +422,13 @@ pub fn set_run_progress(state: &str) {
         "waiting" => ("!", 0.75),
         _ => ("", -1.0),
     };
-    let progress = shell_core::native_ui::progress(value, None);
+    let progress = crate::native_ui::progress(value, None);
     let windows: Vec<u64> = records().values().map(|record| record.win).collect();
     #[cfg(target_os = "macos")]
     {
         crate::sys_mac::app::set_badge(badge);
         if !windows.is_empty() {
-            use shell_core::native_ui::{PROGRESS_TOTAL, Progress};
+            use crate::native_ui::{PROGRESS_TOTAL, Progress};
             crate::sys_mac::window::set_dock_progress(match progress {
                 Progress::Normal(n) => Some(Some(n as f64 / PROGRESS_TOTAL as f64)),
                 _ => None,

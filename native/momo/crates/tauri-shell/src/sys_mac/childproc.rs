@@ -3,8 +3,6 @@
 
 use std::ffi::c_void;
 
-use shell_core::childproc::procargs_arguments;
-
 unsafe extern "C" {
     fn sysctl(
         name: *mut i32,
@@ -65,11 +63,46 @@ pub fn arguments(pid: u32) -> Option<Vec<String>> {
     procargs_arguments(&buffer[..size.min(buffer.len())])
 }
 
+/// The arguments of a process from a `KERN_PROCARGS2` buffer: a native-endian `i32` argument count, the executable's
+/// path and its NULs, then that many NUL-terminated arguments (the environment follows and is not read). None for a
+/// buffer too short for the count or the path.
+fn procargs_arguments(buffer: &[u8]) -> Option<Vec<String>> {
+    let count = usize::try_from(i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = &buffer[4..];
+    let mut at = rest.iter().position(|byte| *byte == 0)?;
+    while rest.get(at) == Some(&0) {
+        at += 1;
+    }
+    let tail = &rest[at..];
+    let end = tail.iter().rposition(|byte| *byte == 0)?;
+    Some(
+        tail[..end]
+            .split(|byte| *byte == 0)
+            .take(count)
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{arguments, procargs_arguments};
+
+    #[test]
+    fn arguments_come_from_a_procargs2_buffer() {
+        let mut buffer = 4i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(
+            b"/A/Momo.app/Contents/MacOS/Momo\0\0\0\0Momo\0--flag=value\0--x=1\0--y\0HOME=/Users/x\0\0apple\0",
+        );
+        let args = procargs_arguments(&buffer).unwrap();
+        assert_eq!(args, ["Momo", "--flag=value", "--x=1", "--y"]);
+        assert_eq!(procargs_arguments(&[1, 0]), None);
+        assert_eq!(procargs_arguments(&1i32.to_ne_bytes()), None);
+    }
+
     #[test]
     fn this_process_reads_its_own_arguments() {
-        let args = super::arguments(std::process::id()).unwrap();
+        let args = arguments(std::process::id()).unwrap();
         assert!(!args.is_empty());
     }
 }

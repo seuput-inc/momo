@@ -167,7 +167,7 @@ pub fn requested(win: u64) -> Action {
 fn show_notice() {
     crate::native_sink::emit("app.closeToTrayNoticeShown", json!({}));
     let lang = tray::language();
-    let spec = shell_core::notify_spec::ToastSpec {
+    let spec = crate::notify_spec::ToastSpec {
         // Node numbers its notifications from 1; this one never meets them.
         id: u64::MAX,
         title: text(lang, "tray.keepsRunningTitle").to_owned(),

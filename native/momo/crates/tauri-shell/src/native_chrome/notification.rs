@@ -12,8 +12,8 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+use crate::notify_spec::ToastSpec;
 use serde_json::{Value, json};
-use shell_core::notify_spec::ToastSpec;
 
 use crate::host::{self, Call};
 use crate::notification_popup::window as popup;

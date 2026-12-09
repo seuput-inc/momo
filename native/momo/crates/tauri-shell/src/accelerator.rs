@@ -171,6 +171,7 @@ fn parse_key(token: &str) -> Option<Key> {
     "+=-,./;`[]\\'".contains(c).then_some(Key::Char(c))
 }
 
+#[cfg(any(windows, test))]
 impl Key {
     /// The Windows virtual-key code of the key (a US layout's for punctuation, as Chromium maps accelerators).
     pub fn windows_vk(self) -> u16 {
@@ -269,6 +270,7 @@ impl Key {
 }
 
 impl Accelerator {
+    #[cfg(any(windows, test))]
     /// The text a Windows menu shows after the item's TAB: `Ctrl+Shift+K`.
     pub fn display(&self) -> String {
         let mut parts: Vec<String> = Vec::with_capacity(5);
@@ -288,6 +290,7 @@ impl Accelerator {
         parts.join("+")
     }
 
+    #[cfg(any(windows, test))]
     /// Whether a key press (`vk` with the modifiers held) is this accelerator. The modifiers must be exactly these,
     /// except that `Plus` also takes the Shift a US keyboard needs for `+` when the accelerator names none.
     pub fn matches(&self, vk: u16, held: Mods) -> bool {
@@ -301,6 +304,7 @@ impl Accelerator {
             && (shift_free || self.mods.shift == held.shift)
     }
 
+    #[cfg(any(target_os = "macos", test))]
     /// The character an `NSMenuItem` key equivalent takes: the lower-case letter, or the function-key private-use code
     /// AppKit defines (`NSF1FunctionKey` = U+F704, arrows U+F700…).
     pub fn mac_key_equivalent(&self) -> Option<char> {
