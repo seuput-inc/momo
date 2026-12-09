@@ -80,7 +80,6 @@ use entry::shortcut;
 use native_services::diagnostic_logs::feedback_profile;
 use native_services::{power, screen, system};
 // These are the existing engine-independent Node wire, child lifetime and log authorities.
-#[path = "../../shell/src/host.rs"]
 pub mod host;
 /// On Windows, start OS page-in and Defender on-access scanning of the freshly unpacked `momo-core.exe` in
 /// parallel with Tauri and Node boot, before main's first `core.start` arrives.
@@ -100,7 +99,6 @@ fn warm_core_binary(resources: &Path, packaged: bool) {
     });
 }
 
-#[path = "../../shell/src/log.rs"]
 pub mod log;
 pub mod lifecycle {
     pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
