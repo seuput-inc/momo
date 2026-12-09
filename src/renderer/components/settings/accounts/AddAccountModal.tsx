@@ -1,16 +1,17 @@
 /**
- * 2-step Account Creation Wizard (`+ 계정 추가`).
+ * Account Creation Wizard (`+ 계정 추가`).
  *
- * Passively probes the host ONLY when opened (`accounts:probe-host`), NEVER
- * auto-registering any account. Supports:
- * - Provider CLI (Claude Code, Codex CLI, Antigravity CLI): fresh isolated login
- *   primary action + explicit secondary opt-in to import existing host login.
- * - Direct LLM API (Anthropic, OpenAI, Google Gemini, OpenRouter, OpenAI-Compatible):
- *   encrypted API key + optional/required base URL.
- * - OMP runtime: isolated profile or existing host OMP config.
+ * Probes the host only when opened (`accounts:probe-host`, for the "installed" badges), never
+ * registering an account on its own. One pick does it:
+ * - Provider CLI (Claude Code, Codex CLI, Antigravity CLI): the row starts a new sign-in at once.
+ * - OMP runtime: the row adds a new OMP profile at once.
+ * - Direct LLM API (Anthropic, OpenAI, Google Gemini, OpenRouter, OpenAI-Compatible): the one form
+ *   step, an encrypted API key + optional/required base URL.
+ * Every account gets its own folder; that is how Momo always keeps accounts, so the wizard never says it.
+ * Accounts stored earlier as an imported host login or a shared host OMP keep working as they are.
  */
 
-import { ArrowLeft, Cpu, Download, ExternalLink, KeyRound, ShieldCheck, Terminal } from "lucide-react";
+import { ArrowLeft, Cpu, ExternalLink, KeyRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
 import {
@@ -80,13 +81,16 @@ export function AddAccountModal({
 	const addOmp = useAccountsStore(state => state.addOmp);
 
 	const codeInput = useRef<HTMLInputElement>(null);
+	/** Where a failed or cancelled sign-in returns: the renewed account's form, else the first pick. */
+	const startStep = renew ? "configure" : "category";
 	const [answered, setAnswered] = useState(false);
 	const [step, setStep] = useState<"category" | "configure" | "pending">("category");
 	const [category, setCategory] = useState<AccountRuntimeKind>("provider_cli");
 	const [selectedBackend, setSelectedBackend] = useState<BackendId>(CLI_BACKENDS[0]);
 	const [apiKey, setApiKey] = useState("");
 	const [customBaseUrl, setCustomBaseUrl] = useState("");
-	const [ompMode, setOmpMode] = useState<"isolated" | "existing_host">("isolated");
+	/** The category-step row whose add is running (a CLI's provider or `omp`). */
+	const [busyRow, setBusyRow] = useState<string | null>(null);
 	const [probe, setProbe] = useState<AccountsProbeHostResponse | null>(null);
 	const [pendingLogin, setPendingLogin] = useState<PendingCliLoginState | null>(null);
 	const [cancellingLogin, setCancellingLogin] = useState(false);
@@ -107,7 +111,7 @@ export function AddAccountModal({
 	useEffect(() => {
 		if (!open) return;
 		setAnswered(false);
-		setStep(renew ? "configure" : "category");
+		setStep(startStep);
 		if (renew) {
 			setCategory(renew.kind);
 			setSelectedBackend(renew.backend);
@@ -115,7 +119,7 @@ export function AddAccountModal({
 		setError(null);
 		setApiKey("");
 		setCustomBaseUrl(renew?.customBaseUrl ?? "");
-		setOmpMode("isolated");
+		setBusyRow(null);
 		if (activeFlow.current) activeFlow.current.loginId = undefined;
 		setPendingLogin(null);
 		setCancellingLogin(false);
@@ -128,7 +132,7 @@ export function AddAccountModal({
 		return () => {
 			cancelled = true;
 		};
-	}, [open, probeHost, renew]);
+	}, [open, probeHost, renew, startStep]);
 
 	// While an interactive CLI sign-in is pending, watch its target store and poll the initiator-only
 	// `accounts:cli-login-status` channel for late OAuth URLs (>1.2s) and terminal error/completion.
@@ -160,7 +164,7 @@ export function AddAccountModal({
 			if (activeFlow.current) activeFlow.current.loginId = undefined;
 			setPendingLogin(null);
 			setError(matched.status.message || t("accounts.wizard.addFailed"));
-			setStep("configure");
+			setStep(startStep);
 			return;
 		}
 		let cancelled = false;
@@ -188,7 +192,7 @@ export function AddAccountModal({
 							? t("accounts.wizard.addFailed")
 							: st.error || t("accounts.wizard.addFailed"),
 					);
-					setStep("configure");
+					setStep(startStep);
 					return;
 				}
 				if (st.status === "completed") {
@@ -219,6 +223,7 @@ export function AddAccountModal({
 		open,
 		pendingLogin,
 		renew,
+		startStep,
 		t,
 		useAccountsStore,
 	]);
@@ -244,7 +249,7 @@ export function AddAccountModal({
 							onClose();
 						} else {
 							setError(res.error || t("accounts.wizard.addFailed"));
-							setStep("configure");
+							setStep(startStep);
 						}
 						return;
 					}
@@ -257,7 +262,7 @@ export function AddAccountModal({
 				if (closeAfter) {
 					onClose();
 				} else {
-					setStep("configure");
+					setStep(startStep);
 					toast({ variant: "info", message: t("accounts.wizard.loginCancelled") });
 				}
 			} catch (cause) {
@@ -267,7 +272,7 @@ export function AddAccountModal({
 				setCancellingLogin(false);
 			}
 		},
-		[addCliCancel, onClose, pendingLogin, t],
+		[addCliCancel, onClose, pendingLogin, startStep, t],
 	);
 
 	const handleClose = useCallback(() => {
@@ -278,21 +283,14 @@ export function AddAccountModal({
 		onClose();
 	}, [cancelPendingLogin, onClose, pendingLogin]);
 
-	const chooseCategory = (next: AccountRuntimeKind) => {
-		setCategory(next);
+	const chooseDirectApi = () => {
+		setCategory("direct_api");
+		setSelectedBackend(API_BACKENDS[0]);
 		setError(null);
-		if (next === "provider_cli") {
-			setSelectedBackend(CLI_BACKENDS[0]);
-		} else if (next === "direct_api") {
-			setSelectedBackend(API_BACKENDS[0]);
-		} else {
-			setSelectedBackend({ kind: "omp" });
-		}
 		setStep("configure");
 	};
 
 	const inlineCli = cliToolForBackend(renew?.backend ?? selectedBackend);
-	const activeCliProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, selectedBackend));
 	const needsBaseUrl = selectedBackend.kind === "direct_api" && selectedBackend.provider === "open_ai_compatible";
 
 	const finishAdded = (account: RegisteredAccount) => {
@@ -319,18 +317,20 @@ export function AddAccountModal({
 		else setError(res.error ?? t("accounts.wizard.addFailed"));
 	};
 
-	const submitCli = (mode: "fresh_login" | "import_host") => {
+	const submitCli = (backend: BackendId = selectedBackend) => {
 		setAnswered(false);
-		const resolvedLabel = ipcBackendDisplayName(selectedBackend);
+		setCategory("provider_cli");
+		setSelectedBackend(backend);
+		const resolvedLabel = ipcBackendDisplayName(backend);
 		return runSubmit(async () => {
 			const flow = activeFlow.current;
 			const res = await addCliStart(
 				renew
 					? { mode: "reauthenticate", id: renew.id }
 					: {
-							backend: selectedBackend,
+							backend,
 							label: resolvedLabel,
-							mode,
+							mode: "fresh_login",
 						},
 			);
 			if (!flow || activeFlow.current !== flow) {
@@ -398,7 +398,20 @@ export function AddAccountModal({
 		);
 	};
 
-	const submitOmp = () => runSubmit(async () => finishResult(await addOmp({ label: "OMP", mode: ompMode })));
+	const submitOmp = () => {
+		setCategory("omp");
+		setSelectedBackend({ kind: "omp" });
+		return runSubmit(async () => finishResult(await addOmp({ label: "OMP", mode: "isolated" })));
+	};
+	/** A category-step row's add, marked busy on its row until it settles. */
+	const startFromRow = async (row: string, start: () => Promise<void>) => {
+		setBusyRow(row);
+		try {
+			await start();
+		} finally {
+			setBusyRow(null);
+		}
+	};
 
 	return (
 		<Modal
@@ -429,16 +442,7 @@ export function AddAccountModal({
 						<Button disabled={submitting} onClick={handleClose} variant="ghost">
 							{t("common.cancel")}
 						</Button>
-						{category === "provider_cli" ? (
-							<Button
-								data-wizard-submit-cli-fresh
-								loading={submitting}
-								onClick={() => void submitCli("fresh_login")}
-								variant="primary"
-							>
-								{t(renew ? "accounts.reauthenticate" : "accounts.wizard.cliFreshLogin")}
-							</Button>
-						) : category === "direct_api" ? (
+						{category === "direct_api" ? (
 							<Button
 								data-wizard-submit-api
 								disabled={!apiKey.trim() || (needsBaseUrl && !customBaseUrl.trim())}
@@ -450,12 +454,12 @@ export function AddAccountModal({
 							</Button>
 						) : (
 							<Button
-								data-wizard-submit-omp
+								data-wizard-submit-cli
 								loading={submitting}
-								onClick={() => void submitOmp()}
+								onClick={() => void submitCli()}
 								variant="primary"
 							>
-								{t("accounts.wizard.addOmpAction")}
+								{t("accounts.reauthenticate")}
 							</Button>
 						)}
 					</>
@@ -578,30 +582,65 @@ export function AddAccountModal({
 					)}
 				</div>
 			) : step === "category" ? (
-				<div className="flex flex-col gap-2" data-add-account-step="category">
-					<p className="text-sc-sm text-(--sc-text-secondary)">{t("accounts.wizard.chooseType")}</p>
+				<div className="flex flex-col gap-3.5" data-add-account-step="category">
+					{error && (
+						<Banner live variant="danger">
+							{error}
+						</Banner>
+					)}
+					{submitting && !deviceName && inlineCli && <CliInstallInline cli={inlineCli} />}
+					<div className="flex flex-col gap-1.5">
+						<span className="text-sc-md font-medium text-(--sc-text-secondary)">
+							{t("accounts.kind.providerCli")}
+						</span>
+						<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
+							{CLI_BACKENDS.map(backend => {
+								const provider = backend.kind === "provider_cli" ? backend.provider : backend.kind;
+								const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
+								return (
+									<ListRow
+										buttonProps={{ "data-wizard-backend": provider }}
+										disabled={submitting}
+										key={provider}
+										leading={<BackendMark backend={backend} className="size-4" />}
+										meta={
+											busyRow === provider ? (
+												<Spinner size="sm" />
+											) : itemProbe ? (
+												<Badge variant={itemProbe.installed ? "success" : "default"}>
+													{itemProbe.installed
+														? t("accounts.wizard.installed")
+														: t("accounts.wizard.notInstalled")}
+												</Badge>
+											) : undefined
+										}
+										onClick={() => void startFromRow(provider, () => submitCli(backend))}
+										title={ipcBackendDisplayName(backend)}
+									/>
+								);
+							})}
+						</Card>
+					</div>
 					<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 						<ListRow
-							buttonProps={{ "data-wizard-category": "provider_cli" }}
-							leading={<Terminal aria-hidden className="text-(--sc-accent)" />}
-							onClick={() => chooseCategory("provider_cli")}
-							title={t("accounts.kind.providerCli")}
-						/>
-						<ListRow
 							buttonProps={{ "data-wizard-category": "direct_api" }}
+							disabled={submitting}
 							leading={<KeyRound aria-hidden className="text-(--sc-accent)" />}
-							onClick={() => chooseCategory("direct_api")}
+							onClick={chooseDirectApi}
 							title={t("accounts.kind.directApi")}
 						/>
 						<ListRow
 							buttonProps={{ "data-wizard-category": "omp" }}
+							disabled={submitting}
 							leading={<Cpu aria-hidden className="text-(--sc-accent)" />}
 							meta={
-								probe?.ompInstalled ? (
+								busyRow === "omp" ? (
+									<Spinner size="sm" />
+								) : probe?.ompInstalled ? (
 									<Badge variant="success">{t("accounts.wizard.installed")}</Badge>
 								) : undefined
 							}
-							onClick={() => chooseCategory("omp")}
+							onClick={() => void startFromRow("omp", submitOmp)}
 							title={t("accounts.kind.omp")}
 						/>
 					</Card>
@@ -615,77 +654,6 @@ export function AddAccountModal({
 					)}
 					{/* A missing CLI installs before its sign-in starts (on the host for a paired computer's page). */}
 					{submitting && !deviceName && inlineCli && <CliInstallInline cli={inlineCli} />}
-
-					{category === "provider_cli" && !renew && (
-						<>
-							<div className="flex flex-col gap-1.5">
-								<span className="text-sc-md font-medium text-(--sc-text-secondary)">
-									{t("accounts.wizard.selectCli")}
-								</span>
-								<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
-									{CLI_BACKENDS.map(backend => {
-										const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
-										const selected = ipcBackendsEqual(selectedBackend, backend);
-										const name = ipcBackendDisplayName(backend);
-										return (
-											<ListRow
-												buttonProps={{
-													"data-wizard-backend":
-														backend.kind === "provider_cli" ? backend.provider : backend.kind,
-												}}
-												key={name}
-												leading={<BackendMark backend={backend} className="size-4" />}
-												meta={
-													itemProbe ? (
-														<Badge variant={itemProbe.installed ? "success" : "default"}>
-															{itemProbe.installed
-																? t("accounts.wizard.installed")
-																: t("accounts.wizard.notInstalled")}
-														</Badge>
-													) : undefined
-												}
-												onClick={() => setSelectedBackend(backend)}
-												selected={selected}
-												size="sm"
-												title={name}
-											/>
-										);
-									})}
-								</Card>
-							</div>
-
-							<Card className="flex flex-col gap-2" padding="sm" radius="md">
-								<div className="flex items-center gap-1.5 text-sc-md font-medium text-(--sc-text)">
-									<ShieldCheck className="size-(--sc-icon-sm) text-(--sc-accent)" />
-									<span>{t("accounts.wizard.isolatedNoteTitle")}</span>
-								</div>
-								<p className="text-sc-md text-(--sc-text-muted)">{t("accounts.wizard.isolatedNoteDesc")}</p>
-								{activeCliProbe?.installed &&
-									!activeCliProbe.hasExistingHostLogin &&
-									selectedBackend.kind === "provider_cli" &&
-									selectedBackend.provider !== "codex" && (
-										<p className="text-sc-md text-(--sc-text-muted)">{t("accounts.wizard.systemLogin")}</p>
-									)}
-								{activeCliProbe?.hasExistingHostLogin && (
-									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-line) pt-2">
-										<span className="text-sc-sm text-(--sc-text-secondary)">
-											{t("accounts.wizard.existingHostDetected")}
-										</span>
-										<Button
-											data-wizard-submit-cli-import
-											disabled={submitting}
-											icon={<Download />}
-											onClick={() => void submitCli("import_host")}
-											size="sm"
-											variant="secondary"
-										>
-											{t("accounts.wizard.cliImportHost")}
-										</Button>
-									</div>
-								)}
-							</Card>
-						</>
-					)}
 
 					{category === "direct_api" && (
 						<>
@@ -747,28 +715,6 @@ export function AddAccountModal({
 								</div>
 							)}
 						</>
-					)}
-
-					{category === "omp" && (
-						<div className="flex flex-col gap-1.5">
-							<h3 className="text-sc-md font-medium text-(--sc-text-secondary)">
-								{t("accounts.wizard.selectOmpProfile")}
-							</h3>
-							<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
-								<ListRow
-									onClick={() => setOmpMode("isolated")}
-									selected={ompMode === "isolated"}
-									size="sm"
-									title={t("accounts.wizard.ompIsolatedTitle")}
-								/>
-								<ListRow
-									onClick={() => setOmpMode("existing_host")}
-									selected={ompMode === "existing_host"}
-									size="sm"
-									title={t("accounts.wizard.ompExistingTitle")}
-								/>
-							</Card>
-						</div>
 					)}
 				</div>
 			)}
