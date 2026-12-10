@@ -120,7 +120,7 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 `Scheme = {scheme, privileges: {standard?, secure?, bypassCSP?, allowServiceWorkers?, supportFetchAPI?, corsEnabled?, stream?, codeCache?}}`
 (Electron's `CustomScheme`). `app://momo` is the shell's own and is not registered here.
 
-Gone with the CEF shell (Node no longer asks them or hears them; the Tauri shell does the work itself):
+Retired (Node no longer asks them or hears them; the Tauri shell does the work itself):
 `app.setRunProgress` (the pages' `progress:set` reaches the shell, `tray.rs`, one waiting window outranking one working:
 the macOS Dock badge ● working / ! waiting and Dock progress, Windows taskbar progress on every app window, 0.5 working,
 0.75 waiting, none idle, `app_window.rs`), `app.setAsDefaultProtocolClient` (W2: `momo://` is registered once, by the
@@ -312,7 +312,7 @@ role. AppKit sends the action to the first responder. A native edit does not pro
 
 Tauri: the application menu and the tray are the shell's own (`tauri-shell/src/app_menu.rs`, `tray.rs`; W3), built in
 main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (the text-field context menu); the
-host answers any other `menu.*` or `tray.*` (the CEF shell's `menu.setApplication`, `tray.create`, `tray.op`)
+host answers any other `menu.*` or `tray.*` (the retired `menu.setApplication`, `tray.create`, `tray.op`)
 `unsupported` and sends no `menu.click` or `tray.event`. Under the test
 inspector (`MOMO_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
 the item with that label as a person's click does (the tray's menu after its `tray.update`), `{}` once found, `gone`
