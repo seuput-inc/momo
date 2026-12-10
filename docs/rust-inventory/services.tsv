@@ -7,7 +7,7 @@ src/main/agent-control/branches-remote.test.ts	exception	Tests when a merged ses
 src/main/agent-control/branches-test-rig.ts	exception	Creates temporary Git repositories and worktrees and prepares stale-parent and squash-merge fixtures.
 src/main/agent-control/branches-worktrees.test.ts	exception	Tests worktree removal and retention, including archiving ignored files before removal.
 src/main/agent-control/branches.test.ts	exception	Asserts the commits, changed files and parent checkout state reported by branchFacts.
-src/main/agent-control/branches.ts	port	git.mergeCheck and git.mergeBranch bracket an independently supervised pre-merge hook; a failed post-merge hook reports without undoing the merge. Discard uses the inspected tip, calls the host archive/removal claim's prepare before git.discardRemove and settles that claim with the outcome. Neither the hook lease nor that claim belongs to a restarted core (§1.3c).
+src/main/agent-control/branches.ts	native-client	Core Git judges archive eligibility, merge conflicts and the inspected discard tip. Main adapts the independently supervised hooks and the host removal claim around those calls.
 src/main/agent-control/host.test.ts	exception	Tests session visibility, permissions, opening and delivery through AgentControlRuntime with host dependencies.
 src/main/agent-control/host.ts	mixed	fs.stat follows links for a scheduled wake's session file and an explicitly requested local spawn folder. The host keeps the caller's path spelling and never stats a paired folder locally. Wake receipts, parent registration, window and pool ownership are read in the same turn (§1.3c).
 src/main/agent-control/mail.ts	exception	MAIL_KINDS is tool schema vocabulary; MailDelivery is the host callback type. agentctl/service/mod.rs calls Rust delivery_for before mail_attached; the stock bridge tests supply example frames.
@@ -148,7 +148,7 @@ src/main/local/composer.ts	mixed	omp.pluginCount runs stock's plugin list in the
 src/main/local/copy-targets.test.ts	exception	Tests message and command ranking, fenced quote exclusion and handoff fallback for copy targets.
 src/main/local/desktop-slot.ts	mixed	Core (agentctl tabCommands.desktopSlotBridge) admits only the slot's grant and revoke, refusing invalid_method before the bridge is contacted. Main forwards the admitted method with the caller's params to the live bridge.
 src/main/local/host-only.test.ts	exception	Tests refusal of turn scope commands from non-host callers.
-src/main/local/host-only.ts	port	Authenticate host-issued turn scope commands at the dispatcher boundary.
+src/main/local/host-only.ts	native-client	Installs the core's host-command refusal table for all dispatchers. The non-serializable host-issued symbol belongs to the local IPC boundary.
 src/main/local/mcp-action.test.ts	exception	Tests updates and owner notifications for a configured MCP server.
 src/main/local/extensions.ts	mixed	Hub's spawn-bound dispatcher takes the ten no-argument lookups: get_skills, get_hooks, get_context_files, get_prompt_templates, get_mcp_servers, get_plugins, get_marketplaces, get_gui_themes, get_agent_definitions, get_agent_authoring. Strip only type/id, not extra fields. sessions.journalTail checks the saved prefix; stock selects the child and reads its messages. MCP changes notify other sessions only after success.
 src/main/local/git.ts	mixed	sidecar.guiBridge reads worktree lifecycle settings from the requesting spawn. Main dispatches SCM and PR commands and verifies repository ownership before restoring a worktree.
