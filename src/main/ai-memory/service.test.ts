@@ -13,7 +13,6 @@ import { isRenameBlocked } from "../../../resources/gui-bridge/rename-retry";
 import macSigning from "../../../scripts/mac-signing.json" with { type: "json" };
 import { AI_MEMORY_BINARIES, AI_MEMORY_VERSION, type AiMemoryState } from "../../shared/ai-memory";
 import { core } from "../core/process";
-import { SetupRunner, type SupervisedChild } from "../setup/runner";
 import { type SpawnSpec, SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
 import { RM_TEMP } from "../test-fake-omp";
 import { MemoryCare } from "./care";
@@ -24,6 +23,7 @@ import {
 	type AiMemoryServiceDeps,
 	pidFileControl,
 	type ServiceControl,
+	type SupervisedChild,
 } from "./service";
 import { AI_MEMORY_REQUIREMENT, MAC_STAGE_KEY } from "./staging";
 import { MemoryUpkeep } from "./upkeep";
@@ -295,7 +295,7 @@ async function world(overrides: Partial<AiMemoryServiceDeps> = {}): Promise<Worl
 		unit: control,
 		spawnEnv: async () => ({ PATH: "" }),
 		onState: snapshot => states.push(snapshot),
-		runner: new SetupRunner(spawner),
+		spawn: spawner,
 		healthWaitMs: 0,
 		// No poll unless a test is about polling: every poll is a new loopback connection, and at 10 ms the file left
 		// ~1500 in TIME_WAIT per run, so a few runs inside Windows' TIME_WAIT window used up its ephemeral ports and the
