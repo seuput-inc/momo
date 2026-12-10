@@ -417,10 +417,27 @@ async function fetchTranscriptTail(command: TabCommand, messages?: StoreApi<Mess
 		limit: TRANSCRIPT_TAIL_LIMIT,
 		...(ifVersion ? { ifVersion } : {}),
 	};
-	const response = await command(request);
+	let response = await command(request);
 	// A live commit between the metadata and tail reads invalidates that
 	// snapshot, not the session. Re-read its newest page, never the full history.
-	return !response.success && response.code === "stale_cursor" ? command(request) : response;
+	if (!response.success && response.code === "stale_cursor") response = await command(request);
+	// `unchanged` vouches only for the rows the request was asked for. While it was in flight the store may have
+	// dropped them (a hidden tab dehydrated) or taken a snapshot's guess instead (the tab shown again seeds its last
+	// page): kept as "unchanged", the guess stayed on screen under "Updating…" and the live rows never came (#252).
+	if (ifVersion && response.success && (response.data as MessagesPage | undefined)?.unchanged === true) {
+		const now = messages?.getState();
+		const stillHeld =
+			now !== undefined &&
+			now.restoredAt === null &&
+			now.pageError === null &&
+			now.messages.length > 0 &&
+			now.tailVersion === ifVersion;
+		if (!stillHeld) {
+			const { ifVersion: _asked, ...full } = request;
+			return command(full);
+		}
+	}
+	return response;
 }
 
 /**
