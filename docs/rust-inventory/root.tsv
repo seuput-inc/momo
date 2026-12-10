@@ -450,7 +450,7 @@ src/main/spawn-env.ts	native-client	2	Client of crates/core/src/tools/env.rs (to
 src/main/spawn-hidden.test.ts	tooling	-	Vitest suite: starts without a console window.
 src/main/spawn.test.ts	tooling	-	Vitest suite: Windows shims.
 src/main/spawn.ts	port	1	spawnCommand/spawnArgs choose platform launch behavior; findOnPath checks executable candidates.
-src/main/startup-timing.ts	port	2	markStartup records each launch milestone once on main's clock, including validated renderer marks.
+src/main/startup-timing.ts	native-client	2	Rust admits renderer marks and prepares each milestone once for logs.runtime. Main supplies its launch clock, carries the checkpoint across core restarts and posts the watchdog step.
 src/main/stats-host-stock.test.ts	tooling	-	Vitest suite: ingests the sessions on disk and every reply written after it started, with no dashboard page open.
 src/main/stats-host.test.ts	tooling	-	Vitest suite: exits when stdin closes while stock's server never finishes starting.
 src/main/stats-server.test.ts	tooling	-	Vitest suite: a live listener is never respawned by a demand-driven revive.
