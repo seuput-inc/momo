@@ -7913,7 +7913,6 @@ export const ko: Record<string, string> = {
 	"input.suggestion.unavailable.no_model": "제안이 꺼져 있어요: 작은 모델이 설정되지 않았어요",
 	"input.suggestion.unavailable.no_credentials": "제안이 꺼져 있어요: 작은 모델에 자격 증명이 없어요",
 	"input.suggestion.unavailable.refused": "제안이 꺼져 있어요: 프로바이더가 요청을 거부했어요",
-	"input.suggestion.unavailable.offline": "제안이 잠시 멈췄어요: 프로바이더에 연결할 수 없어요",
 	"input.suggestion.unavailable.unsupported": "제안이 꺼져 있어요: 이 omp 버전은 제안을 지원하지 않아요",
 	"input.suggestion.unavailable.error": "제안이 꺼져 있어요: 마지막 요청이 실패했어요",
 	"settings.appearance.input": "입력",

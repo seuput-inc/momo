@@ -756,19 +756,17 @@ export const KEPT_TABS_METHOD = "tabs.kept";
  * A host tab that outlived its device's connection, still running a turn, settling (background work), waiting on an
  * ask, or held for the host's own connection. `rtab` is the id the device last gave it; `formerRtabs` the ones before
  * (a relaunched device's adoption re-keys it), newest first: the ids an agent of the device may still name it by.
+ * A device's core checks the host's answer down to these fields (`devices/host_call.rs`).
  */
-export const KeptTab = z.object({
-	rtab: z.string().min(1).max(128),
-	formerRtabs: z.array(z.string().min(1).max(128)),
-	sessionPath: z.string().min(1),
-	cwd: z.string(),
-	kind: SessionKind,
-	state: z.enum(["running", "settling", "asking", "waiting"]),
-	title: z.string().optional(),
-});
-export type KeptTab = z.infer<typeof KeptTab>;
-
-export const KeptTabsReply = z.object({ tabs: z.array(z.unknown()) });
+export type KeptTab = {
+	rtab: string;
+	formerRtabs: string[];
+	sessionPath: string;
+	cwd: string;
+	kind: "agent" | "chat";
+	state: "running" | "settling" | "asking" | "waiting";
+	title?: string;
+};
 
 /** Extra wait on top of a command's own timeout, covering the link round trip. */
 export const LINK_SLACK_MS = 5_000;
