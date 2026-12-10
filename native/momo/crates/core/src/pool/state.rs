@@ -402,6 +402,8 @@ pub(super) struct Pool {
     /// How long a tab reads settling before the settle diagnostic writes its line (`settle_watch.rs`).
     pub settle_watch_ms: u64,
     pub settle_watch: super::settle_watch::SettleWatch,
+    /// Which tabs wait on one provider together (`model_wait.rs`).
+    pub model_wait: super::model_wait::ModelWait,
     /// Optional per-pool account registry override (when `accountsDir` was passed to `hub.open`).
     pub accounts_override: Option<std::sync::Arc<crate::accounts::AccountRegistry>>,
     /// A test's pool numbers the tabs it mints (`t1`, `t2`…; `testTabIds` in `hub.open`) instead of snowflakes.

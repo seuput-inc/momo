@@ -299,7 +299,6 @@ src/main/main-failures.ts	port	4	Node's uncaughtExceptionMonitor and uncaughtExc
 src/main/mcp-hub-lifetime.test.ts	tooling	-	Checks actual child priority, crash recovery with the old tab binding, endpoint contention and shutdown.
 src/main/mcp-hub-memory.test.ts	tooling	-	Vitest suite: MCP hub: memory.
 src/main/mcp-hub.ts	mixed	2	mcpHub.env/stop start and supervise the child in Rust. The app retains only the authenticated binding already injected into running omps, so a replacement core can serve those tabs. Receiver: shell launch owner; never persist or log that binding.
-src/main/mcp-live.ts	port	3	§1.3: extension mutations synchronously notify the listener installed by index.ts; no separate I/O. Receiver: shell, with that notification.
 src/main/media-stream.test.ts	tooling	-	Vitest suite: parseRange.
 src/main/media-stream.ts	port	2	FS_MEDIA_RELEASE and the sender's destroyed callback revoke tokens synchronously. Both the desktop scheme and the web host's openMedia callback use MediaStreams.handle before stat or streaming. Move registration, revocation and the backpressured body with the shell protocol owner (§1.3a,c).
 src/main/memory-prompt.test.ts	tooling	-	Vitest suite: promptTitle.
@@ -316,8 +315,6 @@ src/main/model-setup-metering.test.ts	tooling	-	Vitest suite: sees OpenRouter ch
 src/main/model-setup-review-stock.test.ts	tooling	-	Vitest suite; not shipped in main.
 src/main/model-setup-runner.test.ts	tooling	-	Vitest suite: ModelSetupRunner.
 src/main/model-setup-runner.ts	mixed	2	models.setupRun and models.setupStop own the research process. §1.3a,c,d: shell and paired-host handlers read status and abort one live run immediately; the page shares request and plan validation. Move admission and the event mirror with these handlers, not a second copy of the schema.
-src/main/model-wait-count.test.ts	tooling	-	Vitest suite: countTogether.
-src/main/model-wait-count.ts	port	3	Hub batch, §1.3(c): remote/host-services.ts reads modelWait.snapshot.local to serve host counts; sidecar-pool.ts forwards onChange's together counts while processing the same event. Move the tracker with those event and snapshot consumers.
 src/main/models-config.test.ts	tooling	-	Vitest suite: models.yml through the real core and the installed stock omp (stock roster, edits, normalization, the text editor's checked save).
 src/main/models-config.ts	native-client	2	Client of crates/core/src/models/file, which owns models.yml: yaml-edit edits the text in place (comments and layout kept), stock's Bun.YAML parse and ModelsConfigSchema (stock lane models.validate {text}) read and normalize every text it reads or writes, and an edit is written only when stock reads it back as the intended config. One edit lock, content stamp, symlink-aware atomic write. Goes with the IPC router and the last Node caller.
 src/main/momo-paths.ts	port	1	botStorage and the window layout read need the bots root synchronously while main constructs its services; it joins the home path with the names the core's paths.rs owns and performs no I/O.

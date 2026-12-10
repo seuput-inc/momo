@@ -141,7 +141,7 @@ export interface IpcHostOmpUpdate {
 }
 
 /**
- * Sessions that wait on the same provider together (src/main/model-wait-count.ts): per tab id, how many sessions of
+ * Sessions that wait on the same provider together (the core's pool/model_wait.rs): per tab id, how many sessions of
  * the computer whose account the tab uses (itself included) have waited out a model request; absent = alone. The
  * whole map, pushed whenever it changes; the working cue names it (`lib/model-wait.ts`).
  */
@@ -246,7 +246,7 @@ export const IPC_EVENTS = {
 	OMP_UPDATE_STATE: "omp-update:state",
 	/** omp was just updated on its own; payload is an OmpUpdatedNotice, sent to one window (one quiet toast). */
 	OMP_UPDATED: "omp-update:updated",
-	/** Sessions waiting on one provider together changed (src/main/model-wait-count.ts); payload is an IpcModelWaitTogether. */
+	/** Sessions waiting on one provider together changed (the core's pool/model_wait.rs); payload is an IpcModelWaitTogether. */
 	MODEL_WAIT_TOGETHER: "model-wait:together",
 	/** A paired host's omp update changed (pushed by the host over the link); payload is an IpcHostOmpUpdate. */
 	HOST_OMP_UPDATE_STATE: "host-omp-update:state",

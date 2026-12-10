@@ -4054,3 +4054,127 @@ async fn a_window_spawn_target_starts_an_untargeted_window_fresh_in_work_and_kee
         "/last-project"
     );
 }
+
+fn model_wait_locals(main: &Main) -> Vec<Value> {
+    main.items
+        .iter()
+        .filter(|item| item["k"] == "modelWaitLocal")
+        .map(|item| item["counts"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn tabs_waiting_on_one_provider_together_are_counted_in_the_core_and_this_computer_s_count_goes_to_main()
+ {
+    let mut opts = opts();
+    opts["modelWaitTogetherMs"] = json!(50);
+    let mut main = Main::start(opts).await;
+    main.acquire("a", 1, None, false).await;
+    main.acquire("b", 2, None, false).await;
+    let sent = json!([{"type": "model_request", "phase": "sent", "provider": "anthropic"}]);
+    main.feed_events("a", sent.clone()).await;
+    main.feed_events("b", sent.clone()).await;
+    // A tab this computer hosts for a paired device: main hands its batches over.
+    main.call(
+        "modelWaitObserve",
+        json!({"key": "hosted:r", "events": sent}),
+    )
+    .await;
+    // Nobody has waited long enough yet.
+    assert_eq!(main.call("modelWaitLocal", json!({})).await, json!({}));
+    assert!(main.sends("MODEL_WAIT_TOGETHER").is_empty());
+    settle_wait(&mut main, 200).await;
+    assert_eq!(
+        main.call("modelWaitLocal", json!({})).await,
+        json!({"anthropic": 3})
+    );
+    assert_eq!(model_wait_locals(&main), vec![json!({"anthropic": 3})]);
+    // The windows hear the pool's tabs; the hosted tab's count is the device's to show.
+    let told = main.sends("MODEL_WAIT_TOGETHER");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, json!({"tabs": {"a": 3, "b": 3}}));
+    // a's first output ends its wait, and the hosted tab goes away.
+    main.feed_events("a", json!([{"type": "message_update"}]))
+        .await;
+    main.call("modelWaitForget", json!({"key": "hosted:r"}))
+        .await;
+    assert_eq!(
+        main.call("modelWaitLocal", json!({})).await,
+        json!({"anthropic": 1})
+    );
+    assert_eq!(
+        main.sends("MODEL_WAIT_TOGETHER").last().unwrap().1,
+        json!({"tabs": {}})
+    );
+    // b is released: its wait ends with it.
+    assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
+    settle_wait(&mut main, 20).await;
+    assert_eq!(main.call("modelWaitLocal", json!({})).await, json!({}));
+    assert_eq!(model_wait_locals(&main).last(), Some(&json!({})));
+}
+
+#[tokio::test]
+async fn a_paired_host_s_own_count_stands_for_the_tabs_it_runs() {
+    let mut opts = opts();
+    opts["modelWaitTogetherMs"] = json!(0);
+    let mut main = Main::start(opts).await;
+    main.acquire("a", 1, None, false).await;
+    main.call("modelWaitHostCounts", json!({"scope": "", "counts": null}))
+        .await;
+    main.feed_events(
+        "a",
+        json!([{"type": "model_request", "phase": "sent", "provider": "anthropic"}]),
+    )
+    .await;
+    // One local waiter is no group.
+    assert!(main.sends("MODEL_WAIT_TOGETHER").is_empty());
+    assert_eq!(
+        main.call("modelWaitLocal", json!({})).await,
+        json!({"anthropic": 1})
+    );
+}
+
+#[tokio::test]
+async fn one_session_s_mcp_change_reaches_the_pool_s_tabs_and_the_tabs_this_computer_hosts() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let hosted = |main: &Main| -> Vec<Value> {
+        main.items
+            .iter()
+            .filter(|item| item["k"] == "hostExtensionPlan")
+            .map(|item| item["plan"].clone())
+            .collect()
+    };
+    let told = tokio::spawn(crate::pool::mcp_changed(
+        Some(main.instance),
+        json!({"names": ["higgsfield"]}),
+    ));
+    while !told.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    told.await.unwrap().unwrap();
+    assert_eq!(
+        hosted(&main),
+        vec![
+            json!({"reload": false, "restart": false, "reconnect": [], "mcp": {"names": ["higgsfield"]}})
+        ]
+    );
+    // The pool's own tab was asked whether it takes the plan now.
+    assert!(
+        main.asked
+            .iter()
+            .any(|(q, item)| q == "decide" && item["kind"] == "ext" && item["tab"] == "a"),
+        "{:?}",
+        main.asked
+    );
+    // A change that names nothing reaches nobody; without a pool there is nothing to follow.
+    crate::pool::mcp_changed(Some(main.instance), json!({"names": []}))
+        .await
+        .unwrap();
+    main.request("hub.sync", json!({})).await;
+    assert_eq!(hosted(&main).len(), 1);
+    crate::pool::mcp_changed(Some(u64::MAX), json!({"names": ["x"]}))
+        .await
+        .unwrap();
+}
