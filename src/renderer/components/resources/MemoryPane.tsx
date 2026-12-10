@@ -18,7 +18,7 @@ import type {
 	ResourceUsage,
 	ResourceWorkspace,
 } from "../../../shared/ipc-types";
-import { machineResources, momoCpu } from "../../../shared/machine-resources";
+import { machineCpuShare, machineResources, momoCpu } from "../../../shared/machine-resources";
 import { parseTerminalOwner, SCRATCH_TERMINAL_TAB } from "../../../shared/terminal-types";
 import { basename, cx, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -32,9 +32,12 @@ import { Button, ConfirmDialog, IconButton, InlineNotice, StatusDot } from "../c
 import { useConfirming } from "./confirming";
 import { ResourceRow } from "./ResourceRow";
 
-/** How often the popover reads again while it shows (Orca's `POLL_MS`). */
+/** How often the popover reads the computer whose list it shows (Orca's `POLL_MS`), this one or a paired host. */
 export const MEMORY_READ_EVERY_MS = 2_000;
-/** How often a paired host is asked while the popover shows: its reading crosses the link. */
+/**
+ * How often a computer whose list does not show is read while the popover shows: only its row's figures change, and
+ * a paired host's reading crosses the link. A closed popover reads nothing.
+ */
 export const HOST_READ_EVERY_MS = 5_000;
 
 export { momoCpu };
@@ -86,20 +89,23 @@ export function sorted<T extends Sortable>(
 
 /**
  * The summary bar's three parts of this computer's RAM: what Momo's processes hold (the app, its agents and its
- * terminals), what everything else in use holds, and what the OS can still hand out. Each from the core's reading of
- * the machine now; none when the OS reading failed.
+ * terminals), what everything else in use holds, and what is not in use. Each from the core's reading of the machine
+ * now; none when the OS reading failed. In use is never less than Momo's own (the core keeps it so; an older host may
+ * not): Momo's footprints may count compressed pages at full size, which the machine's in use does not.
  */
 export function memoryParts(
 	usage: Pick<ResourceUsage, "totalBytes" | "systemBytes" | "availableBytes">,
 ): { momo: number; other: number; free: number } | null {
 	const total = usage.systemBytes ?? 0;
 	if (total <= 0) return null;
-	const free = Math.min(Math.max(usage.availableBytes ?? 0, 0), total);
-	const momo = Math.min(Math.max(usage.totalBytes, 0), total - free);
-	return { momo, other: Math.max(0, total - free - momo), free };
+	const momo = Math.min(Math.max(usage.totalBytes, 0), total);
+	const free = Math.min(Math.max(usage.availableBytes ?? 0, 0), total - momo);
+	return { momo, other: total - free - momo, free };
 }
 
 const FIGURE = "shrink-0 text-right font-mono text-sc-xs tabular-nums";
+/** Momo's column: room for the widest figure `formatBytes` writes (`999.9 MB`). */
+const MOMO_COLUMN = "w-16";
 const GIB = 1024 ** 3;
 /** Memory in use of the machine's, in one unit: `10.6/16 GB`. */
 export function inUseOf(used: number, total: number): string {
@@ -139,6 +145,7 @@ function MachineRow({
 			})
 		: null;
 	const system = resources?.systemBytes ?? 0;
+	const cpu = resources ? machineCpuShare(resources) : null;
 	return (
 		<li data-resources-machine={id} data-state={offline ? "offline" : resources ? "read" : "unread"}>
 			<Button
@@ -177,14 +184,25 @@ function MachineRow({
 						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("resources.offline")}</span>
 					) : (
 						<>
-							<span className={cx(FIGURE, "w-9 text-(--sc-text-secondary)")} data-resources-cpu>
-								{percent(resources?.cpuPercent)}
+							<span
+								className={cx(FIGURE, "w-9 text-(--sc-text-secondary)")}
+								data-resources-cpu
+								title={
+									resources?.cpuCores && resources.cpuPercent !== null
+										? t("resources.cpu.cores", {
+												percent: Math.round(resources.cpuPercent),
+												cores: resources.cpuCores,
+											})
+										: undefined
+								}
+							>
+								{percent(cpu)}
 							</span>
 							<span className={cx(FIGURE, "w-[5.75rem] text-(--sc-text-secondary)")} data-resources-ram>
 								{parts ? inUseOf(system - parts.free, system) : "—"}
 							</span>
-							<span className={cx(FIGURE, "w-14 text-(--sc-text)")} data-resources-momo>
-								{resources ? formatBytes(resources.momoBytes) : "—"}
+							<span className={cx(FIGURE, MOMO_COLUMN, "text-(--sc-text)")} data-resources-momo>
+								{resources ? formatBytes(parts ? parts.momo : resources.momoBytes) : "—"}
 							</span>
 						</>
 					)}
@@ -320,13 +338,20 @@ export function MemoryPane({
 		.map(host => host.deviceId)
 		.join("\n");
 	const device = picked !== null && online.split("\n").includes(picked) ? picked : null;
+	// A paired host's rows are read only: its sleep, end and jump are its own window's.
+	const here = device === null;
 	useEffect(() => {
 		if (online === "") return;
 		let alive = true;
 		const reading = new Set<string>();
+		// While a host's list shows, the ticks come every MEMORY_READ_EVERY_MS: the other hosts' rows are read on every
+		// `slower`-th one, near their own pace.
+		const slower = device === null ? 1 : Math.max(1, Math.floor(HOST_READ_EVERY_MS / MEMORY_READ_EVERY_MS));
+		let tick = 0;
 		const update = () => {
+			const others = tick++ % slower === 0;
 			for (const id of online.split("\n")) {
-				if (reading.has(id)) continue;
+				if (reading.has(id) || (id !== device && !others)) continue;
 				reading.add(id);
 				const settle = (next: MachineResources | null) => {
 					reading.delete(id);
@@ -338,7 +363,7 @@ export function MemoryPane({
 			}
 		};
 		update();
-		const stop = pollWhileVisible(update, HOST_READ_EVERY_MS);
+		const stop = pollWhileVisible(update, device === null ? HOST_READ_EVERY_MS : MEMORY_READ_EVERY_MS);
 		return () => {
 			alive = false;
 			stop();
@@ -378,12 +403,13 @@ export function MemoryPane({
 			}
 		};
 		void update();
-		const stop = pollWhileVisible(update, MEMORY_READ_EVERY_MS);
+		// While a paired host's list shows, this computer's read feeds only its row.
+		const stop = pollWhileVisible(update, here ? MEMORY_READ_EVERY_MS : HOST_READ_EVERY_MS);
 		return () => {
 			alive = false;
 			stop();
 		};
-	}, [refresh, revision]);
+	}, [refresh, revision, here]);
 	const [pending, setPending] = useState<Pending | null>(null);
 	const [busy, setBusy] = useState(false);
 	useConfirming(pending !== null);
@@ -405,8 +431,6 @@ export function MemoryPane({
 			return next;
 		});
 
-	// A paired host's rows are read only: its sleep, end and jump are its own window's.
-	const here = device === null;
 	const usage = here ? own : (remote[device]?.usage ?? null);
 	const machines = (
 		<ul className="flex flex-col border-b border-(--sc-line)" data-resources-machines>
@@ -417,7 +441,7 @@ export function MemoryPane({
 				<span className="flex-1">{t("resources.computer")}</span>
 				<span className="w-9 text-right">CPU</span>
 				<span className="w-[5.75rem] text-right">{t("resources.tab.memory")}</span>
-				<span className="w-14 text-right">Momo</span>
+				<span className={cx(MOMO_COLUMN, "text-right")}>Momo</span>
 			</li>
 			<MachineRow
 				id="local"
@@ -556,8 +580,9 @@ export function MemoryPane({
 											}
 											size="sm"
 										/>
-									) : session.tabId ? (
+									) : session.tabId && session.quiet ? (
 										<IconButton
+											data-resource-give-back={session.tabId}
 											size="sm"
 											icon={<Moon />}
 											label={t("board.resources.giveBack")}

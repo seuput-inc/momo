@@ -127,6 +127,8 @@ export interface ResourceUsageDeps {
 		alive?: boolean;
 		/** The lane its sidecar runs now: the core finds a provider CLI's running children by it. */
 		laneTab?: string;
+		/** It runs no turn now: only then does its row offer to give its agent back. */
+		quiet?: boolean;
 	}>;
 	/** The sidebar's project folders. */
 	projects(): readonly string[];
@@ -221,7 +223,7 @@ export class ResourceUsageService {
 			if (!workspaces.some(w => w.path === folder)) workspaces.push({ path: folder });
 		}
 		try {
-			return await this.#call<ResourceUsage>(
+			const usage = await this.#call<ResourceUsage>(
 				"procs.workspaceFootprints",
 				{
 					sessions,
@@ -244,6 +246,12 @@ export class ResourceUsageService {
 				},
 				READ_TIMEOUT_MS,
 			);
+			// Whether each chat is quiet now, read beside the scan: a busy one (a turn using a core) never offers give back.
+			for (const session of usage.workspaces.flatMap(workspace => workspace.sessions)) {
+				const tab = session.tabId ? tabs.find(entry => entry.tabId === session.tabId) : undefined;
+				if (tab?.quiet) session.quiet = true;
+			}
+			return usage;
 		} catch {
 			return null;
 		}
