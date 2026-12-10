@@ -1,14 +1,13 @@
 /**
  * Main's side of the quit (app-quit.ts): who asked is logged, an approved quit freezes before the shell hears of it,
  * the confirm asks only while running work would stop, and the effects the shell calls (confirm, finalize, teardown,
- * settle) freeze the run's state, arm the force exit and report how the last stops went.
+ * settle, forcedExit) freeze the run's state, run the forced exit's hooks and report how the last stops went.
  */
 import type { MessageBoxOptions } from "electron";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { fillText } from "../shared/fill-text";
 import type * as AppQuit from "./app-quit";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
-import { QUIT_EXIT_TIMEOUT_MS } from "./quit-watchdog";
 import type { QuitEffects } from "./shell-host/electron/app";
 
 const electron = vi.hoisted(() => ({
@@ -265,23 +264,32 @@ describe("confirmUpdateRestart", () => {
 
 describe("the teardown commits the quit", () => {
 	it.each([
-		["a quit", false, "quit"],
-		["an installer's quit", true, "update"],
-	] as const)("%s freezes, tears down, and is forced out once the deadline passes", (_name, update, reason) => {
+		["a quit", false],
+		["an installer's quit", true],
+	] as const)("%s freezes and tears down, leaving the deadline to the shell", (_name, update) => {
 		vi.useFakeTimers();
-		const forced = vi.fn();
-		quit.onQuitForcedExit(forced);
 		effects.teardown(update);
 		expect(quit.quitApproved()).toBe(true);
 		expect(teardown).toHaveBeenCalledTimes(1);
-		vi.advanceTimersByTime(QUIT_EXIT_TIMEOUT_MS - 1);
+		vi.runAllTimers();
 		expect(electron.exit).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		expect(forced.mock.invocationCallOrder[0]).toBeLessThan(electron.exit.mock.invocationCallOrder[0] ?? 0);
-		expect(electron.exit).toHaveBeenCalledWith(0);
-		expect(electron.log).toHaveBeenCalledWith(
-			expect.objectContaining({ source: "background-task", details: expect.objectContaining({ reason }) }),
-		);
+		expect(electron.log).not.toHaveBeenCalled();
+	});
+
+	it("runs every forced-exit hook when the shell forces the quit out, past one that throws", () => {
+		const order: string[] = [];
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		quit.onQuitForcedExit(() => {
+			order.push("first");
+			throw new Error("swap failed");
+		});
+		quit.onQuitForcedExit(() => order.push("second"));
+		effects.forcedExit();
+		expect(order).toEqual(["first", "second"]);
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("swap failed"));
+		// The shim ends the process after this (`app.ts`, `forced`).
+		expect(electron.exit).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 });
 
