@@ -367,17 +367,25 @@ pub async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>,
 /// a fraction of that), Linux `MemTotal - MemAvailable` (the page cache is not in use), Windows the physical memory
 /// not available. Falls back to the reading's own complement when the finer read fails; never more than the total.
 pub fn in_use(reading: &Reading) -> u64 {
-    #[cfg(target_os = "macos")]
-    let finer = crate::sys::memory_in_use();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let finer = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|text| meminfo_in_use(&text));
     #[cfg(windows)]
-    let finer: Option<u64> = None;
-    finer
-        .unwrap_or_else(|| reading.total_bytes.saturating_sub(reading.available_bytes))
-        .min(reading.total_bytes)
+    {
+        reading
+            .total_bytes
+            .saturating_sub(reading.available_bytes)
+            .min(reading.total_bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let finer = crate::sys::memory_in_use();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let finer = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| meminfo_in_use(&text));
+        finer
+            .unwrap_or_else(|| reading.total_bytes.saturating_sub(reading.available_bytes))
+            .min(reading.total_bytes)
+    }
 }
 
 /// `MemTotal - MemAvailable` of `/proc/meminfo`, in bytes; none when either is missing.
