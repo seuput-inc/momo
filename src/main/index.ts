@@ -107,7 +107,7 @@ import {
 	type SidebarProjectsState,
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
-import { accountRotationDeps } from "./account-rotation";
+import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
@@ -1186,8 +1186,10 @@ const appStartup = app.whenReady().then(async () => {
 		if (parseAccountRotationPref(prefsStore().get(ACCOUNT_ROTATION_PREF)) !== mode) {
 			prefsStore().set(ACCOUNT_ROTATION_PREF, mode);
 		}
-		for (const tab of sidecarPool.allSidecars()) if (!tab.device) tab.syncAccountRotation();
-		devices.hostAccountRotationChanged();
+		pushAccountRotation({
+			tabs: () => sidecarPool.allSidecars(),
+			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
+		});
 	});
 	// The load a worker pick spreads over a role pool: this computer's running worker tabs (not coordinators).
 	accountsBridge.setActiveWorkerSource(() =>
