@@ -40,7 +40,11 @@ vi.mock("../../stores/remote", async () => {
 	const useShown = () => useSyncExternalStore(subscribe, () => shown.value);
 	return {
 		useFocusedHost: () => useShown().host,
-		usePairedHosts: () => [],
+		// The device list holds the computer Settings show, as the remote store's does.
+		usePairedHosts: () => {
+			const host = useShown().host;
+			return host ? [{ deviceId: host.deviceId, name: host.name, state: host.online ? "online" : "offline" }] : [];
+		},
 		useHostView: (deviceId: string | undefined) => {
 			const host = useShown().host;
 			return host && host.deviceId === deviceId ? { deviceId, name: host.name, state: "online" } : undefined;
@@ -125,6 +129,8 @@ beforeEach(() => {
 				authInfo: vi.fn(async () => ({ source: null, hasStoredToken: false, canStore: true })),
 				localBuild: vi.fn(async () => ({ state: "none" })),
 			},
+			ompUpdate: { getState: vi.fn(async () => hostState()), now: vi.fn(), onState: vi.fn(() => () => {}) },
+			cliTools: { getState: vi.fn(async () => ({ autoUpdate: true, tools: [] })), onState: vi.fn(() => () => {}) },
 			hostOmpUpdate: {
 				get: vi.fn(async (device: string) => hostStates.get(device) ?? hostState()),
 				now: vi.fn(),
@@ -169,8 +175,12 @@ async function mount(): Promise<void> {
 }
 
 const banner = () => document.body.textContent?.includes(translate("updates.systemError")) ?? false;
-const hostRow = () => document.body.querySelector("#setting-host-omp");
-const versions = () => document.body.querySelector("[data-host-omp-versions]")?.textContent ?? "";
+/** The omp line of the paired computer Settings show, in its CLI tools group. */
+const hostRow = () =>
+	document.body.querySelector(
+		"[data-cli-tools-device]:not([data-cli-tools-device='local']) [data-cli-tools-row='omp']",
+	);
+const versions = () => hostRow()?.querySelector("[data-testid='cli-tools-version-omp']")?.textContent ?? "";
 
 describe("UpdatesSection device scope", () => {
 	it("shows no omp failure on this computer whose tab runs no omp, and never asks that tab", async () => {
@@ -201,7 +211,7 @@ describe("UpdatesSection device scope", () => {
 		await act(async () => setShown({ status: "ready" }));
 		await settle();
 		expect(getOmpUpdate).toHaveBeenCalledTimes(1);
-		expect(hostRow()?.textContent).toContain(translate("updates.upToDate"));
+		expect(hostRow()?.textContent).toContain(translate("cliTools.phase.up_to_date"));
 		expect(document.body.querySelector("[data-testid='omp-update-held']")).toBeNull();
 	});
 
