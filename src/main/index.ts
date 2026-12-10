@@ -3,11 +3,9 @@
  * App lifecycle: ready → window, sidecar, session index, IPC, tray, menu, the shell's window commands, updater.
  */
 
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import {
 	app,
 	BrowserWindow,
@@ -107,7 +105,7 @@ import {
 	type SidebarProjectsState,
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
-import { accountRotationDeps } from "./account-rotation";
+import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
@@ -187,7 +185,6 @@ import {
 } from "./local/settings";
 import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
-import { MacPermissions } from "./mac-permissions";
 import { LocalMachine } from "./machine-services";
 import { MachineState } from "./machine-state";
 import { MailAccounts } from "./mail-accounts";
@@ -212,8 +209,7 @@ import {
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
 import { openLocalPath } from "./open-path";
-import type { LidAwake } from "./power/lid-awake";
-import { createLidAwake } from "./power/lid-awake-runtime";
+import { createLidAwake, type LidAwake } from "./power/lid-awake";
 import { type PrefsStore, prefsFile, takeRecoveredPrefs } from "./prefs-store";
 import { DesktopPresence, PRESENCE_REPORT_MS } from "./presence";
 import { previewMemorySaver } from "./preview/memory-saver";
@@ -259,14 +255,12 @@ import {
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
 import {
-	accessibilityTrusted,
 	defaultSessionCachePath,
 	desktopAway,
-	nativeMacPermission,
 	onDesktopAwayChange,
 	prefersReducedMotion,
 	safeStorageUnavailableReason,
-	screenRecordingGranted,
+	macPermissions as shellMacPermissions,
 	updateHost,
 } from "./shell-host/shell-calls";
 import { macBundlePath } from "./shell-host/update-bundle";
@@ -288,7 +282,6 @@ import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
-import { seedSpellchecker } from "./system-languages";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -905,8 +898,6 @@ const appStartup = app.whenReady().then(async () => {
 	windowManager = new WindowManager();
 	// Before any window exists: each one is created under the app's theme, not the OS's (crates/agent/src/prefs/theme.rs).
 	nativeTheme.themeSource = prefsStore().themeSource();
-	// The windows' spellchecker follows the system language, not the en-US the trimmed locales leave (system-languages.ts).
-	seedSpellchecker(session.defaultSession, app.getPreferredSystemLanguages(), process.platform);
 
 	// Tools setup installed into the managed dir (PortableGit, Node/gh archives)
 	// reach every process spawned from here on, sidecars included.
@@ -1184,8 +1175,10 @@ const appStartup = app.whenReady().then(async () => {
 		if (parseAccountRotationPref(prefsStore().get(ACCOUNT_ROTATION_PREF)) !== mode) {
 			prefsStore().set(ACCOUNT_ROTATION_PREF, mode);
 		}
-		for (const tab of sidecarPool.allSidecars()) if (!tab.device) tab.syncAccountRotation();
-		devices.hostAccountRotationChanged();
+		pushAccountRotation({
+			tabs: () => sidecarPool.allSidecars(),
+			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
+		});
 	});
 	// The load a worker pick spreads over a role pool: this computer's running worker tabs (not coordinators).
 	accountsBridge.setActiveWorkerSource(() =>
@@ -1686,18 +1679,11 @@ const appStartup = app.whenReady().then(async () => {
 	sidecarPool.summaries = sessionSummaries;
 	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
 	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Device permissions and a failed computer-use step keep the state and the button.
-	const macPermissions = new MacPermissions({
-		platform: process.platform,
-		prefs: prefsStore(),
-		// The copy sessions run (the bundled one, or a newer managed one): it runs under Momo either way.
-		agentDesktop: async () =>
-			(await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
-		run: async (executable, args) => (await promisify(execFile)(executable, [...args], { timeout: 30_000 })).stdout,
-		accessibilityTrusted: prompt => accessibilityTrusted(prompt),
-		screenGranted: () => screenRecordingGranted(),
-		nativePermission: nativeMacPermission,
-		openPane: url => shell.openExternal(url),
-	});
+	// The shell reads and asks them as the signed app; each call names the copy sessions run (the bundled one, or a
+	// newer managed one): it runs under Momo either way.
+	const macPermissions = shellMacPermissions(
+		async () => (await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
+	);
 	const hostServices = new LocalHostServices({
 		updateWorkChanged: updateHostFacts,
 		macPermissions,
@@ -1821,22 +1807,18 @@ const appStartup = app.whenReady().then(async () => {
 	// A test launch never changes the machine's power settings (a killed test app would leave them changed), and a
 	// second instance must not undo the running one's hold as a leftover.
 	lidAwake =
-		process.env.MOMO_HEADLESS === "1" || !gotLock
+		process.env.MOMO_HEADLESS === "1" || !gotLock || platform === "other"
 			? null
 			: createLidAwake({
 					userData: app.getPath("userData"),
 					onAc: !powerMonitor.isOnBatteryPower(),
 					log: (message, details) => writeRuntimeLog({ source: "keep-awake", message, details }),
 				});
-	void lidAwake?.start();
 	powerMonitor.on("on-ac", () => lidAwake?.setOnAc(true));
 	powerMonitor.on("on-battery", () => lidAwake?.setOnAc(false));
-	const keepAwakeBlocker = (label: string) => {
-		const blocker = {
-			start: () => powerSaveBlocker.start("prevent-app-suspension"),
-			stop: (id: number) => powerSaveBlocker.stop(id),
-		};
-		return lidAwake ? lidAwake.wrap(blocker, label) : blocker;
+	const keepAwakeBlocker = {
+		start: () => powerSaveBlocker.start("prevent-app-suspension"),
+		stop: (id: number) => powerSaveBlocker.stop(id),
 	};
 	const devices = new RemoteDevices({
 		userData: app.getPath("userData"),
@@ -1877,7 +1859,7 @@ const appStartup = app.whenReady().then(async () => {
 		// leaves this computer's own to continue after the relaunch. With "Continue interrupted work" off the quit
 		// dialog counted those turns and promised to stop them, so their host tabs close as before.
 		keepHostTabsOnQuit: () => quitApproved() && prefs.get(RESUME_INTERRUPTED_PREF) !== false,
-		powerSaveBlocker: keepAwakeBlocker("host"),
+		powerSaveBlocker: keepAwakeBlocker,
 		tailnet,
 		allowedUsers: () => mobileWebService?.allowedUsers() ?? [],
 		adoptLogin: login => mobileWebService?.adoptLogin(login),
@@ -2635,7 +2617,7 @@ const appStartup = app.whenReady().then(async () => {
 
 	// This computer stays awake while any of its own tabs runs a turn.
 	const workAwake = new KeepAwakePolicy({
-		blocker: keepAwakeBlocker("work"),
+		blocker: keepAwakeBlocker,
 	});
 	workAwakePolicy = workAwake;
 	const syncWorkAwake = () => {
@@ -3514,6 +3496,7 @@ installQuitGuard(
 			ompsStopped,
 			schedulesClosed,
 			logsClosed,
+			lidAwake?.dispose(),
 			Promise.allSettled([statsStopped, mcpHubStopped]),
 			terminalsSaved,
 		]);

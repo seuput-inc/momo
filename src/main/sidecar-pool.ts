@@ -96,7 +96,7 @@ import { canonicalCwd } from "./canonical-cwd";
 import { type Hub, type HubItem, hub } from "./core/hub";
 import { CoreError, isCoreShutdown, isHubGivenUp } from "./core/process";
 import { deletedSessionsOpen } from "./deleted-sessions";
-import { type ExtensionApplyPlan, extensionApplyDecision } from "./extension-reload";
+import type { ExtensionApplyPlan } from "./extension-reload";
 import { noteOmpExit } from "./omp-exits";
 import type { WindowTabFact } from "./quit-guard";
 import { AGENT_REVIEW_EVENT } from "./remote/app-protocol";
@@ -1019,13 +1019,9 @@ export class SidecarPool {
 				}
 				return null;
 			}
-			case "decide": {
-				const status = this.#handles.get(tab)?.sidecar.status;
-				if (status === undefined) return "skip";
-				return extensionApplyDecision({ status, busy: item.busy === true });
-			}
 			case "restartFacts": {
-				// The core decides (`pool/rules.rs`): the sidecar's status and whether its relaunch continuation is owed.
+				// The core decides an omp restart or an extension update's apply (`pool/rules.rs`): the sidecar's status
+				// and whether its relaunch continuation is owed.
 				const status = this.#handles.get(tab)?.sidecar.status;
 				return status === undefined ? null : { status, resuming: this.continuationOwed?.(tab) === true };
 			}

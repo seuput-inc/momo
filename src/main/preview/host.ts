@@ -45,7 +45,6 @@ import { core } from "../core/process";
 import { tunnelledLoopback } from "../remote/port-tunnels";
 import { encodeImage, fitImage } from "../shell-host/image";
 import type { PreviewProfileHost } from "../shell-host/shell-calls";
-import { applyAcceptLanguages, seedSpellchecker } from "../system-languages";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { IpcCaller } from "../web/ipc-registry";
 import { DIALOG_CHANNEL, dialogChannel } from "../web/preview-dialog";
@@ -1256,10 +1255,7 @@ export function registerPreviewHost(
 			partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 			partition.setPermissionCheckHandler(() => false);
 		}
-		// Pages see the user's languages, not the en-US the packaged locales leave Chromium (system-languages.ts).
-		const languages = app.getPreferredSystemLanguages();
-		applyAcceptLanguages(web, languages);
-		seedSpellchecker(web, languages, process.platform);
+		// Pages see the user's languages: the shell sets each Preview session's Accept-Language at its creation.
 		// Visual pages (C135): only the files `visuals` resolves for that visual, never cached across versions.
 		visual.protocol.handle(VISUAL_SCHEME, request => visuals.serve(request.url));
 		// Neither session saves files. A web page's download may go to the system browser instead; a visual's
@@ -1287,7 +1283,6 @@ export function registerPreviewHost(
 		const kept = session.fromPartition(previewProfilePartition(id));
 		kept.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 		kept.setPermissionCheckHandler(() => false);
-		applyAcceptLanguages(kept, app.getPreferredSystemLanguages());
 		// It saves no file either: the page's tab may offer the address to the system browser, as a web tab does.
 		kept.on("will-download", (download, item, contents) => {
 			download.preventDefault();
