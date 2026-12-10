@@ -1,14 +1,14 @@
 /**
  * Settings › Updates & about › CLI tools: the provider CLIs Momo's CLI accounts run (the core's `agent/cli_manager`,
- * contract `shared/cli-tools.ts`) on this computer and on every paired computer, one group per computer. Each row shows
- * a CLI's version, whose copy runs (Momo's managed one or the person's own), what it is doing now (installing,
- * checking, updating, waiting for its sessions) and one action: Install when missing, Update now when a newer version
- * is known, else Check for updates. This computer's group carries "Keep tools up to date" (`toolsAutoUpdate`), the one
+ * contract `shared/cli-tools.ts`) on this computer and on every paired computer, one group per computer. Each CLI is one
+ * line: its version, whose copy runs (Momo's managed one or the person's own), what it is doing now (installing,
+ * checking, updating, waiting for its sessions) and one action: Install when missing (the vendor's download page where
+ * this computer has no installer), Update now when a newer version is known, else Check for updates. This computer's group carries "Keep tools up to date" (`toolsAutoUpdate`), the one
  * switch the minimal-settings rule allows for tool updates, and follows the core's pushes; a paired computer's group
  * reads that computer over the link (`cli-tools:*` with its device id) and reads again while something runs there. A
  * computer that is not connected shows only that.
  */
-import { Download, RefreshCcw, RefreshCw } from "lucide-react";
+import { Download, ExternalLink, RefreshCcw, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	CLI_TOOL_LABELS,
@@ -27,9 +27,10 @@ import { openExternal } from "../../lib/open-external";
 import { useCliToolsStore } from "../../stores/cli-tools";
 import { usePairedHosts } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
-import { Badge, Button, IconButton, InlineNotice, LinkButton } from "../common";
+import { Badge, Button, IconButton, InlineNotice } from "../common";
 import { DownloadProgress } from "./accounts/CliToolsBlock";
-import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { ProviderMark } from "./providers/ProviderMark";
+import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 type Run = (action: CliToolAction, cli?: CliToolKind) => void;
@@ -40,8 +41,6 @@ export const REMOTE_CLI_TOOLS_POLL_MS = 1500;
 /** What the CLI is doing, or what the last look found. */
 export function cliToolStatusText(t: Translate, tool: CliToolStatus): string {
 	switch (tool.phase) {
-		case "missing":
-			return tool.installable ? t("cliTools.phase.missing") : t("cliTools.phase.missingManual");
 		case "update_available":
 			return t("cliTools.phase.update_available", { latest: tool.latest ?? "" });
 		default:
@@ -63,6 +62,16 @@ function ToolAction({ tool, run }: { tool: CliToolStatus; run: Run }) {
 				variant="secondary"
 			>
 				{t("cliTools.install")}
+			</Button>
+		) : tool.downloadPage ? (
+			<Button
+				data-testid={`cli-tools-download-${tool.cli}`}
+				icon={<ExternalLink />}
+				onClick={() => openExternal(tool.downloadPage)}
+				size="sm"
+				variant="secondary"
+			>
+				{t("cliTools.downloadPage")}
 			</Button>
 		) : null;
 	}
@@ -94,49 +103,66 @@ function ToolAction({ tool, run }: { tool: CliToolStatus; run: Run }) {
 	);
 }
 
+/** The mark of the provider whose accounts run the CLI (`provider-marks.ts` ids). */
+const CLI_TOOL_PROVIDER: Record<CliToolKind, string> = {
+	claude_code: "anthropic",
+	codex: "openai-codex",
+	antigravity: "antigravity-cli",
+};
+
+/**
+ * One line per CLI: mark, name, version, whose copy, state, then the action. The state takes what is left and is cut
+ * with its tooltip; only a window too narrow for 6rem of it wraps it under the name. A download's bar and a failure's
+ * reason are the only things that add a line.
+ */
 function ToolRow({ tool, run, rowId }: { tool: CliToolStatus; run: Run; rowId: string }) {
 	const t = useT();
 	const name = CLI_TOOL_LABELS[tool.cli];
 	const status = cliToolStatusText(t, tool);
-	const version = tool.version ? t("cliTools.version", { version: tool.version }) : null;
+	const failed = tool.phase === "error" && tool.error;
 	return (
-		<SettingsRow
-			badge={
-				tool.installed && tool.source ? (
-					<Badge data-testid={`cli-tools-source-${tool.cli}`} variant="muted">
-						{t(`cliTools.source.${tool.source}`)}
-					</Badge>
-				) : undefined
-			}
-			className="min-w-0"
-			compactControl
-			control={<ToolAction run={run} tool={tool} />}
+		<div
+			className="settings-row scroll-mt-4 py-1"
+			data-cli-tools-row={tool.cli}
+			data-phase={tool.phase}
+			data-setting-row="true"
 			id={rowId}
-			label={name}
 		>
-			<div data-cli-tools-row={tool.cli} data-phase={tool.phase}>
-				<p className="flex min-w-0 flex-wrap gap-x-2 text-sc-md text-(--sc-text-muted)">
-					{version && (
-						<span className="shrink-0 text-(--sc-text-secondary)" data-testid={`cli-tools-version-${tool.cli}`}>
-							{version}
+			<div className="flex min-h-(--sc-control-md) min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+					<span className="flex shrink-0 items-center gap-2">
+						<ProviderMark className="size-4" provider={{ id: CLI_TOOL_PROVIDER[tool.cli], name }} />
+						<span className="text-sc-md font-medium text-(--sc-text)">{name}</span>
+					</span>
+					{tool.version && (
+						<span
+							className="shrink-0 text-sc-sm text-(--sc-text-secondary) tabular-nums"
+							data-testid={`cli-tools-version-${tool.cli}`}
+						>
+							{t("cliTools.version", { version: tool.version })}
 						</span>
 					)}
-					<span className="min-w-0 truncate" data-testid={`cli-tools-status-${tool.cli}`} title={status}>
-						{status}
-					</span>
-					{tool.activeSessions > 0 && (
-						<span className="shrink-0">{t("cliTools.sessions", { count: tool.activeSessions })}</span>
+					{tool.installed && tool.source && (
+						<Badge data-testid={`cli-tools-source-${tool.cli}`} size="xs" variant="muted">
+							{t(`cliTools.source.${tool.source}`)}
+						</Badge>
 					)}
-				</p>
-				<DownloadProgress tool={tool} />
-				{tool.phase === "missing" && !tool.installable && tool.downloadPage && (
-					<LinkButton onClick={() => openExternal(tool.downloadPage)}>{t("cliTools.downloadPage")}</LinkButton>
-				)}
-				{tool.phase === "error" && tool.error && (
-					<InlineNotice detail={tool.error} title={t("cliTools.errorTitle", { name })} tone="warning" />
-				)}
+					<span className="flex min-w-0 flex-1 basis-24 gap-x-2 text-sc-sm text-(--sc-text-muted)">
+						<span className="min-w-0 truncate" data-testid={`cli-tools-status-${tool.cli}`} title={status}>
+							{status}
+						</span>
+						{tool.activeSessions > 0 && (
+							<span className="shrink-0">{t("cliTools.sessions", { count: tool.activeSessions })}</span>
+						)}
+					</span>
+				</div>
+				<div className="flex shrink-0 items-center">
+					<ToolAction run={run} tool={tool} />
+				</div>
 			</div>
-		</SettingsRow>
+			<DownloadProgress tool={tool} />
+			{failed && <InlineNotice detail={failed} title={t("cliTools.errorTitle", { name })} tone="warning" />}
+		</div>
 	);
 }
 
