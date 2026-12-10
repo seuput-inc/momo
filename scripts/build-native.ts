@@ -127,15 +127,24 @@ export function sourceSha256(root = REPO_ROOT): string {
 		hash.update(fs.readFileSync(path.join(root, file)));
 		hash.update("\0");
 	}
-	const cargoEnvKey = /^CARGO_(BUILD_|PROFILE_|TARGET_|ENCODED_RUSTFLAGS$)/;
+	// Windows names variables without regard to case, and Git Bash hands them on upper-cased (`IMAGEOS`), so there a
+	// key is matched and hashed by its upper-cased name; elsewhere `imageos` is a different variable and is left out.
+	const windows = process.platform === "win32";
+	const flags = windows ? "i" : "";
+	const cargoEnvKey = new RegExp(/^CARGO_(BUILD_|PROFILE_|TARGET_|ENCODED_RUSTFLAGS$)/.source, flags);
 	// GitHub's `ImageOS` (macos15, ubuntu24, win25) names the OS a binary is built for; `ImageVersion` (the weekly image
 	// build) does not: the toolchain is pinned by rust-toolchain.toml, the macOS floor by MACOSX_DEPLOYMENT_TARGET.
 	// Keying on it split the `momo-bin` cache while a new image rolled out, `bins-mac` and `mac`/`mac-native` landing
 	// on different builds of the same image and each building its own copy.
-	const compilerEnvKey =
-		/^(RUSTFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTUP_TOOLCHAIN|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CFLAGS|LDFLAGS|ImageOS)$/;
-	for (const key of Object.keys(process.env).sort()) {
-		if (cargoEnvKey.test(key) || compilerEnvKey.test(key)) hash.update(`${key}\0${process.env[key]}\0`);
+	const compilerEnvKey = new RegExp(
+		/^(RUSTFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTUP_TOOLCHAIN|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CFLAGS|LDFLAGS|ImageOS)$/
+			.source,
+		flags,
+	);
+	const keys = Object.keys(process.env).filter(key => cargoEnvKey.test(key) || compilerEnvKey.test(key));
+	const named = keys.map(key => ({ name: windows ? key.toUpperCase() : key, value: process.env[key] }));
+	for (const { name, value } of named.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+		hash.update(`${name}\0${value}\0`);
 	}
 	return hash.digest("hex");
 }

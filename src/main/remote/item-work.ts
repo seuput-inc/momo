@@ -11,7 +11,6 @@ export const ItemCheck = ItemEffect.pick({ item: true, generation: true }).exten
 	session: z.string().min(1).max(32_768),
 	mail: z.object({ key: z.string().min(1).max(2048), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).nullish(),
 });
-export const ItemChallenge = z.object({ request: z.string().uuid(), tab: ItemTab, check: ItemCheck });
 export type PeerItemCheck = z.infer<typeof ItemCheck>;
 /** The most one artifact read carries (`remotebytes/artifact.rs` `ARTIFACT_CHUNK_BYTES`). */
 export const ARTIFACT_CHUNK_BYTES = 4 * 1024 * 1024;

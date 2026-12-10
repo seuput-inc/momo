@@ -560,6 +560,22 @@ fn a_late_create_answer_after_cancel_is_fenced_and_its_vm_destroyed() {
     vms.cancel(&id).unwrap();
     gone(&vms, &id);
     assert!(world.files().is_empty());
+    // `gone` sees the ledger; the cancel's destroy tells its state just after releasing it. Clearing before that told
+    // state lands puts it ahead of the orphan's (CI run 48432968876: "an orphan record" missing from the first).
+    let deadline = Instant::now() + WAIT;
+    while !world
+        .told
+        .lock()
+        .unwrap()
+        .last()
+        .is_some_and(|state| instance(state, &id).is_none())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the destroy's state was never told"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     // The create that was cancelled answers after all, having made its VM.
     std::fs::write(world.res.join(format!("{id}.vm")), "running").unwrap();

@@ -68,8 +68,6 @@ import type { ResumeMarker } from "../turn-resume";
 import type { Visitor, WebBlocks } from "../web/blocks-store";
 import {
 	type AutopilotNoticeEvent,
-	BOTS_ROOM_EVENT,
-	BotsRoomPostSchema,
 	ITEMS_CHANGE_METHOD,
 	ITEMS_V2_METHOD,
 	KEPT_TABS_METHOD,
@@ -84,9 +82,6 @@ import {
 	SCHEDULES_EVENT,
 	SchedulesStateSchema,
 	SESSIONS_CHANGED_EVENT,
-	SESSIONS_DELETED_MAX_PATHS,
-	SESSIONS_DELETED_METHOD,
-	SessionsDeletedReply,
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
 } from "./app-protocol";
@@ -96,7 +91,7 @@ import { type HostMachineInfo, RemoteHost } from "./host-server";
 import type { LocalHostServices } from "./host-services";
 import { HostSessionList } from "./host-session-list";
 import type { Identity } from "./identity";
-import { ItemChallenge, type PeerItemAsk, SharedArtifactAnswer, SharedArtifactRead } from "./item-work";
+import { type PeerItemAsk, SharedArtifactAnswer, SharedArtifactRead } from "./item-work";
 import { type KeepAwakeBlocker, KeepAwakePolicy } from "./keep-awake";
 import { LinkRelaySocket } from "./link-relay-socket";
 import { PeerQuota, type QuotaReservation } from "./peer-quota";
@@ -181,7 +176,16 @@ export interface RemoteDevicesDeps {
 	bots?: () =>
 		| (Pick<HostBots, "remote" | "roomPost" | "cached"> & Partial<Pick<HostBots, "ownerGrantsPeerItem">>)
 		| null;
+	/**
+	 * The session paths this computer's tabs on paired host `device` hold (`SidecarPool.deviceSessionFiles`): the
+	 * host's link client in the core asks which of them it deleted as the link comes up (`sessions.deleted`).
+	 */
+	heldSessions?: (device: string) => readonly string[];
 }
+
+/** A failed read of a host's item feed is tried again while its link stays up: after 1, 2 and 4 seconds. */
+const BOTS_RETRY_MS = 1_000;
+const BOTS_RETRIES = 3;
 
 /** A host whose link is down: no summaries of it, so its rows show no live state rather than stale state. */
 const OFFLINE_SUMMARIES: VersionedSummaries = { version: "offline", sessions: [] };
@@ -194,6 +198,9 @@ interface HostLink {
 	mirrorVersion?: string;
 	mirrorReading?: boolean;
 	mirrorDirty?: boolean;
+	/** The next try of a failed feed read (`#readBots`) and how many were made since the last one that read. */
+	mirrorRetry?: ReturnType<typeof setTimeout>;
+	mirrorRetries?: number;
 	legacyReady?: boolean;
 	legacyPull?: Promise<z.infer<typeof SharedBotsSchema>>;
 	/** rtab → tab on this host (the core's tab; the core defers what the link could not carry). */
@@ -628,35 +635,15 @@ export class RemoteDevices {
 	}
 
 	/**
-	 * Which of `paths` (session paths on the host, the ones this computer's tabs on it hold) the host has deleted
-	 * (`sessions.deleted`). Null from a host that does not know the method (an older Momo).
+	 * The sessions a paired host deleted (`host.sessionsDeleted`), as its person deletes them, and the ones this
+	 * computer's tabs on it hold that it deleted while the link was down (read by the core as the link comes up).
 	 */
-	async deletedOnHost(deviceId: string, paths: readonly string[]): Promise<string[] | null> {
-		const deleted: string[] = [];
-		for (let at = 0; at < paths.length; at += SESSIONS_DELETED_MAX_PATHS) {
-			let reply: unknown;
-			try {
-				reply = await this.request<unknown>(deviceId, SESSIONS_DELETED_METHOD, {
-					paths: paths.slice(at, at + SESSIONS_DELETED_MAX_PATHS),
-				});
-			} catch (error) {
-				if (ipcErrorCode(error) === "unsupported") return null;
-				throw error;
-			}
-			const parsed = SessionsDeletedReply.safeParse(reply);
-			if (!parsed.success) return null;
-			for (const path of parsed.data.paths) if (typeof path === "string") deleted.push(path);
-		}
-		return deleted;
-	}
-
-	/** The sessions a paired host deleted (`host.sessionsDeleted`), as its person deletes them. */
 	onHostSessionsDeleted(listener: (hostId: string, paths: string[], backend?: IpcAgentBackendId) => void): () => void {
 		this.#hostSessionsDeleted.add(listener);
 		return () => this.#hostSessionsDeleted.delete(listener);
 	}
 
-	/** `paths`: the session paths of a `host.sessionsDeleted` push, at least one (the core checked it, `notices.rs`). */
+	/** `paths`: the session paths the host deleted, at least one (the core checked them, `notices.rs`). */
 	#sessionsDeleted(hostId: string, paths: string[], rawBackend?: unknown): void {
 		// An unreadable or omp backend records the path's tombstone, as an older host's push does.
 		const parsed = parseIpcAgentBackendId(rawBackend);
@@ -1021,6 +1008,7 @@ export class RemoteDevices {
 			name: () => this.deviceName(),
 			sharing,
 			log: this.#deps.logLink,
+			held: () => this.#deps.heldSessions?.(deviceId) ?? [],
 		});
 		const link: HostLink = {
 			client,
@@ -1044,6 +1032,9 @@ export class RemoteDevices {
 			if (state !== "online") {
 				link.sessions.disconnected();
 				link.itemsEpoch++;
+				clearTimeout(link.mirrorRetry);
+				link.mirrorRetry = undefined;
+				link.mirrorRetries = 0;
 				link.itemsMode = undefined;
 				link.mirrorVersion = undefined;
 				link.mirrorReading = false;
@@ -1118,6 +1109,31 @@ export class RemoteDevices {
 				case "autopilot":
 					for (const listener of this.#autopilotNotices) listener(deviceId, notice.data);
 					return;
+				case "itemCheck": {
+					// The host asks whether this computer still grants its managed worker the item; answered while this
+					// link and the pairing it was made under stand.
+					const current = () =>
+						this.#links.get(deviceId) === link &&
+						client.state === "online" &&
+						this.#snapshot()?.hosts.some(h => h.deviceId === deviceId && h.staticPub === paired.staticPub);
+					if (!current()) return;
+					const { request, tab, check } = notice.data;
+					void this.#deps
+						.bots?.()
+						?.ownerGrantsPeerItem?.(deviceId, tab, check)
+						.then(verdict =>
+							current() ? client.request("host.item.verdict", { request, ...verdict }) : undefined,
+						)
+						.catch(() => {});
+					return;
+				}
+				case "botsRoom":
+					// The host's bot answered this computer's group (it asked the bot with `roomAsk`).
+					void this.#deps
+						.bots?.()
+						?.roomPost({ device: deviceId, ...notice.data })
+						.catch(() => {});
+					return;
 				case "itemsV2":
 					if (link.itemsFeedRequested && client.state === "online") {
 						void this.#readBots(deviceId, link);
@@ -1143,34 +1159,6 @@ export class RemoteDevices {
 			}
 		});
 		client.on("event", (event, data) => {
-			if (event === "host.item.check") {
-				const challenge = ItemChallenge.safeParse(data);
-				const current = () =>
-					this.#links.get(deviceId) === link &&
-					client.state === "online" &&
-					this.#snapshot()?.hosts.some(h => h.deviceId === deviceId && h.staticPub === paired.staticPub);
-				if (challenge.success && current()) {
-					const { request, tab, check } = challenge.data;
-					void this.#deps
-						.bots?.()
-						?.ownerGrantsPeerItem?.(deviceId, tab, check)
-						.then(verdict =>
-							current() ? client.request("host.item.verdict", { request, ...verdict }) : undefined,
-						)
-						.catch(() => {});
-				}
-				return;
-			}
-			if (event === BOTS_ROOM_EVENT) {
-				// The host's bot answered this computer's group (it asked the bot with `roomAsk`).
-				const post = BotsRoomPostSchema.safeParse(data);
-				if (post.success)
-					void this.#deps
-						.bots?.()
-						?.roomPost({ device: deviceId, ...post.data })
-						.catch(() => {});
-				return;
-			}
 			if (event === SESSIONS_CHANGED_EVENT) {
 				if (this.#links.get(deviceId) === link && client.state === "online") link.sessions.hostChanged(data);
 				return;
@@ -1211,6 +1199,7 @@ export class RemoteDevices {
 		if (!link) return;
 		// close() reports offline to the tabs first; they stay, showing the host as unreachable.
 		link.client.close();
+		clearTimeout(link.mirrorRetry);
 		this.#links.delete(deviceId);
 	}
 
@@ -1245,15 +1234,21 @@ export class RemoteDevices {
 		}
 	}
 
-	/** A second invalidation while the mirror reads requests the next delta, never a concurrent older seed. */
+	/**
+	 * A second invalidation while the mirror reads requests the next delta, never a concurrent older seed. A read that
+	 * fails while the link stays up is tried again (`#retryBots`).
+	 */
 	async #readBots(device: string, link: HostLink): Promise<void> {
 		if (!this.#deps.bots?.()) return;
 		if (link.mirrorReading) {
 			link.mirrorDirty = true;
 			return;
 		}
+		clearTimeout(link.mirrorRetry);
+		link.mirrorRetry = undefined;
 		link.mirrorReading = true;
 		const epoch = link.itemsEpoch;
+		let failed = false;
 		try {
 			do {
 				link.mirrorDirty = false;
@@ -1291,10 +1286,36 @@ export class RemoteDevices {
 				}
 			} while (link.mirrorDirty);
 		} catch {
-			// A broken v2 reply is not an old host. Keep the last copy until another notification or reconnect.
+			// A broken v2 reply is not an old host: the last copy stays, and the feed is read again shortly.
+			failed = true;
 		} finally {
 			if (epoch === link.itemsEpoch) link.mirrorReading = false;
 		}
+		if (!failed) link.mirrorRetries = 0;
+		else this.#retryBots(device, link, epoch);
+	}
+
+	/**
+	 * A failed feed read on a link that is still up (a lost reply, a busy host) is tried again after `BOTS_RETRY_MS`,
+	 * doubling, `BOTS_RETRIES` times; after that the last copy stays until the host's next notice or the link's return.
+	 */
+	#retryBots(device: string, link: HostLink, epoch: number): void {
+		const tries = link.mirrorRetries ?? 0;
+		const current = () =>
+			!this.#disposed &&
+			this.#links.get(device) === link &&
+			epoch === link.itemsEpoch &&
+			link.client.state === "online";
+		if (tries >= BOTS_RETRIES || link.mirrorRetry || !current()) return;
+		link.mirrorRetries = tries + 1;
+		link.mirrorRetry = setTimeout(
+			() => {
+				link.mirrorRetry = undefined;
+				if (current()) void this.#readBots(device, link);
+			},
+			BOTS_RETRY_MS * 2 ** tries,
+		);
+		link.mirrorRetry.unref?.();
 	}
 
 	/** Mirror updates for one host reach the core in link order, including offline and forget after the last read. */
