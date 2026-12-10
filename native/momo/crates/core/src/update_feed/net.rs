@@ -138,6 +138,7 @@ struct DownloadParams {
     file: String,
     size: u64,
     sha512: String,
+    cache: Option<crate::app_update::cache::Download>,
 }
 
 #[derive(Serialize)]
@@ -222,8 +223,29 @@ fn regular(path: &Path) -> io::Result<Option<u64>> {
 }
 
 async fn download(call: Call) -> Result<Reply, Fault> {
-    let params: DownloadParams = call.params()?;
+    let mut params: DownloadParams = call.params()?;
     let file = PathBuf::from(&params.file);
+    // Keep the Windows cache claim in this future through verification and the atomic rename.
+    let lock = if let Some(cache) = params.cache.take() {
+        let (lock, pass) = crate::app_update::cache::prepare_download(file.clone(), cache).await?;
+        if let Some(details) = pass.log(0) {
+            call.events.send("updateFeed.cachePruned", &details);
+        }
+        Some(lock)
+    } else {
+        None
+    };
+    let answer = download_to(call, params, file).await;
+    if let Some(lock) = lock {
+        // Release may retry a Windows sharing violation. The caller sees completion after it settles.
+        tokio::task::spawn_blocking(move || drop(lock))
+            .await
+            .map_err(Fault::internal)?;
+    }
+    answer
+}
+
+async fn download_to(call: Call, params: DownloadParams, file: PathBuf) -> Result<Reply, Fault> {
     let partial = partial_of(&params.file);
     let (kept, expected) = (file.clone(), params.sha512.clone());
     // The installer a former download left (electron-updater's cache too): kept when it is this release's.
