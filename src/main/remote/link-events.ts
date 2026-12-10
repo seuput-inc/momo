@@ -9,7 +9,6 @@ import type {
 	SubagentProgressFrame,
 	SubagentProgressPayload,
 } from "../../shared/rpc-types";
-import { withoutFrameBookkeeping } from "../frame-bookkeeping";
 import type { LinkSlim } from "./protocol";
 
 /**
@@ -136,12 +135,14 @@ export function createMessageUpdateSlimmer(): (events: AgentSessionEvent[]) => A
 	};
 }
 
-/** A subagent's event reduced to what the renderer reads; every other frame as it is. */
+/**
+ * A subagent's event reduced to what the renderer reads; every other frame as it is. The request bookkeeping is the
+ * core's to leave out (`slim_subagent_frame`); this copy serves only the encoder's tests and the capture.
+ */
 export function slimSubagentFrame(frame: SubagentFrame): SubagentFrame {
 	if (frame.type !== "subagent_event") return frame;
 	const source = frame.payload.event;
-	const trimmed = withoutFrameBookkeeping(source);
-	const event = trimmed.type === "message_update" ? slimMessageUpdate(trimmed) : trimmed;
+	const event = source.type === "message_update" ? slimMessageUpdate(source) : source;
 	return event === source ? frame : { type: frame.type, payload: { ...frame.payload, event } };
 }
 
