@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.13.3] - 2026-12-10
+
+Claude Code 워커가 백그라운드 작업을 기다리다 30분에 강제 종료되던 문제와 봇 홈 할일목록이 앱 업데이트·재연결 뒤 어긋나던 문제를 고쳤고, Google AI Ultra(Gemini) 로그인과 더 간단한 계정 추가를 더했습니다.
+
+- **Claude Code 워커 대기**: 백그라운드 Bash나 `ScheduleWakeup`을 기다리던 Claude Code 워커가 30분 시점에 `[killed]`로 끊기던 문제를 고쳤습니다.
+- **봇 홈 할일목록 동기화**: 앱 업데이트나 재연결 뒤 이미 끝난 항목이 작업 중·예정으로 남거나 두 번 보이던 문제를 고쳤습니다.
+- **봇 홈 할일목록 정렬**: 항목을 상태순(확인 필요·작업 중·대기 중·예정·완료)으로, 같은 상태 안에서는 이름순으로 보여 줍니다.
+- **Google AI Ultra 로그인**: Google Gemini OAuth(`google-ai-ultra`, omp 19.4.10 이상)로 로그인할 수 있고, 설정의 추천 프로바이더에 Google 카드와 아이콘이 생겼습니다. Gemini API 키는 그 카드 안에서 넣습니다.
+- **계정 추가**: 계정 추가 창에서 "분리 보관" 안내와 "기존 로그인 가져오기" 단계를 없애 한 번 고르면 바로 추가됩니다.
+- **휴대폰 봇 시트**: 사용량 한도를 사이드바 하단과 같은 모양으로 보여 주고, 작업 중인 할일 목록을 시트 안에 바로 펼쳐 보여 줍니다.
+- **휴대폰 모델 선택**: 모델 선택 시트가 목록 길이만큼만 높아지고, 검색 줄 끝에 × 닫기 버튼이 생겼습니다.
+- **사고 수준 선택**: 모델·계정·역할 선택기와 예약 실행·에이전트 편집기의 사고 수준 목록에서 "끔"을 뺐습니다. 이전에 "끔"으로 저장된 값은 기본값으로 열립니다.
+- **휴대폰 입력창 버튼**: 입력창 앞쪽의 추가·실행·워크플로 버튼 간격을 좁혀 모델 이름이 더 길게 보입니다.
+- **기타**: macOS CI의 핵심 경로를 10분 안쪽으로 줄였고(`prepare` 대기, `agent-desktop` 순서, `http.rs`의 150초 대기 제거, 네이티브 빌드 캐시 키 수정), 네이티브(Rust) 전환을 이어 갔습니다.
+
+<!-- en -->
+
+Claude Code workers waiting on background work are no longer killed at 30 minutes, the Bot Home item list stays right after an app update or reconnect, and Google AI Ultra (Gemini) sign-in and a simpler account add arrive.
+
+- **Claude Code worker waits**: A Claude Code worker waiting on a background Bash job or a `ScheduleWakeup` is no longer cut off as `[killed]` at 30 minutes.
+- **Bot Home item sync**: After an app update or a reconnect, finished items no longer stay as in progress or upcoming, and no longer show twice.
+- **Bot Home item order**: Items are ordered by status (needs review, in progress, waiting, upcoming, done), then by title.
+- **Google AI Ultra sign-in**: You can sign in with Google Gemini OAuth (`google-ai-ultra`, omp 19.4.10 or newer), and the featured providers in Settings show a Google card with its icon; the Gemini API key goes inside that card.
+- **Adding an account**: The add-account dialog drops the isolation note and the "import existing sign-in" step, so one pick adds the account.
+- **Phone bot sheet**: Usage limits look as they do in the sidebar footer, and the items at work show inline in the sheet.
+- **Phone model picker**: The model sheet is only as tall as its rows, and its search row ends in a × close button.
+- **Thinking level**: The model, account and role pickers and the schedule and agent editors no longer offer Off; a value saved as Off opens on the default.
+- **Phone composer buttons**: The add, Run and Workflow buttons at the start of the phone composer sit closer together, so the model name shows longer.
+- **Also**: The macOS CI critical path is under 10 minutes (`prepare` drain, `agent-desktop` order, no 150 s wait in `http.rs`, a fixed native build cache key), and the move to native Rust continues.
+
 ## [0.13.2] - 2026-12-10
 
 Mobbin 같은 원격 OAuth MCP 서버에 로그인한 뒤에도 `disconnected, 0 tools`로 남던 문제와 macOS에서 로그인 셸의 `PATH`가 뒤로 밀리던 문제를 고쳤고, 사이드바·봇 목록 동기화와 Claude Code 워커 재개 오류를 바로잡았습니다.
