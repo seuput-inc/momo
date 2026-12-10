@@ -278,11 +278,12 @@ pub fn now_ms() -> u64 {
 }
 
 /// Free space a heavy command needs on a volume of `total` bytes before it starts: a tenth of the volume, at least
-/// 10 GB and at most 20 GB. A tenth follows the disk's size; under 10 GB macOS and Windows start failing their own
-/// writes (swap, updates, an app's settings file); past 20 GB a big disk would idle work with plenty left, and the
-/// heaviest measured check (a Playwright suite with traces and a build) wrote under 10 GB.
+/// 5 GiB and at most 6 GiB. The floor only has to keep the system's own writes (swap, updates, an app's settings file)
+/// alive above `watch::DANGER` (3 GiB); work that declares its writes reserves those bytes on top. A higher floor
+/// (it was 20 GiB) deadlocked 256 GB machines whose parallel Rust workers each keep a 4-8 GiB `target/`: free space
+/// sat under the floor, so no build could start, and disk care only frees closed worktrees' build output.
 pub fn min_free(total: u64) -> u64 {
-    (total / 10).clamp(10 * GIB, 20 * GIB)
+    (total / 10).clamp(5 * GIB, 6 * GIB)
 }
 
 /// Free and total bytes of the volume holding a path.
@@ -1686,11 +1687,11 @@ mod tests {
     }
 
     #[test]
-    fn needs_a_tenth_of_the_volume_between_10_and_20_gb() {
-        assert_eq!(min_free(256 * GIB), 20 * GIB);
-        assert_eq!(min_free(128 * GIB), 128 * GIB / 10);
-        assert_eq!(min_free(64 * GIB), 10 * GIB);
-        assert_eq!(min_free(2000 * GIB), 20 * GIB);
+    fn needs_a_tenth_of_the_volume_between_5_and_6_gib() {
+        assert_eq!(min_free(256 * GIB), 6 * GIB);
+        assert_eq!(min_free(55 * GIB), 55 * GIB / 10);
+        assert_eq!(min_free(32 * GIB), 5 * GIB);
+        assert_eq!(min_free(2000 * GIB), 6 * GIB);
     }
 
     #[test]
@@ -1807,13 +1808,13 @@ mod tests {
         let low = Arc::new(AtomicBool::new(true));
         let disk = low.clone();
         let probe: Probe = Arc::new(move |_| {
-            let free = if disk.load(Ordering::Relaxed) { 9 } else { 11 };
+            let free = if disk.load(Ordering::Relaxed) { 5 } else { 7 };
             Some((Some(1), free * GIB, 100 * GIB))
         });
         pool.volumes = Volumes::of_work(&dir, &["opaque-tool".into()], &|_| None).with_probe(probe);
         let lease = pool
             .acquire(1, owner("opaque"), |w| {
-                assert_eq!(w.low_disk[0].need, 10 * GIB);
+                assert_eq!(w.low_disk[0].need, 6 * GIB);
                 low.store(false, Ordering::Relaxed);
             })
             .unwrap();

@@ -455,9 +455,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        free.store(15 * GIB, Ordering::Relaxed);
+        free.store(5 * GIB, Ordering::Relaxed);
         wait_for(&|| !said.lock().unwrap().is_empty());
-        assert!(said.lock().unwrap()[0].starts_with("disk low while running: 15.0 GB free"));
+        assert!(said.lock().unwrap()[0].starts_with("disk low while running: 5.0 GB free"));
         assert!(!stopped.load(Ordering::Relaxed));
         free.store(2 * GIB, Ordering::Relaxed);
         wait_for(&|| stopped.load(Ordering::Relaxed));
