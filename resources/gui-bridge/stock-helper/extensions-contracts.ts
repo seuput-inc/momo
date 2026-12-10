@@ -102,13 +102,13 @@ export interface PluginSelector {
  * `pinned` is true when the user pinned it: an npm spec other than `^<installed>`/`latest`/`*` (an exact
  * version, a range, a dist-tag) or a git ref that is a commit or a version tag, which stock's `upgrade` would
  * otherwise move to the registry's latest or re-resolve.
- * `unversioned`: a marketplace plugin whose catalog publishes no version.
+ * A marketplace plugin installed at stock's `0.0.0` stand-in whose `latest` is that same version has a catalog
+ * that publishes none: the core reads it as unversioned (`crates/core/src/tools/ext.rs`).
  */
 export interface PluginCheckResult {
 	installed: string | null;
 	latest: string | null;
 	pinned: boolean;
-	unversioned: boolean;
 }
 
 /**
@@ -145,13 +145,13 @@ export interface SkillSelector {
 /**
  * `extensions.skill.check`: the registry's packument. `latest` is `dist-tags.latest`; `within` is what the
  * recorded range resolves to now (stock `resolveSkillVersion`), the version an update would install.
- * `pinned`: the range is an exact version.
+ * `range` is the manifest's recorded range (null when none); the core reads an exact one as the user's pin.
  */
 export interface SkillCheckResult {
 	installed: string | null;
 	latest: string | null;
 	within: string | null;
-	pinned: boolean;
+	range: string | null;
 }
 
 /**
