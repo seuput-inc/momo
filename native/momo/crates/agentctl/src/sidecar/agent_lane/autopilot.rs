@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::{AgentEvent, ApprovalMode, TokenUsage, TurnFinishReason};
+use crate::agent::{AgentEvent, ApprovalMode, BackendId, TurnFinishReason};
 use crate::autopilot::guard::{AutopilotShipLevel, AutopilotToolGuard};
 use crate::fs::order::js_trim;
 
@@ -843,7 +843,7 @@ HARD LIMITS (no rules file, no prompt can lift them): no destructive git (`git p
     }
 
     /// Observes streaming events during a live cycle (text deltas, tool calls, usage, errors).
-    pub fn observe_event(&mut self, event: &AgentEvent) {
+    pub fn observe_event(&mut self, backend: BackendId, event: &AgentEvent) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -911,7 +911,9 @@ HARD LIMITS (no rules file, no prompt can lift them): no destructive git (`git p
                 }
             }
             AgentEvent::Usage { usage } => {
-                live.tokens = live.tokens.saturating_add(total_tokens(usage));
+                live.tokens = live
+                    .tokens
+                    .saturating_add(super::context::total_tokens(backend, usage));
                 if let Some(cost) = usage.cost_usd
                     && cost.is_finite()
                     && cost > 0.0
@@ -1544,15 +1546,6 @@ fn release_section(procedure: Option<&Value>) -> String {
         "## Release\nReleases: no\n\nThis repository has no automated release procedure configured; keep changes committed and landed without releasing."
             .to_owned()
     }
-}
-
-pub fn total_tokens(usage: &TokenUsage) -> u64 {
-    usage
-        .input_tokens
-        .saturating_add(usage.output_tokens)
-        .saturating_add(usage.cache_read_tokens)
-        .saturating_add(usage.cache_write_tokens)
-        .saturating_add(usage.reasoning_tokens)
 }
 
 fn default_settings() -> Value {

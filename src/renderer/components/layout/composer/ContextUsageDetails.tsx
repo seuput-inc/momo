@@ -53,7 +53,13 @@ export default function ContextUsageDetails({
 	const { capacityKnown, contextWindow, percent, remainingTokens, usedTokens } = view;
 	const { breakdown, promptCache } = report ?? {};
 	const capacity = hasReading ? contextWindow : report?.contextWindow;
-	const reading = hasReading ? approximateTokens(usedTokens) : formatTokens(null);
+	// A reading the backend measured (one request's own usage) is said as it is; only an estimate reads "~".
+	const measured = breakdown?.anchored === true;
+	const reading = !hasReading
+		? formatTokens(null)
+		: measured
+			? formatTokens(usedTokens)
+			: approximateTokens(usedTokens);
 	const compacting = useSessionStore(state => state.isCompacting);
 	const sidecarReady = useSessionStore(state => state.status === "ready");
 	const nativeBackend = useModelStore(state => state.nativeBackend);
