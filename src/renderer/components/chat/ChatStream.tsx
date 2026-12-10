@@ -1279,7 +1279,7 @@ function SessionTranscript() {
 								<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
 									<h1 className="text-sc-md font-medium text-(--sc-text)">
 										{homeName
-											? t("bots.chats.home")
+											? t("bots.chats.homeOf", { name: homeName })
 											: t(isChat ? "chat.empty.title.chat" : "chat.empty.title")}
 									</h1>
 								</div>

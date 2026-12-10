@@ -340,7 +340,9 @@ export function BotItemPage({
 									) : (
 										<MessageSquare aria-hidden className="size-(--sc-icon-sm)" />
 									)}
-									{item.session === botChatHome(bot) ? t("bots.chats.home") : t("bots.items.chatFallback")}
+									{item.session === botChatHome(bot)
+										? t("bots.chats.homeOf", { name: bot.name })
+										: t("bots.items.chatFallback")}
 								</span>
 							</LinkButton>
 						</dd>
