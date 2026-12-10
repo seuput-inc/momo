@@ -26,15 +26,7 @@ import ompTested from "../shared/omp-tested.json";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { bunInstallDir } from "./setup/paths";
-import {
-	executableName,
-	findOnPath,
-	isExecutableFile,
-	launcherNames,
-	needsShell,
-	spawnArgs,
-	spawnCommand,
-} from "./spawn";
+import { executableFiles, executableName, findOnPath, launcherNames, launchSpec } from "./spawn";
 import { spawnPath } from "./spawn-env";
 
 /**
@@ -230,10 +222,11 @@ function runOmp(
 	basePath: string,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
 	const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
-	const child = spawn(spawnCommand(bin), spawnArgs(bin, args), {
+	const launch = launchSpec(bin, args);
+	const child = spawn(launch.file, launch.args, {
 		cwd: opts.cwd,
 		env: ompRunEnv(bin, basePath, opts.env),
-		shell: needsShell(bin),
+		shell: launch.shell,
 		stdio: ["pipe", "pipe", "pipe"],
 		windowsHide: true,
 	});
@@ -276,7 +269,7 @@ function installedCandidates(basePath: string): string[] {
 		? existsSync(override)
 			? [override]
 			: []
-		: ompCandidates(basePath, homedir(), process.platform).filter(file => isExecutableFile(file, process.platform));
+		: executableFiles(ompCandidates(basePath, homedir(), process.platform), process.platform);
 }
 
 function missingOmp(): Extract<OmpResolution, { ok: false }> {

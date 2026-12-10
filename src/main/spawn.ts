@@ -1,40 +1,32 @@
 /**
- * Finding and starting a command-line tool the way each platform runs it. Windows starts a native `.exe`
- * directly but a `.cmd`/`.bat` shim (npm's, the fake omp's) only through cmd.exe, and the bare `<bin>` npm
- * writes beside a shim is a POSIX shell script it cannot start. Every lookup and spawn of an external tool
- * (omp, git, gh, Bun, npm, winget, the vendor CLIs, MCP runners) goes through these.
+ * Finding and starting a command-line tool the way each platform runs it: a client of the hub's `launch` kind
+ * (`native/momo/crates/base/src/launch.rs`), the one implementation the core's updaters and setup use too. Windows
+ * starts a native `.exe` directly but a `.cmd`/`.bat` shim (npm's, the fake omp's) only through cmd.exe, and the bare
+ * `<bin>` npm writes beside a shim is a POSIX shell script it cannot start. Every lookup and spawn of an external tool
+ * main makes (omp, git, gh, Bun, the vendor CLIs, MCP runners) goes through these.
  */
-import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { hub, sharedInstance } from "./core/hub";
 
 /** Machine setup's `"other"` (neither macOS nor Windows) looks tools up like POSIX. */
 type LookupPlatform = NodeJS.Platform | "other";
 
-/** Windows `.cmd`/`.bat` shims only run through cmd.exe. */
-export function needsShell(bin: string, platform: NodeJS.Platform = process.platform): boolean {
-	return platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+/** What node's `spawn` (or the core's runner) is handed for a tool: a `.cmd`/`.bat` shim quoted for cmd.exe. */
+export interface Launch {
+	file: string;
+	args: string[];
+	shell: boolean;
 }
 
-/**
- * The spawn command for `bin`. A shell spawn joins command and argv into one
- * cmd.exe line unquoted, so a shim under `C:\Users\First Last\...` would split
- * at the space; quote it there.
- */
-export function spawnCommand(bin: string, platform: NodeJS.Platform = process.platform): string {
-	return needsShell(bin, platform) ? `"${bin}"` : bin;
-}
+const launch = sharedInstance("launch");
 
-/**
- * cmd.exe re-parses a shell spawn's command line, so each argument is quoted
- * there. Node passes argv verbatim everywhere else.
- */
-export function spawnArgs(bin: string, args: string[], platform: NodeJS.Platform = process.platform): string[] {
-	return needsShell(bin, platform) ? args.map(arg => `"${arg.replace(/"/g, '""')}"`) : args;
+/** How `bin` starts with `args` on `platform`: a shell spawn's command and each argument quoted, argv verbatim elsewhere. */
+export function launchSpec(bin: string, args: string[], platform: NodeJS.Platform = process.platform): Launch {
+	return hub().callOnce<Launch>(launch, "spec", { bin, args, platform });
 }
 
 /** A native tool's file name: `<name>.exe` on Windows, the bare name elsewhere. */
 export function executableName(name: string, platform: LookupPlatform): string {
-	return platform === "win32" ? `${name}.exe` : name;
+	return hub().callOnce<string[]>(launch, "names", { name, platform })[0] ?? name;
 }
 
 /**
@@ -42,28 +34,25 @@ export function executableName(name: string, platform: LookupPlatform): string {
  * then `<name>.cmd` (never the bare name, a POSIX shell script there); the bare name elsewhere.
  */
 export function launcherNames(name: string, platform: LookupPlatform): string[] {
-	return platform === "win32" ? [`${name}.exe`, `${name}.cmd`] : [name];
+	return hub().callOnce<string[]>(launch, "names", { name, platform, launcher: true });
 }
 
-/** A file this platform can start: any existing file on Windows, one with an execute bit on POSIX; never a directory. */
-export function isExecutableFile(file: string, platform: LookupPlatform): boolean {
-	try {
-		accessSync(file, platform === "win32" ? constants.F_OK : constants.X_OK);
-	} catch {
-		return false;
-	}
-	// An app execution alias (`WindowsApps\winget.exe`) is a reparse point that may refuse a stat: only a
-	// directory that stats as one is ruled out.
-	try {
-		return !statSync(file).isDirectory();
-	} catch {
-		return true;
-	}
+/** Those of `files` this platform can start: any existing file on Windows, one with an execute bit on POSIX; never a directory. */
+export function executableFiles(files: string[], platform: LookupPlatform): string[] {
+	return files.length ? hub().callOnce<string[]>(launch, "executable", { files, platform }) : [];
+}
+
+/** Main's per-drive working directories (`=X:`), which a relative Windows PATH entry resolves against. */
+function driveCwds(): Record<string, string> {
+	if (process.platform !== "win32") return {};
+	return Object.fromEntries(
+		Object.entries(process.env).flatMap(([key, value]) => (/^=[A-Za-z]:$/.test(key) && value ? [[key, value]] : [])),
+	);
 }
 
 /**
- * The first `names` entry found along `pathEnv` (each directory tries every name in order), then the first
- * `extra` candidate that exists; never a file listed in `exclude`.
+ * The first `names` entry found along `pathEnv` (each directory tries every name in order), then the first `extra`
+ * candidate that exists; never a file listed in `exclude`. A relative PATH entry resolves against main's directories.
  */
 export function findOnPath(
 	names: string[],
@@ -72,7 +61,13 @@ export function findOnPath(
 	extra: string[] = [],
 	exclude: string[] = [],
 ): string | null {
-	const dirs = pathEnv.split(platform === "win32" ? ";" : delimiter).filter(Boolean);
-	const candidates = [...dirs.flatMap(dir => names.map(name => join(dir, name))), ...extra];
-	return candidates.find(file => !exclude.includes(file) && isExecutableFile(file, platform)) ?? null;
+	return hub().callOnce<string | null>(launch, "find", {
+		names,
+		pathEnv,
+		platform,
+		extra,
+		exclude,
+		cwd: process.cwd(),
+		drives: driveCwds(),
+	});
 }

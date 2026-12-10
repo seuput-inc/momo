@@ -18,6 +18,7 @@ pub mod hub;
 pub mod ipc;
 pub mod json;
 pub mod keepawake;
+pub mod launch;
 pub mod notebook;
 pub mod paths;
 pub mod ports;

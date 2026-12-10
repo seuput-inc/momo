@@ -27,10 +27,10 @@
  * `scripts/lock-log.ts`'s log; `bun run lock-stats` summarizes it.
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { processAlive } from "../src/main/process-alive";
-import { findOnPath, launcherNames, needsShell, spawnArgs, spawnCommand } from "../src/main/spawn";
 import { appendLockLog, commandKind } from "./lock-log";
 import {
 	acquireHold,
@@ -270,16 +270,34 @@ export function describeExit(result: RunResult): string {
 	return result.signal ? `killed by ${result.signal} before it finished` : `exit ${result.code}`;
 }
 
-/** The file to start and how: Windows resolves `bunx` to `bunx.exe` (no shell) or a `.cmd` shim (cmd.exe). */
+/**
+ * The file to start and how: Windows resolves `bunx` to `bunx.exe` (no shell) or a `.cmd` shim, which only cmd.exe
+ * starts, the shim and each argument quoted for its command line. A build runs without Momo's core, so this is its own
+ * copy of the core's launch rules (`native/momo/crates/base/src/launch.rs`, which main asks through `src/main/spawn.ts`).
+ */
 export function resolveLaunch(
 	file: string,
 	args: string[],
 	platform: NodeJS.Platform = process.platform,
 	pathEnv = process.env.PATH ?? process.env.Path ?? "",
 ): { file: string; args: string[]; shell: boolean } {
-	if (platform !== "win32" || /[\\/]/.test(file)) return { file, args, shell: needsShell(file, platform) };
-	const bin = findOnPath(launcherNames(file, "win32"), pathEnv, "win32") ?? file;
-	return { file: spawnCommand(bin, platform), args: spawnArgs(bin, args, platform), shell: needsShell(bin, platform) };
+	const shim = (bin: string) => platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+	if (platform !== "win32" || /[\\/]/.test(file)) return { file, args, shell: shim(file) };
+	const startable = (candidate: string) => {
+		try {
+			return !statSync(candidate).isDirectory();
+		} catch {
+			return false;
+		}
+	};
+	const bin =
+		pathEnv
+			.split(";")
+			.filter(Boolean)
+			.flatMap(dir => [`${file}.exe`, `${file}.cmd`].map(name => path.join(dir, name)))
+			.find(startable) ?? file;
+	if (!shim(bin)) return { file: bin, args, shell: false };
+	return { file: `"${bin}"`, args: args.map(arg => `"${arg.replace(/"/g, '""')}"`), shell: true };
 }
 
 /**
