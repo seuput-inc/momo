@@ -14,4 +14,20 @@ until [ "$(gh api "$run/artifacts?name=out" --jq .total_count)" -gt 0 ]; do
 	fi
 	sleep 3
 done
-gh run download "$GITHUB_RUN_ID" --name out --dir out
+# A just-uploaded artifact can be listed before its zip is served (`HTTP 404` on
+# `/artifacts/<id>/zip`), and a download can drop: try again with a short
+# backoff, from an empty out/ each time. The first try is immediate.
+attempts=6
+for attempt in $(seq 1 "$attempts"); do
+	if gh run download "$GITHUB_RUN_ID" --name out --dir out; then
+		exit 0
+	fi
+	if [ "$attempt" -eq "$attempts" ]; then
+		echo "::error::Downloading out/ failed $attempts times."
+		exit 1
+	fi
+	delay=$((attempt * 5))
+	echo "::warning::Downloading out/ failed (try $attempt/$attempts); trying again in ${delay}s."
+	rm -rf out
+	sleep "$delay"
+done
