@@ -646,6 +646,86 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelector('[data-bot-identity="soul"] button')).not.toBeNull();
 	});
 
+	it("keeps the items at work in view under the sheet's closed Items line, in Home's order, at most four and one +N line (#242)", async () => {
+		const items = [
+			item("plan-a", 30, { title: "Plan A", status: "planned" }),
+			item("work-10", 14, { title: "Work 10", status: "working" }),
+			item("wait-a", 20, { title: "Wait A", status: "waiting" }),
+			item("work-2", 12, { title: "Work 2", status: "working" }),
+			item("snoozed", 60, { title: "Zebra", status: "needs_you", snoozedUntil: "2999-01-01T00:00:00Z" }),
+			item("work-b", 13, { title: "banana", status: "working" }),
+			item("work-a", 11, { title: "apple", status: "working" }),
+			asking,
+		];
+		useBotsStore.setState({ state: { bots: [bot], items } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} sheet />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		const fold = doc.querySelector('[data-panel-section="items"]');
+		expect(fold?.getAttribute("data-sheet-fold")).toBe("closed");
+		const shown = () =>
+			[...doc.querySelectorAll("[data-inspector-at-work] [data-inspector-open-item]")].map(row =>
+				row.getAttribute("data-inspector-open-item"),
+			);
+		// Needs you first, then in progress by title in natural order; planned and waiting stay behind the line.
+		expect(shown()).toEqual(["snoozed", "work-a", "work-b", "work-2"]);
+		// The open items not shown: Work 10, Wait A, Plan A.
+		expect(doc.querySelector("[data-inspector-at-work-more]")?.textContent).toBe("+3 more");
+		// A row opens its item as the full list's does.
+		await click('[data-inspector-at-work] [data-inspector-open-item="work-a"] button');
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, bot.device, "work-a"));
+		await act(async () => useItemsUi.setState({ open: {} }));
+		// +N opens the whole list in place of the preview.
+		await click("[data-inspector-at-work-more]");
+		expect(doc.querySelector('[data-panel-section="items"]')?.getAttribute("data-sheet-fold")).toBe("open");
+		expect(doc.querySelector("[data-inspector-at-work]")).toBeNull();
+		expect(doc.querySelectorAll("[data-inspector-items] [data-inspector-open-item]")).toHaveLength(7);
+	});
+
+	it("shows no +N line when every open item is at work, and the Items line alone while none is", async () => {
+		useBotsStore.setState({ state: { bots: [bot], items: [working, asking] } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} sheet />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		expect(
+			[...doc.querySelectorAll("[data-inspector-at-work] [data-inspector-open-item]")].map(row =>
+				row.getAttribute("data-inspector-open-item"),
+			),
+		).toEqual(["work-2"]);
+		expect(doc.querySelector("[data-inspector-at-work-more]")).toBeNull();
+
+		const idle = [item("plan-a", 30, { status: "planned" }), item("wait-a", 20, { status: "waiting" })];
+		await act(async () => useBotsStore.setState({ state: { bots: [bot], items: idle } }));
+		const fold = doc.querySelector('[data-panel-section="items"]');
+		expect(fold?.getAttribute("data-sheet-fold")).toBe("closed");
+		expect(doc.querySelector("[data-inspector-at-work]")).toBeNull();
+		expect(doc.querySelector("[data-inspector-at-work-more]")).toBeNull();
+		// The line alone: its button and nothing under it.
+		expect(fold?.children.length).toBe(1);
+	});
+
+	it("keeps the side panel's Items whole, with no preview of its own", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		expect(globalThis.document.querySelector("[data-inspector-at-work]")).toBeNull();
+		expect(globalThis.document.querySelector("[data-inspector-items]")).not.toBeNull();
+	});
+
 	it("leaves Routines out while the bot has none, and draws Identity as one line of SOUL.md and MEMORY (#164)", async () => {
 		vi.mocked(window.omp.schedules.command).mockResolvedValue({
 			paused: false,

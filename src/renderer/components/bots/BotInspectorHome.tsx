@@ -77,6 +77,8 @@ import { openItem, useItemsUi } from "./items/item-store";
 
 /** Done rows the Items section shows before the fold. */
 const RECENT_DONE = 3;
+/** How many items at work the phone sheet's closed Items line keeps in view (#242); the rest is one "+N" line. */
+const SHEET_AT_WORK = 4;
 
 /**
  * The bot's done items, most recent first, and whether every one is read. The open feed holds no closed row and its
@@ -241,12 +243,15 @@ function SheetFold({
 	icon,
 	label,
 	summary,
+	preview,
 	children,
 }: {
 	name: string;
 	icon: ReactNode;
 	label: string;
 	summary: ReactNode;
+	/** What stays in view under the closed line (Items' rows at work); `more` opens the fold. */
+	preview?: (more: () => void) => ReactNode;
 	children: ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
@@ -273,7 +278,7 @@ function SheetFold({
 					)
 				}
 			/>
-			{open && <div className="px-2 pb-2">{children}</div>}
+			{open ? <div className="px-2 pb-2">{children}</div> : preview?.(() => setOpen(true))}
 		</section>
 	);
 }
@@ -290,6 +295,7 @@ function HomeSection({
 	summary,
 	figure,
 	end,
+	preview,
 	children,
 }: {
 	sheet: boolean;
@@ -299,10 +305,11 @@ function HomeSection({
 	summary: ReactNode;
 	figure?: number;
 	end?: ReactNode;
+	preview?: (more: () => void) => ReactNode;
 	children: ReactNode;
 }) {
 	return sheet ? (
-		<SheetFold icon={icon} label={label} name={name} summary={summary}>
+		<SheetFold icon={icon} label={label} name={name} preview={preview} summary={summary}>
 			{children}
 		</SheetFold>
 	) : (
@@ -925,15 +932,21 @@ export function BotInspectorHome({
 				/>
 			</div>
 		);
+	// The two-line row at work: the item in progress, or a worker of it at work or finished with a branch to merge.
+	const workingRow = (item: ListedItem) => {
+		if (item.status === "done") return false;
+		const worker = itemWorker(item, home.workers);
+		return (
+			item.status === "working" ||
+			worker?.state === "working" ||
+			(worker?.state === "idle" && Boolean(worker.branch))
+		);
+	};
 	const itemRow = (item: ListedItem) => {
 		const closed = item.status === "done";
 		const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));
 		const linkedWorker = closed ? undefined : itemWorker(item, home.workers);
-		if (
-			item.status === "working" ||
-			linkedWorker?.state === "working" ||
-			(linkedWorker?.state === "idle" && Boolean(linkedWorker.branch))
-		)
+		if (workingRow(item))
 			return (
 				<WorkingItemRow
 					actions={!sheet}
@@ -1019,6 +1032,44 @@ export function BotInspectorHome({
 		</>
 	) : null;
 	const doneCount = done.complete ? done.rows.length : "—";
+	// The phone sheet keeps what is at work in view under its closed Items line (#242), in Home's order; with nothing
+	// at work the line stands alone.
+	const atWork = sheet ? rest.filter(item => item.status === "needs_you" || workingRow(item)) : [];
+	const workersAtWork = sheet ? unlinkedWorkers.filter(worker => worker.state === "working") : [];
+	const shownItems = atWork.slice(0, SHEET_AT_WORK);
+	const shownWorkers = workersAtWork.slice(0, SHEET_AT_WORK - shownItems.length);
+	const moreOpen = rest.length + unlinkedWorkers.length - shownItems.length - shownWorkers.length;
+	const atWorkPreview =
+		shownItems.length + shownWorkers.length > 0
+			? (more: () => void) => (
+					<div className="px-2 pb-2">
+						<ul className="-mx-2 flex flex-col" data-inspector-at-work>
+							{shownItems.map(itemRow)}
+							{shownWorkers.map(worker => (
+								<WorkerRow
+									bot={bot}
+									itemTitle={unlinkedTitle(worker)}
+									key={worker.session}
+									online={online}
+									worker={worker}
+								/>
+							))}
+						</ul>
+						{moreOpen > 0 && (
+							<Button
+								className="-ml-2"
+								data-inspector-at-work-more=""
+								icon={<ChevronRight />}
+								onClick={more}
+								size="sm"
+								variant="ghost"
+							>
+								{t("bots.inspector.itemsMore", { count: moreOpen })}
+							</Button>
+						)}
+					</div>
+				)
+			: undefined;
 	return (
 		<div
 			className="flex min-w-0 flex-col overflow-auto pb-3"
@@ -1040,6 +1091,7 @@ export function BotInspectorHome({
 				icon={<ListTodo aria-hidden />}
 				label={t("bots.pane.items")}
 				name="items"
+				preview={atWorkPreview}
 				sheet={sheet && hasRows}
 				summary={
 					<span data-inspector-done>
