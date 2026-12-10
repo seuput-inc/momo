@@ -11,7 +11,7 @@
 //!   `FindGenericPassword(GetServiceName(), GetAccountName())` and returns the item's data bytes as they are (a base64
 //!   string of 16 random bytes, made by `AddRandomPasswordToKeychain` when the item is missing); `os_crypt_mac.mm`
 //!   `DeriveKey` feeds exactly those bytes to PBKDF2-HMAC-SHA1 (salt "saltysalt", 1003 rounds), which is
-//!   `migrate::safe_storage::mac_key`.
+//!   `migrate/safe_storage/cipher.rs` in this shell.
 use std::path::Path;
 
 use base64::Engine;
