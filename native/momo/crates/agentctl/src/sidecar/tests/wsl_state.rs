@@ -487,7 +487,8 @@ async fn cancel_after_guest_read(rig: &mut Rig) {
         "sidecar.command",
         json!({"tab":rig.tab,"seq":seq,"command":{"type":"prompt","message":"fixture question"}}),
     );
-    for _ in 0..200 {
+    // Bounded only by a generous deadline: a loaded runner may take seconds to start the guest and deliver the prompt.
+    for _ in 0..3000 {
         if rig.dir.join("guest-read-r13").exists() {
             break;
         }
@@ -502,6 +503,17 @@ async fn cancel_after_guest_read(rig: &mut Rig) {
         .unwrap();
     assert_eq!(settle(answer).await.unwrap_err()["code"], "cancelled");
     std::fs::write(rig.dir.join("guest-continue-r13"), "").unwrap();
+    guest_drained(rig).await;
+}
+
+/// Waits, without a timer, until the guest has fully answered every input sent before: the guest reads its stdin in
+/// order and the lane reads its stdout in order, so the answer to this `get_state` follows the earlier prompt's whole
+/// turn (`agent_end` with its checkpoint, then the prompt's answer and its `Msg::GuestSettled`) through the same inbox.
+#[cfg(unix)]
+async fn guest_drained(rig: &mut Rig) {
+    rig.tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
 }
 
 #[cfg(unix)]
@@ -512,7 +524,6 @@ async fn codex_r13_guest_refusal_after_the_caller_left_still_clears_the_turn() {
     let mut rig = admitted_candidate("ok-slow-reject").await;
     rig.status("ready").await;
     cancel_after_guest_read(&mut rig).await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(rig.dir.join("guest-rejected").exists());
     let prompt = json!({"command":{"type":"prompt","message":"fixture question"}});
     let retry = rig.tab_call("sidecar.command", prompt).await;
@@ -532,7 +543,6 @@ async fn codex_r13_guest_that_completed_after_the_caller_left_consumes_the_hando
     let mut rig = admitted_candidate("ok-slow-success").await;
     rig.status("ready").await;
     cancel_after_guest_read(&mut rig).await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(rig.dir.join("guest-prompted").exists());
     let page = rig
         .tab_call(
