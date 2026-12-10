@@ -18,6 +18,7 @@
 
 mod app;
 mod auto;
+pub(super) use auto::effective_native_handle;
 mod bot_delete;
 mod bot_files;
 mod bot_first_run;
