@@ -2827,7 +2827,7 @@ impl AgentBackend {
     pub(super) fn record_usage(&mut self, usage: &crate::agent::types::TokenUsage) {
         self.session_tokens = self
             .session_tokens
-            .saturating_add(autopilot::total_tokens(usage));
+            .saturating_add(context::total_tokens(self.backend, usage));
         if let Some(cost) = usage.cost_usd
             && cost.is_finite()
             && cost > 0.0
@@ -3073,7 +3073,7 @@ impl AgentBackend {
             {
                 frames.push(update);
             }
-            ap.observe_event(event);
+            ap.observe_event(self.backend, event);
         }
         // An approval the backend answers by itself (no card: a direct API tab's Ask policy denies the call and goes
         // on) holds nothing: only one the person answers waits.
