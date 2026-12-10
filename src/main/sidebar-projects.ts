@@ -22,7 +22,6 @@ import { codedError } from "../shared/ipc-error-codes";
 import type { SessionInfo } from "../shared/ipc-types";
 import { isChatWorkspace, isWorkspaceWorktreeFolder, WORKSPACE_REPO_MARK } from "../shared/momo-paths";
 import { type AutopilotRun, autopilotRunOf, isMomoWorktreeFolder, type WorktreeKind } from "../shared/project-origin";
-import type { SidebarPrefs } from "../shared/sidebar-prefs";
 import {
 	parseSidebarProjects,
 	type SidebarLayout,
@@ -36,8 +35,8 @@ import { isChatSession } from "../shared/sidebar-rows";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
 import { readProjectOrigin } from "./local/git/origin";
+import type { SidebarLayoutSight } from "./prefs-store";
 import { sessionKey } from "./session-scratch";
-import { SidebarLayoutScope } from "./sidebar-layout";
 
 /** How long the list waits after the session index last changed before it looks for new folders. */
 export const SIDEBAR_PROJECTS_SYNC_DELAY_MS = 1_500;
@@ -72,9 +71,13 @@ export interface SidebarProjectsDeps {
 	scratchSessions?: (folder: string) => readonly string[] | null;
 	/** The projects the person pinned on this computer: one only sessions brought in stays while pinned. */
 	pinned?: () => readonly string[];
+	/**
+	 * The stored layout as this list sees it, and a peer's change to it scoped the same way: only the visible slots of
+	 * an order move (`PrefsStore.sidebarLayout` / `updateSidebarLayout`).
+	 */
 	layout?: {
-		read(): SidebarPrefs;
-		write(change: SidebarLayoutChange): void;
+		read(sight: SidebarLayoutSight): SidebarLayout;
+		write(sight: SidebarLayoutSight, change: SidebarLayoutChange): void;
 	};
 	onState: (state: SidebarProjectsState) => void;
 	/**
@@ -193,16 +196,29 @@ export class SidebarProjects {
 	#publish(projectsChanged: boolean): void {
 		const layout = this.#deps.layout;
 		if (layout) {
-			const prefs = layout.read();
-			const next = this.#scope(prefs).read(prefs);
+			const next = layout.read(this.#sight());
 			if (!projectsChanged && JSON.stringify(this.#layout) === JSON.stringify(next)) return;
 			this.#layout = next;
 		} else if (!projectsChanged) return;
 		this.#deps.onState(this.state());
 	}
 
-	#scope(prefs: SidebarPrefs): SidebarLayoutScope {
-		return new SidebarLayoutScope(this.#state, this.#sessions, this.#deps.defaultWorkspace(), prefs.agentHidden);
+	#sight(): SidebarLayoutSight {
+		const workspace = this.#deps.defaultWorkspace();
+		return {
+			projects: this.#state.projects.map(project => project.path),
+			removed: this.#state.removed,
+			worktrees: this.#state.worktrees,
+			sessions: this.#sessions.map(({ path, id, cwd, kind, messageCount, title, firstMessage }) => ({
+				path,
+				id,
+				cwd,
+				chat: isChatSession({ kind, cwd }, workspace),
+				messageCount,
+				title,
+				firstMessage,
+			})),
+		};
 	}
 
 	async command(request: SidebarProjectsRequest): Promise<SidebarProjectsState> {
@@ -214,8 +230,7 @@ export class SidebarProjects {
 			const sessions = await this.#deps.sessions();
 			if (!sessions) throw new Error("The host session list is unavailable");
 			this.#sessions = sessions;
-			const prefs = layout.read();
-			layout.write(this.#scope(prefs).change(request.change, prefs));
+			layout.write(this.#sight(), request.change);
 			this.layoutChanged();
 		}
 		// The sidebar refreshes folder status. CLI discovery only needs the registered paths.

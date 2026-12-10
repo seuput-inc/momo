@@ -7,8 +7,8 @@
 //!   call) is read again before the call, unless a change of the core's own is still on its way to disk.
 //! - **Writes leave the caller's thread.** A change marks the file and hands it to one writer thread, which writes
 //!   the newest whole content (`JSON.stringify(store, undefined, "\t")`, conf's format) through
-//!   `disk::saves::write_kept`: a full disk or quota keeps the content and tries again, and main hears
-//!   `store.saveFailed`/`store.saved` (`core-saves.ts`). A rename Windows holds back never holds main's thread or the
+//!   `disk::saves::write_kept`: a full disk or quota keeps the content and tries again, and the file is held
+//!   in the disk-full list (`base/src/disk/full.rs`). A rename Windows holds back never holds main's thread or the
 //!   hub's. Another failure is logged; the next change writes the whole content again.
 //! - **Exit.** `flush` waits for the writer before the core exits, so a change main made before it closed the core's
 //!   stdin is on disk.
@@ -39,6 +39,7 @@ mod sidebar;
 mod terminal_commands;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod watch;
 
 use crate::relock::Relock;
@@ -605,6 +606,16 @@ struct Owned {
     to: String,
 }
 
+/// A sidebar layout call from main's project list (`sidebar/layout.rs`): what main sees, and the change a peer sent.
+#[derive(Deserialize)]
+struct Scoped {
+    file: String,
+    #[serde(default)]
+    sight: sidebar::layout::Sight,
+    #[serde(default)]
+    change: Value,
+}
+
 /// A session-links call (`session_links.rs`): the link and the URL as main's parser read them.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -653,6 +664,13 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         "updateSidebar" => params::<Owned>(raw).and_then(|o| {
             sidebar::update(&o.file, &o.change, &o.from).map(|applied| json!(applied))
         }),
+        "sidebarLayout" => {
+            params::<Scoped>(raw).and_then(|s| sidebar::layout::layout(&s.file, &s.sight))
+        }
+        "updateSidebarLayout" => params::<Scoped>(raw).and_then(|s| {
+            sidebar::layout::update(&s.file, &s.sight, &s.change, "host")
+                .map(|applied| json!(applied))
+        }),
         "moveSidebarPin" => params::<Owned>(raw)
             .and_then(|o| sidebar::move_pin(&o.file, &o.from, &o.to).map(|moved| json!(moved))),
         "sessionLinks" => params::<Links>(raw)
@@ -662,6 +680,9 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         "sessionLinkRemove" => params::<Links>(raw).and_then(|l| {
             session_links::remove(&l.file, &l.session_path.unwrap_or_default(), &l.url)
         }),
+        "themeSource" => {
+            params::<Of>(raw).and_then(|of| theme::stored(&of.file).map(|source| json!(source)))
+        }
         "recovered" => Ok(json!(recovered())),
         _ => Err(Fault::new("no_method", format!("prefs has no {method}"))),
     };

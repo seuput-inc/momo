@@ -566,7 +566,10 @@ export const IPC_COMMANDS = {
 	CLI_UPDATE_GET_STATE: "cli-update:get-state",
 	/** Check and update one tool (a CliToolId) or all now, whatever the pref says (runs in the background) */
 	CLI_UPDATE_NOW: "cli-update:now",
-	/** The provider CLIs (the core's `agent/cli_manager`): whole CliToolsState snapshot */
+	/**
+	 * The provider CLIs (the core's `agent/cli_manager`): whole CliToolsState snapshot. These four take a paired
+	 * computer's device id last (`[device]`, `[cli, device]`): main asks that computer over the link.
+	 */
 	CLI_TOOLS_GET_STATE: "cli-tools:get-state",
 	/** Install one CLI (a CliToolKind) when it is missing; progress arrives through CLI_TOOLS_STATE */
 	CLI_TOOLS_INSTALL: "cli-tools:install",
@@ -783,7 +786,7 @@ export type RuntimeErrorSource =
 	| "remote"
 	/** Memory shared between paired computers (src/main/ai-memory/sync.ts): `message` is conflict, round or failed. */
 	| "memory-sync"
-	/** A turn that ended but still reads running (src/main/settle-watch.ts): `message` is "still settling", `details` stock's state. */
+	/** A turn that ended but still reads running (the core pool's settle_watch.rs): `message` is "still settling", `details` stock's state. */
 	| "settle-watch"
 	/** An omp sidecar that exited and is restarting (src/main/sidecar-factory.ts): `message` is the reason, `details` the attempt and stderr. */
 	| "sidecar-restart"
@@ -821,7 +824,7 @@ export type RuntimeErrorSource =
 	| "goal-time-limit"
 	/**
 	 * A model call that waited long for its first output, or ended aborted or errored with none (the bridge's
-	 * turn-stages.ts through src/main/turn-stages-log.ts): `message` says where the wait went, `details` is each stage's
+	 * turn-stages.ts through src/main/sidecar-factory.ts): `message` says where the wait went, `details` is each stage's
 	 * ms since the prompt (`at.<stage>`), the last stage reached and whether a provider request was sent.
 	 */
 	| "turn-stages"
@@ -1081,7 +1084,7 @@ export interface BridgeHealthReport {
 	held?: { version: string; reason: string; since?: string; installed: string | null };
 }
 
-/** What main could not save because the disk is full (src/main/disk-full.ts): file names, never paths. */
+/** What main could not save because the disk is full (the core's crates/base/src/disk/full.rs): file names, never paths. */
 export interface DiskFullState {
 	files: string[];
 }
@@ -2350,7 +2353,8 @@ export interface IpcSpawnTabPayload {
 	restoreSaved?: true;
 	/**
 	 * An agent or a rule opens the tab, not the person (`IpcTabInfo.agentOpened`): it stays off the top tab strip until
-	 * the person shows it. Main's own opens set it; a renderer's spawn never does.
+	 * the person shows it. Main's own opens set it; a renderer's spawn only for the session an OMP account's sign-in runs
+	 * in while the add-account dialog is open (`AddAccountModalOmp.tsx`).
 	 */
 	background?: true;
 }
@@ -3378,11 +3382,15 @@ export interface OmpApi {
 	};
 	/** The provider CLIs Momo's CLI accounts run: installed when missing, kept current (the core's `agent/cli_manager`). */
 	cliTools: {
-		getState(): Promise<CliToolsState>;
-		/** Each answers the state at once; the work runs on and reports through `onState`. */
-		install(cli: CliToolKind): Promise<CliToolsState>;
-		check(cli?: CliToolKind): Promise<CliToolsState>;
-		update(cli: CliToolKind): Promise<CliToolsState>;
+		/** `device`: a paired computer's CLIs (asked over the link); absent = this computer's. */
+		getState(device?: string): Promise<CliToolsState>;
+		/**
+		 * Each answers the state at once; the work runs on and reports through `onState` (this computer's) or the next
+		 * `getState(device)` (a paired computer's).
+		 */
+		install(cli: CliToolKind, device?: string): Promise<CliToolsState>;
+		check(cli?: CliToolKind | null, device?: string): Promise<CliToolsState>;
+		update(cli: CliToolKind, device?: string): Promise<CliToolsState>;
 		onState(callback: (state: CliToolsState) => void): () => void;
 	};
 	/** ai-memory, Momo's memory (src/main/ai-memory/): state and read-only browsing of what it holds. Always on: no switch. */

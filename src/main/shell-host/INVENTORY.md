@@ -25,7 +25,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `safeStorage` | `isEncryptionAvailable`, `encryptString`, `decryptString` |
 | `electron-store` | `app.getPath("userData")`, `app.getVersion()`, `ipcMain.on("electron-store-get-data")`, `shell.openPath` |
 | `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) had no caller left in main and is deleted, with `net.fetch` (H final's twenty-second unit) |
-| `process` | `resourcesPath` (defined by the shim from the facts), `versions.chrome` (CEF's), `versions.shell`, `versions.cef` |
+| `process` | `resourcesPath`, `getSystemVersion()` (`facts.os.version`, which `system_info.rs` maps from the kernel) and `versions.shell`, defined by the shim from the facts (the shell sends no `chrome`: a Tauri host has no Chromium version) |
 
 ## Made different, and what each call site does now
 
@@ -38,8 +38,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `NativeImage#resize/toPNG/toJPEG` on a captured or painted page | no bitmap codec in main; the shell holds the pixels | `capturePage` returns PNG bytes that remember how to be captured again at another scale (`fitImage()` in `shell-host/image.ts`: `Page.captureScreenshot` `clip.scale`); a paint is a frame the shell encodes on request (`encodeImage()`, `wc.frame`). `preview/host.ts` (`paintImage`, region capture, the Preview check) and `web/preview-stream.ts` (`PaintImage.jpeg()` is asynchronous; `PageStream` encodes one frame at a time, drops a frame whose page navigated meanwhile, and parks one whose poll left) |
 | `session.setPermissionRequestHandler(fn)` | a function cannot cross the socket | probed once with every permission: deny-all becomes the shell's `setPermissions deny-all` policy; a handler that grants anything throws |
 | `registerPreloadScript` of the Preview's dialog shim | it used `contextBridge` and `ipcRenderer.sendSync`; the Tauri host's Chromium has neither | deleted: the page's own dialog is blocked by Chromium and the host's Preview owner (`dialogs.rs`) asks `ipcMain.on("preview-web:dialog")` over `ipc.sendSync` from `Page.javascriptDialogOpening`; `ipcMain.on` answers when a handler sets `returnValue`, however late, and sees the shell's withdrawal as `event.signal` |
-| `process.getSystemVersion()` | Node has none | `system-version.ts` `systemVersion()` (Windows `os.release()`, macOS from the Darwin kernel) |
-| `process.versions.electron` (system info, feedback, diagnostics) | no Electron | `shellEngine()` (`momo-shell 0.1.0`); the shared type's key stays `electron`, the labels read "Shell" |
+| `process.versions.electron` (system info, feedback, diagnostics) | no Electron | the shim's `shellEngine` (`facts.versions.engine`, `momo-shell 0.1.0`, the words `system:info` answers); the shared type's key stays `electron`, the labels read "Shell" |
 | `process.defaultApp`, `process.execPath` | main is `node <bundle> <the shell's args>` | `index.ts` reads arguments from `process.argv.slice(2)`; `updater.ts` reads the bundle from `app.getPath("exe")` and reopens with `process.argv.slice(2)` |
 | `original-fs` / `node:original-fs` | no asar: nothing patches `fs` | every import is `node:fs`; `user-folder-fs.test.ts` (the guard against the patched `fs`) and the vitest alias are gone |
 | `app.asar` identity (window.ts' "resources changed" restart) | no archive | the renderer entry `out/renderer/index.html`'s identity |

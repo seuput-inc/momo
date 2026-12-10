@@ -625,6 +625,34 @@ describe("code-paired computers", () => {
 	});
 });
 
+describe("sharing across a relaunch", () => {
+	const hostTailnet = () =>
+		fakeTailnet({ whois: new Map([[LOOPBACK, { nodeId: "nLAPTOP", nodeName: "laptop", login: LOGIN }]]) });
+	const stored = async (userData: string) =>
+		new PrefsStore(path.join(userData, "prefs.json")).get("remote.hostEnabled");
+
+	it("stays on when the app quits or updates with sharing on: dispose stops the host but keeps the switch", async () => {
+		const { b } = await rig.connected();
+		await b.devices.dispose();
+		expect(await stored(b.userData)).toBe(true);
+
+		const again = await rig.computer("Studio", hostTailnet(), { userData: b.userData });
+		again.devices.start();
+		expect(again.devices.state().host.enabled).toBe(true);
+		await until(again, state => state.host.port !== null);
+	});
+
+	it("stays off after a relaunch once turned off in settings", async () => {
+		const { b } = await rig.pair();
+		await b.devices.setHostEnabled(false);
+		await b.devices.dispose();
+		expect(await stored(b.userData)).toBe(false);
+
+		const again = await rig.computer("Studio", hostTailnet(), { userData: b.userData });
+		expect(again.devices.state().host.enabled).toBe(false);
+	});
+});
+
 describe("Tailscale's side", () => {
 	it("reports Tailscale missing or signed out, and a host listens nowhere then", async () => {
 		const b = await rig.computer("Studio", fakeTailnet({ phase: "needs-login" }));

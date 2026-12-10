@@ -395,8 +395,14 @@ impl AgentTranscriptBridge {
 
     /// Records normalized usage JSON for the current or just-closed assistant step so finalized
     /// assistant messages carry `usage` for `UsageRow` and `ContextUsageDetails`.
-    pub(super) fn record_step_usage(&mut self, usage: Value) {
-        self.step_usage = Some(usage.clone());
+    fn record_step_usage(&mut self, usage: serde_json::Map<String, Value>) {
+        let apply = |slot: &mut Value| {
+            if let Some(fields) = slot.as_object_mut() {
+                fields.extend(usage);
+            } else {
+                *slot = Value::Object(usage);
+            }
+        };
         if !self.assistant_started
             && let Some(last) = self
                 .turn_messages
@@ -404,16 +410,18 @@ impl AgentTranscriptBridge {
                 .rev()
                 .find(|message| message["role"] == "assistant")
         {
-            last["usage"] = usage.clone();
+            apply(&mut last["usage"]);
             let entry_id = last["entryId"].clone();
             if let Some(entry) = self
                 .history
                 .iter_mut()
                 .find(|entry| entry["entryId"] == entry_id)
             {
-                entry["usage"] = usage;
+                entry["usage"] = last["usage"].clone();
                 self.version += 1;
             }
+        } else {
+            apply(self.step_usage.get_or_insert(Value::Null));
         }
     }
 
@@ -2824,7 +2832,7 @@ impl AgentBackend {
     }
 
     /// Records a [`TokenUsage`] reading into both session totals and the context tracker.
-    pub(super) fn record_usage(&mut self, usage: &crate::agent::types::TokenUsage) {
+    fn record_usage_stats(&mut self, usage: &crate::agent::types::TokenUsage) {
         self.session_tokens = self
             .session_tokens
             .saturating_add(context::total_tokens(self.backend, usage));
@@ -2835,7 +2843,11 @@ impl AgentBackend {
             self.session_cost_usd += cost;
         }
         self.context_usage.observe(self.backend, usage);
-        if let Some(msg_usage) = self.context_usage.last_message_usage_json(self.backend) {
+    }
+
+    fn record_usage(&mut self, usage: &crate::agent::types::TokenUsage) {
+        self.record_usage_stats(usage);
+        if let Some(msg_usage) = context::message_usage_json(self.backend, usage) {
             self.transcript.record_step_usage(msg_usage);
         }
     }
@@ -4980,7 +4992,7 @@ impl AgentBackend {
             }
             // The core's Look around wake (`agent_lane/turn_scope.rs`): `start` takes the scope and starts the wake-up's
             // own turn in one step, `clear` says how that token's turn stands, `stop` aborts that turn alone.
-            "agent_turn_scope" => {
+            momo_base::control::TURN_SCOPE => {
                 self.turn_scope_command(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
             // `momo_session_send` to this tab while it works (omp: stock's aside, `agent_control.aside`). Idle, the message
@@ -5265,7 +5277,7 @@ impl AgentBackend {
             "set_goal" => {
                 self.handle_set_goal(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
-            "standing_sections_set" => {
+            momo_base::control::STANDING_SECTIONS => {
                 self.person_sections = PersonSections::from_command(parsed)?;
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -13261,6 +13273,93 @@ the task"
                 snap.model
             );
         }
+    }
+
+    #[test]
+    fn acp_window_updates_never_copy_usage_to_another_step() {
+        use crate::agent::types::{ProviderCliKind, TokenUsage};
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            Some("gemini-4-neon".into()),
+            None,
+            None,
+        );
+        let spend = AgentEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 4_800,
+                output_tokens: 218,
+                cache_read_tokens: 535_300,
+                ..Default::default()
+            },
+        };
+        let window = AgentEvent::Usage {
+            usage: TokenUsage {
+                context_tokens: Some(50_000),
+                ..Default::default()
+            },
+        };
+        // A late usage for the closed first call, context-only updates between the following calls,
+        // and finally another genuine request with exactly the same counts.
+        for i in 0..3 {
+            let id = format!("call-{i}");
+            lane.translate_current(
+                &AgentEvent::ToolCallStarted {
+                    call_id: id.clone(),
+                    name: "File notes".into(),
+                    arguments: None,
+                },
+                "tab",
+                100 + i,
+            );
+            lane.translate_current(&window, "tab", 100 + i);
+            lane.translate_current(
+                &AgentEvent::ToolCallFinished {
+                    call_id: id,
+                    name: None,
+                    output: Some("ok".into()),
+                    is_error: false,
+                },
+                "tab",
+                100 + i,
+            );
+            lane.translate_current(if i == 0 { &spend } else { &window }, "tab", 100 + i);
+        }
+        lane.translate_current(
+            &AgentEvent::TextDelta {
+                text: "NO_REPLY".into(),
+                block_index: None,
+            },
+            "tab",
+            104,
+        );
+        lane.translate_current(&spend, "tab", 105);
+        lane.record_usage(&TokenUsage {
+            cost_usd: Some(0.01),
+            ..Default::default()
+        });
+        let ended = lane.translate_current(
+            &AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+            "tab",
+            106,
+        );
+        let end = ended.iter().find(|f| f["type"] == "agent_end").unwrap();
+        for messages in [
+            end["messages"].as_array().unwrap(),
+            &lane.transcript.history,
+        ] {
+            let outputs: Vec<_> = messages
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .map(|m| m["usage"]["output"].as_u64())
+                .collect();
+            assert_eq!(outputs, [Some(218), None, None, Some(218)]);
+            assert_eq!(messages.last().unwrap()["usage"]["cost"]["total"], 0.01);
+        }
+        assert_eq!(lane.context_usage.cumulative().output_tokens, 436);
     }
 
     #[test]

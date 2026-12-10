@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::AutoCloseTurn;
+use super::rules::{ExtensionApply, OmpRestart};
 use super::split::{
     MAX_SPLIT_LEAVES, SplitNode, as_split_layout, read_remembered_splits, read_split_node,
     split_tab_ids,
@@ -2567,8 +2568,8 @@ impl Ctx {
         Ok(true)
     }
 
-    /// `restartOnNewOmp`: every local tab moves to the new omp; idle tabs restart now on their session file, a tab in
-    /// a turn when it ends. Returns how many tabs still wait.
+    /// `restartOnNewOmp`: every local tab moves to the new omp (`rules::omp_restart_decision`); idle tabs restart now on
+    /// their session file, a tab in a turn when it ends. Returns how many tabs still wait.
     pub(super) async fn restart_on_new_omp(&self) -> R<usize> {
         let tabs: Vec<String> = self.with(|pool| {
             pool.entries
@@ -2582,12 +2583,14 @@ impl Ctx {
             let Some(busy) = self.with(|pool| pool.entry(&tab).map(Entry::busy)) else {
                 continue;
             };
-            let decision = self
-                .ask("decide", json!({"kind": "omp", "tab": tab, "busy": busy}))
-                .await?;
-            match decision.as_str() {
-                Some("skip") => continue,
-                Some("wait") => {
+            // Main holds the sidecar (its status) and turn resume (whether the relaunch continuation is owed).
+            let facts = self.ask("restartFacts", json!({"tab": tab})).await?;
+            let Some(status) = facts["status"].as_str() else {
+                continue;
+            };
+            match super::rules::omp_restart_decision(status, busy, facts["resuming"] == true) {
+                OmpRestart::Skip => continue,
+                OmpRestart::Wait => {
                     self.with(|pool| {
                         if let Some(entry) = pool.entry_mut(&tab) {
                             entry.omp_restart_pending = true;
@@ -2595,7 +2598,7 @@ impl Ctx {
                     });
                     waiting += 1;
                 }
-                _ => {
+                OmpRestart::Restart => {
                     let file = self.with(|pool| {
                         pool.entry_mut(&tab).and_then(|entry| {
                             entry.omp_restart_pending = false;
@@ -2626,12 +2629,14 @@ impl Ctx {
             else {
                 continue;
             };
-            let decision = self
-                .ask("decide", json!({"kind": "ext", "tab": tab, "busy": busy}))
-                .await?;
-            match decision.as_str() {
-                Some("skip") => continue,
-                Some("wait") => {
+            // Main holds the sidecar (its status); the rule is `rules::extension_apply_decision`.
+            let facts = self.ask("restartFacts", json!({"tab": tab})).await?;
+            let Some(status) = facts["status"].as_str() else {
+                continue;
+            };
+            match super::rules::extension_apply_decision(status, busy) {
+                ExtensionApply::Skip => continue,
+                ExtensionApply::Wait => {
                     self.with(|pool| {
                         if let Some(entry) = pool.entry_mut(&tab) {
                             let merged = match &entry.extension_pending {
@@ -2643,7 +2648,7 @@ impl Ctx {
                     });
                     waiting += 1;
                 }
-                _ => self.apply_extension_plan(&tab, seq, plan).await?,
+                ExtensionApply::Now => self.apply_extension_plan(&tab, seq, plan).await?,
             }
         }
         Ok(waiting)
@@ -2910,12 +2915,7 @@ impl Ctx {
                     tab_id = Some(owner.tab_id.clone());
                 }
             } else {
-                let fresh = self
-                    .ask("snowflake", json!({}))
-                    .await?
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
+                let fresh = self.with(Pool::mint_tab_id);
                 let (created, _) = self
                     .acquire(
                         super::windows::Acquire {

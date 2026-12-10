@@ -111,6 +111,20 @@ describe.skipIf(process.platform === "win32")("mergeBranch hooks", () => {
 	});
 });
 
+it("runs the archive hook only for eligible work and rechecks edits made by the hook", async () => {
+	const wt = await agentWorktree("archive");
+	await fs.mkdir(path.join(repo, ".momo"), { recursive: true });
+	const hook = path.join(repo, WORKTREE_HOOK_SCRIPTS.archive);
+	await fs.writeFile(hook, process.platform === "win32" ? "echo saved>saved.txt\r\n" : "echo saved > saved.txt\n");
+	const marker = path.join(wt.path, "saved.txt");
+	await fs.writeFile(path.join(wt.path, "busy"), "");
+	expect(await removeSafeWorktree(wt)).toBeNull();
+	expect(existsSync(marker)).toBe(false);
+	await fs.unlink(path.join(wt.path, "busy"));
+	expect(await removeSafeWorktree(wt)).toBeNull();
+	expect((await fs.readFile(marker, "utf8")).trim()).toBe("saved");
+});
+
 describe("landingFacts", () => {
 	it("says an untouched branch has no work to land, however trivially it sits in the parent", async () => {
 		const wt = await agentWorktree("g");

@@ -2143,6 +2143,61 @@ describe("AccountsCoreBridge new-session & worker rotation (quota / drain / Anti
 	const claudeBackend = { kind: "provider_cli" as const, provider: "claude_code" as const };
 	const agyBackend = { kind: "provider_cli" as const, provider: "antigravity" as const };
 
+	it("rotates a worker and coordinator onto the target provider's own model binding", () => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const modelId = "gpt-test";
+		const cli = sampleAccount("cli", { kind: "provider_cli", provider: "codex" }, { modelId });
+		const omp = sampleAccount("omp", { kind: "omp" }, { modelId, subProvider: "openai-codex" });
+		omp.cachedModels.unshift({ ...omp.cachedModels[0], subProvider: "openrouter" });
+		const api = sampleAccount("api", { kind: "direct_api", provider: "open_ai" }, { modelId });
+		const otherModel = sampleAccount("other", api.backend, { modelId: "another-model" });
+		const endpoint = { ...api, id: "endpoint", customBaseUrl: "https://example.test/v1" };
+		const accounts = [cli, omp, api, otherModel, endpoint];
+		const now = Date.now();
+		for (const [source, target] of [
+			[cli, omp],
+			[omp, api],
+			[api, cli],
+		]) {
+			const ref = { accountId: source.id, modelId, subProvider: source === omp ? "openai-codex" : null };
+			bridge.applySnapshotForTest(
+				{ accounts, revision: 1 },
+				{
+					revision: 1,
+					config: {
+						...emptyOrchestrationConfig(),
+						rotationStrategy: "drain",
+						worker: ref,
+						defaultCoordinator: ref,
+					},
+				},
+			);
+			bridge.applyUsageSnapshotForTest({
+				accountCount: accounts.length,
+				generatedAtMs: now,
+				sort: { key: "usage", order: "desc" },
+				entries: accounts.map(a => ({
+					key: a.id,
+					accountId: a.id,
+					accountLabel: a.id,
+					provider: a === omp ? "openai-codex" : a.backend.kind === "omp" ? "omp" : a.backend.provider,
+					backend: a.backend,
+					state: { state: "ok" },
+					windows: [],
+					cooldownUntilMs: [cli, omp, api].includes(a) && a !== target ? now + HOUR : undefined,
+				})),
+			});
+			const expected = {
+				backend: target.backend,
+				accountId: target.id,
+				modelId,
+				subProvider: target === omp ? "openai-codex" : null,
+			};
+			expect(bridge.workerSelection({ role: "worker", slot: 0 })).toMatchObject(expected);
+			expect(bridge.defaultCoordinatorSelection()).toMatchObject(expected);
+		}
+	});
+
 	it("picks highest remaining headroom, imminent-reset drain, and demotes >= 85% 5h hot accounts in quota mode", () => {
 		const bridge = new AccountsCoreBridge(makeTempDir());
 		const a = sampleAccount("acc_a", claudeBackend);

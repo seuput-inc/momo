@@ -242,7 +242,7 @@ describe("the side panel's bot Home", () => {
 		const ids = (selector: string, attribute: string) =>
 			[...doc.querySelectorAll(selector)].map(row => row.getAttribute(attribute));
 
-		// In progress first, then waiting, then planned, each by title (#234); none is cut.
+		// In progress first, then waiting, then planned, each by number (#323); none is cut.
 		const byStatus = (status: Item["status"]) => opened.filter(row => row.status === status).map(row => row.id);
 		expect(ids("[data-inspector-open-item]", "data-inspector-open-item")).toEqual([
 			...byStatus("working"),
@@ -255,10 +255,10 @@ describe("the side panel's bot Home", () => {
 		// The question stays under Needs you, never among them.
 		expect(doc.querySelector('[data-inspector-open-item="ask-3"]')).toBeNull();
 
-		// Under them the three latest done, by title; a canceled one (closed-54, closed-43, …) is never listed.
+		// Under them the three latest done, the latest first; a canceled one (closed-54, closed-43, …) is never listed.
 		const done = closed.filter(row => row.status === "done").reverse();
 		expect(done).toHaveLength(59);
-		const recent = done.slice(0, 3).reverse();
+		const recent = done.slice(0, 3);
 		expect(ids("[data-inspector-done-item]", "data-inspector-done-item")).toEqual(recent.map(row => row.id));
 		const section = doc.querySelector('[data-panel-section="items"]');
 		const marks = [...(section?.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]") ?? [])];
@@ -280,16 +280,13 @@ describe("the side panel's bot Home", () => {
 		expect(more?.getAttribute("aria-expanded")).toBe("false");
 		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
 
-		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), by title.
+		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), the latest first.
 		await click("[data-inspector-done-more]");
 		const earlier = doc.querySelector("[data-inspector-done-earlier]");
 		expect(earlier?.getAttribute("class")).toMatch(/(^| )max-h-\S+/);
 		expect(earlier?.getAttribute("class")).toMatch(/(^| )overflow-y-auto( |$)/);
 		expect(ids("[data-inspector-done-earlier] [data-inspector-done-item]", "data-inspector-done-item")).toEqual(
-			done
-				.slice(3)
-				.reverse()
-				.map(row => row.id),
+			done.slice(3).map(row => row.id),
 		);
 		expect(doc.querySelectorAll("[data-inspector-done-items] [data-inspector-done-item]")).toHaveLength(3);
 		expect(doc.querySelector("[data-inspector-done-more]")?.getAttribute("aria-expanded")).toBe("true");
@@ -326,11 +323,11 @@ describe("the side panel's bot Home", () => {
 		const rows = [...doc.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]")];
 		expect(
 			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
-		).toEqual(["work-2", "p", "d-0", "d-1", "d-2"]);
+		).toEqual(["work-2", "p", "d-2", "d-1", "d-0"]);
 		expect(doc.querySelector("[data-inspector-done-more]")).toBeNull();
 	});
 
-	it("orders the open items by status, then by title in natural order, and each side of the done fold by title (#234)", async () => {
+	it("orders the open items by status, then by number, and the done ones by the latest done first (#323)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		const closed = (id: string, number: number, title: string, minute: number, status: Item["status"] = "done") =>
 			item(id, number, { title, status, closedAt: stamp(minute), updatedAt: stamp(minute) });
@@ -371,20 +368,20 @@ describe("the side panel's bot Home", () => {
 			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
 		).toEqual([
 			"snoozed",
-			// Equal titles apart from case fall back to the number.
+			// One status reads by number, whatever its titles say.
+			"work-b",
 			"work-a1",
 			"work-a2",
-			"work-b",
 			"wait-2",
 			"wait-10",
-			"plan-a",
 			"plan-b",
-			// The three latest done, then the earlier ones behind the fold.
-			"done-new-a",
-			"done-new-m",
+			"plan-a",
+			// The three latest done, the latest first, then the earlier ones behind the fold.
 			"done-new-z",
-			"done-old-a",
+			"done-new-m",
+			"done-new-a",
 			"done-old-b",
+			"done-old-a",
 		]);
 		expect(doc.querySelector("[data-inspector-needs] [data-inspector-needs-you]")).not.toBeNull();
 		expect(doc.body.textContent).not.toContain("Abandoned");
@@ -672,8 +669,8 @@ describe("the bot Home's operations", () => {
 			[...doc.querySelectorAll("[data-inspector-at-work] [data-inspector-open-item]")].map(row =>
 				row.getAttribute("data-inspector-open-item"),
 			);
-		// Needs you first, then in progress by title in natural order; planned and waiting stay behind the line.
-		expect(shown()).toEqual(["snoozed", "work-a", "work-b", "work-2"]);
+		// Needs you first, then in progress by number; planned and waiting stay behind the line.
+		expect(shown()).toEqual(["snoozed", "work-a", "work-2", "work-b"]);
 		// The open items not shown: Work 10, Wait A, Plan A.
 		expect(doc.querySelector("[data-inspector-at-work-more]")?.textContent).toBe("+3 more");
 		// A row opens its item as the full list's does.
@@ -1174,6 +1171,93 @@ describe("the bot Home's items in progress (#79)", () => {
 		} finally {
 			await act(async () => setLanguageOverride(null));
 		}
+	});
+
+	it("keeps one state together: ready to merge, a worker at work, in progress without one, waiting, planned, then done by the latest (#323)", async () => {
+		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
+		const session = (id: string) => `/s/${id}.jsonl`;
+		const work = (id: string, number: number, status: Item["status"] = "working") =>
+			item(id, number, { title: id, status, links: [{ kind: "session", ref: session(id) }] });
+		const worker = (id: string, state: "working" | "idle", branch: string | null = null) => ({
+			...runner,
+			session: session(id),
+			tabId: `t-${id}`,
+			branch,
+			state,
+		});
+		const closed = (id: string, number: number, minute: number) =>
+			item(id, number, { title: id, status: "done", closedAt: stamp(minute), updatedAt: stamp(minute) });
+		// The owner's list (#323): #316 and #319 wait for their merge between #311, #318 and #320 at work.
+		const items = [
+			closed("done-309", 309, 1),
+			work("run-320", 320),
+			item("plan-322", 322, { status: "planned" }),
+			work("review-319", 319),
+			closed("done-315", 315, 3),
+			work("run-311", 311),
+			item("lead-317", 317, { status: "working" }),
+			item("wait-321", 321, { status: "waiting" }),
+			work("review-316", 316),
+			closed("done-314", 314, 2),
+			// Its worker stopped without a branch: nothing to merge, so it reads with the ones no worker is at.
+			work("idle-312", 312),
+			work("run-318", 318),
+			// A planned item a worker already took reads with the ones at work, as its row is drawn.
+			work("run-313", 313, "planned"),
+			closed("done-310", 310, 3),
+		];
+		const owner: Bot = {
+			...bot,
+			workers: [
+				worker("run-320", "working", "momo/agent/agent-320"),
+				worker("review-319", "idle", "momo/agent/agent-319"),
+				worker("run-311", "working", "momo/agent/agent-311"),
+				worker("review-316", "idle", "momo/agent/agent-316"),
+				worker("idle-312", "idle"),
+				worker("run-318", "working", "momo/agent/agent-318"),
+				worker("run-313", "working"),
+			],
+		};
+		await show(owner, items);
+		const rows = [
+			...globalThis.document.querySelectorAll(
+				'[data-panel-section="items"] [data-inspector-open-item], [data-panel-section="items"] [data-inspector-done-item]',
+			),
+		];
+		expect(
+			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
+		).toEqual([
+			"review-316",
+			"review-319",
+			"run-311",
+			"run-313",
+			"run-318",
+			"run-320",
+			"idle-312",
+			"lead-317",
+			"wait-321",
+			"plan-322",
+			// Done at the same time: the higher number first.
+			"done-315",
+			"done-310",
+			"done-314",
+		]);
+		expect(rows.slice(0, 2).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
+		// A worker that finishes moves its row up to the ones waiting for their merge; the rest keep their places.
+		await show(
+			{
+				...owner,
+				workers: owner.workers?.map(entry =>
+					entry.session === session("run-318") ? { ...entry, state: "idle" as const } : entry,
+				),
+			},
+			items,
+		);
+		expect(
+			[...globalThis.document.querySelectorAll("[data-inspector-items] [data-inspector-open-item]")]
+				.slice(0, 6)
+				.map(row => row.getAttribute("data-inspector-open-item")),
+		).toEqual(["review-316", "run-318", "review-319", "run-311", "run-313", "run-320"]);
 	});
 
 	it("counts from the item's last move and says Working… while no worker is linked, and offers no worker action", async () => {

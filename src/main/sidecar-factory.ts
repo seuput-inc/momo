@@ -14,6 +14,7 @@ import { MEMORY_ENV } from "../../resources/gui-bridge/modes/memory-recall-contr
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import { normalizeUserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { TURN_STAGES_EVENT } from "../../resources/gui-bridge/turn-stages-contracts";
 import { ipcBackendsEqual } from "../shared/account-channels";
 import { parseAccountRotationPref } from "../shared/account-rotation";
 import { agentControlEnabled } from "../shared/agent-control";
@@ -30,7 +31,7 @@ import { agentBrowserStatus, resolveEgoBrowser } from "./agent-browsers";
 import { computerUseSpawn } from "./agent-desktop";
 import { bootModelSelector } from "./boot-model";
 import type { BridgeConnectResult, BridgeHealth } from "./bridge-health";
-import { resolveBuiltinPackDir } from "./builtin-packs";
+import { builtinPackDirs } from "./builtin-packs";
 import { controlEnv } from "./control-socket/env";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
@@ -43,7 +44,6 @@ import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
 import { shellSpawnEnv } from "./spawn-env";
 import { markStartup } from "./startup-timing";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
-import { turnStagesReport } from "./turn-stages-log";
 
 type LaunchSelection = Omit<ResolvedAccountSelection, "modelId" | "provider">;
 
@@ -519,16 +519,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				// The control tools' skill loads with them; the tools themselves follow the switch live (hostTools).
 				const own =
 					deps.agentControlPref && agentControlEnabled(deps.agentControlPref()) ? ["-e", deps.builtinDir] : [];
-				const pstackRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "pstack");
-				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", pstackRoot] : [];
-				const eccRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ecc");
-				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", eccRoot] : [];
+				const packDir = await builtinPackDirs(deps.builtinDir, deps.userDataDir);
+				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", packDir("pstack")] : [];
+				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", packDir("ecc")] : [];
 				// The formal-verification skill (resources/momo-builtin/formal): no switch, every spawn, skill only.
 				const formal = ["-e", join(deps.builtinDir, "formal")];
 				// Jakub Krehel's interface skills (resources/momo-builtin/interfaces): no switch, every spawn, skills only.
-				const interfaces = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "interfaces")];
-				const matt = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "matt")];
-				const ponytailDir = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ponytail");
+				const interfaces = ["-e", packDir("interfaces")];
+				const matt = ["-e", packDir("matt")];
+				const ponytailDir = packDir("ponytail");
 				const ponytailManagedEnv: Record<string, string> =
 					ponytailDir !== join(deps.builtinDir, "ponytail")
 						? { MOMO_PONYTAIL_DIR: join(ponytailDir, "skills") }
@@ -705,10 +704,14 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		sc.on("frame", (frame: Record<string, unknown>) => {
 			if (frame.type === CHECKOUT_FILES_EVENT) deps.checkoutFiles?.(sc);
 		});
-		// The bridge's `turn_stages` frame (a model call that waited long or ended with no output) is one runtime-log line.
+		// The bridge's `turn_stages` frame (a model call that waited long or ended with no output) is one runtime-log line;
+		// the log's writer keeps only flat, bounded details.
 		sc.on("frame", (frame: Record<string, unknown>) => {
-			const report = turnStagesReport(frame);
-			if (report) writeRuntimeLog(report, { cwd });
+			if (frame.type !== TURN_STAGES_EVENT || typeof frame.message !== "string") return;
+			writeRuntimeLog(
+				{ source: "turn-stages", message: frame.message, details: frame.details as object | undefined },
+				{ cwd },
+			);
 		});
 		// omp has no session kind; remember which sessions chat tabs created.
 		if (kind === "chat") sc.on("session", ({ sessionId }) => sessionId && sessionKinds.markChat(sessionId));
