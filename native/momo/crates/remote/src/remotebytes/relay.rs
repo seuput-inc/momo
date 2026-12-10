@@ -1,10 +1,10 @@
-//! Agent browsing for a paired device's Preview page, on the host (was the WebSocket of
-//! `src/main/remote/preview-relay-tunnels.ts`). The tab's omp runs on this computer, so stock's browser relay
-//! (`browser_relay_start`) listens on THIS computer's loopback, out of the device's reach; its extension socket is
-//! carried over the link. Main's `PreviewRelayTunnels` remembers what each tab's bridge answered
-//! (`relayExtensionUrl`: `ws://127.0.0.1:<port>/ext?token=…`, never an address a device names) and dials exactly
-//! that here; this holds the socket, hands main each frame the relay sends (`remotebytes.relay`), and ends the socket
-//! when main says or the relay does. A frame past the link's cap would never cross it, so it ends the socket.
+//! The one socket to stock's browser relay (`browser_relay_start`, on this computer's loopback), for every Preview
+//! page an agent drives: a tab on this computer (was the WebSocket of `src/main/preview/relay-socket.ts`) and a paired
+//! device's page whose tab runs here (was the WebSocket of `src/main/remote/preview-relay-tunnels.ts`; its frames cross
+//! the link). Main's `CoreRelaySocket` dials only what it vetted (`relayExtensionUrl`: `ws://127.0.0.1:<port>/ext?token=…`,
+//! from the tab's own bridge, never an address a device names); this holds the socket, hands main each frame the
+//! relay sends (`remotebytes.relay`), and ends the socket when main says or the relay does. The page's debugger stays
+//! with the machine showing it. A frame past the link's cap would never cross it, so it ends the socket.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -120,7 +120,7 @@ struct SendParams {
     data: String,
 }
 
-/// `remotebytes.relaySend {socket, data}`: one text frame from the device's extension to the relay.
+/// `remotebytes.relaySend {socket, data}`: one text frame from the page's extension to the relay.
 pub fn send(push: PushCall) {
     let Ok(params) = serde_json::from_str::<SendParams>(push.params.get()) else {
         return;
@@ -135,7 +135,7 @@ struct CloseParams {
     socket: u64,
 }
 
-/// `remotebytes.relayClose {socket}`: main closed the tunnel; nothing more is sent about it.
+/// `remotebytes.relayClose {socket}`: main closed the socket; nothing more is sent about it.
 pub fn close(push: PushCall) {
     let Ok(params) = serde_json::from_str::<CloseParams>(push.params.get()) else {
         return;
