@@ -84,7 +84,7 @@ const outweighs = (a: string, b: string): boolean => {
 describe("the touch icon-button floor", () => {
 	it("weighs less than every touch rule that sizes an icon button in its place, whatever the load order", () => {
 		// mobile.css loads after components.css (main.tsx), so a tie goes to the floor: the composer toolbar's 40 px
-		// and the queue rows' 42 px never applied, and the Workflow button needed a heavier selector for its 44 (#118).
+		// and the queue rows' 42 px never applied, and the old Workflow button needed a heavier selector for its 44 (#118).
 		expect(specificity(ICON_FLOOR)).toEqual([0, 2, 1]);
 		expect(specificity('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toEqual([
 			0, 3, 1,
@@ -92,7 +92,7 @@ describe("the touch icon-button floor", () => {
 		const sheets = readStyles("components", "work-board", "sidebar");
 		const placed = [...sheets.matchAll(/^(html\[data-(?:input|shell)=[^{}]*) \{([^{}]*)\}/gm)].filter(
 			([, selector, body]) =>
-				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-work-board-row > button|\.omp-sidebar-project-menu|\.omp-sidebar-bot-fold|\[data-sidebar-group-new\]|\[data-orchestration-trigger\]/.test(
+				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-work-board-row > button|\.omp-sidebar-project-menu|\.omp-sidebar-bot-fold|\[data-sidebar-group-new\]/.test(
 					selector,
 				) && /(?:min-(?:width|height|inline-size|block-size)|--hit-gap-[xy]):/.test(body),
 		);
@@ -111,7 +111,7 @@ describe("the touch icon-button floor", () => {
 			'\nhtml[data-input="touch"] .omp-composer-toolbar :is([data-icon-button], .omp-context-usage-trigger) {',
 		);
 		const phone = composer.indexOf(
-			'\nhtml[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger]) {',
+			'\nhtml[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger]) {',
 		);
 		expect(touch).toBeGreaterThan(-1);
 		expect(phone).toBeGreaterThan(touch);
@@ -523,14 +523,15 @@ describe("the phone composer", () => {
 		expect(rule('html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer-action)')).toMatch(
 			/width:\s*44px;\s*height:\s*44px/,
 		);
-		// The context ring, the Run chip's glyph and the Workflow button are 44 px squares at least, not only 44 tall:
-		// at its desktop 32 px the Workflow button was the one short square in the row (#114).
+		// The context ring and the Run chip's glyph are 44 px squares at least, not only 44 tall (#114). The Workflow
+		// button is gone: its Orchestration section lives in the Run chip's popover (#253).
 		expect(
 			rule(
-				'html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger])',
+				'html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger])',
 			),
 		).toMatch(/min-width:\s*44px;\s*height:\s*44px/);
-		expect(read("../components/layout/composer/ComposerToolbar.tsx")).toContain("data-orchestration-trigger");
+		expect(read("../components/layout/composer/ComposerToolbar.tsx")).not.toContain("data-orchestration-trigger");
+		expect(read("../components/layout/composer/RunChip.tsx")).toContain("ComposerOrchestrationSection");
 		// The Run chip's glyph draws at the 16 px of the glyphs beside it, not its desktop 14 px (#114).
 		expect(rule('html[data-shell="phone"] .omp-composer-toolbar [data-run-settings-trigger] > svg')).toMatch(
 			/width:\s*var\(--sc-icon-md\);\s*height:\s*var\(--sc-icon-md\)/,

@@ -424,6 +424,13 @@
 	min-width: 0;
 }
 
+/* The Run chip is the one trigger beside + since the Workflow button folded into it (#253): its glyphs sit 4 px in,
+   so + and the chip read as one tight group instead of two islands. The phone sizes it on its own (below). */
+
+:where(html:not([data-shell="phone"])) .omp-composer-toolbar [data-run-settings-trigger] {
+	padding-inline: 4px;
+}
+
 /* While a fallback model answers in place of the person's (`data-model-standin`), a small dot sits on the chip's mark.
    Decorative and absolutely placed: it moves nothing; the chip's tooltip and name say it in words. */
 
@@ -1076,29 +1083,25 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 	height: 44px;
 }
 
-/* The Workflow button sits between them: at its desktop 32 px it was the one short square in the row (#114). */
-html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger]) {
+html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger]) {
 	min-width: 44px;
 	height: 44px;
 }
 
-/* The three leading glyph buttons (+, Run, Workflow) sit close as one group (#244): 34 px wide, 2 px apart, each
-   reaching only to the midpoint between them, still 44 px tall. The room they give back goes to the model's name.
-   A Run chip that spells a mode's name keeps its own width. */
-html[data-shell="phone"] .omp-composer-scroll > :is(.omp-composer-add, [data-run-settings-trigger], [data-orchestration-trigger]) {
+/* The two leading glyph buttons (+ and the Run chip, which also holds Orchestration since #253) sit close as one
+   group (#244): 34 px wide, 2 px apart, each reaching only to the midpoint between them, still 44 px tall. The room
+   they give back goes to the model's name. A Run chip that spells a mode's name keeps its own width. */
+html[data-shell="phone"] .omp-composer-scroll > :is(.omp-composer-add, [data-run-settings-trigger]) {
 	min-width: 34px;
 	--hit-gap-x: 2px;
 }
 
-html[data-shell="phone"] .omp-composer-scroll > :is(.omp-composer-add, [data-orchestration-trigger]) {
+html[data-shell="phone"] .omp-composer-scroll > .omp-composer-add {
 	width: 34px;
-}
-
-html[data-shell="phone"] .omp-composer-scroll > :is(.omp-composer-add, [data-run-settings-trigger]) {
 	margin-inline-end: -2px;
 }
 
-/* The Run chip's glyph draws at the 16 px of the Workflow glyph, the model mark and the context ring beside it: at
+/* The Run chip's glyph draws at the 16 px of the model mark and the context ring beside it: at
    the chip's desktop 14 px it read as the one small icon in the row (#114). + and Send keep their 18 px. */
 html[data-shell="phone"] .omp-composer-toolbar [data-run-settings-trigger] > svg {
 	width: var(--sc-icon-md);
@@ -1198,7 +1201,8 @@ html[data-shell="phone"] .omp-composer-send-cluster > [data-model-chip] {
 html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
 	display: inline;
 	min-width: 5.5em;
-	max-width: 7.25em;
+	/* 9.25 em since #253: the Workflow button's 36 px went to the name. */
+	max-width: 9.25em;
 }
 
 @container omp-toolbar (max-width: 340px) {
