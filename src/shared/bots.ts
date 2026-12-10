@@ -480,6 +480,8 @@ export type BotsRequest =
 			/** Turn its memory upkeep routine on (daily at `time`, default 03:00) or off. */
 			tidy?: { on: boolean; time?: string };
 			quiet?: BotQuietKind[];
+			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
+			home?: string;
 	  }
 	| { action: "delete"; id: string; expected: BotDeletePreview }
 	/** The owner's change to an item (`id`), or one move of several (`ids`): each chat is mailed once. */
