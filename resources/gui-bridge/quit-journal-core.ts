@@ -67,8 +67,8 @@ export function ranBefore(ran: string, toolCallId: string): boolean {
 }
 
 /**
- * How long a stop lets running commands finish before it aborts them. Inside main's quit watchdog (30 s,
- * quit-watchdog.ts), which ends the core and with it every omp: the stop is told this bound by the exit-hold line
+ * How long a stop lets running commands finish before it aborts them. Inside the shell's quit watchdog (30 s,
+ * native/momo/crates/tauri-shell/src/quit_chain.rs `FORCE_EXIT_AFTER`), which ends the core and with it every omp: the stop is told this bound by the exit-hold line
  * (`commandDrainLine`), so it waits instead of ending omp after its 5 s grace (core sidecar/stop.rs `Hold`).
  */
 export const QUIT_COMMAND_DRAIN_MS = 20_000;

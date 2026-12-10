@@ -19,7 +19,6 @@ import {
 	type WindowTabFact,
 } from "./quit-guard";
 import { exitReport, type QuitAsk, type QuitAsker, quitAskedReport } from "./quit-log";
-import { QuitWatchdog } from "./quit-watchdog";
 import { writeRuntimeLog } from "./runtime-log";
 import type { RuntimeLogReport } from "./runtime-log-core";
 import type { App as ShellApp } from "./shell-host/electron/app";
@@ -31,28 +30,10 @@ let asking = false;
 let inventory: () => WindowTabFact[] = () => [];
 const forcedExitHooks: Array<() => void> = [];
 
-const quitWatchdog = new QuitWatchdog({
-	setTimer: (fn, ms) => {
-		const timer = setTimeout(fn, ms);
-		timer.unref();
-		return timer;
-	},
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
-	log: report => writeRuntimeLog(report),
-	exit: () => {
-		// `app.exit` skips `will-quit`, so whatever hangs off it (the relaunch swap) runs here first.
-		for (const hook of forcedExitHooks) {
-			try {
-				hook();
-			} catch (err) {
-				console.warn(`[quit] forced-exit hook failed: ${String(err)}`);
-			}
-		}
-		app.exit(0);
-	},
-});
-
-/** Run `hook` right before the watchdog force-exits, for work a `will-quit` handler would have done. */
+/**
+ * Run `hook` right before a committed quit is forced out (the shell's countdown, `quit_chain.rs`), for work a
+ * `will-quit` handler would have done: the forced exit skips `will-quit`.
+ */
 export function onQuitForcedExit(hook: () => void): void {
 	forcedExitHooks.push(hook);
 }
@@ -212,8 +193,16 @@ export function installQuitGuard(
 			markMainStep(update ? "update" : "quit", update ? "installer started: teardown" : "teardown");
 			teardown();
 			if (update) markMainStep("update", "teardown-done: closing windows for the installer");
-			// The quit is committed: nothing may keep the process alive past the deadline.
-			quitWatchdog.arm(update ? "update" : "quit");
+		},
+		forcedExit() {
+			// The shell wrote the forced line; the shim calls `app.exit(0)` after this.
+			for (const hook of forcedExitHooks) {
+				try {
+					hook();
+				} catch (err) {
+					console.warn(`[quit] forced-exit hook failed: ${String(err)}`);
+				}
+			}
 		},
 		async settle() {
 			markMainStep("quit", "will-quit: waiting for omps, schedules and core");
