@@ -18,8 +18,11 @@ import {
 	DEVICE_ORDER_EXCHANGE,
 	MOBILE_WEB_LINK_EVENT,
 	MODELS_CHANGED_EVENT,
+	OMP_UPDATE_EVENT,
 	PORT_TUNNEL_EVENT,
 	PREVIEW_RELAY_EVENT,
+	SCHEDULES_EVENT,
+	SESSIONS_CHANGED_EVENT,
 	SESSIONS_DELETED_EVENT,
 	SessionsDeletedParams,
 	SUMMARIES_EVENT,
@@ -1197,5 +1200,47 @@ describe("a host tab's dev server through this computer's stand-in", () => {
 			expect(failed).toBe(true);
 		});
 		await expect(a.devices.hostPort("unknown-host", "t1", 5174)).rejects.toThrow(/not paired/);
+	});
+
+	it("forwards omp update, schedules and session list notices through the core and drops malformed ones", async () => {
+		const { a, hostId, conn } = await tunnelled();
+		a.broadcasts.length = 0;
+
+		const ompState = {
+			enabled: true,
+			scheduled: false,
+			phase: "idle",
+			installed: "19.2.0",
+			latest: "19.2.0",
+			checkedAt: 1700000000000,
+			updatedTo: null,
+			failure: null,
+		};
+		conn.emit(OMP_UPDATE_EVENT, { ...ompState, phase: "invalid" });
+		conn.emit(OMP_UPDATE_EVENT, { ...ompState, extra: "dropped" });
+
+		const schedulesState = { paused: false, schedules: [], runs: [], nextRuns: {} };
+		conn.emit(SCHEDULES_EVENT, "not-an-object");
+		conn.emit(SCHEDULES_EVENT, { paused: "bad" });
+		conn.emit(SCHEDULES_EVENT, schedulesState);
+
+		conn.emit(SESSIONS_CHANGED_EVENT, null);
+
+		await vi.waitFor(() => {
+			expect(a.broadcasts).toContainEqual({
+				channel: IPC_EVENTS.HOST_OMP_UPDATE_STATE,
+				data: { device: hostId, state: ompState },
+			});
+			expect(a.broadcasts).toContainEqual({
+				channel: IPC_EVENTS.HOST_SCHEDULES_STATE,
+				data: { device: hostId, state: schedulesState },
+			});
+			expect(a.broadcasts).toContainEqual({
+				channel: IPC_EVENTS.SESSIONS_CHANGED,
+				data: { device: hostId },
+			});
+		});
+		expect(a.broadcasts.filter(entry => entry.channel === IPC_EVENTS.HOST_OMP_UPDATE_STATE)).toHaveLength(1);
+		expect(a.broadcasts.filter(entry => entry.channel === IPC_EVENTS.HOST_SCHEDULES_STATE)).toHaveLength(1);
 	});
 });

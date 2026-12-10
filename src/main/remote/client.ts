@@ -13,10 +13,11 @@
 import { EventEmitter } from "node:events";
 import type { SharedBotsDelta } from "../../shared/bots";
 import type { RemoteOpenedTab } from "../../shared/ipc-types";
+import type { OmpUpdateState } from "../../shared/omp-update";
 import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
-import type { AutopilotNoticeEvent, BotsRoomPost } from "./app-protocol";
+import type { AutopilotNoticeEvent, BotsRoomPost, PortTunnelEvent, PreviewRelayEvent } from "./app-protocol";
 import { onCoreAsk } from "./core-asks";
 import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
@@ -217,10 +218,11 @@ interface ClientTold {
 
 /**
  * A host's notice the core checked (`remote.client.notice`, `devices/notices.rs`): its model-wait counts, a change of its
- * session links, its models.yml, its project list (as sent: main checks it), its bots or its item feed, sessions it
- * deleted (pushed, or read as the link came up), an Autopilot run's notice, a managed item's check it asks this
- * computer (answered `host.item.verdict`), its bot's post in this computer's group, or a change of its session summaries
- * that applies on the copy main holds.
+ * session links, its models.yml, its project list or schedules (as sent: main checks them), its omp updater state, its
+ * session list change (as sent: `HostSessionList.hostChanged`), a tab's browser relay or port tunnel frame, its bots or
+ * its item feed, sessions it deleted (pushed, or read as the link came up), an Autopilot run's notice, a managed item's
+ * check it asks this computer (answered `host.item.verdict`), its bot's post in this computer's group, or a change of its
+ * session summaries that applies on the copy main holds.
  */
 export type HostNotice =
 	| { kind: "modelWait"; data: { counts: Record<string, number> } }
@@ -233,6 +235,11 @@ export type HostNotice =
 	| { kind: "itemsV2"; data: null }
 	| { kind: "itemCheck"; data: { request: string; tab: string; check: PeerItemCheck } }
 	| { kind: "botsRoom"; data: BotsRoomPost }
+	| { kind: "sessionsChanged"; data: unknown }
+	| { kind: "ompUpdate"; data: OmpUpdateState }
+	| { kind: "schedules"; data: unknown }
+	| { kind: "previewRelay"; data: PreviewRelayEvent }
+	| { kind: "portTunnel"; data: PortTunnelEvent }
 	| { kind: "summaries"; data: SummaryDelta | VersionedSummaries };
 
 const clients = new Map<number, RemoteClient>();
