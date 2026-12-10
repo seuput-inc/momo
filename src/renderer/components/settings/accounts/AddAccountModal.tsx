@@ -4,7 +4,8 @@
  * Probes the host only when opened (`accounts:probe-host`, for the "installed" badges), never
  * registering an account on its own. One pick does it:
  * - Provider CLI (Claude Code, Codex CLI, Antigravity CLI): the row starts a new sign-in at once.
- * - OMP runtime: the row adds a new OMP profile at once.
+ * - OMP runtime: the provider list, in the dialog; a pick adds a new OMP profile and signs that provider in
+ *   (`AddAccountModalOmp.tsx`).
  * - Direct LLM API (Anthropic, OpenAI, Google Gemini, OpenRouter, OpenAI-Compatible): the one form
  *   step, an encrypted API key + optional/required base URL.
  * Every account gets its own folder; that is how Momo always keeps accounts, so the wizard never says it.
@@ -24,9 +25,11 @@ import { cliToolForBackend } from "../../../../shared/cli-tools";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
+import { useFocusedTabDevice } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
+import { AddAccountOmpStep } from "./AddAccountModalOmp";
 import { CliInstallInline } from "./CliToolsBlock";
 
 interface PendingCliLoginState {
@@ -78,18 +81,20 @@ export function AddAccountModal({
 	const cliLoginStatus = useAccountsStore(state => state.cliLoginStatus);
 	const updateAccount = useAccountsStore(state => state.updateAccount);
 	const addApi = useAccountsStore(state => state.addApi);
-	const addOmp = useAccountsStore(state => state.addOmp);
+	// Settings shows the focused tab's computer: a paired host's dialog (`deviceName`) adds on that tab's device.
+	const focusedDevice = useFocusedTabDevice();
+	const device = deviceName ? focusedDevice : undefined;
 
 	const codeInput = useRef<HTMLInputElement>(null);
 	/** Where a failed or cancelled sign-in returns: the renewed account's form, else the first pick. */
 	const startStep = renew ? "configure" : "category";
 	const [answered, setAnswered] = useState(false);
-	const [step, setStep] = useState<"category" | "configure" | "pending">("category");
+	const [step, setStep] = useState<"category" | "configure" | "omp" | "pending">("category");
 	const [category, setCategory] = useState<AccountRuntimeKind>("provider_cli");
 	const [selectedBackend, setSelectedBackend] = useState<BackendId>(CLI_BACKENDS[0]);
 	const [apiKey, setApiKey] = useState("");
 	const [customBaseUrl, setCustomBaseUrl] = useState("");
-	/** The category-step row whose add is running (a CLI's provider or `omp`). */
+	/** The category-step row whose add is running (a CLI's provider). */
 	const [busyRow, setBusyRow] = useState<string | null>(null);
 	const [probe, setProbe] = useState<AccountsProbeHostResponse | null>(null);
 	const [pendingLogin, setPendingLogin] = useState<PendingCliLoginState | null>(null);
@@ -398,10 +403,11 @@ export function AddAccountModal({
 		);
 	};
 
-	const submitOmp = () => {
+	const chooseOmp = () => {
 		setCategory("omp");
 		setSelectedBackend({ kind: "omp" });
-		return runSubmit(async () => finishResult(await addOmp({ label: "OMP", mode: "isolated" })));
+		setError(null);
+		setStep("omp");
 	};
 	/** A category-step row's add, marked busy on its row until it settles. */
 	const startFromRow = async (row: string, start: () => Promise<void>) => {
@@ -425,6 +431,24 @@ export function AddAccountModal({
 					>
 						{t("accounts.wizard.cancelLogin")}
 					</Button>
+				) : step === "omp" ? (
+					<>
+						<Button
+							data-wizard-omp-back
+							icon={<ArrowLeft />}
+							onClick={() => {
+								setStep("category");
+								setError(null);
+							}}
+							variant="ghost"
+						>
+							{t("common.back")}
+						</Button>
+						<span className="flex-1" />
+						<Button onClick={handleClose} variant="ghost">
+							{t("common.cancel")}
+						</Button>
+					</>
 				) : step === "configure" ? (
 					<>
 						<Button
@@ -471,7 +495,7 @@ export function AddAccountModal({
 			}
 			onClose={handleClose}
 			open={open}
-			size="md"
+			size={step === "omp" ? "lg" : "md"}
 			title={
 				renew
 					? [t("accounts.reauthenticate"), accountDisplayIdentity(renew, accounts, t), deviceName]
@@ -634,17 +658,17 @@ export function AddAccountModal({
 							disabled={submitting}
 							leading={<Cpu aria-hidden className="text-(--sc-accent)" />}
 							meta={
-								busyRow === "omp" ? (
-									<Spinner size="sm" />
-								) : probe?.ompInstalled ? (
+								probe?.ompInstalled ? (
 									<Badge variant="success">{t("accounts.wizard.installed")}</Badge>
 								) : undefined
 							}
-							onClick={() => void startFromRow("omp", submitOmp)}
+							onClick={chooseOmp}
 							title={t("accounts.kind.omp")}
 						/>
 					</Card>
 				</div>
+			) : step === "omp" ? (
+				<AddAccountOmpStep accountsStore={useAccountsStore} device={device} onAdded={finishAdded} />
 			) : (
 				<div className="flex flex-col gap-3.5" data-add-account-step="configure">
 					{error && (
