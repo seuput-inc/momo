@@ -56,7 +56,6 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 		});
 		Object.defineProperty(process.versions, "chrome", { value: facts.versions.chrome, configurable: true });
 		Object.defineProperty(process.versions, "shell", { value: facts.versions.shell, configurable: true });
-		Object.defineProperty(process.versions, "cef", { value: facts.versions.cef, configurable: true });
 	}
 
 	const initState: InitState = { schemes: [] };
