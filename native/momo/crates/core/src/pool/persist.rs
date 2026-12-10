@@ -28,6 +28,16 @@ impl Ctx {
         let facts = self.facts(&tabs).await?;
         let mut refreshed: Vec<String> = Vec::new();
         let layout = self.with(|pool| {
+            // A tab closed while its facts were read (`tab:close` runs on the hub between the two) is gone from the
+            // pool: it is not saved, and every index below (active tab, splits) counts only the tabs that are.
+            let tabs: Vec<String> = tabs
+                .iter()
+                .filter(|tab| pool.entry(tab).is_some())
+                .cloned()
+                .collect();
+            if tabs.is_empty() {
+                return Value::Null;
+            }
             let active = pool.active_by_window.get(&win).cloned();
             let active_index = tabs
                 .iter()
@@ -56,14 +66,14 @@ impl Ctx {
                     .and_then(|opener| pool.entry(opener))
                     .and_then(|opener| opener.session_file.clone())
                     .filter(|file| !file.is_empty());
-                let former = {
-                    let entry = pool.entry(tab).expect("a listed tab is in the pool");
-                    match &entry.former {
-                        Some((file, ids)) if Some(file) == entry.session_file.as_ref() => {
-                            ids.clone()
-                        }
-                        _ => Vec::new(),
-                    }
+                let former = match pool.entry(tab).and_then(|entry| {
+                    entry
+                        .former
+                        .as_ref()
+                        .filter(|(file, _)| Some(file) == entry.session_file.as_ref())
+                }) {
+                    Some((_, ids)) => ids.clone(),
+                    None => Vec::new(),
                 };
                 let Some(entry) = pool.entry_mut(tab) else {
                     continue;
