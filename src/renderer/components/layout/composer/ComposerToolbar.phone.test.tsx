@@ -13,7 +13,9 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as ShellMode from "../../../hooks/use-shell-mode";
 import { I18nProvider, translate } from "../../../lib/i18n";
+import { useAccountsStore } from "../../../stores/accounts";
 import { useModelStore } from "../../../stores/model";
+import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
 import { useUiStore } from "../../../stores/ui";
@@ -38,7 +40,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
 const events = new Proxy({}, { get: () => vi.fn(() => () => {}) });
 const ok = (data: unknown) => ({ type: "response", command: "x", success: true, data });
-Reflect.set(window, "omp", {
+const baseOmp = {
 	rpc: {
 		getJobs: vi.fn(async () => ok({ rows: [] })),
 		getSettings: vi.fn(async () => ok({ values: {} })),
@@ -46,7 +48,8 @@ Reflect.set(window, "omp", {
 	},
 	prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
 	events,
-});
+};
+Reflect.set(window, "omp", baseOmp);
 
 const { createRoot } = await import("react-dom/client");
 const { ComposerToolbar } = await import("./ComposerToolbar");
@@ -102,6 +105,10 @@ afterEach(async () => {
 	container = undefined as never;
 	document.body.innerHTML = "";
 	document.documentElement.removeAttribute("data-kb");
+	Reflect.set(window, "omp", baseOmp);
+	// Opening the Run sheet can leave both registries loaded even without an accounts API.
+	useAccountsStore.getState().reset();
+	useOrchestrationStore.getState().reset();
 	useSessionStore.getState().reset();
 	useModelStore.getState().reset();
 	useSettingsStore.setState({ sttEnabled: false, approvalMode: "yolo" });
@@ -275,9 +282,6 @@ describe("phone toolbar", () => {
 	it.each(["anthropic", "anthropic-api-key-2"])(
 		"draws an OMP account's model by its provider's mark and drops the brand word that mark draws (%s)",
 		async route => {
-			const { useAccountsStore } = await import("../../../stores/accounts");
-			const { useOrchestrationStore } = await import("../../../stores/orchestration");
-			const previous = Reflect.get(window, "omp") as unknown as Record<string, unknown>;
 			const sonnet = {
 				id: "claude-sonnet-5-5",
 				name: "Claude Sonnet 5.5",
@@ -300,27 +304,20 @@ describe("phone toolbar", () => {
 				lastVerifiedAtMs: 1,
 			};
 			Reflect.set(window, "omp", {
-				...previous,
+				...baseOmp,
 				accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
 				orchestration: {
 					get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
 				},
 			});
-			try {
-				await render();
-				await act(async () => {});
-				const chip = q("button[data-model-chip]");
-				// "Claude So…" in the phone's 6 em: the mark says Claude, so the name keeps model and version.
-				expect(chip?.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
-				expect(chip?.querySelector("[data-omp-badge]")).not.toBeNull();
-				expect(chip?.querySelector("[data-provider-mark='anthropic']")).not.toBeNull();
-				// The tooltip and the accessible name keep the whole name.
-				expect(chip?.querySelector(".sr-only")?.textContent).toContain("Claude Sonnet 5.5");
-			} finally {
-				Reflect.set(window, "omp", previous);
-				useAccountsStore.getState().reset();
-				useOrchestrationStore.getState().reset();
-			}
+			await render();
+			const chip = q("button[data-model-chip]");
+			// "Claude So…" in the phone's 6 em: the mark says Claude, so the name keeps model and version.
+			expect(chip?.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
+			expect(chip?.querySelector("[data-omp-badge]")).not.toBeNull();
+			expect(chip?.querySelector("[data-provider-mark='anthropic']")).not.toBeNull();
+			// The tooltip and the accessible name keep the whole name.
+			expect(chip?.querySelector(".sr-only")?.textContent).toContain("Claude Sonnet 5.5");
 		},
 	);
 
