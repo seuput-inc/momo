@@ -8,7 +8,6 @@
  * one per call with `machineFor(device)`, `device` being the paired host the
  * caller's focused tab runs on (absent = this computer).
  */
-import { z } from "zod";
 import {
 	type AccountRotationMode,
 	type AccountRotationState,
@@ -58,8 +57,6 @@ import {
 	LocalEngineDetectStateSchema,
 	ModelSetupStatusSchema,
 	OmpUpdateStateSchema,
-	ScheduleCreatedSchema,
-	SchedulesStateSchema,
 	SidebarProjectsStateSchema,
 } from "./remote/app-protocol";
 import type { ScheduleService } from "./schedules";
@@ -617,17 +614,15 @@ export class RemoteMachine implements MachineServices {
 		_hostWindow?: boolean,
 		requestId?: string,
 	): Promise<SchedulesState> {
-		return SchedulesStateSchema.parse(
-			await this.#request<unknown>("host.schedules.command", { request, ...(requestId ? { requestId } : {}) }),
-		);
+		return this.#request<SchedulesState>("host.schedules.command", { request, ...(requestId ? { requestId } : {}) });
 	}
 
 	async scheduleLog(runId: string): Promise<string> {
-		return z.string().parse(await this.#request<unknown>("host.schedules.log", { runId }));
+		return this.#request<string>("host.schedules.log", { runId });
 	}
 
 	async createSchedule(draft: ScheduleDraft): Promise<ScheduleCreated> {
-		return ScheduleCreatedSchema.parse(await this.#request<unknown>("host.schedules.create", { draft }));
+		return this.#request<ScheduleCreated>("host.schedules.create", { draft });
 	}
 
 	async sidebarProjects(request: SidebarProjectsRequest): Promise<SidebarProjectsState> {
