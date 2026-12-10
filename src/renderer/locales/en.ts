@@ -7939,7 +7939,6 @@ export const en: Record<string, string> = {
 	"input.suggestion.unavailable.no_model": "Suggestions are off: no small model is set up",
 	"input.suggestion.unavailable.no_credentials": "Suggestions are off: the small model has no credentials",
 	"input.suggestion.unavailable.refused": "Suggestions are off: the provider refused the request",
-	"input.suggestion.unavailable.offline": "Suggestions are paused: can't reach the provider",
 	"input.suggestion.unavailable.unsupported": "Suggestions are off: this omp version doesn't support them",
 	"input.suggestion.unavailable.error": "Suggestions are off: the last request failed",
 	"settings.appearance.input": "Input",
