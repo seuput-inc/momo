@@ -1288,45 +1288,81 @@ impl JournalStore {
     /// or a session's delete never reaches a file outside the profile or another journal. With `backend`, the header
     /// must name that backend too: another provider's journal of the same id is never removed for it.
     pub fn delete(&self, journal_id: &str, backend: Option<BackendId>) -> Result<bool, AgentError> {
+        Ok(self
+            .delete_with_header(journal_id, backend, JournalDeleteSource::Store)?
+            .is_some())
+    }
+
+    /// Return the header from the file actually removed, so pending aliases belong to that journal.
+    pub fn delete_with_header(
+        &self,
+        journal_id: &str,
+        backend: Option<BackendId>,
+        source: JournalDeleteSource,
+    ) -> Result<Option<JournalHeader>, AgentError> {
         let path = self.path_for(journal_id)?;
         let lock = journal_lock_for(&path);
         let _guard = lock.relock();
         if !self.trusted_root()? {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(before) = regular_journal(&path)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let file = match fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
+        let real_root = fs::canonicalize(&self.root)?;
+        if matches!(source, JournalDeleteSource::NativeSession) && real_root != self.root {
+            return Err(untrusted_journal(&path, "escapes its verified profile"));
+        }
+        let real_path = real_root.join(path.file_name().expect("journal filename"));
+        let Some(file) = crate::hooks::open_session(&real_path) else {
+            if regular_journal(&path)?.is_none() {
+                return Ok(None);
+            }
+            return Err(untrusted_journal(&path, "could not open verified journal"));
         };
         same_journal_file(&before, &file.metadata()?)?;
         // The header names the stem (`direct:<id>` is the same journal as `<id>`).
-        match read_journal_header(file, validate_journal_id(journal_id)?)? {
-            None => {
-                return Err(untrusted_journal(
-                    &path,
-                    "does not start with this journal's header",
-                ));
-            }
-            Some(header) if backend.is_some_and(|backend| backend != header.backend) => {
-                return Err(untrusted_journal(&path, "belongs to another backend"));
-            }
-            Some(_) => {}
+        let header_limit = match source {
+            JournalDeleteSource::NativeSession => 64 * 1024,
+            JournalDeleteSource::Store => MAX_HEADER_LINE_BYTES,
+        };
+        let header =
+            match read_header_limited(&file, validate_journal_id(journal_id)?, header_limit)? {
+                None => {
+                    return Err(untrusted_journal(
+                        &path,
+                        "does not start with this journal's header",
+                    ));
+                }
+                Some(header) if backend.is_some_and(|backend| backend != header.backend) => {
+                    return Err(untrusted_journal(&path, "belongs to another backend"));
+                }
+                Some(header) => header,
+            };
+        if matches!(source, JournalDeleteSource::NativeSession)
+            && (header.version == 0 || header.created_at_ms > (1 << 53) - 1)
+        {
+            return Err(untrusted_journal(&path, "has invalid header fields"));
         }
         // Checked again right before the unlink: a root or file swapped for a link meanwhile is refused.
-        if !self.trusted_root()? {
-            return Ok(false);
+        if !self.trusted_root()? || fs::canonicalize(&self.root)? != real_root {
+            return Err(untrusted_journal(&path, "root changed before deletion"));
         }
         let Some(after) = regular_journal(&path)? else {
-            return Ok(false);
+            return Ok(None);
         };
         same_journal_file(&before, &after)?;
+        #[cfg(windows)]
+        {
+            let reopened = crate::hooks::open_session(&real_path)
+                .ok_or_else(|| untrusted_journal(&path, "file changed before deletion"))?;
+            if crate::sys::file_identity(&file)? != crate::sys::file_identity(&reopened)? {
+                return Err(untrusted_journal(&path, "file changed before deletion"));
+            }
+        }
         match fs::remove_file(&path) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Ok(()) => Ok(Some(header)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(AgentError::from(error)),
         }
     }
@@ -1376,14 +1412,32 @@ fn same_journal_file(checked: &fs::Metadata, now: &fs::Metadata) -> Result<(), A
 
 /// The first line of `file` as the `JournalHeader` of `id`; `None` when it is no such header.
 fn read_journal_header(file: impl Read, id: &str) -> std::io::Result<Option<JournalHeader>> {
+    read_header_limited(file, id, MAX_HEADER_LINE_BYTES)
+}
+
+fn read_header_limited(
+    file: impl Read,
+    id: &str,
+    limit: u64,
+) -> std::io::Result<Option<JournalHeader>> {
     let mut line = Vec::new();
     BufReader::new(file)
-        .take(MAX_HEADER_LINE_BYTES)
+        .take(limit)
         .read_until(b'\n', &mut line)?;
+    if line.len() as u64 == limit && line.last() != Some(&b'\n') {
+        return Ok(None);
+    }
     Ok(match serde_json::from_slice(&line) {
         Ok(JournalEntry::Header(header)) if header.journal_id == id => Some(header),
         _ => None,
     })
+}
+
+/// Native session deletes keep the header size and JSON integer bounds of their public interface.
+#[derive(Clone, Copy)]
+pub enum JournalDeleteSource {
+    NativeSession,
+    Store,
 }
 
 /// The longest header line read back (a header holds a system prompt, never a transcript).
