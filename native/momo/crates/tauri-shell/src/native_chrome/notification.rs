@@ -60,7 +60,7 @@ pub fn emit(id: u64, name: &'static str, reason: Option<String>) {
 }
 
 /// Takes notification `id` down wherever it shows. UI thread.
-fn close_any(id: u64) {
+pub(crate) fn close_any(id: u64) {
     if !popup::close(id) {
         native::close(id);
     }

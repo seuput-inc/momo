@@ -419,6 +419,14 @@
 		"en": "Later",
 		"ko": "나중에"
 	},
+	"diskFull.title": {
+		"en": "Disk is full",
+		"ko": "디스크가 가득 찼어요"
+	},
+	"diskFull.body": {
+		"en": "Momo couldn't save {what}; it will retry.",
+		"ko": "디스크가 가득 차서 {what} 저장에 실패했어요. 자동으로 다시 시도할게요."
+	},
 	"folderAccess.title": {
 		"en": "macOS keeps asking about folders",
 		"ko": "macOS가 폴더 접근을 계속 물어봐요"

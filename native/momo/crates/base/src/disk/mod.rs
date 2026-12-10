@@ -13,6 +13,7 @@ mod cache;
 mod cache_policy;
 mod cleanup;
 pub mod deferred;
+pub mod full;
 use crate::relock::Relock;
 pub use cleanup::holds as cleanup_holds;
 mod facts;
