@@ -1497,9 +1497,15 @@ mod tests {
                 .write_all(format!("{req}\n").as_bytes())
                 .await
                 .unwrap();
-            line.clear();
-            lines.read_line(&mut line).await.unwrap();
-            let resp: serde_json::Value = serde_json::from_str(&line).unwrap();
+            // Past the disk-full list every main connection hears first.
+            let resp: serde_json::Value = loop {
+                line.clear();
+                lines.read_line(&mut line).await.unwrap();
+                let frame = serde_json::from_str(&line).unwrap();
+                if !momo_base::disk::full::is_state(&frame) {
+                    break frame;
+                }
+            };
             assert_eq!(resp["ok"], true, "failed response: {resp}");
             match resp["id"].as_u64().unwrap() {
                 3 => assert_eq!(resp["result"]["evict"], serde_json::json!([])),

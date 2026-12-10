@@ -605,10 +605,13 @@ mod wire {
         tokio::spawn(crate::serve(server_read, server_write, registry));
         let (client_read, mut write) = tokio::io::split(client);
         let mut lines = BufReader::new(client_read);
-        let mut next = async || {
+        let mut next = async || loop {
             let mut line = String::new();
             lines.read_line(&mut line).await.unwrap();
-            serde_json::from_str::<Value>(&line).unwrap()
+            let frame = serde_json::from_str::<Value>(&line).unwrap();
+            if !crate::disk::full::is_state(&frame) {
+                break frame;
+            }
         };
         assert_eq!(next().await["event"], "ready");
         let dir = tempfile::tempdir().unwrap();
