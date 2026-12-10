@@ -20,7 +20,7 @@ mod transcript;
 
 use crate::handle;
 use crate::relock::Relock;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json as sjson};
@@ -28,9 +28,8 @@ use serde_json::{Value, json as sjson};
 use super::{Gh, TextOutput, json};
 use crate::fs::order::{is_js_space, js_trim};
 use crate::ipc::{Handled, IpcContext};
-use crate::ports::Port;
 use crate::run::Runner;
-use crate::server::{Fault, Registry, Reply};
+use crate::server::{Call, Fault, Registry, Reply};
 
 /// The service's words for a missing gh (the PR Center's carry a link).
 const NO_GH: &str = "GitHub CLI (gh) is not installed";
@@ -513,93 +512,78 @@ pub fn register(registry: &mut Registry) {
         let runs = Runs::new(tools, call.scope).await;
         Reply::json(&runs.repository_star(&repo, star).await?)
     });
-    handle!(registry, "gh.authPort", |call| async move {
-        let PortParams { port } = call.params()?;
-        let opened = Port::open(&call.events, port, Value::Null)?;
-        if let Some(prev) = AUTH_PORT.relock().replace(opened) {
-            prev.close();
-        }
-        Reply::json(&())
-    });
 }
 
-#[derive(Deserialize)]
-struct PortParams {
-    port: u64,
+// The page and main's client address the same service. Rebinding after core startup
+// is idempotent, including a ready event racing the first explicit registration.
+static PRIMARY: Mutex<Option<Arc<service::Service>>> = Mutex::new(None);
+
+pub fn bind(call: Call, cancel_install: fn()) -> Result<Reply, Fault> {
+    let current = service::connect(&call.events, call.params()?)?;
+    let _ = current.cancel_install.set(cancel_install);
+    if let Some(old) = PRIMARY.relock().replace(current.clone())
+        && !Arc::ptr_eq(&old, &current)
+    {
+        old.cancel();
+        old.port.close();
+    }
+    Reply::json(&())
 }
 
-static AUTH_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
-
-async fn ask_auth(method: &str, args: Value) -> Result<Option<Value>, Fault> {
-    let port = AUTH_PORT.relock().clone();
-    let Some(port) = port else {
-        return Err(Fault::new(
-            "github_auth_unavailable",
-            "GitHub auth service is not connected",
-        ));
-    };
-    let val: Value = port.ask(method, &args).await?;
-    Ok(Some(val))
+fn auth_action(method: &'static str, args: Value) -> Handled {
+    let current = PRIMARY.relock().clone().filter(|s| !s.port.is_closed());
+    Box::pin(async move {
+        let service = current.ok_or_else(|| {
+            Fault::new(
+                "github_auth_unavailable",
+                "GitHub auth service is not connected",
+            )
+        })?;
+        Ok(Some(service.action(method, args).await?))
+    })
 }
 
-/// Direct core IPC `github-auth:refresh`.
 pub fn ipc_refresh(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let force = args.first().and_then(Value::as_bool).unwrap_or(false);
-        ask_auth("refresh", sjson!({ "force": force })).await
-    })
+    auth_action(
+        "refresh",
+        sjson!({"force": args.first() == Some(&Value::Bool(true))}),
+    )
 }
 
-/// Direct core IPC `github-auth:login-start`.
 pub fn ipc_login_start(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let scopes = args
-            .first()
-            .and_then(Value::as_str)
-            .filter(|s| *s == "project");
-        ask_auth("startLogin", sjson!({ "scopes": scopes })).await
-    })
+    auth_action("startLogin", sjson!({"scopes": args.first()}))
 }
 
-/// Direct core IPC `github-auth:login-open`.
 pub fn ipc_login_open(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { ask_auth("openLogin", sjson!({})).await })
+    auth_action("openLogin", Value::Null)
 }
 
-/// Direct core IPC `github-auth:login-cancel`.
 pub fn ipc_login_cancel(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { ask_auth("cancelLogin", sjson!({})).await })
+    auth_action("cancelLogin", Value::Null)
 }
 
-/// Direct core IPC `github-auth:logout`.
 pub fn ipc_logout(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { ask_auth("logout", sjson!({})).await })
+    auth_action("logout", Value::Null)
 }
 
-/// Direct core IPC `github-auth:switch`.
 pub fn ipc_switch(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let has_login = !args.is_empty();
-        let login = args.into_iter().next().unwrap_or(Value::Null);
-        ask_auth(
-            "switchAccount",
-            sjson!({ "login": login, "hasLogin": has_login }),
-        )
-        .await
-    })
+    let params = args
+        .into_iter()
+        .next()
+        .map(|login| sjson!({"login":login}))
+        .unwrap_or(Value::Null);
+    auth_action("switchAccount", params)
 }
 
-/// Direct core IPC `github-auth:fill-identity`.
 pub fn ipc_fill_identity(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { ask_auth("fillIdentity", sjson!({})).await })
+    auth_action("fillIdentity", Value::Null)
 }
 
-/// Direct core IPC `github-auth:product-star`.
 pub fn ipc_product_star(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let star = args.first().and_then(Value::as_bool).unwrap_or(false);
-        ask_auth("productStar", sjson!({ "star": star })).await
-    })
+    auth_action(
+        "productStar",
+        sjson!({"star":args.first() == Some(&Value::Bool(true))}),
+    )
 }
 
 #[cfg(test)]
@@ -820,11 +804,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ipc_github_auth_forwards_methods_and_normalizes_arguments() {
+    async fn ipc_uses_the_bound_service_and_preserves_omitted_switch_arguments() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = AUTH_PORT.lock().unwrap().take() {
-            prev.close();
-        }
+        *PRIMARY.relock() = None;
         let ctx = || IpcContext {
             caller: crate::ipc::Caller {
                 key: "w1".into(),
@@ -842,41 +824,46 @@ mod tests {
         );
 
         let (events, _tx, mut frames) = crate::server::Events::capture();
-        let port = Port::open(&events, 91_003, Value::Null).unwrap();
-        *AUTH_PORT.lock().unwrap() = Some(Arc::clone(&port));
-
+        let config = json!({"port":91003,"repo":"example/project","install":false});
+        let current =
+            service::connect(&events, serde_json::from_value(config.clone()).unwrap()).unwrap();
+        bind(
+            Call {
+                events,
+                scope: Scope::detached(),
+                bin: None,
+                params: serde_json::value::to_raw_value(&config).unwrap(),
+            },
+            || {},
+        )
+        .unwrap();
         let login = tokio::spawn(ipc_login_start(ctx(), vec![json!("other")]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "startLogin");
-        assert_eq!(parsed["data"]["args"], json!({ "scopes": null }));
-        crate::ports::apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true}"#),
-        );
-        assert_eq!(login.await.unwrap().unwrap(), Some(json!({"ok": true})));
-
-        let switch = tokio::spawn(ipc_switch(ctx(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "switchAccount");
-        assert_eq!(
-            parsed["data"]["args"],
-            json!({ "login": null, "hasLogin": false })
-        );
-        crate::ports::apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"switched":true}"#),
-        );
-        assert_eq!(
-            switch.await.unwrap().unwrap(),
-            Some(json!({"switched": true}))
-        );
-
-        if let Some(prev) = AUTH_PORT.lock().unwrap().take() {
-            prev.close();
+        loop {
+            let frame = frames.recv().await.unwrap();
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            if event["data"]["method"] == "changed" {
+                continue;
+            }
+            assert_eq!(event["data"]["method"], "resolveGh");
+            crate::ports::apply_answer(
+                &current.port,
+                event["data"]["ask"].as_u64().unwrap(),
+                Ok("null"),
+            );
+            break;
         }
+        assert_eq!(
+            login.await.unwrap().unwrap().unwrap()["flow"],
+            json!({"state":"failed","reason":"gh_missing"})
+        );
+        for (args, label) in [(vec![], "undefined"), (vec![Value::Null], "null")] {
+            assert_eq!(
+                ipc_switch(ctx(), args).await.unwrap().unwrap()["error"]["message"],
+                format!("Not a signed-in GitHub account: {label}")
+            );
+        }
+        current.port.close();
+        assert!(ipc_login_cancel(ctx(), vec![]).await.is_err());
+        *PRIMARY.relock() = None;
     }
 }

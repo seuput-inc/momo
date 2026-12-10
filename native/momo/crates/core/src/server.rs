@@ -15,6 +15,24 @@ use tokio::sync::Semaphore;
 
 pub use momo_base::server::*;
 
+/// Check the running item and cancel it in the same turn on setup's queue.
+fn cancel_gh_install() {
+    crate::hub::post(|| {
+        let Some(tools) = crate::tools::active_instance() else {
+            return;
+        };
+        let gh_running = tools
+            .setup
+            .borrow()
+            .items
+            .iter()
+            .any(|item| item.id == "gh" && item.phase == "running");
+        if gh_running {
+            tools.queue.cancel();
+        }
+    });
+}
+
 /// Every method the core serves.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
@@ -50,6 +68,9 @@ pub fn registry() -> Registry {
     crate::fs::register(&mut registry);
     crate::git::register(&mut registry);
     crate::gh::register(&mut registry);
+    registry.add("gh.authPort", |call| {
+        at_once(crate::gh::auth::bind(call, cancel_gh_install))
+    });
     crate::glab::register(&mut registry);
     crate::keepawake::register(&mut registry);
     crate::notebook::register(&mut registry);

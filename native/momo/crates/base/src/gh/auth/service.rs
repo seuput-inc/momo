@@ -1,7 +1,7 @@
 //! One GitHub connection card. Only the current attempt may advance the flow after an await.
 //! The port supplies the installed tools, setup and terminal I/O; the service owns their lifetime.
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
@@ -34,6 +34,7 @@ pub(super) fn connect(events: &Events, config: Config) -> Result<Arc<Service>, F
     let port = Port::open(events, config.port, Value::Null)?;
     let s = Arc::new(Service {
         port,
+        cancel_install: OnceLock::new(),
         config,
         check: Default::default(),
         inner: Mutex::new(Inner {
@@ -75,6 +76,7 @@ struct Inner {
 
 pub(super) struct Service {
     config: Config,
+    pub(super) cancel_install: OnceLock<fn()>,
     pub(super) port: Arc<Port<Value>>,
     pub(super) check: tokio::sync::Mutex<Option<Instant>>,
     inner: Mutex<Inner>,
@@ -116,7 +118,11 @@ impl Service {
     fn retire(&self, inner: &mut Inner) {
         if let Some(login) = inner.login.take() {
             if inner.state["flow"]["state"] == "installing" {
-                self.port.tell("cancelGhInstall", &());
+                if let Some(cancel) = self.cancel_install.get() {
+                    cancel();
+                } else {
+                    self.port.tell("cancelGhInstall", &());
+                }
             }
             if let Some(terminal) = login.terminal {
                 self.port.tell("kill", &terminal);

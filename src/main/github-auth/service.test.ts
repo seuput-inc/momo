@@ -14,8 +14,10 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubAuthState } from "../../shared/github-auth";
 import type { SetupItemState } from "../../shared/setup";
+import { core } from "../core/process";
 import type { CoreRunner } from "../local/git/exec";
 import { RM_TEMP } from "../test-fake-omp";
+import { IPC_POLICY } from "../web/ipc-policy";
 import type { PtyChunk, PtyLauncher } from "./pty";
 import { type GithubAuthDeps, GithubAuthService } from "./service";
 import { type FakeGhAccount, seedFakeGh, writeFakeGh } from "./test-fake-gh";
@@ -135,6 +137,30 @@ afterEach(async () => {
 });
 
 describe("GithubAuthService", () => {
+	it("dispatches the eight page commands to the bound service", async () => {
+		const auth = service();
+		auth.bindIpc();
+		await core().call("ipc.start", { policy: IPC_POLICY, userData: root });
+		async function invoke(command: string, ...args: unknown[]) {
+			const { result } = await core().call<{ value: unknown }>("ipc.call", {
+				channel: `github-auth:${command}`,
+				caller: { key: "w1", window: 1, connId: null, deviceId: null },
+				dir: "invoke",
+				args,
+			});
+			return result.value;
+		}
+		expect(await invoke("refresh", true)).toEqual(auth.state());
+		await invoke("login-start");
+		await vi.waitFor(() => expect(auth.state().flow?.state).toBe("code"), { timeout: 10_000 });
+		expect(await invoke("login-open")).toMatchObject({ flow: { state: "code", opened: true } });
+		await vi.waitFor(() => expect(auth.state().flow?.state).toBe("success"), { timeout: 10_000 });
+		expect(await invoke("login-cancel")).toMatchObject({ flow: { state: "success" } });
+		expect(await invoke("fill-identity")).toMatchObject({ error: null });
+		expect(await invoke("product-star", true)).toEqual({ starred: true, error: null });
+		expect(await invoke("switch")).toMatchObject({ error: { message: "Not a signed-in GitHub account: undefined" } });
+		expect(await invoke("logout")).toMatchObject({ status: { authenticated: false } });
+	});
 	it("reports a signed-out gh with its version", async () => {
 		const state = await service().refresh(true);
 		expect(state.status).toEqual({

@@ -2481,11 +2481,6 @@ const appStartup = app.whenReady().then(async () => {
 		{
 			// A sign-in that finds gh missing installs it right then through setup's gh item (no back-off).
 			installGh: () => toolsClient.installForConnection("gh"),
-			cancelGhInstall: () => {
-				if (toolsClient.state().setup.items.find(item => item.id === "gh")?.phase === "running") {
-					toolsClient.setupCancel();
-				}
-			},
 		},
 	);
 	registerGithubAuthIpc(githubAuthService);
