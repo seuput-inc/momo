@@ -1,9 +1,6 @@
 /**
- * What a tab's omp is launched with: the session it opens, Momo's extensions and the Momo settings it starts
- * with. One bundle for every spawn of a tab, whoever starts it (a new tab, a stored session, a relaunch's saved tab,
- * a paired device's tab, an omp update, a crash, machine setup, the desktop slot), so no start path can launch an omp
- * that lacks an extension, a setting or the session the tab is on. `SidecarManager` gathers the facts per spawn;
- * src/main/session-launch-parity.test.ts drives every start path and compares what they launch.
+ * The machine's settings and extension environment for a tab's omp, read by SidecarManager at each spawn.
+ * The native sidecar lane chooses the session and assembles argv (sidecar/launch.rs).
  */
 import { delimiter, join } from "node:path";
 import { CREDIT_SPEND_ENV } from "../../resources/gui-bridge/credit-spend-core";
@@ -25,15 +22,10 @@ import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import type { AccountRotationMode } from "../shared/account-rotation";
 import { CREDIT_SPEND_OFF_WORDING } from "../shared/credit-spend";
 import { type AgentBrowser, DEFAULT_BROWSER_ENV } from "../shared/default-browser";
-import { stripDenylistedFlags } from "../shared/launch-profile";
 import type { OmpRuntime } from "./local/types";
 
-/** The bridge extension's entry in the gui-bridge directory. */
-const BRIDGE_ENTRY = "index.ts";
 /** The extension an omp run without the bridge loads for the Credit use switch alone. */
 const CREDIT_SPEND_RUN_ENTRY = "credit-spend-run.ts";
-/** `--config` overlay pinning `autoResume: false`, so a new tab never reopens the last session. */
-const FRESH_LAUNCH_CONFIG = "fresh-launch.yml";
 /**
  * The variable that says whose process it is (`session-processes.ts`): every omp gets its tab's tag, and whatever the
  * omp starts inherits it, however deep and after its parent is gone.
@@ -83,9 +75,6 @@ export function withoutSessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	return own;
 }
 
-/** `{ session }`: `--session <file>`; `new`: a new session in the folder (`autoResume` pinned off); `default`: omp's own. */
-export type SessionOpen = { readonly session: string } | "new" | "default";
-
 /** Momo's own extension arguments and variables for a spawn. */
 export interface BuiltinLaunch {
 	readonly args: readonly string[];
@@ -114,15 +103,9 @@ export interface SessionSettings {
 
 /** One spawn of a tab's omp, resolved. */
 export interface OmpLaunch {
-	readonly open: SessionOpen;
 	/** The gui-bridge directory and this process's bridge socket; absent: no bridge (tests). */
 	readonly bridge?: { readonly dir: string; readonly address: string };
-	/** `--model` for a boot that failed on its model (sidecar.ts `#bootModelFallback`, `#noModelBoot`). */
-	readonly model?: string;
-	readonly effort?: string;
 	readonly builtin: BuiltinLaunch;
-	/** The person's own flags (the extraFlags seam and the workspace's launch profile). */
-	readonly userFlags: readonly string[];
 	readonly settings: SessionSettings;
 	/** The paired device a host tab runs for: the bridge journals its prompts as that device's. */
 	readonly origin?: PromptOriginEnv;
@@ -134,22 +117,6 @@ export interface OmpLaunch {
 	readonly keepCli?: string;
 	/** The bound OMP account id (`MOMO_ACCOUNT_ID`); absent: unbound test launch. */
 	readonly accountId?: string;
-}
-
-/**
- * omp's arguments. The person's flags come last, stripped of the code-controlled ones (pair-aware), so they can
- * never override the session, the bridge or an extension, while a value that merely looks like one survives.
- */
-export function ompArgs(launch: OmpLaunch): string[] {
-	const { open, bridge } = launch;
-	const args = ["--mode", "rpc-ui"];
-	if (typeof open === "object") args.push("--session", open.session);
-	else if (open === "new" && bridge) args.push("--config", join(bridge.dir, FRESH_LAUNCH_CONFIG));
-	if (launch.model) args.push("--model", launch.model);
-	if (bridge) args.push("-e", join(bridge.dir, BRIDGE_ENTRY));
-	args.push(...launch.builtin.args, ...stripDenylistedFlags([...launch.userFlags]));
-	if (launch.effort && open === "new") args.push("--thinking", launch.effort);
-	return args;
 }
 
 /** The variables the tab's omp gets from Momo; every key is in `SESSION_OWNED_ENV`. */
