@@ -89,7 +89,7 @@ runs:
         src/main/tailscale/service-restart.test.ts
         src/main/tailscale/tailnet.test.ts
         src/main/ssh/*.test.ts
-        src/main/power/lid-backend-windows.test.ts
+        src/main/power/lid-awake.test.ts
         src/main/agent-desktop.test.ts
         src/main/local-engines.test.ts
         src/main/update-release.test.ts
