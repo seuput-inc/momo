@@ -1,6 +1,6 @@
 //! The pool through the hub, with a scripted main: a client that answers the core's questions as main's collaborators
 //! would (a fake sidecar factory, windows that are never destroyed) and keeps everything the core pushed, in order.
-//! The pool's parity suite (`src/main/sidecar-pool.test.ts`, 165 cases) runs the same rules through the real client.
+//! The pool's parity suite (`src/main/sidecar-pool.test.ts`) runs the same rules through the real client.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -149,15 +149,12 @@ impl Main {
         .await
     }
 
-    /// `tab:close`'s idle-only release (`ipc_release_tab` with `reject_if_busy`), served while it waits on the core.
-    async fn release_if_idle(&mut self, tab: &str) -> bool {
-        let task = tokio::spawn(crate::pool::ipc_release_tab(
-            Some(self.instance),
-            tab.to_string(),
-            None,
-            None,
-            true,
-        ));
+    /// A pool entry point main calls (`ipc_*`), served while it waits on the core.
+    async fn serve<T: Send + 'static>(
+        &mut self,
+        future: impl Future<Output = Result<T, crate::server::Fault>> + Send + 'static,
+    ) -> T {
+        let task = tokio::spawn(future);
         while !task.is_finished() {
             self.request("hub.sync", json!({})).await;
             tokio::task::yield_now().await;
@@ -165,20 +162,23 @@ impl Main {
         task.await.unwrap().unwrap()
     }
 
-    /// An automatic close's release (`ipc_release_tab` with `expected_turn`), served while it waits on the core.
+    /// `tab:close`'s idle-only release (`ipc_release_tab` with `reject_if_busy`).
+    async fn release_if_idle(&mut self, tab: &str) -> bool {
+        let release =
+            crate::pool::ipc_release_tab(Some(self.instance), tab.into(), None, None, true);
+        self.serve(release).await
+    }
+
+    /// An automatic close's release (`ipc_release_tab` with `expected_turn`).
     async fn release_turn(&mut self, tab: &str, expected: &Value) -> bool {
-        let task = tokio::spawn(crate::pool::ipc_release_tab(
+        let release = crate::pool::ipc_release_tab(
             Some(self.instance),
-            tab.to_string(),
+            tab.into(),
             Some(expected.clone()),
             None,
             false,
-        ));
-        while !task.is_finished() {
-            self.request("hub.sync", json!({})).await;
-            tokio::task::yield_now().await;
-        }
-        task.await.unwrap().unwrap()
+        );
+        self.serve(release).await
     }
 
     async fn can_release(&mut self, tab: &str, expected: &Value) -> bool {
@@ -732,6 +732,34 @@ async fn a_new_core_is_seeded_with_the_tabs_main_holds() {
     // The window's closing still releases what was seeded.
     main.call("windowClosed", json!({"win": 1})).await;
     assert_eq!(main.call("size", json!({})).await, 0);
+}
+
+#[tokio::test]
+async fn a_seeded_tab_keeps_its_close_turn_but_an_old_cores_fence_never_releases_it() {
+    let mut old = Main::start(opts()).await;
+    old.acquire("a", 1, Some("/s/a.jsonl"), true).await;
+    old.acquire("b", 1, None, true).await;
+    old.feed_status("b", "ready", Value::Null).await;
+    let before = old.close_turn(1, "b").await;
+    // The next core is seeded with the tabs main holds, in acquisition order (`SidecarPool.#reseed`).
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs": [
+            {"tab": "a", "win": 1, "kind": "agent", "status": "asleep", "full": [1], "views": [], "sessionFile": "/s/a.jsonl"},
+            {"tab": "b", "win": 1, "kind": "agent", "status": "ready", "full": [], "views": []},
+        ]}),
+    )
+    .await;
+    let after = main.close_turn(1, "b").await;
+    assert_eq!(after["entry"], before["entry"]);
+    assert_eq!(after["turn"], before["turn"]);
+    assert!(after["pool"].as_u64() > before["pool"].as_u64());
+    // The fence names the core that listed it: the next core's tab is not the one the old fence read.
+    assert!(!main.can_release("b", &before).await);
+    assert!(main.can_release("b", &after).await);
+    assert!(main.release_turn("b", &after).await);
+    assert_eq!(main.call("size", json!({})).await, 1);
 }
 
 #[tokio::test]
@@ -3231,59 +3259,69 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
     main.call("attachViewer", json!({"win": 2, "tab": "a"}))
         .await;
     let instance = main.instance;
-    macro_rules! run {
-        ($future:expr) => {{
-            let task = tokio::spawn($future);
-            while !task.is_finished() {
-                main.request("hub.sync", json!({})).await;
-                tokio::task::yield_now().await;
-            }
-            task.await.unwrap().unwrap()
-        }};
-    }
     let plan = |win: i64, tab: &str, expected: Option<Value>| {
         crate::pool::ipc_close_plan(Some(instance), win, tab.to_string(), expected)
     };
     use crate::pool::TabClose;
 
     // Another window's tab, an unknown tab, or an automatic close's turn from a viewer or unreadable: refused.
-    assert_eq!(run!(plan(2, "b", None)), TabClose::Refused);
-    assert_eq!(run!(plan(1, "nope", None)), TabClose::Refused);
+    assert_eq!(main.serve(plan(2, "b", None)).await, TabClose::Refused);
+    assert_eq!(main.serve(plan(1, "nope", None)).await, TabClose::Refused);
     let turn = json!({"pool": 0, "entry": 0, "turn": 0});
-    assert_eq!(run!(plan(2, "a", Some(turn.clone()))), TabClose::Refused);
-    assert_eq!(run!(plan(1, "a", Some(json!("x")))), TabClose::Refused);
+    assert_eq!(
+        main.serve(plan(2, "a", Some(turn.clone()))).await,
+        TabClose::Refused
+    );
+    assert_eq!(
+        main.serve(plan(1, "a", Some(json!("x")))).await,
+        TabClose::Refused
+    );
     // The owner's automatic close goes on to the release, which then checks the turn itself.
-    assert_eq!(run!(plan(1, "a", Some(turn.clone()))), TabClose::Release);
-    assert!(!run!(crate::pool::ipc_release_tab(
-        Some(instance),
-        "a".into(),
-        Some(turn),
-        None,
-        false
-    )));
+    assert_eq!(
+        main.serve(plan(1, "a", Some(turn.clone()))).await,
+        TabClose::Release
+    );
+    assert!(
+        !main
+            .serve(crate::pool::ipc_release_tab(
+                Some(instance),
+                "a".into(),
+                Some(turn),
+                None,
+                false
+            ))
+            .await
+    );
     // A viewer's close only leaves the tab there; the owner's releases it.
-    assert_eq!(run!(plan(2, "a", None)), TabClose::Left);
+    assert_eq!(main.serve(plan(2, "a", None)).await, TabClose::Left);
     assert_eq!(
         main.call("windowsShowingTab", json!({"tab": "a"})).await,
         json!([1])
     );
-    assert_eq!(run!(plan(1, "a", None)), TabClose::Release);
+    assert_eq!(main.serve(plan(1, "a", None)).await, TabClose::Release);
     // An agent's close: a page guard the core cannot read keeps the tab; a page no router hosts has reported nothing.
-    assert!(!run!(crate::pool::ipc_release_tab(
-        Some(instance),
-        "a".into(),
-        None,
-        Some(json!({"host": "x"})),
-        false
-    )));
-    assert!(run!(crate::pool::ipc_release_tab(
-        Some(instance),
-        "a".into(),
-        None,
-        Some(json!({"host": u64::MAX, "device": "phone"})),
-        true
-    )));
-    assert_eq!(run!(plan(1, "a", None)), TabClose::Refused);
+    assert!(
+        !main
+            .serve(crate::pool::ipc_release_tab(
+                Some(instance),
+                "a".into(),
+                None,
+                Some(json!({"host": "x"})),
+                false
+            ))
+            .await
+    );
+    assert!(
+        main.serve(crate::pool::ipc_release_tab(
+            Some(instance),
+            "a".into(),
+            None,
+            Some(json!({"host": u64::MAX, "device": "phone"})),
+            true
+        ))
+        .await
+    );
+    assert_eq!(main.serve(plan(1, "a", None)).await, TabClose::Refused);
 
     // A backend switch: refused for a tab the window does not show, a no-op on the backend it runs, else main's.
     let omp = crate::agent::BackendId::Omp;
@@ -3292,19 +3330,20 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
     let backend = |win: i64, tab: &str, backend| {
         crate::pool::ipc_backend_plan(Some(instance), win, tab.to_string(), backend)
     };
-    assert_eq!(run!(backend(2, "b", codex)), Some(false));
-    assert_eq!(run!(backend(1, "b", omp)), Some(true));
-    assert_eq!(run!(backend(1, "b", codex)), None);
+    assert_eq!(main.serve(backend(2, "b", codex)).await, Some(false));
+    assert_eq!(main.serve(backend(1, "b", omp)).await, Some(true));
+    assert_eq!(main.serve(backend(1, "b", codex)).await, None);
     assert!(
         main.asked.iter().all(|(q, _)| q != "switchBackend"),
         "a plan never switches"
     );
     // The window hears an agent's close; a pool main never opened has no window to tell.
-    run!(crate::pool::ipc_announce_closed(
+    main.serve(crate::pool::ipc_announce_closed(
         Some(instance),
         1,
-        "a".into()
-    ));
+        "a".into(),
+    ))
+    .await;
     crate::pool::ipc_announce_closed(Some(u64::MAX), 1, "a".into())
         .await
         .unwrap();
