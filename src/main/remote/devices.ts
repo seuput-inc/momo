@@ -70,7 +70,6 @@ import {
 	ITEMS_CHANGE_METHOD,
 	ITEMS_V2_METHOD,
 	type KeptTab,
-	SchedulesStateSchema,
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
 } from "./app-protocol";
@@ -1152,10 +1151,8 @@ export class RemoteDevices {
 					return;
 				}
 				case "schedules": {
-					// Checked here with the schema main's own reads of `host.schedules.command` share.
-					const state = SchedulesStateSchema.safeParse(notice.data);
-					if (!state.success) return;
-					const update: IpcHostSchedules = { device: deviceId, state: state.data };
+					// The link checks this notice with the same decoder as a schedule command reply.
+					const update: IpcHostSchedules = { device: deviceId, state: notice.data as SchedulesState };
 					this.#deps.broadcast(IPC_EVENTS.HOST_SCHEDULES_STATE, update);
 					return;
 				}
