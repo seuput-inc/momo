@@ -13,7 +13,7 @@ import { mkdirSync } from "node:fs";
 import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, screen } from "electron";
-import { registerPreviewHost } from "../../src/main/preview/host";
+import { type PreviewHostRequest, registerPreviewHost } from "../../src/main/preview/host";
 import { parseVisualUrl } from "../../src/main/preview/visual-navigation";
 import type { VisualStore } from "../../src/main/preview/visuals";
 import { BlobStore } from "../../src/main/web/blobs";
@@ -22,13 +22,7 @@ import { IpcRegistry } from "../../src/main/web/ipc-registry";
 import { WebWindows } from "../../src/main/web/web-client-window";
 import type { WsRouter } from "../../src/main/web/ws-router";
 import { TestRouterHost } from "../../src/main/web/ws-router-test-rig";
-import type {
-	PreviewRequest,
-	PreviewState,
-	PreviewStreamFrame,
-	PreviewStreamInput,
-	PreviewStreamPoll,
-} from "../../src/shared/preview";
+import type { PreviewState, PreviewStreamFrame, PreviewStreamInput, PreviewStreamPoll } from "../../src/shared/preview";
 import {
 	PREVIEW_COMMAND,
 	PREVIEW_PAGE,
@@ -162,7 +156,7 @@ async function main() {
 	} as unknown as VisualStore;
 	registerPreviewHost(
 		handlers => {
-			ipc.handle(PREVIEW_COMMAND, (caller, request: PreviewRequest) => handlers.command(caller, request));
+			ipc.handle(PREVIEW_COMMAND, (caller, request: PreviewHostRequest) => handlers.command(caller, request));
 			ipc.handle(PREVIEW_SAVE_PDF, caller => handlers.savePdf(caller));
 			ipc.handle(PREVIEW_PAGE, (caller, raw: unknown) => handlers.page(caller, raw));
 			ipc.handle(PREVIEW_STREAM_POLL, (caller, raw: unknown) => handlers.streamPoll(caller, raw));

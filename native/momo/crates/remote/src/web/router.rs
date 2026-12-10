@@ -1103,14 +1103,26 @@ impl Host {
 
     // --- pushes -------------------------------------------------------------------------------------------------
 
-    /// A push already admitted and shaped for this page. An ended page has no recipient.
-    fn deliver_connection(&self, device: &str, conn_id: &str, pushed: &Arc<Pushed>) {
+    /// A push already admitted and shaped for this page; `None` when it missed it (main sent no data), so the page
+    /// loads its state again. A page that ended before it came missed it too: it never resumes (`resumable`), as a
+    /// device-wide push since its end keeps it from resuming (`pushes`).
+    fn deliver_connection(&self, device: &str, conn_id: &str, pushed: Option<&Arc<Pushed>>) {
         let mut state = self.state();
-        if let Some(conn) = state.connection(device, conn_id) {
-            let State { conns, batches, .. } = &mut *state;
-            if let Some(c) = conns.get_mut(&conn) {
-                self.push(conn, c, batches, pushed);
+        let Some(conn) = state.connection(device, conn_id) else {
+            for ended in &mut state.ended {
+                if ended.conn_id == conn_id && ended.device == device {
+                    ended.clean = false;
+                }
             }
+            return;
+        };
+        let Some(pushed) = pushed else {
+            self.resync_missed(&mut state, conn);
+            return;
+        };
+        let State { conns, batches, .. } = &mut *state;
+        if let Some(c) = conns.get_mut(&conn) {
+            self.push(conn, c, batches, pushed);
         }
     }
 
@@ -1254,11 +1266,7 @@ impl Host {
         }
         let pushed = (!missed).then(|| Pushed::new(ch, data));
         match conn_id {
-            Some(conn_id) => {
-                if let Some(pushed) = &pushed {
-                    self.deliver_connection(&device, &conn_id, pushed);
-                }
-            }
+            Some(conn_id) => self.deliver_connection(&device, &conn_id, pushed.as_ref()),
             None => self.deliver(&device, pushed),
         }
     }
