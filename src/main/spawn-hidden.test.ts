@@ -14,9 +14,7 @@ const NOT_THE_APP = /\.test\.|(^|\/)test-|-harness\.ts$|-rig\.ts$|\/formal\/|\.d
 const START = /(^|[^.\w#])(spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\(/g;
 
 /** The starts that pass no `windowsHide`, as `file: first argument`, each with why it opens no console window. */
-const WINDOWLESS: Record<string, string> = {
-	'src/main/power/lid-awake-runtime.ts: "/usr/bin/caffeinate"': "macOS only",
-};
+const WINDOWLESS: Record<string, string> = {};
 
 function sources(folder: string): string[] {
 	return readdirSync(join(ROOT, folder), { recursive: true, encoding: "utf8" })
