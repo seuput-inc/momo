@@ -151,7 +151,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Environment omp reads at start: PI_NO_PTY, PI_CODING_AGENT_DIR, PATH, BUN_INSTALL, OTEL_SDK_DISABLED (and the Windows Bun transpiler-cache setting).",
-		files: ["src/main/omp-runtime.ts", "src/main/sidecar.ts", "src/main/agent-paths.ts"],
+		files: ["src/main/omp-runtime.ts", "src/main/sidecar.ts", "native/momo/crates/base/src/fs/path.rs"],
 		stock: ["PI_NO_PTY", "PI_CODING_AGENT_DIR", "PATH", "BUN_INSTALL", "OTEL_SDK_DISABLED", "omp://rpc.md"],
 		tests: ["src/main/omp-runtime.test.ts", "src/main/omp-launch.test.ts"],
 	},
@@ -2333,7 +2333,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"The agent directory: `PI_CODING_AGENT_DIR` or `~/.omp/agent` (not a full named-profile or XDG resolver).",
-		files: ["src/main/agent-paths.ts"],
+		files: ["src/main/agent-paths.ts", "native/momo/crates/base/src/fs/path.rs"],
 		stock: ["PI_CODING_AGENT_DIR", "~/.omp/agent"],
 		tests: ["src/main/omp-runtime.test.ts"],
 	},
