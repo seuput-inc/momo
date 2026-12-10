@@ -643,8 +643,8 @@ impl Ctx {
         let Some((was_busy, was_settling, busy, settling)) = changed else {
             return Ok(());
         };
-        self.push(&json!({"k": "settleWatch", "op": "frame", "tab": tab, "frame": frame, "settled": settled}));
-        self.push(&json!({"k": "settleWatch", "op": "track", "tab": tab, "settling": settling}));
+        self.settle_watch_frame(tab, frame, settled);
+        self.settle_watch_track(tab, settling);
         if busy == was_busy {
             // Still busy, but the turn's end now reads as background work (or the other way round).
             if settling != was_settling {
@@ -765,9 +765,7 @@ impl Ctx {
             self.announce(json!({"type": "step", "tabId": tab})).await?;
         }
         if settling != seen.was_settling {
-            self.push(
-                &json!({"k": "settleWatch", "op": "track", "tab": tab, "settling": settling}),
-            );
+            self.settle_watch_track(tab, settling);
         }
         if busy_changed
             || settling != seen.was_settling
