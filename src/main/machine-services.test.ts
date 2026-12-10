@@ -113,6 +113,10 @@ function localMachine(
 		schedules: () => null,
 		sidebarProjects: () => null,
 		bridgeHealth: () => ({ results: [] }),
+		cliTools: {
+			state: async () => ({ autoUpdate: true, tools: [] }),
+			run: async () => ({ autoUpdate: true, tools: [] }),
+		},
 	});
 }
 

@@ -8420,6 +8420,7 @@ export const ko: Record<string, string> = {
 	"cliTools.failed.update": "업데이트를 시작하지 못했어요",
 	"cliTools.inline.installing": "{name} 설치 중...",
 	"cliTools.inline.updating": "{name} 업데이트 중...",
+	"cliTools.readFailed": "CLI 도구 상태를 읽지 못했어요",
 	"cliUpdate.none": "연결한 계정에 쓰는 CLI가 이 컴퓨터에 설치돼 있지 않아요.",
 	"cliUpdate.nowFor": "{name} 지금 업데이트",
 	"cliUpdate.nowFailed": "CLI 업데이트를 시작하지 못했어요",

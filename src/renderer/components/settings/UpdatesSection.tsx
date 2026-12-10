@@ -40,6 +40,7 @@ import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AppAutoUpdateRow } from "./AppAutoUpdateRow";
 import { AutoCleanupSection } from "./AutoCleanupSection";
+import { CliToolsSection } from "./CliToolsSection";
 import { DiagnosticsRow } from "./DiagnosticsRow";
 import { DiskCareRow } from "./DiskCareRow";
 import { LocalBuildRow } from "./LocalBuildRow";
@@ -464,7 +465,10 @@ export function UpdatesSection() {
 				<OmpUpdateRows badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined} />
 			</SettingsGroup>
 
-			{/* Card 3 — Storage & Auto-Cleanup */}
+			{/* Card 3 — The provider CLIs of every computer */}
+			<CliToolsSection />
+
+			{/* Card 4 — Storage & Auto-Cleanup */}
 			<SettingsGroup
 				badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined}
 				groupId="storage"
@@ -474,7 +478,7 @@ export function UpdatesSection() {
 				<AutoCleanupSection />
 			</SettingsGroup>
 
-			{/* Card 4 — Diagnostics & About */}
+			{/* Card 5 — Diagnostics & About */}
 			<SettingsGroup groupId="diagnostics" title={t("updates.card.diagnosticsAbout")}>
 				<PluginDoctorRow />
 				<DiagnosticsRow />
