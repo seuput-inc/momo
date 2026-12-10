@@ -157,7 +157,7 @@ const RETIRED_PANEL_VIEWS: &[&str] = &["jobs", "plan", "logs", "queue", "tree", 
 /// `src/shared/theme-names.ts`, which `theme-names.test.ts` holds to this file), so a stored theme pref never
 /// names a missing theme and the saved window opens in the right scheme. The page reads the same map for a paired
 /// device's own `themeName`.
-static LEGACY_THEMES: LazyLock<Map<String, Value>> = LazyLock::new(|| {
+pub(super) static LEGACY_THEMES: LazyLock<Map<String, Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("legacy-themes.json"))
         .expect("legacy-themes.json is a JSON object")
 });
