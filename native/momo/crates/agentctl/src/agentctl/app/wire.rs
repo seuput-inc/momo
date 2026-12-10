@@ -97,7 +97,10 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
-        apps().remove(&id);
+        // A later open of the same id (main opening again) owns the entry now.
+        if !port.is_superseded() {
+            apps().remove(&id);
+        }
     });
     Reply::json(&())
 }

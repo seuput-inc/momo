@@ -1867,6 +1867,10 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
+        // A later open of the same id (main opening again) owns the entry now.
+        if port.is_superseded() {
+            return;
+        }
         if let Some(control) = INSTANCES.relock().remove(&id) {
             sessions::queue::clear_for(&control);
         }

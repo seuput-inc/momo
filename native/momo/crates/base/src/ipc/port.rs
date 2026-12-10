@@ -35,6 +35,15 @@ impl IpcPort {
     pub fn open_call(&'static self, call: Call) -> Answer {
         Box::pin(async move {
             let PortParams { port } = call.params()?;
+            // Main binds again on every `ready` of the core: the port it already holds here stays, and so do its asks.
+            if self
+                .slot
+                .relock()
+                .as_ref()
+                .is_some_and(|open| open.id() == port && open.serves(&call.events))
+            {
+                return Reply::json(&Value::Null);
+            }
             let opened = Port::open(&call.events, port, Value::Null)?;
             self.replace(Some(opened));
             Reply::json(&Value::Null)
