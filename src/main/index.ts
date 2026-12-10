@@ -150,7 +150,7 @@ import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reac
 import { ConnectorAccounts } from "./connector-accounts";
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
-import { takeHubMinute } from "./core/hub";
+import { hub, sharedInstance, takeHubMinute } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
@@ -222,7 +222,6 @@ import { readoptHostTabs } from "./remote/readopt";
 import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
 import { runtimeLogContext, runtimeLogPath, writeRuntimeLog } from "./runtime-log";
-import { layoutsToSave } from "./saved-layouts";
 import { ScheduleService, scheduleRunLauncher } from "./schedules";
 import type { SecretBox } from "./secret-files";
 import { whenSessionFree } from "./session-free";
@@ -671,10 +670,14 @@ function closeHostDeletedTabs(host: string, paths: readonly string[], backend?: 
 	});
 }
 
+const savedLayouts = sharedInstance("layout");
+
 /**
  * Rewrite the saved session from the live windows. Runs on every tab change and
  * every window close, so a window the user closed for good never comes back and
- * a secondary window's tabs are no longer dropped on the floor.
+ * a secondary window's tabs are no longer dropped on the floor. The core decides
+ * whether to write (`layout.toSave`, `crates/core/src/pool/layout.rs`): never during an
+ * approved quit or with no window left, and only what changed.
  */
 function persistTabLayouts(): void {
 	const live: PersistedTabLayout[] = [];
@@ -683,7 +686,11 @@ function persistTabLayouts(): void {
 		if (layout) live.push(layout);
 	}
 	const store = prefsStore();
-	const layouts = layoutsToSave({ quitApproved: quitApproved(), live, stored: store.get("tabLayouts") });
+	const layouts = hub().callOnce<PersistedTabLayout[] | null>(savedLayouts, "toSave", {
+		quitApproved: quitApproved(),
+		live,
+		stored: store.get("tabLayouts") ?? null,
+	});
 	if (!layouts) return;
 	store.set("tabLayouts", layouts);
 	if (store.has("tabLayout")) store.delete("tabLayout");

@@ -32,7 +32,7 @@ import type { SetupPlatform } from "../../shared/setup";
 import { CoreError, core } from "../core/process";
 import { StepStalledError, writeStall } from "../serial-chain";
 import { type SpawnSpec, spawnSupervised } from "../setup/supervisor";
-import { needsShell, spawnArgs, spawnCommand } from "../spawn";
+import { launchSpec } from "../spawn";
 import { AiMemoryClient, DEFAULT_SERVER_URL } from "./client";
 import { AI_MEMORY_REQUIREMENT, MAC_STAGE_KEY } from "./staging";
 
@@ -563,9 +563,7 @@ export class AiMemoryService {
 		let output = "";
 		try {
 			const spec: SpawnSpec = {
-				file: spawnCommand(ask.bin),
-				args: spawnArgs(ask.bin, ask.args),
-				shell: needsShell(ask.bin),
+				...launchSpec(ask.bin, ask.args),
 				...(ask.isolated ? { isolated: true } : {}),
 			};
 			let child: SupervisedChild;

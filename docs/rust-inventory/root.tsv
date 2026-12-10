@@ -367,8 +367,6 @@ src/main/runtime-log-core.ts	mixed	1	Tauri owns runtime:log-tail and the bounded
 src/main/runtime-log.ts	port	2	runtimeLogPath resolves the app userData log location and writeRuntimeLog attaches caller context before passing the report to the TS log writer; runtimeLogContext gives the same context to the core's logs.turnStop. Kept until Stage 2 (Node removal) with runtime-log-core.ts: its lines (main-uncaught, app-quit, core-shutdown) are written synchronously even when the core is down, which an async logs.runtime call cannot guarantee.
 src/main/save-copy.test.ts	tooling	-	Vitest suite: fileNameOf.
 src/main/save-copy.ts	mixed	3	fs.saveCopy copies local files after the destination dialog. Remote downloads still hold one exclusive temporary file across the peer's readRange callbacks; move the writer with that peer transport.
-src/main/saved-layouts.test.ts	tooling	-	Vitest suite: layoutsToSave.
-src/main/saved-layouts.ts	port	1	index.persistTabLayouts compares the live windows, previous layout and quit approval before writing the store; teardown must not persist a transient empty layout. layoutsToSave itself performs no file operation.
 src/main/schedule-runtime.test.ts	tooling	-	Exercises the schedule service with the native provider CLI fixture.
 src/main/schedules.test.ts	tooling	-	Vitest suite: ScheduleService.
 src/main/schedules.ts	mixed	2	Core owns drafts, journals, timers, live sources and supervised runs. Main forwards state changes, orders commands, supplies quota and launch inputs, and wakes the live session (§1.3c). Receiver: session/pool and device quota owners.
@@ -428,8 +426,8 @@ src/main/snowflake.ts	native-client	-	nextSnowflake calls the hub's snowflake ki
 src/main/spawn-env.test.ts	tooling	-	Vitest suite: the core's spawn env for main's spawns, SidecarManager spawn env.
 src/main/spawn-env.ts	native-client	2	Client of crates/core/src/tools/env.rs (tools.spawnEnv over momo-shellenv): shellSpawnEnv/spawnPath keep the core's overlay minus what main's process.env defines but PATH. Goes with the last spawn main makes.
 src/main/spawn-hidden.test.ts	tooling	-	Vitest suite: starts without a console window.
-src/main/spawn.test.ts	tooling	-	Vitest suite: Windows shims.
-src/main/spawn.ts	port	1	spawnCommand/spawnArgs choose platform launch behavior; findOnPath checks executable candidates.
+src/main/spawn.test.ts	tooling	-	Vitest suite: the core's launch kind (cmd.exe quoting, PATH lookup, launcher names).
+src/main/spawn.ts	native-client	-	Client of the hub's launch kind (momo_base::launch, which crates/core/src/tools/spawn.rs uses too): launchSpec, findOnPath, launcherNames, executableName and executableFiles ask it synchronously. scripts/build-lock.ts keeps a copy of the Windows shim rule because it builds the core.
 src/main/startup-timing.ts	native-client	2	Rust admits renderer marks and prepares each milestone once for logs.runtime. Main supplies its launch clock, carries the checkpoint across core restarts and posts the watchdog step.
 src/main/stats-host-stock.test.ts	tooling	-	Vitest suite: ingests the sessions on disk and every reply written after it started, with no dashboard page open.
 src/main/stats-host.test.ts	tooling	-	Vitest suite: exits when stdin closes while stock's server never finishes starting.

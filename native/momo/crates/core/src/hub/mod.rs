@@ -23,6 +23,7 @@ pub fn kinds() -> &'static [Kind] {
         probe::KIND,
         momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
+        momo_base::launch::KIND,
         momo_base::snowflake::KIND,
         bridge_health::KIND,
         desktop_slot::KIND,

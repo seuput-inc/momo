@@ -1,7 +1,7 @@
 //! Finding and starting a command-line tool the way each platform runs it, and the package managers' own checks and
 //! updates, shared by the tool CLI updater (`cli`), the extension updater's MCP binaries (`ext`) and setup's plans.
-//! The Rust of `src/main/spawn.ts` (`findOnPath`, `launcherNames`, `executableName`, `spawnCommand`/`spawnArgs`/
-//! `needsShell`), `local/git/exec.ts` `brewBinDirs`, `cli-tools/detect.ts` (`findBrew`, `probeOutput`, `readInstall`),
+//! The platform launch rules and the PATH lookup are `momo_base::launch` (main's `src/main/spawn.ts` asks its hub
+//! kind); this module adds `local/git/exec.ts` `brewBinDirs`, `cli-tools/detect.ts` (`findBrew`, `probeOutput`, `readInstall`),
 //! `cli-tools/plans.ts` (`command`, `NPM_BIN`, `bunView`, `npmFor`, `ownerCheckCommand`, `ownerUpdateCommand`,
 //! `parseLatest`), the CLI updater's `runCheckProcess` and `src/shared/version.ts` `isNewer`/`parseOmpVersion`.
 //!
@@ -9,6 +9,9 @@
 //! npm writes beside a shim is a POSIX shell script it cannot start. `platform` is the opts' `"darwin"` or `"win32"`;
 //! an owner is the `CliOwner` JSON `ext::binary_facts` answers (`{method, …}`).
 
+pub(crate) use momo_base::launch::{
+    self, Base, drive_base, executable_name, joined, launcher_names, needs_shell, resolve_against,
+};
 use momo_base::relock::RelockRw;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -37,74 +40,16 @@ fn win32(platform: &str) -> bool {
     platform == "win32"
 }
 
-/// Windows `.cmd`/`.bat` shims only run through cmd.exe.
-pub(crate) fn needs_shell(bin: &str, platform: &str) -> bool {
-    let lower = bin.to_ascii_lowercase();
-    win32(platform) && (lower.ends_with(".cmd") || lower.ends_with(".bat"))
-}
-
-/// `{file: spawnCommand, args: spawnArgs, shell: needsShell}`: a shell spawn joins command and argv into one cmd.exe
-/// line unquoted, so the shim and each argument are quoted there (a `"` doubled); elsewhere argv goes verbatim.
+/// `{file: spawnCommand, args: spawnArgs, shell: needsShell}` (`momo_base::launch`): a shell spawn joins command and
+/// argv into one cmd.exe line unquoted, so the shim and each argument are quoted there; elsewhere argv goes verbatim.
 pub(crate) fn spawn_spec(file: &str, args: &[String], platform: &str) -> SpawnSpec {
-    let shell = needs_shell(file, platform);
+    let launch::Launch { file, args, shell } = launch::launch(file, args, platform);
     SpawnSpec {
-        file: if shell {
-            format!("\"{file}\"")
-        } else {
-            file.to_owned()
-        },
-        args: if shell {
-            args.iter()
-                .map(|arg| format!("\"{}\"", arg.replace('"', "\"\"")))
-                .collect()
-        } else {
-            args.to_vec()
-        },
+        file,
+        args,
         shell,
         input_file: None,
     }
-}
-
-/// A native tool's file name: `<name>.exe` on Windows, the bare name elsewhere.
-pub(crate) fn executable_name(name: &str, platform: &str) -> String {
-    if win32(platform) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    }
-}
-
-/// The names a tool that may be a native binary or an npm shim is looked up by: on Windows `<name>.exe`, then
-/// `<name>.cmd` (never the bare name, a POSIX shell script there); the bare name elsewhere.
-pub(crate) fn launcher_names(name: &str, platform: &str) -> Vec<String> {
-    if win32(platform) {
-        vec![format!("{name}.exe"), format!("{name}.cmd")]
-    } else {
-        vec![name.to_owned()]
-    }
-}
-
-/// node's `accessSync`: `X_OK` for a POSIX lookup, `F_OK` for a Windows one (a plan for Windows built on any host).
-#[cfg(unix)]
-fn may_execute(path: &Path, windows: bool) -> bool {
-    if windows {
-        path.symlink_metadata().is_ok()
-    } else {
-        crate::sys::may_execute(path)
-    }
-}
-
-/// node's `accessSync(F_OK)` on Windows.
-#[cfg(not(unix))]
-fn may_execute(path: &Path, _windows: bool) -> bool {
-    path.symlink_metadata().is_ok()
-}
-
-/// A file the lookup's platform can start: any existing file for Windows, one with an execute bit for POSIX; never a
-/// directory. An app execution alias (`WindowsApps\winget.exe`) is a reparse point that may refuse a stat: only a
-/// directory that stats as one is ruled out.
-pub(crate) fn is_executable_file(file: &Path, windows: bool) -> bool {
-    may_execute(file, windows) && std::fs::metadata(file).map_or(true, |meta| !meta.is_dir())
 }
 
 /// Runs `work` on the runtime's blocking pool. The hub thread answers main's synchronous calls within 2 s, so a process
@@ -218,20 +163,8 @@ where
     ran.expect("the awaiting step outlives the work it waits for")
 }
 
-pub(crate) fn joined(dir: &str, name: &str) -> String {
-    Path::new(dir).join(name).to_string_lossy().into_owned()
-}
-
-/// Main's working directory and, on Windows, its per-drive ones (`=X:` of its environment): what main's `findOnPath`,
-/// `execFile` and `readInstall` resolved a relative launcher against. The core's own working directory is the shell's,
-/// so a relative PATH entry is resolved here, never by the OS against the core's.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Base {
-    pub cwd: String,
-    /// `=D:` → `D:\work`, as main's environment holds them.
-    pub drives: BTreeMap<String, String>,
-}
-
+/// Main's working directory and, on Windows, its per-drive ones (`launch::Base`): what main's `execFile` and
+/// `readInstall` resolve a relative launcher against, never the core's own (the shell's) directory.
 static BASE: std::sync::RwLock<Option<Base>> = std::sync::RwLock::new(None);
 
 /// Main's base, from the instance's opts; a launch before any (a test) resolves against the core's own directory.
@@ -248,46 +181,6 @@ fn base() -> Base {
     })
 }
 
-/// The drive letter of a Windows path (`d:` → `D:`), if it starts with one.
-fn drive_of(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
-        .then(|| path[..2].to_ascii_uppercase())
-}
-
-/// Where `path.resolve("D:")` lands in main: its working directory when that is on D:, else its `=D:`, else `D:\`.
-pub(crate) fn drive_base(drive: &str, base: &Base) -> String {
-    let drive = drive.to_ascii_uppercase();
-    if drive_of(&base.cwd).as_deref() == Some(drive.as_str()) {
-        return base.cwd.clone();
-    }
-    base.drives
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(&format!("={drive}")))
-        .map_or_else(|| format!("{drive}\\"), |(_, dir)| dir.clone())
-}
-
-/// `path.resolve(dir)` in main: `dir` as it is when it names its whole place, else against main's directories.
-pub(crate) fn resolve_against(dir: &str, base: &Base, windows: bool) -> String {
-    if !windows {
-        return if dir.starts_with('/') {
-            dir.to_owned()
-        } else {
-            joined(&base.cwd, dir)
-        };
-    }
-    let bytes = dir.as_bytes();
-    let separator = |at: usize| matches!(bytes.get(at), Some(b'\\' | b'/'));
-    match drive_of(dir) {
-        Some(_) if separator(2) => dir.to_owned(),
-        Some(drive) => joined(&drive_base(&drive, base), &dir[2..]),
-        // `\\server\share` and `\x`: the first is whole, the second is on the working directory's drive.
-        None if separator(0) && separator(1) => dir.to_owned(),
-        None if separator(0) => format!("{}{dir}", drive_of(&base.cwd).unwrap_or_default()),
-        None => joined(&base.cwd, dir),
-    }
-}
-
 /// The first `names` entry found along `path_env` (each directory tries every name in order), then the first `extra`
 /// candidate that exists. A relative directory is main's (`Base`), so what is found is the file main would find.
 pub(crate) fn find_on_path(
@@ -296,25 +189,7 @@ pub(crate) fn find_on_path(
     platform: &str,
     extra: &[String],
 ) -> Option<String> {
-    find_on_path_from(names, path_env, platform, extra, &base())
-}
-
-fn find_on_path_from(
-    names: &[String],
-    path_env: &str,
-    platform: &str,
-    extra: &[String],
-    base: &Base,
-) -> Option<String> {
-    let windows = win32(platform) || cfg!(windows);
-    let separator = if windows { ';' } else { ':' };
-    path_env
-        .split(separator)
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| resolve_against(dir, base, windows))
-        .flat_map(|dir| names.iter().map(move |name| joined(&dir, name)))
-        .chain(extra.iter().cloned())
-        .find(|file| is_executable_file(Path::new(file), windows))
+    launch::find_on_path(names, path_env, platform, extra, &[], &base())
 }
 
 /// `brewBinDirs` over `MOMO_TEST_BREW_DIRS` (a PATH-style list, empty for none), which a test launch sets so the

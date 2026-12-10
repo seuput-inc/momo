@@ -5,6 +5,9 @@
 //! The folder, session file and content checks are the core's own reads (`Disk`), or, when main's caller handed its
 //! own checks (tests), questions to main (`Asked`). Whether a session was deleted is the core's tombstone record
 //! (`sessions::deleted`).
+//!
+//! `toSave` is the other way (was `src/main/saved-layouts.ts`'s `layoutsToSave`): whether main rewrites the saved
+//! desktop session (prefs `tabLayouts`) from the live windows' layouts.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -77,7 +80,36 @@ struct Sanitized {
     drops: Vec<Drop>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToSaveParams {
+    quit_approved: bool,
+    live: Vec<Value>,
+    #[serde(default)]
+    stored: Value,
+}
+
+/// The layouts to store, or None to leave the store as it is.
+/// - An approved quit never writes: its teardown releases tabs and closes windows one by one, and each step would save
+///   the session smaller. A quit that stalls after that (21 Oct 2026, an update restart) must leave what the user had.
+/// - No live window means the app is quitting or idle in the dock, not that the session was abandoned.
+/// - The prefs store rewrites and fsyncs the whole file on every set, and this runs on every tab change: write only
+///   what changed, compared as stored (keys in their order, as `JSON.stringify` compared them).
+fn layouts_to_save(quit_approved: bool, live: Vec<Value>, stored: &Value) -> Option<Vec<Value>> {
+    if quit_approved || live.is_empty() {
+        return None;
+    }
+    let same = serde_json::to_string(stored).ok() == serde_json::to_string(&live).ok();
+    (!same).then_some(live)
+}
+
 fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
+    if method == "toSave" {
+        return Outcome::Now(hub::params::<ToSaveParams>(params).map(|asked| {
+            layouts_to_save(asked.quit_approved, asked.live, &asked.stored)
+                .map_or(Value::Null, Value::Array)
+        }));
+    }
     if method != "sanitize" {
         return Outcome::fault("no_method", method.to_string());
     }
@@ -548,6 +580,82 @@ fn js_number(text: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(cwds: &[&str]) -> Value {
+        let tabs: Vec<Value> = cwds
+            .iter()
+            .map(|cwd| json!({"cwd": cwd, "kind": "agent"}))
+            .collect();
+        json!({"version": 1, "activeIndex": 0, "tabs": tabs})
+    }
+
+    #[test]
+    fn saves_the_live_windows_only_when_they_differ_from_what_is_stored() {
+        // Written when they differ; a window the user closed stays out of the saved session.
+        let live = vec![saved(&["/a", "/b"]), saved(&["/c"])];
+        assert_eq!(
+            layouts_to_save(false, live.clone(), &json!([saved(&["/a"])])),
+            Some(live)
+        );
+        let stored = json!([saved(&["/a"]), saved(&["/b"])]);
+        assert_eq!(
+            layouts_to_save(false, vec![saved(&["/a"])], &stored),
+            Some(vec![saved(&["/a"])])
+        );
+        // Nothing stored yet (main sends null): written.
+        assert_eq!(
+            layouts_to_save(false, vec![saved(&["/a"])], &Value::Null),
+            Some(vec![saved(&["/a"])])
+        );
+        // The same layouts, or no window left: nothing.
+        let live = vec![saved(&["/a"])];
+        assert_eq!(layouts_to_save(false, live.clone(), &json!(live)), None);
+        assert_eq!(layouts_to_save(false, Vec::new(), &json!(live)), None);
+        // Keys in another order were stored by another writer: rewritten, as `JSON.stringify` compared them.
+        let reordered =
+            json!([{"activeIndex": 0, "version": 1, "tabs": [{"cwd": "/a", "kind": "agent"}]}]);
+        assert!(layouts_to_save(false, live, &reordered).is_some());
+    }
+
+    #[test]
+    fn saves_nothing_during_an_approved_quit_whatever_the_teardown_leaves() {
+        let stored = json!([saved(&["/a", "/remote"]), saved(&["/b"])]);
+        // Tabs released one by one, then each window closing: every step would otherwise rewrite the session smaller.
+        for live in [
+            vec![saved(&["/a"]), saved(&["/b"])],
+            vec![saved(&["/b"])],
+            vec![saved(&["/a", "/remote"])],
+            Vec::new(),
+        ] {
+            assert_eq!(layouts_to_save(true, live, &stored), None);
+        }
+    }
+
+    #[test]
+    fn main_asks_to_save_through_the_hub_kind() {
+        let ask = |params: Value| match call(
+            0,
+            "toSave",
+            &RawValue::from_string(params.to_string()).unwrap(),
+        ) {
+            Outcome::Now(answer) => answer,
+            Outcome::Later(_) => panic!("toSave answers at once"),
+        };
+        let live = json!([saved(&["/a"])]);
+        assert_eq!(
+            ask(json!({"quitApproved": false, "live": live})).unwrap(),
+            live
+        );
+        assert_eq!(
+            ask(json!({"quitApproved": false, "live": live, "stored": live})).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            ask(json!({"quitApproved": true, "live": live})).unwrap(),
+            Value::Null
+        );
+        assert!(ask(json!({"live": live})).is_err());
+    }
 
     #[test]
     fn reads_session_content_as_the_typescript_did() {

@@ -67,7 +67,7 @@ import { RpcClient, RpcTimeoutError } from "./rpc-client";
 import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
 import type { BotLaunch, DesktopSlotProcess } from "./sidecar-types";
 import { tookStep } from "./slow-steps";
-import { needsShell, spawnArgs, spawnCommand } from "./spawn";
+import { launchSpec } from "./spawn";
 import { stockHelperRequest } from "./stock-helper";
 
 /** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
@@ -2662,8 +2662,9 @@ export class SidecarManager extends EventEmitter {
 				PI_NOTIFICATIONS: "off",
 				...OMP_TELEMETRY_OFF,
 			});
+			const start = launchSpec(bin, args);
 			this.#answer("sidecar.launched", ask, {
-				start: { bin: spawnCommand(bin), args: spawnArgs(bin, args), env, cwd, shell: needsShell(bin) },
+				start: { bin: start.file, args: start.args, env, cwd, shell: start.shell },
 				hostTools: this.#hostTools(),
 			});
 			this.#recovered("launch", { ok: true });
