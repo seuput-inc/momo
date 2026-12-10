@@ -87,7 +87,7 @@ import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
 import { createWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
-import { parseNativeSessionOwner } from "../native-session-delete";
+import { parseNativeSessionOwner, type VerifiedNativeSessionOwner } from "../native-session-delete";
 import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import {
 	GIT_METHODS,
@@ -1142,16 +1142,37 @@ export class AgentControlRuntime {
 		return tabs;
 	}
 
+	/**
+	 * Resolves a verified single-backend native delete owner for `sessionPath` from a tab snapshot and/or its live
+	 * sidecar, falling back to synthesizing `{ backend, resumeHandle }` only when `sessionPath` is a valid native
+	 * session id and the tab/sidecar itself carries a verified non-OMP `backend`.
+	 */
+	#nativeOwnerOf(
+		sessionPath: string | null | undefined,
+		info?: { backend?: IpcAgentBackendId; resumeHandle?: unknown } | null,
+		sidecar?: { backend?: IpcAgentBackendId; resumeHandle?: unknown } | null,
+	): VerifiedNativeSessionOwner | null {
+		if (!sessionPath) return null;
+		const direct = parseNativeSessionOwner(sessionPath, info) ?? parseNativeSessionOwner(sessionPath, sidecar);
+		if (direct) return direct;
+		const backend = parseIpcAgentBackendId(info?.backend ?? sidecar?.backend);
+		if (!backend || backend.kind === "omp") return null;
+		return parseNativeSessionOwner(sessionPath, {
+			backend,
+			resumeHandle: { backend, nativeId: sessionPath },
+		});
+	}
+
 	#controlTab(row: ControlTabInfo, asks: ControlAsk[], hidden: Set<string>): ControlTab {
 		const { facts, formerIds, hasDraft, owner, ...info } = row;
 		const autoClosable = this.#autoClosable(info);
-		const nativeOwner = info.sessionPath && parseNativeSessionOwner(info.sessionPath, info);
+		const sidecar = this.#deps.pool.sidecarOf(info.tabId);
+		const nativeOwner = this.#nativeOwnerOf(info.sessionPath, info, sidecar);
 		// A paired web page's tab: what its page last said about unsaved Files edits in it (never assumed clean).
 		const webEdits =
 			owner && isWebWindow(owner.webContents.id)
 				? this.#deps.fileEdits.edits(owner.webContents.id, info.tabId)
 				: undefined;
-		const sidecar = this.#deps.pool.sidecarOf(info.tabId);
 		return {
 			tabId: info.tabId,
 			// Until stock names an opened session, it reads as the work it was opened for (`IpcTabInfo.task`).
@@ -1512,18 +1533,22 @@ export class AgentControlRuntime {
 		const saved = closed.find(
 			row => row.device === device && (row.path === session || row.tabIds?.includes(session)),
 		);
-		const path = session.endsWith(".jsonl") ? session : release ? saved?.path : undefined;
-		const matches = () =>
+		const allDeviceTabs = () =>
 			deps.pool
 				.controlTabs()
 				.flatMap(group => group.tabs)
-				.filter(
-					row =>
-						row.device === device &&
-						(path
-							? row.sessionPath === path
-							: row.tabId === session || (release && row.formerIds.includes(session))),
-				);
+				.filter(row => row.device === device);
+		const liveBySession = allDeviceTabs().filter(row => row.sessionPath === session);
+		const path =
+			session.endsWith(".jsonl") || session.startsWith("momo-journal:") || liveBySession.length > 0
+				? session
+				: release
+					? saved?.path
+					: undefined;
+		const matches = () =>
+			allDeviceTabs().filter(row =>
+				path ? row.sessionPath === path : row.tabId === session || (release && row.formerIds.includes(session)),
+			);
 		const rows = matches();
 		if (!release && path && deletedSessions().has(path, device)) return;
 		if (release) {
@@ -1543,8 +1568,13 @@ export class AgentControlRuntime {
 		if (device && !deps.remote?.hosts().some(host => host.deviceId === device && host.state === "online"))
 			throw codedError("remote_offline", `Paired computer ${deps.deviceName(device)} (${device}) is offline.`);
 		if (path) {
+			const nativeTarget =
+				rows
+					.map(row => this.#nativeOwnerOf(path, row, deps.pool.sidecarOf(row.tabId)))
+					.find((owner): owner is VerifiedNativeSessionOwner => owner !== null) ?? undefined;
 			await deps.stopSessionTurns(path, device, !!device);
-			await deps.deleteSession(path, device, !!device);
+			if (nativeTarget) await deps.deleteSession(path, device, !!device, nativeTarget);
+			else await deps.deleteSession(path, device, !!device);
 			return;
 		}
 		if (device || rows.some(row => row.sessionPath))
@@ -1847,13 +1877,19 @@ export class AgentControlRuntime {
 			},
 			deleteSession: async (_callerTabId, tabId) => {
 				const win = this.#win(tabId);
-				const info = win ? deps.pool.tabsForWindow(win).find(tab => tab.tabId === tabId) : undefined;
+				const info =
+					(win ? deps.pool.tabsForWindow(win).find(tab => tab.tabId === tabId) : undefined) ??
+					deps.pool
+						.controlTabs()
+						.flatMap(group => group.tabs)
+						.find(tab => tab.tabId === tabId);
 				if (!info?.sessionPath) throw new Error("That session has no saved file yet; closing it is enough.");
+				const sidecar = deps.pool.sidecarOf(tabId);
 				await deps.deleteSession(
 					info.sessionPath,
 					info.device,
 					false,
-					parseNativeSessionOwner(info.sessionPath, info) ?? undefined,
+					this.#nativeOwnerOf(info.sessionPath, info, sidecar) ?? undefined,
 				);
 			},
 			deleteStored: (session, onlyIfClosed) =>
