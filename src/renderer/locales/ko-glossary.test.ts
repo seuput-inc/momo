@@ -1,12 +1,11 @@
 /**
  * Enforces the Korean glossary (`ko-glossary.ts`, human copy in the session notes) over every
- * Korean string the app ships: the locale, the settings-schema text and the main-process
- * labels. One name per concept, 해요체 only, no hedged particles.
+ * Korean string the app ships: the locale, the settings-schema text and the native catalog
+ * (menus, tray, main-process text). One name per concept, 해요체 only, no hedged particles.
  */
 
 import { describe, expect, it } from "vitest";
 import NATIVE_LABELS from "../../../native/momo/crates/tauri-shell/src/native_labels.json";
-import { MAIN_TEXT } from "../../main/i18n-text";
 import { KO_SETTINGS } from "../components/settings/schema-ko";
 import { KO_SCHEMA_OPTION_TEXT } from "../components/settings/schema-option-ko";
 import { en } from "./en";
@@ -21,7 +20,6 @@ function koTexts(): [string, string][] {
 		if (entry.description) texts.push([`schema.${key}.description`, entry.description]);
 	}
 	for (const [key, value] of Object.entries(KO_SCHEMA_OPTION_TEXT)) texts.push([`schema-option.${key}`, value]);
-	for (const [key, value] of Object.entries(MAIN_TEXT)) texts.push([`main.${key}`, value.ko]);
 	for (const [key, value] of Object.entries(NATIVE_LABELS)) texts.push([`native.${key}`, value.ko]);
 	return texts;
 }

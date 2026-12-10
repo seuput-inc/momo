@@ -1,5 +1,7 @@
-//! The words of the app menu and the tray in each UI language (`native_labels.json`; `native-labels.test.ts` reads the
-//! same file).
+//! Every UI-language string the app ships outside the pages, in one catalog (`native_labels.json`): the app menu and
+//! the tray this shell builds, the notices it shows, and the dialogs, notifications and coded failures main still
+//! raises (`src/main/i18n.ts` `mainT` reads the same file through `i18n-text.ts`, and fills it as `fill` does here).
+//! An entry is `{en, ko}`, with an optional `about` saying where its words appear.
 
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -137,6 +139,53 @@ mod tests {
             fill_text("{n} x{nPlural}", &[("n", "2"), ("nPlural", "en")]),
             "2 xen"
         );
+    }
+
+    #[test]
+    fn every_entry_names_the_same_slots_in_each_language() {
+        // A `{name}` only one language fills would print as written in the other; plural slots are English-only.
+        let slots = |text: &str| -> std::collections::BTreeSet<String> {
+            let mut found = std::collections::BTreeSet::new();
+            let mut rest = text;
+            while let Some(open) = rest.find('{') {
+                rest = &rest[open + 1..];
+                if let Some(close) = rest.find('}') {
+                    let name = &rest[..close];
+                    if !name.is_empty()
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && name != "plural"
+                        && !name.ends_with("Plural")
+                    {
+                        found.insert(name.to_owned());
+                    }
+                }
+            }
+            found
+        };
+        assert!(LABELS.len() > 200, "the catalog holds main's strings too");
+        for (key, words) in LABELS.iter() {
+            assert!(!words.en.is_empty() && !words.ko.is_empty(), "{key}");
+            assert_eq!(slots(&words.en), slots(&words.ko), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_quit_dialog_says_one_in_the_singular() {
+        // main's quit confirmation (app-quit.ts): never "1 sessions", "(s)" or "1 windows are".
+        let body = |working: &str, total: &str, windows: &str| {
+            fill(
+                Lang::En,
+                "quit.workingBody",
+                &[("working", working), ("total", total), ("windows", windows)],
+            )
+        };
+        let one = body("1", "1", "1");
+        assert!(one.contains("1 of 1 session,"), "{one}");
+        assert!(one.contains("in 1 window."), "{one}");
+        assert!(!one.contains("(s)"), "{one}");
+        let more = body("2", "3", "2");
+        assert!(more.contains("3 sessions"), "{more}");
+        assert!(more.contains("2 windows"), "{more}");
     }
 
     #[test]
