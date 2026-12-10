@@ -267,10 +267,16 @@ mod tests {
         (lines, client_write, server)
     }
 
+    /// The next frame, past the disk-full list every main connection hears first.
     async fn next(lines: &mut Lines) -> serde_json::Value {
-        let mut line = String::new();
-        lines.read_line(&mut line).await.unwrap();
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            lines.read_line(&mut line).await.unwrap();
+            let frame = serde_json::from_str(&line).unwrap();
+            if !crate::disk::full::is_state(&frame) {
+                return frame;
+            }
+        }
     }
 
     #[tokio::test]
