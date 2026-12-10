@@ -17,7 +17,7 @@ import type { SetupItemState } from "../../shared/setup";
 import type { CoreRunner } from "../local/git/exec";
 import { RM_TEMP } from "../test-fake-omp";
 import type { PtyChunk, PtyLauncher } from "./pty";
-import { GithubAuthService, LOGIN_ARGS } from "./service";
+import { type GithubAuthDeps, GithubAuthService } from "./service";
 import { type FakeGhAccount, seedFakeGh, writeFakeGh } from "./test-fake-gh";
 
 /** The pipe PTY runs the fake gh as `bun <script>`; git is the real one. */
@@ -84,7 +84,7 @@ async function runner(bin: string): Promise<CoreRunner> {
 	return { bin, args: [], env: { ...env }, timeoutMs: 60_000, maxBytes: 8 * 1024 * 1024 };
 }
 
-function service(extra: Record<string, string> = {}, loginTimeoutMs?: number): GithubAuthService {
+function service(extra: Record<string, string> = {}, deps: Partial<GithubAuthDeps> = {}): GithubAuthService {
 	Object.assign(env, extra);
 	const created = new GithubAuthService({
 		resolveGh: async () => gh,
@@ -94,7 +94,7 @@ function service(extra: Record<string, string> = {}, loginTimeoutMs?: number): G
 		loginEnv: async () => env,
 		home: root,
 		onState: state => states.push(state),
-		loginTimeoutMs,
+		...deps,
 	});
 	services.push(created);
 	return created;
@@ -129,7 +129,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-	for (const created of services) created.dispose();
+	for (const created of services) await created.dispose();
 	services.length = 0;
 	await rm(root, RM_TEMP);
 });
@@ -154,15 +154,7 @@ describe("GithubAuthService", () => {
 	});
 
 	it("reports a missing gh without running anything", async () => {
-		const created = new GithubAuthService({
-			resolveGh: async () => null,
-			resolveGit: async () => "git",
-			runner,
-			pty: pipePty,
-			loginEnv: async () => env,
-			home: root,
-			onState: () => {},
-		});
+		const created = service({}, { resolveGh: async () => null });
 		expect((await created.refresh(true)).status).toMatchObject({ installed: false, authenticated: false });
 		expect((await created.startLogin()).flow).toEqual({ state: "failed", reason: "gh_missing" });
 	});
@@ -185,27 +177,18 @@ describe("GithubAuthService", () => {
 		});
 		function missingGh(installGh: () => Promise<SetupItemState>, cancelGhInstall = vi.fn()) {
 			let installed = false;
-			const installs: Promise<SetupItemState>[] = [];
-			const created = new GithubAuthService({
-				resolveGh: async () => (installed ? gh : null),
-				resolveGit: async () => "git",
-				installGh: () => {
-					const install = installGh().then(result => {
+			return service(
+				{},
+				{
+					resolveGh: async () => (installed ? gh : null),
+					installGh: async () => {
+						const result = await installGh();
 						installed = result.phase === "present";
 						return result;
-					});
-					installs.push(install);
-					return install;
+					},
+					cancelGhInstall,
 				},
-				cancelGhInstall,
-				runner,
-				pty: pipePty,
-				loginEnv: async () => env,
-				home: root,
-				onState: state => states.push(state),
-			});
-			services.push(created);
-			return Object.assign(created, { installs });
+			);
 		}
 
 		it("installs gh through setup right then, shows that it installs, and carries on to the device code", async () => {
@@ -249,12 +232,31 @@ describe("GithubAuthService", () => {
 			const cancelGhInstall = vi.fn();
 			const auth = missingGh(() => install.promise, cancelGhInstall);
 			await auth.startLogin();
-			expect(auth.cancelLogin().flow).toBeNull();
+			expect((await auth.cancelLogin()).flow).toBeNull();
 			expect(cancelGhInstall).toHaveBeenCalledTimes(1);
 			install.resolve(item("cancelled"));
-			// The service awaited this install before the test did, so its continuation has run by now.
-			await auth.installs[0];
-			expect(auth.state().flow).toBeNull();
+			expect((await auth.refresh(true)).flow).toBeNull();
+		});
+
+		it("cancels the install and ignores its late result after a new sign-in starts", async () => {
+			const first = Promise.withResolvers<SetupItemState>();
+			const retry = Promise.withResolvers<SetupItemState>();
+			const installGh = vi.fn(() => retry.promise).mockImplementationOnce(() => first.promise);
+			const cancelGhInstall = vi.fn();
+			const auth = missingGh(installGh, cancelGhInstall);
+
+			expect((await auth.startLogin()).flow).toEqual({ state: "installing" });
+			expect((await auth.cancelLogin()).flow).toBeNull();
+			expect(cancelGhInstall).toHaveBeenCalledTimes(1);
+			expect((await auth.startLogin()).flow).toEqual({ state: "installing" });
+			expect(installGh).toHaveBeenCalledTimes(2);
+
+			first.resolve(item("cancelled"));
+			await auth.refresh(true);
+			expect(auth.state().flow).toEqual({ state: "installing" });
+			retry.resolve(item("present"));
+			await vi.waitFor(() => expect(auth.state().flow?.state).toBe("code"), { timeout: 10_000 });
+			expect(states.some(state => state.flow?.state === "failed")).toBe(false);
 		});
 	});
 
@@ -274,7 +276,7 @@ describe("GithubAuthService", () => {
 		expect(existsSync(`${env.FAKE_GH_STATE}.git-answered`)).toBe(true);
 		expect(existsSync(`${env.FAKE_GH_STATE}.opened`)).toBe(false);
 
-		expect(auth.openLogin().flow).toMatchObject({ state: "code", opened: true });
+		expect((await auth.openLogin()).flow).toMatchObject({ state: "code", opened: true });
 		await vi.waitFor(() => expect(auth.state().flow).toEqual({ state: "success", login: "octocat" }), {
 			timeout: 10_000,
 		});
@@ -293,7 +295,7 @@ describe("GithubAuthService", () => {
 		const auth = service({ FAKE_GH_EMAIL: "none" });
 		await auth.startLogin();
 		await vi.waitFor(() => expect(auth.state().flow?.state).toBe("code"), { timeout: 10_000 });
-		auth.openLogin();
+		await auth.openLogin();
 		await vi.waitFor(() => expect(auth.state().identityFilled).toEqual(["name", "email"]), { timeout: 10_000 });
 		expect(await gitConfig("user.name")).toBe("The Octocat");
 		expect(await gitConfig("user.email")).toBe("583231+octocat@users.noreply.github.com");
@@ -324,7 +326,7 @@ describe("GithubAuthService", () => {
 	});
 
 	it("ends a sign-in that outlives its code, and a cancel kills gh", async () => {
-		const slow = service({ FAKE_GH_HANG: "1" }, 1);
+		const slow = service({ FAKE_GH_HANG: "1" }, { loginTimeoutMs: 1 });
 		await slow.startLogin();
 		await vi.waitFor(() => expect(slow.state().flow).toEqual({ state: "failed", reason: "timeout" }), {
 			timeout: 10_000,
@@ -333,12 +335,19 @@ describe("GithubAuthService", () => {
 		const auth = service({ FAKE_GH_HANG: "0" });
 		await auth.startLogin();
 		await vi.waitFor(() => expect(auth.state().flow?.state).toBe("code"), { timeout: 10_000 });
-		expect(auth.cancelLogin().flow).toBeNull();
+		expect((await auth.cancelLogin()).flow).toBeNull();
 		expect(auth.state().status?.authenticated ?? false).toBe(false);
 	});
 
-	it("runs exactly gh's web device flow", () => {
-		expect(LOGIN_ARGS).toEqual(["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"]);
+	it("runs gh's device flow for sign-in and requests project scopes when asked", async () => {
+		const pty = vi.fn(pipePty);
+		const auth = service({}, { pty });
+		await auth.startLogin();
+		await auth.startLogin("project");
+		expect(pty.mock.calls.map(([launch]) => launch.args)).toEqual([
+			["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
+			["auth", "refresh", "--hostname", "github.com", "--scopes", "read:project,project"],
+		]);
 	});
 
 	it("reads and sets the account's star on Momo's repository, and says why when it can't", async () => {
@@ -351,16 +360,7 @@ describe("GithubAuthService", () => {
 		const state = JSON.parse(await readFile(env.FAKE_GH_STATE, "utf8"));
 		expect(state.accounts[0].starred).toEqual(["seuput-inc/momo"]);
 		expect(await auth.productStar(false)).toEqual({ starred: true, error: null });
-		const noGh = new GithubAuthService({
-			resolveGh: async () => null,
-			resolveGit: async () => "git",
-			runner,
-			pty: pipePty,
-			loginEnv: async () => env,
-			home: root,
-			onState: () => {},
-		});
-		services.push(noGh);
+		const noGh = service({}, { resolveGh: async () => null });
 		expect(await noGh.productStar(true)).toEqual({ starred: null, error: "gh_missing" });
 	});
 
