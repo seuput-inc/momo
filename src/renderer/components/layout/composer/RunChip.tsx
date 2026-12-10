@@ -1,7 +1,8 @@
 /**
  * The composer's ONE Run chip: a single trigger and a single popover for everything that tunes how the session
- * runs — Mode (Goal, Autopilot), Tool approval, Delegation, then Fast mode,
- * Advanced and Model roles. It replaces the three triggers (Mode, Run settings, Delegation) the toolbar used to carry.
+ * runs — Mode (Goal, Autopilot), Tool approval, Delegation, Orchestration (the role pools), then Fast mode,
+ * Advanced and Model roles. It replaces the four triggers (Mode, Run settings, Delegation, Workflow) the toolbar used
+ * to carry (#253 folded the Workflow button in).
  * Thinking is not here: the model picker holds it, beside the model it belongs to (the owner's call, 3 Dec 2026).
  *
  * The chip says the state without opening: its text is the active modes ("Goal"), else the Run settings
@@ -29,6 +30,7 @@ import { useSpeedState } from "./ThinkingControl";
 
 // Not on the first screen and past its JavaScript budget: loaded when the popover first renders it.
 const RunSettings = lazyChunk(() => import("./RunSettings"));
+const OrchestrationSection = lazyChunk(() => import("./ComposerOrchestrationSection"));
 const RunAdvisorRow = lazyChunk(() => import("./AdvisorUsageRow").then(module => ({ default: module.RunAdvisorRow })));
 
 export function RunChip() {
@@ -167,6 +169,9 @@ export function RunChip() {
 					)}
 					<Suspense fallback={null}>
 						<RunAdvisorRow open={open} />
+					</Suspense>
+					<Suspense fallback={null}>
+						<OrchestrationSection onClose={close} />
 					</Suspense>
 					<Suspense fallback={null}>
 						<RunSettings onClose={close} />
