@@ -11,6 +11,8 @@ Claude Code 워커가 백그라운드 작업을 기다리다 30분에 강제 종
 - **계정 추가**: 계정 추가 창에서 "분리 보관" 안내와 "기존 로그인 가져오기" 단계를 없애 한 번 고르면 바로 추가됩니다.
 - **휴대폰 봇 시트**: 사용량 한도를 사이드바 하단과 같은 모양으로 보여 주고, 작업 중인 할일 목록을 시트 안에 바로 펼쳐 보여 줍니다.
 - **휴대폰 모델 선택**: 모델 선택 시트가 목록 길이만큼만 높아지고, 검색 줄 끝에 × 닫기 버튼이 생겼습니다.
+- **사고 수준 선택**: 모델·계정·역할 선택기와 예약 실행·에이전트 편집기의 사고 수준 목록에서 "끔"을 뺐습니다. 이전에 "끔"으로 저장된 값은 기본값으로 열립니다.
+- **휴대폰 입력창 버튼**: 입력창 앞쪽의 추가·실행·워크플로 버튼 간격을 좁혀 모델 이름이 더 길게 보입니다.
 - **기타**: macOS CI의 핵심 경로를 10분 안쪽으로 줄였고(`prepare` 대기, `agent-desktop` 순서, `http.rs`의 150초 대기 제거, 네이티브 빌드 캐시 키 수정), 네이티브(Rust) 전환을 이어 갔습니다.
 
 <!-- en -->
@@ -24,6 +26,8 @@ Claude Code workers waiting on background work are no longer killed at 30 minute
 - **Adding an account**: The add-account dialog drops the isolation note and the "import existing sign-in" step, so one pick adds the account.
 - **Phone bot sheet**: Usage limits look as they do in the sidebar footer, and the items at work show inline in the sheet.
 - **Phone model picker**: The model sheet is only as tall as its rows, and its search row ends in a × close button.
+- **Thinking level**: The model, account and role pickers and the schedule and agent editors no longer offer Off; a value saved as Off opens on the default.
+- **Phone composer buttons**: The add, Run and Workflow buttons at the start of the phone composer sit closer together, so the model name shows longer.
 - **Also**: The macOS CI critical path is under 10 minutes (`prepare` drain, `agent-desktop` order, no 150 s wait in `http.rs`, a fixed native build cache key), and the move to native Rust continues.
 
 ## [0.13.2] - 2026-12-10
