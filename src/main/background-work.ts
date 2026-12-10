@@ -3,15 +3,19 @@
  * tab on this computer (its windows' tabs and the ones it runs for paired devices).
  *
  * Source: the bridge's `composer.jobs` (the GUI's own jobs poll) on every omp whose run is on, a turn or settling
- * (a settling run is on only because background work keeps it). Electron-free: `index.ts` supplies the omps
- * (`members`) and a click on "Restart & install" asks fresh (`app-quit.ts`, `quit-guard.ts`'
- * `quitCheck`) to name what the relaunch starts again. The automatic install never looks: background
- * work does not hold it (the relaunch revives it, `app-auto-update.ts`).
+ * (a settling run is on only because background work keeps it). `index.ts` supplies the omps (`members`) and a click
+ * on "Restart & install" asks fresh (`app-quit.ts`, `quit-guard.ts`' `quitCheck`) to name what the
+ * relaunch starts again. The automatic install never looks: background work does not hold it (the relaunch revives
+ * it, `app-auto-update.ts`).
  *
- * A tab whose request fails or times out is unknown work, counted like running work in the confirm: a timed-out
- * answer once read as no work for a tab running a subagent. The ask never throws.
+ * Main asks the bridges itself, each under its own deadline: it holds the live bridge handles `index.ts` snapshotted
+ * (the local pool's and the paired hosts' sidecars), and the deadline covers those exact requests including their
+ * answer's delivery to main. The core tallies the answers (`backgroundWork.tally`, app_update/background_work.rs):
+ * which rows are running work, the merge, and the omps whose answer failed or timed out, counted as unknown work like
+ * running work in the confirm (a timed-out answer once read as no work for a tab running a subagent). Main keeps the
+ * confirm's wording. The ask never throws.
  */
-import type { BridgeJobRow } from "../../resources/gui-bridge/jobs-contracts";
+import { core } from "./core/process";
 
 /** One tab's `composer.jobs` answer is worth waiting this long for. */
 export const BACKGROUND_WORK_REQUEST_TIMEOUT_MS = 3000;
@@ -43,35 +47,6 @@ export function hasBackgroundWork(work: BackgroundWork): boolean {
 /** How many running tasks a restart interrupts: subagents, jobs and the omps that did not answer. */
 export function backgroundTaskCount(work: BackgroundWork): number {
 	return work.subagents + work.jobs + (work.unknown ?? 0);
-}
-
-/** The running work in one tab's `composer.jobs` rows; anything else the bridge sent is ignored. */
-export function summarizeJobRows(rows: unknown): BackgroundWork {
-	if (!Array.isArray(rows)) return NO_BACKGROUND_WORK;
-	const subagentLabels: string[] = [];
-	const jobLabels: string[] = [];
-	for (const row of rows as Array<Partial<BridgeJobRow> | null>) {
-		if (row?.kind !== "job" || !row.job || row.job.status !== "running") continue;
-		const label = typeof row.job.label === "string" ? row.job.label : "";
-		if (row.job.type === "task") subagentLabels.push(label);
-		else if ((row.job.type === "bash" || row.job.type === "eval") && row.depth === 0) jobLabels.push(label);
-	}
-	if (subagentLabels.length + jobLabels.length === 0) return NO_BACKGROUND_WORK;
-	return { subagents: subagentLabels.length, jobs: jobLabels.length, subagentLabels, jobLabels };
-}
-
-export function mergeBackgroundWork(parts: readonly BackgroundWork[]): BackgroundWork {
-	const work = parts.filter(hasBackgroundWork);
-	if (work.length === 0) return NO_BACKGROUND_WORK;
-	const sum = (count: (part: BackgroundWork) => number) => work.reduce((total, part) => total + count(part), 0);
-	const unknown = sum(part => part.unknown ?? 0);
-	return {
-		subagents: sum(part => part.subagents),
-		jobs: sum(part => part.jobs),
-		subagentLabels: work.flatMap(part => part.subagentLabels),
-		jobLabels: work.flatMap(part => part.jobLabels),
-		...(unknown > 0 ? { unknown } : {}),
-	};
 }
 
 /** One kind of running work as the restart confirm names it: its count, up to a few labels, and whether more ran. */
@@ -140,13 +115,15 @@ export interface BackgroundWorkMember {
 	request(method: string, params: unknown, timeoutMs: number): Promise<unknown>;
 }
 
-/** Every omp's running work, merged; a failed or slow omp is unknown work. Never rejects. */
+/** Every omp's running work, tallied by the core; a failed or slow omp is unknown work. Never rejects. */
 export async function askBackgroundWork(
 	members: () => readonly BackgroundWorkMember[],
 	timeoutMs: number = BACKGROUND_WORK_REQUEST_TIMEOUT_MS,
 ): Promise<BackgroundWork> {
 	try {
-		return mergeBackgroundWork(await Promise.all(members().map(member => askMember(member, timeoutMs))));
+		const answers = await Promise.all(members().map(member => askMember(member, timeoutMs)));
+		if (answers.length === 0) return NO_BACKGROUND_WORK;
+		return (await core().call<BackgroundWork>("backgroundWork.tally", { answers })).result;
 	} catch {
 		return UNKNOWN_WORK;
 	}
@@ -165,11 +142,11 @@ async function requestInTime(member: BackgroundWorkMember, method: string, param
 	}
 }
 
-/** One omp's running work; a failed, refused or slow answer is unknown work. */
-async function askMember(member: BackgroundWorkMember, timeoutMs: number): Promise<BackgroundWork> {
+/** One omp's answer for the core's tally: its rows as the bridge sent them, or null when it failed or came too late. */
+async function askMember(member: BackgroundWorkMember, timeoutMs: number): Promise<{ rows: unknown } | null> {
 	try {
-		return summarizeJobRows(await requestInTime(member, "composer.jobs", {}, timeoutMs));
+		return { rows: await requestInTime(member, "composer.jobs", {}, timeoutMs) };
 	} catch {
-		return UNKNOWN_WORK;
+		return null;
 	}
 }

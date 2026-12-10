@@ -2045,6 +2045,20 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 		initDeletedSessions(null);
 	});
 
+	it("finds the tab that shows a paired host's run for its Autopilot notice, never a local tab or another host's", () => {
+		const { pool } = fakePool();
+		const fw = fakeWindow(1);
+		const open = (tabId: string, device: string | undefined) =>
+			pool.acquire("/w", fw.win, tabId, "/h/run.jsonl", "agent", undefined, false, false, true, undefined, device);
+		open("local", undefined);
+		open("other-host", "h2");
+		open("view", "h1");
+		expect(pool.hostNoticeTab("h1", "/h/run.jsonl")).toBe("view");
+		expect(pool.hostNoticeTab("h2", "/h/run.jsonl")).toBe("other-host");
+		expect(pool.hostNoticeTab("h1", "/h/other.jsonl")).toBeNull();
+		expect(pool.hostNoticeTab("h3", "/h/run.jsonl")).toBeNull();
+	});
+
 	it("passes a paired host's review list of the session a tab views to its windows, each item opening on that host", () => {
 		const { pool, sidecars } = fakePool();
 		const fw = fakeWindow(1);
