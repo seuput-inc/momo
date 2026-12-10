@@ -11,7 +11,7 @@
  *
  * And the owner's moves: a status (Waiting with what it waits on) or a snooze for one item or several at once.
  */
-import { z } from "zod";
+import { z } from "zod/mini";
 import { create } from "zustand";
 import {
 	ITEM_STATUSES,
@@ -224,11 +224,11 @@ export function discardComment(item: ItemTarget, requestId: string): void {
 const BATCH_KEY = "omp.itemBatch.v1:";
 const sending = new Set<string>();
 const savedBatch = z.strictObject({
-	device: z.string().min(1).nullable(),
-	ids: z.array(z.string().min(1)).min(1),
+	device: z.nullable(z.string().check(z.minLength(1))),
+	ids: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
 	change: z.union([
-		z.strictObject({ status: z.enum(ITEM_STATUSES), wait: z.string().optional(), note: z.string().optional() }),
-		z.strictObject({ snoozeUntil: z.iso.datetime().nullable() }),
+		z.strictObject({ status: z.enum(ITEM_STATUSES), wait: z.optional(z.string()), note: z.optional(z.string()) }),
+		z.strictObject({ snoozeUntil: z.nullable(z.iso.datetime()) }),
 	]),
 });
 type Batch = z.infer<typeof savedBatch>;
@@ -311,8 +311,8 @@ export function offerItemBatchRetries(): void {
 
 const batchResult = z.object({
 	ids: z.array(z.string()),
-	changed: z.array(z.object({ id: z.string(), version: z.number().int().nonnegative() })),
-	refused: z.string().nullable(),
+	changed: z.array(z.object({ id: z.string(), version: z.int().check(z.nonnegative()) })),
+	refused: z.nullable(z.string()),
 });
 
 async function dispatchBatch(id: string, batch: Batch, raw?: string): Promise<void> {
