@@ -99,7 +99,6 @@ import { deletedSessionsOpen } from "./deleted-sessions";
 import { type ExtensionApplyPlan, extensionApplyDecision } from "./extension-reload";
 import { ModelWaitTracker } from "./model-wait-count";
 import { noteOmpExit } from "./omp-exits";
-import { ompRestartDecision } from "./omp-restart";
 import type { WindowTabFact } from "./quit-guard";
 import { AGENT_REVIEW_EVENT } from "./remote/app-protocol";
 import { HostedTabView } from "./remote/hosted-view";
@@ -1005,9 +1004,12 @@ export class SidecarPool {
 			case "decide": {
 				const status = this.#handles.get(tab)?.sidecar.status;
 				if (status === undefined) return "skip";
-				const facts = { status, busy: item.busy === true };
-				if (item.kind !== "omp") return extensionApplyDecision(facts);
-				return ompRestartDecision({ ...facts, resuming: this.continuationOwed?.(tab) === true });
+				return extensionApplyDecision({ status, busy: item.busy === true });
+			}
+			case "restartFacts": {
+				// The core decides (`pool/rules.rs`): the sidecar's status and whether its relaunch continuation is owed.
+				const status = this.#handles.get(tab)?.sidecar.status;
+				return status === undefined ? null : { status, resuming: this.continuationOwed?.(tab) === true };
 			}
 			case "selfDevice":
 				return this.selfDeviceId?.() ?? null;
@@ -1735,7 +1737,7 @@ export class SidecarPool {
 	}
 
 	/**
-	 * omp on this computer was updated: every local tab moves to it (omp-restart.ts).
+	 * omp on this computer was updated: every local tab moves to it (the core's `pool/rules.rs`).
 	 * Idle tabs restart now on their session file; a tab in a turn, or whose relaunch continuation is still owed
 	 * (`continuationOwed`), restarts when that ends. Returns how many tabs still wait. Tabs on paired hosts are the
 	 * host's; a hosted view's omp is the device tab's.
