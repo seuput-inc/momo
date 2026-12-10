@@ -2729,4 +2729,41 @@ describe("AccountsCoreBridge worker pool distribution (headroom, running load, t
 		).bridge;
 		expect(spent.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(high.id);
 	});
+
+	it("keeps a worker pinned to a backend on its pool's model of it, never the account's first cached model", () => {
+		const codexBackend = { kind: "provider_cli" as const, provider: "codex" as const };
+		const codex = sampleAccount("codex", codexBackend, { modelId: "gpt-6.2-sol" });
+		codex.cachedModels.push({ ...codex.cachedModels[0], id: "gpt-6.2-astra", name: "gpt-6.2-astra" });
+		const astraPool = [
+			{ accountId: claude.id, modelId: "claude-opus-5-5" },
+			{ accountId: codex.id, modelId: "gpt-6.2-astra" },
+		];
+		const { bridge } = setup([claude, codex], astraPool, [
+			[claude, [{ kind: "five_hour", used: 0.2, resetsInMs: 4 * HOUR }]],
+			[codex, [{ kind: "five_hour", used: 0.2, resetsInMs: 4 * HOUR }]],
+		]);
+		// The trap: the codex account's default is its first cached model, which the pool never names.
+		expect(bridge.defaultSelectionFor(codexBackend)?.modelId).toBe("gpt-6.2-sol");
+		// Whatever the unpinned pick is now (the pre-flight's pick expired, the loads moved), a launch pinned to the
+		// backend the pre-flight checked runs the pool's model of that backend.
+		for (const slot of [0, 1, 2, 3]) {
+			bridge.workerSelection({ role: "worker", slot });
+			expect(bridge.workerSelection({ role: "worker", slot }, codexBackend)).toMatchObject({
+				accountId: codex.id,
+				backend: codexBackend,
+				modelId: "gpt-6.2-astra",
+			});
+			expect(bridge.workerSelection({ role: "worker", slot }, claudeBackend)).toMatchObject({
+				accountId: claude.id,
+				modelId: "claude-opus-5-5",
+			});
+		}
+		expect(bridge.resolveRoleSelection("worker", codexBackend)?.modelId).toBe("gpt-6.2-astra");
+		// Both of the pool's models of the pinned backend spent: still the pool's model, not the account default.
+		const spent = setup([claude, codex], astraPool, [
+			[claude, [{ kind: "five_hour", used: 0.2, resetsInMs: 4 * HOUR }]],
+			[codex, [{ kind: "five_hour", used: 1, resetsInMs: 4 * HOUR }]],
+		]).bridge;
+		expect(spent.workerSelection({ role: "worker", slot: 0 }, codexBackend)?.modelId).toBe("gpt-6.2-astra");
+	});
 });
