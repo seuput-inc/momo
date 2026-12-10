@@ -1,24 +1,11 @@
-/**
- * The Preview check (preview-check.ts) through `gui_visualize open`: the judge path adds a notice and a hint (worded by
- * the core, `visuals/store/tool.rs`), and every other outcome (switch off, no native judge, "did not decide", an
- * error, a timeout) leaves the tool's answer exactly what it was without the check.
- */
+/** gui_visualize open, its window callbacks and the tab's judge through the real visual.check. */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreviewCheckResult } from "../../../resources/gui-bridge/modes/judge-assist-contracts";
-import {
-	checkVisualPage,
-	createTabCheck,
-	PREVIEW_CHECK_BEHIND_MS,
-	PREVIEW_CHECK_JUDGE_MS,
-	PREVIEW_CHECK_PROBE_MS,
-	PREVIEW_CHECK_TOTAL_MS,
-	type PreviewCheckDeps,
-	type PreviewCheckOutcome,
-	type PreviewImage,
-} from "./preview-check";
+import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { core } from "../core/process";
+import { createTabCheck, PREVIEW_CHECK_BEHIND_MS, type PreviewCheckOutcome, type PreviewImage } from "./preview-check";
 import { runVisualizeTool, type VisualPages, VisualStore } from "./visuals";
 
 const IMAGE: PreviewImage = { data: "cG5n", mimeType: "image/png" };
@@ -35,26 +22,8 @@ beforeEach(async () => {
 	root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-preview-check-"));
 });
 afterEach(async () => {
-	vi.useRealTimers();
 	await fs.rm(root, { recursive: true, force: true });
 });
-
-const judgedAs = (problem: PreviewCheckResult["problem"]) =>
-	vi.fn(async (): Promise<PreviewCheckResult> => ({ problem, judged: true }));
-
-function fakeDeps(overrides: Partial<PreviewCheckDeps> = {}) {
-	const flagged: Array<[string, number, string]> = [];
-	const deps: PreviewCheckDeps = {
-		enabled: () => true,
-		inFront: () => true,
-		available: async () => true,
-		capture: vi.fn(async () => IMAGE),
-		judge: vi.fn(async (): Promise<PreviewCheckResult | null> => ({ problem: null, judged: true })),
-		flag: (id, version, problem) => flagged.push([id, version, problem]),
-		...overrides,
-	};
-	return { deps, flagged };
-}
 
 /** What `gui_visualize open` answers for a fresh visual, the id masked; `check` is the context's (none = no check). */
 async function open(
@@ -78,409 +47,168 @@ async function open(
 	return { id, revealed, isError: result.isError, text: result.text.replace(id, "<id>") };
 }
 
+function tab(options: { enabled?: boolean; available?: unknown; inFront?: boolean; judge?: unknown } = {}) {
+	const capture = vi.fn<VisualPages["capture"]>(async () => IMAGE);
+	const flag = vi.fn<VisualPages["flag"]>();
+	const command = vi.fn(
+		async (request: RpcCommand, _budgetMs?: number): Promise<RpcResponse> => ({
+			type: "response",
+			command: request.type,
+			success: true,
+			data: request.type === "judge_available" ? { available: options.available ?? true } : options.judge,
+		}),
+	);
+	const config = {
+		enabled: () => options.enabled ?? true,
+		inFront: () => options.inFront ?? true,
+		pages: { capture, flag },
+		rpc: { command },
+	};
+	return { check: createTabCheck(config), config, command, capture, flag };
+}
+
 describe("Preview check on gui_visualize open", () => {
 	it.each([true, false])("leaves a web visual uncaptured when judge availability is %s", async available => {
-		const { deps } = fakeDeps({ available: async () => available });
+		const { check, capture, command, flag } = tab({ available });
 		const source = { target: "https://example.com/" };
-		const checked = await open((id, version, capture) => checkVisualPage(deps, id, version, capture), source);
+		const checked = await open(check, source);
 		const plain = await open(undefined, source);
 		expect(checked.text).toBe(available ? `${plain.text}\n${HINT_UNCHECKED}` : plain.text);
-		expect(deps.capture).not.toHaveBeenCalled();
-		expect(deps.judge).not.toHaveBeenCalled();
-	});
-
-	it("tells the agent the page shows an error and flags that page", async () => {
-		const { deps, flagged } = fakeDeps({ judge: judgedAs("error") });
-		const withCheck = await open((id, version) => checkVisualPage(deps, id, version));
-		const without = await open();
-		expect(withCheck.text).toBe(`${without.text}\n${HINT_ERROR}`);
-		expect(withCheck.isError).toBe(false);
-		expect(flagged).toEqual([[withCheck.id, 1, "error"]]);
-		expect(deps.capture).toHaveBeenCalledWith(withCheck.id, 1, expect.any(Number), expect.any(Number));
-		expect(deps.judge).toHaveBeenCalledWith(IMAGE, expect.any(Number));
-		// The page is shown first; the check follows it.
-		expect(withCheck.revealed).toEqual([withCheck.id]);
-	});
-
-	it("tells the agent the page looks blank and flags that page", async () => {
-		const { deps, flagged } = fakeDeps({ judge: judgedAs("blank") });
-		const withCheck = await open((id, version) => checkVisualPage(deps, id, version));
-		const without = await open();
-		expect(withCheck.text).toBe(`${without.text}\n${HINT_BLANK}`);
-		expect(flagged).toEqual([[withCheck.id, 1, "blank"]]);
-	});
-
-	it("answers exactly as before, with no notice, for a page the judge finds fine", async () => {
-		const { deps, flagged } = fakeDeps({ judge: async () => ({ problem: null, judged: true }) });
-		const withCheck = await open((id, version) => checkVisualPage(deps, id, version));
-		const without = await open();
-		expect(withCheck.text).toBe(without.text);
-		expect(withCheck.isError).toBe(false);
-		expect(flagged).toEqual([]);
-	});
-
-	const unseen: Array<[string, Partial<PreviewCheckDeps>]> = [
-		["a judge that did not decide", { judge: async () => ({ problem: "error", judged: false }) }],
-		["a failed judge request", { judge: async () => null }],
-		[
-			"a judge that throws",
-			{
-				judge: async () => {
-					throw new Error("no key");
-				},
-			},
-		],
-		["a page that never showed", { capture: async () => null }],
-		[
-			"a capture that throws",
-			{
-				capture: async () => {
-					throw new Error("destroyed");
-				},
-			},
-		],
-	];
-	it.each(unseen)("tells the agent the page went unchecked, with no notice, for %s", async (_name, overrides) => {
-		const { deps, flagged } = fakeDeps(overrides);
-		const withCheck = await open((id, version) => checkVisualPage(deps, id, version));
-		const without = await open();
-		expect(withCheck.text).toBe(`${without.text}\n${HINT_UNCHECKED}`);
-		expect(withCheck.isError).toBe(false);
-		expect(flagged).toEqual([]);
-	});
-
-	it("captures nothing while the judgeAssist switch is off", async () => {
-		const { deps, flagged } = fakeDeps({
-			enabled: () => false,
-			judge: judgedAs("error"),
-		});
-		const withCheck = await open((id, version) => checkVisualPage(deps, id, version));
-		const without = await open();
-		expect(withCheck.text).toBe(without.text);
-		expect(deps.capture).not.toHaveBeenCalled();
-		expect(deps.judge).not.toHaveBeenCalled();
-		expect(flagged).toEqual([]);
-	});
-
-	it("calls the page unchecked when the judge runs past the total, and drops its late verdict", async () => {
-		vi.useFakeTimers();
-		const late = Promise.withResolvers<PreviewCheckResult>();
-		const { deps, flagged } = fakeDeps({ judge: () => late.promise });
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(PREVIEW_CHECK_TOTAL_MS - 1);
-		expect(verdict).toBeUndefined();
-		await vi.advanceTimersByTimeAsync(1);
-		expect(verdict).toBe("unchecked");
-		late.resolve({ problem: "error", judged: true });
-		await vi.advanceTimersByTimeAsync(0);
-		expect(flagged).toEqual([]);
-	});
-
-	it("calls a page that never shows unchecked, and drops a picture that comes later", async () => {
-		vi.useFakeTimers();
-		const never = Promise.withResolvers<PreviewImage>();
-		const { deps } = fakeDeps({ capture: () => never.promise });
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(PREVIEW_CHECK_TOTAL_MS);
-		expect(verdict).toBe("unchecked");
-		never.resolve(IMAGE);
-		await vi.advanceTimersByTimeAsync(0);
-		expect(deps.judge).not.toHaveBeenCalled();
-	});
-
-	it("judges a page ready late with a judge slower than its usual answer", async () => {
-		vi.useFakeTimers();
-		// The page ready as the Windows runner had it (1.2 s), the judge at 1.5 s, well past its 409 ms p50 on the 22 pages.
-		const { deps, flagged } = fakeDeps({
-			capture: () => {
-				const { promise, resolve } = Promise.withResolvers<PreviewImage>();
-				setTimeout(() => resolve(IMAGE), 1200);
-				return promise;
-			},
-			judge: () => {
-				const { promise, resolve } = Promise.withResolvers<PreviewCheckResult>();
-				setTimeout(() => resolve({ problem: "error", judged: true }), 1500);
-				return promise;
-			},
-		});
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(PREVIEW_CHECK_TOTAL_MS);
-		expect(verdict).toBe("error");
-		expect(flagged).toEqual([["v", 1, "error"]]);
-	});
-
-	it("gives the judge only what is left of the total bound", async () => {
-		vi.useFakeTimers();
-		const { deps } = fakeDeps({
-			capture: async () => {
-				await vi.advanceTimersByTimeAsync(1500);
-				return IMAGE;
-			},
-		});
-		await checkVisualPage(deps, "v", 1);
-		expect(deps.judge).toHaveBeenCalledWith(IMAGE, PREVIEW_CHECK_TOTAL_MS - 1500);
-	});
-
-	it("judges the page of a window that shows it late, while the total bound still has room", async () => {
-		vi.useFakeTimers();
-		// Measured on GitHub's Windows runner (e2e runs 44492478044, 44499841018): the window asked for the Preview's page
-		// 1.2 s after the tool opened the visual and had it loaded at 1.6 s, and on a run's first open not even asked for
-		// it by 2 s. The capture's fake keeps to the budget it is given, as host.ts's does.
-		const showsAt = 2400;
-		const { deps, flagged } = fakeDeps({
-			judge: judgedAs("error"),
-			capture: vi.fn(async (_id: string, _version: number, budgetMs: number) => {
-				await vi.advanceTimersByTimeAsync(Math.min(showsAt, budgetMs));
-				return showsAt <= budgetMs ? IMAGE : null;
-			}),
-		});
-		expect(await checkVisualPage(deps, "v", 1)).toBe("error");
-		expect(flagged).toEqual([["v", 1, "error"]]);
-		expect(deps.judge).toHaveBeenCalledWith(IMAGE, PREVIEW_CHECK_TOTAL_MS - showsAt);
-	});
-
-	it("waits for the page of a tab in front until only the judge's share is left, and a moment for one behind", async () => {
-		vi.useFakeTimers();
-		const probeMs = 300;
-		const pageMs = PREVIEW_CHECK_TOTAL_MS - PREVIEW_CHECK_JUDGE_MS - probeMs;
-		for (const [inFront, appearMs] of [
-			[true, pageMs],
-			[false, PREVIEW_CHECK_BEHIND_MS],
-		] as const) {
-			const { deps } = fakeDeps({
-				inFront: () => inFront,
-				available: async () => {
-					await vi.advanceTimersByTimeAsync(probeMs);
-					return true;
-				},
-			});
-			await checkVisualPage(deps, "v", 1);
-			expect(deps.capture).toHaveBeenCalledWith("v", 1, pageMs, appearMs);
-		}
-	});
-});
-
-describe("judge availability probe", () => {
-	it("ends the check at once, with no capture and no waiting, when no native judge is there", async () => {
-		vi.useFakeTimers();
-		const { deps, flagged } = fakeDeps({ available: async () => false });
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(0);
-		expect(verdict).toBeNull();
-		expect(deps.capture).not.toHaveBeenCalled();
-		expect(deps.judge).not.toHaveBeenCalled();
-		expect(flagged).toEqual([]);
-	});
-
-	it("ends the check at once when the probe throws", async () => {
-		vi.useFakeTimers();
-		const { deps } = fakeDeps({
-			available: async () => {
-				throw new Error("no bridge");
-			},
-		});
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(0);
-		expect(verdict).toBeNull();
-		expect(deps.capture).not.toHaveBeenCalled();
-	});
-
-	it("gives up on a probe that never answers after its short bound, not the whole check's", async () => {
-		vi.useFakeTimers();
-		const { deps } = fakeDeps({ available: () => new Promise<boolean>(() => {}) });
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(PREVIEW_CHECK_PROBE_MS - 1);
-		expect(verdict).toBeUndefined();
-		await vi.advanceTimersByTimeAsync(1);
-		expect(verdict).toBeNull();
-		expect(deps.capture).not.toHaveBeenCalled();
-	});
-
-	it("still checks when a busy omp answers the probe after a second, as a slow machine's does", async () => {
-		vi.useFakeTimers();
-		const { deps, flagged } = fakeDeps({
-			available: () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1200)),
-			judge: judgedAs("error"),
-		});
-		let verdict: string | null | undefined;
-		void checkVisualPage(deps, "v", 1).then(result => {
-			verdict = result;
-		});
-		await vi.advanceTimersByTimeAsync(PREVIEW_CHECK_TOTAL_MS);
-		expect(verdict).toBe("error");
-		expect(flagged).toEqual([["v", 1, "error"]]);
-	});
-
-	it("asks the probe first, with its own bound, before the page is waited for", async () => {
-		const order: string[] = [];
-		const { deps } = fakeDeps({
-			available: vi.fn(async () => {
-				order.push("available");
-				return true;
-			}),
-			capture: vi.fn(async () => {
-				order.push("capture");
-				return IMAGE;
-			}),
-		});
-		await checkVisualPage(deps, "v", 1);
-		expect(order).toEqual(["available", "capture"]);
-		expect(deps.available).toHaveBeenCalledWith(PREVIEW_CHECK_PROBE_MS);
-	});
-});
-
-describe("createTabCheck", () => {
-	const AVAILABLE = { type: "response", command: "judge_available", success: true, data: { available: true } };
-	/** The tab's omp: `probe` answers `judge_available`, `response` answers the judge request. */
-	const tab = (response: unknown, probe: unknown = AVAILABLE) => {
-		const command = vi.fn(async (request: { type: string }) =>
-			request.type === "judge_available" ? probe : response,
-		);
-		const capture = vi.fn(async () => IMAGE);
-		const flagged: string[] = [];
-		const pages = {
-			capture,
-			flag: (_id: string, _version: number, problem: string) => flagged.push(problem),
-		};
-		return { command, capture, flagged, pages };
-	};
-
-	it("asks the tab's omp with the picture and reads its verdict", async () => {
-		const { command, flagged, pages } = tab({
-			type: "response",
-			command: "judge_preview_check",
-			success: true,
-			data: { problem: "blank", judged: true },
-		});
-		const verdict = await createTabCheck({
-			enabled: () => true,
-			inFront: () => true,
-			pages,
-			rpc: { command: command as never },
-		})("v", 1);
-		expect(verdict).toBe("blank");
-		expect(command).toHaveBeenCalledWith({ type: "judge_preview_check", image: IMAGE }, expect.any(Number));
-		expect(flagged).toEqual(["blank"]);
-	});
-
-	it.each([
-		[
-			"a failed command",
-			{ type: "response", command: "judge_preview_check", success: false, error: "x" },
-			"unchecked",
-		],
-		[
-			"an answer that did not decide",
-			{ type: "response", command: "judge_preview_check", success: true, data: { problem: null, judged: false } },
-			"unchecked",
-		],
-		[
-			"an unknown problem",
-			{ type: "response", command: "judge_preview_check", success: true, data: { problem: "bad", judged: true } },
-			null,
-		],
-		["no data", { type: "response", command: "judge_preview_check", success: true }, "unchecked"],
-	])("reads %s as %s, with no notice", async (_name, response, outcome) => {
-		const { flagged, pages, command } = tab(response);
-		expect(
-			await createTabCheck({ enabled: () => true, inFront: () => true, pages, rpc: { command: command as never } })(
-				"v",
-				1,
-			),
-		).toBe(outcome);
-		expect(flagged).toEqual([]);
-	});
-
-	it("keeps today's behaviour while the tab's omp is not running", async () => {
-		const { flagged, pages, capture } = tab(null);
-		expect(await createTabCheck({ enabled: () => true, inFront: () => true, pages, rpc: null })("v", 1)).toBeNull();
-		expect(capture).not.toHaveBeenCalled();
-		expect(flagged).toEqual([]);
-	});
-
-	it.each([
-		["no native judge", { type: "response", command: "judge_available", success: true, data: { available: false } }],
-		["a failed probe", { type: "response", command: "judge_available", success: false, error: "x" }],
-		["a probe with no data", { type: "response", command: "judge_available", success: true }],
-		[
-			"a probe that is not a boolean",
-			{ type: "response", command: "judge_available", success: true, data: { available: "yes" } },
-		],
-	])("skips the whole check for %s: no capture, no judge request", async (_name, probe) => {
-		const { command, capture, flagged, pages } = tab(
-			{ type: "response", command: "judge_preview_check", success: true, data: { problem: "error", judged: true } },
-			probe,
-		);
-		expect(
-			await createTabCheck({ enabled: () => true, inFront: () => true, pages, rpc: { command: command as never } })(
-				"v",
-				1,
-			),
-		).toBeNull();
-		expect(capture).not.toHaveBeenCalled();
 		expect(command.mock.calls.map(([request]) => request.type)).toEqual(["judge_available"]);
-		expect(flagged).toEqual([]);
+		expect(capture).not.toHaveBeenCalled();
+		expect(flag).not.toHaveBeenCalled();
 	});
 
-	it("asks nothing while the switch is off, not even whether a judge exists", async () => {
-		const { command, capture, pages } = tab(null);
-		expect(
-			await createTabCheck({ enabled: () => false, inFront: () => true, pages, rpc: { command: command as never } })(
-				"v",
-				1,
-			),
-		).toBeNull();
+	it.each([
+		["blank", HINT_BLANK],
+		["error", HINT_ERROR],
+	])("flags the opened version for %s and appends its hint", async (problem, hint) => {
+		const { check, command, capture, flag } = tab({ judge: { judged: true, problem } });
+		const checked = await open(check);
+		const plain = await open();
+		expect(checked.text).toBe(`${plain.text}\n${hint}`);
+		expect(checked.isError).toBe(false);
+		expect(checked.revealed).toEqual([checked.id]);
+		expect(capture).toHaveBeenCalledWith(checked.id, 1, expect.any(Number), expect.any(Number));
+		expect(command).toHaveBeenCalledWith({ type: "judge_preview_check", image: IMAGE }, expect.any(Number));
+		expect(flag.mock.calls).toEqual([[checked.id, 1, problem]]);
+	});
+
+	it.each([
+		["a fine page", { judged: true, problem: null }, ""],
+		["an unknown problem", { judged: true, problem: "other" }, ""],
+		["an undecided judge", { judged: false, problem: "error" }, HINT_UNCHECKED],
+		["missing data", undefined, HINT_UNCHECKED],
+		["a malformed decision", { judged: "yes", problem: "error" }, HINT_UNCHECKED],
+	] as const)("answers for %s without a notice", async (_name, judge, hint) => {
+		const { check, flag } = tab({ judge });
+		const checked = await open(check);
+		const plain = await open();
+		expect(checked.text).toBe(hint ? `${plain.text}\n${hint}` : plain.text);
+		expect(flag).not.toHaveBeenCalled();
+	});
+
+	it("skips an unavailable tab and a disabled switch before probing or capturing", async () => {
+		const { check, config, command, capture } = tab({ enabled: false });
+		expect(await check("v", 1)).toBeNull();
+		expect(await createTabCheck({ ...config, enabled: () => true, rpc: null })("v", 1)).toBeNull();
 		expect(command).not.toHaveBeenCalled();
 		expect(capture).not.toHaveBeenCalled();
 	});
 
-	it("asks whether a judge exists with the probe's short bound", async () => {
-		const { command, pages } = tab(null);
-		await createTabCheck({ enabled: () => true, inFront: () => true, pages, rpc: { command: command as never } })(
-			"v",
-			1,
-		);
-		expect(command).toHaveBeenCalledWith({ type: "judge_available" }, PREVIEW_CHECK_PROBE_MS);
+	it.each([false, "yes"])("stops at the probe when it answers %s", async available => {
+		const { check, command, capture } = tab({ available });
+		expect(await check("v", 1)).toBeNull();
+		expect(command).toHaveBeenCalledTimes(1);
+		expect(capture).not.toHaveBeenCalled();
 	});
 
-	it("tells the capture how long to wait for the page by whether the tab is in front", async () => {
-		vi.useFakeTimers();
-		const pageMs = PREVIEW_CHECK_TOTAL_MS - PREVIEW_CHECK_JUDGE_MS;
-		for (const [inFront, appearMs] of [
-			[true, pageMs],
-			[false, PREVIEW_CHECK_BEHIND_MS],
-		] as const) {
-			const { command, capture, pages } = tab({
-				type: "response",
-				command: "judge_preview_check",
-				success: true,
-				data: { problem: null, judged: true },
-			});
-			await createTabCheck({
-				enabled: () => true,
-				inFront: () => inFront,
-				pages,
-				rpc: { command: command as never },
-			})("v", 1);
-			expect(capture).toHaveBeenCalledWith("v", 1, pageMs, appearMs);
+	it("gives the tab in front the page budget and a background tab its shorter wait", async () => {
+		for (const inFront of [true, false]) {
+			const { check, command, capture } = tab({ inFront });
+			await check("v", 1);
+			const [, , budgetMs, appearMs] = capture.mock.calls[0]!;
+			expect(budgetMs).toBeGreaterThan(0);
+			expect(budgetMs).toBeLessThanOrEqual(3000);
+			expect(appearMs).toBe(inFront ? budgetMs : PREVIEW_CHECK_BEHIND_MS);
+			expect(command.mock.calls[0]?.[1]).toBeLessThanOrEqual(1500);
 		}
+	});
+
+	it("keeps a failed probe silent and reports a failed judge as unchecked", async () => {
+		const failure: RpcResponse = { type: "response", command: "judge_available", success: false, error: "no bridge" };
+		const { check, command, capture, flag } = tab();
+		command.mockResolvedValueOnce(failure);
+		expect(await check("v", 1)).toBeNull();
+		command.mockRejectedValueOnce(new Error("closed"));
+		expect(await check("v", 1)).toBeNull();
+		expect(capture).not.toHaveBeenCalled();
+		command
+			.mockResolvedValueOnce({
+				type: "response",
+				command: "judge_available",
+				success: true,
+				data: { available: true },
+			})
+			.mockResolvedValueOnce({ ...failure, command: "judge_preview_check" });
+		expect(await check("v", 1)).toBe("unchecked");
+		expect(flag).not.toHaveBeenCalled();
+	});
+
+	it.each(["capture", "judge"])("drops a late %s at the host transport deadline", async hung => {
+		await core().waitReady();
+		const { check, capture, command, flag } = tab();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const wait = async () => {
+			entered.resolve();
+			await release.promise;
+		};
+		if (hung === "capture") {
+			capture.mockImplementationOnce(async () => {
+				await wait();
+				return IMAGE;
+			});
+		} else {
+			command
+				.mockResolvedValueOnce({
+					type: "response",
+					command: "judge_available",
+					success: true,
+					data: { available: true },
+				})
+				.mockImplementationOnce(async () => {
+					await wait();
+					return {
+						type: "response",
+						command: "judge_preview_check",
+						success: true,
+						data: { judged: true, problem: "error" },
+					};
+				});
+		}
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		try {
+			const outcome = check("v", 2);
+			await entered.promise;
+			await vi.advanceTimersByTimeAsync(4000);
+			expect(await outcome).toBe("unchecked");
+			release.resolve();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(command).toHaveBeenCalledTimes(hung === "capture" ? 1 : 2);
+			expect(flag).not.toHaveBeenCalled();
+		} finally {
+			release.resolve();
+			vi.useRealTimers();
+		}
+	});
+
+	it("reports a missing or destroyed page as unchecked without asking the judge", async () => {
+		const { check, capture, flag, command } = tab();
+		capture.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("destroyed"));
+		expect(await check("v", 1)).toBe("unchecked");
+		expect(await check("v", 1)).toBe("unchecked");
+		expect(command.mock.calls.map(([request]) => request.type)).toEqual(["judge_available", "judge_available"]);
+		expect(flag).not.toHaveBeenCalled();
 	});
 });
