@@ -1,14 +1,13 @@
 /**
- * After an extension update, which live tabs pick it up and when (the pattern of omp-restart.ts). A running
- * turn is never touched: a tab in a turn applies the update one tick after the turn ends. Every other ready
- * tab applies it at once: a plugin that ships extensions, tools or hooks needs a restart (they bind at session
- * creation), so the tab restarts on its session file; everything else is the `/reload-plugins` reload and, for
- * an MCP server whose package changed, stock's reconnect of that server. A tab that never started (`asleep`)
- * needs nothing: its first spawn loads the current files. A tab still starting or in `error` is left alone
- * (it loads the current files, or restarts anyway).
+ * After an extension update, which live tabs pick it up and when. The rule and the merge of a plan into the one a busy
+ * tab still owes are the core's (`native/momo/crates/core/src/pool/rules.rs` `extension_apply_decision`,
+ * `crates/core/src/ext/plan.rs` `merge`), which the pool applies to its own tabs and the extension updater uses for its
+ * pass. This asks it for the tabs LocalHostServices runs for paired devices, over the hub kind `poolRules` (it holds
+ * nothing).
  */
 import type { McpLiveChange } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import type { SidecarStatus } from "../shared/rpc-types";
+import { hub, sharedInstance } from "./core/hub";
 
 export interface ExtensionApplyPlan {
 	/** Skills, commands or plugin files changed: run the `/reload-plugins` reload. */
@@ -26,28 +25,22 @@ export interface ExtensionApplyPlan {
 
 export const EMPTY_APPLY_PLAN: ExtensionApplyPlan = { reload: false, restart: false, reconnect: [] };
 
-export function planIsEmpty(plan: ExtensionApplyPlan): boolean {
-	return !plan.reload && !plan.restart && plan.reconnect.length === 0 && !plan.mcp;
-}
-
-export function mergeApplyPlans(a: ExtensionApplyPlan, b: ExtensionApplyPlan): ExtensionApplyPlan {
-	return {
-		reload: a.reload || b.reload,
-		restart: a.restart || b.restart,
-		reconnect: [...new Set([...a.reconnect, ...b.reconnect])],
-		...(a.mcp || b.mcp ? { mcp: mergeMcp(a.mcp, b.mcp) } : {}),
-	};
-}
-
-function mergeMcp(a: McpLiveChange | undefined, b: McpLiveChange | undefined): McpLiveChange {
-	if (a?.all || b?.all) return { names: [], all: true };
-	return { names: [...new Set([...(a?.names ?? []), ...(b?.names ?? [])])] };
-}
-
 export type ExtensionApplyDecision = "now" | "wait" | "skip";
 
-export function extensionApplyDecision(facts: { status: SidecarStatus; busy: boolean }): ExtensionApplyDecision {
-	if (facts.status === "asleep") return "skip";
-	if (facts.busy) return facts.status === "starting" || facts.status === "error" ? "skip" : "wait";
-	return facts.status === "ready" ? "now" : "skip";
+export interface ExtensionApplyAnswer {
+	decision: ExtensionApplyDecision;
+	/** For `wait`: the plan the tab then owes, `pending` merged with `plan`. */
+	pending?: ExtensionApplyPlan;
+}
+
+const rules = sharedInstance("poolRules");
+
+/** What one tab does with `plan`, given the plan it still owes from an earlier update (`pending`). */
+export function extensionApply(facts: {
+	status: SidecarStatus;
+	busy: boolean;
+	pending?: ExtensionApplyPlan;
+	plan: ExtensionApplyPlan;
+}): ExtensionApplyAnswer {
+	return hub().callOnce<ExtensionApplyAnswer>(rules, "extensionApply", facts);
 }

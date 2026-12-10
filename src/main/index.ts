@@ -105,7 +105,7 @@ import {
 	type SidebarProjectsState,
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
-import { accountRotationDeps } from "./account-rotation";
+import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
@@ -211,8 +211,7 @@ import {
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
 import { openLocalPath } from "./open-path";
-import type { LidAwake } from "./power/lid-awake";
-import { createLidAwake } from "./power/lid-awake-runtime";
+import { createLidAwake, type LidAwake } from "./power/lid-awake";
 import { type PrefsStore, prefsFile, takeRecoveredPrefs } from "./prefs-store";
 import { DesktopPresence, PRESENCE_REPORT_MS } from "./presence";
 import { previewMemorySaver } from "./preview/memory-saver";
@@ -1185,8 +1184,10 @@ const appStartup = app.whenReady().then(async () => {
 		if (parseAccountRotationPref(prefsStore().get(ACCOUNT_ROTATION_PREF)) !== mode) {
 			prefsStore().set(ACCOUNT_ROTATION_PREF, mode);
 		}
-		for (const tab of sidecarPool.allSidecars()) if (!tab.device) tab.syncAccountRotation();
-		devices.hostAccountRotationChanged();
+		pushAccountRotation({
+			tabs: () => sidecarPool.allSidecars(),
+			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
+		});
 	});
 	// The load a worker pick spreads over a role pool: this computer's running worker tabs (not coordinators).
 	accountsBridge.setActiveWorkerSource(() =>
@@ -1815,22 +1816,18 @@ const appStartup = app.whenReady().then(async () => {
 	// A test launch never changes the machine's power settings (a killed test app would leave them changed), and a
 	// second instance must not undo the running one's hold as a leftover.
 	lidAwake =
-		process.env.MOMO_HEADLESS === "1" || !gotLock
+		process.env.MOMO_HEADLESS === "1" || !gotLock || platform === "other"
 			? null
 			: createLidAwake({
 					userData: app.getPath("userData"),
 					onAc: !powerMonitor.isOnBatteryPower(),
 					log: (message, details) => writeRuntimeLog({ source: "keep-awake", message, details }),
 				});
-	void lidAwake?.start();
 	powerMonitor.on("on-ac", () => lidAwake?.setOnAc(true));
 	powerMonitor.on("on-battery", () => lidAwake?.setOnAc(false));
-	const keepAwakeBlocker = (label: string) => {
-		const blocker = {
-			start: () => powerSaveBlocker.start("prevent-app-suspension"),
-			stop: (id: number) => powerSaveBlocker.stop(id),
-		};
-		return lidAwake ? lidAwake.wrap(blocker, label) : blocker;
+	const keepAwakeBlocker = {
+		start: () => powerSaveBlocker.start("prevent-app-suspension"),
+		stop: (id: number) => powerSaveBlocker.stop(id),
 	};
 	const devices = new RemoteDevices({
 		userData: app.getPath("userData"),
@@ -1871,7 +1868,7 @@ const appStartup = app.whenReady().then(async () => {
 		// leaves this computer's own to continue after the relaunch. With "Continue interrupted work" off the quit
 		// dialog counted those turns and promised to stop them, so their host tabs close as before.
 		keepHostTabsOnQuit: () => quitApproved() && prefs.get(RESUME_INTERRUPTED_PREF) !== false,
-		powerSaveBlocker: keepAwakeBlocker("host"),
+		powerSaveBlocker: keepAwakeBlocker,
 		tailnet,
 		allowedUsers: () => mobileWebService?.allowedUsers() ?? [],
 		adoptLogin: login => mobileWebService?.adoptLogin(login),
@@ -2637,7 +2634,7 @@ const appStartup = app.whenReady().then(async () => {
 
 	// This computer stays awake while any of its own tabs runs a turn.
 	const workAwake = new KeepAwakePolicy({
-		blocker: keepAwakeBlocker("work"),
+		blocker: keepAwakeBlocker,
 	});
 	workAwakePolicy = workAwake;
 	const syncWorkAwake = () => {
@@ -3516,6 +3513,7 @@ installQuitGuard(
 			ompsStopped,
 			schedulesClosed,
 			logsClosed,
+			lidAwake?.dispose(),
 			Promise.allSettled([statsStopped, mcpHubStopped]),
 			terminalsSaved,
 		]);

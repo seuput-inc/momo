@@ -12,7 +12,13 @@
 //! `crate::clock`, so a test moves it.
 
 mod battery;
+mod lid;
+#[cfg(not(windows))]
+mod mac;
+#[cfg(any(windows, test))]
 mod powercfg;
+#[cfg(any(windows, test))]
+mod windows;
 
 use crate::relock::Relock;
 use std::collections::HashMap;
@@ -53,6 +59,8 @@ struct State {
     last_policy: u64,
     last_generation: u64,
     policies: HashMap<u64, Policy>,
+    lid: Option<lid::Lid>,
+    lid_released: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -140,7 +148,9 @@ fn apply(id: u64, input: Input) -> Option<bool> {
             timer: clock::after(policy.release, move || expire(id, generation)),
         });
     }
-    Some(policy.held)
+    let held = policy.held;
+    lid::work_changed(&guard);
+    Some(held)
 }
 
 /// The quiet period ended: the blocker goes, on the policy's own schedule.
@@ -155,6 +165,7 @@ fn expire(id: u64, generation: u64) {
     policy.timer = None;
     policy.held = false;
     announce(policy, id, true);
+    lid::work_changed(&state);
 }
 
 /// Feeds the policy; the changes it causes are sent before this returns. A policy that is not open ignores it.
@@ -175,6 +186,7 @@ pub fn dispose(policy: u64) {
     let mut state = state();
     if let Some(mut gone) = state.policies.remove(&policy) {
         release_now(&mut gone, policy);
+        lid::work_changed(&state);
     }
 }
 
@@ -200,20 +212,10 @@ pub fn register(registry: &mut Registry) {
     registry.add("keepAwake.open", |call| Box::pin(open_call(call)));
     registry.add("keepAwake.update", |call| Box::pin(update_call(call)));
     registry.add("keepAwake.dispose", |call| Box::pin(dispose_call(call)));
-    registry.add("keepAwake.windowsBattery", |call| {
-        Box::pin(battery::query(call))
-    });
-    registry.add("keepAwake.macBattery", |call| {
-        Box::pin(battery::mac_query(call))
-    });
-    registry.add("keepAwake.lidScheme", |call| {
-        Box::pin(powercfg::scheme_call(call))
-    });
-    registry.add("keepAwake.lidAction", |call| {
-        Box::pin(powercfg::action_call(call))
-    });
+    lid::register(registry);
 }
 
+pub use lid::close_connection;
 /// The quiet period main gave when it did not name one: a minute, as `KEEP_AWAKE_RELEASE_MS` was.
 const DEFAULT_RELEASE: Duration = Duration::from_secs(60);
 
