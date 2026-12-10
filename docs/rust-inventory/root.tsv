@@ -253,8 +253,6 @@ src/main/disk-full-notice.ts	port	3	§1.3: still owns the synchronous OS notific
 src/main/disk-full.ts	port	2	§1.3: atomic-file.ts reports or clears a failed write before returning; onChange delivers the current pending names at registration. DISK_FULL_GET now serves from tauri-shell's validated diskFull.state snapshot; the shell receives the watch with its remaining Node writers.
 src/main/draft-pictures.test.ts	tooling	-	Vitest suite: draft picture keep-folder (put, read, remove, device scope and cap) and core IPC dispatch.
 src/main/draft-pictures.ts	native-client	2	Thin client for crates/core/src/draft_pictures.rs (draftPictures.put/read/remove/removeDevice; main calls removeDevice on device revocation). Page IPC (draft-pictures:put/read/remove) routes directly tauri-shell -> momo-core via H(c).
-src/main/editable-context-menu.test.ts	tooling	-	Vitest suite: editableContextMenuTemplate.
-src/main/editable-context-menu.ts	port	4	editableContextMenuTemplate builds Electron menu roles, spellchecker suggestions and copy-image actions from context-menu parameters for the text-field context menu (a popup; the app menu is tauri-shell/src/app_menu.rs).
 src/main/emoji-stock.test.ts	tooling	-	Vitest suite: ships stock's shortcode table byte for byte.
 src/main/extension-reload.test.ts	tooling	-	Vitest suite: mergeApplyPlans.
 src/main/extension-reload.ts	port	1	§1.3(a,b,c), hub batch: host-services.ts consumes the decision and changes tab.extensionPending before returning its apply count. sidecar-pool.ts and ext-update/updater.ts use the same merge. No independent I/O; move with hosted tab state.
@@ -286,7 +284,6 @@ src/main/ipc-fallback-history.test.ts	tooling	-	Vitest suite: automatic fallback
 src/main/ipc.ts	mixed	4	registerIpcHandlers now serves 0 page IPC channels directly on Node ipcMain (0 invoke, 0 send). Every invoke and send channel routes directly through tauri-shell (18 shell-native channels in ipc_router.json, including system:open-external and system:notify-test) or momo-core via H(c) (255 channels in channels.json + 1 mode:core web-router channel = 256 total core channels), including prefs:get/set/update-launch-profile, system:notify, and sidecar:restart (with local prefs:get-launch-profile served directly from Rust prefs::launch_profile::get without a Node hop, and IpcRegistry.runOrOverride preserving runtime e2e ipcMain hooks). Remaining Node port handlers in ipc.ts stay only as CorePort receivers for live Node-owned hub/pool/session services until full Node-process retirement. Prompt errors retain whether dispatch began.
 src/main/launch-guard.test.ts	tooling	-	Vitest suite: crash-loop guard.
 src/main/launch-profile-stock.test.ts	tooling	-	Vitest suite: treats the token after each flag as stock's argv parser reads it.
-src/main/line-budget.ts	port	1	LineBudget.take enforces an hourly allowance and counts suppressed lines for the next admitted report.
 src/main/local-build-core.test.ts	tooling	-	Vitest suite: package paths, version-to-format table, manifest compatibility and the packaged Windows CPU.
 src/main/local-build-core.ts	mixed	4	appUpdate owns the data-format record and PE reader. Main checks package paths, maps PE facts to a Windows manifest and checks identity, CPU, OS and version against the running build.
 src/main/local-build.test.ts	tooling	-	Vitest suite: safe staged-folder removal and checking and preserving a Windows installer through the real appUpdate hub.
@@ -442,7 +439,7 @@ src/main/sidecar.ts	mixed	3	The native lane owns spawn/stdio/exit and, for main'
 src/main/sign-in-callback.test.ts	tooling	-	Replays a synthetic loopback callback through the core; no provider or credentials.
 src/main/sign-in-callback.ts	mixed	1	remotebytes.signInReplay fetches the host callback and bounds the page. Host open_url, the device relay and local cancellation still use loopbackCallback synchronously; move the parser with those callers (§1.3a,d).
 src/main/slow-steps.test.ts	tooling	-	Vitest suite: slow steps.
-src/main/slow-steps.ts	port	2	SlowSteps measures slow IPC and hub calls and rate-limits repeated diagnostics.
+src/main/slow-steps.ts	port	2	SlowSteps measures slow IPC and hub calls and rate-limits repeated diagnostics. LineBudget (the hourly line allowance machine-state.ts and console-window-watch.ts share) moves with these probes, not before: each takes it synchronously and needs it while the core is gone or its hub wait is slow, which is what they report.
 src/main/snowflake-stock.test.ts	tooling	-	Vitest suite: mints stock's ids, including clocks before the epoch and past the 42-bit field.
 src/main/snowflake.ts	port	1	nextSnowflake combines timestamp and sequence into a padded hexadecimal ID.
 src/main/spawn-env.test.ts	tooling	-	Vitest suite: the core's spawn env for main's spawns, SidecarManager spawn env.
