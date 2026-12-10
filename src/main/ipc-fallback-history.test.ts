@@ -69,7 +69,15 @@ describe("auto-fallback history read", () => {
 		};
 		const attach = { attachSidecar() {} };
 		const quotaNotice = vi.fn();
-		const target = { accountId: "acc_b", backend: sidecar.backend, modelId: "test", modelSpec: "test", env: {} };
+		const target = {
+			accountId: "acc_b",
+			backend: { kind: "omp" },
+			modelId: "gpt-test",
+			subProvider: "openai-codex",
+			modelSpec: "openai-codex/gpt-test",
+			env: {},
+		};
+		const resolveAccountSelection = vi.fn(() => target);
 		loadFallbackHandler({
 			core: () => ({}),
 			mainT: (_key: string, _lang: unknown, args: { label: string }) => args.label,
@@ -80,8 +88,14 @@ describe("auto-fallback history read", () => {
 			desktopSlot: attach,
 			deps: {
 				accountsBridge: {
-					quotaDecision: async () => ({ action: scenario.decision, accountId: "acc_b", displayIdentity: "Next" }),
-					resolveAccountSelection: () => target,
+					quotaDecision: async () => ({
+						action: scenario.decision,
+						accountId: "acc_b",
+						displayIdentity: "Next",
+						modelId: target.modelId,
+						subProvider: target.subProvider,
+					}),
+					resolveAccountSelection,
 					selectNextFallback: () => ({
 						accountId: "acc_b",
 						backend: { kind: "direct_api", provider: "anthropic" },
@@ -116,6 +130,11 @@ describe("auto-fallback history read", () => {
 		expect(snapshots).toBe(scenario.snapshots);
 		expect(replacements).toHaveLength(scenario.swaps);
 		if (scenario.swaps) {
+			expect(resolveAccountSelection).toHaveBeenCalledWith({
+				accountId: "acc_b",
+				modelId: "gpt-test",
+				subProvider: "openai-codex",
+			});
 			expect(replacements[0]).toMatchObject({
 				accountId: "acc_b",
 				preserveSession: false,

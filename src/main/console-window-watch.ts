@@ -12,8 +12,8 @@
  */
 import { basename } from "node:path";
 import { core } from "./core/process";
-import { LineBudget } from "./line-budget";
 import { SESSION_TAG_ENV } from "./omp-launch";
+import { LineBudget } from "./slow-steps";
 
 type Details = Record<string, string | number | boolean>;
 

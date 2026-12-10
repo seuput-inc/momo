@@ -57,6 +57,7 @@ import {
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
 import { BOTS_STATE } from "../shared/bots";
+import type { CliToolsState } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
@@ -198,7 +199,7 @@ import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
 import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
-import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchProcesses } from "./memory-sampler";
+import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
 import { botStorage } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
@@ -229,7 +230,7 @@ import { KeepAwakePolicy } from "./remote/keep-awake";
 import { readoptHostTabs } from "./remote/readopt";
 import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
-import { writeRuntimeLog } from "./runtime-log";
+import { runtimeLogContext, runtimeLogPath, writeRuntimeLog } from "./runtime-log";
 import { layoutsToSave } from "./saved-layouts";
 import { ScheduleService, scheduleRunLauncher } from "./schedules";
 import type { SecretBox } from "./secret-files";
@@ -240,7 +241,6 @@ import { onSessionDeleted, setSessionDeleteLog } from "./session-mutations";
 import { listTaggedProcesses, SESSION_PROCESSES_FILE, SessionProcesses } from "./session-processes";
 import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./session-scratch";
 import { SessionSummaries, type SummarySource } from "./session-summaries";
-import { SettleWatch } from "./settle-watch";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
 import { findBun } from "./setup/supervisor";
 import {
@@ -259,6 +259,7 @@ import {
 	readPreviousRunEnd,
 	serveSessions,
 	app as shellApp,
+	shellEngine,
 	shellIpc,
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
@@ -293,7 +294,6 @@ import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
-import { shellEngine, systemVersion } from "./system-version";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -321,7 +321,6 @@ import { WebClientWindow } from "./web/web-client-window";
 import { WebHost } from "./web/web-host";
 import { WebTabLayouts } from "./web/web-tab-layouts";
 import { WindowManager } from "./window";
-import { resolveWindowSpawnTarget } from "./window-spawn-target";
 import {
 	isWorktreeStartCandidate,
 	readLiveLifecycleSettings,
@@ -763,7 +762,7 @@ async function spawnWindow(
 	}
 	const [fallback, work] = await Promise.all([resolveInitialCwd(), defaultWorkspace()]);
 	if (quitApproved()) return null;
-	const target = resolveWindowSpawnTarget(cwd, pendingSessionPath, kind, fallback, work);
+	const target = sidecarPool.windowSpawnTarget({ cwd, sessionPath: pendingSessionPath, kind }, fallback, work);
 	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
 	// used to wait for never ran in a window whose tab list had not named its tab yet.
 	const win = windowManager.createWindow({ cwd: target.cwd, ...(page ? { page } : {}) });
@@ -1555,6 +1554,12 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		schedules: () => scheduleService,
 		sidebarProjects: () => sidebarProjects,
+		// A paired computer reads and drives this computer's CLIs (Settings › Updates & about there).
+		cliTools: {
+			state: async () => (await core().call<CliToolsState>("cliTools.state")).result,
+			run: async (action, cli) =>
+				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
+		},
 		// With the omp update this computer holds back, for `momo_app` `omp.bridge_health`.
 		bridgeHealth: () => {
 			const state = tools?.state().omp;
@@ -1606,9 +1611,12 @@ const appStartup = app.whenReady().then(async () => {
 	const prefs = prefsStore();
 	// One runtime-log line per stored-session delete, here or asked by a paired device (session-mutations.ts).
 	setSessionDeleteLog((outcome, details) => writeRuntimeLog({ source: "session-delete", message: outcome, details }));
-	// One runtime-log line per Stop that reaches an omp, naming who asked (turn-stop-log.ts).
+	// One runtime-log line per Stop that reaches an omp; the core decides who asked and writes it (turn-stop-log.ts).
 	setTurnStopLog({
-		write: details => writeRuntimeLog({ source: "turn-stop", message: String(details.by), details }),
+		write: stop =>
+			void core()
+				.call("logs.turnStop", { file: runtimeLogPath(), context: runtimeLogContext(), stop })
+				.catch(() => {}),
 		sessionOf: tab =>
 			sidecarPool.sessionFileOf(tab) ?? hostServices.resumeFacts().find(fact => fact.tabId === tab)?.sessionFile,
 	});
@@ -2211,13 +2219,13 @@ const appStartup = app.whenReady().then(async () => {
 		system: () => ({
 			appVersion: appVersion(),
 			packaged: app.isPackaged,
-			electron: shellEngine(),
+			electron: shellEngine,
 			chrome: process.versions.chrome ?? "?",
 			node: process.versions.node ?? "?",
 			platform: process.platform,
 			arch: process.arch,
 			osRelease: release(),
-			osVersion: systemVersion(),
+			osVersion: process.getSystemVersion(),
 			language: deviceLanguage() ?? null,
 		}),
 		setupState: () => toolsClient.state().setup,
@@ -2473,11 +2481,6 @@ const appStartup = app.whenReady().then(async () => {
 		{
 			// A sign-in that finds gh missing installs it right then through setup's gh item (no back-off).
 			installGh: () => toolsClient.installForConnection("gh"),
-			cancelGhInstall: () => {
-				if (toolsClient.state().setup.items.find(item => item.id === "gh")?.phase === "running") {
-					toolsClient.setupCancel();
-				}
-			},
 		},
 	);
 	registerGithubAuthIpc(githubAuthService);
@@ -2896,10 +2899,6 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	// An ask opening or answered, a title, a step: what the rows show of the session may have changed.
 	sidecarPool.observeTabs(() => hostServices.workChanged());
-	sidecarPool.settleWatch = new SettleWatch({
-		facts: tabId => sidecarPool.settleFacts(tabId),
-		log: details => writeRuntimeLog({ source: "settle-watch", message: "still settling", details }),
-	});
 	sidecarPool.observeTabs(activity => turnWait.activity(activity));
 	setInterval(() => {
 		if (!quitApproved()) turnWait.sweep();
@@ -3160,8 +3159,7 @@ const appStartup = app.whenReady().then(async () => {
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
 			giveBack: async tabId => {
 				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				const servers = tab?.backend?.kind === "provider_cli" && tab.pid !== undefined ? [tab.pid] : [];
-				if (!canGiveBack(tab, await watchProcesses(servers))) return "busy";
+				if (!(await canGiveBack(tab))) return "busy";
 				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
 			},
 			workspaces: () => resourceUsage.workspaces(),

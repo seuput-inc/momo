@@ -3,7 +3,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { RpcOmpUpdateResult } from "../../../shared/rpc-types";
-import { type HostOmpCheck, UpdateFailureLines, UpdateProgress, updateOverviewState } from "./UpdatesSection";
+import type { HostOmpCheck } from "./OmpUpdateRows";
+import { UpdateFailureLines, UpdateProgress, updateOverviewState } from "./UpdatesSection";
 
 const CURRENT_CORE: RpcOmpUpdateResult = {
 	currentVersion: "17.2.10",
