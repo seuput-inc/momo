@@ -3900,6 +3900,14 @@ async fn an_automatic_close_rejects_a_malformed_fence_and_a_replaced_entry() {
         main.call("canReleaseTab", json!({"tab": "child"})).await,
         false
     );
+    assert_eq!(
+        main.call(
+            "canReleaseTab",
+            json!({"tab": "child", "expectedTurn": collected, "unlessDirty": {"host": "invalid"}})
+        )
+        .await,
+        false
+    );
     let with = |key: &str, value: Value| {
         let mut turn = collected.clone();
         turn[key] = value;
