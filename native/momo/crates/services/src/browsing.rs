@@ -8,6 +8,8 @@
 //! A damaged file reads as no history and is replaced on the next visit. Saved through `write_kept`: on a full disk the
 //! list stays in memory and is saved when there is room.
 
+pub mod layout;
+
 use momo_base::relock::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
