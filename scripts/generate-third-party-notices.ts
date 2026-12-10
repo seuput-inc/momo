@@ -6,8 +6,8 @@
  * What ships: electron-builder packs `out/**` and no node_modules, so a package is in
  * the app when main, preload or the renderer bundle it. The shipped set is taken as the
  * production closure of package.json `dependencies` (plus `optionalDependencies` that
- * are installed), read from node_modules. The engine (CEF and Chromium), Node and the shell's crates are sections
- * 2 and 5; no Electron ships. This is a superset of
+ * are installed), read from node_modules. Node is in section 2 and the shell's crates in sections 5 and 6; the
+ * system WebView is the OS's, and no Electron or CEF ships. This is a superset of
  * what Rollup tree-shook into `out/`, never a subset. The few devDependencies the
  * bundles import are type-only (unified, remark-parse, micromark-*), so none are added.
  * A package built for some platforms only (its package.json names `os` or `cpu`: a
@@ -21,7 +21,6 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import aiMemorySource from "../native/memory/momo.json" with { type: "json" };
-import cefPin from "../native/momo/crates/shell/cef-pin.json" with { type: "json" };
 import interfacesPin from "../resources/momo-builtin/interfaces/interfaces-config.json" with { type: "json" };
 import mattPin from "../resources/momo-builtin/matt/matt-config.json" with { type: "json" };
 import ponytailPin from "../resources/momo-builtin/ponytail/ponytail-config.json" with { type: "json" };
@@ -411,7 +410,6 @@ function vendoredSections(): string {
 	};
 	const lobeLicense = read("LICENSES/MIT-lobe-icons.txt");
 	const orcaLicense = read("LICENSES/MIT-orca.txt");
-	const cefLicense = read("LICENSES/CEF-LICENSE.txt");
 	return [
 		[
 			"Mixdog (https://github.com/tribgames/mixdog)",
@@ -480,29 +478,11 @@ function vendoredSections(): string {
 			"statically link the Rust crates listed in section 4, each under its own license.",
 		].join("\n"),
 		[
-			`Chromium Embedded Framework ${cefPin.cefVersion} (https://bitbucket.org/chromiumembedded/cef) and Chromium ${cefPin.chromium}`,
-			"The app's browser engine: the release archive `native/momo/crates/shell/cef-pin.json` pins (libcef and its",
-			"runtime files, unmodified) ships beside the app's executable on Windows (libcef.dll, chrome_elf.dll and the",
-			"rest) and as Chromium Embedded Framework.framework on macOS. CEF is licensed under the BSD 3-Clause License",
-			"(full text below, in LICENSES/CEF-LICENSE.txt and shipped as LICENSE.cef.txt). Chromium and the libraries it",
-			"bundles are under their own licenses, listed in LICENSES.chromium.html (CEF's CREDITS.html), which ships",
-			"beside this file.",
-			"",
-			cefLicense,
-		].join("\n"),
-		[
 			`Node.js ${nodePin.version} (https://nodejs.org)`,
 			"The unmodified release binary (scripts/node-runtime-pin.json: nodejs.org's archive, checked against its",
 			"published SHA-256) ships as node/node (node/node.exe on Windows) and runs the app's TypeScript main. Node.js is",
 			"under the MIT License, with the licenses of the libraries it bundles (V8, OpenSSL, ICU, zlib, undici and",
 			"others); Node's complete LICENSE file ships beside the binary as node/LICENSE.",
-		].join("\n"),
-		[
-			"Momo's CEF shell (native/momo/crates/shell)",
-			"Momo's own Rust source is built into the shell that ships as the app's executable (Momo.exe,",
-			"Momo.app/Contents/MacOS/Momo and the helper apps copied from it). It is Momo's, under the Apache",
-			"License, Version 2.0 (LICENSE), and statically links the Rust crates listed in section 5, each under its own",
-			"license.",
 		].join("\n"),
 		[
 			`agent-desktop ${agentDesktopPin.version} (https://github.com/${agentDesktopPin.repo}, tag v${agentDesktopPin.version})`,
@@ -1083,7 +1063,6 @@ function generate(): { text: string; flagged: string[] } {
 		"",
 		"The desktop shell uses Tauri 2 and the operating system's WebView. The TypeScript main runs on Node.js;",
 		"its complete license file, with those of the libraries it bundles, ships as node/LICENSE beside this file.",
-		"The historical CEF dependency list remains in section 5 for migration builds, not as a bundled Tauri engine.",
 		"",
 		`${all.length} npm components, in ${groups.size + unlicensed.length} license texts.`,
 		"",
@@ -1128,7 +1107,7 @@ function generate(): { text: string; flagged: string[] } {
 		committedCrateList("momo"),
 		"",
 		RULE,
-		"5. Rust crates linked into Momo's CEF shell (native/momo/crates/shell)",
+		"5. Rust crates linked into Momo's shell library and launcher (native/momo/crates/shell)",
 		RULE,
 		"",
 		committedCrateList("shell"),
