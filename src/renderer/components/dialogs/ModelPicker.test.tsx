@@ -579,11 +579,11 @@ describe("ModelPicker thinking row", () => {
 			thinkingConfigured: "medium",
 		});
 		await mount();
-		expect(radios().map(radio => radio.textContent)).toEqual(["Off", "Auto", "Low", "Medium", "High"]);
+		expect(radios().map(radio => radio.textContent)).toEqual(["Auto", "Low", "Medium", "High"]);
 		const checked = radios().filter(radio => radio.getAttribute("aria-checked") === "true");
 		expect(checked.map(radio => radio.textContent)).toEqual(["Medium"]);
 
-		await act(async () => (radios()[4] as unknown as { click(): void }).click());
+		await act(async () => (radios()[3] as unknown as { click(): void }).click());
 		expect(setThinkingLevel).toHaveBeenCalledWith("high");
 		expect(useModelStore.getState().thinkingConfigured).toBe("high");
 		// The effort pick is not a model pick: the dialog stays and no model switched.

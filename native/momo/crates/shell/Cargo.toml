@@ -52,11 +52,8 @@ windows-sys = { version = "0.61", features = [
 	"Win32_NetworkManagement_Ndis",
 	"Win32_Networking_WinSock",
 	"Win32_Graphics_Gdi",
-	"Win32_Security",
 	"Win32_Security_Cryptography",
-	"Win32_Storage_FileSystem",
 	"Win32_System_Com",
-	"Win32_System_IO",
 	"Win32_System_LibraryLoader",
 	"Win32_System_Power",
 	"Win32_System_RemoteDesktop",
@@ -86,16 +83,15 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 block2 = "0.6"
 security-framework = "3"
 
-# Same lints as the core workspace. `unsafe_code` is denied crate-wide; the modules that cross into the OS or into
-# CEF's raw-pointer API (`sys/`, the CEF handlers whose signatures carry `*mut u8`) allow it by name, each use with a
-# `// SAFETY:` line.
+# Same lints as the core workspace. `unsafe_code` is denied crate-wide; the modules that cross into the OS (`sys/`,
+# `sys_mac/`, the launcher's `main`) allow it by name, each use with a `// SAFETY:` line.
 [lints.rust]
 unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 
-# Same release profile as the core workspace. CEF needs no change: its code is in libcef.dll, not in this binary.
+# Same release profile as the core workspace.
 [profile.release]
 lto = "thin"
 strip = true

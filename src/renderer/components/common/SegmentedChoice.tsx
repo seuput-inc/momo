@@ -40,6 +40,8 @@ export interface SegmentedChoiceProps<V extends string> {
 	"aria-busy"?: boolean;
 	disabled?: boolean;
 	selectOnArrow?: boolean;
+	/** The held value stands in for one the row does not offer: a tap on it still picks it. */
+	reselect?: boolean;
 	fit?: "auto" | "equal" | "content";
 	className?: string;
 }
@@ -59,6 +61,7 @@ export function SegmentedChoice<V extends string>({
 	optionAttr,
 	disabled,
 	selectOnArrow = true,
+	reselect = false,
 	fit = "auto",
 	className,
 	...aria
@@ -113,7 +116,7 @@ export function SegmentedChoice<V extends string>({
 						disabled={disabled || option.disabled}
 						key={option.value}
 						onClick={() => {
-							if (!checked) onChange(option.value);
+							if (!checked || reselect) onChange(option.value);
 						}}
 						role="radio"
 						tabIndex={option.value === tabStop ? 0 : -1}

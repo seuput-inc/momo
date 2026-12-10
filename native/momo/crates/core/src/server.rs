@@ -29,6 +29,7 @@ pub fn registry() -> Registry {
         clear_deleted: crate::sessions::deleted::clear,
         pref: |file, key| crate::prefs::get(file, key).ok().flatten(),
         set_pref: |file, key, value| crate::prefs::update(file, key, |_| Some(value)).map(|_| ()),
+        flush_prefs: || crate::prefs::flush(std::time::Duration::from_secs(2)),
     });
     registry.add("core.echo", |call| Box::pin(echo(call)));
     crate::accounts::register(&mut registry);

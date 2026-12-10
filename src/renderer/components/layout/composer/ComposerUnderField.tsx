@@ -1,8 +1,20 @@
 /** The quiet row between the field and the toolbar that never covers the draft: the dictation bar, or the error a take ended in. */
 import { useRef } from "react";
 import type { DictationTake } from "../../../hooks/use-dictation-take";
+import { idleChunk } from "../../../lib/chunk-load";
 import { Collapse } from "../../common";
-import { DictationFailureNotice, DictationOverlay } from "./DictationOverlay";
+
+// Drawn only while a take runs or after one failed: off the phone's first screen, loaded at the first idle moment
+// so the first take draws its bar at once (scripts/check-main-bundle.ts).
+const loadOverlay = () => import("./DictationOverlay");
+const DictationOverlay = idleChunk(
+	() => loadOverlay().then(module => module.DictationOverlay),
+	() => null,
+).Component;
+const DictationFailureNotice = idleChunk(
+	() => loadOverlay().then(module => module.DictationFailureNotice),
+	() => null,
+).Component;
 
 export function ComposerUnderField({
 	dictation,

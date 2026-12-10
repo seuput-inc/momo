@@ -45,11 +45,9 @@ const board = vi.hoisted(() => ({
 	},
 	sheets: [] as { open: boolean; bot: string | undefined; reveal: number; pane: boolean }[],
 }));
-vi.mock("../work-board/WorkBoard", () => ({
-	WorkBoardHost: () => <span data-board-host="" />,
-	useBoardReveal: () => board.reveal,
-}));
-vi.mock("../work-board/WorkBoardChip", () => ({ useBoardStatus: () => board.status }));
+vi.mock("../work-board/WorkBoard", () => ({ WorkBoardHost: () => <span data-board-host="" /> }));
+vi.mock("../work-board/board-reveal", () => ({ useBoardReveal: () => board.reveal }));
+vi.mock("../work-board/board-status", () => ({ useBoardStatus: () => board.status }));
 vi.mock("./WorkRailSheet", () => ({
 	default: (props: { open: boolean; bot?: { name: string }; reveal: number; pane: HTMLElement }) => {
 		board.sheets.push({
