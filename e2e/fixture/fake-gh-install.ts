@@ -11,22 +11,20 @@ import { execFile } from "node:child_process";
 import { copyFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { resolveLaunch } from "../../scripts/build-lock";
 import { writeFakeGh } from "../../src/main/github-auth/test-fake-gh";
-import { findOnPath, launcherNames, needsShell, spawnArgs, spawnCommand } from "../../src/main/spawn";
 
 export async function fixtureGhDir(root: string): Promise<string> {
 	const script = await writeFakeGh(root);
 	const dir = dirname(script);
 	if (process.platform !== "win32") return dir;
-	const bun = findOnPath(launcherNames("bun", "win32"), process.env.PATH ?? "", "win32");
-	if (!bun) throw new Error("bun is not on PATH: it compiles the fake gh into gh.exe");
 	// An entry with no extension is bundled as a data file, not run: bun compiles the script as `gh.js`.
 	const source = join(dir, "gh.js");
 	await copyFile(script, source);
 	const args = ["build", "--compile", source, "--outfile", join(dir, "gh.exe")];
-	await promisify(execFile)(spawnCommand(bun, "win32"), spawnArgs(bun, args, "win32"), {
-		shell: needsShell(bun, "win32"),
-		windowsHide: true,
-	});
+	// The test process has no core to ask, so bun is resolved as the build tools resolve it.
+	const bun = resolveLaunch("bun", args, "win32");
+	if (bun.file === "bun") throw new Error("bun is not on PATH: it compiles the fake gh into gh.exe");
+	await promisify(execFile)(bun.file, bun.args, { shell: bun.shell, windowsHide: true });
 	return dir;
 }

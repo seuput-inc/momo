@@ -43,7 +43,7 @@ import type { CoreRunner } from "./local/git/exec";
 import { nativeBinPath } from "./native-bin";
 import { OMP_TELEMETRY_OFF, type OmpResolution, ompPathEnv } from "./omp-runtime";
 import type { RoutineHost } from "./routines/ports";
-import { needsShell, spawnArgs, spawnCommand } from "./spawn";
+import { launchSpec } from "./spawn";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
 /** How often due schedules are checked; a wall-clock check survives system sleep, a long timer would not. */
@@ -707,9 +707,7 @@ export function scheduleRunLauncher(options: {
 				cwd,
 				accountId: selection.accountId,
 				supervisor: nativeBinPath("momo-core"),
-				file: spawnCommand(bin),
-				args: spawnArgs(bin, args),
-				shell: needsShell(bin),
+				...launchSpec(bin, args),
 				env: ompEnv,
 				header: `$ omp ${args.join(" ")}\n# ${cwd}\n\n`,
 			},
