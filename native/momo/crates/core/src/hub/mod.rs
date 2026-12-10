@@ -10,6 +10,7 @@ pub use momo_base::hub::*;
 mod bridge_health;
 mod desktop_slot;
 pub(crate) mod listen;
+mod notification_batch;
 mod preview_memory;
 mod probe;
 #[cfg(test)]
@@ -23,10 +24,12 @@ pub fn kinds() -> &'static [Kind] {
         probe::KIND,
         momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
+        momo_base::disk::SCRATCH_OWNERS,
         momo_base::launch::KIND,
         momo_base::snowflake::KIND,
         bridge_health::KIND,
         desktop_slot::KIND,
+        notification_batch::KIND,
         preview_memory::KIND,
         crate::browsing::layout::KIND,
         crate::browsing::relay::KIND,
