@@ -38,6 +38,34 @@ export interface VerifiedNativeSessionOwner {
 	};
 }
 
+export interface DeletedNativeJournal {
+	journalRef: string;
+	pendingNativeId?: string;
+	pendingJournalRef?: string;
+}
+
+/** Matches Rust `BackendId::canonical_name` (`native/momo/crates/agent/src/agent/types.rs`). */
+export function canonicalBackendName(backend: Exclude<IpcAgentBackendId, { kind: "omp" }>): string {
+	if (backend.kind === "provider_cli") return backend.provider;
+	switch (backend.provider) {
+		case "anthropic":
+			return "anthropic";
+		case "open_ai":
+			return "openai";
+		case "google":
+			return "google";
+		case "open_router":
+			return "openrouter";
+		case "open_ai_compatible":
+			return "openai_compatible";
+	}
+}
+
+/** Matches Rust `crate::sessions::journal_ref(backend, &journal_id)` (`momo-journal:<backend>:<stem>`). */
+export function nativeJournalRef(owner: VerifiedNativeSessionOwner): string {
+	return `momo-journal:${canonicalBackendName(owner.backend)}:${nativeJournalStem(owner)}`;
+}
+
 function errorCode(error: unknown): string | undefined {
 	return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
 		? error.code
@@ -254,51 +282,39 @@ function isRustJournalHeader(header: Record<string, unknown>): boolean {
 
 /**
  * Validates that the open journal file's first line is a complete Rust `JournalEntry::Header` (`agent/journal.rs`)
- * whose `journalId` equals `expectedStem` and whose `backend` matches `expectedBackend`.
+ * whose `journalId` equals `expectedStem` and whose `backend` matches `expectedBackend`, returning the parsed header.
  */
-function verifyJournalHeader(
+function readVerifiedJournalHeader(
 	fd: number,
 	expectedStem: string,
 	expectedBackend: Exclude<IpcAgentBackendId, { kind: "omp" }>,
-): boolean {
+): Record<string, unknown> | null {
 	const line = readFirstLineSync(fd);
-	if (!line) return false;
+	if (!line) return null;
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(line);
 	} catch {
-		return false;
+		return null;
 	}
-	if (!parsed || typeof parsed !== "object") return false;
+	if (!parsed || typeof parsed !== "object") return null;
 	const header = parsed as Record<string, unknown>;
-	if (header.type !== "header" || header.journalId !== expectedStem) return false;
-	if (!isRustJournalHeader(header)) return false;
+	if (header.type !== "header" || header.journalId !== expectedStem) return null;
+	if (!isRustJournalHeader(header)) return null;
 	const headerBackend = parseIpcAgentBackendId(header.backend);
-	return Boolean(headerBackend && ipcBackendsEqual(headerBackend, expectedBackend));
+	return headerBackend && ipcBackendsEqual(headerBackend, expectedBackend) ? header : null;
 }
 
 /**
- * Deletes the single verified Momo journal file for a Provider CLI or Direct API session inside
- * `<profileRoot>/agent-journals/`.
- * - Refuses immediately if `(backend, resumeHandle)` cannot uniquely identify the session.
- * - Refuses immediately if `agent-journals` is a symlink/junction or escapes `profileRoot`.
- * - Missing journal files (e.g. a session that never flushed a journal yet) succeed cleanly.
- * - Refuses if the file on disk is a symlink, non-regular file, or has a missing/mismatched `JournalHeader`.
+ * Verifies and unlinks one journal file inside `realJournalsDir` under full B1+B2 invariants.
+ * Returns the verified `JournalHeader` when the file existed and was unlinked, or `null` when absent (`ENOENT`).
  */
-export async function deleteNativeSessionJournal(
-	nativeId: string,
-	target: NativeSessionDeleteTarget | undefined,
+function unlinkVerifiedJournalFile(
 	profileRoot: string,
-): Promise<void> {
-	const owner = parseNativeSessionOwner(nativeId, target);
-	if (!owner) {
-		throw codedError("invalid_session_path", "Cannot verify native session owner");
-	}
-	const stem = nativeJournalStem(owner);
-	const roots = verifyTrustedJournalsRoot(profileRoot);
-	if (!roots) return;
-
-	const { realJournalsDir } = roots;
+	realJournalsDir: string,
+	stem: string,
+	expectedBackend: Exclude<IpcAgentBackendId, { kind: "omp" }>,
+): Record<string, unknown> | null {
 	const candidate = join(realJournalsDir, `${stem}.jsonl`);
 	const verified = resolveSessionPathWithinRoot(candidate, realJournalsDir);
 	if (!verified || verified.sessionPath !== candidate) {
@@ -309,7 +325,7 @@ export async function deleteNativeSessionJournal(
 	try {
 		preStat = lstatSync(candidate);
 	} catch (error) {
-		if (errorCode(error) === "ENOENT") return;
+		if (errorCode(error) === "ENOENT") return null;
 		throw error;
 	}
 	if (preStat.isSymbolicLink() || !preStat.isFile()) {
@@ -322,16 +338,18 @@ export async function deleteNativeSessionJournal(
 		fd = openSync(candidate, constants.O_RDONLY | noFollowFlag);
 	} catch (error) {
 		const code = errorCode(error);
-		if (code === "ENOENT") return;
+		if (code === "ENOENT") return null;
 		if (code === "ELOOP") throw codedError("invalid_session_path", "Invalid session path");
 		throw error;
 	}
+	let header: Record<string, unknown> | null = null;
 	try {
 		const fdStat = fstatSync(fd);
 		if (!fdStat.isFile() || fdStat.dev !== preStat.dev || fdStat.ino !== preStat.ino) {
 			throw codedError("invalid_session_path", "Invalid session path");
 		}
-		if (!verifyJournalHeader(fd, stem, owner.backend)) {
+		header = readVerifiedJournalHeader(fd, stem, expectedBackend);
+		if (!header) {
 			throw codedError("invalid_session_path", "Journal header does not match target session");
 		}
 	} finally {
@@ -348,7 +366,7 @@ export async function deleteNativeSessionJournal(
 	try {
 		postStat = lstatSync(candidate);
 	} catch (error) {
-		if (errorCode(error) === "ENOENT") return;
+		if (errorCode(error) === "ENOENT") return null;
 		throw error;
 	}
 	if (
@@ -364,4 +382,67 @@ export async function deleteNativeSessionJournal(
 	} catch (error) {
 		if (errorCode(error) !== "ENOENT") throw error;
 	}
+	return header;
+}
+
+/**
+ * Deletes the verified Momo journal file for a Provider CLI or Direct API session inside
+ * `<profileRoot>/agent-journals/`, along with any leftover provisional `previousPendingId` journal
+ * that promoted into it.
+ * - Refuses immediately if `(backend, resumeHandle)` cannot uniquely identify the session.
+ * - Refuses immediately if `agent-journals` is a symlink/junction or escapes `profileRoot`.
+ * - Missing journal files (e.g. a session that never flushed a journal yet) succeed cleanly.
+ * - Refuses if the file on disk is a symlink, non-regular file, or has a missing/mismatched `JournalHeader`.
+ */
+export async function deleteNativeSessionJournalDetailed(
+	nativeId: string,
+	target: NativeSessionDeleteTarget | undefined,
+	profileRoot: string,
+): Promise<DeletedNativeJournal> {
+	const owner = parseNativeSessionOwner(nativeId, target);
+	if (!owner) {
+		throw codedError("invalid_session_path", "Cannot verify native session owner");
+	}
+	const stem = nativeJournalStem(owner);
+	const journalRef = `momo-journal:${canonicalBackendName(owner.backend)}:${stem}`;
+	const roots = verifyTrustedJournalsRoot(profileRoot);
+	if (!roots) return { journalRef };
+
+	const header = unlinkVerifiedJournalFile(profileRoot, roots.realJournalsDir, stem, owner.backend);
+	const metadata =
+		header && typeof header.metadata === "object" && header.metadata !== null && !Array.isArray(header.metadata)
+			? (header.metadata as Record<string, unknown>)
+			: undefined;
+	const pendingId =
+		owner.backend.kind === "provider_cli" &&
+		typeof metadata?.previousPendingId === "string" &&
+		metadata.previousPendingId.startsWith("momo-pending-") &&
+		isNativeSessionId(metadata.previousPendingId)
+			? metadata.previousPendingId
+			: undefined;
+	if (pendingId && owner.backend.kind === "provider_cli") {
+		const pendingStem = cliJournalId(owner.backend.provider, pendingId);
+		if (pendingStem !== stem) {
+			const pendingJournalRef = `momo-journal:${canonicalBackendName(owner.backend)}:${pendingStem}`;
+			try {
+				unlinkVerifiedJournalFile(profileRoot, roots.realJournalsDir, pendingStem, owner.backend);
+			} catch {
+				// Best effort on a corrupted secondary pending file; the primary journal is already gone.
+			}
+			return { journalRef, pendingNativeId: pendingId, pendingJournalRef };
+		}
+	}
+	return { journalRef };
+}
+
+/**
+ * Deletes the verified Momo journal file (and any leftover `previousPendingId` journal) for a Provider CLI
+ * or Direct API session inside `<profileRoot>/agent-journals/`.
+ */
+export async function deleteNativeSessionJournal(
+	nativeId: string,
+	target: NativeSessionDeleteTarget | undefined,
+	profileRoot: string,
+): Promise<void> {
+	await deleteNativeSessionJournalDetailed(nativeId, target, profileRoot);
 }

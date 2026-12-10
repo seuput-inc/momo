@@ -134,10 +134,15 @@ impl AgentControl {
         tab: &ControlTab,
         opener: Option<(&str, &str)>,
     ) -> FatedSession {
+        let path = tab.session_path.clone().filter(|path| !path.is_empty());
+        let native_handle = path
+            .as_deref()
+            .and_then(|p| super::super::work::effective_native_handle(tab, p))
+            .or_else(|| tab.native_handle.clone());
         FatedSession {
-            native_handle: tab.native_handle.clone(),
+            native_handle,
             ids: ids_of(tab),
-            path: tab.session_path.clone().filter(|path| !path.is_empty()),
+            path,
             device: tab.device.clone().filter(|device| !device.is_empty()),
             title: if tab.hidden {
                 String::new()
