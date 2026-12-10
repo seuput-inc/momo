@@ -613,7 +613,7 @@ export class WsRouter {
 			request.botHome.rotate &&
 			!device.grants.includes("extensions-admin")
 		)
-			throw codedError("web_forbidden", "Changing a bot's home requires bot management access.");
+			throw codedError("web_forbidden", "Starting a new bot chat requires bot management access.");
 		if (
 			channel === SIDEBAR_PROJECTS_COMMAND &&
 			request &&

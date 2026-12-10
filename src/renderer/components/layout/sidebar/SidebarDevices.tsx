@@ -1806,12 +1806,12 @@ function DeviceSessions({
 											</div>
 											<Collapse open={!groupCollapsed}>
 												<div className="space-y-px">
-													{host.state === "online" && (
-														<NewTaskRows cwd={group.cwd} device={host.deviceId} />
-													)}
 													{group.sessions
 														.filter(session => !group.sleeping.includes(session.path))
 														.map(session => renderRow(session))}
+													{host.state === "online" && (
+														<NewTaskRows cwd={group.cwd} device={host.deviceId} />
+													)}
 													<SidebarSleeping
 														count={group.sleeping.length}
 														onToggle={() =>
