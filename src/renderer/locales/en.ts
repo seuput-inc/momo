@@ -8448,6 +8448,7 @@ export const en: Record<string, string> = {
 	"cliTools.failed.update": "Couldn't start the update",
 	"cliTools.inline.installing": "Installing {name}…",
 	"cliTools.inline.updating": "Updating {name}…",
+	"cliTools.readFailed": "Couldn't read the CLI tools",
 	"cliUpdate.none": "None of your connected accounts' CLIs are installed on this computer.",
 	"cliUpdate.nowFor": "Update {name} now",
 	"cliUpdate.nowFailed": "Couldn't start the CLI update",

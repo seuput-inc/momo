@@ -40,6 +40,7 @@ vi.mock("../../stores/remote", async () => {
 	const useShown = () => useSyncExternalStore(subscribe, () => shown.value);
 	return {
 		useFocusedHost: () => useShown().host,
+		usePairedHosts: () => [],
 		useHostView: (deviceId: string | undefined) => {
 			const host = useShown().host;
 			return host && host.deviceId === deviceId ? { deviceId, name: host.name, state: "online" } : undefined;

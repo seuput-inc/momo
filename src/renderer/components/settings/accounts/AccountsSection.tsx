@@ -34,7 +34,6 @@ import { ProvidersSection } from "../providers/ProvidersSection";
 import { SettingsRow, SettingsSection } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
-import { CliToolsBlock } from "./CliToolsBlock";
 
 registerAccountOps(accountOps);
 registerOrchestrationOps(accountOps);
@@ -309,8 +308,6 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 					)}
 				</SettingsSection>
 			)}
-
-			{accountsApiAvailable && !device && window.omp?.cliTools && <CliToolsBlock />}
 
 			{showOmpProviders && (
 				<div data-omp-providers-section="true">
