@@ -9,9 +9,11 @@
  */
 
 import { z } from "zod/mini";
+import providerAliases from "../../native/momo/crates/agent/src/accounts/provider-aliases.json";
 import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
 import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
+import type { UsageEntry } from "./usage-overview";
 
 export type { AccountRuntimeKind } from "./account-channels";
 
@@ -240,14 +242,35 @@ export function roleModelKey(accounts: readonly RegisteredAccount[], ref: Accoun
 	return accountModelRefKey(model ? { ...ref, modelId: model.id } : ref);
 }
 
-/** Preserve registry order within each provider, including disabled accounts. */
-export function groupAccountsByProvider(accounts: readonly RegisteredAccount[]) {
+/** Same vendor across registry backend ids and stock provider ids. Unknown endpoints keep their own id. */
+export function accountProviderKey(backend: BackendId, subProvider?: string | null): string {
+	const id = backend.kind === "omp" ? subProvider || "omp" : backend.provider;
+	return Object.hasOwn(providerAliases, id) ? providerAliases[id as keyof typeof providerAliases] : id;
+}
+
+/** Preserve registry order. One profile can have sign-ins and models at several providers. */
+export function groupAccountsByProvider(accounts: readonly RegisteredAccount[], entries?: readonly UsageEntry[]) {
 	const groups = new Map<string, RegisteredAccount[]>();
 	for (const account of accounts) {
-		const key = ipcBackendKey(account.backend);
-		const group = groups.get(key);
-		if (group) group.push(account);
-		else groups.set(key, [account]);
+		const providers = new Set<string>();
+		if (account.backend.kind === "omp") {
+			for (const entry of entries ?? []) {
+				if (entry.accountId === account.id && entry.provider !== "omp")
+					providers.add(accountProviderKey(account.backend, entry.provider));
+			}
+			// A newly created profile's curated fallback catalog does not establish a sign-in.
+			if (account.modelsSource !== "fallback")
+				for (const model of account.cachedModels) {
+					const id = model.subProvider || model.provider;
+					if (id && id !== "omp") providers.add(accountProviderKey(account.backend, id));
+				}
+		}
+		if (!providers.size) providers.add(accountProviderKey(account.backend));
+		for (const key of providers) {
+			const group = groups.get(key);
+			if (group) group.push(account);
+			else groups.set(key, [account]);
+		}
 	}
 	return groups;
 }

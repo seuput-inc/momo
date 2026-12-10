@@ -15,7 +15,8 @@
 //! session links, models, projects, deleted sessions, Autopilot runs, bots, item-feed changes, item checks, room
 //! posts, session-list changes, omp updater state, schedules, browser relay and port tunnels) and its session
 //! summaries are checked here and told as `remote.client.notice` (`notices.rs`; the summaries read whole as the link
-//! comes up and after a missed change); every other event goes to main as `remote.message`.
+//! comes up and after a missed change); any other event ends here (main hears none of the host's events), and only
+//! frames other than `res` and `evt` go to main as `remote.message`.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -1096,7 +1097,7 @@ impl Client {
 
     /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab, the host's names
     /// and order changes to the devices instance, its opened tabs and web address to the client's view, its notices and
-    /// summaries to main checked (`notices.rs`). False: main's.
+    /// summaries to main checked (`notices.rs`); any other event ends here. False: main's.
     fn route(&self, link: u64, kind: &str, json: &[u8]) -> bool {
         match kind {
             "res" => {
@@ -1134,7 +1135,7 @@ impl Client {
                     event: std::borrow::Cow<'a, str>,
                 }
                 let Ok(head) = serde_json::from_slice::<Head>(json) else {
-                    return false;
+                    return true;
                 };
                 if head.event == ORDER_CHANGED && self.devices.is_some() {
                     self.exchange_order();
@@ -1168,10 +1169,9 @@ impl Client {
                     }
                     return true;
                 }
-                if head.event != TAB_EVENT {
-                    return false;
-                }
-                if let Ok(frame) = serde_json::from_slice::<Value>(json) {
+                if head.event == TAB_EVENT
+                    && let Ok(frame) = serde_json::from_slice::<Value>(json)
+                {
                     super::tabs::link_event(self.id, &frame["data"]);
                 }
                 true
@@ -1614,10 +1614,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hands_main_every_event_but_a_tabs_and_ignores_other_frames() {
+    async fn keeps_every_event_from_main_and_hands_it_other_frames() {
         let (client, _commands, dir) = online_client("route");
         let event = |name: &str| json!({"t": "evt", "event": name, "data": {}}).to_string();
-        assert!(!client.route(1, "evt", event("host.sessions").as_bytes()));
+        assert!(client.route(1, "evt", event("host.sessions").as_bytes()));
+        assert!(client.route(1, "evt", b"{"));
         assert!(client.route(1, "evt", event(TAB_EVENT).as_bytes()));
         // The host's names are the core's even outside a devices instance, where nothing takes them.
         assert!(client.route(1, "evt", event(HOST_NAME_EVENT).as_bytes()));
