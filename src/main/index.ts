@@ -321,7 +321,6 @@ import { WebClientWindow } from "./web/web-client-window";
 import { WebHost } from "./web/web-host";
 import { WebTabLayouts } from "./web/web-tab-layouts";
 import { WindowManager } from "./window";
-import { nativeThemeSource } from "./window-chrome";
 import {
 	isWorktreeStartCandidate,
 	readLiveLifecycleSettings,
@@ -917,8 +916,8 @@ const appStartup = app.whenReady().then(async () => {
 		if (guard) shellApp.stabilizeOnCleanQuit();
 	}
 	windowManager = new WindowManager();
-	// Before any window exists: each one is created under the app's theme, not the OS's (window-chrome.ts).
-	nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+	// Before any window exists: each one is created under the app's theme, not the OS's (crates/agent/src/prefs/theme.rs).
+	nativeTheme.themeSource = prefsStore().themeSource();
 	// The windows' spellchecker follows the system language, not the en-US the trimmed locales leave (system-languages.ts).
 	seedSpellchecker(session.defaultSession, app.getPreferredSystemLanguages(), process.platform);
 
@@ -1338,9 +1337,9 @@ const appStartup = app.whenReady().then(async () => {
 		sessions: () => sessionIndex.listKnown(),
 		pinned: () => sidebarViewOf(prefsStore().get(AGENT_HIDDEN_PREFS_KEY)).pinnedProjects,
 		layout: {
-			read: () => readSidebarPrefs(prefsStore().get(SIDEBAR_PREFS_KEY)),
-			write: change => {
-				const { change: applied, log } = prefsStore().updateSidebar(change, "host");
+			read: sight => prefsStore().sidebarLayout(sight),
+			write: (sight, change) => {
+				const { change: applied, log } = prefsStore().updateSidebarLayout(sight, change);
 				if (log) writeRuntimeLog(log);
 				if (applied) sidebarPrefsChanged();
 			},
@@ -3194,7 +3193,7 @@ const appStartup = app.whenReady().then(async () => {
 				toolsClient.extPrefChanged();
 			}
 			if (key === "themeName" || key === "theme") {
-				nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+				nativeTheme.themeSource = prefsStore().themeSource();
 			}
 		},
 	});
