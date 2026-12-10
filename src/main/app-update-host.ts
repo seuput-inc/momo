@@ -2,6 +2,7 @@
  * and ordered shell effects at an approved quit. The hub owns the status, check, and install admission.
  */
 import * as fs from "node:fs";
+import { homedir } from "node:os";
 
 import * as path from "node:path";
 import { app, BrowserWindow } from "electron";
@@ -40,7 +41,6 @@ import {
 } from "./shell-host/update-bundle";
 import { executableName } from "./spawn";
 import { clearUpdateToken, storedToken, storeUpdateToken, updateAuthInfo } from "./update-auth";
-import { InstallerCacheError, installerCachePasses, windowsUpdaterCache } from "./update-installer-cache";
 import { scrubUpdateText } from "./update-redaction";
 import {
 	checkRepoAccess,
@@ -170,7 +170,7 @@ let startNoted = false;
 export async function noteAppStarted(): Promise<void> {
 	if (startNoted) return;
 	startNoted = true;
-	if (platform === "win32" && app.isPackaged) void cachePasses.prune();
+	pruneStartedCache();
 	try {
 		const result = await updateHost().updateReceipt<{
 			logs: UpdateLogDetails[];
@@ -189,9 +189,20 @@ export async function noteAppStarted(): Promise<void> {
 	}
 }
 
-const cachePasses = installerCachePasses(appVersion, details => logUpdate("download", details));
+function windowsUpdaterCache(): string {
+	return path.join(process.env.LOCALAPPDATA || path.join(homedir(), "AppData", "Local"), "momo-updater");
+}
 
-export { PRUNE_RETRY_MS } from "./update-installer-cache";
+function windowsSetup(): string {
+	return path.join(windowsUpdaterCache(), "pending", UPDATE_ASSETS.windows);
+}
+
+function pruneStartedCache(): void {
+	if (owner !== undefined && platform === "win32" && app.isPackaged)
+		void later("pruneCache", { root: windowsUpdaterCache() }).catch(error =>
+			logUpdate("download", { event: "cache-prune-failed", reason: failureReason(error) }),
+		);
+}
 
 /**
  * Windows: an approved quit (exit code 0) installs a downloaded update silently and starts nothing after it. Only a
@@ -281,28 +292,18 @@ async function openManualInstaller(filePath: string): Promise<void> {
 /** A failed download in the words a person reads; anything else keeps the core's text (shown as the detail). */
 function downloadError(error: unknown): unknown {
 	if (!(error instanceof CoreError)) return error;
+	if (error.code === "cache_locked" || error.code === "cache_unsafe") {
+		logUpdate("download", { event: "cache-unavailable", reason: error.message });
+		return new Error(`${mainT("updates.downloadFailed")} (${error.message})`);
+	}
 	if (error.code === "update_status") return new Error(`${mainT("updates.downloadFailed")} (${error.message})`);
 	if (error.code === "update_hash") return new Error(mainT("updates.hashMismatch"));
 	return new Error(error.message);
 }
 
-interface Destination {
-	readonly destination: string;
-	/** Lets the Windows setup cache's lock go once the download ended. */
-	readonly release?: () => Promise<void>;
-}
-
-/** The file the installer is downloaded to, after the files a superseded release left are gone. */
-async function installerDestination(update: PlatformRelease, mode: UpdateInstallMode): Promise<Destination> {
-	if (mode === "automatic") {
-		try {
-			return await cachePasses.prepare(update.version);
-		} catch (error) {
-			if (error instanceof InstallerCacheError)
-				throw new Error(`${mainT("updates.downloadFailed")} (${error.reason})`);
-			throw error;
-		}
-	}
+/** The file the installer is downloaded to. The core prepares and locks the Windows cache. */
+async function installerDestination(update: PlatformRelease, mode: UpdateInstallMode): Promise<string> {
+	if (mode === "automatic") return windowsSetup();
 	if (update.minimumSystemVersion === undefined) throw new Error(mainT("updates.installerMissing"));
 	// Manual installers land in Downloads for Finder; relaunch DMGs are private staging.
 	if (mode === "relaunch") await fs.promises.mkdir(updatesDirectory(), { recursive: true });
@@ -315,18 +316,19 @@ async function installerDestination(update: PlatformRelease, mode: UpdateInstall
 		area: mode === "manual" ? "downloads" : "updates",
 		asset: path.basename(destination),
 	});
-	return { destination };
+	return destination;
 }
 
 async function downloadAsset({ installer, info }: OfferedRelease, token: string | undefined): Promise<void> {
 	const { version, mode } = info;
 	const asset = installer.file;
-	const { destination, release } = await installerDestination(installer, mode);
+	const destination = await installerDestination(installer, mode);
 	try {
 		await downloadInstaller({
 			url: installer.assetUrl,
 			...(token ? { token } : {}),
 			file: destination,
+			...(mode === "automatic" ? { cache: { current: appVersion(), target: version } } : {}),
 			size: asset.size,
 			sha512: asset.sha512,
 			onProgress: received =>
@@ -337,8 +339,6 @@ async function downloadAsset({ installer, info }: OfferedRelease, token: string 
 		});
 	} catch (error) {
 		throw downloadError(error);
-	} finally {
-		await release?.();
 	}
 	if (mode === "relaunch") {
 		staged = { app: await stageBundle(destination, version), version };
@@ -559,7 +559,7 @@ function startApprovedInstall(trigger: InstallTrigger, retryFailed: boolean): vo
 		logQuitAsked("update", { relaunch: true, detail: `${trigger}, installer` });
 		void updateHost()
 			.restartWithSetup({
-				file: downloadedInstallerPath ?? path.join(windowsUpdaterCache(), "pending", UPDATE_ASSETS.windows),
+				file: downloadedInstallerPath ?? windowsSetup(),
 				silent: false,
 				retryFailed,
 			})
@@ -626,7 +626,13 @@ export function setupUpdater(options: AutoInstallProbe): void {
 	// Windows: an approved quit installs a downloaded update silently (`installAtQuit`, at the process's `quit`, after
 	// `will-quit` wrote the install marker).
 	if (installMode === "automatic") {
-		app.on("will-quit", cachePasses.stop);
+		const offCacheLog = core().on("updateFeed.cachePruned", details =>
+			logUpdate("download", details as UpdateLogDetails),
+		);
+		app.on("will-quit", () => {
+			offCacheLog();
+			if (owner !== undefined) call("stopPruning");
+		});
 		app.on("will-quit", () => {
 			if (installTrigger === undefined && current.state === "downloaded" && quitInstallTrigger() === "quit")
 				noteInstallHelper("quit");
@@ -722,6 +728,7 @@ function openOwner(options: AutoInstallProbe): void {
 		},
 	);
 	owner = id;
+	if (startNoted) pruneStartedCache();
 	sentFacts = "";
 	updateHostFacts();
 	// Shell staging survives a core restart. An unfinished transfer can be resumed by the next check.
