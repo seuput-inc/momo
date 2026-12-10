@@ -1,6 +1,6 @@
 /**
  * The composer's toolbar row: + (attach, photos, history, expand, goal, skills), the Run chip (modes, thinking,
- * approval, delegation) and its conditional extras, the `!`/`$` and queue badges, then the send cluster: the
+ * approval, delegation, orchestration) and its conditional extras, the `!`/`$` and queue badges, then the send cluster: the
  * model chip (`Model · Thinking`), the context ring, mic, and ONE action button. Send and Stop share that button
  * (`send-slot.ts`): Stop while a turn runs with an empty draft, Send otherwise; nothing is reserved beside it, and a
  * state change swaps its icon and name in the same box. While a turn runs and the button is Send, a long press (touch)
@@ -29,7 +29,6 @@ import {
 	Plus,
 	Sparkles,
 	Square,
-	Workflow,
 	Zap,
 } from "lucide-react";
 import {
@@ -38,7 +37,6 @@ import {
 	memo,
 	type ReactNode,
 	type RefObject,
-	Suspense,
 	useEffect,
 	useId,
 	useMemo,
@@ -48,7 +46,6 @@ import {
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
 import { accountDisplayIdentity, findAccountModel } from "../../../../shared/accounts";
 import { useShellMode } from "../../../hooks/use-shell-mode";
-import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import type { ComposerInputMode } from "../../../lib/input-modes";
 import { actionKbd } from "../../../lib/keymap";
@@ -84,8 +81,6 @@ import { keepFocus } from "./keep-focus";
 import { RunChip } from "./RunChip";
 import { sendSlot } from "./send-slot";
 import { useThinkingName, useThinkingSelector } from "./ThinkingControl";
-
-const OrchestrationPopover = lazyChunk(() => import("./ComposerOrchestrationPopover"));
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */
 const STT_SETTING_TARGET = "agent:setting-stt.enabled";
@@ -207,8 +202,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const openModelPicker = useUiStore(s => s.openModelPicker);
 	const openAccounts = useUiStore(s => s.openAccounts);
 	const accountsApi = hasAccountsApi();
-	const orchestrationAnchor = useRef<HTMLButtonElement>(null);
-	const [orchestrationOpen, setOrchestrationOpen] = useState(false);
 	const accounts = useAccountsStore(s => s.accounts);
 	const accountsLoaded = useAccountsStore(s => s.loaded);
 	const selectionByTab = useAccountsStore(s => s.selectionByTab);
@@ -267,7 +260,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 				: t("input.chooseModel");
 	// A phone's chip has no room for a brand word: an OMP account's chip there draws the provider its model runs on,
 	// wearing the OMP mark as its picker tab does, so the word that mark draws goes ("Claude Sonnet 5.5" → "Sonnet 5.5",
-	// not "Claude So…" in the 7.25 em the name has). A desktop chip keeps Momo's own mark and the whole name.
+	// not "Claude So…" in the 9.25 em the name has). A desktop chip keeps Momo's own mark and the whole name.
 	const ompModel = activeCoordinator?.account.backend.kind === "omp" ? activeCoordinator.model : null;
 	const ompVendorId = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
 	// A numbered Claude API key route (`anthropic-api-key-2`) runs Anthropic's models: it draws that mark and name too.
@@ -558,21 +551,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			<input ref={fileInputRef} type="file" multiple className="hidden" onChange={onFilesPicked} />
 
 			<RunChip />
-			<IconButton
-				{...hold}
-				ref={orchestrationAnchor}
-				data-orchestration-trigger
-				icon={<Workflow />}
-				label={t("settings.section.orchestration")}
-				aria-haspopup="dialog"
-				aria-expanded={orchestrationOpen}
-				onClick={() => setOrchestrationOpen(open => !open)}
-			/>
-			{orchestrationOpen && (
-				<Suspense fallback={null}>
-					<OrchestrationPopover anchorRef={orchestrationAnchor} onClose={() => setOrchestrationOpen(false)} />
-				</Suspense>
-			)}
 			<ComposerModeExtras />
 
 			{composerMode && (
