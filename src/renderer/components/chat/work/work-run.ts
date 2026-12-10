@@ -6,7 +6,9 @@ import { asRecord } from "../../../lib/wire-value";
 import type { SubagentNode } from "../../../stores/subagents";
 import type { TodoSnapshot } from "../../../stores/todo";
 import type { ToolEntry } from "../../../stores/tools";
-import { workFilePathKey } from "../../tools/edit-args";
+
+export { projectPath } from "../../tools/edit-args";
+
 import { messageSourceTimestamp } from "./work-turn";
 import { agentResultSummary, replyHeadline } from "./work-view";
 
@@ -566,15 +568,4 @@ export function finishedHeadline({ goal, todo }: { goal?: string; todo?: TodoSna
 	const objective = goal?.trim();
 	if (objective) return objective.split("\n")[0];
 	return todo?.phases.find(item => item.tasks.length > 0)?.name.trim() || undefined;
-}
-
-/** A path as the project sees it: relative inside the session's cwd, absolute elsewhere. */
-export function projectPath(path: string, cwd: string): string {
-	const key = workFilePathKey(path, cwd);
-	if (!cwd) return key;
-	// macOS reports temp dirs both with and without the /private firmlink.
-	const strip = (value: string) => value.replace(/^\/private(?=\/(?:var|tmp|etc)\/)/, "");
-	const base = strip(workFilePathKey(cwd));
-	const target = strip(key);
-	return target.startsWith(`${base}/`) ? target.slice(base.length + 1) : key;
 }
