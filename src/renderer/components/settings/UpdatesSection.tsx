@@ -8,19 +8,16 @@ import type {
 	UpdateStatus,
 } from "../../../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../../../shared/keychain";
-import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcDoctorCheck, RpcOmpUpdateResult, RpcPluginDoctorResult } from "../../../shared/rpc-types";
-import { isNewer } from "../../../shared/version";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { cx } from "../../lib/format";
 import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSecondsUntil } from "../../lib/use-seconds-until";
 import { useInstalledReleaseSummary } from "../../lib/whats-new";
-import { useOmpUpdateStore } from "../../stores/omp-update";
-import { type FocusedHost, useFocusedHost, useHostView } from "../../stores/remote";
+import { type FocusedHost, useFocusedHost } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
-import { toast, toastError } from "../../stores/toast";
+import { toast } from "../../stores/toast";
 import { runUpdaterAction, useUpdaterStore } from "../../stores/updater";
 import { webRuntime } from "../../web/runtime";
 import {
@@ -40,10 +37,11 @@ import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AppAutoUpdateRow } from "./AppAutoUpdateRow";
 import { AutoCleanupSection } from "./AutoCleanupSection";
+import { CliToolsSection } from "./CliToolsSection";
 import { DiagnosticsRow } from "./DiagnosticsRow";
 import { DiskCareRow } from "./DiskCareRow";
 import { LocalBuildRow } from "./LocalBuildRow";
-import { OmpHeldNote, OmpTestedNote, OmpUpdateFailureNotice, OmpUpdateRows, ompTestedKind } from "./OmpUpdateRows";
+import type { HostOmpCheck } from "./OmpUpdateRows";
 import { ProductStar } from "./ProductStar";
 import { RemoveFromComputerRow } from "./RemoveFromComputerRow";
 import { SettingsAdvanced, SettingsRow } from "./SettingsLayout";
@@ -112,13 +110,6 @@ function UpdateStatusBadge({ status, detailed = false }: { status: UpdateStatus;
 		return <Spinner label={t("updates.checking")} size="sm" />;
 	}
 	return null;
-}
-
-export interface HostOmpCheck {
-	device: string;
-	core?: RpcOmpUpdateResult;
-	error?: InlineFailure;
-	checking: boolean;
 }
 
 export function updateOverviewState(status: UpdateStatus, omp: HostOmpCheck | null): UpdateOverviewState {
@@ -238,7 +229,6 @@ export function UpdatesSection() {
 	const host = useFocusedHost();
 	const status = useUpdaterStore(state => state.status);
 	const setStatus = useUpdaterStore(state => state.setStatus);
-	const ompUpdateState = useOmpUpdateStore(state => state.state);
 	const guiVersion = useAsyncRead(() => window.omp.updater.version());
 	const [summaryExpanded, setSummaryExpanded] = useState(false);
 	const { lang } = useLang();
@@ -437,32 +427,8 @@ export function UpdatesSection() {
 				)}
 			</SettingsGroup>
 
-			{/* Card 2 — Runtime & Tools */}
-			<SettingsGroup
-				badge={
-					!host && ompUpdateState?.installed ? (
-						<Badge className="font-mono" variant="muted">
-							omp v{ompUpdateState.installed}
-						</Badge>
-					) : undefined
-				}
-				groupId="runtime"
-				title={t("updates.card.runtimeTools")}
-			>
-				{host && (
-					<HostScoped>
-						<HostOmpUpdateRow
-							checking={checking}
-							core={omp?.core}
-							coreError={coreError}
-							deviceId={host.deviceId}
-							key={host.deviceId}
-							onSettled={checkCore}
-						/>
-					</HostScoped>
-				)}
-				<OmpUpdateRows badge={host ? <Badge variant="muted">{t("settings.navGroup.app")}</Badge> : undefined} />
-			</SettingsGroup>
+			{/* Card 2 — omp and the provider CLIs of every computer */}
+			<CliToolsSection hostOmp={omp} onHostOmpSettled={checkCore} />
 
 			{/* Card 3 — Storage & Auto-Cleanup */}
 			<SettingsGroup
@@ -512,132 +478,6 @@ function AutoInstallNotice({
 				{t("updater.card.later")}
 			</Button>
 		</p>
-	);
-}
-
-export function HostOmpUpdateRow({
-	deviceId,
-	core,
-	coreError,
-	checking,
-	onSettled,
-}: {
-	deviceId: string;
-	core: RpcOmpUpdateResult | undefined;
-	coreError: InlineFailure | undefined;
-	checking: boolean;
-	onSettled: () => void;
-}) {
-	const t = useT();
-	const hostName = useHostView(deviceId)?.name ?? t("remote.tab.unknownDevice");
-	const [state, setState] = useState<OmpUpdateState>();
-	const busy = state !== undefined && state.phase !== "idle";
-	const wasBusy = useRef(false);
-	const updatedToAtStart = useRef<string | null>(null);
-
-	useEffect(() => {
-		setState(undefined);
-		let live = true;
-		const unsubscribe = window.omp.hostOmpUpdate.onState(update => {
-			if (update.device === deviceId) setState(update.state);
-		});
-		window.omp.hostOmpUpdate.get(deviceId).then(
-			next => live && setState(next),
-			() => undefined,
-		);
-		return () => {
-			live = false;
-			unsubscribe();
-		};
-	}, [deviceId]);
-
-	useEffect(() => {
-		if (!state) return;
-		if (busy) {
-			if (!wasBusy.current) updatedToAtStart.current = state.updatedTo;
-			wasBusy.current = true;
-			return;
-		}
-		if (!wasBusy.current) return;
-		wasBusy.current = false;
-		onSettled();
-		if (state.failure === null && state.updatedTo !== null && state.updatedTo !== updatedToAtStart.current) {
-			toast({ variant: "success", message: t("updates.core.updated", { version: state.updatedTo }) });
-		}
-	}, [busy, onSettled, state, t]);
-
-	const update = async () => {
-		try {
-			setState(await window.omp.hostOmpUpdate.now(deviceId));
-		} catch (cause) {
-			toastError({ title: t("updates.core.updateFailed"), error: cause });
-		}
-	};
-
-	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
-	const shownState = state && stale ? { ...state, held: null } : state;
-	const missing = core?.installed === false;
-	const current = missing ? null : core?.currentVersion || shownState?.installed || null;
-	const latest = missing ? null : core?.latestVersion || shownState?.latest || null;
-	const updatable = core ? core.updateAvailable : Boolean(shownState?.held);
-	const knownCurrent =
-		!core &&
-		shownState !== undefined &&
-		shownState.installed !== null &&
-		(shownState.latest === null ? stale : !isNewer(shownState.latest, shownState.installed));
-	const control = coreError ? (
-		<Badge variant="error">{t("updates.checkFailed")}</Badge>
-	) : missing ? (
-		<Badge variant="muted">{t("updates.core.notInstalled")}</Badge>
-	) : busy ? (
-		<UpdateProgress label={t(state.phase === "updating" ? "updates.core.updating" : "ompUpdate.status.checking")} />
-	) : checking || (!core && state === undefined) ? (
-		<Spinner label={t("updates.checking")} size="sm" />
-	) : updatable ? (
-		<Button icon={<Download />} onClick={() => void update()} size="sm">
-			{t("updates.core.update")}
-		</Button>
-	) : core?.updateAvailable === false || knownCurrent ? (
-		<Badge variant="success">{t("updates.upToDate")}</Badge>
-	) : undefined;
-	const actionable = !coreError && !busy && !checking && updatable;
-	const heldShown = shownState !== undefined && (core ? core.updateAvailable : true);
-	const testedKind = shownState ? ompTestedKind(shownState) : "none";
-
-	return (
-		<SettingsRow
-			badge={<DeviceChip deviceId={deviceId} />}
-			compactControl
-			control={control}
-			description={t("updates.core.hostDescription", { device: hostName })}
-			footer={
-				<>
-					<HostVersionLine
-						after={
-							shownState &&
-							!missing &&
-							testedKind === "tested" && (
-								<>
-									<span aria-hidden>·</span>
-									<OmpTestedNote inline state={shownState} />
-								</>
-							)
-						}
-						current={current}
-						dataAttr={{ "data-host-omp-versions": "" }}
-						latest={latest}
-					/>
-					{shownState && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={shownState} />}
-					{shownState && !missing && testedKind === "unverified" && (
-						<OmpTestedNote className="mt-1" state={shownState} />
-					)}
-					{state && <OmpUpdateFailureNotice state={state} />}
-				</>
-			}
-			id="setting-host-omp"
-			label={t("updates.core.name")}
-			tipOnly
-		/>
 	);
 }
 

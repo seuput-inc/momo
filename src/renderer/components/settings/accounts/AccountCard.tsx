@@ -4,7 +4,7 @@
 
 import { LogIn, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { accountDisplayIdentity, type RegisteredAccount } from "../../../../shared/accounts";
+import { accountDisplayIdentity, accountProviderKey, type RegisteredAccount } from "../../../../shared/accounts";
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -14,6 +14,7 @@ import { AccountUsageNotes, type AccountUsageScope, AccountUsageWindows } from "
 export interface AccountCardProps {
 	account: RegisteredAccount;
 	busy?: boolean;
+	provider?: string;
 	usage?: AccountUsageScope;
 	onToggleEnabled: (account: RegisteredAccount, enabled: boolean) => Promise<void>;
 	onReauthenticate?: (account: RegisteredAccount) => void;
@@ -45,9 +46,12 @@ export function statusBadgeMeta(
 	}
 }
 
+const CONNECTION_BADGES = { provider_cli: "CLI", omp: "OMP", direct_api: "API" } as const;
+
 export function AccountCard({
 	account,
 	busy = false,
+	provider,
 	usage,
 	onToggleEnabled,
 	onReauthenticate,
@@ -62,9 +66,15 @@ export function AccountCard({
 	const status = statusBadgeMeta(account, t, usage?.entries);
 	const identity = accountDisplayIdentity(account, usage?.accounts ?? [], t);
 	// Who it is and what it serves; how the sign-in is stored is Momo's own business and is not said here.
+	const modelCount =
+		provider && account.backend.kind === "omp"
+			? account.cachedModels.filter(
+					model => accountProviderKey(account.backend, model.subProvider || model.provider) === provider,
+				).length
+			: account.cachedModels.length;
 	const meta = [
 		account.identity?.email && account.identity.orgName,
-		account.cachedModels.length > 0 ? t("accounts.modelCount", { count: account.cachedModels.length }) : null,
+		modelCount > 0 ? t("accounts.modelCount", { count: modelCount }) : null,
 	]
 		.filter(Boolean)
 		.join(" · ");
@@ -87,6 +97,7 @@ export function AccountCard({
 						data-account-identity
 					>
 						<span className="truncate text-sc-md font-medium text-(--sc-text)">{identity}</span>
+						<Badge data-account-connection>{CONNECTION_BADGES[account.kind]}</Badge>
 						{plan && (
 							<Badge data-account-plan title={plan} truncate variant="accent">
 								{plan}

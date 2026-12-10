@@ -61,6 +61,12 @@ fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+fn node_facts(mut facts: Value, core_owner: String) -> Value {
+    facts["coreOwner"] = Value::String(core_owner);
+    facts["ompAgentDir"] = serde_json::json!(crate::node_path::omp_agent_dir().to_string_lossy());
+    facts
+}
+
 impl Launch {
     /// Node's entry (`MOMO_APP_ENTRY`, else `<app>/out/main/index.js`) and program, a fresh token, the bound host
     /// socket and the served core-owner socket. Fails when the entry is missing or a socket cannot be bound.
@@ -90,9 +96,9 @@ impl Launch {
         })
     }
 
-    /// Serves the host socket with `facts` (plus `coreOwner`) and Node's handlers (`wire`), then starts Node with `args`
+    /// Serves the host socket with `facts` (including the core owner and external omp profile) and Node's handlers (`wire`), then starts Node with `args`
     /// and watches it: its end is `gone("exited")`, its connection's end `gone("closed")`.
-    pub(crate) fn start(self, args: &[String], mut facts: Value) -> std::io::Result<()> {
+    pub(crate) fn start(self, args: &[String], facts: Value) -> std::io::Result<()> {
         let Self {
             program,
             entry,
@@ -101,11 +107,10 @@ impl Launch {
             listener,
             core_owner,
         } = self;
-        facts["coreOwner"] = Value::String(core_owner);
         host::serve(
             listener,
             token.clone(),
-            facts,
+            node_facts(facts, core_owner),
             host::Handlers {
                 request: wire::request,
                 event: wire::event,
@@ -208,6 +213,15 @@ mod tests {
         assert_eq!(failure_code(Some(3)), 3);
         assert_eq!(failure_code(Some(0)), 1);
         assert_eq!(failure_code(None), 1);
+    }
+
+    #[test]
+    fn node_receives_the_same_external_profile_as_the_shell() {
+        let facts = node_facts(serde_json::json!({}), "test-owner".into());
+        assert_eq!(
+            facts["ompAgentDir"].as_str().unwrap(),
+            crate::node_path::omp_agent_dir().to_string_lossy()
+        );
     }
 
     #[test]

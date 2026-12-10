@@ -39,6 +39,7 @@ use super::spawn::{
 use super::{Backoff, Tools, queued};
 use crate::control::js::string_of_value;
 use crate::ext::plan;
+use crate::ext::seeds::is_exact_version;
 use crate::hub::{LocalFuture, Outcome, params};
 use crate::server::Fault;
 use owner::{McpBinary, OwnerDeps, RunnerPackage};
@@ -815,6 +816,25 @@ fn reload() -> Value {
     json!({"reload": true, "restart": false, "reconnect": []})
 }
 
+/// A marketplace plugin whose catalog publishes no version (was the worker's `isUnversionedInstall`). Stock records
+/// such an install as `0.0.0` (`installPlugin`: `resolveCatalogVersion ?? "0.0.0"`), and its `checkForUpdates`
+/// lists only an upgrade, so the worker's `latest` is the install itself: nothing to compare. A `0.0.0` the catalog
+/// does list as outdated has a newer `latest` and is checked as usual.
+fn is_unversioned(selector: &Value, check: &Value) -> bool {
+    selector["channel"] == "marketplace"
+        && check["installed"] == "0.0.0"
+        && check["latest"] == "0.0.0"
+}
+
+/// A registry skill whose recorded manifest range is one exact version is the user's pin (was the worker's
+/// `isExactSkillVersion`): the same rule the inventory's seeds read from that range (`ext::seeds`), so a row's
+/// check never undoes its seed.
+fn is_skill_pinned(check: &Value) -> bool {
+    check["range"]
+        .as_str()
+        .is_some_and(|range| !range.is_empty() && is_exact_version(range))
+}
+
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
@@ -869,7 +889,7 @@ async fn plugin(tools: &Tools, key: &str, selector: Value, approve: bool) -> Val
     });
     let derived = if check["pinned"] == true {
         Some("pinned")
-    } else if check["unversioned"] == true {
+    } else if is_unversioned(&selector, &check) {
         Some("unversioned")
     } else {
         None
@@ -1003,7 +1023,7 @@ async fn skill(tools: &Tools, key: &str, selector: Value) -> Value {
         record.row.latest = latest.clone();
         record.row.checked_at = Some(now);
     });
-    set_derived(tools, key, (check["pinned"] == true).then_some("pinned"));
+    set_derived(tools, key, is_skill_pinned(&check).then_some("pinned"));
     if skipped(tools, key) {
         settle(tools, key, latest);
         return plan::empty();

@@ -79,7 +79,7 @@ describe("work card verdict over real journals", () => {
 			const stops = callStops(slice.messages);
 			const history = buildHistoryRows(slice.messages, "compact");
 			// Each card in its turn, as the transcript mounts it: which failure the work ended on is the turn's to say.
-			const turns = workTurns(history, false);
+			const turns = workTurns(history, false, slice.messages);
 			const rows = history.flatMap(row => (row.kind === "process" ? [row] : []));
 			for (const [index, row] of rows.entries()) {
 				if (row.toolCallIds.length === 0) continue;

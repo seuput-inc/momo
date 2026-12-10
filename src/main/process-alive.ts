@@ -1,8 +1,4 @@
-/**
- * Whether process `pid` runs: signal 0 tests for it and sends nothing; EPERM is a live process of another user.
- * Shared by main (`test-launcher-exit.ts`) and the build lock (`scripts/lock-slots.ts`). The Vitest orphan guard
- * keeps its own copy: its test runs it in plain Node, which cannot import an extensionless TypeScript module.
- */
+/** Signal zero tests whether a test or build process exists. EPERM means another user owns the live process. */
 export function processAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
