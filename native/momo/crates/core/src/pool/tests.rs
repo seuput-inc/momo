@@ -165,6 +165,97 @@ impl Main {
         task.await.unwrap().unwrap()
     }
 
+    /// An automatic close's release (`ipc_release_tab` with `expected_turn`), served while it waits on the core.
+    async fn release_turn(&mut self, tab: &str, expected: &Value) -> bool {
+        let task = tokio::spawn(crate::pool::ipc_release_tab(
+            Some(self.instance),
+            tab.to_string(),
+            Some(expected.clone()),
+            None,
+            false,
+        ));
+        while !task.is_finished() {
+            self.request("hub.sync", json!({})).await;
+            tokio::task::yield_now().await;
+        }
+        task.await.unwrap().unwrap()
+    }
+
+    async fn can_release(&mut self, tab: &str, expected: &Value) -> bool {
+        self.call(
+            "canReleaseTab",
+            json!({"tab": tab, "expectedTurn": expected}),
+        )
+        .await
+            == true
+    }
+
+    /// The tab's `closeTurn` as its window lists it.
+    async fn close_turn(&mut self, win: i64, tab: &str) -> Value {
+        let tabs = self.call("tabsForWindow", json!({"win": win})).await;
+        let turn = tabs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tabId"] == tab)
+            .map(|entry| entry["closeTurn"].clone())
+            .unwrap_or(Value::Null);
+        assert!(turn.is_object(), "no close turn for {tab}: {tabs}");
+        turn
+    }
+
+    async fn tab_fact(&mut self, win: i64, tab: &str, key: &str) -> Value {
+        let tabs = self.call("tabsForWindow", json!({"win": win})).await;
+        tabs.as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tabId"] == tab)
+            .map(|entry| entry[key].clone())
+            .unwrap_or(Value::Null)
+    }
+
+    async fn feed(&mut self, tab: &str, event: &str, payload: Value) {
+        self.call(
+            "feed",
+            json!({"tab": tab, "event": event, "payload": payload}),
+        )
+        .await;
+    }
+
+    /// A batch of the sidecar's events as main feeds it (`pageEvents`: the core projects it, then its rules read it).
+    async fn feed_events(&mut self, tab: &str, events: Value) {
+        self.feed(tab, "pageEvents", json!({"events": events}))
+            .await;
+    }
+
+    /// The sidecar's status, stamped with the host's turn when it names one (main leaves `hostTurn` out otherwise).
+    async fn feed_status(&mut self, tab: &str, status: &str, host_turn: Value) {
+        let mut payload = json!({"status": status, "failure": null});
+        if !host_turn.is_null() {
+            payload["hostTurn"] = host_turn;
+        }
+        self.feed(tab, "status", payload).await;
+    }
+
+    /// A blocking question the sidecar raised (`FakeSidecar.emitExtensionUi`).
+    async fn feed_question(&mut self, tab: &str, id: &str) {
+        let request = json!({"type": "extension_ui_request", "id": id, "method": "confirm", "title": "Proceed?",
+                             "message": "ok?"});
+        self.feed(
+            tab,
+            "extensionUi",
+            json!({"request": request, "kinds": ask_kinds(true)}),
+        )
+        .await;
+    }
+
+    fn disposed(&self, tab: &str) -> usize {
+        self.asked
+            .iter()
+            .filter(|(q, item)| q == "dispose" && item["tab"] == tab)
+            .count()
+    }
+
     async fn acquire(&mut self, tab: &str, win: i64, session: Option<&str>, defer: bool) -> Value {
         self.call(
             "acquire",
@@ -194,6 +285,10 @@ impl Main {
     fn asks(&self, q: &str) -> usize {
         self.asked.iter().filter(|(asked, _)| asked == q).count()
     }
+}
+
+fn ask_kinds(blocking: bool) -> Value {
+    json!({"blocking": blocking, "signIn": false, "approval": false, "label": "Proceed?"})
 }
 
 fn opts() -> Value {
@@ -3226,4 +3321,347 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
             .unwrap(),
         Some(false)
     );
+}
+
+// ---- an automatic close's turn fence (`ipc_release_tab` with `expected_turn`) ------------------------------------
+
+#[tokio::test]
+async fn an_automatic_close_does_not_close_a_later_turn_that_finished_with_the_same_reply() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("child", 1, None, false).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let end = json!({"type": "agent_end", "messages": [{"role": "assistant", "content": "Done.", "stopReason": "stop"}]});
+    main.feed_events("child", json!([{"type": "agent_start"}, end]))
+        .await;
+    let collected = main.close_turn(1, "child").await;
+    assert!(collected["turn"].as_u64().unwrap() > 0);
+    assert_eq!(
+        main.tab_fact(1, "child", "lastRun").await,
+        json!({"id": collected["turn"], "stopReason": "stop", "reply": "Done."})
+    );
+    assert_eq!(
+        main.call("resumeFacts", json!({})).await[0]["lastRun"]["id"],
+        collected["turn"]
+    );
+
+    main.feed_events("child", json!([{"type": "agent_start"}]))
+        .await;
+    assert!(!main.release_turn("child", &collected).await);
+    main.feed_events("child", json!([end])).await;
+    let current = main.close_turn(1, "child").await;
+    assert!(current["turn"].as_u64() > collected["turn"].as_u64());
+    assert_eq!(
+        main.tab_fact(1, "child", "lastRun").await,
+        json!({"id": current["turn"], "stopReason": "stop", "reply": "Done."})
+    );
+    assert!(!main.release_turn("child", &collected).await);
+    assert_eq!(main.disposed("child"), 0);
+    assert!(main.release_turn("child", &current).await);
+    assert_eq!(main.disposed("child"), 1);
+}
+
+#[tokio::test]
+async fn an_automatic_close_replaces_a_missed_host_turn_and_its_outcome_together() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/work", "win": 1, "tab": "child", "kind": "agent", "device": "host"}),
+    )
+    .await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let host = json!({"omp": "first", "turn": 90});
+    let outcome = json!({"stopReason": "stop", "reply": "Done."});
+    main.feed_events("child", json!([{"type": "agent_start"},
+               {"type": "agent_end", "hostTurn": host, "messages": [{"role": "assistant", "content": "Done."}]}]),
+    )
+    .await;
+    let collected = main.close_turn(1, "child").await;
+    assert_eq!(collected["host"], host);
+    assert!(main.can_release("child", &collected).await);
+
+    main.call(
+        "feed",
+        json!({"tab": "child", "event": "status", "fromLink": true,
+               "payload": {"status": "starting", "failure": null}}),
+    )
+    .await;
+    let reading = json!({"running": false, "turn": false, "hostTurn": {"omp": "first", "turn": 91},
+                         "lastRun": outcome});
+    main.feed("child", "hostRun", reading.clone()).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let current = main.close_turn(1, "child").await;
+    assert_eq!(current["host"], reading["hostTurn"]);
+    assert!(current["turn"].as_u64() > collected["turn"].as_u64());
+    assert_ne!(current["turn"], 91);
+    let mut last = outcome.clone();
+    last["id"] = current["turn"].clone();
+    assert_eq!(main.tab_fact(1, "child", "lastRun").await, last);
+    assert_eq!(
+        main.call("resumeFacts", json!({})).await[0]["lastRun"]["id"],
+        current["turn"]
+    );
+    main.feed("child", "hostRun", reading.clone()).await;
+    assert_eq!(main.close_turn(1, "child").await, current);
+    assert!(!main.can_release("child", &collected).await);
+    assert!(!main.release_turn("child", &collected).await);
+    // Even a matching local number cannot stand in for a different host's observation.
+    let mut other_host = current.clone();
+    other_host["host"] = host.clone();
+    assert!(!main.can_release("child", &other_host).await);
+    assert!(main.can_release("child", &current).await);
+    main.feed_question("child", "late").await;
+    assert!(!main.release_turn("child", &current).await);
+    assert_eq!(main.disposed("child"), 0);
+
+    main.feed(
+        "child",
+        "hostRun",
+        json!({"running": false, "turn": false, "hostTurn": {"omp": "first", "turn": 92}}),
+    )
+    .await;
+    assert!(main.tab_fact(1, "child", "lastRun").await.is_null());
+    assert!(main.tab_fact(1, "child", "closeTurn").await.is_null());
+    let mut replaced = reading.clone();
+    replaced["hostTurn"] = json!({"omp": "replacement", "turn": 91});
+    main.feed("child", "hostRun", replaced).await;
+    let replacement = main.close_turn(1, "child").await;
+    assert_eq!(
+        replacement["host"],
+        json!({"omp": "replacement", "turn": 91})
+    );
+    assert!(replacement["turn"].as_u64() > current["turn"].as_u64());
+    let mut last = outcome;
+    last["id"] = replacement["turn"].clone();
+    assert_eq!(main.tab_fact(1, "child", "lastRun").await, last);
+}
+
+#[tokio::test]
+async fn an_automatic_close_uses_only_the_settling_event_s_host_stamp_and_never_after_a_restart() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/work", "win": 1, "tab": "child", "kind": "agent", "device": "host"}),
+    )
+    .await;
+    let zero = json!({"omp": "old", "turn": 0});
+    main.feed_status("child", "ready", zero.clone()).await;
+    assert_eq!(main.close_turn(1, "child").await["host"], zero);
+    let failed = json!({"omp": "old", "turn": 2});
+    main.feed_events("child", json!([
+            {"type": "agent_start"},
+            {"type": "agent_end", "hostTurn": {"omp": "old", "turn": 1}},
+            {"type": "agent_start"},
+            {"type": "auto_retry_start", "errorMessage": "retry"},
+            {"type": "agent_end"},
+            {"type": "auto_retry_end", "success": false, "finalError": "failed", "hostTurn": failed},
+        ]),
+    )
+    .await;
+    let collected = main.close_turn(1, "child").await;
+    assert_eq!(collected["host"], failed);
+    assert_eq!(
+        main.tab_fact(1, "child", "lastRun").await,
+        json!({"id": collected["turn"], "stopReason": "error", "errorMessage": "failed"})
+    );
+    main.feed_status("child", "ready", zero).await;
+    assert_eq!(main.close_turn(1, "child").await, collected);
+
+    let fresh = json!({"omp": "new", "turn": 0});
+    main.feed_status("child", "restarting", Value::Null).await;
+    main.feed_status("child", "ready", fresh.clone()).await;
+    assert!(main.tab_fact(1, "child", "lastRun").await.is_null());
+    let mut restarted = collected.clone();
+    restarted["turn"] = json!(0);
+    restarted["host"] = fresh.clone();
+    assert_eq!(main.close_turn(1, "child").await, restarted);
+    assert!(!main.can_release("child", &collected).await);
+    main.feed_events("child", json!([{"type": "agent_start"}, {"type": "agent_end", "isTerminal": false, "hostTurn": failed}]),
+    )
+    .await;
+    main.feed_status("child", "ready", fresh).await;
+    assert!(main.tab_fact(1, "child", "closeTurn").await.is_null());
+    assert!(!main.release_turn("child", &collected).await);
+}
+
+#[tokio::test]
+async fn an_automatic_close_releases_a_dead_worker_by_its_exit_fence() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("child", 1, None, false).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let initial = main.close_turn(1, "child").await;
+    main.feed_events("child", json!([{"type": "agent_start"}]))
+        .await;
+    main.feed_status("child", "exited", Value::Null).await;
+    let exit = main.close_turn(1, "child").await;
+    assert!(!main.can_release("child", &initial).await);
+    main.call(
+        "setScheduledRetry",
+        json!({"tab": "child", "retry": {"at": 1_000, "attempt": 1}}),
+    )
+    .await;
+    assert!(!main.can_release("child", &exit).await);
+    main.call("setScheduledRetry", json!({"tab": "child", "retry": null}))
+        .await;
+    main.feed_status("child", "restarting", Value::Null).await;
+    assert!(!main.can_release("child", &exit).await);
+    main.feed_status("child", "error", Value::Null).await;
+    assert!(!main.can_release("child", &exit).await);
+    let crashed = main.close_turn(1, "child").await;
+    assert!(main.release_turn("child", &crashed).await);
+}
+
+#[tokio::test]
+async fn an_automatic_close_keeps_a_child_for_a_late_question_compaction_or_continuation() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("child", 1, None, false).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    main.feed_events(
+        "child",
+        json!([{"type": "agent_start"}, {"type": "agent_end"}]),
+    )
+    .await;
+    let collected = main.close_turn(1, "child").await;
+    main.feed_question("child", "question").await;
+    assert!(!main.release_turn("child", &collected).await);
+    main.feed(
+        "child",
+        "extensionUi",
+        json!({"request": {"type": "extension_ui_request", "id": "cancel", "method": "cancel",
+                           "targetId": "question"},
+               "kinds": ask_kinds(false)}),
+    )
+    .await;
+    main.feed_events("child", json!([{"type": "auto_compaction_start"}]))
+        .await;
+    assert!(!main.release_turn("child", &collected).await);
+    main.feed_events("child", json!([{"type": "auto_compaction_end"}]))
+        .await;
+    for (method, on, off) in [
+        (
+            "setResuming",
+            json!({"resuming": true}),
+            json!({"resuming": false}),
+        ),
+        (
+            "setAwaitingConnection",
+            json!({"awaiting": true}),
+            json!({"awaiting": false}),
+        ),
+        (
+            "setScheduledRetry",
+            json!({"retry": {"at": 1_000, "attempt": 1}}),
+            json!({"retry": null}),
+        ),
+    ] {
+        let mut params = on;
+        params["tab"] = json!("child");
+        main.call(method, params).await;
+        assert!(!main.release_turn("child", &collected).await, "{method}");
+        let mut params = off;
+        params["tab"] = json!("child");
+        main.call(method, params).await;
+    }
+    main.feed_status("child", "restarting", Value::Null).await;
+    assert!(!main.release_turn("child", &collected).await);
+    main.feed_status("child", "ready", Value::Null).await;
+    // A status notice is no question: it never keeps the child.
+    let notice = json!({"type": "extension_ui_request", "id": "index", "method": "setStatus",
+                        "statusKey": "index", "statusText": "Indexed"});
+    main.feed(
+        "child",
+        "extensionUi",
+        json!({"request": notice, "kinds": ask_kinds(false)}),
+    )
+    .await;
+    main.feed(
+        "child",
+        "openAsks",
+        json!({"requests": [notice], "kinds": [ask_kinds(false)]}),
+    )
+    .await;
+    assert_eq!(main.disposed("child"), 0);
+    assert!(main.release_turn("child", &collected).await);
+    assert_eq!(main.disposed("child"), 1);
+}
+
+#[tokio::test]
+async fn an_automatic_close_rejects_a_malformed_fence_and_a_replaced_entry() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("child", 1, None, false).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let collected = main.close_turn(1, "child").await;
+    // A preflight without a fence is never a manual close.
+    assert_eq!(
+        main.call("canReleaseTab", json!({"tab": "child"})).await,
+        false
+    );
+    let with = |key: &str, value: Value| {
+        let mut turn = collected.clone();
+        turn[key] = value;
+        turn
+    };
+    for invalid in [
+        Value::Null,
+        json!({}),
+        with("turn", json!("0")),
+        json!([collected["pool"], collected["entry"], 0]),
+        with("host", Value::Null),
+        with("host", json!(["omp", 0])),
+        with("host", json!({"omp": "omp", "turn": 0, "unknown": true})),
+    ] {
+        assert!(!main.can_release("child", &invalid).await, "{invalid}");
+        assert!(!main.release_turn("child", &invalid).await, "{invalid}");
+    }
+    assert!(main.release_turn("child", &collected).await);
+    main.acquire("child", 1, None, false).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let current = main.close_turn(1, "child").await;
+    assert_eq!(current["pool"], collected["pool"]);
+    assert_eq!(current["turn"], collected["turn"]);
+    assert_ne!(current["entry"], collected["entry"]);
+    assert!(!main.release_turn("child", &collected).await);
+    // An ordinary close still releases a busy child.
+    main.feed_events("child", json!([{"type": "agent_start"}]))
+        .await;
+    assert_eq!(main.call("releaseTab", json!({"tab": "child"})).await, true);
+    assert_eq!(main.disposed("child"), 2);
+}
+
+#[tokio::test]
+async fn an_automatic_close_can_close_a_restored_sleeping_tab_but_never_reuses_its_zero_turn_fence()
+{
+    let mut main = Main::start(opts()).await;
+    let mut snowflake = 0;
+    main.answer = Box::new(move |q, item| {
+        if q == "snowflake" {
+            snowflake += 1;
+            return json!(format!("t{snowflake}"));
+        }
+        // A sidecar sleeps until main starts it (`FakeSidecar`).
+        if q == "spawn" {
+            return json!({"status": "asleep"});
+        }
+        default_answer(q, item)
+    });
+    let layout = json!({
+        "version": 1, "activeIndex": 1,
+        "tabs": [
+            {"cwd": "/a", "kind": "agent", "sessionPath": "/s/a.jsonl"},
+            {"cwd": "/b", "kind": "agent", "sessionPath": "/s/b.jsonl"},
+        ],
+    });
+    main.call("restoreLayout", json!({"win": 1, "layout": layout}))
+        .await;
+    assert_eq!(main.tab_fact(1, "t1", "status").await, "asleep");
+    let restored = main.close_turn(1, "t1").await;
+    assert_eq!(restored["turn"], 0);
+    assert!(main.release_turn("t1", &restored).await);
+    main.feed_status("t2", "ready", Value::Null).await;
+    let before = main.close_turn(1, "t2").await;
+    main.feed_events(
+        "t2",
+        json!([{"type": "agent_start"}, {"type": "agent_end", "isTerminal": false}]),
+    )
+    .await;
+    assert!(!main.release_turn("t2", &before).await);
 }
