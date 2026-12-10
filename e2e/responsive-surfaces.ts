@@ -964,6 +964,9 @@ async function openSettingsUpdates(page: Page, look: Look): Promise<void> {
 	await nav.click();
 }
 
+/** A paired computer's omp line in Settings › Updates & about › CLI tools (its group, never this computer's). */
+const HOST_OMP_LINE = "[data-cli-tools-device]:not([data-cli-tools-device='local']) [data-cli-tools-row='omp']";
+
 /**
  * Settings › Updates & about at the omp row naming the omp its release was tested with (the fake omp runs the minimum
  * omp, older than the tested one): This computer's machine-setup row, or, where the shown tab is on a paired host (the
@@ -973,7 +976,7 @@ async function openSettingsOmpTested(page: Page, look: Look): Promise<void> {
 	await openSettingsUpdates(page, look);
 	const own = page.locator("[data-settings-page] [data-setup-item='omp']");
 	await own.waitFor({ state: "visible", timeout: 30_000 });
-	const host = page.locator("[data-settings-page] #setting-host-omp");
+	const host = page.locator(`[data-settings-page] ${HOST_OMP_LINE}`);
 	await ((await host.count()) > 0 ? host : own).scrollIntoViewIfNeeded();
 }
 
@@ -2665,7 +2668,7 @@ export const SURFACES: readonly Surface[] = [
 		title: "Settings › Updates & about, the omp row (This computer's, or a paired host's) naming the omp its release was tested with",
 		open: openSettingsOmpTested,
 		// DOM order puts a paired host's row first, so the paired computer's view waits for the host's line.
-		ready: "[data-settings-page] #setting-host-omp [data-testid='omp-tested'], [data-settings-page] [data-setup-item='omp'] [data-testid='omp-tested']",
+		ready: `[data-settings-page] ${HOST_OMP_LINE} [data-testid='omp-tested'], [data-settings-page] [data-setup-item='omp'] [data-testid='omp-tested']`,
 		settle: 600,
 		// Parity only, like settings-disk-care: the row reads the computer's machine setup from main.
 		when: () => false,

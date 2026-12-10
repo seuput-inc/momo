@@ -1,26 +1,31 @@
 /**
- * Settings › Updates & about › This computer: one "Keep tools up to date" switch (default on) for omp (the core's
- * `tools/omp`), the tool CLIs and extensions (their rows follow below). omp's own "Update now" and what main
- * last learned from npm sit on omp's machine-setup row (`OmpUpdateNowButton`, `OmpUpdateStatus`): one row for omp,
- * not two. Momo's own update stays manual (the section above).
+ * omp's update (the core's `tools/omp`) in Settings › Updates & about. Its line in CLI tools (`CliToolsSection.tsx`),
+ * one per computer beside the provider CLIs: `LocalOmpToolRow` follows this computer's updater, `HostOmpToolRow` a
+ * paired computer's (`hostOmpUpdate`), and both share `OmpToolRow`. This computer's machine-setup row keeps its own
+ * "Update now" and status (`OmpUpdateNowButton`, `OmpUpdateStatus`). The "Keep tools up to date" switch is in
+ * CLI tools, in this computer's group.
  */
-import { RefreshCw } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
-import { TOOLS_AUTO_UPDATE_PREF } from "../../../shared/desktop-prefs";
+import { RefreshCcw, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { BackendId } from "../../../shared/agent-backends";
+import { backendMeta } from "../../../shared/agent-backends";
 import {
 	type OmpUpdateFailure,
 	type OmpUpdateHold,
 	type OmpUpdateState,
 	VERIFYING_OVERDUE_MS,
 } from "../../../shared/omp-update";
-import { majorOf } from "../../../shared/version";
-import { saveGuiPreference } from "../../lib/display-preferences";
+import type { RpcOmpUpdateResult } from "../../../shared/rpc-types";
+import { isNewer, majorOf } from "../../../shared/version";
+import type { InlineFailure } from "../../lib/error-detail";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useOmpUpdateStore } from "../../stores/omp-update";
-import { IconButton, InlineNotice } from "../common";
-import { SettingsSwitchRow } from "./SettingsLayout";
+import { toast, toastError } from "../../stores/toast";
+import { BackendMark } from "../agent-backends/BackendMark";
+import { Button, IconButton, InlineNotice } from "../common";
 import type { Translate } from "./shared";
+import { ToolLine } from "./ToolLine";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -206,31 +211,217 @@ export function OmpUpdateStatus() {
 	);
 }
 
-export function OmpUpdateRows({ badge }: { badge?: ReactNode } = {}) {
+/** That stock's own background update was on and Momo holds it off while it keeps omp current; nothing otherwise. */
+export function OmpStockAutoTakenNote() {
 	const t = useT();
+	const taken = useOmpUpdateStore(store => store.state?.stockAutoTaken ?? false);
+	if (!taken) return null;
+	return (
+		<p className="py-1 text-sc-xs break-words text-(--sc-text-muted)" data-testid="omp-stock-auto-taken">
+			{t("ompUpdate.stockAutoTaken")}
+		</p>
+	);
+}
+
+const OMP_BACKEND: BackendId = { kind: "omp" };
+
+/** A paired computer's omp as its focused tab's `get_omp_update` just read it (`UpdatesSection` `useHostOmpCheck`). */
+export interface HostOmpCheck {
+	device: string;
+	core?: RpcOmpUpdateResult;
+	error?: InlineFailure;
+	checking: boolean;
+}
+
+/**
+ * omp's line in CLI tools: version, state, then the one action. `state` is what the computer's updater last saw;
+ * `core`, `coreError` and `checking` are a paired computer's fresh check through its tab, which wins over it. An
+ * Update button shows only while a newer omp is known; otherwise the icon runs the same manual pass ("Update now":
+ * a check that installs what it finds). A failed check and a missing omp offer nothing. A held version, an omp
+ * Momo has not verified and the last failure each add their line.
+ */
+export function OmpToolRow({
+	rowId,
+	state,
+	core,
+	coreError,
+	checking = false,
+	onUpdate,
+}: {
+	rowId: string;
+	state: OmpUpdateState | undefined;
+	core?: RpcOmpUpdateResult;
+	coreError?: InlineFailure;
+	checking?: boolean;
+	onUpdate: () => void;
+}) {
+	const t = useT();
+	const name = backendMeta(OMP_BACKEND).displayName;
+	const busy = state !== undefined && state.phase !== "idle";
+	// A host on Momo 0.3.0 keeps a hold after its omp reached that version: read it against the installed omp.
+	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
+	const shown = state && stale ? { ...state, held: null } : state;
+	const missing = core ? core.installed === false : shown?.installed === null;
+	const current = missing ? null : core?.currentVersion || shown?.installed || null;
+	const latest = missing ? null : core?.latestVersion || shown?.held?.version || shown?.latest || null;
+	const updatable =
+		!missing &&
+		(core
+			? core.updateAvailable
+			: Boolean(shown?.held) || (current !== null && latest !== null && isNewer(latest, current)));
+	const isCurrent = core
+		? !core.updateAvailable
+		: current !== null && (shown?.latest == null ? stale : !isNewer(shown.latest, current));
+	const waiting = busy || checking;
+	const phase = coreError
+		? "check_failed"
+		: missing
+			? "missing"
+			: state?.phase === "updating"
+				? "updating"
+				: waiting
+					? "checking"
+					: updatable
+						? "update_available"
+						: state?.failure
+							? "error"
+							: isCurrent
+								? "up_to_date"
+								: "idle";
+	const status =
+		phase === "check_failed"
+			? t("updates.checkFailed")
+			: t(`cliTools.phase.${phase}`, phase === "update_available" ? { latest: latest ?? "" } : undefined);
+	const offersUpdate = phase === "update_available";
+	const action =
+		coreError || missing ? null : offersUpdate ? (
+			<Button
+				data-testid="cli-tools-update-omp"
+				icon={<RefreshCcw />}
+				onClick={onUpdate}
+				size="sm"
+				variant="secondary"
+			>
+				{t("cliTools.updateNow")}
+			</Button>
+		) : (
+			<IconButton
+				data-testid="cli-tools-now-omp"
+				disabled={waiting}
+				icon={<RefreshCw />}
+				label={t("ompUpdate.now")}
+				loading={waiting}
+				onClick={onUpdate}
+				size="sm"
+				variant="secondary"
+			/>
+		);
+	const notes = shown !== undefined && !missing;
+	const testedKind = notes ? ompTestedKind(shown) : "none";
+	return (
+		<ToolLine
+			action={action}
+			extra={testedKind === "tested" && shown && <OmpTestedNote className="min-w-0 truncate" inline state={shown} />}
+			mark={<BackendMark backend={OMP_BACKEND} className="size-4" />}
+			name={name}
+			phase={phase}
+			row="omp"
+			rowId={rowId}
+			status={status}
+			version={current}
+		>
+			{notes && (core ? core.updateAvailable : true) && (
+				<OmpHeldNote actionable={offersUpdate} className="ps-6" state={shown} />
+			)}
+			{testedKind === "unverified" && shown && <OmpTestedNote className="ps-6" state={shown} />}
+			{state && <OmpUpdateFailureNotice state={state} />}
+		</ToolLine>
+	);
+}
+
+/** This computer's omp, as its own updater reports it; nothing where that updater is not reachable or has not answered. */
+export function LocalOmpToolRow() {
 	const state = useOmpUpdateStore(store => store.state);
+	const updateNow = useOmpUpdateStore(store => store.updateNow);
 	useEffect(() => {
 		if (window.omp?.ompUpdate) useOmpUpdateStore.getState().ensureLoaded();
 	}, []);
+	if (!state) return null;
+	return <OmpToolRow onUpdate={() => void updateNow()} rowId="setting-cli-tools-omp" state={state} />;
+}
+
+/**
+ * A paired computer's omp. Its state is that computer's own updater's (`hostOmpUpdate.get`, then its pushes) and the
+ * action only asks that updater to run (`hostOmpUpdate.now`). `check` is the fresh read of the computer Settings
+ * show, when this is it. Nothing while neither has answered (a computer whose Momo predates the updater's state).
+ */
+export function HostOmpToolRow({
+	deviceId,
+	check,
+	onSettled,
+}: {
+	deviceId: string;
+	check?: HostOmpCheck;
+	/** A pass on that computer ended: the caller reads its omp again. */
+	onSettled?: () => void;
+}) {
+	const t = useT();
+	const [state, setState] = useState<OmpUpdateState>();
+	const busy = state !== undefined && state.phase !== "idle";
+	const wasBusy = useRef(false);
+	const updatedToAtStart = useRef<string | null>(null);
+
+	useEffect(() => {
+		setState(undefined);
+		const api = window.omp?.hostOmpUpdate;
+		if (!api) return;
+		let live = true;
+		const unsubscribe = api.onState(update => {
+			if (update.device === deviceId) setState(update.state);
+		});
+		api.get(deviceId).then(
+			next => live && setState(next),
+			() => undefined,
+		);
+		return () => {
+			live = false;
+			unsubscribe();
+		};
+	}, [deviceId]);
+
+	useEffect(() => {
+		if (!state) return;
+		if (busy) {
+			if (!wasBusy.current) updatedToAtStart.current = state.updatedTo;
+			wasBusy.current = true;
+			return;
+		}
+		if (!wasBusy.current) return;
+		wasBusy.current = false;
+		onSettled?.();
+		if (state.failure === null && state.updatedTo !== null && state.updatedTo !== updatedToAtStart.current) {
+			toast({ variant: "success", message: t("updates.core.updated", { version: state.updatedTo }) });
+		}
+	}, [busy, onSettled, state, t]);
+
+	const update = async () => {
+		try {
+			setState(await window.omp.hostOmpUpdate.now(deviceId));
+		} catch (cause) {
+			toastError({ title: t("updates.core.updateFailed"), error: cause });
+		}
+	};
+
+	const mine = check?.device === deviceId ? check : undefined;
+	if (!state && !mine?.core && !mine?.error) return null;
 	return (
-		<>
-			<SettingsSwitchRow
-				badge={badge}
-				checked={state?.enabled ?? true}
-				tipOnly
-				disabled={state === null}
-				id="setting-gui-toolsAutoUpdate"
-				label={t("toolsUpdate.auto")}
-				onCheckedChange={next => void saveGuiPreference(TOOLS_AUTO_UPDATE_PREF, next, () => {})}
-			/>
-			{state?.stockAutoTaken && (
-				<p
-					className="px-3.5 py-1.5 text-sc-md break-words text-(--sc-text-muted)"
-					data-testid="omp-stock-auto-taken"
-				>
-					{t("ompUpdate.stockAutoTaken")}
-				</p>
-			)}
-		</>
+		<OmpToolRow
+			checking={mine?.checking}
+			core={mine?.core}
+			coreError={mine?.error}
+			onUpdate={() => void update()}
+			rowId={`setting-cli-tools-omp-${deviceId}`}
+			state={state}
+		/>
 	);
 }
