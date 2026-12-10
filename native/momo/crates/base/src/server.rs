@@ -350,7 +350,7 @@ fn in_flight(
 }
 
 /// Serves requests from `input`, answering on `output`, until `input` ends. Announces `ready` first. Main's connection
-/// (stdio today) is where `store.saveFailed` and `store.saved` go. What the subsystems close when the input ends is the
+/// (stdio today) is where `diskFull.state` goes (`disk/full.rs`). What the subsystems close when the input ends is the
 /// registry's (`Registry::set_ending`).
 pub async fn serve<R, W>(input: R, output: W, registry: Registry) -> io::Result<()>
 where
@@ -385,7 +385,7 @@ where
     let _ = frames.send(Frame::event("ready", &ready));
     let events = Events::new(&frames);
     match peer {
-        Peer::Main => crate::disk::saves::attach(events),
+        Peer::Main => crate::disk::full::attach(events),
         Peer::Owner => {
             if let Some(attach) = registry.owner {
                 attach(events);
