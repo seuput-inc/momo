@@ -83,11 +83,6 @@ export const RESOURCE_COPIES: [string, string][] = [
 	["LICENSES", "LICENSES"],
 ];
 
-const LEGACY_LICENSE_COPIES: [string, string][] = [
-	["resources/shell-licenses/darwin-arm64/LICENSES.chromium.html", "LICENSES.chromium.html"],
-	["resources/shell-licenses/darwin-arm64/LICENSE.cef.txt", "LICENSE.cef.txt"],
-];
-
 /** The Tauri host's Preview browser, staged by scripts/stage-preview-browser.ts; the host reads `Resources/preview-browser/runtime.json`. */
 export const TAURI_COPIES: [string, string][] = [["resources/preview-browser/darwin-arm64", "preview-browser"]];
 
@@ -167,9 +162,7 @@ export function assembleBundle(
 		path.join(resources, runtime === "tauri" ? "momo-tauri.build.json" : "momo-shell.build.json"),
 	);
 
-	const copies =
-		runtime === "cef" ? [...RESOURCE_COPIES, ...LEGACY_LICENSE_COPIES] : [...RESOURCE_COPIES, ...TAURI_COPIES];
-	for (const [from, to] of copies) {
+	for (const [from, to] of runtime === "cef" ? RESOURCE_COPIES : [...RESOURCE_COPIES, ...TAURI_COPIES]) {
 		const source = path.join(repo, from);
 		if (!fs.existsSync(source))
 			fail(`${source} is missing (see the header of scripts/package-mac.ts for what builds it)`);

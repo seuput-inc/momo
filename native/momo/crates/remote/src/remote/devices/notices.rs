@@ -1,19 +1,24 @@
 //! What a host announces to its devices, checked by the link's client before main acts on it (was `RemoteDevices`'
 //! event branches and `#readSummaries` in `src/main/remote/devices.ts`, with `ModelWaitCountsSchema`,
-//! `VersionedSummariesSchema`, `SummaryDeltaSchema`, `AutopilotNoticeEvent`, `SharedBotsDeltaSchema` and
-//! `ItemsV2Changed`): the sessions waiting on each of its providers (`host.modelWait.changed`), a change of its
-//! sessions' links (`host.sessionLinks.changed`) and of its models.yml (`host.models.changed`), its sidebar projects
-//! (`host.projects.changed`), the sessions it deleted (`host.sessionsDeleted`), an Autopilot run's notice
-//! (`host.autopilotNotice`), a change of its bots on the version a legacy reader holds (`host.bots.changed`) and of its
-//! item feed (`host.bots.itemsV2Changed`), a managed item's check (`host.item.check`, was `ItemChallenge`), its bot's
-//! post in this computer's group (`host.bots.roomPost`, was `BotsRoomPostSchema`), and its sessions' summaries
+//! `VersionedSummariesSchema`, `SummaryDeltaSchema`, `AutopilotNoticeEvent`, `SharedBotsDeltaSchema`,
+//! `ItemsV2Changed`, `PreviewRelayEvent` and `PortTunnelEvent`): the sessions waiting on each of its providers
+//! (`host.modelWait.changed`), a change of its sessions' links (`host.sessionLinks.changed`) and of its models.yml
+//! (`host.models.changed`), its sidebar projects (`host.projects.changed`), the sessions it deleted
+//! (`host.sessionsDeleted`), an Autopilot run's notice (`host.autopilotNotice`), a change of its bots on the version a
+//! legacy reader holds (`host.bots.changed`) and of its item feed (`host.bots.itemsV2Changed`), a managed item's check
+//! (`host.item.check`, was `ItemChallenge`), its bot's post in this computer's group (`host.bots.roomPost`, was
+//! `BotsRoomPostSchema`), its omp updater state (`host.ompUpdate.changed`, matching `OmpUpdateStateSchema`), its
+//! scheduled runs (`host.schedules.changed`), its session list change (`sessions.changed`), a tab's browser relay
+//! frame (`host.previewRelay`), a tab's dev-server port tunnel frame (`host.portTunnel`), and its sessions' summaries
 //! (`host.summaries`, read whole as `sessions.summaries` as the link comes up and whenever a change was made on a
 //! version this computer does not hold). The sessions it deleted while the link was down are asked as the link comes up
 //! (`sessions.deleted`, the answer checked by `deleted_answer`) and told as a `host.sessionsDeleted` push is.
 //! Main hears each as `remote.client.notice {client, kind, data}`, a summary change only when it applies on the copy
 //! main holds, which main builds with the one `applySummaryChange` (`src/shared/session-summary.ts`) the windows use.
-//! The project list is passed on as sent: main checks it with the `SidebarProjectsStateSchema` its own reads of
-//! `host.projects.command` share. The bots' version is the core's bots mirror's (`bots_share.rs`), not the link's.
+//! The project list and schedules state are passed on as sent: main checks them with `SidebarProjectsStateSchema` and
+//! `SchedulesStateSchema` that its own `host.projects.command` and `host.schedules.command` reads share, so those
+//! schemas are not copied. `sessions.changed` is passed on as sent (including null from an older host) for
+//! `HostSessionList.hostChanged`. The bots' version is the core's bots mirror's (`bots_share.rs`), not the link's.
 
 use serde_json::{Map, Value, json};
 
@@ -44,13 +49,23 @@ pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 pub const ITEM_CHECK_EVENT: &str = "host.item.check";
 /// The host's bot posted in this computer's group (`BOTS_ROOM_EVENT`: `{ room, bot, text, id }`).
 pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
+/// The host's session list changed (`SESSIONS_CHANGED_EVENT`: a `DeltaEvent` or null from an older host).
+pub const SESSIONS_CHANGED_EVENT: &str = "sessions.changed";
+/// The host's omp updater state changed (`OMP_UPDATE_EVENT`: `OmpUpdateState`).
+pub const OMP_UPDATE_EVENT: &str = "host.ompUpdate.changed";
+/// The host's scheduled runs changed (`SCHEDULES_EVENT`: `SchedulesState`, checked by main).
+pub const SCHEDULES_EVENT: &str = "host.schedules.changed";
+/// A frame or close from a host tab's browser relay (`PREVIEW_RELAY_EVENT`: `PreviewRelayEvent`).
+pub const PREVIEW_RELAY_EVENT: &str = "host.previewRelay";
+/// Bytes or close from a host tab's dev-server port tunnel (`PORT_TUNNEL_EVENT`: `PortTunnelEvent`).
+pub const PORT_TUNNEL_EVENT: &str = "host.portTunnel";
 /// Which of the given session paths the host deleted (`SESSIONS_DELETED_METHOD`: `{ paths }` → `{ paths }`), at most
 /// `SESSIONS_DELETED_MAX_PATHS` a read.
 pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 10] = [
+pub const NOTICES: [&str; 15] = [
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     MODELS_CHANGED_EVENT,
@@ -61,6 +76,11 @@ pub const NOTICES: [&str; 10] = [
     ITEMS_V2_CHANGED,
     ITEM_CHECK_EVENT,
     BOTS_ROOM_EVENT,
+    SESSIONS_CHANGED_EVENT,
+    OMP_UPDATE_EVENT,
+    SCHEDULES_EVENT,
+    PREVIEW_RELAY_EVENT,
+    PORT_TUNNEL_EVENT,
 ];
 
 /// What main is told of one of the host's plain notices: `(kind, data)`. None: not one of them, or malformed, so main
@@ -77,6 +97,11 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         ITEMS_V2_CHANGED => items_changed(data).then_some(("itemsV2", Value::Null)),
         ITEM_CHECK_EVENT => item_check(data).map(|data| ("itemCheck", data)),
         BOTS_ROOM_EVENT => room_post(data).map(|data| ("botsRoom", data)),
+        SESSIONS_CHANGED_EVENT => Some(("sessionsChanged", data.clone())),
+        OMP_UPDATE_EVENT => omp_update(data).map(|data| ("ompUpdate", data)),
+        SCHEDULES_EVENT => data.is_object().then(|| ("schedules", data.clone())),
+        PREVIEW_RELAY_EVENT => preview_relay(data).map(|data| ("previewRelay", data)),
+        PORT_TUNNEL_EVENT => port_tunnel(data).map(|data| ("portTunnel", data)),
         _ => None,
     }
 }
@@ -155,6 +180,117 @@ fn room_post(data: &Value) -> Option<Value> {
         "text": field("text", 20_000)?,
         "id": field("id", 200)?,
     }))
+}
+
+/// `OmpUpdateState` (`OmpUpdateStateSchema`), only those fields.
+fn omp_update(data: &Value) -> Option<Value> {
+    let obj = data.as_object()?;
+    let nullable_str = |key: &str| {
+        obj.get(key)
+            .filter(|value| value.is_null() || value.is_string())
+    };
+    let enabled = obj.get("enabled")?.as_bool()?;
+    let scheduled = obj.get("scheduled")?.as_bool()?;
+    let phase = obj
+        .get("phase")?
+        .as_str()
+        .filter(|phase| matches!(*phase, "idle" | "checking" | "updating"))?;
+    let installed = nullable_str("installed")?;
+    let latest = nullable_str("latest")?;
+    let checked_at = obj
+        .get("checkedAt")
+        .filter(|value| value.is_null() || value.is_number())?;
+    let updated_to = nullable_str("updatedTo")?;
+    let failure = match obj.get("failure")? {
+        Value::Null => Value::Null,
+        failure => {
+            let reason = failure.get("reason")?.as_str().filter(|reason| {
+                matches!(
+                    *reason,
+                    "check" | "install" | "not-updated" | "unusable" | "cancelled"
+                )
+            })?;
+            let mut out = json!({"reason": reason});
+            if let Some(detail) = failure.get("detail") {
+                out["detail"] = json!(detail.as_str()?);
+            }
+            out
+        }
+    };
+    let mut told = json!({
+        "enabled": enabled,
+        "scheduled": scheduled,
+        "phase": phase,
+        "installed": installed,
+        "latest": latest,
+        "checkedAt": checked_at,
+        "updatedTo": updated_to,
+        "failure": failure,
+    });
+    if let Some(tested) = obj.get("tested") {
+        told["tested"] = json!(tested.as_str()?);
+    }
+    if let Some(verified) = obj.get("verified") {
+        let items = verified.as_array()?;
+        if !items.iter().all(Value::is_string) {
+            return None;
+        }
+        told["verified"] = verified.clone();
+    }
+    match obj.get("held") {
+        None => {}
+        Some(Value::Null) => told["held"] = Value::Null,
+        Some(held) => {
+            let version = held.get("version")?.as_str()?;
+            let reason = held.get("reason")?.as_str().filter(|reason| {
+                matches!(
+                    *reason,
+                    "verifying" | "failed" | "untested" | "untested-major"
+                )
+            })?;
+            let mut out = json!({"version": version, "reason": reason});
+            if let Some(since) = held.get("since") {
+                out["since"] = json!(since.as_str()?);
+            }
+            told["held"] = out;
+        }
+    }
+    if let Some(taken) = obj.get("stockAutoTaken") {
+        told["stockAutoTaken"] = json!(taken.as_bool()?);
+    }
+    Some(told)
+}
+
+/// `{ kind: "message", rtab, data }` or `{ kind: "close", rtab }` (`PreviewRelayEvent`): `rtab` 1 to 128 UTF-16 units;
+/// only those fields.
+fn preview_relay(data: &Value) -> Option<Value> {
+    let kind = data.get("kind")?.as_str()?;
+    let rtab = data.get("rtab").filter(|tab| filled(Some(tab), 128))?;
+    match kind {
+        "message" => {
+            let text = data.get("data")?.as_str()?;
+            Some(json!({"kind": "message", "rtab": rtab, "data": text}))
+        }
+        "close" => Some(json!({"kind": "close", "rtab": rtab})),
+        _ => None,
+    }
+}
+
+/// `{ kind: "data", conn, data }` or `{ kind: "close", conn }` (`PortTunnelEvent`): `conn` a positive safe integer;
+/// only those fields.
+fn port_tunnel(data: &Value) -> Option<Value> {
+    let kind = data.get("kind")?.as_str()?;
+    let conn = data
+        .get("conn")
+        .filter(|n| n.as_f64().is_some_and(|n| n > 0.0 && is_int(n)))?;
+    match kind {
+        "data" => {
+            let text = data.get("data")?.as_str()?;
+            Some(json!({"kind": "data", "conn": conn, "data": text}))
+        }
+        "close" => Some(json!({"kind": "close", "conn": conn})),
+        _ => None,
+    }
 }
 
 /// `len` lowercase hex digits.
@@ -453,7 +589,158 @@ mod tests {
             notice(MODELS_CHANGED_EVENT, &Value::Null),
             Some(("models", Value::Null))
         );
-        assert!(!NOTICES.contains(&"host.schedules.changed"));
+        assert!(!NOTICES.contains(&"host.unknown.event"));
+    }
+
+    #[test]
+    fn checks_sessions_omp_update_schedules_relay_and_port_tunnel_notices() {
+        let delta = json!({"base": "1", "version": "2", "set": [], "remove": []});
+        assert_eq!(
+            notice(SESSIONS_CHANGED_EVENT, &delta),
+            Some(("sessionsChanged", delta))
+        );
+        assert_eq!(
+            notice(SESSIONS_CHANGED_EVENT, &Value::Null),
+            Some(("sessionsChanged", Value::Null))
+        );
+
+        let update = json!({
+            "enabled": true,
+            "scheduled": false,
+            "phase": "idle",
+            "installed": "19.2.0",
+            "latest": "19.3.0",
+            "checkedAt": 1700000000000i64,
+            "updatedTo": null,
+            "failure": {"reason": "check", "detail": "offline", "extra": 1},
+            "tested": "19.2.0",
+            "verified": ["19.2.0"],
+            "held": {"version": "19.3.0", "reason": "verifying", "since": "2026-12-10T00:00:00Z", "x": 2},
+            "stockAutoTaken": true,
+            "unknown": "dropped",
+        });
+        assert_eq!(
+            notice(OMP_UPDATE_EVENT, &update),
+            Some((
+                "ompUpdate",
+                json!({
+                    "enabled": true,
+                    "scheduled": false,
+                    "phase": "idle",
+                    "installed": "19.2.0",
+                    "latest": "19.3.0",
+                    "checkedAt": 1700000000000i64,
+                    "updatedTo": null,
+                    "failure": {"reason": "check", "detail": "offline"},
+                    "tested": "19.2.0",
+                    "verified": ["19.2.0"],
+                    "held": {"version": "19.3.0", "reason": "verifying", "since": "2026-12-10T00:00:00Z"},
+                    "stockAutoTaken": true,
+                })
+            ))
+        );
+        let mut minimal = json!({
+            "enabled": false,
+            "scheduled": false,
+            "phase": "checking",
+            "installed": null,
+            "latest": null,
+            "checkedAt": null,
+            "updatedTo": null,
+            "failure": null,
+            "held": null,
+        });
+        assert_eq!(
+            notice(OMP_UPDATE_EVENT, &minimal),
+            Some(("ompUpdate", minimal.clone()))
+        );
+        minimal.as_object_mut().unwrap().remove("held");
+        assert!(
+            notice(OMP_UPDATE_EVENT, &minimal)
+                .unwrap()
+                .1
+                .get("held")
+                .is_none()
+        );
+        for (key, value) in [
+            ("enabled", json!("yes")),
+            ("phase", json!("downloading")),
+            ("installed", json!(1)),
+            ("checkedAt", json!("now")),
+            ("failure", json!({"reason": "boom"})),
+            ("failure", json!({"reason": "check", "detail": null})),
+            ("tested", json!(null)),
+            ("verified", json!([1])),
+            ("held", json!({"version": "19.3.0", "reason": "unknown"})),
+            (
+                "held",
+                json!({"version": "19.3.0", "reason": "failed", "since": 1}),
+            ),
+            ("stockAutoTaken", json!(null)),
+        ] {
+            let mut bad = update.clone();
+            bad[key] = value;
+            assert_eq!(notice(OMP_UPDATE_EVENT, &bad), None, "{bad}");
+        }
+
+        let schedules = json!({"paused": false, "schedules": [], "runs": [], "nextRuns": {}});
+        assert_eq!(
+            notice(SCHEDULES_EVENT, &schedules),
+            Some(("schedules", schedules))
+        );
+        assert_eq!(notice(SCHEDULES_EVENT, &json!([])), None);
+
+        assert_eq!(
+            notice(
+                PREVIEW_RELAY_EVENT,
+                &json!({"kind": "message", "rtab": "t1", "data": "{}", "extra": 1})
+            ),
+            Some((
+                "previewRelay",
+                json!({"kind": "message", "rtab": "t1", "data": "{}"})
+            ))
+        );
+        assert_eq!(
+            notice(
+                PREVIEW_RELAY_EVENT,
+                &json!({"kind": "close", "rtab": "t1", "extra": 1})
+            ),
+            Some(("previewRelay", json!({"kind": "close", "rtab": "t1"})))
+        );
+        for bad in [
+            json!({"kind": "message", "rtab": "", "data": "x"}),
+            json!({"kind": "message", "rtab": "x".repeat(129), "data": "x"}),
+            json!({"kind": "message", "rtab": "t1"}),
+            json!({"kind": "open", "rtab": "t1"}),
+        ] {
+            assert_eq!(notice(PREVIEW_RELAY_EVENT, &bad), None, "{bad}");
+        }
+
+        assert_eq!(
+            notice(
+                PORT_TUNNEL_EVENT,
+                &json!({"kind": "data", "conn": 7, "data": "YWJj", "extra": 1})
+            ),
+            Some((
+                "portTunnel",
+                json!({"kind": "data", "conn": 7, "data": "YWJj"})
+            ))
+        );
+        assert_eq!(
+            notice(
+                PORT_TUNNEL_EVENT,
+                &json!({"kind": "close", "conn": 7, "extra": 1})
+            ),
+            Some(("portTunnel", json!({"kind": "close", "conn": 7})))
+        );
+        for bad in [
+            json!({"kind": "data", "conn": 0, "data": "x"}),
+            json!({"kind": "data", "conn": 1.5, "data": "x"}),
+            json!({"kind": "data", "conn": 1}),
+            json!({"kind": "open", "conn": 1}),
+        ] {
+            assert_eq!(notice(PORT_TUNNEL_EVENT, &bad), None, "{bad}");
+        }
     }
 
     #[test]

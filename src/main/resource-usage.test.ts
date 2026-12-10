@@ -185,6 +185,7 @@ describe("readResources", () => {
 			momoBytes: 2 * GB,
 			systemBytes: 16 * GB,
 			availableBytes: 6 * GB,
+			cpuCores: null,
 			sessions: 1,
 		};
 		const host = vi.fn(async (_device: string, detail: boolean) => machineResources(usage(), detail));

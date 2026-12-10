@@ -11,6 +11,7 @@ import {
 	extractImageDataUrl,
 	extractImageDataUrls,
 	extractResultImage,
+	formatBytes,
 	formatElapsed,
 	formatPricePerMillion,
 	formatShortClock,
@@ -280,5 +281,16 @@ describe("formatPricePerMillion", () => {
 		expect(formatPricePerMillion(10)).toBe("$10");
 		expect(formatPricePerMillion(100)).toBe("$100");
 		expect(formatPricePerMillion(250)).toBe("$250");
+	});
+});
+
+describe("formatBytes", () => {
+	it("moves to the next unit before a figure reaches four digits", () => {
+		expect(formatBytes(512)).toBe("512 B");
+		expect(formatBytes(1000)).toBe("1.0 KB");
+		expect(formatBytes(999.9 * 1_048_576)).toBe("999.9 MB");
+		expect(formatBytes(1001.6 * 1_048_576)).toBe("1.0 GB");
+		expect(formatBytes(999.97 * 1_048_576)).toBe("1.0 GB");
+		expect(formatBytes(7.3 * 1_073_741_824)).toBe("7.3 GB");
 	});
 });

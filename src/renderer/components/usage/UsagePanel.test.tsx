@@ -364,9 +364,53 @@ describe("the usage popover", () => {
 		expect(detailPanel()).toBeNull();
 	});
 
+	it("shows the core's preferred available sibling ahead of a spent account and one with more headroom", async () => {
+		overview = overviewOf([
+			cliEntry("spent", "Spent", [usageWindow("7d", 1)], { nextAccountId: "routed" }),
+			cliEntry("routed", "Routed", [usageWindow("7d", 0.17)], { nextAccountId: "other" }),
+			cliEntry("other", "Other", [usageWindow("7d", 0.05)], { nextAccountId: "routed" }),
+		]);
+		await openPopover();
+		expect(strip()?.querySelector("[data-usage-chip]")?.textContent).toContain("17%");
+		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("routed");
+	});
+
+	it("skips expired, cooling-down and status-only exhausted accounts but allows a model-specific cap", async () => {
+		overview = overviewOf([
+			cliEntry("expired", "Expired", [usageWindow("7d", 0.01)], { state: { state: "auth_expired" } }),
+			cliEntry("cooling", "Cooling", [usageWindow("7d", 0.02)], { cooldownUntilMs: Date.now() + HOUR }),
+			cliEntry("spent", "Spent", [
+				{ id: "5h", kind: "five_hour", label: "", status: "exhausted" },
+				usageWindow("7d", 0.03),
+			]),
+			cliEntry("available", "Available", [usageWindow("7d", 0.17), usageWindow("7d:fable", 1)]),
+		]);
+		await openPopover();
+		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("available");
+		expect(strip()?.querySelectorAll("[data-usage-attention]")).toHaveLength(1);
+	});
+
+	it("keeps the focused account visible even when it is spent", async () => {
+		overview = overviewOf([
+			cliEntry("available", "Available", [usageWindow("7d", 0.17)]),
+			cliEntry("focused", "Focused", [usageWindow("7d", 1)]),
+		]);
+		await mount(<UsageStrip />, { ...LOCAL_TAB, accountId: "focused" });
+		expect(strip()?.querySelector("[data-usage-chip]")?.getAttribute("data-usage-chip")).toBe("focused");
+	});
+
+	it("falls back to the first entry in display order when every account is spent", async () => {
+		overview = overviewOf([
+			cliEntry("first", "First", [usageWindow("7d", 1)]),
+			cliEntry("second", "Second", [usageWindow("5h", 1)]),
+		]);
+		await openPopover();
+		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("first");
+	});
+
 	it("keeps a provider open when its representative changes and shows accounts with usage turned off", async () => {
 		overview = overviewOf([
-			cliEntry("first", "First", [usageWindow("5h", 0.5)]),
+			cliEntry("first", "First", [usageWindow("5h", 0.1)]),
 			cliEntry("second", "Second", [usageWindow("5h", 0.2)]),
 		]);
 		await openPopover();
