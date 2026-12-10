@@ -32,6 +32,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::agent::BackendId;
+use crate::agent::registry::AdapterRegistry;
 use crate::agentctl::service::host::node_resolve;
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::hub::{Kind, Out, Outcome, params};
@@ -110,9 +111,16 @@ fn scoped(backend: Option<BackendId>) -> Option<BackendId> {
     backend.filter(|backend| *backend != BackendId::Omp)
 }
 
+/// Logical journal references (`momo-journal:<backend>:<id>`) are not filesystem paths and must never
+/// be resolved against the process working directory.
+fn is_logical_ref(path: &str) -> bool {
+    path.starts_with("momo-journal:")
+}
+
 fn key(path: &str, device: Option<&str>) -> String {
     match device {
         Some(device) => format!("{device}\0{path}"),
+        None if is_logical_ref(path) => format!("\0{path}"),
         None => format!("\0{}", node_resolve(path)),
     }
 }
@@ -133,12 +141,28 @@ fn key_of(path: &str, device: Option<&str>, backend: Option<BackendId>) -> Strin
     }
 }
 
+/// Derived `momo-journal:<backend>:<journal_id>` ref for a local backend-scoped native tombstone, if computable.
+fn derived_journal_ref(
+    path: &str,
+    device: Option<&str>,
+    backend: Option<BackendId>,
+) -> Option<String> {
+    if device.is_some() || is_logical_ref(path) {
+        return None;
+    }
+    let backend = scoped(backend)?;
+    let id = AdapterRegistry::journal_id(backend, path)?;
+    Some(crate::sessions::journal_ref(backend, &id))
+}
+
 /// One file's tombstones, oldest first.
 #[derive(Default)]
 struct Store {
     file: Option<PathBuf>,
     order: Vec<String>,
     entries: HashMap<String, Tombstone>,
+    /// Derived `momo-journal:<backend>:<journal_id>` -> tombstone key in `entries` for local native tombstones.
+    journal_refs: HashMap<String, String>,
 }
 
 impl Store {
@@ -180,6 +204,9 @@ impl Store {
             if !store.entries.contains_key(&key) {
                 store.order.push(key.clone());
             }
+            if let Some(jref) = derived_journal_ref(path, device, backend) {
+                store.journal_refs.insert(jref, key.clone());
+            }
             store.entries.insert(
                 key,
                 Tombstone {
@@ -207,6 +234,13 @@ impl Store {
         backend: Option<BackendId>,
     ) -> Option<&Tombstone> {
         if let Some(found) = self.entries.get(&key(path, device)) {
+            return Some(found);
+        }
+        if device.is_none()
+            && is_logical_ref(path)
+            && let Some(entry_key) = self.journal_refs.get(path)
+            && let Some(found) = self.entries.get(entry_key)
+        {
             return Some(found);
         }
         match scoped(backend) {
@@ -237,9 +271,12 @@ impl Store {
         self.order.retain(|known| *known != key);
         self.order.push(key.clone());
         let path = match (device, backend) {
-            (None, None) => node_resolve(path),
+            (None, None) if !is_logical_ref(path) => node_resolve(path),
             _ => path.to_owned(),
         };
+        if let Some(jref) = derived_journal_ref(&path, device, backend) {
+            self.journal_refs.insert(jref, key.clone());
+        }
         self.entries.insert(
             key,
             Tombstone {
@@ -262,7 +299,13 @@ impl Store {
                 break;
             };
             let oldest = self.order.remove(at);
-            self.entries.remove(&oldest);
+            if let Some(removed) = self.entries.remove(&oldest)
+                && let Some(jref) =
+                    derived_journal_ref(&removed.path, removed.device.as_deref(), removed.backend)
+                && self.journal_refs.get(&jref).map(String::as_str) == Some(oldest.as_str())
+            {
+                self.journal_refs.remove(&jref);
+            }
         }
     }
 
@@ -715,5 +758,35 @@ mod tests {
         store.add("/work/a.jsonl", None, 1.0, None);
         store.remove("/work/./a.jsonl", None);
         assert!(store.get("/work/a.jsonl", None).is_none());
+    }
+
+    #[test]
+    fn logical_journal_ref_tombstones_stay_unmangled_and_native_tombstones_block_their_journal_ref()
+    {
+        use crate::agent::ProviderCliKind;
+        use crate::agent::journal::cli_journal_id;
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let file = folder("journal-ref").join("deleted-sessions.json");
+        let mut store = Store::load(Some(file.clone()));
+
+        let direct_ref = crate::sessions::journal_ref(claude, &cli_journal_id(claude, "sess-1"));
+        store.add(&direct_ref, None, 10.0, None);
+        assert!(store.get(&direct_ref, None).is_some());
+        let saved = Store::load(Some(file.clone()));
+        assert!(saved.get(&direct_ref, None).is_some());
+        assert_eq!(saved.list()[0]["path"], json!(direct_ref));
+
+        let pending_id = "momo-pending-deadbeef";
+        let claude_pending_ref =
+            crate::sessions::journal_ref(claude, &cli_journal_id(claude, pending_id));
+        let codex_pending_ref =
+            crate::sessions::journal_ref(codex, &cli_journal_id(codex, pending_id));
+        store.add(pending_id, None, 20.0, Some(claude));
+        assert!(store.get(&claude_pending_ref, None).is_some());
+        assert!(store.get(&codex_pending_ref, None).is_none());
+        let reloaded = Store::load(Some(file));
+        assert!(reloaded.get(&claude_pending_ref, None).is_some());
+        assert!(reloaded.get(&codex_pending_ref, None).is_none());
     }
 }

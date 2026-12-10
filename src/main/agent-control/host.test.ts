@@ -697,9 +697,9 @@ describe("AgentControlRuntime", () => {
 						})}\n`,
 					);
 				}
-				vi.mocked(deps.deleteSession).mockImplementation((id, _device, _guard, target) =>
-					deleteNativeSessionJournal(id, target, root),
-				);
+				vi.mocked(deps.deleteSession).mockImplementation(async (id, _device, _guard, target) => {
+					await deleteNativeSessionJournal(id, target, root);
+				});
 				const result = await runtime.run(win, "main0001", T.stop, {
 					session: "worker01",
 					close: true,
@@ -712,6 +712,70 @@ describe("AgentControlRuntime", () => {
 			}
 		},
 	);
+
+	it("momo_session_stop deletes a Claude Code worker journal even when resumeHandle was not echoed on the tab snapshot", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-worker-delete-synth-"));
+		const dir = path.join(root, "agent-journals");
+		const nativeId = "claude-synth-256";
+		const backend = { kind: "provider_cli", provider: "claude_code" } as const;
+		const { runtime, win, deps } = setup({
+			tabs: [
+				{ tabId: "main0001" },
+				{
+					tabId: "worker01",
+					openedBy: "main0001",
+					backend,
+					sessionPath: nativeId,
+				},
+			],
+		});
+		try {
+			await fs.mkdir(dir);
+			const journalId = cliJournalId("claude_code", nativeId);
+			await fs.writeFile(
+				path.join(dir, `${journalId}.jsonl`),
+				`${JSON.stringify({
+					type: "header",
+					version: 1,
+					createdAtMs: 1,
+					backend,
+					journalId,
+				})}\n`,
+			);
+			vi.mocked(deps.deleteSession).mockImplementation(async (id, _device, _guard, target) => {
+				await deleteNativeSessionJournal(id, target, root);
+			});
+			const result = await runtime.run(win, "main0001", T.stop, {
+				session: "worker01",
+				close: true,
+				delete: true,
+			});
+			expect(result.isError, result.text).toBe(false);
+			expect(await fs.readdir(dir)).toEqual([]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("cleanupBotSession deletes momo-journal refs and live native worker sessions with verified owner metadata", async () => {
+		const backend = { kind: "provider_cli", provider: "claude_code" } as const;
+		const nativeId = "claude-bot-worker-256";
+		const journalRef = `momo-journal:claude_code:${cliJournalId("claude_code", nativeId)}`;
+		const { runtime, deps } = setup({
+			tabs: [{ tabId: "worker01", backend, sessionPath: nativeId }],
+		});
+
+		await runtime.cleanupBotSession(nativeId, undefined, false);
+		expect(deps.stopSessionTurns).toHaveBeenCalledWith(nativeId, undefined, false);
+		expect(deps.deleteSession).toHaveBeenCalledWith(nativeId, undefined, false, {
+			backend,
+			resumeHandle: { backend, nativeId },
+		});
+
+		await runtime.cleanupBotSession(journalRef, undefined, false);
+		expect(deps.stopSessionTurns).toHaveBeenCalledWith(journalRef, undefined, false);
+		expect(deps.deleteSession).toHaveBeenCalledWith(journalRef, undefined, false);
+	});
 
 	it("does not delete a bot worker when stopping its turn fails", async () => {
 		const { runtime, deps } = setup();

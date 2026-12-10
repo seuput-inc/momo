@@ -144,6 +144,7 @@ import {
 	deleteSession,
 	HANDOFF_PART_BYTES,
 	moveSession,
+	notifySessionDeleted,
 	recordSessionDelete,
 	renameSession,
 	sessionDeleteInProgress,
@@ -4729,6 +4730,10 @@ export class LocalHostServices implements HostServices {
 				verifiedOwner?.backend,
 			),
 		);
+		const suffix = `\0${sessionPath}`;
+		for (const key of this.#closedNative.keys()) {
+			if (key.endsWith(suffix)) this.#closedNative.delete(key);
+		}
 		return null;
 	}
 
@@ -4756,13 +4761,20 @@ export class LocalHostServices implements HostServices {
 				const sidecar =
 					owner.hosted?.sidecar ?? (owner.local ? this.#deps.localTabs.sidecarOf?.(owner.local) : undefined);
 				const id = owner.lane.sessionPath;
-				if (!id || !sidecar?.backend || !sidecar.resumeHandle)
+				const backend = sidecar?.backend;
+				const resumeHandle =
+					sidecar?.resumeHandle ??
+					(id && backend && backend.kind !== "omp" && isNativeSessionId(id)
+						? { backend, nativeId: id }
+						: undefined);
+				if (!id || !backend || !resumeHandle)
 					throw codedError("session_running", "Close the active session before deleting its journal.");
-				await remove(id, { backend: sidecar.backend, resumeHandle: sidecar.resumeHandle });
+				await remove(id, { backend, resumeHandle });
 			} else {
 				if (!path.startsWith("momo-journal:") || !this.#deps.sessionIndex.editNativeJournal)
 					throw codedError("session_not_open", "The journal is unavailable.");
 				await this.#deps.sessionIndex.editNativeJournal(path, { op: "delete" });
+				notifySessionDeleted(path, undefined);
 			}
 			this.sessionsChanged();
 		});
