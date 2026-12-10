@@ -130,7 +130,6 @@ import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
-import type { MacPermissions } from "../mac-permissions";
 import type { MachineServices } from "../machine-services";
 import type { ModelWaitTracker } from "../model-wait-count";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
@@ -159,6 +158,7 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "../session-targets";
+import type { MacPermissions } from "../shell-host/shell-calls";
 import type { SidecarSessionIdentity } from "../sidecar";
 import { type SidecarPool, STOP_SESSION_WAIT_MS } from "../sidecar-pool";
 import {

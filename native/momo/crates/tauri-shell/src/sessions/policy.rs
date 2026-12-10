@@ -40,6 +40,30 @@ pub fn storage(partition: &str) -> Result<Storage, String> {
     }
 }
 
+/// The Accept-Language a Preview page sends for the system's languages, best first (`preferred`, the OS's list): each
+/// tag followed by its bare language when that is not listed yet, then English, the way Chromium's own per-locale
+/// defaults read (`de-DE,de,en-US,en`). Empty without a system language, which leaves the browser's default in place.
+/// Main set it on each Preview session (`system-languages.ts`); the shell does at `session.create`.
+pub fn accept_languages(preferred: &[String]) -> String {
+    fn add(list: &mut Vec<String>, tag: &str) {
+        if !tag.is_empty() && !list.iter().any(|entry| entry.eq_ignore_ascii_case(tag)) {
+            list.push(tag.to_string());
+        }
+    }
+    let mut list: Vec<String> = Vec::new();
+    for raw in preferred {
+        let tag = raw.trim().replace('_', "-");
+        add(&mut list, &tag);
+        add(&mut list, tag.split('-').next().unwrap_or(""));
+    }
+    if list.is_empty() {
+        return String::new();
+    }
+    add(&mut list, "en-US");
+    add(&mut list, "en");
+    list.join(",")
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Policy {
     pub user_agent: Option<String>,
@@ -160,7 +184,21 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use super::{Storage, storage};
+    use super::{Storage, accept_languages, storage};
+
+    fn langs(tags: &[&str]) -> String {
+        accept_languages(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn accept_languages_follow_the_system_then_english() {
+        assert_eq!(langs(&["de-DE"]), "de-DE,de,en-US,en");
+        assert_eq!(langs(&["ko-KR", "en-US"]), "ko-KR,ko,en-US,en");
+        assert_eq!(langs(&["zh_Hant_TW"]), "zh-Hant-TW,zh,en-US,en");
+        assert_eq!(langs(&["EN-us", "fr"]), "EN-us,EN,fr");
+        assert_eq!(langs(&[" ", ""]), "");
+        assert_eq!(langs(&[]), "");
+    }
 
     #[test]
     fn partitions_keep_app_aliases_and_persistent_names_distinct() {

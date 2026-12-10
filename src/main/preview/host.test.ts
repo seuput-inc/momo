@@ -205,7 +205,7 @@ vi.mock("./relay-socket", () => ({ CoreRelaySocket: vi.fn() }));
 
 // The factory only builds lookups; the fakes above are used when the host calls them.
 vi.mock("electron", () => ({
-	app: { getPath: () => "/tmp", getPreferredSystemLanguages: () => ["de-DE"] },
+	app: { getPath: () => "/tmp" },
 	dialog: { showOpenDialog: (win: unknown, options: unknown) => electron.openDialog(win, options) },
 	BrowserWindow: { fromWebContents: (sender: FakeContents) => sender.window },
 	session: {
@@ -326,8 +326,8 @@ describe("preview host", () => {
 		register();
 		const first = openWindow();
 		await first.ask({ action: "clearProblems" });
-		// The packaged locales leave Chromium on en-US; pages get the system's languages instead.
-		expect(sessionOf(`preview-${first.win.id}`).userAgent).toEqual(["Mozilla/5.0 Electron", "de-DE,de,en-US,en"]);
+		// The shell sets the system's languages at the session's creation (sessions/policy.rs); main leaves them.
+		expect(sessionOf(`preview-${first.win.id}`).userAgent).toEqual(["Mozilla/5.0 Electron"]);
 		const web = sessionOf(`preview-${first.win.id}`);
 		const visual = sessionOf(`preview-visual-${first.win.id}`);
 		await first.ask({ action: "dispose" });
