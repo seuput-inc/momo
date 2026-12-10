@@ -24,7 +24,6 @@ import { currentStepSignal, SerialChain, trackEffect } from "../../serial-chain"
 import { LocalCommandError } from "../types";
 import { primaryRoot, repoRoot } from "./changes";
 import { coreGit, coreHeld, DEFAULT_TIMEOUT_MS, gitRunner, withRepoLock } from "./exec";
-import { isValidRefName, slugifyName, worktreeSlug } from "./parse";
 import {
 	archiveHookRefusal,
 	prepareWorktree,
@@ -245,16 +244,17 @@ export async function prepareCreatedWorktree(
 
 async function planAndAdd(sessionCwd: string, input: CreateInput) {
 	// The CLI splits an explicit slashless ref into an empty prefix and the exact branch name.
+	// The core checks the name and derives the folder's slug (`git.worktreeName`) before anything else is asked.
 	const bare = input.branchPrefix === "";
-	if (bare && (!isValidRefName(input.name) || input.name.includes("/")))
-		throw new LocalCommandError(`Invalid worktree branch "${input.name}".`, "invalid_name");
-	const slug = bare ? slugifyName(input.name).slice(0, 41) || "task" : worktreeSlug(input.name);
-	if (!slug) {
-		throw new LocalCommandError(
-			`Invalid worktree name "${input.name}" — use 1-41 chars of [a-z0-9-], starting with a letter or digit.`,
-			"invalid_name",
-		);
-	}
+	const { slug } = await coreHeld<{ slug: string }>(
+		"git.worktreeName",
+		{ name: input.name, bare },
+		PLAN_AND_ADD_MS,
+	).catch((error: unknown) => {
+		if (error instanceof CoreError && error.code === "invalid_name")
+			throw new LocalCommandError(error.message, error.code);
+		throw error;
+	});
 	const branchPrefix = bare
 		? ""
 		: input.branchPrefix === undefined

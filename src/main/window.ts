@@ -63,7 +63,7 @@ export class WindowManager {
 		const win = new BrowserWindow({
 			show: false,
 			...(this.launchPresence ? { presence: this.launchPresence } : {}),
-			// The shell injects `window.omp` (out/preload/shell.js) into every window of this session itself.
+			// The shell injects `window.omp` (out/preload/tauri.js) into every window of this session itself.
 			webPreferences: {
 				contextIsolation: true,
 				nodeIntegration: false,

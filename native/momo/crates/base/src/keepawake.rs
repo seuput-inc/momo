@@ -12,6 +12,7 @@
 //! `crate::clock`, so a test moves it.
 
 mod battery;
+mod powercfg;
 
 use crate::relock::Relock;
 use std::collections::HashMap;
@@ -201,6 +202,12 @@ pub fn register(registry: &mut Registry) {
     registry.add("keepAwake.dispose", |call| Box::pin(dispose_call(call)));
     registry.add("keepAwake.windowsBattery", |call| {
         Box::pin(battery::query(call))
+    });
+    registry.add("keepAwake.lidScheme", |call| {
+        Box::pin(powercfg::scheme_call(call))
+    });
+    registry.add("keepAwake.lidAction", |call| {
+        Box::pin(powercfg::action_call(call))
     });
 }
 

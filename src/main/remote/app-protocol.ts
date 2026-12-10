@@ -66,6 +66,9 @@
  *   theme and language), `host.desktop.update {action: "check"|"download"|"install"|"restart-now"|"postpone"}` →
  *   HostDesktopState (install restarts the host; refused with `host_busy` while anything runs there, except
  *   `restart-now` while the host's automatic-install notice shows; `postpone` is that notice's "Later")
+ * - The host's provider CLIs (the core's `agent/cli_manager`): `host.cliTools.get {}` → CliToolsState,
+ *   `host.cliTools.run {action: "install"|"check"|"update", cli?}` → CliToolsState (answers at once; the work runs on
+ *   there and the device reads again for its progress)
  * - omp on the host updates itself (the core's tools/omp): `host.ompUpdate.get {}` → OmpUpdateState,
  *   `host.ompUpdate.now {}` → OmpUpdateState (starts the host's own check and update in the
  *   background and answers at once); the host pushes every state change as the `host.ompUpdate.changed` event
@@ -155,6 +158,7 @@
  */
 import { z } from "zod";
 import { ACCOUNT_ROTATION_MODES, type AccountRotationState } from "../../shared/account-rotation";
+import { CLI_TOOL_IDS, CLI_TOOL_PHASES, type CliToolsState } from "../../shared/cli-tools";
 import type { CreditSpendState } from "../../shared/credit-spend";
 import { codedError, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import type {
@@ -752,19 +756,17 @@ export const KEPT_TABS_METHOD = "tabs.kept";
  * A host tab that outlived its device's connection, still running a turn, settling (background work), waiting on an
  * ask, or held for the host's own connection. `rtab` is the id the device last gave it; `formerRtabs` the ones before
  * (a relaunched device's adoption re-keys it), newest first: the ids an agent of the device may still name it by.
+ * A device's core checks the host's answer down to these fields (`devices/host_call.rs`).
  */
-export const KeptTab = z.object({
-	rtab: z.string().min(1).max(128),
-	formerRtabs: z.array(z.string().min(1).max(128)),
-	sessionPath: z.string().min(1),
-	cwd: z.string(),
-	kind: SessionKind,
-	state: z.enum(["running", "settling", "asking", "waiting"]),
-	title: z.string().optional(),
-});
-export type KeptTab = z.infer<typeof KeptTab>;
-
-export const KeptTabsReply = z.object({ tabs: z.array(z.unknown()) });
+export type KeptTab = {
+	rtab: string;
+	formerRtabs: string[];
+	sessionPath: string;
+	cwd: string;
+	kind: "agent" | "chat";
+	state: "running" | "settling" | "asking" | "waiting";
+	title?: string;
+};
 
 /** Extra wait on top of a command's own timeout, covering the link round trip. */
 export const LINK_SLACK_MS = 5_000;
@@ -907,6 +909,30 @@ export const HostDesktopStateSchema: z.ZodType<HostDesktopState> = z.object({
 	version: z.string(),
 	update: UpdateStatusSchema,
 	appearance: z.object({ themeName: z.string().nullable(), language: z.string().nullable() }),
+});
+
+/** `host.cliTools.*` reply: the host's provider CLIs (`src/shared/cli-tools.ts`). */
+export const CliToolsStateSchema: z.ZodType<CliToolsState> = z.object({
+	autoUpdate: z.boolean(),
+	tools: z.array(
+		z.object({
+			cli: z.enum(CLI_TOOL_IDS),
+			binary: z.string(),
+			phase: z.enum(CLI_TOOL_PHASES),
+			installed: z.boolean(),
+			version: z.string().nullable(),
+			latest: z.string().nullable(),
+			source: z.enum(["managed", "system"]).nullable(),
+			message: z.string().nullable(),
+			error: z.string().nullable(),
+			received: z.number().nullable(),
+			total: z.number().nullable(),
+			activeSessions: z.number(),
+			checkedAt: z.number().nullable(),
+			installable: z.boolean(),
+			downloadPage: z.string(),
+		}),
+	),
 });
 
 /** `host.ompUpdate.*` reply (the `host.ompUpdate.changed` event is checked by the core's `devices/notices.rs`). */

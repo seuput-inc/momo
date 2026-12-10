@@ -36,7 +36,6 @@ import type { OmpRuntime } from "../types";
 import { LocalCommandError } from "../types";
 import { repoRoot } from "./changes";
 import { coreGit, withRepoLock } from "./exec";
-import { isValidRefName } from "./parse";
 
 /** Hooks (pre-commit, commit-msg) and network round trips get longer than a status read. */
 const COMMIT_TIMEOUT_MS = 300_000;
@@ -106,11 +105,6 @@ async function mutate<T>(cwd: string, fn: (root: string) => Promise<T>): Promise
 /** Only the explicit "all" command is the core's null sentinel. */
 function selectedPaths(paths: string[] | "all"): string[] | null {
 	return paths === "all" ? null : Array.isArray(paths) ? paths : [];
-}
-
-function checkRef(name: string): string {
-	if (!isValidRefName(name)) throw new LocalCommandError(`Invalid branch or tag name: ${name}`, "invalid_name");
-	return name;
 }
 
 function checkSha(sha: string): string {
@@ -201,7 +195,6 @@ export async function undoCommit(cwd: string): Promise<void> {
 
 /** Pins the repository's base for the Changes panel's range to `base` (a ref naming a commit); null unpins it. */
 export async function setBase(cwd: string, base: string | null): Promise<void> {
-	if (base !== null) checkRef(base);
 	await mutate(cwd, async root => {
 		await scmGit("git.setBase", { root, base }, 2);
 	});
@@ -280,7 +273,6 @@ export async function operation(cwd: string, action: "continue" | "skip" | "abor
 
 /** `git rebase --autostash <base>`: the Changes panel's "Rebase onto base". */
 export async function rebaseOnto(cwd: string, base: string): Promise<RpcGitRebased> {
-	checkRef(base);
 	return mutate(cwd, root =>
 		scmGit("git.rebaseOnto", { root, base, slowMs: COMMIT_TIMEOUT_MS }, 3, COMMIT_TIMEOUT_MS),
 	);
@@ -308,13 +300,20 @@ export async function branch(
 		force?: boolean;
 	},
 ): Promise<RpcGitMutationResult> {
-	const name = checkRef(input.name);
 	return mutate(cwd, async root => {
-		const base = input.action === "create" && input.base ? checkRef(input.base) : null;
-		const newName = input.action === "rename" ? checkRef(input.newName ?? "") : "";
+		const base = input.action === "create" && input.base ? input.base : null;
+		const newName = input.action === "rename" ? (input.newName ?? "") : "";
 		return scmGit<RpcGitMutationResult>(
 			"git.branch",
-			{ root, action: input.action, name, newName, base, force: input.force === true, slowMs: COMMIT_TIMEOUT_MS },
+			{
+				root,
+				action: input.action,
+				name: input.name,
+				newName,
+				base,
+				force: input.force === true,
+				slowMs: COMMIT_TIMEOUT_MS,
+			},
 			2,
 			COMMIT_TIMEOUT_MS,
 		);
@@ -379,7 +378,7 @@ export async function historyAction(
 				throw new LocalCommandError(`Unknown reset mode: ${mode}`, "invalid_name");
 		}
 		const named = input.action === "branch" || input.action === "tag" || input.action === "delete_tag";
-		const name = named ? checkRef(input.name ?? "") : "";
+		const name = named ? (input.name ?? "") : "";
 		// A move runs nine gits before its rebase.
 		return scmGit<RpcGitMutationResult>(
 			"git.historyAction",
