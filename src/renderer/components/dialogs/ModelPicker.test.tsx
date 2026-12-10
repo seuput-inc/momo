@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { codexPickerSequence, hasCodexProbe } from "../../../main/test-codex-picker";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../../main/test-codex-picker";
 import type { AvailableModelsResult, ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
 import { REMOTE_STATE } from "../../dev-harness/fixture-settings";
 import { PHONE_QUERY } from "../../hooks/shell-queries";
@@ -257,6 +257,9 @@ describe("ModelPicker Recent group", () => {
 });
 
 describe("ModelPicker account availability", () => {
+	// Stock's discovery runs in a Bun process of its own: once, here, not inside a test's own timeout.
+	beforeAll(() => void (hasCodexProbe && codexPickerSequence()), CODEX_PROBE_TIMEOUT);
+
 	it("withholds a failed key even from Recent, then restores its verified models after recovery", async () => {
 		const provider = "anthropic-api-key-2";
 		const fetchedAt = 1_800_000_000_000;

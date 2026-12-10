@@ -7,8 +7,25 @@ import { runStock, stockSource } from "./test-bridge-probe";
 const manager = stockSource("pi-catalog", "model-manager.ts");
 export const hasCodexProbe = !!manager;
 
-/** Run stock's real discovery and cache with synthetic accounts and an in-memory /models responder. */
-export function codexPickerSequence() {
+type CodexPickerSequence = Record<"a" | "firstFailure" | "b" | "limited" | "mixed", ModelInfo[]> & {
+	extraReads: number;
+};
+let ran: CodexPickerSequence | undefined;
+
+/**
+ * Run stock's real discovery and cache with synthetic accounts and an in-memory /models responder. The run is a Bun
+ * process of its own that takes seconds on a loaded CI runner and always gives the same rows, so it runs once per test
+ * file: call it from a `beforeAll` with a long timeout (`CODEX_PROBE_TIMEOUT`) so no test spends its own on it.
+ */
+export function codexPickerSequence(): CodexPickerSequence {
+	ran ??= runSequence();
+	return ran;
+}
+
+/** Long enough for `runStock`'s own 60 s limit. */
+export const CODEX_PROBE_TIMEOUT = 90_000;
+
+function runSequence(): CodexPickerSequence {
 	const file = (pkg: string, subpath: string) => JSON.stringify(stockSource(pkg, subpath));
 	const home = mkdtempSync(join(tmpdir(), "picker-"));
 	const bridge = join(home, "bridge");
@@ -21,7 +38,7 @@ export function codexPickerSequence() {
 		join(bridge, "omp/pi-coding-agent/slash-commands/helpers/logout.ts"),
 		`export {listLogoutAccounts} from ${file("pi-coding-agent", "slash-commands/helpers/logout.ts")}`,
 	);
-	return runStock<Record<"a" | "firstFailure" | "b" | "limited" | "mixed", ModelInfo[]> & { extraReads: number }>(`
+	return runStock<CodexPickerSequence>(`
 		Object.assign(process.env, { HOME: ${JSON.stringify(home)}, PI_CONFIG_DIR: ".", PI_AI_CODEX_CLIENT_VERSION: "1.0.0" });
 		process.env.USERPROFILE = process.env.HOME;
 		delete process.env.OPENAI_CODEX_OAUTH_TOKEN;
