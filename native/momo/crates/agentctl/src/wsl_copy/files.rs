@@ -61,11 +61,25 @@ pub(super) fn lock(path: &Path, writing: bool) -> io::Result<File> {
     Ok(file)
 }
 
+/// A lease a writer just dropped can still read as held for a moment: a process this one spawns meanwhile (from any
+/// thread) holds a copy of every descriptor between its fork and its exec, and a `flock` belongs to the open file, not
+/// to the descriptor (CI run 48432968876: `admit` right after `drop(w)` refused with WouldBlock). A writer that is
+/// really live keeps its lease far longer than this, so it is still refused, only a little later.
+const LEASE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(super) fn lease(path: &Path) -> io::Result<File> {
     regular(path)?;
     let file = OpenOptions::new().read(true).write(true).open(path)?;
-    file.try_lock()?;
-    Ok(file)
+    let deadline = std::time::Instant::now() + LEASE_SETTLE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 pub(super) fn create(path: &Path) -> io::Result<File> {
