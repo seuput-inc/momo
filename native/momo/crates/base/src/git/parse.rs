@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::fs::order::js_trim;
+use crate::fs::order::{is_js_space, js_trim};
 use crate::server::Fault;
 
 fn invalid_path() -> Fault {
@@ -699,9 +699,166 @@ pub fn worktree_paths(list: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A branch or tag name git accepts (`git check-ref-format --branch` rules, checked without spawning git): at most
+/// 200 UTF-16 units, no JavaScript whitespace, control or `~^:?*[\` character, no `..`, `//` or `@{`, no part
+/// starting with `.`, and not `@`, nor starting `-`/`/`, nor ending `/`, `.` or `.lock`.
+pub fn valid_ref_name(name: &str) -> bool {
+    let len = name.encode_utf16().count();
+    let forbidden = |c: char| {
+        is_js_space(c)
+            || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+            || c <= '\u{1f}'
+            || c == '\u{7f}'
+    };
+    len > 0
+        && len <= 200
+        && !name.starts_with('-')
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && name != "@"
+        && !name.chars().any(forbidden)
+        && !name.split('/').any(|part| part.starts_with('.'))
+}
+
+/// `name` when it is a ref name git accepts, else the refusal `invalid_name` a page shows.
+pub(super) fn checked_ref(name: &str) -> Result<&str, Fault> {
+    if valid_ref_name(name) {
+        Ok(name)
+    } else {
+        Err(Fault::new(
+            "invalid_name",
+            format!("Invalid branch or tag name: {name}"),
+        ))
+    }
+}
+
+/// Lowercase, whitespace runs to `-`, everything outside `[a-z0-9-]` dropped, `-` runs collapsed, dashes trimmed.
+pub fn slugify_name(name: &str) -> String {
+    let mut spaced = String::with_capacity(name.len());
+    let mut in_space = false;
+    for c in js_trim(name).to_lowercase().chars() {
+        if is_js_space(c) {
+            if !in_space {
+                spaced.push('-');
+            }
+            in_space = true;
+            continue;
+        }
+        in_space = false;
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
+            spaced.push(c);
+        }
+    }
+    let mut slug = String::with_capacity(spaced.len());
+    for c in spaced.chars() {
+        if c == '-' && slug.ends_with('-') {
+            continue;
+        }
+        slug.push(c);
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+/// The folder slug of a GUI worktree `name` (`bare`: the caller named the exact branch, no prefix), or the
+/// `invalid_name` refusal: a bare name must be a slashless ref and slugs to at most 41 characters (`task` when
+/// nothing is left); any other name may hold only letters, digits, spaces and dashes and must slug to
+/// `^[a-z0-9][a-z0-9-]{0,40}$`.
+pub fn worktree_name(name: &str, bare: bool) -> Result<String, Fault> {
+    if bare {
+        if !valid_ref_name(name) || name.contains('/') {
+            return Err(Fault::new(
+                "invalid_name",
+                format!("Invalid worktree branch \"{name}\"."),
+            ));
+        }
+        let slug: String = slugify_name(name).chars().take(41).collect();
+        return Ok(if slug.is_empty() { "task".into() } else { slug });
+    }
+    let slug = slugify_name(name);
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == ' ' || c == '-';
+    let shaped = slug.len() <= 41
+        && slug
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if name.chars().all(allowed) && shaped {
+        Ok(slug)
+    } else {
+        Err(Fault::new(
+            "invalid_name",
+            format!(
+                "Invalid worktree name \"{name}\" — use 1-41 chars of [a-z0-9-], starting with a letter or digit."
+            ),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_git_ref_names_and_refuses_the_rest() {
+        for name in ["main", "feature/x-1", "v1.2.3", "a.lock/b"] {
+            assert!(valid_ref_name(name), "{name}");
+        }
+        let long = "a".repeat(201);
+        for name in [
+            "", "-x", "/x", "x/", "x.", "a..b", "a//b", "a b", "a\u{a0}b", "a~1", "a^", "a:b",
+            "a?", "a*", "a[b", "a\\b", "a\u{7f}", "x.lock", "a/.b", ".a", "@", "a@{1}", &long,
+        ] {
+            assert!(!valid_ref_name(name), "{name:?}");
+        }
+        assert!(valid_ref_name(&"a".repeat(200)));
+        let refused = checked_ref("a b").unwrap_err();
+        assert_eq!(refused.code, "invalid_name");
+        assert!(
+            refused.message.contains("Invalid branch or tag name: a b"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn slugs_worktree_names_as_main_did() {
+        assert_eq!(slugify_name("  My \t Feature--x__ "), "my-feature-x");
+        assert_eq!(
+            worktree_name("  My Feature  ", false).unwrap(),
+            "my-feature"
+        );
+        assert_eq!(
+            worktree_name(&"a".repeat(41), false).unwrap(),
+            "a".repeat(41)
+        );
+        for name in ["fix_bug", "---", "Ünï", &"a".repeat(42)] {
+            let refused = worktree_name(name, false).unwrap_err();
+            assert_eq!(refused.code, "invalid_name", "{name}");
+            assert!(
+                refused
+                    .message
+                    .contains(&format!("Invalid worktree name \"{name}\" — use 1-41"))
+            );
+        }
+        assert_eq!(worktree_name("Fix_Bug.v2", true).unwrap(), "fixbugv2");
+        assert_eq!(worktree_name("___", true).unwrap(), "task");
+        assert_eq!(
+            worktree_name(&"b".repeat(60), true).unwrap(),
+            "b".repeat(41)
+        );
+        for name in ["a/b", "a b", "-x"] {
+            let refused = worktree_name(name, true).unwrap_err();
+            assert!(
+                refused
+                    .message
+                    .contains(&format!("Invalid worktree branch \"{name}\"."))
+            );
+        }
+    }
 
     #[test]
     fn checks_repository_paths_with_both_separator_conventions_on_every_host() {

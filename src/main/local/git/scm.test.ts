@@ -10,7 +10,6 @@ import { handlers } from "../git";
 import type { LocalCommandContext, OmpRuntime } from "../types";
 import { getGitChanges, getGitCompare, getGitDiff, repoRoot } from "./changes";
 import { coreGit, REPO_LOCK_HOLD_MS, withRepoLock } from "./exec";
-import { isValidRefName } from "./parse";
 import * as scm from "./scm";
 import { gitSync, initRepo, pathExists } from "./test-repos";
 
@@ -434,12 +433,6 @@ describe("a folder that holds several repositories", () => {
 });
 
 describe("parsers", () => {
-	it("accepts git ref names and refuses the rest", () => {
-		for (const name of ["main", "feature/x-1", "v1.2.3"]) expect(isValidRefName(name), name).toBe(true);
-		for (const name of ["", "-x", "a..b", "a b", "a~1", "x.lock", "a/.b", "@", "a@{1}", "a:b"])
-			expect(isValidRefName(name), name).toBe(false);
-	});
-
 	it("reads stock's dry-run output", () => {
 		expect(scm.parseGeneratedMessage("progress\nGenerated commit message:\nfix: x\n")).toBe("fix: x");
 		expect(scm.parseGeneratedMessage("No changes to commit.\n")).toBeNull();
