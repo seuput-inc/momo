@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AutoTitleSettings } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
+import { ipcBackendsEqual } from "../shared/account-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { BridgeHealth } from "./bridge-health";
 import { setControlEndpoint } from "./control-socket/env";
@@ -1070,6 +1071,55 @@ describe("localSidecarFactory", () => {
 		expect(peerOpen(claude)).toMatchObject({ accountId: "acc_claude", backend: claude });
 		// Nothing pinned: the default coordinator's, as every tab a paired computer opens here.
 		expect(peerOpen()).toMatchObject({ accountId: "acc_claude", backend: claude });
+	});
+
+	it("spawns a worker pinned to its pre-flight backend on the pool's model of it, not the account's first cached one", () => {
+		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		const codex = { kind: "provider_cli" as const, provider: "codex" as const };
+		const pick = (backend: IpcAgentBackendId, accountId: string, modelId: string) => ({
+			accountId,
+			backend,
+			modelId,
+			modelSpec: modelId,
+			subProvider: null,
+			env: {},
+		});
+		// The worker pool names only claude-opus-5-5 and gpt-6.2-astra; the codex account's first cached model is
+		// gpt-6.2-sol. Since the pre-flight picked codex, the unpinned pick moved to claude (its memory expired).
+		const pool = [pick(claude, "acc_claude", "claude-opus-5-5"), pick(codex, "acc_codex", "gpt-6.2-astra")];
+		const fromPool = (pinned?: IpcAgentBackendId) =>
+			pinned ? pool.find(entry => ipcBackendsEqual(entry.backend, pinned)) : pool[0];
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "momo-factory-pinned-pool.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			workerSelection: (_route, pinned) => fromPool(pinned),
+			resolveRoleSelection: (role, pinned) => (role === "worker" ? fromPool(pinned) : undefined),
+			defaultCoordinatorSelection: () => pool[0],
+			defaultSelectionFor: backend =>
+				backend.kind === "provider_cli" && backend.provider === "codex"
+					? pick(codex, "acc_codex", "gpt-6.2-sol")
+					: undefined,
+		});
+		create("/w", "agent", true, undefined, false, undefined, "t", "parent", undefined, codex, undefined, {
+			workerRoute: { role: "worker", slot: 0 },
+		});
+		expect(created.at(-1)).toMatchObject({ accountId: "acc_codex", backend: codex, model: "gpt-6.2-astra" });
+		// A pinned worker with no route of its own: the worker role's model of that backend too.
+		create("/w", "agent", true, undefined, false, undefined, "t", "parent", undefined, codex);
+		expect(created.at(-1)).toMatchObject({ accountId: "acc_codex", backend: codex, model: "gpt-6.2-astra" });
 	});
 });
 

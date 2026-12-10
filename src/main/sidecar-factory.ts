@@ -160,8 +160,12 @@ export interface LocalSidecarDeps {
 	 * Resolves orchestration role selections
 	 * from Rust Core's `OrchestrationConfig` for spawned worker/child sessions.
 	 */
-	workerSelection?: (route: WorkerRoute) => LaunchSelection | undefined;
-	resolveRoleSelection?: (role: OrchestrationRoleKey) => LaunchSelection | undefined;
+	workerSelection?: (route: WorkerRoute, pinned?: IpcAgentBackendId) => LaunchSelection | undefined;
+	/**
+	 * A role's selection (`resolveRoleSelection`). With `pinned`, only the role pool's models of that backend count
+	 * (`AccountsCoreBridge.workerSelection`), so a worker pinned to a backend still runs a model its pool configures.
+	 */
+	resolveRoleSelection?: (role: OrchestrationRoleKey, pinned?: IpcAgentBackendId) => LaunchSelection | undefined;
 	/**
 	 * Resolves a restored tab's persisted `accountId` (with optional `model`/`subProvider`) back into
 	 * its backend, model spec, subProvider, and isolated env overrides.
@@ -351,15 +355,18 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			fresh && !handleOwner && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
+			// A pinned worker asks its role pool for a model of the pinned backend (the pre-flight's pick may have
+			// expired or the loads moved since): only when the pool configures none of that backend does it take the
+			// backend's account default (`defaultSelectionFor`, the account's first cached model).
 			if (workerRoute && deps.workerSelection) {
-				const selected = deps.workerSelection(workerRoute);
+				const selected = deps.workerSelection(workerRoute, pinned);
 				if (pinned && (!selected || !ipcBackendsEqual(selected.backend, pinned)))
 					return deps.defaultSelectionFor?.(pinned);
 				return selected;
 			}
 			if (pinned) {
 				const role = isWorkerTab
-					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
+					? (deps.resolveRoleSelection?.("worker", pinned) ?? deps.defaultCoordinatorSelection?.())
 					: deps.defaultCoordinatorSelection?.();
 				return role && ipcBackendsEqual(role.backend, pinned) ? role : deps.defaultSelectionFor?.(pinned);
 			}
