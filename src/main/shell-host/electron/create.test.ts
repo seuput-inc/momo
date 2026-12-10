@@ -345,6 +345,7 @@ describe("the quit hooks the shell calls", () => {
 			},
 			teardown: () => {},
 			settle: async () => 0,
+			forcedExit: () => {},
 		});
 		expect(await hook("before", { asked: { approved: false } })).toBe(true);
 		expect(await hook("before")).toBe(true);
@@ -366,6 +367,7 @@ describe("the quit hooks the shell calls", () => {
 			},
 			teardown: update => order.push(`teardown:${String(update)}`),
 			settle: async () => 1,
+			forcedExit: () => {},
 		});
 		expect(await hook("confirm")).toBe(false);
 		let finalizeAnswered = false;
@@ -438,6 +440,26 @@ describe("the quit hooks the shell calls", () => {
 		await settle();
 		expect(codes).toEqual([1]);
 		expect(exited).toEqual([1]);
+	});
+
+	it.each([false, true])("forced runs main's forced-exit hooks, then exits 0 (hook throws: %s)", async throws => {
+		const order: string[] = [];
+		electron.app.setQuitEffects({
+			asked: () => {},
+			confirm: async () => true,
+			finalize: async () => {},
+			teardown: () => {},
+			settle: async () => 0,
+			forcedExit: () => {
+				order.push("hooks");
+				if (throws) throw new Error("hook failed");
+			},
+		});
+		electron.app.on("quit", (_event, code) => order.push(`quit:${String(code)}`));
+		await hook("forced").catch(() => undefined);
+		await settle();
+		expect(order).toEqual(["hooks", "quit:0"]);
+		expect(exited).toEqual([0]);
 	});
 
 	it("exit() emits quit once with its code, without before-quit or will-quit, then ends the process", async () => {

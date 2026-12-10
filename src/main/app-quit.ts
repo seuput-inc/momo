@@ -8,18 +8,11 @@
  * next launch and the quit asks nothing.
  */
 import { app, BrowserWindow, dialog, type MessageBoxOptions } from "electron";
-import { type BackgroundWork, backgroundWorkSentence } from "./background-work";
+import { type BackgroundWork, backgroundWorkSentence, hasBackgroundWork } from "./background-work";
 import { markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
-import {
-	assessQuitRisk,
-	type QuitRisk,
-	quitNeedsConfirmation,
-	updateRestartConfirmation,
-	type WindowTabFact,
-} from "./quit-guard";
+import { type QuitRisk, quitCheck, type WindowTabFact } from "./quit-guard";
 import { exitReport, type QuitAsk, type QuitAsker, quitAskedReport } from "./quit-log";
-import { QuitWatchdog } from "./quit-watchdog";
 import { writeRuntimeLog } from "./runtime-log";
 import type { RuntimeLogReport } from "./runtime-log-core";
 import type { App as ShellApp } from "./shell-host/electron/app";
@@ -31,28 +24,10 @@ let asking = false;
 let inventory: () => WindowTabFact[] = () => [];
 const forcedExitHooks: Array<() => void> = [];
 
-const quitWatchdog = new QuitWatchdog({
-	setTimer: (fn, ms) => {
-		const timer = setTimeout(fn, ms);
-		timer.unref();
-		return timer;
-	},
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
-	log: report => writeRuntimeLog(report),
-	exit: () => {
-		// `app.exit` skips `will-quit`, so whatever hangs off it (the relaunch swap) runs here first.
-		for (const hook of forcedExitHooks) {
-			try {
-				hook();
-			} catch (err) {
-				console.warn(`[quit] forced-exit hook failed: ${String(err)}`);
-			}
-		}
-		app.exit(0);
-	},
-});
-
-/** Run `hook` right before the watchdog force-exits, for work a `will-quit` handler would have done. */
+/**
+ * Run `hook` right before a committed quit is forced out (the shell's countdown, `quit_chain.rs`), for work a
+ * `will-quit` handler would have done: the forced exit skips `will-quit`.
+ */
 export function onQuitForcedExit(hook: () => void): void {
 	forcedExitHooks.push(hook);
 }
@@ -97,7 +72,7 @@ export function quitApproved(): boolean {
 
 /** What a quit right now would cost. The resource-change restart quotes it. */
 export function quitRisk(): QuitRisk {
-	return assessQuitRisk(inventory());
+	return quitCheck(inventory(), false).risk;
 }
 
 let resumesInterrupted: () => boolean = () => false;
@@ -114,8 +89,8 @@ export function setQuitResumes(resumes: () => boolean): void {
  * or a prompt is already open (⌘Q pressed again must not queue a second modal).
  */
 export async function confirmQuit(): Promise<boolean> {
-	const risk = quitRisk();
-	if (!quitNeedsConfirmation(risk, resumesInterrupted())) return true;
+	const { risk, confirm } = quitCheck(inventory(), resumesInterrupted());
+	if (confirm === null) return true;
 	const language = getMainLanguage();
 	return askOnce({
 		type: "warning",
@@ -141,7 +116,7 @@ export async function confirmUpdateRestart(readWork: () => Promise<BackgroundWor
 	const resumes = resumesInterrupted();
 	if (!resumes) return confirmQuit();
 	const work = await readWork();
-	if (updateRestartConfirmation(quitRisk(), resumes, work) !== "background work") return true;
+	if (quitCheck(inventory(), resumes, hasBackgroundWork(work)).confirm !== "background work") return true;
 	const language = getMainLanguage();
 	const what = backgroundWorkSentence(work, (key, params) => mainT(key, language, params));
 	return askOnce({
@@ -212,8 +187,16 @@ export function installQuitGuard(
 			markMainStep(update ? "update" : "quit", update ? "installer started: teardown" : "teardown");
 			teardown();
 			if (update) markMainStep("update", "teardown-done: closing windows for the installer");
-			// The quit is committed: nothing may keep the process alive past the deadline.
-			quitWatchdog.arm(update ? "update" : "quit");
+		},
+		forcedExit() {
+			// The shell wrote the forced line; the shim calls `app.exit(0)` after this.
+			for (const hook of forcedExitHooks) {
+				try {
+					hook();
+				} catch (err) {
+					console.warn(`[quit] forced-exit hook failed: ${String(err)}`);
+				}
+			}
 		},
 		async settle() {
 			markMainStep("quit", "will-quit: waiting for omps, schedules and core");
