@@ -2686,6 +2686,10 @@ impl AgentControl {
                 {
                     self.rename_bot(&bot, &name).await?;
                 }
+                // The owner's Set as home chat (a chat the bot already lists).
+                if let Some(home) = text("home").filter(|home| !home.is_empty()) {
+                    self.set_home_chat(&bot.id, &home).await?;
+                }
                 let bot = self.bot_named(&id)?;
                 let reach = request.get("reach").and_then(Value::as_array).map(|list| {
                     list.iter()

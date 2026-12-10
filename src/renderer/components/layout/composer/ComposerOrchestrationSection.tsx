@@ -5,7 +5,7 @@
  * reads the accounts and roles only then.
  */
 import { ArrowUpRight, Workflow } from "lucide-react";
-import { useEffect } from "react";
+import { Fragment, useEffect } from "react";
 import { useT } from "../../../lib/i18n";
 import { showSettingsOf } from "../../../lib/settings-device";
 import { useFocusedHost } from "../../../stores/remote";
@@ -79,13 +79,15 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 				) : !accounts.loaded || !roles.loaded ? (
 					<SkeletonRows label={t("orchestration.loading")} widths={[64, 52]} />
 				) : accounts.accounts.some(account => account.enabled) ? (
-					<div className="flex flex-col gap-1">
+					// One label column as wide as the longest role, so every role's model starts on the same left edge.
+					<div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1">
 						{ASSIGNABLE_ROLES.map(role => (
-							<div key={role} className="flex items-start justify-between gap-2">
-								<span className="flex min-h-(--sc-button-sm) shrink-0 items-center text-sc-xs text-(--sc-text-muted)">
+							<Fragment key={role}>
+								<span className="flex min-h-(--sc-button-sm) items-center text-sc-xs text-(--sc-text-muted)">
 									{t(`orchestration.role.${role}.title`)}
 								</span>
 								<RoleModelPool
+									align="start"
 									accounts={accounts.accounts}
 									config={roles.config}
 									role={role}
@@ -93,7 +95,7 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 									disabled={roles.saving}
 									onChange={models => void roles.setRole(role, models)}
 								/>
-							</div>
+							</Fragment>
 						))}
 					</div>
 				) : (
