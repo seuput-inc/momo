@@ -4952,53 +4952,26 @@ describe("SidecarPool and a lost core", () => {
 		expect(pool.sessionOwner(sessionPath)).toBeNull();
 	});
 
-	it("seeds the next core with the tabs main holds, and its windows keep their tabs", () => {
-		const { pool } = fakePool();
+	it("seeds the next core with the tabs main holds (`#reseed`)", () => {
+		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		const pool = new SidecarPool(
+			cwd => Object.assign(new FakeSidecar(cwd), { backend: claude }) as unknown as SidecarLike,
+		);
 		const fw = fakeWindow(1);
 		pool.acquire("/a", fw.win, "tab-a", "/s/a.jsonl");
 		pool.acquire("/b", fw.win, "tab-b");
-		expect(pool.sessionOwner("/s/a.jsonl")?.tabId).toBe("tab-a");
+		pool.setTabOpener("tab-b", "tab-a");
 		// The core is killed as a hub call past its deadline kills it: every instance it ran is gone.
 		core().abandon("a test ends the core");
-		expect(pool.size).toBe(2);
-		expect(pool.tabsForWindow(fw.win).map(tab => [tab.tabId, tab.active === true])).toEqual([
-			["tab-a", true],
-			["tab-b", false],
-		]);
-		expect(pool.sidecarForTab(fw.win, "tab-b")).not.toBeNull();
-		// The session file the tab was acquired on still names it.
-		expect(pool.sessionOwner("/s/a.jsonl")?.tabId).toBe("tab-a");
-		expect(pool.releaseTab("tab-b")).toBe(true);
-		expect(pool.size).toBe(1);
-	});
-
-	it("keeps who opened each tab through a lost core, for the devices' list and the next layout", () => {
-		const { pool } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-boss", "/sessions/boss.jsonl");
-		pool.acquire("/wt/x", fw.win, "tab-child", "/sessions/child.jsonl");
-		pool.setTabOpener("tab-child", "tab-boss");
-		// Restored from a layout: only the opener's file is known.
-		pool.restoreLayout(fakeWindow(2).win, {
-			version: 1,
-			activeIndex: 0,
-			tabs: [{ cwd: "/wt/y", kind: "agent", sessionPath: "/sessions/old.jsonl", openedBy: "/sessions/boss.jsonl" }],
-		});
-		const openers = [
-			["/sessions/child.jsonl", "/sessions/boss.jsonl"],
-			["/sessions/old.jsonl", "/sessions/boss.jsonl"],
-		];
-		expect([...pool.sessionOpeners()]).toEqual(openers);
-
-		core().abandon("a test ends the core");
-		expect([...pool.sessionOpeners()]).toEqual(openers);
-		expect(pool.tabsForWindow(fw.win).find(tab => tab.tabId === "tab-child")).toMatchObject({
-			openedBy: "tab-boss",
-			openedBySession: "/sessions/boss.jsonl",
-		});
-		expect(pool.tabLayoutForWindow(fw.win)?.tabs.map(tab => tab.openedBy)).toEqual([
-			undefined,
-			"/sessions/boss.jsonl",
+		const calls = vi.spyOn(hub(), "call");
+		// The next call opens a new core and seeds it; what that core does with the seed is `pool/tests.rs`
+		// (`a_new_core_is_seeded_with_the_tabs_main_holds`).
+		expect(pool.tabsForWindow(fw.win).map(tab => tab.tabId)).toEqual(["tab-a", "tab-b"]);
+		const seed = calls.mock.calls.find(([, method]) => method === "seed")?.[2] as { tabs: object[] } | undefined;
+		calls.mockRestore();
+		expect(seed?.tabs).toEqual([
+			expect.objectContaining({ tab: "tab-a", win: 1, backend: claude, sessionFile: "/s/a.jsonl", full: [1] }),
+			expect.objectContaining({ tab: "tab-b", openedBy: "tab-a", openedBySession: "/s/a.jsonl" }),
 		]);
 	});
 
@@ -5057,28 +5030,6 @@ describe("SidecarPool and a lost core", () => {
 			listed?.resumeHandle,
 		);
 		expect(spawned.at(-1)).toEqual({ fresh: false, backend: agy, resumeHandle: pending });
-	});
-
-	it("preserves each tab's active CLI backend across core reseed so re-selecting it is a no-op", () => {
-		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
-		const switchSpy = vi.fn();
-		const pool = new SidecarPool(cwd => {
-			const sc = Object.assign(new FakeSidecar(cwd), {
-				backend: claude,
-				switchBackend: switchSpy,
-			});
-			return sc as unknown as SidecarLike;
-		});
-		const fw = fakeWindow(1);
-		pool.acquire("/repo", fw.win, "tab-cli");
-		expect(pool.tabsForWindow(fw.win)[0]?.backend).toEqual(claude);
-
-		core().abandon("a test ends the core to trigger reseed");
-
-		expect(pool.tabsForWindow(fw.win)[0]?.backend).toEqual(claude);
-		// R11 P2-9: a no-op says so ("unchanged"), so main neither commits nor stages anything.
-		expect(pool.setTabBackend(fw.win, "tab-cli", claude)).toBe("unchanged");
-		expect(switchSpy).not.toHaveBeenCalled();
 	});
 });
 
