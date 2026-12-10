@@ -1,8 +1,8 @@
-/** Main's clients of the core's sibling-file writer and its cancellable disk-full and rename retries. */
+/** Main's clients of the core's sibling-file writer and its cancellable disk-full and rename retries. A write that
+ * waits for space is listed and told by the core (`crates/base/src/disk/full.rs`). */
 import { hub, sharedInstance } from "./core/hub";
 import { CoreError, core } from "./core/process";
 import { openAgain } from "./core/reopen";
-import { diskFull } from "./disk-full";
 
 export interface AtomicWriteOptions {
 	mode?: number;
@@ -61,7 +61,6 @@ export function writeFileAtomicDeferred(
 		if (!request) return;
 		request = undefined;
 		close();
-		diskFull.clear(file);
 		if (error !== undefined) onFailure?.(error);
 	};
 
@@ -79,8 +78,8 @@ export function writeFileAtomicDeferred(
 						throw new Error("Atomic file writes ask no questions");
 					},
 					item: item => {
-						if (item.k === "full") diskFull.report(file);
-						else if (item.k === "saved") finish();
+						// A full disk is the core's to list and tell (crates/base/src/disk/full.rs).
+						if (item.k === "saved") finish();
 						else if (item.k === "failure") finish(new CoreError(String(item.code), String(item.message)));
 					},
 					lost: error => {

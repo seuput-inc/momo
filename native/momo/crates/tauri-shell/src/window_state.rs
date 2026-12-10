@@ -2,8 +2,8 @@
 //! The shape is the Node app's electron-store file (`{"windowState": {x, y, width, height, isMaximized}}`, other keys
 //! kept), so a file either app wrote opens in the other. It is read once; from then on the copy here is what new windows
 //! start from. Each save goes to the core (`disk.writeKept`), whose stores' `write_kept` keeps the content on a full disk,
-//! tries again on its 5 s doubling to a minute and tells main's one disk-full notice (`store.saveFailed`/`store.saved`
-//! on main's own core connection), so the shell never tells Node of it. Without a running core the file is written
+//! tries again on its 5 s doubling to a minute and holds it in the core's disk-full list
+//! (`base/src/disk/full.rs`, told on main's own core connection), so the shell never tells Node of it. Without a running core the file is written
 //! here.
 
 use serde::Serialize;
@@ -192,7 +192,7 @@ enum Delivered {
 }
 
 /// One save. The core writes it through its stores' `write_kept`, so a full disk keeps the content, tries again and
-/// tells main's one disk-full notice (`store.saveFailed`/`store.saved` on main's connection, `core-saves.ts`) as for
+/// holds it in the core's disk-full list (`base/src/disk/full.rs`) as for
 /// any of its own stores. Without a running core it is written here, once.
 fn deliver(
     file: &Path,

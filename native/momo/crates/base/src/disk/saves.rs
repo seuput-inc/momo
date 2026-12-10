@@ -1,8 +1,8 @@
 //! A store's save that finds the disk or its quota full: the file keeps its old bytes (`write_atomic_if` removes its
 //! temp file), the caller still gets the error and keeps its state in memory, and the same content is tried again
-//! here on a backoff until it lands or a newer save of that file replaces it. Main hears of it as
-//! `store.saveFailed {file}` once per file and `store.saved {file}` when the file is no longer waiting for space, and
-//! tells the person once (`src/main/disk-full.ts`, `core-saves.ts`). Main's deferred writer uses the same waits in `deferred.rs`.
+//! here on a backoff until it lands or a newer save of that file replaces it. While it waits the file is held in the
+//! one disk-full list (`full.rs`), which tells main and the person. Main's deferred writer uses the same waits in
+//! `deferred.rs`.
 //!
 //! Each file's writes and retries take that file's turn, so a retry never lands older content over a newer save. The
 //! bookkeeping lock is never held across a write: `waiting_content` runs on the hub thread (every prefs read), so one
@@ -15,10 +15,10 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::json;
 
+use super::full::{self, Hold, Watch};
 use super::tree::write_atomic_if;
-use crate::server::{Events, Fault, Registry, Reply};
+use crate::server::{Fault, Registry, Reply};
 
 /// Waits between tries while the disk stays full; the last one repeats.
 pub(super) const RETRY_MS: [u64; 5] = [5_000, 10_000, 20_000, 40_000, 60_000];
@@ -34,28 +34,18 @@ struct Kept {
     bytes: Vec<u8>,
     mode: Option<u32>,
     dir_mode: u32,
+    /// The file's place in the disk-full list, let go with what it kept.
+    _hold: Hold,
 }
 
 struct State {
     /// The files waiting for space, with what each should hold.
     kept: HashMap<PathBuf, Kept>,
-    events: Option<Events>,
-}
-
-fn announce(events: &Events, event: &str, file: &Path) {
-    events.send(event, &json!({"file": file.to_string_lossy()}));
-}
-
-impl State {
-    fn tell(&self, event: &str, file: &Path) {
-        if let Some(events) = &self.events {
-            announce(events, event, file);
-        }
-    }
 }
 
 pub struct Saves {
     state: Mutex<State>,
+    watch: &'static Watch,
     /// One turn per file: its write and its retries run one at a time.
     turns: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     writer: Box<Writer>,
@@ -63,12 +53,12 @@ pub struct Saves {
 }
 
 impl Saves {
-    fn new(writer: Box<Writer>, delays: Vec<u64>) -> Saves {
+    fn new(writer: Box<Writer>, delays: Vec<u64>, watch: &'static Watch) -> Saves {
         Saves {
             state: Mutex::new(State {
                 kept: HashMap::new(),
-                events: None,
             }),
+            watch,
             turns: Mutex::new(HashMap::new()),
             writer,
             delays,
@@ -90,15 +80,6 @@ impl Saves {
         Duration::from_millis(ms)
     }
 
-    /// Main is listening: every file already waiting is told again, so a failure from before is not lost.
-    pub fn attach(&self, events: Events) {
-        let mut state = self.lock();
-        for file in state.kept.keys() {
-            announce(&events, "store.saveFailed", file);
-        }
-        state.events = Some(events);
-    }
-
     /// Writes `bytes` to `file`. A full disk is still returned as the error, and the content is kept and tried again;
     /// any other result means the file no longer waits for space (a newer save replaced what was kept).
     pub fn write(
@@ -113,17 +94,25 @@ impl Saves {
         let result = (self.writer)(file, bytes, mode, dir_mode);
         let mut state = self.lock();
         if matches!(&result, Err(fault) if disk_full(fault)) {
-            let kept = Kept {
-                bytes: bytes.to_vec(),
-                mode,
-                dir_mode,
-            };
-            if state.kept.insert(file.to_path_buf(), kept).is_none() {
-                state.tell("store.saveFailed", file);
-                self.retry(file);
+            match state.kept.get_mut(file) {
+                Some(kept) => {
+                    kept.bytes = bytes.to_vec();
+                    kept.mode = mode;
+                    kept.dir_mode = dir_mode;
+                }
+                None => {
+                    let kept = Kept {
+                        bytes: bytes.to_vec(),
+                        mode,
+                        dir_mode,
+                        _hold: self.watch.hold(file),
+                    };
+                    state.kept.insert(file.to_path_buf(), kept);
+                    self.retry(file);
+                }
             }
-        } else if state.kept.remove(file).is_some() {
-            state.tell("store.saved", file);
+        } else {
+            state.kept.remove(file);
         }
         result
     }
@@ -136,10 +125,7 @@ impl Saves {
         if !(self.writer)(file, bytes, Some(mode), 0o777)? {
             return Err(Fault::new("not_saved", "The file was not replaced."));
         }
-        let mut state = self.lock();
-        if state.kept.remove(file).is_some() {
-            state.tell("store.saved", file);
-        }
+        self.lock().kept.remove(file);
         Ok(())
     }
 
@@ -168,7 +154,7 @@ impl Saves {
 
     #[cfg(test)]
     pub fn manual(writer: Box<Writer>) -> Arc<Self> {
-        Arc::new(Self::new(writer, Vec::new()))
+        Arc::new(Self::new(writer, Vec::new(), full::test_watch()))
     }
 
     pub fn retry_once(&self, file: &Path) -> bool {
@@ -187,13 +173,11 @@ impl Saves {
         if matches!(&result, Err(fault) if disk_full(fault)) {
             return false;
         }
-        let mut state = self.lock();
-        let kept = state
+        let kept = self
+            .lock()
             .kept
             .remove(file)
             .expect("kept under this file's turn");
-        state.tell("store.saved", file);
-        drop(state);
         // `saved_after_retry` takes the visuals catalog's lock, whose holder may be waiting for this file's turn.
         drop(held);
         match result {
@@ -213,12 +197,7 @@ impl Saves {
     fn remove(&self, file: &Path) -> std::io::Result<()> {
         let turn = self.turn(file);
         let _turn = turn.relock();
-        {
-            let mut state = self.lock();
-            if state.kept.remove(file).is_some() {
-                state.tell("store.saved", file);
-            }
-        }
+        self.lock().kept.remove(file);
         match std::fs::remove_file(file) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             other => other,
@@ -232,6 +211,7 @@ pub static SAVES: LazyLock<Arc<Saves>> = LazyLock::new(|| {
             write_atomic_if(file, bytes, mode, dir_mode, &|| true)
         }),
         RETRY_MS.to_vec(),
+        &full::WATCH,
     ))
 });
 
@@ -263,6 +243,7 @@ pub fn set_waiting_for_test(file: &Path, bytes: Option<&[u8]>) {
                     bytes: bytes.to_vec(),
                     mode: Some(0o600),
                     dir_mode: 0o700,
+                    _hold: full::WATCH.hold(file),
                 },
             );
         }
@@ -275,11 +256,6 @@ pub fn set_waiting_for_test(file: &Path, bytes: Option<&[u8]>) {
 /// Removes a file `write_kept` writes, with any content still waiting for space (`Saves::remove`).
 pub fn remove_kept(file: &Path) -> std::io::Result<()> {
     SAVES.remove(file)
-}
-
-/// Where `store.saveFailed` and `store.saved` go: the connection main speaks on.
-pub fn attach(events: Events) {
-    SAVES.attach(events);
 }
 
 #[derive(Deserialize)]
@@ -319,11 +295,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
-    use serde_json::Value;
-    use tokio::sync::mpsc::UnboundedReceiver;
-
     use super::*;
-    use crate::wire::Frame;
 
     fn temp(name: &str) -> PathBuf {
         let dir =
@@ -352,16 +324,10 @@ mod tests {
         })
     }
 
-    fn heard(frames: &mut UnboundedReceiver<Frame>) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        while let Ok(frame) = frames.try_recv() {
-            let value: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            out.push((
-                value["event"].as_str().unwrap().to_string(),
-                value["data"]["file"].as_str().unwrap().to_string(),
-            ));
-        }
-        out
+    /// A store's saves with a disk-full list of their own, which the test reads.
+    fn saves(writer: Box<Writer>, delays: Vec<u64>) -> (Arc<Saves>, &'static Watch) {
+        let watch = full::test_watch();
+        (Arc::new(Saves::new(writer, delays, watch)), watch)
     }
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -378,19 +344,13 @@ mod tests {
         let file = dir.join("state.json");
         fs::write(&file, "old").unwrap();
         let full = Arc::new(AtomicBool::new(true));
-        let saves = Arc::new(Saves::new(disk(&full, None), vec![10]));
-        let (events, _keep, mut frames) = Events::capture();
-        saves.attach(events);
+        let (saves, watch) = saves(disk(&full, None), vec![10]);
 
         let first = saves.write(&file, b"new", Some(0o600), 0o700);
         assert!(first.unwrap_err().message.starts_with("ENOSPC:"));
         assert!(saves.write(&file, b"newer", Some(0o600), 0o700).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
-        let name = file.to_string_lossy().to_string();
-        assert_eq!(
-            heard(&mut frames),
-            vec![("store.saveFailed".to_string(), name.clone())]
-        );
+        assert_eq!(watch.names(), ["state.json"]);
 
         full.store(false, Ordering::SeqCst);
         until("the newest content is saved", || {
@@ -399,7 +359,7 @@ mod tests {
         until("the file is told as saved", || {
             !saves.lock().kept.contains_key(&file)
         });
-        assert_eq!(heard(&mut frames), vec![("store.saved".to_string(), name)]);
+        assert!(watch.names().is_empty());
         assert!(fs::read_dir(&dir).unwrap().count() == 1, "no temp file");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -439,22 +399,17 @@ mod tests {
         let dir = temp("newer");
         let file = dir.join("state.json");
         let full = Arc::new(AtomicBool::new(true));
-        let saves = Arc::new(Saves::new(disk(&full, None), vec![20]));
-        let (events, _keep, mut frames) = Events::capture();
-        saves.attach(events);
+        let (saves, watch) = saves(disk(&full, None), vec![20]);
 
         assert!(saves.write(&file, b"older", None, 0o700).is_err());
+        assert_eq!(watch.names(), ["state.json"]);
         full.store(false, Ordering::SeqCst);
         assert!(saves.write(&file, b"newer", None, 0o700).unwrap());
         assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
 
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
-        let events: Vec<String> = heard(&mut frames)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(events, ["store.saveFailed", "store.saved"]);
+        assert!(watch.names().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -463,34 +418,14 @@ mod tests {
         let dir = temp("other");
         let file = dir.join("state.json");
         let full = Arc::new(AtomicBool::new(false));
-        let saves = Arc::new(Saves::new(
+        let (saves, watch) = saves(
             disk(&full, Some("EACCES: permission denied, open 'x'")),
             vec![10],
-        ));
-        let (events, _keep, mut frames) = Events::capture();
-        saves.attach(events);
-
-        assert!(saves.write(&file, b"x", None, 0o700).is_err());
-        assert!(heard(&mut frames).is_empty());
-        assert!(saves.lock().kept.is_empty());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_file_that_failed_before_main_listened_is_told_when_it_does() {
-        let dir = temp("attach");
-        let file = dir.join("state.json");
-        let full = Arc::new(AtomicBool::new(true));
-        let saves = Arc::new(Saves::new(disk(&full, None), vec![60_000]));
-        assert!(saves.write(&file, b"x", None, 0o700).is_err());
-
-        let (events, _keep, mut frames) = Events::capture();
-        saves.attach(events);
-        let name = file.to_string_lossy().to_string();
-        assert_eq!(
-            heard(&mut frames),
-            vec![("store.saveFailed".to_string(), name)]
         );
+
+        assert!(saves.write(&file, b"x", None, 0o700).is_err());
+        assert!(watch.names().is_empty());
+        assert!(saves.lock().kept.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -500,10 +435,11 @@ mod tests {
         let file = dir.join("history.json");
         fs::write(&file, "old").unwrap();
         let full = Arc::new(AtomicBool::new(true));
-        let saves = Arc::new(Saves::new(disk(&full, None), vec![10]));
+        let (saves, watch) = saves(disk(&full, None), vec![10]);
 
         assert!(saves.write(&file, b"secret", Some(0o600), 0o700).is_err());
         saves.remove(&file).unwrap();
+        assert!(watch.names().is_empty());
         assert!(!file.exists());
         saves.remove(&file).unwrap();
         full.store(false, Ordering::SeqCst);
