@@ -1941,6 +1941,20 @@ describe("workflows", () => {
 		const tauriShellText = actions.find(entry => entry.name === "actions/tauri-shell")?.text ?? "";
 		expect(tauriShellText).toContain("bun scripts/build-tauri.ts --source-sha256");
 		expect(tauriShellText).not.toContain("hashFiles(");
+		// `cargo clean -p` fails the whole build on a package the shell no longer depends on (v0.13.3, momo-sysproxy
+		// after #223): every package it names is one of tauri-shell's path dependencies.
+		const cleaned = [
+			...(tauriShellText.match(/cargo clean((?: -p [\w-]+)+)/)?.[1] ?? "").matchAll(/-p ([\w-]+)/g),
+		].map(match => match[1]);
+		expect(cleaned.length).toBeGreaterThan(0);
+		const tauriShellToml = fs.readFileSync(
+			path.join(PACKAGE_ROOT, "native/momo/crates/tauri-shell/Cargo.toml"),
+			"utf8",
+		);
+		const pathPackages = [...tauriShellToml.matchAll(/^([\w-]+)\s*=\s*\{([^}\n]*\bpath\s*=[^}\n]*)\}/gm)].map(
+			match => match[2].match(/\bpackage\s*=\s*"([\w-]+)"/)?.[1] ?? match[1],
+		);
+		for (const name of cleaned) expect(pathPackages, name).toContain(name);
 
 		// release.yml splits Linux, Windows (including 2-shard unit) and macOS arm64 native checks across parallel
 		// legs, keeps Wave-1 macOS jobs <= 8, centralizes `momo-bin` in one producer per OS (`bins-linux`, `bins-mac`,

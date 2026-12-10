@@ -370,7 +370,9 @@ beforeEach(() => {
 afterEach(async () => {
 	await realCoreTimers();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+	// A store write the test did not await can still be landing in a side's directory (ENOTEMPTY on Linux and Windows
+	// in release run 48432968876): retry until it settles rather than fail the test that just passed.
+	for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("first contact, gated by Tailscale", () => {
