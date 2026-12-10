@@ -25,7 +25,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `safeStorage` | `isEncryptionAvailable`, `encryptString`, `decryptString` |
 | `electron-store` | `app.getPath("userData")`, `app.getVersion()`, `ipcMain.on("electron-store-get-data")`, `shell.openPath` |
 | `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) had no caller left in main and is deleted, with `net.fetch` (H final's twenty-second unit) |
-| `process` | `resourcesPath` (defined by the shim from the facts), `versions.chrome`, `versions.shell` |
+| `process` | `resourcesPath` (defined by the shim from the facts), `versions.shell` (the shell sends no `chrome`: a Tauri host has no Chromium version) |
 
 ## Made different, and what each call site does now
 

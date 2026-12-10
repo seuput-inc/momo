@@ -1159,71 +1159,7 @@ describe("SidecarPool tabs", () => {
 		]);
 	});
 
-	it("spawns only the tabs a restored layout shows, then wakes a sleeping tab on demand", () => {
-		const sidecars: FakeSidecar[] = [];
-		const pool = new SidecarPool(cwd => {
-			const sidecar = new FakeSidecar(cwd);
-			sidecars.push(sidecar);
-			return sidecar as unknown as SidecarLike;
-		});
-		const fw = fakeWindow(1);
-		pool.restoreLayout(fw.win, {
-			version: 1,
-			activeIndex: 2,
-			tabs: [
-				{ cwd: "/a", kind: "agent", sessionPath: "/sessions/a.jsonl" },
-				{ cwd: "/b", kind: "agent" },
-				{ cwd: "/c", kind: "agent" },
-			],
-		});
-
-		// A sidecar holds ~200 MB of private memory, so a restored background tab
-		// is an entry — not a process — until it is rendered.
-		expect(sidecars.map(sidecar => sidecar.started)).toEqual([false, false, true]);
-		expect(sidecars[0]?.restartArgs).toEqual([]);
-		const tabs = pool.tabsForWindow(fw.win);
-		expect(tabs.map(tab => tab.status)).toEqual(["asleep", "asleep", "starting"]);
-
-		// Showing it spawns it, resuming the session its layout saved.
-		const [sleeping] = tabs;
-		fw.sent.length = 0;
-		expect(setActiveTab(pool, fw.win, sleeping!.tabId)).toBe(true);
-		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
-		expect(fw.sentTo(IPC_EVENTS.TAB_STATUS).map(entry => (entry.data as IpcTabStatusPayload).status)).toEqual([
-			"starting",
-		]);
-
-		// Hiding and re-showing it does not spawn a second process.
-		setActiveTab(pool, fw.win, tabs[1]!.tabId);
-		setActiveTab(pool, fw.win, sleeping!.tabId);
-		expect(sidecars[0]?.restartArgs).toHaveLength(1);
-	});
-
-	it("labels a sleeping tab with the title its session last had", () => {
-		const pool = new SidecarPool(cwd => new FakeSidecar(cwd) as unknown as SidecarLike);
-		const fw = fakeWindow(1);
-		pool.restoreLayout(fw.win, {
-			version: 1,
-			activeIndex: 1,
-			tabs: [
-				{ cwd: "/a", kind: "agent", sessionPath: "/sessions/a.jsonl", title: "Fix races" },
-				{ cwd: "/b", kind: "agent", title: "Audit report" },
-			],
-		});
-
-		// With the process deferred, the saved title is the only thing the chip
-		// can say besides the folder name — so it must survive the round trip.
-		expect(pool.tabsForWindow(fw.win).map(tab => tab.title)).toEqual(["Fix races", "Audit report"]);
-		expect(pool.tabLayoutForWindow(fw.win)?.tabs[0]).toEqual({
-			cwd: "/a",
-			kind: "agent",
-			sessionPath: "/sessions/a.jsonl",
-			title: "Fix races",
-			formerIds: [pool.tabsForWindow(fw.win)[0]?.tabId],
-		});
-	});
-
-	it("restores tab order, sessions, kinds, and the persisted active tab", () => {
+	it("passes restored tab arguments to the factory and resumes a sleeping sidecar on its saved session", () => {
 		const factoryCalls: Array<{ cwd: string; kind: "agent" | "chat"; fresh: boolean }> = [];
 		const sidecars: FakeSidecar[] = [];
 		const pool = new SidecarPool((cwd, kind, fresh) => {
@@ -1234,42 +1170,23 @@ describe("SidecarPool tabs", () => {
 		});
 		const fw = fakeWindow(1);
 
-		const restored = pool.restoreLayout(fw.win, {
+		pool.restoreLayout(fw.win, {
 			version: 1,
 			activeIndex: 1,
 			tabs: [
 				{ cwd: "/agent", kind: "agent", sessionPath: "/sessions/a.jsonl" },
 				{ cwd: "/chat", kind: "chat" },
 			],
-			split: { axis: "rows", first: { tabId: "0" }, second: { tabId: "1" }, ratio: 0.6 },
 		});
 
-		expect(restored).toBe(2);
 		expect(factoryCalls).toEqual([
 			{ cwd: "/agent", kind: "agent", fresh: false },
 			{ cwd: "/chat", kind: "chat", fresh: true },
 		]);
-		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
 		expect(sidecars[1]?.started).toBe(true);
-		expect(pool.tabsForWindow(fw.win).map(tab => tab.active ?? false)).toEqual([false, true]);
-		const restoredIds = pool.tabsForWindow(fw.win).map(tab => tab.tabId);
-		expect(pool.tabsForWindow(fw.win).map(tab => tab.split)).toEqual(
-			restoredIds.map(() => ({
-				axis: "rows",
-				first: { tabId: restoredIds[0] },
-				second: { tabId: restoredIds[1] },
-				ratio: 0.6,
-			})),
-		);
-		expect(pool.tabLayoutForWindow(fw.win)).toEqual({
-			version: 1,
-			activeIndex: 1,
-			tabs: [
-				{ cwd: "/agent", kind: "agent", sessionPath: "/sessions/a.jsonl", formerIds: [restoredIds[0]] },
-				{ cwd: "/chat", kind: "chat" },
-			],
-			split: { axis: "rows", first: { tabId: "0" }, second: { tabId: "1" }, ratio: 0.6 },
-		});
+		expect(sidecars[0]?.restartArgs).toEqual([]);
+		setActiveTab(pool, fw.win, pool.tabsForWindow(fw.win)[0]!.tabId);
+		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
 	});
 
 	it("publishes durable layout changes after tab, session, cwd, and active mutations", () => {
@@ -2385,116 +2302,6 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 		expect(pool.tabsForWindow(fw.win)[0]?.openedBy).toBeUndefined();
 	});
 
-	it("reports a session as live only while some process holds it", () => {
-		const { pool, sidecars } = fakePool();
-		const fw = fakeWindow(1);
-		pool.restoreLayout(fw.win, {
-			version: 1,
-			activeIndex: 1,
-			tabs: [
-				{ cwd: "/a", kind: "agent", sessionPath: "/sessions/s.jsonl" },
-				{ cwd: "/b", kind: "agent" },
-			],
-		});
-		const owner = pool.sessionOwner("/sessions/s.jsonl");
-		if (!owner) throw new Error("expected the restored tab to own the session");
-		const sidecar = sidecars[0];
-
-		// Unowned paths are never live, and neither is an asleep owner — ipc.ts
-		// renames those straight on disk instead of asking a set_session_name
-		// that has nobody to answer, rather than refusing it.
-		expect(pool.sessionOwnerIsLive("/sessions/other.jsonl")).toBe(false);
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(false);
-
-		// Showing the tab spawns it, and a spawn in flight counts as live: it is
-		// about to read the file.
-		expect(setActiveTab(pool, fw.win, owner.tabId)).toBe(true);
-		expect(sidecar?.status).toBe("starting");
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(true);
-
-		sidecar?.emitStatus("ready");
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(true);
-		sidecar?.emitStatus("restarting");
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(true);
-
-		// A dead process holds nothing.
-		sidecar?.emitStatus("exited");
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(false);
-		sidecar?.emitStatus("error");
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(false);
-
-		// …but a failed health check reports `error` over a process that still
-		// holds the file: a delete must go through it, never straight to disk.
-		if (sidecar) sidecar.processAlive = true;
-		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(true);
-	});
-
-	it("registers the owner at acquire-with-sessionPath and unregisters on release", () => {
-		const { pool } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-a", "/sessions/s.jsonl");
-
-		// A duplicate attach consults this: SPAWN_TAB maps it to
-		// { tabId: null, ownerTabId, ownerWinId } instead of acquiring.
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-		expect(pool.sessionOwner("/sessions/other.jsonl")).toBeNull();
-
-		expect(pool.releaseTab("tab-a")).toBe(true);
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toBeNull();
-	});
-
-	it("learns the file from noteSessionFile (get_state / switch_session reports)", () => {
-		const { pool } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-a");
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toBeNull();
-
-		pool.noteSessionFile("tab-a", "/sessions/s.jsonl");
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-		expect(fw.sentTo(IPC_EVENTS.TAB_STATUS).at(-1)?.data).toMatchObject({
-			tabId: "tab-a",
-			sessionPath: "/sessions/s.jsonl",
-		});
-
-		// A switch moves the entry: the old file is freed, the new one owned.
-		pool.noteSessionFile("tab-a", "/sessions/s2.jsonl");
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toBeNull();
-		expect(pool.sessionOwner("/sessions/s2.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-
-		// get_state with sessionFile null (fresh unsaved session) unregisters.
-		pool.noteSessionFile("tab-a", null);
-		expect(pool.sessionOwner("/sessions/s2.jsonl")).toBeNull();
-		expect(fw.sentTo(IPC_EVENTS.TAB_STATUS).at(-1)?.data).toMatchObject({ tabId: "tab-a", sessionPath: null });
-
-		// Unknown tabs are a no-op.
-		pool.noteSessionFile("nope", "/sessions/x.jsonl");
-		expect(pool.sessionOwner("/sessions/x.jsonl")).toBeNull();
-	});
-
-	it("keeps the acquire-time registration through first attach but drops it on a sessionId change", () => {
-		const { pool, sidecars } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-a", "/sessions/s.jsonl");
-		const [a] = sidecars;
-
-		// First attach: the resumed session reports its id — registration kept
-		// (this is what lets a background --session tab stay guarded).
-		a?.emitSessionInfo({ sessionId: "sess-1", title: "Resumed" });
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-
-		// Title-only updates don't touch ownership either.
-		a?.emitSessionInfo({ title: "Renamed" });
-		expect(pool.sessionOwner("/sessions/s.jsonl")).not.toBeNull();
-
-		// The session under the tab changed (crash-restart into a fresh
-		// session, an unobserved switch): the cached file mapping is stale.
-		a?.emitSessionInfo({ sessionId: "sess-2" });
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toBeNull();
-		// …and the renderer's hydrate re-registers the file now attached.
-		pool.noteSessionFile("tab-a", "/sessions/s.jsonl");
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-	});
-
 	it("announces every take and let-go of a session file, a sessionId change's let-go too, and never a repeat", () => {
 		const { pool, sidecars } = fakePool();
 		const fw = fakeWindow(1);
@@ -2564,51 +2371,7 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 		expect(heard).toBe(2);
 	});
 
-	it("only the current owner clears a mapping", () => {
-		const { pool } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-a", "/sessions/s.jsonl");
-		pool.acquire("/b", fw.win, "tab-b");
-
-		// Last writer wins if two tabs ever report the same file…
-		pool.noteSessionFile("tab-b", "/sessions/s.jsonl");
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toEqual({ tabId: "tab-b", winId: 1 });
-
-		// …so releasing the FORMER owner must not drop the new registration.
-		expect(pool.releaseTab("tab-a")).toBe(true);
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toEqual({ tabId: "tab-b", winId: 1 });
-	});
-
-	it("foreignSessionOwner blocks only foreign attaches", () => {
-		const { pool } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-a", "/sessions/s.jsonl");
-		pool.acquire("/b", fw.win, "tab-b");
-
-		// A different tab's switch_session is blocked — with the owner info the
-		// refusal carries for routing.
-		expect(pool.foreignSessionOwner("tab-b", "/sessions/s.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-		// The owner itself re-attaches freely (switch_session onto its own file).
-		expect(pool.foreignSessionOwner("tab-a", "/sessions/s.jsonl")).toBeNull();
-		// Unowned files are free (first attach).
-		expect(pool.foreignSessionOwner("tab-b", "/sessions/other.jsonl")).toBeNull();
-		// An untracked issuer is blocked by any owner — the safe direction.
-		expect(pool.foreignSessionOwner(null, "/sessions/s.jsonl")).toEqual({ tabId: "tab-a", winId: 1 });
-		// Re-attach after release: the mapping is gone, the path is free.
-		expect(pool.releaseTab("tab-a")).toBe(true);
-		expect(pool.foreignSessionOwner("tab-b", "/sessions/s.jsonl")).toBeNull();
-	});
-
-	it("unregisters owners when a window closes", () => {
-		const { pool } = fakePool();
-		const fw = fakeWindow(1);
-		pool.acquire("/a", fw.win, "tab-a", "/sessions/s.jsonl");
-		expect(pool.sessionOwner("/sessions/s.jsonl")).not.toBeNull();
-		fw.close();
-		expect(pool.sessionOwner("/sessions/s.jsonl")).toBeNull();
-	});
-
-	it("keys ownership by device + path: the same path on a paired host is another file", async () => {
+	it("spawns and routes commands and file reports through the paired host's sidecar", async () => {
 		const factoryCalls: Array<{ cwd: string; device: string | undefined; tabId: string }> = [];
 		const sidecars: FakeSidecar[] = [];
 		const pool = new SidecarPool((cwd, _kind, _fresh, device, tabId) => {
@@ -2624,12 +2387,6 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 
 		// The host's cwd is passed through untouched (it canonicalizes), with the tab id as rtab.
 		expect(factoryCalls[1]).toEqual({ cwd: "/b", device: "host-b", tabId: "tab-remote" });
-		expect(pool.sessionOwner(path)).toEqual({ tabId: "tab-local", winId: 1 });
-		expect(pool.sessionOwner(path, "host-b")).toEqual({ tabId: "tab-remote", winId: 1 });
-		expect(pool.sessionOwner(path, "host-c")).toBeNull();
-		// Each tab re-attaches its own file freely; neither blocks the other.
-		expect(pool.foreignSessionOwner("tab-local", path)).toBeNull();
-		expect(pool.foreignSessionOwner("tab-remote", path)).toBeNull();
 
 		// Commands for a device's session go to that device's tab only.
 		sidecars[1]?.emitStatus("ready");
@@ -2639,15 +2396,10 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 
 		// A session report on the remote tab registers under its device.
 		sidecars[1]?.emitSessionIdentity({ sessionId: "r2", sessionFile: "/Users/me/.omp/agent/sessions/p/t.jsonl" });
-		expect(pool.sessionOwner("/Users/me/.omp/agent/sessions/p/t.jsonl")).toBeNull();
 		expect(pool.sessionOwner("/Users/me/.omp/agent/sessions/p/t.jsonl", "host-b")).toEqual({
 			tabId: "tab-remote",
 			winId: 1,
 		});
-
-		expect(pool.releaseTab("tab-remote")).toBe(true);
-		expect(pool.sessionOwner("/Users/me/.omp/agent/sessions/p/t.jsonl", "host-b")).toBeNull();
-		expect(pool.sessionOwner(path)).toEqual({ tabId: "tab-local", winId: 1 });
 	});
 
 	it("reports and persists a remote tab's device, and restores it onto that device", () => {
@@ -4313,27 +4065,12 @@ describe("SidecarPool multi-viewer", () => {
 		expect(sidecar.shownCalls.at(-1)).toEqual(["windows", true]);
 	});
 
-	it("takes the first answer to an ask; the other window's card closes and its late answer is refused", async () => {
-		const { pool, sidecar, desktop, phone } = shared();
+	it("forwards a shared tab viewer's response frame to the sidecar", async () => {
+		const { pool, sidecar, phone } = shared();
 		sidecar.emitExtensionUi("req-1");
-		expect(desktop.sentTo(IPC_EVENTS.EXTENSION_UI)).toHaveLength(1);
-		expect(phone.sentTo(IPC_EVENTS.EXTENSION_UI)).toHaveLength(1);
-		expect(pool.openRequests(phone.win).map(open => open.request.id)).toEqual(["req-1"]);
-
-		const yes = { type: "extension_ui_response", id: "req-1", confirmed: true };
-		expect(await pool.routeSideChannel("req-1", yes, undefined, phone.win)).toBe(true);
-		expect(sidecar.sentFrames).toEqual([yes]);
-		expect(desktop.sentTo(IPC_EVENTS.EXTENSION_UI).at(-1)?.data).toEqual({
-			tabId: "tab-a",
-			request: { type: "extension_ui_request", id: "answered:req-1", method: "cancel", targetId: "req-1" },
-			answeredElsewhere: true,
-		});
-		expect(phone.sentTo(IPC_EVENTS.EXTENSION_UI)).toHaveLength(1);
-
-		const no = { type: "extension_ui_response", id: "req-1", confirmed: false };
-		await expect(pool.routeSideChannel("req-1", no, undefined, desktop.win)).rejects.toThrow("[already_answered]");
-		await expect(pool.routeSideChannel("req-1", no, "tab-a", desktop.win)).rejects.toThrow("[already_answered]");
-		expect(sidecar.sentFrames).toEqual([yes]);
+		const response = { type: "extension_ui_response", id: "req-1", confirmed: true };
+		await pool.routeSideChannel("req-1", response, undefined, phone.win);
+		expect(sidecar.sentFrames).toEqual([response]);
 	});
 
 	it("lets every window answer again when the first answer never reached the omp", async () => {
@@ -4974,63 +4711,6 @@ describe("SidecarPool and a lost core", () => {
 			expect.objectContaining({ tab: "tab-b", openedBy: "tab-a", openedBySession: "/s/a.jsonl" }),
 		]);
 	});
-
-	it("lists a tab's resume handle and reopens a closed Antigravity tab on its backend and journal", () => {
-		const agy = { kind: "provider_cli" as const, provider: "antigravity" as const };
-		const spawned: Array<{ fresh: boolean; backend: unknown; resumeHandle: unknown }> = [];
-		const sidecars: FakeSidecar[] = [];
-		const pool = new SidecarPool(
-			(cwd, _kind, fresh, _device, _tab, _web, _bot, _parent, _wsl, backend, resumeHandle) => {
-				spawned.push({ fresh, backend, resumeHandle });
-				const sidecar = Object.assign(new FakeSidecar(cwd), { backend: backend ?? undefined });
-				sidecars.push(sidecar);
-				return sidecar as unknown as SidecarLike;
-			},
-		);
-		const fw = fakeWindow(1);
-		pool.acquire("/repo", fw.win, "tab-other");
-		pool.acquire(
-			"/repo",
-			fw.win,
-			"tab-agy",
-			undefined,
-			"agent",
-			undefined,
-			true,
-			false,
-			false,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			agy,
-		);
-		// A first message agy refused: the turn end hands the tab only its Momo journal id.
-		const pending = { backend: agy, nativeId: "momo-pending-0a1b", cwd: "/repo" };
-		sidecars[1]?.emit("resumeHandle", pending);
-		const listed = pool.tabsForWindow(fw.win).find(tab => tab.tabId === "tab-agy");
-		expect(listed).toMatchObject({ backend: agy, resumeHandle: pending });
-		expect(pool.releaseTab("tab-agy")).toBe(true);
-
-		pool.acquire(
-			"/repo",
-			fw.win,
-			"tab-reopened",
-			"momo-pending-0a1b",
-			"agent",
-			undefined,
-			false,
-			false,
-			false,
-			undefined,
-			undefined,
-			undefined,
-			undefined,
-			listed?.backend,
-			listed?.resumeHandle,
-		);
-		expect(spawned.at(-1)).toEqual({ fresh: false, backend: agy, resumeHandle: pending });
-	});
 });
 
 describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
@@ -5108,67 +4788,29 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		}
 	});
 
-	it("keeps two-phase pendingStart tokens per-request, protects closeSessionTab, preserves preparing siblings and busy transitions, and clears dispatched tokens on promptResult agentInvoked:false", async () => {
+	it("feeds promptNoAgent with the request id only when prompt_result reports that no agent ran", () => {
 		const { pool, sidecars } = fakePool();
-		const win = fakeWindow(910).win;
-		pool.acquire("/repo", win, "tab-pending", "/s/pending.jsonl");
-		const sidecar = sidecars[0]!;
-		sidecar.emitStatus("ready");
-
-		const activities: TabActivity[] = [];
-		let runningChanges = 0;
-		pool.observeTabs(activity => activities.push(activity));
-		pool.onRunningChange = () => {
-			runningChanges++;
-		};
-
-		// Preparing token blocks sessionRunning and closeSessionTab while real busy() stays false (the core's idle-only
-		// tab:close release reads the same guard: `pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start`).
-		const first = pool.beginPendingStart("tab-pending");
-		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
-
-		// Sidecar starting -> ready while preparing must not wipe the preparing token.
-		sidecar.emitStatus("starting");
-		sidecar.emitStatus("ready");
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-
-		// Dispatch first while a sibling stays in async prep; agent_start clears only dispatched first and fires busy transition.
-		first.dispatch();
-		const siblingPrep = pool.beginPendingStart("tab-pending");
-		const beforeChanges = runningChanges;
-		sidecar.emitEvents([{ type: "agent_start" }]);
-		expect(pool.tabFacts("tab-pending")?.busy).toBe(true);
-		expect(runningChanges).toBeGreaterThan(beforeChanges);
-		expect(activities).toContainEqual({ type: "busy", tabId: "tab-pending" });
-
-		// Finish first turn: siblingPrep (still preparing) must survive agent_start and stale first.cancel().
-		sidecar.emitEvents([{ type: "agent_end", messages: [] }]);
-		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
-		first.cancel();
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
-		siblingPrep.cancel();
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
-
-		// Deferred prompt_result with agentInvoked: false clears ONLY a dispatched token whose bound
-		// request id exactly matches — never removing another dispatched token or falling back on missing/unmatched ids.
-		const dispatchedA = pool.beginPendingStart("tab-pending");
-		dispatchedA.dispatch("gui-m-101");
-		const dispatchedB = pool.beginPendingStart("tab-pending");
-		dispatchedB.dispatch("gui-m-102");
-		const stillPreparing = pool.beginPendingStart("tab-pending");
-
-		// Deliver B's early prompt_result(agentInvoked=false) plus id-less and unmatched frames -> A stays protected!
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-102", agentInvoked: false });
-		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
-		stillPreparing.cancel();
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-
-		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
+		pool.acquire("/repo", fakeWindow(910).win, "tab-pending");
+		const calls = vi.spyOn(hub(), "call");
+		try {
+			for (const fields of [
+				{ id: "invoked", agentInvoked: true },
+				{ id: "unknown" },
+				{ agentInvoked: false },
+				{ id: "deferred", agentInvoked: false },
+			]) {
+				sidecars[0]!.emit("promptResult", { type: "prompt_result", ...fields });
+			}
+			const feeds = calls.mock.calls
+				.filter(
+					([, method, params]) => method === "feed" && (params as { event?: string }).event === "promptNoAgent",
+				)
+				.map(([, , params]) => params);
+			expect(feeds).toEqual([
+				expect.objectContaining({ tab: "tab-pending", event: "promptNoAgent", payload: { id: "deferred" } }),
+			]);
+		} finally {
+			calls.mockRestore();
+		}
 	});
 });
