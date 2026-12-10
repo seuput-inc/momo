@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.13.5] - 2026-12-11
+
+업데이트 후에도 원격 연결 설정이 유지되고, 워커가 지정한 모델로 시작하며, 같은 공급자의 계정과 사용 한도를 한곳에서 확인할 수 있습니다.
+
+- **원격 연결** — Momo를 종료하거나 업데이트한 뒤 다시 열어도 다른 기기의 연결을 허용하는 설정이 그대로 유지됩니다. (#279)
+- **워커 모델** — 오케스트레이션 워커는 선택한 백엔드에서 역할별 워커 풀에 지정한 모델로 시작합니다. (#343)
+- **연결된 계정** — Anthropic, OpenAI, Google 등 공급자별로 계정을 모아 보여 주고, 계정마다 `CLI`, `OMP`, `API` 배지를 표시합니다. 한도에 도달하면 같은 공급자에서 해당 모델을 지원하는 계정으로 전환합니다. (#285)
+- **계정 추가** — 추천 공급자를 세 열로 배치했습니다. OMP를 선택하면 같은 창에서 공급자 목록을 보고 바로 연결할 수 있습니다. (#284, #291)
+- **CLI 도구** — 설정 › 업데이트 및 정보에서 이 컴퓨터와 페어링된 컴퓨터의 도구를 확인할 수 있습니다. 기기별로 도구 하나가 한 줄에 표시되고, OMP에는 고유 심볼을 사용합니다. (#283, #290, #292, #295)
+- **채팅 작업함** — 하위 세션 메시지를 처리한 작업함은 해당 메시지 행에 접혀 있습니다. 행을 펼치면 보고와 도구 호출을 함께 볼 수 있습니다. 토큰 사용량 중복 합산, 외부 파일 경로 표시 오류, 개별 도구 오류 때문에 완료된 턴이 실패로 표시되던 문제도 고쳤습니다. (#294, #297)
+- **사용량과 입력창** — 사용량 팝오버 오른쪽 계정 카드에서 중복 기록 버튼을 없애고 전원 스위치를 작은 아이콘으로 줄였습니다. 입력창에서 오프라인 제안 일시 중지 안내를 없앴습니다. (#286, #321)
+- **봇 할 일** — 검토·병합할 항목부터 작업 중, 대기, 예정 순으로 모아 보여 줍니다. 진행할 항목은 같은 상태 안에서 번호순으로, 완료 항목은 최근에 끝난 순으로 표시합니다. (#323)
+- **Rust 이관과 검증** — Stage 1에서 코어·프리뷰·셸·호스트 서비스의 로직을 Rust로 옮겼습니다. 저장된 탭 배치 복원, 공유 모델 대기 집계, MCP 변경 전달, 호스트 알림과 백그라운드 작업 집계를 포함합니다. Windows 재연결 테스트는 화면에 하위 세션이 준비된 뒤 닫기를 검증합니다. (#329, #338, #342, #345)
+
+<!-- en -->
+
+Remote sharing stays enabled across updates, workers start with their assigned models, and accounts and usage limits are grouped by provider.
+
+- **Remote sharing** — Momo remembers whether other devices can connect when you quit, restart, or update the app. (#279)
+- **Worker models** — Orchestration workers start with the model assigned to their role’s worker pool for the selected backend. (#343)
+- **Connected accounts** — Accounts are grouped by provider, including Anthropic, OpenAI, and Google. Each account shows its `CLI`, `OMP`, or `API` badge. When an account reaches its limit, rotation uses a compatible account from the same provider. (#285)
+- **Adding accounts** — Featured providers appear in three columns. Choose OMP to see its providers and connect one directly in the dialog. (#284, #291)
+- **CLI tools** — Settings › Updates & about lists tools for this computer and each paired computer. Each tool gets one row per device, and OMP appears with its own symbol. (#283, #290, #292, #295)
+- **Chat work details** — Expand a child session’s message to see its report alongside the tools used to handle it. Work cards now count tokens once, show external file paths correctly, and preserve a completed turn’s status when an individual tool fails. (#294, #297)
+- **Usage and composer** — The account cards on the right of the usage popover have a small power icon and one fewer history button. The composer no longer shows the notice about suggestions pausing while offline. (#286, #321)
+- **Bot items** — Items ready for review or merge appear first, followed by active, waiting, and planned work. Open items are ordered by number within each state. Completed items appear last, most recently finished first. (#323)
+- **Rust migration and tests** — Stage 1 moved more core, preview, shell, and host service logic to Rust, including saved tab layout restoration, shared model wait counts, MCP change notifications, host notices, and background work counts. The Windows reconnect test now waits for the page to show the child session is ready before closing it. (#329, #338, #342, #345)
+
 ## [0.13.4] - 2026-12-10
 
 모든 에이전트 백엔드에서 컨텍스트 사용량이 실제 값대로 보이고, 봇 홈 채팅과 사이드바 순서가 정리됐으며, 채팅 갱신이 멈추거나 원격 탭이 열리지 않던 문제를 고쳤습니다.
