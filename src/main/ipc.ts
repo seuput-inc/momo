@@ -617,8 +617,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 const notificationBatcher = new NotificationBatcher({
 	show: showNotification,
 	language: () => getMainLanguage(),
-	setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
 });
 app.once("will-quit", () => notificationBatcher.dispose());
 
