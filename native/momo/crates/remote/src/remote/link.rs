@@ -342,6 +342,12 @@ impl Link {
         let _ = self.commands.send(command);
     }
 
+    /// Resolves once the link's task is gone: its end told (`link_ended`, and what that wrote) and its commands
+    /// receiver dropped with it. A link that never ran resolves when whoever held its receiver drops it.
+    pub async fn ended(&self) {
+        self.commands.closed().await;
+    }
+
     /// A link whose commands the test reads instead of a socket.
     #[cfg(test)]
     pub fn detached() -> (Link, mpsc::UnboundedReceiver<Command>) {

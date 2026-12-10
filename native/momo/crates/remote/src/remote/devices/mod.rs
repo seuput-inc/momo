@@ -928,6 +928,9 @@ impl Devices {
         }
         self.stop_host().await;
         INSTANCES.relock().remove(&self.id);
+        // The preferences it changed (`remote.hostEnabled` as the host stopped) go to disk on the core's writer
+        // thread: answered once they are there, nothing of this instance lands in its userData afterwards.
+        crate::hooks::flush_prefs().await;
     }
 }
 
