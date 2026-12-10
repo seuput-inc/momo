@@ -97,6 +97,7 @@ export function AccountModelSelect({
 				>
 					<ProviderModelList
 						open
+						onClose={() => setOpen(false)}
 						activeAccounts={activeAccounts}
 						currentSelection={value}
 						device={device}

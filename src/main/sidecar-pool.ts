@@ -1865,11 +1865,11 @@ export class SidecarPool {
 
 	/**
 	 * Main's own release of a tab no window asked to close: `releaseTabWhenExited` (Autopilot's `release`, worktree
-	 * finalize) and a dormant Bots tab (`bot-chat-tab.ts`). `expectedTurn` releases only that same idle entry and turn.
-	 * A window's close goes through the core's `tab:close`, an agent's through `tabs.agentClose`.
+	 * finalize) and a dormant Bots tab (`bot-chat-tab.ts`). A window's close goes through the core's `tab:close`, an
+	 * agent's through `tabs.agentClose`.
 	 */
-	releaseTab(tabId: string, expectedTurn?: AutoCloseTurn): boolean {
-		return this.#call<boolean>("releaseTab", { tab: tabId, expectedTurn });
+	releaseTab(tabId: string): boolean {
+		return this.#call<boolean>("releaseTab", { tab: tabId });
 	}
 
 	/** What `target`'s live connections report of `tabId`'s Files edits (the core's web router keeps them). */
