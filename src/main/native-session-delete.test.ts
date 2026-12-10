@@ -397,4 +397,62 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		const wslErr = await index.deleteSession("momo-wsl:Ubuntu:abc").catch((e: unknown) => e);
 		expect(ipcErrorCode(wslErr)).toBe("wsl_session_unavailable");
 	});
+
+	it("deletes leftover previousPendingId journal alongside the promoted journal and fires onNativeChanged", async () => {
+		const base = await makeTempDir("momo-index-pending-");
+		const sessionsDir = path.join(base, "sessions");
+		const journalsDir = path.join(base, "agent-journals");
+		await fs.mkdir(sessionsDir, { recursive: true });
+		await fs.mkdir(journalsDir, { recursive: true });
+
+		const claudeBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "claude_code",
+		};
+		const codexBackend: Exclude<IpcAgentBackendId, { kind: "omp" }> = {
+			kind: "provider_cli",
+			provider: "codex",
+		};
+		const pendingId = "momo-pending-worker-256";
+		const confirmedId = "550e8400-e29b-41d4-a716-446655440256";
+		const pendingStem = cliJournalId("claude_code", pendingId);
+		const confirmedStem = cliJournalId("claude_code", confirmedId);
+		const codexStem = cliJournalId("codex", pendingId);
+
+		await fs.writeFile(path.join(journalsDir, `${pendingStem}.jsonl`), journalHeaderLine(pendingStem, claudeBackend));
+		await fs.writeFile(
+			path.join(journalsDir, `${confirmedStem}.jsonl`),
+			`${JSON.stringify({
+				type: "header",
+				version: 1,
+				journalId: confirmedStem,
+				backend: claudeBackend,
+				createdAtMs: 1_700_000_000_000,
+				metadata: {
+					catalogNativeId: confirmedId,
+					previousPendingId: pendingId,
+				},
+			})}\n`,
+		);
+		await fs.writeFile(path.join(journalsDir, `${codexStem}.jsonl`), journalHeaderLine(codexStem, codexBackend));
+
+		const index = new SessionIndex(
+			sessionsDir,
+			base,
+			null,
+			path.resolve("resources/gui-bridge"),
+			undefined,
+			undefined,
+			base,
+		);
+		let nativeChanged = 0;
+		index.onNativeChanged = () => {
+			nativeChanged += 1;
+		};
+
+		await index.deleteSession(confirmedId, ownerFor(claudeBackend, confirmedId));
+
+		expect(nativeChanged).toBe(1);
+		expect(await fs.readdir(journalsDir)).toEqual([`${codexStem}.jsonl`]);
+	});
 });
