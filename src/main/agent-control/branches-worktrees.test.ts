@@ -171,7 +171,8 @@ describe("branchEvidence", () => {
 		const wt = await agentWorktree("ev0");
 		await commitIn(wt.path, "feature.ts", `${"x".repeat(80)}\n`.repeat(50));
 		expect(await branchEvidence(wt, 0)).toMatchObject({ diff: "", diffOmitted: 0 });
-		const cut = await branchEvidence(wt, 400);
+		expect(await branchEvidence(wt, -1)).toMatchObject({ diff: "", diffOmitted: 0 });
+		const cut = await branchEvidence(wt, 400.75);
 		expect(cut.diff.length).toBeLessThanOrEqual(400);
 		expect(cut.diffOmitted).toBeGreaterThan(0);
 	});

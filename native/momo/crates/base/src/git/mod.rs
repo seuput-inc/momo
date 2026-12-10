@@ -390,7 +390,7 @@ struct PublishedWork {
 struct EvidenceParams {
     git: Runner,
     worktree: branches::WorktreeRef,
-    diff_chars: usize,
+    diff_chars: f64,
 }
 
 #[derive(Deserialize)]
@@ -405,6 +405,7 @@ struct MergeParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SafeRemoveParams {
+    archive: Option<String>,
     git: Runner,
     worktree: branches::WorktreeRef,
     keep_branch: bool,
@@ -786,7 +787,7 @@ pub fn register(registry: &mut Registry) {
     with_git!(registry, "git.branchFacts", WorktreeParams { git, worktree }
         => branches::facts(&git, &worktree));
     with_git!(registry, "git.branchEvidence", EvidenceParams { git, worktree, diff_chars }
-        => branches::evidence(&git, &worktree, diff_chars));
+        => branches::evidence(&git, &worktree, diff_chars as usize));
     with_git!(registry, "git.mergeCheck", WorktreeParams { git, worktree }
         => branches::merge_check(&git, &worktree));
     with_git!(registry, "git.predictMerge", WorktreeParams { git, worktree }
@@ -797,8 +798,8 @@ pub fn register(registry: &mut Registry) {
         => branches::drop_landed_remote(&git, &cwd, &branch, Some(&accepted)));
     with_git!(registry, "git.mergeBranch", MergeParams { git, worktree, base_branch, label }
         => branches::merge(&git, &worktree, &base_branch, &label));
-    with_git!(registry, "git.removeSafeWorktree", SafeRemoveParams { git, worktree, keep_branch }
-        => branches::remove_safe(&git, &worktree, keep_branch, None));
+    with_git!(registry, "git.removeSafeWorktree", SafeRemoveParams { git, worktree, keep_branch, archive }
+        => branches::remove_or_archive(&git, &worktree, keep_branch, archive.as_deref()));
     with_git!(registry, "git.discardCheck", WorktreeParams { git, worktree }
         => branches::discard_check(&git, &worktree));
     with_git!(registry, "git.discardRemove", DiscardRemoveParams { git, worktree, tip }
