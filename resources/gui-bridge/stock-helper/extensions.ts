@@ -20,12 +20,7 @@ import {
 	pluginRequiresRestart,
 } from "../extensions/activation-core";
 import { loadOmpModule } from "../omp-package";
-import {
-	classifySkillOrigin,
-	isLinkedSpec,
-	isPinnedGitRef,
-	isPinnedNpmSpec,
-} from "./extension-specs";
+import { classifySkillOrigin, isLinkedSpec, isPinnedGitRef, isPinnedNpmSpec } from "./extension-specs";
 import type {
 	HelperInventory,
 	HelperMarketplace,
