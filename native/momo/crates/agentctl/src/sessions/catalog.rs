@@ -628,6 +628,54 @@ fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
     Reply::json(&found)
 }
 
+/// Deletes a verified native journal along with any leftover `previousPendingId` journal it promoted from,
+/// and records tombstones for both logical `momo-journal:` refs and backend-scoped native session ids.
+pub(crate) fn delete_journal_and_tombstone(
+    store: &JournalStore,
+    header: &JournalHeader,
+) -> Result<(), crate::agent::AgentError> {
+    let pending = pending_alias(header).map(|(old_native, old_ref)| {
+        (
+            old_native.to_owned(),
+            crate::agent::journal::cli_journal_id(header.backend, old_native),
+            old_ref,
+        )
+    });
+    let native_id = match header.backend {
+        BackendId::DirectApi(_) => Some(format_direct_resume_id(&header.journal_id)),
+        _ => header.metadata.get("catalogNativeId").cloned(),
+    };
+    let reference = journal_ref(header.backend, &header.journal_id);
+    store.delete(&header.journal_id, Some(header.backend))?;
+    if let Some((old_native, old_jid, old_ref)) = pending {
+        let _ = store.delete(&old_jid, Some(header.backend));
+        super::deleted::add_of(&old_ref, None, None);
+        super::deleted::add_of(&old_native, None, Some(header.backend));
+    }
+    super::deleted::add_of(&reference, None, None);
+    if let Some(native_id) = native_id {
+        super::deleted::add_of(&native_id, None, Some(header.backend));
+    }
+    Ok(())
+}
+
+/// Deletes a native journal by journal id and backend, cleaning up any `previousPendingId` alias and
+/// recording logical + native tombstones.
+pub(crate) fn delete_journal_id_with_aliases(
+    store: &JournalStore,
+    id: &str,
+    backend: BackendId,
+) -> Result<(), crate::agent::AgentError> {
+    if let Some(header) = store.header(id)?
+        && header.backend == backend
+    {
+        return delete_journal_and_tombstone(store, &header);
+    }
+    store.delete(id, Some(backend))?;
+    super::deleted::add_of(&journal_ref(backend, id), None, None);
+    Ok(())
+}
+
 pub(super) fn register(registry: &mut Registry) {
     registry.add("sessions.wakeResume", |call| {
         Box::pin(super::blocking(move || wake_resume(call.params()?)))
@@ -648,7 +696,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add("sessions.editNativeJournal", |call| {
         Box::pin(super::blocking(move || {
             let Edit { lookup, action } = call.params()?;
-            let reference = lookup.session_ref.clone();
             let (_, store, header) = verified(lookup)?;
             match action {
                 EditAction::Rename { title } if !title.trim().is_empty() && title.len() <= 4096 => {
@@ -658,10 +705,8 @@ pub(super) fn register(registry: &mut Registry) {
                 }
                 EditAction::Rename { .. } => return Err(unavailable("Invalid session title")),
                 EditAction::Delete => {
-                    store
-                        .delete(&header.journal_id, Some(header.backend))
+                    delete_journal_and_tombstone(&store, &header)
                         .map_err(|_| unavailable("Journal deletion failed"))?;
-                    super::deleted::add_of(&reference, None, None);
                 }
             }
             Reply::json(&Value::Null)
@@ -1042,5 +1087,48 @@ mod tests {
             .expect("unsaved worker row");
         assert_eq!(unsaved_row["path"], "momo-live:w2");
         assert_eq!(unsaved_row["openedBySession"], "agy-momo-home");
+    }
+
+    #[test]
+    fn deleting_promoted_native_journal_removes_previous_pending_journal_and_hides_both() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let pending_id = "momo-pending-worker-256";
+        let confirmed_id = "550e8400-e29b-41d4-a716-446655440256";
+        let pending_jid = cli_journal_id(backend, pending_id);
+        let confirmed_jid = cli_journal_id(backend, confirmed_id);
+
+        let store = JournalStore::new(root.join("agent-journals"));
+        let mut pending_header = JournalHeader::new(&pending_jid, backend);
+        pending_header.cwd = Some(root.to_owned());
+        store.create_new(&pending_header).unwrap();
+        message(&store, &pending_jid);
+
+        let mut confirmed_header = JournalHeader::new(&confirmed_jid, backend);
+        confirmed_header.cwd = Some(root.to_owned());
+        confirmed_header
+            .metadata
+            .insert("catalogNativeId".into(), confirmed_id.into());
+        confirmed_header
+            .metadata
+            .insert("previousPendingId".into(), pending_id.into());
+        store.create_new(&confirmed_header).unwrap();
+        message(&store, &confirmed_jid);
+
+        // Before deletion, the confirmed journal appears (hiding the promoted pending one).
+        let before = read(root, json!([]), json!([]));
+        assert_eq!(before["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            before["sessions"][0]["path"],
+            journal_ref(backend, &confirmed_jid)
+        );
+
+        // Deleting the confirmed journal also removes the leftover pending journal so it never reappears.
+        delete_journal_and_tombstone(&store, &confirmed_header).unwrap();
+        assert!(!store.path_for(&confirmed_jid).unwrap().exists());
+        assert!(!store.path_for(&pending_jid).unwrap().exists());
+        let after = read(root, json!([]), json!([]));
+        assert_eq!(after["sessions"], json!([]));
     }
 }

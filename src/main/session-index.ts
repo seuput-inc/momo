@@ -26,7 +26,7 @@ import { agentDir } from "./agent-paths";
 import { directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
 import { deletedSessions } from "./deleted-sessions";
-import { deleteNativeSessionJournal } from "./native-session-delete";
+import { deleteNativeSessionJournalDetailed } from "./native-session-delete";
 import { OmpUnavailableError } from "./omp-availability";
 import type { AgentSessionRow } from "./remote/agent-session-list";
 import { SessionListShare } from "./session-list-share";
@@ -530,8 +530,12 @@ export class SessionIndex {
 			if (!this.#profileRoot) {
 				throw codedError("invalid_session_path", "Native session journal root unavailable");
 			}
-			await deleteNativeSessionJournal(sessionPath, nativeTarget, this.#profileRoot);
-			this.#forgetText([sessionPath]);
+			const deleted = await deleteNativeSessionJournalDetailed(sessionPath, nativeTarget, this.#profileRoot);
+			const forget = [sessionPath, deleted.journalRef];
+			if (deleted.pendingNativeId) forget.push(deleted.pendingNativeId);
+			if (deleted.pendingJournalRef) forget.push(deleted.pendingJournalRef);
+			this.#forgetText(forget);
+			this.onNativeChanged?.();
 			this.#notifyChange();
 			return;
 		}
