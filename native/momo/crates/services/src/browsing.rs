@@ -8,6 +8,9 @@
 //! A damaged file reads as no history and is replaced on the next visit. Saved through `write_kept`: on a full disk the
 //! list stays in memory and is saved when there is room.
 
+pub mod layout;
+pub mod relay;
+
 use momo_base::relock::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -324,7 +327,10 @@ fn keepable(url: &str) -> bool {
         .or_else(|| url.strip_prefix("https://"));
     rest.is_some_and(|rest| {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        !authority.is_empty() && !authority.contains('@')
+        !authority.is_empty()
+            && !authority.contains('@')
+            && url::Url::parse(url)
+                .is_ok_and(|parsed| parsed.username().is_empty() && parsed.password().is_none())
     })
 }
 
@@ -584,6 +590,9 @@ mod tests {
         assert!(!keepable("file:///etc/passwd"));
         assert!(!keepable("omp-visual://v1-abc/index.html"));
         assert!(!keepable("http:///path"));
+        assert!(!keepable("https://bad host/"));
+        assert!(!keepable("http://example.com:99999/"));
+        assert!(!keepable("chrome-error://chromewebdata/"));
         assert!(!keepable(&format!(
             "https://example.com/{}",
             "a".repeat(MAX_URL)

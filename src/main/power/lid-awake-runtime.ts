@@ -19,6 +19,11 @@ export async function windowsHasBattery(file: string, prefix: readonly string[] 
 	return result;
 }
 
+/** `pmset -g batt` names an InternalBattery: the core runs and reads it (`keepAwake.macBattery`). */
+async function macHasBattery(): Promise<boolean> {
+	return (await core().call<boolean>("keepAwake.macBattery", {}, { timeoutMs: 15_000 })).result;
+}
+
 function backendFor(userData: string, log: LidAwakeLog): LidBackend | null {
 	if (process.platform === "darwin") {
 		return new MacLidBackend({
@@ -34,7 +39,7 @@ function backendFor(userData: string, log: LidAwakeLog): LidBackend | null {
 				child.unref();
 				return { stop: () => child.kill() };
 			},
-			batteryReport: async () => (await run("/usr/bin/pmset", ["-g", "batt"], { encoding: "utf8" })).stdout,
+			hasBattery: macHasBattery,
 			log,
 		});
 	}

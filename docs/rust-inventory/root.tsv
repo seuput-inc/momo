@@ -7,7 +7,7 @@ src/main/agent-browsers.test.ts	tooling	-	Vitest suite: findChromiumBrowsers.
 src/main/agent-browsers.ts	mixed	2	The core owns executable discovery (ego-browser on its own spawn PATH), the relay install's omp environment (omp_run_env), browsers.status, its automatic selection, cache and reprobe change detection. Shell (§1.3c,d) supplies install places, the platform's native-host browsers and sends the reprobe notification to live sessions.
 src/main/agent-desktop.test.ts	tooling	-	Vitest suite: the agent-desktop a session runs.
 src/main/agent-desktop.ts	native-client	2	setup.pickAgentDesktop checks the bundle, probes the managed executable once per file identity and selects the copy. The client maps this result and the existing shared pref/bridge contract to session spawn args and env.
-src/main/agent-paths.ts	port	1	SessionIndex, LogWatcher and the model config need the external omp runtime's agent profile path when they construct their services. agentDir joins the environment or home path synchronously; it performs no directory I/O. Momo's own folders are momo-paths.ts.
+src/main/agent-paths.ts	native-client	-	Reads the external omp profile path resolved by momo_base::fs::path and passed to main by the Tauri shell.
 src/main/agent-power-migration.test.ts	tooling	-	Vitest suite: the agent-power migration of crates/agent/src/prefs/powers.rs, run through the real core (native parity).
 src/main/agent-worktrees.test.ts	tooling	-	Exercises list and orphan-only clear through the core against an isolated stock CLI.
 src/main/agent-worktrees.ts	native-client	1	Forwards the resolved executable, environment and cwd once to omp.worktrees. Rust starts stock and interprets its reply; stock decides which worktrees are orphaned.
@@ -22,7 +22,7 @@ src/main/app-update-host.ts	mixed	4	U4/U5: appUpdate owns the status, checks, in
 src/main/app-update-test-rig.ts	tooling	-	Real appUpdate hub and shell receipt fixture for the updater suites.
 src/main/atomic-file-disk-full.test.ts	tooling	-	Vitest suite: a write on a full disk.
 src/main/atomic-file.test.ts	tooling	-	Vitest suite: atomic file writes.
-src/main/atomic-file.ts	port	1	writeFileAtomicSync/writeFileAtomic replace sibling temp files; AtomicSaver schedules/replaces deferred writes and disk-full retries.
+src/main/atomic-file.ts	native-client	-	Client of disk::tree and the atomic hub writer for immediate writes, cancellable retries and disk-full notices; disk.sweepStaleTemps cleans up abandoned siblings.
 src/main/autopilot-actions.test.ts	tooling	-	Vitest suite: ship actions from the screen.
 src/main/autopilot-approver.test.ts	tooling	-	Vitest suite: decideApproval.
 src/main/autopilot-approver.ts	port	2	handle starts the reply and returns whether it consumed the card in the same extensionUi event. Stock shares findBanViolation; the page shares approvalChoices. Neither rule has independent I/O (§1.3a,c,d).
@@ -55,7 +55,7 @@ src/main/autopilot.ts	native-client	3	Autopilot opens the run via autopilot.open
 src/main/background-work.test.ts	tooling	-	Vitest suite: summarizeJobRows.
 src/main/background-work.ts	port	3	index.ts snapshots the pool's and paired host's live bridge handles for quit. askBackgroundWork's deadline covers those exact promises including delivery to main; querying tab IDs in the core could reach a replacement spawn or omit the host-side deadline. Move with both bridge owners.
 src/main/benchmark-runner.test.ts	tooling	-	Vitest suite: benchmark runner contract.
-src/main/benchmark-runner.ts	port	2	MachineServices reads running and aborts synchronously (§1.3a,c). Run the selected launcher: an explicit Windows .cmd even beside .cmd.exe, or a versioned MOMO_OMP wrapper without a manifest. A guessed entry bypasses the wrapper. The native supervisor must distinguish spawn failure from exit and preserve null exitCode on signals; no general shell RPC.
+src/main/benchmark-runner.ts	mixed	2	The Rust benchmark supervisor runs the selected launcher, caps combined output, owns its deadline and ends its tree. MachineServices reads running and aborts in the same tick (§1.3a,c); main holds the stop handle and adapts options, summary and pre-start refunds.
 src/main/boot-model.test.ts	tooling	-	Vitest suite: recognizes every stock no-model boot failure.
 src/main/boot-model.ts	mixed	2	models.bootSelector caches the installed Bun catalog probe in core. §1.3(a), hub batch: sidecar.ts reads isNoModelBootFailure before choosing its exit plan. Stock's catalog stays in Bun; main supplies the script and its own variables, the core the spawn environment with omp's folders on PATH.
 src/main/bot-chat-tab.ts	mixed	3	The core validates the bot and its recorded chat. Main checks live local and hosted tab ownership and attaches the requesting window or starts the sidecar with the pool.
@@ -233,8 +233,6 @@ src/main/connector-accounts.test.ts	tooling	-	Vitest suite: a bot's Google sign-
 src/main/connector-accounts.ts	native-client	-	A bot's connectors run in crates/core (routines/connectors.rs, google.rs, runtime/slack.rs, linear.rs and google.rs, schedules/hooks.rs's Slack signature). Main keeps only each Slack app's tokens and signing secret and each Google sign-in's client secret and refresh token in the keystore (SecretFiles) and hands one to the core per connection, read or post; it moves with the keystore owner (§1.3c).
 src/main/console-window-watch.test.ts	tooling	-	Vitest suite: console window watch.
 src/main/console-window-watch.ts	mixed	2	procs.consoles enumerates and attributes each new Windows console to its process tree or tag. Main keeps known handles and the log budget across core loss; after enumeration it resolves a tag against the then-live session and clips log text in JS UTF-16 units (§1.3a,c).
-src/main/core-saves.test.ts	tooling	-	Vitest suite: the core's stores on a full disk.
-src/main/core-saves.ts	native-client	2	routeCoreSaves consumes store.saveFailed/store.saved from crates/base/src/disk/saves.rs and clears reported names on core exit; retries stay in Rust.
 src/main/default-workspace.test.ts	tooling	-	Vitest suite: the chats workspace on a clean home.
 src/main/default-workspace.ts	native-client	1	fs.defaultWorkspace resolves Momo's chats workspace (~/momo/chats, core paths.rs) and creates it on demand.
 src/main/deleted-sessions.ts	native-client	2	Client of crates/agentctl/src/sessions/deleted.rs (hub kind deleted): the core keeps and saves the tombstones (write_kept) and answers the pool, the layout restore and the turn resume itself; main asks it synchronously for the session index (one which per list), a paired device and the agent tools. Goes with those callers.
@@ -249,21 +247,15 @@ src/main/diagnostic-bundle.test.ts	tooling	-	Vitest suite: saving through the di
 src/main/diagnostic-bundle.ts	mixed	3	The shell names dialog and Downloads exports; diagnosticBundle.save assembles and publishes the redacted ZIP in core, and sessions:dump-bundle routes directly tauri-shell -> momo-core via diagnosticBundle.ipcPort (H(c)). Main checks tab ownership and hidden sessions, asks stock for the dump, opens the dialog and discards the temporary archive on its host. Receiver: shell/peer tab dispatch.
 src/main/diagnostics.test.ts	tooling	-	Vitest suite: buildDiagnosticsReport.
 src/main/diagnostics.ts	mixed	2	app.diagnosticLog selects probes and folds recent entries across rotation in the shell without starting the core, and diagnostics:build routes directly tauri-shell -> momo-core via diagnostics.ipcPort (H(c)). Main combines live setup, peer and display state and applies the stock extension's shared redactor. Receiver: shell report builder with those state owners (§1.3a,c,d).
-src/main/disk-full-notice.ts	port	3	§1.3: still owns the synchronous OS notification handle and localized text. The shell and paired web router now distribute the basename snapshot to their own live pages.
-src/main/disk-full.ts	port	2	§1.3: atomic-file.ts reports or clears a failed write before returning; onChange delivers the current pending names at registration. DISK_FULL_GET now serves from tauri-shell's validated diskFull.state snapshot; the shell receives the watch with its remaining Node writers.
 src/main/draft-pictures.test.ts	tooling	-	Vitest suite: draft picture keep-folder (put, read, remove, device scope and cap) and core IPC dispatch.
 src/main/draft-pictures.ts	native-client	2	Thin client for crates/core/src/draft_pictures.rs (draftPictures.put/read/remove/removeDevice; main calls removeDevice on device revocation). Page IPC (draft-pictures:put/read/remove) routes directly tauri-shell -> momo-core via H(c).
-src/main/editable-context-menu.test.ts	tooling	-	Vitest suite: editableContextMenuTemplate.
-src/main/editable-context-menu.ts	port	4	editableContextMenuTemplate builds Electron menu roles, spellchecker suggestions and copy-image actions from context-menu parameters for the text-field context menu (a popup; the app menu is tauri-shell/src/app_menu.rs).
 src/main/emoji-stock.test.ts	tooling	-	Vitest suite: ships stock's shortcode table byte for byte.
 src/main/extension-reload.test.ts	tooling	-	Vitest suite: mergeApplyPlans.
 src/main/extension-reload.ts	port	1	§1.3(a,b,c), hub batch: host-services.ts consumes the decision and changes tab.extensionPending before returning its apply count. sidecar-pool.ts and ext-update/updater.ts use the same merge. No independent I/O; move with hosted tab state.
 src/main/extension-specs.test.ts	tooling	-	Vitest suite: isPinnedNpmSpec.
 src/main/external-url.test.ts	tooling	-	Vitest exercises the Rust page-link allow-list before the platform opener.
-src/main/fenced-fs.ts	port	1	fs proxies Node promise filesystem methods through fencedEffect so a stopped serial-chain step cannot issue later operations.
+src/main/fenced-fs.ts	port	1	Move with the repo-lock callers. scm.discard fences lstat, realpath and recursive rm; worktree-orphans resolves candidate roots under the same lock. Each Node promise is registered synchronously with the current SerialChain step and drains before the next holder (§1.3c).
 src/main/fixtures/a2ui-spec-cases.json	exception	-	A2UI v1.0 specification test cases (Apache-2.0, Google LLC) used by bridge-a2ui-stock.test.ts.
-src/main/frame-bookkeeping.test.ts	tooling	-	Vitest suite: withoutFrameBookkeeping.
-src/main/frame-bookkeeping.ts	port	1	The core strips page frames (pool/page.rs, without_frame_bookkeeping); main still strips what its own listeners and the link read (SidecarManager.#onEvents/#dispatchFrame, slimSubagentFrame in link-events.ts) in the same dispatch. withoutRequestBookkeeping is also the bridge transcript rule; the adapter has no independent I/O.
 src/main/gh-guard-launchers.test.ts	tooling	-	Vitest suite: the gh guard's launchers on Windows.
 src/main/gh-guard-stock.test.ts	tooling	-	Vitest suite: serves a finished attempt's log from the cache, by attempt, and slows a watch to a minute.
 src/main/gh-guard.test.ts	tooling	-	Vitest suite: what a gh command costs.
@@ -277,8 +269,8 @@ src/main/hang-watchdog.ts	mixed	4	The Tauri watchdog owns marker I/O and report 
 src/main/i18n-text.test.ts	tooling	-	Vitest suite: main's English counts of one.
 src/main/i18n-text.ts	port	1	mainT, notification-batch and web-push-notifier format messages directly from MAIN_TEXT. Move the catalog with its last formatter, not one RPC per label.
 src/main/i18n.ts	port	1	WindowManager.createWindow, the context menu and dialogs consume getMainLanguage, mainT and editLabels synchronously; index.ts and ipc.ts push getMainLanguage to the shell's app menu and tray (app.language). Move with dialog and prefs ownership. Keep shared uiLanguageFromLocale and fillText.
-src/main/idle-release.test.ts	tooling	-	Vitest suite: memoryShort.
-src/main/idle-release.ts	port	3	Rust hibernation engine and RPCs (memory.hibernateConfigure/Evaluate/Status/Mark in crates/agent/src/memory/hibernate.rs) are ready; Phase 2 cuts over memory-watch and removes TS IdleRelease.
+src/main/idle-release.test.ts	tooling	-	Exercises the core's manual release and pressure decisions through the main client.
+src/main/idle-release.ts	native-client	3	memory.canGiveBack checks the pool facts and the backend’s live process tree in Rust without advancing automatic eviction. memory.watchReading classifies the reading with the engine’s reserve.
 src/main/index.ts	mixed	4	Main entry wires ready/quit, windows, IPC, setup and session services, the language the shell's app menu and tray speak and the tray's update item (serveTray); hands IPC_POLICY to tauri-shell for H(c) core routing and calls sidecar.holdStarts during startup and procs.consoles for process diagnostics.
 src/main/initial-cwd.test.ts	tooling	-	Real-core parity for startup cwd selection and default workspace creation.
 src/main/initial-cwd.ts	native-client	1	fs.initialCwd selects the explicit path or an existing directory before falling back to home.
@@ -286,11 +278,10 @@ src/main/ipc-fallback-history.test.ts	tooling	-	Vitest suite: automatic fallback
 src/main/ipc.ts	mixed	4	registerIpcHandlers now serves 0 page IPC channels directly on Node ipcMain (0 invoke, 0 send). Every invoke and send channel routes directly through tauri-shell (18 shell-native channels in ipc_router.json, including system:open-external and system:notify-test) or momo-core via H(c) (255 channels in channels.json + 1 mode:core web-router channel = 256 total core channels), including prefs:get/set/update-launch-profile, system:notify, and sidecar:restart (with local prefs:get-launch-profile served directly from Rust prefs::launch_profile::get without a Node hop, and IpcRegistry.runOrOverride preserving runtime e2e ipcMain hooks). Remaining Node port handlers in ipc.ts stay only as CorePort receivers for live Node-owned hub/pool/session services until full Node-process retirement. Prompt errors retain whether dispatch began.
 src/main/launch-guard.test.ts	tooling	-	Vitest suite: crash-loop guard.
 src/main/launch-profile-stock.test.ts	tooling	-	Vitest suite: treats the token after each flag as stock's argv parser reads it.
-src/main/line-budget.ts	port	1	LineBudget.take enforces an hourly allowance and counts suppressed lines for the next admitted report.
-src/main/local-build-core.test.ts	tooling	-	Vitest suite: the local build switch's rules (the picked path, the data format record, checkLocalBuild, a Windows setup's headers).
-src/main/local-build-core.ts	port	4	U21: validates package paths, architecture, OS, identity and data-format compatibility for local-build.ts. The core owns the high-water record and the checked/staged selection.
-src/main/local-build.test.ts	tooling	-	Vitest suite: copying a picked build, removing a staged folder and reading a Windows setup's headers.
-src/main/local-build.ts	port	4	U21: filesystem adapter for a developer’s local package. Copies without following links, reads PE headers or asks the shell to inspect the image. The appUpdate hub admits switches and publishes the result.
+src/main/local-build-core.test.ts	tooling	-	Vitest suite: package paths, version-to-format table, manifest compatibility and the packaged Windows CPU.
+src/main/local-build-core.ts	mixed	4	appUpdate owns the data-format record and PE reader. Main checks package paths, maps PE facts to a Windows manifest and checks identity, CPU, OS and version against the running build.
+src/main/local-build.test.ts	tooling	-	Vitest suite: safe staged-folder removal and checking and preserving a Windows installer through the real appUpdate hub.
+src/main/local-build.ts	mixed	4	appUpdate.localBuild copies the picked package, reads its PE resource and removes a refused copy. Main adapts macOS shell inspection, supplies the manifest verdict and removes staged bundle folders.
 src/main/local-engines.test.ts	tooling	-	Vitest suite: localEngineSettings and the core's models.probeLocalEngine.
 src/main/local-engines.ts	native-client	2	models.localEngines.open/set/close (crates/core/src/models/detect.rs) own the probes, the ledger, the switch pref and the models.yml writes. The client passes this launch's engine table and test seams, opens again on each core and after an omp update replaced the stock helper, and routes changed/failed to windows, devices and the runtime log.
 src/main/log-watcher.test.ts	tooling	-	Vitest suite: opening logs later replays complete lines once, including split appends.
@@ -317,7 +308,7 @@ src/main/memory-record.ts	mixed	1	procs.pressureRecord scans and ranks in core, 
 src/main/memory-sampler.test.ts	tooling	-	Vitest suite: the core's reading of this computer.
 src/main/memory-sampler.ts	mixed	1	Production memory, process rows, idle-tree facts and hibernation RPCs (memory.hibernateConfigure/Evaluate/Status/Mark) come from core. testMemoryReading reads only the fixture override; the memory watch consumes its answer in the same tick (§1.3c).
 src/main/memory-watch.test.ts	tooling	-	Checks that the watch makes release decisions from the live tabs after sampling, delegates hibernation policy to Rust hibernateEvaluate/hibernateMark and ignores failed process snapshots.
-src/main/memory-watch.ts	mixed	3	memory.reading/watchProcesses, memory.hibernate* and procs.pressureRecord run in core. memory-watch delegates eviction policy to memory.hibernateEvaluate/Mark (falling back to TS IdleRelease only when core is unavailable) and moves with the pool (§1.3a,c).
+src/main/memory-watch.ts	mixed	3	Rust owns pressure classification, quiet tracking and eviction (memory.watchReading and memory.hibernateEvaluate). Main drives the timer, supplies current pool facts, writes diagnostics, releases approved candidates and reports confirmed hibernations.
 src/main/menu-actions.test.ts	tooling	-	Vitest suite: menu actions (tauri-shell/src/app_menu.rs against MenuAction and NATIVE_CHORDS).
 src/main/model-role-contracts.test.ts	tooling	-	Vitest suite: role groups.
 src/main/model-roles-stock-coverage.test.ts	tooling	-	Vitest suite: lists each installed role with stock's metadata, or hides it with a reason.
@@ -364,7 +355,7 @@ src/main/prefs-store.test.ts	tooling	-	Vitest suite: the preference files agains
 src/main/prefs-store.ts	native-client	2	Typed client of crates/agent/src/prefs: changes are synchronous hub calls the core commits; reads keep the core's answer per key until a change could reach it or the hub is lost. Goes with the IPC router and the last Node reader.
 src/main/presence.test.ts	tooling	-	Vitest suite: desktop presence for phone pushes.
 src/main/presence.ts	port	2	readDesktopAway moved to the shell (crates/tauri-shell/src/native_services/power.rs power.desktopAway, told at each change; the shim's powerMonitor.desktopAway). DesktopPresence's table of paired computers' reports moves to the core with WebPushNotifier, its one reader, and the link's presence.report handler, as one step with the push policy: WebPushNotifier waits for MAIN_TEXT, the shared notification summary and NotificationBatcher (web.tsv) and the pool's tab-activity stream (C5).
-src/main/process-alive.ts	port	1	test-launcher-exit decides immediately whether the launcher has ended; lock-slots also reads signal-zero synchronously (EPERM means alive). Neither caller requires a running core; this is not session process supervision.
+src/main/process-alive.ts	tooling	-	Signal-zero probe shared by test-launcher-exit (only armed with MOMO_TEST_LAUNCHER_PID), the Vitest orphan guard, build locks, pre-push gate and test temp cleanup.
 src/main/quit-guard.test.ts	tooling	-	Vitest suite: the core's quit risk and confirmation asked over the hub.
 src/main/quit-guard.ts	native-client	-	quitCheck asks the hub kind poolRules (crates/core/src/pool/rules.rs assess_quit_risk, quit_confirmation) for app-quit's confirm and the update restart's ask over the pool's tabInventory. QuitLatch is tauri-shell quit_chain.rs, the Dock-activation rule entry.rs (W2), the last-window close last_close.rs (W4).
 src/main/quit-log.test.ts	tooling	-	Vitest suite: app-quit lines.
@@ -380,8 +371,8 @@ src/main/resource-usage.ts	mixed	3	procs.workspaceFootprints, disk.spaceScan, pr
 src/main/retired-prefs.test.ts	tooling	-	Vitest suite: the prefs migration of crates/agent/src/prefs/retired.rs, run through the real core (native parity).
 src/main/rpc-client.ts	mixed	3	SidecarManager owns one RpcClient per spawn. It assigns the ID and selects a local handler before yielding, refuses stock sends on retire, and cancels the actual handler on timeout. The core lane already transports and correlates stock requests. A retired client refuses a turn before dispatch.
 src/main/runtime-log-core.test.ts	tooling	-	Vitest suite: runtime crash log.
-src/main/runtime-log-core.ts	port	1	normalizeRuntimeErrorReport validates renderer reports, appendRuntimeLogAtPath appends structured records, and tailLogLines bounds reads by count and bytes.
-src/main/runtime-log.ts	port	2	runtimeLogPath resolves the app userData log location and writeRuntimeLog attaches caller context before passing the report to the TS log writer.
+src/main/runtime-log-core.ts	mixed	1	Tauri owns runtime:log-tail and the bounded previous-run read. logs/runtime.rs writes native reports. Main still normalizes, folds and appends its own synchronous crash reports, including while the core is unavailable. Kept until Stage 2 (Node removal): core-shutdown repeats after core().shutdown() are folded here (main-failures.ts), endMain's exit line comes after the shell and its cores ended, and crash lines must reach disk before the process exits; main's only synchronous core path is the hub, so logs.runtime would make these writes async.
+src/main/runtime-log.ts	port	2	runtimeLogPath resolves the app userData log location and writeRuntimeLog attaches caller context before passing the report to the TS log writer; runtimeLogContext gives the same context to the core's logs.turnStop. Kept until Stage 2 (Node removal) with runtime-log-core.ts: its lines (main-uncaught, app-quit, core-shutdown) are written synchronously even when the core is down, which an async logs.runtime call cannot guarantee.
 src/main/save-copy.test.ts	tooling	-	Vitest suite: fileNameOf.
 src/main/save-copy.ts	mixed	3	fs.saveCopy copies local files after the destination dialog. Remote downloads still hold one exclusive temporary file across the peer's readRange callbacks; move the writer with that peer transport.
 src/main/saved-layouts.test.ts	tooling	-	Vitest suite: layoutsToSave.
@@ -420,10 +411,7 @@ src/main/session-summaries.test.ts	tooling	-	Vitest suite: SessionSummaries.
 src/main/session-summaries.ts	port	3	ipc and LocalHostServices call current() synchronously; it flushes a pending publication to return the latest roster and version. The debounce cannot own a second copy, and restart-cut and diff rules are shared with the page.
 src/main/session-targets.test.ts	tooling	-	Vitest suite: session targets.
 src/main/session-targets.ts	native-client	2	sessionTargets/sessionArtwork normalize paths and shape replies; projectMetadata.get/projectArtwork.get in core/src/repo_images/mod.rs own journal, Git and artwork lookup.
-src/main/settle-watch.test.ts	tooling	-	Vitest suite: settle watch.
-src/main/settle-watch.ts	port	2	SettleWatch arms a diagnostic timer and samples get_state when a tab remains settling.
 src/main/shell-policy-test-rig.ts	tooling	-	Vitest drives the Rust shell policies in a test-only process without starting a WebView.
-src/main/sidebar-layout.ts	port	1	SidebarProjects builds the sender's scope from current sessions and prefs, reorders only visible slots, writes the preference and republishes. This synchronous projection uses the page's chat classifier and performs no I/O.
 src/main/sidebar-projects.test.ts	tooling	-	Vitest suite: SidebarProjects.
 src/main/sidebar-projects.ts	mixed	2	fs.sidebarFolder resolves linked checkout files and missing folders; readProjectOrigin (git.cachedProjectOrigin, git.projectOrigin) supplies Git facts. index.ts reads SidebarProjects.state() synchronously for local and paired snapshots; ipc.ts applies layoutChanged() in the preference update, using page-shared project rules.
 src/main/sidecar-backend.test.ts	tooling	-	Vitest suite: SidecarManager multi-backend wiring, backend selection and command rejection codes.
@@ -442,15 +430,15 @@ src/main/sidecar.ts	mixed	3	The native lane owns spawn/stdio/exit and, for main'
 src/main/sign-in-callback.test.ts	tooling	-	Replays a synthetic loopback callback through the core; no provider or credentials.
 src/main/sign-in-callback.ts	mixed	1	remotebytes.signInReplay fetches the host callback and bounds the page. Host open_url, the device relay and local cancellation still use loopbackCallback synchronously; move the parser with those callers (§1.3a,d).
 src/main/slow-steps.test.ts	tooling	-	Vitest suite: slow steps.
-src/main/slow-steps.ts	port	2	SlowSteps measures slow IPC and hub calls and rate-limits repeated diagnostics.
-src/main/snowflake-stock.test.ts	tooling	-	Vitest suite: mints stock's ids, including clocks before the epoch and past the 42-bit field.
-src/main/snowflake.ts	port	1	nextSnowflake combines timestamp and sequence into a padded hexadecimal ID.
+src/main/slow-steps.ts	port	2	SlowSteps measures slow IPC and hub calls and rate-limits repeated diagnostics. LineBudget (the hourly line allowance machine-state.ts and console-window-watch.ts share) moves with these probes, not before: each takes it synchronously and needs it while the core is gone or its hub wait is slow, which is what they report.
+src/main/snowflake-stock.test.ts	tooling	-	Vitest suite: the core mints stock's ids, including clocks before the epoch and past the 42-bit field.
+src/main/snowflake.ts	native-client	-	nextSnowflake calls the hub's snowflake kind (momo_base::snowflake), whose process-wide sequence also mints the tab ids of a core layout restore.
 src/main/spawn-env.test.ts	tooling	-	Vitest suite: the core's spawn env for main's spawns, SidecarManager spawn env.
 src/main/spawn-env.ts	native-client	2	Client of crates/core/src/tools/env.rs (tools.spawnEnv over momo-shellenv): shellSpawnEnv/spawnPath keep the core's overlay minus what main's process.env defines but PATH. Goes with the last spawn main makes.
 src/main/spawn-hidden.test.ts	tooling	-	Vitest suite: starts without a console window.
 src/main/spawn.test.ts	tooling	-	Vitest suite: Windows shims.
 src/main/spawn.ts	port	1	spawnCommand/spawnArgs choose platform launch behavior; findOnPath checks executable candidates.
-src/main/startup-timing.ts	port	2	markStartup records each launch milestone once on main's clock, including validated renderer marks.
+src/main/startup-timing.ts	native-client	2	Rust admits renderer marks and prepares each milestone once for logs.runtime. Main supplies its launch clock, carries the checkpoint across core restarts and posts the watchdog step.
 src/main/stats-host-stock.test.ts	tooling	-	Vitest suite: ingests the sessions on disk and every reply written after it started, with no dashboard page open.
 src/main/stats-host.test.ts	tooling	-	Vitest suite: exits when stdin closes while stock's server never finishes starting.
 src/main/stats-server.test.ts	tooling	-	Vitest suite: a live listener is never respawned by a demand-driven revive.
@@ -468,8 +456,6 @@ src/main/stock-helper.ts	mixed	2	Stock lanes, worker scheduling, install stamp p
 src/main/supply-chain.test.ts	tooling	-	Vitest suite: supply chain.
 src/main/system-languages.test.ts	tooling	-	Vitest suite: system languages.
 src/main/system-languages.ts	port	4	preview/host.sessionsOf sets the partition's UA, Accept-Language and dictionary before returning it. Startup seeds the default session too; move with session creation and its UA/dictionary snapshot.
-src/main/system-version.test.ts	tooling	-	Vitest suite: systemVersion.
-src/main/system-version.ts	port	1	systemVersion maps OS kernel release to display version; shellEngine derives the shell label from runtime versions.
 src/main/tab-account-selection.test.ts	tooling	-	Vitest suite: serialized tab selection, history snapshot, pool record and rollback.
 src/main/tab-account-selection.ts	mixed	3	Rust core validates the selection and resolves backend and isolated env (tabs.ipcPort.setSelection), and records pool ownership. Main applies it to the live SidecarManager: reads the conversation before the switch, reopens the lane with it as initialHistory, waits for ready and rolls back (§1.3a,c). Move with the live sidecar handles.
 src/main/tab-layout.test.ts	tooling	-	Vitest suite: persisted tab layout.
@@ -512,9 +498,8 @@ src/main/turn-resume-limit.test.ts	tooling	-	Vitest suite: a turn stock gave up 
 src/main/turn-resume-test-rig.ts	tooling	-	TurnResumeWorld drives discrete network, tab, retry and move events against formal resume invariants.
 src/main/turn-resume.test.ts	tooling	-	Vitest suite: deriveMarkers.
 src/main/turn-resume.ts	mixed	3	The resume hub owns retry policy; main owns in-flight moves, marker mirrors, listeners, commands and timer delivery. A timer callback cannot run during a synchronous Stop or prompt; a nested hub ask can read pre-Stop facts within that same call. Move the readers with the scheduler (§1.3a,c).
-src/main/turn-stages-log.ts	port	1	turnStagesReport validates a bridge turn_stages frame and builds a runtime-log record.
-src/main/turn-stop-log.test.ts	tooling	-	Vitest suite: dispatchedCommand.
-src/main/turn-stop-log.ts	port	1	dispatchedCommand/recordTurnStop log the origin of stop commands without message text.
+src/main/turn-stop-log.test.ts	tooling	-	Vitest suite: what dispatchedCommand and recordTurnStop hand the core, and the origin taken off before omp.
+src/main/turn-stop-log.ts	native-client	1	logs.turnStop (crates/services/src/logs/turn_stop.rs) decides who asked a Stop from the dispatcher's site and the command's origin, keeps the session file's name and writes the turn-stop line. Main keeps STOP_COMMANDS and the origin stripping its synchronous dispatchers need, and hands over the session it looks up by tab.
 src/main/turn-wait-watch.test.ts	tooling	-	Vitest suite: turn wait watch.
 src/main/turn-wait-watch.ts	mixed	3	sessions.journalWait reads the bounded journal tail and extracts pending calls. The watch timestamps synchronous pool activity, retries and resume transitions before its next sweep; main logs those facts with the native evidence.
 src/main/update-auth.test.ts	tooling	-	Vitest suite: a stored update token when the keychain would ask.
@@ -524,7 +509,7 @@ src/main/update-log-core.test.ts	tooling	-	Vitest suite: scrubUpdateText.
 src/main/update-lookup.test.ts	tooling	-	Vitest suite: the release lookup through the core.
 src/main/update-redaction.ts	mixed	1	Shared app-update and PR diagnostics adapter: removes explicit tokens and signed URLs before the common diagnostics redactor, truncating at 300 UTF-16 code units.
 src/main/update-release.test.ts	tooling	-	Vitest suite: update metadata comment.
-src/main/update-release.ts	mixed	4	U1/U4: typed clients for core release validation, HTTP, resume and SHA-512. The host supplies the running OS, proxy and localized release failures to appUpdate.
+src/main/update-release.ts	mixed	4	U1/U4: typed clients for core release validation, HTTP and verified downloads. The core locks and prepares the Windows setup cache for the full transfer. The host supplies the running OS, proxy and localized release failures to appUpdate.
 src/main/updater-check.test.ts	tooling	-	Vitest suite: Check for Updates while the background check runs.
 src/main/updater-held-quit.test.ts	tooling	-	Vitest suite: a quit with a staged version that failed to start before.
 src/main/updater-install.test.ts	tooling	-	Vitest suite: Restart & install with background work running.
@@ -532,10 +517,6 @@ src/main/updater-local-build.test.ts	tooling	-	Vitest suite: checking, staging a
 src/main/updater-state.test.ts	tooling	-	Vitest suite: update repository access.
 src/main/usage-book.test.ts	tooling	-	Vitest suite: feedUsageBook / readUsageIntoBook hand a tab's stock usage read to the core's usage book and never fail the read.
 src/main/usage-book.ts	native-client	-	The Rust core owns the usage book (crates/agent/src/usage: usage.ingestStock, usage.recordFailure, usage:overview, usage:history). Main only forwards each tab's stock get_usage answer, attributed to the tab's registered account; remove with the bridge read when the core reads stock usage itself.
-src/main/window-chrome.test.ts	tooling	-	Vitest suite: nativeThemeSource.
-src/main/window-chrome.ts	port	1	The chrome options and the Mica decision are the shell's (tauri-shell/src/app_window.rs, W1). nativeThemeSource is read with the prefs store at startup and on each theme change. Move with the prefs owner (B).
-src/main/window-spawn-target.test.ts	tooling	-	Vitest suite: resolveWindowSpawnTarget.
-src/main/window-spawn-target.ts	port	1	After both cwd and workspace lookups, spawnWindow hands the result directly to WindowManager.createWindow and sidecarPool.acquire. The selector owns no I/O; move it with launch orchestration.
 src/main/window.ts	mixed	4	W1: the shell owns each app window's geometry and window-state.json, chrome and Mica, slot, first show, run progress and renderer recovery with its two dialogs (tauri-shell/src/app_window.rs, window_state.rs, window_bounds.rs); the shell answers window.notice in the app's language and has the core write its window.log lines with the window's cwd, which main tells it (window.cwd). W2: the shell's entry points (second launch, macOS open-url/open-file, Dock activate, the window shortcut; tauri-shell/src/entry.rs) read focus, target and visibility themselves, match a folder to the window on it and New Window to its window's project from the cwds main tells them (window.cwd; H final's twentieth unit), and ask main session.spawnWindow {cwd?} only for a new window. W3: the app menu and the tray are the shell's (app_menu.rs, tray.rs); the shell logs their Quit's asker itself (quit_chain::asked; app.quitAsked is gone). W4: the last window's close is the shell's (last_close.rs, fed app.closeToTray). WindowManager keeps numbering windows (host.nextWindowId), the pool-facing record and its cwd (recordFor, setRecordCwd and its window.cwd event, subscribeWindowClosed, getAllWindows for the tab-layout save and the broadcast loops), createWindow for index.ts' spawns, and the focus/target reads ipc.ts makes in the same tick (focusWindowById, getTargetWindow, getMainWindow); it goes when C gives the pool's window entry a cwd and the window's creator moves (§1.3a,c).
 src/main/workspace-format.test.ts	tooling	-	Vitest suite: fs:format through a real core: the allowance asked before a repository command runs, a changed config asked again, failures that change nothing, paths outside the folder.
 src/main/workspace-format.ts	mixed	2	fs:format routes from tauri-shell to momo-core (fs.ipcPort format); the core reads .momo/formatters.json, keeps the allowances and runs and bounds the formatter (crates/base/src/fs/format.rs). Main resolves the file in the calling tab's folder and hands its own variables (ownEnv), which the core lays over its spawn environment; move with resolveWithin and the fs port (§1.3a,c).
@@ -553,19 +534,17 @@ src/main/worktree-orphans-test-rig.ts	tooling	-	installOrphansRig/scene build Gi
 src/main/worktree-orphans.test.ts	tooling	-	Vitest suite: listOrphanWorktrees.
 src/main/worktree-orphans.ts	mixed	3	git.orphanRepositories/orphanProject/orphanProjectWithEntries discover repositories in stock's global and project roots. The bridge supplies stock worktree.base; withRemovalClaim rechecks live open folders before deletion and the caller supplies archive preparation under its repo lock.
 src/main/worktree-removals.test.ts	tooling	-	Vitest suite: withRemovalClaim.
-src/main/worktree-removals.ts	port	3	SidecarPool's blocked check and LocalHostServices.#open read removalHolds before acquiring. withRemovalClaim canonicalizes open folders and reserves the worktree without yielding; even its realpath I/O belongs inside that atomic check.
+src/main/worktree-removals.ts	port	3	SidecarPool's blocked check and LocalHostServices.#open read removalHolds before acquiring. withRemovalClaim canonicalizes open folders and reserves the worktree without yielding; even its realpath I/O belongs inside that atomic check. isInside (strict containment of real paths, also read synchronously by omp-exits.ts and disk/worktree-facts.ts) moves with it.
 src/main/wsl-project-ipc.test.ts	tooling	-	Vitest suite: local Windows project ownership and execution host selection.
 src/main/wsl-project-ipc.ts	native-client	3	wsl-host:project-get/set route directly tauri-shell -> momo-core via H(c) (crates/core/src/ipc/sidecar.rs over sidecar.wslProjectIpcPort); local window and sidebar membership checks run before setup.wslProjectGet/Set while the core owns registration and selection.
 src/main/xdev-stock.test.ts	tooling	-	Vitest suite: names the device stock names, and no device where stock finds none.
-src/main/builtin-packs.ts	port	3	Picks each built-in skill pack folder (a newer runtime-updated copy under userData, else the bundled one) for sidecar-factory and omp-launch; mirrors core ext/builtin_packs.rs managed_supersedes_bundled. Move with the launch inputs sidecar-factory takes from main.
+src/main/builtin-packs.ts	native-client	3	Each builtinMcp launch requests ext.builtinPackDirs once. Core ext/builtin_packs.rs discovers active roots under the updater's install lock; main mounts them, using the bundled path for a missing result.
 src/main/cli-tools.test.ts	tooling	-	Vitest suite: cli-tools subscription and state forwarding.
 src/main/cli-tools.ts	native-client	-	The core owns provider CLI install, update and checks (agent/cli_manager); main only subscribes at launch and after a core restart and forwards cliTools.state to the windows as cli-tools:state.
 src/main/native-session-delete.test.ts	tooling	-	Vitest suite: native journal delete ownership, root containment and refusals.
-src/main/native-session-delete.ts	port	3	Deletes one verified Provider CLI / Direct API journal under <profileRoot>/agent-journals for sessions:delete, checking the (backend, resumeHandle) owner the core journal names. Move beside the core journal store (agent/journal.rs) with the delete channel.
+src/main/native-session-delete.ts	mixed	3	sessions.deleteNativeJournal verifies the owner and removes the primary and previousPendingId journals in catalog.rs and JournalStore. Main compares live holder snapshots synchronously before closing tabs.
 src/main/stock-helper-folder.test.ts	tooling	-	Vitest suite: stock helper folder reads for a tab on another backend.
-src/main/update-installer-cache.test.ts	tooling	-	Vitest suite: setup cache cleanup, live holder lock and link refusals.
-src/main/update-installer-cache.ts	port	4	Windows setup cache operations and bounded retries use a cross-process lock shared by installed profiles. The appUpdate download adapter holds the lock until verification finishes.
-src/main/builtin-packs.test.ts	tooling	-	Vitest suite: built-in skill pack folder selection (bundled vs newer managed copy).
+src/main/update-installer-cache.test.ts	tooling	-	Vitest parity against the real appUpdate startup pass and verified Windows download.
+src/main/builtin-packs.test.ts	tooling	-	Exercises all five launch roots through the real core, including managed updates, bundled commit changes and linked folders.
 src/main/rpc-client.test.ts	tooling	-	Vitest suite: a cancellable GUI-side handler called off when its caller's signal aborts, a settled one left alone.
 src/main/gui-tools.ts	mixed	3	The GUI tool definitions (gui_terminal_read, gui_visualize) main hands omp through set_host_tools and the core through agentControl.open guiTools for non-OMP tabs. Move the list with the terminal and visuals tools that answer them; the core already lists and routes them for non-OMP backends.
-src/main/worker-distribution.ts	port	3	Pure scoring of a worker's model pick across a role pool (headroom, running load, task nature) for AccountsCoreBridge.workerSelection. Move it beside the core's orchestration.json and quota readings, with accounts-bridge.ts's selection.

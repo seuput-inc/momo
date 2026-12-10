@@ -1,0 +1,15 @@
+{
+	"claude_code": "anthropic",
+	"anthropic-long-lived": "anthropic",
+	"codex": "openai",
+	"open_ai": "openai",
+	"openai-codex": "openai",
+	"openai-codex-device": "openai",
+	"antigravity": "antigravity-cli",
+	"google-antigravity": "antigravity-cli",
+	"google-gemini-cli": "google",
+	"google-ai-ultra": "google",
+	"open_router": "openrouter",
+	"open_ai_compatible": "openai_compatible",
+	"xai-oauth": "xai"
+}

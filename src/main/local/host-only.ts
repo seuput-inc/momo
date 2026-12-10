@@ -6,7 +6,10 @@
  * chat's read-only scope or write its standing instructions.
  */
 
-export const HOST_ONLY_COMMANDS: ReadonlySet<string> = new Set(["agent_turn_scope", "standing_sections_set"]);
+import { hub, sharedInstance } from "../core/hub";
+
+const commands = sharedInstance("hostCommands");
+let refusals: ReadonlyMap<string, string> | undefined;
 
 /**
  * Marks a dispatch main's agent-control host makes (`AgentControlHostDeps.dispatch`). A symbol never crosses IPC, a
@@ -16,9 +19,8 @@ export const HOST_ISSUED: unique symbol = Symbol("momo.host-issued");
 
 /** Why `command` is refused from a caller other than main's own host, or undefined when anyone may send it. */
 export function hostOnlyCommandRefusal(command: { type: string }): string | undefined {
-	return HOST_ONLY_COMMANDS.has(command.type)
-		? `${command.type} is sent only by Momo itself, never from a window, a page or a paired device.`
-		: undefined;
+	refusals ??= new Map(hub().callOnce<[string, string][]>(commands, "refusals"));
+	return refusals.get(command.type);
 }
 
 /** Whether `payload` is a dispatch main's own host made. */

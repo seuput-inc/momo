@@ -8,7 +8,7 @@
  * Detailed draws every window of a row under it, each with its bar; Compact keeps each row to its leading window's
  * share, bar and countdown (an account with pools, Antigravity: each pool's weekly window, a line each). A row (or
  * its ›) opens all accounts of that provider in a detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
- * where there is no room): every window's full bar and reset, when it was read, turn its usage off, Insights and
+ * where there is no room): every window's full bar and reset, when it was read, a header icon that turns its usage off, and
  * Settings › Accounts. The footer opens Insights › Usage and Settings › Accounts. No registered account is a quiet
  * prompt to add one, never an error.
  */

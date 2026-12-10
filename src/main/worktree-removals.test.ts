@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { removalHolds, setWslIssuedFoldersSource, withRemovalClaim } from "./worktree-removals";
+import { isInside, removalHolds, setWslIssuedFoldersSource, withRemovalClaim } from "./worktree-removals";
 
 let root: string;
 beforeEach(async () => {
@@ -68,5 +68,13 @@ describe("withRemovalClaim", () => {
 		).rejects.toMatchObject({ code: "in_use" });
 		expect(ran).toBe(false);
 		expect(removalHolds(worktree)).toBe(false);
+	});
+});
+
+describe("isInside", () => {
+	it("is strict", () => {
+		expect(isInside("/r", "/r/a")).toBe(true);
+		expect(isInside("/r", "/r")).toBe(false);
+		expect(isInside("/r", "/rx/a")).toBe(false);
 	});
 });
