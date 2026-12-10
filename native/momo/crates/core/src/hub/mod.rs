@@ -22,6 +22,7 @@ pub fn kinds() -> &'static [Kind] {
         desktop_slot::KIND,
         crate::pool::KIND,
         crate::pool::layout::KIND,
+        crate::pool::rules::KIND,
         crate::prefs::KIND,
         crate::resume::RESUME_KIND,
         crate::resume::CONNECTIVITY_KIND,

@@ -351,8 +351,8 @@ src/main/omp-log-tail.test.ts	tooling	-	Vitest suite: ompLogTail.
 src/main/omp-log-tail.ts	native-client	3	SidecarManager.#onSlow calls ompLogTail; omp.logTail in core/src/omp/log_tail.rs selects, reads and compacts the log. TS resolves the stock log directory and supplies the local calendar days. At 2ae6e2587 the production caller still used TS.
 src/main/omp-processes.test.ts	tooling	-	Vitest suite: a quit's stop leaves no omp running: one that ignores SIGTERM and one that is stopped.
 src/main/omp-processes.ts	native-client	3	OmpProcesses.stopAll and reapLeftovers call sidecar.stopAll and omp.reap; core sidecar/mod.rs and omp/mod.rs own stopping and identity-checked reaping, TS supplies bounds, file paths and reporting.
-src/main/omp-restart.test.ts	tooling	-	Vitest suite: ompRestartDecision.
-src/main/omp-restart.ts	port	1	SidecarPool's decide callback and LocalHostServices.restartOnNewOmp use the current run/restore state to restart or mark the tab pending in the same tick. The helper does no process I/O.
+src/main/omp-restart.test.ts	tooling	-	Vitest suite: the core's ompRestartDecision asked over the hub.
+src/main/omp-restart.ts	native-client	-	ompRestartDecision asks the hub kind poolRules (crates/core/src/pool/rules.rs omp_restart_decision) for the tabs LocalHostServices runs for paired devices. The core pool decides its own tabs itself, asking main only the sidecar status and turn resume's owed continuation (restartFacts).
 src/main/omp-runtime.test.ts	tooling	-	Vitest suite: omp version parsing.
 src/main/omp-runtime.ts	mixed	2	setup.firstPackageCandidate and setup.probeOmp classify launchers, read installed versions, run fixed --version probes and enforce version floors. omp.parseUpdateCheck parses stock update reports. Main keeps PATH lookup, general stock commands and ompPackageRoot for synchronous stats startup and the stock helper.
 src/main/momo-check.test.ts	tooling	-	Vitest suite: group.
@@ -365,8 +365,8 @@ src/main/prefs-store.ts	native-client	2	Typed client of crates/agent/src/prefs: 
 src/main/presence.test.ts	tooling	-	Vitest suite: desktop presence for phone pushes.
 src/main/presence.ts	port	2	readDesktopAway moved to the shell (crates/tauri-shell/src/native_services/power.rs power.desktopAway, told at each change; the shim's powerMonitor.desktopAway). DesktopPresence's table of paired computers' reports moves to the core with WebPushNotifier, its one reader, and the link's presence.report handler, as one step with the push policy: WebPushNotifier waits for MAIN_TEXT, the shared notification summary and NotificationBatcher (web.tsv) and the pool's tab-activity stream (C5).
 src/main/process-alive.ts	port	1	test-launcher-exit decides immediately whether the launcher has ended; lock-slots also reads signal-zero synchronously (EPERM means alive). Neither caller requires a running core; this is not session process supervision.
-src/main/quit-guard.test.ts	tooling	-	Vitest suite: quit guard risk assessment.
-src/main/quit-guard.ts	port	3	QuitLatch moved to tauri-shell quit_chain.rs, the Dock-activation rule to tauri-shell entry.rs (W2) and the last-window close to tauri-shell last_close.rs (W4). The risk and confirmation rules stay pure functions that app-quit's confirm effect and the updater's restart call synchronously on live tab facts; they move with those effects and the pool's tab facts (§1.3a, C).
+src/main/quit-guard.test.ts	tooling	-	Vitest suite: the core's quit risk and confirmation asked over the hub.
+src/main/quit-guard.ts	native-client	-	quitCheck asks the hub kind poolRules (crates/core/src/pool/rules.rs assess_quit_risk, quit_confirmation) for app-quit's confirm and the update restart's ask over the pool's tabInventory. QuitLatch is tauri-shell quit_chain.rs, the Dock-activation rule entry.rs (W2), the last-window close last_close.rs (W4).
 src/main/quit-log.test.ts	tooling	-	Vitest suite: app-quit lines.
 src/main/quit-log.ts	mixed	1	The shell reads and classifies the previous log tail (app.previousRunEnd). app-quit writes quitAskedReport before app.quit(); endMain uses exitReport even after the shell disconnects. Move those with the exit events and their writer.
 src/main/quit-watchdog.test.ts	tooling	-	Vitest suite: quit watchdog.

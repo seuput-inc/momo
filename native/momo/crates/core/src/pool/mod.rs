@@ -14,7 +14,7 @@
 //!   and `settle` (the end of a method that was `async`).
 //! - Questions the core asks (the collaborator answers at once, `ask`): `blocked`, `spawn`, `acquired`,
 //!   `facts`, `window`, `start`, `restart`, `sleep`, `adoptCwd`, `sideChannel`, `endViews`, `dispose`, `disposeSidecars`,
-//!   `announce`, `decide`, `selfDevice`, `snowflake`, the hooks `onRunningChange`,
+//!   `announce`, `decide`, `restartFacts`, `selfDevice`, `snowflake`, the hooks `onRunningChange`,
 //!   `onSessionFilesChanged` and `onWindowTabsChanged`; and, for what main answers with a promise (`ask_later`):
 //!   `rpc`, `sideChannelLater` and `exiting`.
 
@@ -28,6 +28,7 @@ mod omap;
 mod page;
 mod persist;
 mod routes;
+pub mod rules;
 mod run;
 mod split;
 mod state;
@@ -85,7 +86,7 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
 
 /// `pool.quitRisk` on the shell's `client: "shell"` connection (`tauri-shell/src/native_sink.rs`, the resource-change
 /// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
-/// `tabInventory` through `assessQuitRisk` (`quit-guard.ts`). Read on the hub thread, where the pools live.
+/// `tabInventory` through `rules::assess_quit_risk`. Read on the hub thread, where the pools live.
 pub fn register(registry: &mut crate::server::Registry) {
     registry.add("pool.quitRisk", |_| {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -116,19 +117,7 @@ fn quit_risk() -> Value {
             });
         }
     });
-    assess_quit_risk(&facts)
-}
-
-/// `assessQuitRisk` (`src/main/quit-guard.ts`) over `(windowId, inFlight)` facts: the working tabs, every tab, and the
-/// windows holding a working one.
-fn assess_quit_risk(facts: &[(i64, bool)]) -> Value {
-    let working: Vec<i64> = facts
-        .iter()
-        .filter(|(_, in_flight)| *in_flight)
-        .map(|(win, _)| *win)
-        .collect();
-    let windows: std::collections::HashSet<i64> = working.iter().copied().collect();
-    json!({"workingTabs": working.len(), "totalTabs": facts.len(), "workingWindows": windows.len()})
+    json!(rules::assess_quit_risk(facts))
 }
 
 fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
