@@ -690,7 +690,9 @@ pub fn register(registry: &mut Registry) {
         // Opens run one at a time in the order they came, reading the file included: a second open of the same target
         // finds the first's visual in the tab and adds a version to it instead of a visual of its own. An open takes
         // its place in that line here, in the order the calls came.
-        let turn = matches!(parsed, Ok((_, Ok(tool::Action::Open(_))))).then(open_turn);
+        // A call with what main `seen` only words it, so it takes no turn.
+        let turn = matches!(&parsed, Ok((p, Ok(tool::Action::Open(_)))) if p.seen.is_none())
+            .then(open_turn);
         Box::pin(async move {
             let (p, action) = parsed?;
             let action = match action {

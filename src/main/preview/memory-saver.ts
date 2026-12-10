@@ -20,7 +20,7 @@ export const MEMORY_SAVER_MAX_PENDING = 4;
 /** Under critical pressure a page hidden at least this long may go before its hours (Chromium's urgent discarding). */
 export const URGENT_HIDDEN_MS = 10 * 60_000;
 /** A page shown again more often than this is one the person keeps coming back to: it is never freed. */
-export const MAX_REVISITS = 15;
+const MAX_REVISITS = 15;
 
 /** Why a page stays; Orca's protection reasons. */
 export type PageProtection =
@@ -122,9 +122,9 @@ export class AwakeClock {
 }
 
 /** Frees one page: true when it was freed, false when a protection (or anything else) kept it. */
-export type FreeAttempt = (urgent: boolean) => Promise<boolean>;
+type FreeAttempt = (urgent: boolean) => Promise<boolean>;
 
-export interface MemorySaverTimers {
+interface MemorySaverTimers {
 	set(fn: () => void, ms: number): unknown;
 	clear(handle: unknown): void;
 }

@@ -41,7 +41,7 @@ const relayRpc = z.object({
 });
 type RelayRpc = z.infer<typeof relayRpc>;
 /** The preview page as the relay sees it. */
-export interface RelayPage {
+interface RelayPage {
 	/** Stable numeric tab id (the preview webContents id). */
 	readonly id: number;
 	url(): string;
@@ -274,7 +274,7 @@ export function refusedCommand(
  * What the agent just did: the CDP method it sent with its params and session ("" = it let go of the debugger, "attach"
  * = it took it). A returned promise holds the command until it settles.
  */
-export type RelayActivity = (method: string, params?: unknown, sessionId?: string) => void | Promise<void>;
+type RelayActivity = (method: string, params?: unknown, sessionId?: string) => void | Promise<void>;
 
 /** Plays stock's relay extension for one preview page over an established socket. */
 export class PreviewRelayExtension {

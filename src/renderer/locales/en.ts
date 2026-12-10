@@ -6051,6 +6051,7 @@ export const en: Record<string, string> = {
 	"statusBar.resources.tooltip": "Memory and disk this computer's work uses",
 	"resources.ram.other": "Other",
 	"resources.ram.free": "Free",
+	"resources.cpu.cores": "Share of all {cores} cores · {percent}% of one core",
 	"resources.ram.breakdown": "App {app} · Agents {agents} · Terminals {terminals}",
 	"resources.goToTab": "Go to tab",
 	"resources.goToTerminal": "Go to terminal",

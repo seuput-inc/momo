@@ -347,8 +347,6 @@ async function fakeAppFiles(appOutDir: string, platform: string, without?: strin
 		"app/out/main/index.js",
 		"app/out/preload/shell.js",
 		"app/out/renderer/index.html",
-		"LICENSES.chromium.html",
-		"LICENSE.cef.txt",
 		"LICENSE",
 		"NOTICE",
 		"THIRD_PARTY_NOTICES.txt",
@@ -861,11 +859,11 @@ describe("mac bundle configs", () => {
 							/the shell starts the main from a plain/,
 						);
 					}
-					for (const name of ["LICENSES.chromium.html", "LICENSE.cef.txt", "THIRD_PARTY_NOTICES.txt"]) {
+					for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]) {
 						await fakeShellPack(directory, platform);
 						await fs.promises.rm(path.join(packedPaths(directory, platform).resources, name));
 						await expect(run(), `${platform} without ${name}`).rejects.toThrow(
-							/run `bun run stage:cef-licenses`/,
+							/the notices must travel with the binary/,
 						);
 					}
 					await fakeShellPack(directory, platform);
@@ -935,12 +933,7 @@ describe("mac bundle configs", () => {
 								: from,
 						);
 				}
-				if (runtime === "cef") {
-					await put("resources/shell-licenses/darwin-arm64/LICENSES.chromium.html");
-					await put("resources/shell-licenses/darwin-arm64/LICENSE.cef.txt");
-				} else {
-					for (const [from] of TAURI_COPIES) await put(`${from}/runtime.json`);
-				}
+				if (runtime === "tauri") for (const [from] of TAURI_COPIES) await put(`${from}/runtime.json`);
 				const app = assembleBundle(repo, out, undefined, runtime);
 				const resources = path.join(app, "Contents", "Resources");
 				// The launcher is the app's executable; the shell sits beside it (and in each helper app).
@@ -1349,9 +1342,6 @@ describe("Windows package config", () => {
 			const resources = path.join(directory, "resources");
 			const preload = path.join(resources, "app/out/preload/tauri.js");
 			await fs.promises.rename(path.join(resources, "app/out/preload/shell.js"), preload);
-			for (const name of ["LICENSE.cef.txt", "LICENSES.chromium.html"]) {
-				await fs.promises.rm(path.join(resources, name));
-			}
 			await fakeNode(directory, "win32");
 			await fakeAiMemory(directory, "win32");
 			await fakeAgentDesktop(directory, "win32");
