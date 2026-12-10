@@ -56,7 +56,7 @@ import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
 import { applyPreviewLayout, fitPreviewFrame, MIN_FRAME_SCALE } from "./layout";
 import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
-import { judgeImage, PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
+import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
 import { parseVisualUrl, visualMayNavigate } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
@@ -241,7 +241,7 @@ interface PreviewPage {
 	factor: number;
 	/**
 	 * The agent's visual this page shows (`gui_visualize`), its version and the core's view of it when it was shown
-	 * (`VisualStore.show`): its label and version menu.
+	 * (`VisualStore.forTab`): its label and version menu.
 	 */
 	visual: { id: string; version: number; view: PreviewVisualView } | null;
 	/** When the user last released a mouse button or key on this page (epoch ms; the C143 gesture). */
@@ -503,7 +503,7 @@ export interface PreviewHostHandlers {
 export function registerPreviewHost(
 	bind: (handlers: PreviewHostHandlers) => void,
 	isRemote: (senderId: number, tabId?: string) => boolean,
-	visuals: VisualStore,
+	visuals: Pick<VisualStore, "serve" | "forTab">,
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
 	history?: BrowsingHistory,
@@ -862,7 +862,7 @@ export function registerPreviewHost(
 		loadInto(host, page, freed.freed?.url ?? freed.state.url);
 		return page;
 	};
-	/** Show `shown` (a visual's version and address, `VisualStore.show`) in `page`, which must be of its session. */
+	/** Show `shown` (a visual's version and address, `VisualStore.forTab`) in `page`, which must be of its session. */
 	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url, session }: VisualShown) => {
 		if (page.state.session !== session) throw new Error("Visual in the wrong session");
 		page.visual = { id: view.id, version: view.version, view };
@@ -1116,7 +1116,7 @@ export function registerPreviewHost(
 		});
 		contents.on("did-navigate", (_event, url) => {
 			page.backgroundActivity = false;
-			if (kind === "web" && previewUrl(url)) visit = url;
+			if (kind === "web") visit = url;
 			// The retried server answered: the page it committed replaces the failure. Chromium's own error page is no answer.
 			if (retry && !url.startsWith("chrome-error:")) {
 				clearTimeout(retry.timer);
@@ -1231,9 +1231,8 @@ export function registerPreviewHost(
 	 * each such page has its own cookie jar (the native host gives every visual page its own browser context), and a
 	 * reused page would hand the old visual's cookies to the new one.
 	 */
-	async function showVisual(host: PreviewHost, visualId: string, version: number | undefined, show: boolean) {
-		const shownVisual = await visuals.show(visualId, version);
-		if (!shownVisual) return;
+	function showVisual(host: PreviewHost, shownVisual: VisualShown, show: boolean) {
+		const visualId = shownVisual.view.id;
 		const wanted = shownVisual.view.version;
 		const kind = shownVisual.session;
 		// A persistent profile's page is never taken for a visual: the visual would see the profile's sign-ins.
@@ -1565,22 +1564,10 @@ export function registerPreviewHost(
 			request.action === "restoreVisuals"
 		) {
 			if (current.remote(request.tabId)) throw new Error("Visuals are for tabs on this computer");
-			if (request.action === "openVisual" && !(await visuals.addToTab(request.tabId, request.visualId)))
-				throw new Error("Unknown visual");
 			await current.sessions.ready;
-			const own = await visuals.forTab(request.tabId);
-			if (request.action === "restoreVisuals") {
-				for (const [index, id] of own.entries())
-					await showVisual(current, id, undefined, request.show && index === 0);
-			} else {
-				if (!own.includes(request.visualId)) throw new Error("Unknown visual");
-				await showVisual(
-					current,
-					request.visualId,
-					request.action === "showVisual" ? request.version : undefined,
-					true,
-				);
-			}
+			const views = await visuals.forTab(request);
+			for (const [index, view] of views.entries())
+				showVisual(current, view, request.action !== "restoreVisuals" || (request.show && index === 0));
 		} else if (request.action === "layout") {
 			const dpr = Number.isFinite(request.dpr) ? Math.min(4, Math.max(0.5, request.dpr ?? 1)) : 1;
 			current.layout = { bounds: request.bounds, visible: request.visible, dpr };
@@ -1897,12 +1884,14 @@ export function registerPreviewHost(
 							shown.page.contents.capturePage().catch(() => null),
 							Math.max(CAPTURE_MIN_MS, deadline - Date.now()),
 						);
-						// The page captures once more at the bound: `judgeImage` only ever sees a picture within it.
-						return picture
-							? judgeImage(
-									await fitImage(picture, { width: PREVIEW_CHECK_IMAGE_MAX, height: PREVIEW_CHECK_IMAGE_MAX }),
-								)
-							: null;
+						if (!picture || picture.isEmpty()) return null;
+						const image = await fitImage(picture, {
+							width: PREVIEW_CHECK_IMAGE_MAX,
+							height: PREVIEW_CHECK_IMAGE_MAX,
+						});
+						const { width, height } = image.getSize();
+						if (image.isEmpty() || Math.max(width, height) > PREVIEW_CHECK_IMAGE_MAX) return null;
+						return { data: image.toPNG().toString("base64"), mimeType: "image/png" };
 					}
 				} else if (!onScreenVisualPage(visualId, version) && Date.now() - started >= appearMs) {
 					// No window has put it on screen within what the caller allows (preview-check.ts): waiting longer would only delay the tool.
