@@ -1063,6 +1063,27 @@ describe("events", () => {
 		expect(replacement.socket.frames("hello")[0]).toMatchObject({ resumed: true });
 	});
 
+	it("keeps a page that ended before its own push came from resuming, and resyncs a live page that missed one", async () => {
+		const r = await rig();
+		await r.connection.dispose();
+		const target = { host: r.router.host, device: "dev1", connId: r.connection.connId, ch: IPC_EVENTS.TAB_STATUS };
+		core().push("web.deliver", target);
+		const back = await r.host.attach("dev1", r.connection.connId);
+		expect(back?.socket.frames("hello")[0]).toMatchObject({ resumed: false });
+
+		const live = await rig();
+		core().push("web.deliver", {
+			host: live.router.host,
+			device: "dev1",
+			connId: live.connection.connId,
+			ch: IPC_EVENTS.TAB_STATUS,
+			missed: true,
+		});
+		await live.host.sync();
+		// Main is asked to prepare the page's resync, as for a page that missed a device-wide push.
+		expect(live.resyncs).toEqual(["dev1", "dev1"]);
+	});
+
 	it("requires resync when even the last disconnected page missed a disk-full change", async () => {
 		const r = await rig();
 		await r.connection.dispose();

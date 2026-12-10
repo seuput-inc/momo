@@ -35,7 +35,10 @@ use super::super::store::Store;
 use super::Devices;
 use super::host_view::{HostView, Part};
 use super::naming::{DEVICE_RENAME_EVENT, HOST_NAME_EVENT};
-use super::notices::{self, Change, SUMMARIES_EVENT, SUMMARIES_METHOD, Summaries};
+use super::notices::{
+    self, Change, SESSIONS_DELETED_MAX_PATHS, SESSIONS_DELETED_METHOD, SUMMARIES_EVENT,
+    SUMMARIES_METHOD, Summaries,
+};
 use super::section_order::CHANGED as ORDER_CHANGED;
 use super::tab::LinkError;
 use crate::clock;
@@ -670,6 +673,51 @@ impl Client {
         self.exchange_order();
         self.read_view(id);
         self.read_summaries(id);
+        self.read_deleted(id);
+    }
+
+    /// The sessions the host deleted while this computer was off the link (was `deletedOnHost` and its caller in
+    /// index.ts): as link `link` comes up main names the session paths its tabs on the host hold (`remote.ask` `held`),
+    /// the host answers which of them it deleted (`sessions.deleted`, `SESSIONS_DELETED_MAX_PATHS` a read) and main is
+    /// told them as a `host.sessionsDeleted` push. An older host does not know the method; an answer that does not read
+    /// tells nothing; a link that dropped meanwhile is asked again by the next one.
+    fn read_deleted(&self, link: u64) {
+        let client = self.this();
+        tokio::spawn(async move {
+            let held =
+                super::super::ask(&client.events, "held", json!({"client": client.id})).await;
+            let paths: Vec<&str> = held
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .collect();
+            let mut deleted = Vec::new();
+            for part in paths.chunks(SESSIONS_DELETED_MAX_PATHS) {
+                let read = client.request(SESSIONS_DELETED_METHOD, json!({"paths": part}), None);
+                match read.await {
+                    Ok(answer) => match notices::deleted_answer(&answer) {
+                        Some(paths) => deleted.extend(paths),
+                        None => return,
+                    },
+                    Err(error) => {
+                        if !matches!(error.code.as_str(), "unsupported" | "remote_offline") {
+                            client.log(
+                                "deleted-read-failed",
+                                json!({"deviceId": client.device_id, "code": error.code}),
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
+            let inner = client.inner();
+            if !deleted.is_empty() && inner.link == Some(link) && inner.state == LinkState::Online {
+                client.tell_notice("sessionsDeleted", json!({"paths": deleted}));
+            }
+        });
     }
 
     /// The host's summaries, whole (was `#readSummaries`): as link `link` comes up and after a change made on a version
