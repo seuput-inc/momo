@@ -1383,6 +1383,8 @@ impl Lane {
     /// takes the tab's frames, in the lane's order, before main does.
     /// `agent`: the frame is one of the agent events main batches (its event filter).
     fn out(&self, name: &str, data: Value, bin: Option<Vec<u8>>, agent: bool) {
+        // Request bookkeeping nobody reads leaves every frame and answer here, before the pool or main copies it.
+        let bin = bin.map(super::stream::without_bookkeeping);
         if crate::hooks::routed(&self.tab) {
             let lane = self.tab.clone();
             let name = name.to_owned();
@@ -5014,7 +5016,6 @@ impl Lane {
         if bot_spawn.is_none() && frame.ty.as_deref().is_some_and(handoff::is_turn_evidence) {
             self.handoff.evidence();
         }
-        // Request bookkeeping no window reads leaves in main, before any copy of the frame is made.
         if let Some(held) = self.held.as_mut() {
             held.push(frame, bot_spawn);
             return;

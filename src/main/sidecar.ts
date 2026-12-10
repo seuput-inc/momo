@@ -39,7 +39,6 @@ import { isNoModelBootFailure } from "./boot-model";
 import { withoutControlEnv } from "./control-socket/env";
 import { type CoreCallOptions, CoreError, core } from "./core/process";
 import { desktopExitReceipt } from "./desktop-slot-exit";
-import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { GUI_TOOL_DEFINITIONS } from "./gui-tools";
 import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
@@ -2239,7 +2238,7 @@ export class SidecarManager extends EventEmitter {
 		this.#answers.set(seq, bin => {
 			if (!bin) return;
 			const frame = JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString("utf8")) as Frame;
-			const response = this.#transform(withoutFrameBookkeeping(frame));
+			const response = this.#transform(frame);
 			this.#flushBeforeResponse();
 			answered.resolve(response as unknown as RpcResponse);
 		});
@@ -2410,8 +2409,8 @@ export class SidecarManager extends EventEmitter {
 			return;
 		}
 		if (typeof frame !== "object" || frame === null) return;
-		// Request bookkeeping no window reads leaves here, before any copy of the frame is made (frame-bookkeeping.ts).
-		let obj = withoutFrameBookkeeping(frame as Frame);
+		// The lane already left out the request bookkeeping nobody reads (agentctl sidecar/stream.rs, without_bookkeeping).
+		let obj = frame as Frame;
 		if (
 			obj.type === "desktop_slot_acquire" ||
 			obj.type === "desktop_slot_touch" ||

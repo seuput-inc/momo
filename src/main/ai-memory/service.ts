@@ -9,8 +9,8 @@
  * only main has:
  * - a copy of the state, written from the core's `aimemory.service.state` events alone, for the readers that cannot
  *   wait (`state()`);
- * - what the core asks for (`aimemory.service.ask`): every `ai-memory` command, run by `SetupRunner` under the setup
- *   supervisor (`setup --yes` isolated: the service host outlives Momo and must hold no handle of it), the prefs,
+ * - what the core asks for (`aimemory.service.ask`): every `ai-memory` command, started under the setup
+ *   supervisor with its pipes read here and how it ended told back (the core decides what that means) (`setup --yes` isolated: the service host outlives Momo and must hold no handle of it), the prefs,
  *   omp's agent dir, Bun, the first tab, the environment, the configs' `disabledExtensions` (main's YAML reader), and
  *   the test seams for the OS service and the macOS signature;
  * - the runtime log (`gui-runtime.jsonl` has one writer) and the reads Settings makes through `AiMemoryClient`.
@@ -31,7 +31,7 @@ import {
 import type { SetupPlatform } from "../../shared/setup";
 import { CoreError, core } from "../core/process";
 import { StepStalledError, writeStall } from "../serial-chain";
-import { SetupRunner } from "../setup/runner";
+import { type SpawnSpec, spawnSupervised } from "../setup/supervisor";
 import { launchSpec } from "../spawn";
 import { AiMemoryClient, DEFAULT_SERVER_URL } from "./client";
 import { AI_MEMORY_REQUIREMENT, MAC_STAGE_KEY } from "./staging";
@@ -45,6 +45,8 @@ const HEALTH_WAIT_MS = 30_000;
  */
 const RETRY_DELAYS_MS: readonly number[] = [30_000, 2 * 60_000, 10 * 60_000];
 const OUTPUT_TAIL = 16 * 1024;
+/** How long output may still arrive after the supervisor exited. */
+const DRAIN_MS = 500;
 /** The longest one queued step (stage, wire, a terminal wiring) runs; past it the step is stopped and the next starts. */
 export const AI_MEMORY_STEP_MAX_MS = 30 * 60_000;
 /** The request kept open on a step or the service: it fails when the core dies, which is how this side learns it. */
@@ -129,7 +131,8 @@ export interface AiMemoryServiceDeps {
 	log?: (message: AiMemoryLogMessage, details: AiMemoryLogDetails) => void;
 	/** macOS: the shipped binary's check against `AI_MEMORY_REQUIREMENT`; absent: the core runs codesign. Tests fake it. */
 	codeRequirement?: (file: string) => Promise<string | null>;
-	runner?: SetupRunner;
+	/** Starts the setup supervisor (`spawnSupervised`); tests fake it. */
+	spawn?: Spawner;
 	pollMs?: number;
 	healthWaitMs?: number;
 	/** The waits before a failed wiring pass runs again by itself (`RETRY_DELAYS_MS`). */
@@ -143,6 +146,24 @@ export interface AiMemoryServiceDeps {
 
 export type AiMemoryLogMessage = "launch" | "binary" | "phase" | "failed" | "retry" | "recall-terms-failed";
 export type AiMemoryLogDetails = Record<string, string | number | boolean | null>;
+
+/** What `#run` reads of the supervisor it started: its pipes, its end, and its stdin, whose close is the cancel. */
+export interface SupervisedChild {
+	readonly stdin: { end(): void } | null;
+	readonly stdout: NodeJS.ReadableStream | null;
+	readonly stderr: NodeJS.ReadableStream | null;
+	once(event: "error", listener: (error: Error) => void): unknown;
+	once(event: "close", listener: (code: number | null) => void): unknown;
+	once(event: "exit", listener: (code: number | null) => void): unknown;
+}
+
+interface Running {
+	ask: number;
+	child: SupervisedChild | null;
+	cancelled: boolean;
+}
+
+export type Spawner = (spec: SpawnSpec, env: NodeJS.ProcessEnv, cwd?: string) => SupervisedChild;
 
 /** `aimemory.service.ask`: what the core needs of main. */
 type Ask = { ask: number } & (
@@ -172,7 +193,7 @@ let sequence = 0;
 
 export class AiMemoryService {
 	readonly #deps: AiMemoryServiceDeps;
-	readonly #runner: SetupRunner;
+	readonly #spawn: Spawner;
 	readonly #client: AiMemoryClient;
 	readonly #name = `${process.pid}.${++sequence}`;
 	/** The core's last word; replaced whole by each `aimemory.service.state`. */
@@ -195,15 +216,15 @@ export class AiMemoryService {
 	#lane: Promise<unknown> = Promise.resolve();
 	/** Main's timers of a service whose clock is main's, by the core's id. */
 	readonly #timers = new Map<number, { handle: NodeJS.Timeout; repeat: boolean }>();
-	/** The command the runner runs now, and the commands cancelled before they started. */
-	#running: number | null = null;
+	/** The command running now (its supervisor, whether it was cancelled), and the commands cancelled before they started. */
+	#running: Running | null = null;
 	readonly #cancelled = new Set<number>();
 	#started = false;
 	#disposed = false;
 
 	constructor(deps: AiMemoryServiceDeps) {
 		this.#deps = deps;
-		this.#runner = deps.runner ?? new SetupRunner();
+		this.#spawn = deps.spawn ?? spawnSupervised;
 		this.#client = new AiMemoryClient({
 			url: () => this.#state.serverUrl ?? DEFAULT_SERVER_URL,
 			dataDir: () => this.#state.dataDir,
@@ -295,7 +316,7 @@ export class AiMemoryService {
 		for (const off of this.#unsubscribe) off();
 		this.#unsubscribe = [];
 		this.#clearTimers();
-		this.#runner.cancel();
+		this.#stop();
 		if (this.#opened) void this.#call("aimemory.service.close").catch(() => undefined);
 	}
 
@@ -354,7 +375,7 @@ export class AiMemoryService {
 				host.on(
 					"aimemory.service.cancel",
 					mine<{ ask: number }>(({ ask }) => {
-						if (this.#running === ask) this.#runner.cancel();
+						if (this.#running?.ask === ask) this.#stop();
 						else this.#cancelled.add(ask);
 					}),
 				),
@@ -521,28 +542,57 @@ export class AiMemoryService {
 		}
 	}
 
-	/** One `ai-memory` command under the runner, in a neutral working directory (its commands read it as "this project"). */
+	/** Ends the running command's supervisor's stdin, which ends the command's whole tree. */
+	#stop(): void {
+		const running = this.#running;
+		if (!running) return;
+		running.cancelled = true;
+		running.child?.stdin?.end();
+	}
+
+	/**
+	 * One `ai-memory` command under the setup supervisor, in a neutral working directory (its commands read it as "this
+	 * project"). Answers `{error}` when the supervisor did not start, else `{code, output, cancelled}`: the core's
+	 * `ran_of` (`aimemory/service/pass.rs`) decides what that came to.
+	 */
 	async #run(ask: Extract<Ask, { what: "run" }>): Promise<unknown> {
 		const spawnEnv = await this.#deps.spawnEnv();
-		if (this.#cancelled.delete(ask.ask)) return { ok: false, cancelled: true, output: "" };
+		if (this.#cancelled.delete(ask.ask)) return { cancelled: true, output: "" };
+		const running: Running = { ask: ask.ask, child: null, cancelled: false };
+		this.#running = running;
 		let output = "";
-		this.#running = ask.ask;
 		try {
-			const outcome = await this.#runner.run(
-				{
-					...launchSpec(ask.bin, ask.args),
-					...(ask.isolated ? { isolated: true } : {}),
-				},
-				{ ...spawnEnv, ...ask.env },
-				chunk => {
+			const spec: SpawnSpec = {
+				...launchSpec(ask.bin, ask.args),
+				...(ask.isolated ? { isolated: true } : {}),
+			};
+			let child: SupervisedChild;
+			try {
+				child = this.#spawn(spec, { ...spawnEnv, ...ask.env }, this.#deps.home);
+			} catch (error) {
+				return {
+					error: error instanceof Error ? error.message : String(error),
+					output,
+					cancelled: running.cancelled,
+				};
+			}
+			running.child = child;
+			for (const stream of [child.stdout, child.stderr]) {
+				stream?.setEncoding("utf8");
+				stream?.on("data", (chunk: string) => {
 					output = (output + chunk).slice(-OUTPUT_TAIL);
-				},
-				this.#deps.home,
-			);
-			if (outcome.kind === "failed" && outcome.reason === "spawn") return { spawn: outcome.detail ?? null };
-			return { ok: outcome.kind === "succeeded", cancelled: outcome.kind === "cancelled", output };
+				});
+			}
+			const ended = await new Promise<{ code: number | null } | { error: string }>(resolve => {
+				child.once("error", error => resolve({ error: error.message }));
+				child.once("close", code => resolve({ code }));
+				// A detached descendant may hold the pipes open, so `close` never comes; what the supervisor wrote
+				// before it exited is in the pipe by now.
+				child.once("exit", code => setTimeout(() => resolve({ code }), DRAIN_MS).unref());
+			});
+			return { ...ended, output, cancelled: running.cancelled };
 		} finally {
-			if (this.#running === ask.ask) this.#running = null;
+			if (this.#running === running) this.#running = null;
 		}
 	}
 }
