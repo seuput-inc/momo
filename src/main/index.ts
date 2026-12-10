@@ -1199,8 +1199,10 @@ const appStartup = app.whenReady().then(async () => {
 	const backendSelection = {
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
 		defaultCoordinatorSelection: () => accountsBridge.defaultCoordinatorSelection(),
-		workerSelection: (route: WorkerRoute) => accountsBridge.workerSelection(route),
-		resolveRoleSelection: (role: OrchestrationRoleKey) => accountsBridge.resolveRoleSelection(role),
+		workerSelection: (route: WorkerRoute, pinned?: IpcAgentBackendId) =>
+			accountsBridge.workerSelection(route, pinned),
+		resolveRoleSelection: (role: OrchestrationRoleKey, pinned?: IpcAgentBackendId) =>
+			accountsBridge.resolveRoleSelection(role, pinned),
 		defaultBackend: () =>
 			accountsBridge.defaultCoordinatorBackend() ??
 			(accountsBridge.hasEnabledAccounts()

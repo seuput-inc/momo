@@ -11,6 +11,7 @@ describe("deliverOnce", () => {
 		const first = deliverOnce("m-once", send);
 		// A repeat while the first is still on its way, and one after it was answered.
 		const during = deliverOnce("m-once", send);
+		expect(during).toBe(first);
 		expect(await first).toBe(accepted);
 		expect(await during).toBe(accepted);
 		expect(await deliverOnce("m-once", send)).toBe(accepted);
