@@ -76,7 +76,7 @@ pub(super) fn valid_id(id: &str) -> bool {
 struct Catalog {
     dir: PathBuf,
     records: Vec<Record>,
-    /// The visuals each tab shows, oldest first (main's `VisualStore.forTab`).
+    /// The visuals each tab shows, oldest first.
     tabs: HashMap<String, Vec<String>>,
 }
 static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
@@ -449,8 +449,8 @@ impl Catalog {
     }
 
     /// The visuals `tab` shows, oldest first.
-    fn shown(&self, tab: &str) -> Vec<String> {
-        self.tabs.get(tab).cloned().unwrap_or_default()
+    fn shown(&self, tab: &str) -> &[String] {
+        self.tabs.get(tab).map(Vec::as_slice).unwrap_or_default()
     }
 
     /// Show visual `id` from "All visuals" in `tab` too (its oldest goes past `TAB_VISUALS`); false when no visual is
@@ -628,46 +628,62 @@ pub fn register(registry: &mut Registry) {
     registry.add("visual.file", |call| {
         Box::pin(async move { file(call.params()?).await })
     });
-    /// The view and page address of a visual's `version` (latest when absent or not kept), or null when no visual is
-    /// `id`.
+    /// Resolve a window's visual command against one catalog snapshot, including the tab membership check.
     #[derive(Deserialize)]
-    struct Show {
-        dir: PathBuf,
-        id: String,
-        version: Option<u64>,
-    }
-    handle!(registry, "visual.show", |call| async move {
-        let p: Show = call.params()?;
-        with_catalog(p.dir, move |c| {
-            Reply::json(
-                &c.records
-                    .iter()
-                    .find(|r| r.id == p.id)
-                    .map(|r| display::shown(r, p.version)),
-            )
-        })
-        .await
-    });
-    /// Which visuals a tab shows: `list` its ids, `add` one from "All visuals" (false when unknown). The agent's
-    /// `close` (`visual.tool`) is what takes one away.
-    #[derive(Deserialize)]
-    #[serde(tag = "action", rename_all = "lowercase")]
+    #[serde(
+        tag = "action",
+        rename_all = "camelCase",
+        rename_all_fields = "camelCase"
+    )]
     enum TabAction {
-        List,
-        Add { id: String },
+        OpenVisual {
+            visual_id: String,
+        },
+        ShowVisual {
+            visual_id: String,
+            version: Option<u64>,
+        },
+        RestoreVisuals,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct TabRequest {
         dir: PathBuf,
-        tab: String,
+        tab_id: String,
         #[serde(flatten)]
         action: TabAction,
     }
     handle!(registry, "visual.tab", |call| async move {
-        let p: TabRequest = call.params()?;
-        with_catalog(p.dir, move |c| match p.action {
-            TabAction::List => Reply::json(&c.shown(&p.tab)),
-            TabAction::Add { id } => Reply::json(&c.show(p.tab, id)),
+        let TabRequest {
+            dir,
+            tab_id,
+            action,
+        } = call.params()?;
+        with_catalog(dir, move |c| {
+            let (ids, version) = match &action {
+                TabAction::OpenVisual { visual_id }
+                    if c.show(tab_id.clone(), visual_id.clone()) =>
+                {
+                    (std::slice::from_ref(visual_id), None)
+                }
+                TabAction::ShowVisual { visual_id, version }
+                    if c.shown(&tab_id).contains(visual_id) =>
+                {
+                    (std::slice::from_ref(visual_id), *version)
+                }
+                TabAction::RestoreVisuals => (c.shown(&tab_id), None),
+                _ => return Err(Fault::new("visual", "Unknown visual")),
+            };
+            let views: Vec<_> = ids
+                .iter()
+                .filter_map(|id| {
+                    c.records
+                        .iter()
+                        .find(|r| &r.id == id)
+                        .map(|r| display::shown(r, version))
+                })
+                .collect();
+            Reply::json(&views)
         })
         .await
     });

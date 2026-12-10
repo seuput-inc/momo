@@ -169,7 +169,8 @@ pub(super) fn opened(record: &Record, added: bool) -> Value {
         false,
     );
     answer["reveal"] = json!(record.id);
-    answer["check"] = json!({ "visual": record.id, "version": version });
+    answer["check"] =
+        json!({ "visual": record.id, "version": version, "capture": record.kind != Kind::Url });
     answer
 }
 

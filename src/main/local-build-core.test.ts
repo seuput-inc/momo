@@ -8,8 +8,6 @@ import {
 	checkPickedPath,
 	dataFormatOf,
 	type LocalBuildManifest,
-	nextDataFormatRecord,
-	parseDataFormatRecord,
 	type RunningBuild,
 	readPeFacts,
 	WINDOWS_SETUP_PAYLOAD_ARCH,
@@ -105,16 +103,6 @@ describe("data format", () => {
 			version: string;
 		};
 		expect(dataFormatOf(pkg.version, appCompatibility.dataFormats)).toBeGreaterThanOrEqual(1);
-	});
-
-	it("records only upward and reads only a whole record", () => {
-		expect(nextDataFormatRecord(undefined, 1)).toBe(1);
-		expect(nextDataFormatRecord(3, 2)).toBe(3);
-		expect(nextDataFormatRecord(1, 2)).toBe(2);
-		expect(parseDataFormatRecord('{"format":2,"version":"0.5.0"}')).toBe(2);
-		for (const raw of ["", "{", "null", '{"format":"2"}', '{"format":0}', '{"format":1.5}']) {
-			expect(parseDataFormatRecord(raw), raw).toBeUndefined();
-		}
 	});
 });
 

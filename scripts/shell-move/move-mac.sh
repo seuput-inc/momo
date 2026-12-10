@@ -38,10 +38,6 @@ SHOTS=${RUNNER_TEMP:-/tmp}/move-shots; mkdir -p "$SHOTS"   # the job uploads thi
 SEED_TITLE='이사 검사 대화 ✓ (Electron에서 만듦)'; SEED_ID=move-seed-conversation; SEED_LANGUAGE=Japanese; SEED_ASSISTANT='업데이트 뒤에도 이 대화가 남아야 합니다.'
 PORT=19230; FEEDPORT=18444; HTTPPORT=18445; SEEDPORT=18446
 NATIVEPORT=19231
-MOVE_ENGINE=${MOMO_SHELL_ENGINE:-tauri}
-case "$MOVE_ENGINE" in tauri|cef) ;; *) echo "unsupported move engine: $MOVE_ENGINE"; exit 1 ;; esac
-PACKAGE_ARGS=()
-[ "$MOVE_ENGINE" = cef ] && PACKAGE_ARGS=(--historical-cef)
 # OMP_MOVE_REAL_FEED=<tag> runs the update against GitHub's real feed (see real_prepare below); it needs OMP_MOVE_API_TOKEN, the
 # job's token, which the released app stores as its seeded update token (a name the app itself does not read, so the
 # stored token stays the source) and the checks read the release with.
@@ -49,23 +45,16 @@ REAL_TAG=${OMP_MOVE_REAL_FEED:-}; REAL_VERSION=${REAL_TAG#v}; REAL_TOKEN=${OMP_M
 DOWNLOAD_WAIT_S=240; EXPECT_SHA512=; EXPECT_SIZE=
 if [ -n "$REAL_TAG" ]; then
   [[ "$REAL_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "OMP_MOVE_REAL_FEED must be a release tag (vX.Y.Z), got: $REAL_TAG"; exit 1; }
-  [ "$MOVE_ENGINE" = tauri ] || { echo "OMP_MOVE_REAL_FEED moves into the published Tauri app: MOMO_SHELL_ENGINE must be tauri"; exit 1; }
   [ -n "$REAL_TOKEN" ] || { echo "OMP_MOVE_REAL_FEED needs OMP_MOVE_API_TOKEN: a stand-in token is answered 401 by the real API and dropped by the updater"; exit 1; }
   DOWNLOAD_WAIT_S=900
 fi
 native_environment() {
   # A published app honours neither (no WebDriver server, no inspector: scripts/tauri-release-automation-check.ts).
-  { [ "$MOVE_ENGINE" = tauri ] && [ -z "$REAL_TAG" ]; } || return 0
+  [ -z "$REAL_TAG" ] || return 0
   app_launch_env setenv MOMO_TEST_NODE_INSPECT 1
   app_launch_env setenv MOMO_TEST_WEBDRIVER_PORT "$NATIVEPORT"
 }
-new_profile() {
-  if [ "$MOVE_ENGINE" = tauri ]; then
-    (cd "$REPO" && limit 120 bun scripts/shell-move/native-profile.ts "$NATIVEPORT" "${1:-read}")
-  else
-    (cd "$REPO" && limit 120 bun scripts/shell-move/cdp-seed-mac.ts "$PORT" "${1:-read}")
-  fi
-}
+new_profile() { (cd "$REPO" && limit 120 bun scripts/shell-move/native-profile.ts "$NATIVEPORT" "${1:-read}"); }
 # Screenshots, each asserted on the page before it is taken (seed-state.ts takeSeedShots): $1 number ("01"), $2 file label,
 # $3 old|new. Three files: <n>-<label> (the seeded conversation open: title in its sidebar row, both messages in the transcript),
 # <n>b-<label>-settings-reply-language (Settings > General shows the seeded reply language), <n>c-<label>-settings-update-token
@@ -91,7 +80,7 @@ control_chatter
 
 stand_in_candidate() {
   step "the new shell bundle and its DMG (scripts/package-mac.ts, signed with the throwaway identity)"
-  (cd "$REPO" && bun scripts/package-mac.ts ${PACKAGE_ARGS[@]+"${PACKAGE_ARGS[@]}"} --version 0.200.0 --sign-with "$ID" --keychain "$KC0"); check $? "package-mac built the signed bundle and the DMG"
+  (cd "$REPO" && bun scripts/package-mac.ts --version 0.200.0 --sign-with "$ID" --keychain "$KC0"); check $? "package-mac built the signed bundle and the DMG"
   DMG=$(ls "$REPO"/dist/momo-0.200.0-arm64.dmg 2>/dev/null | head -1); test -f "$DMG"; check $? "dist/momo-0.200.0-arm64.dmg exists ($(stat -f %z "$DMG" 2>/dev/null) bytes)"
   cp "$DMG" "$W/new.dmg"
 }
@@ -333,32 +322,6 @@ FAKE_OMP_VERSION=$("$FAKE_OMP" --version 2>&1); check $? "the fake omp answers -
 released_namespace=OMP_GUI
 export MOMO_OMP="$FAKE_OMP" "${released_namespace}_OMP=$FAKE_OMP"
 
-# What the relaunch left when the new shell did not come up: what runs, what the shell wrote, the system's word on the
-# process and crash reports; then the same bundle started directly (not through `open`), to tell a broken bundle from a
-# broken launch context.
-relaunch_diag() {
-  local APPS=$1 UD=$2 name=$3
-  evidence "diag: processes: $(ps -axo pid,command | grep 'Momo' | grep -v grep | cut -c1-200 | tr '\n' '|')"
-  evidence "diag: shell-webview: $(ls "$UD/shell-webview" 2>&1 | tr '\n' ' ')"
-  evidence "diag: shell log tail: $(tail -n 8 "$UD/shell-webview/shell.log.jsonl" 2>&1 | cut -c1-200 | tr '\n' '|')"
-  evidence "diag: swap.log: $(tr '\n' '|' < "$UD/updates/swap.log" | cut -c1-400)"
-  evidence "diag: crash reports: $(ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i momo | head -3 | tr '\n' ' ')"
-  for r in $(ls -t ~/Library/Logs/DiagnosticReports/*Momo* 2>/dev/null | head -1); do head -c 1800 "$r" | sed 's/^/EVIDENCE: diag crash: /'; done
-  log show --last 6m --predicate 'process == "Momo" OR process == "launchservicesd" AND eventMessage CONTAINS "Momo"' --style compact 2>/dev/null | tail -25 | cut -c1-260 | sed 's/^/EVIDENCE: diag log: /'
-  evidence "diag: spctl: $(spctl --assess --type execute -vv "$APPS/Momo.app" 2>&1 | tr '\n' '|' | cut -c1-300)"
-  evidence "diag: quarantine: $(xattr -l "$APPS/Momo.app" 2>&1 | head -3 | tr '\n' '|')"
-  # The relaunch as the swap script does it, by hand: its exit code and what the system says about the launch.
-  open -n "$APPS/Momo.app" --args --user-data-dir="$UD" --remote-debugging-port=$PORT "${SWITCHES[@]}" >"$W/$name-open.out" 2>&1; local rc=$?
-  sleep 20
-  evidence "diag: open -n exit $rc: $(head -c 400 "$W/$name-open.out" | tr '\n' '|'); running afterwards: $(ps -axo command | grep "$APPS/Momo.app/Contents/MacOS/Momo" | grep -v grep | head -1 | cut -c1-120)"
-  log show --last 2m --predicate 'process == "syspolicyd" OR process == "amfid" OR process == "launchservicesd" OR process == "runningboardd"' --style compact 2>/dev/null | grep -i 'momo\|reject\|deny\|kill' | tail -12 | cut -c1-260 | sed 's/^/EVIDENCE: diag system: /'
-  stop_or_exit "$APPS/Momo.app"
-  env MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT "${SWITCHES[@]}" >"$W/$name-direct.out" 2>&1 &
-  sleep 25
-  evidence "diag: started directly: $(ps -axo command | grep "$APPS/Momo.app/Contents/MacOS/Momo" | grep -v grep | head -1 | cut -c1-160); output: $(head -c 600 "$W/$name-direct.out" | tr '\n' '|')"
-  crash_diag "$APPS/Momo.app" "$W/$name-direct.out" "$UD"
-}
-
 # scenario <name> <0 success | 1 read-only apps folder | 2 shell start failure, launcher restores | 3 shell start failure,
 # the v0.128.0 swap script restores .previous>
 scenario() {
@@ -482,26 +445,18 @@ scenario() {
   elif [ "$fail" = 0 ]; then
     wait_for "grep -q '^installed' $UD/updates/swap.log" 120; check $? "S1: swap.log says installed"
     evidence "S1 swap.log: $(tr '\n' '|' < "$UD/updates/swap.log" | cut -c1-300)"
-    if [ "$MOVE_ENGINE" = cef ]; then
-      wait_for "grep -q window.created $UD/shell-webview/shell.log.jsonl 2>/dev/null" 180; check $? "S1: the new shell started (window.created)"
-      if ! grep -q window.created "$UD/shell-webview/shell.log.jsonl" 2>/dev/null; then relaunch_diag "$APPS" "$UD" "$name"; fi
-      grep -q '"migrate.localStorage"' "$UD/shell-webview/shell.log.jsonl"; check $? "S1: migrate.localStorage in the shell log"
-      evidence "S1 shell log: $(grep -E 'migrate|cef.ready|window.created' "$UD/shell-webview/shell.log.jsonl" | cut -c1-200 | tr '\n' '|')"
-    fi
     evidence "S1 shell command line: $(ps -axo command | grep "$APPS/Momo.app/Contents/MacOS/" | grep -v grep | head -1 | cut -c1-260)"
     ps -axo command | grep "$APPS/Momo.app/Contents/MacOS/" | grep -v grep | grep -q -- "--user-data-dir=$UD"; check $? "S1: the shell was started with Electron's argv (--user-data-dir)"
     if [ -n "$REAL_TAG" ]; then
       real_retention_checks "$APPS" "$UD" "after the update relaunch"
       real_shot 02-tauri-after-update-relaunch.png
     else
-      new_profile read | tee "$W/$name-read.json"; check ${PIPESTATUS[0]} "S1: the actual $MOVE_ENGINE page answered"
+      new_profile read | tee "$W/$name-read.json"; check ${PIPESTATUS[0]} "S1: the actual Tauri page answered"
       grep -q '"href":"app://momo/' "$W/$name-read.json"; check $? "S1: the page loaded from app://momo"
       grep -q '"draft":"a draft typed in Electron"' "$W/$name-read.json" && grep -q '"korean":"한국어 초안 ✓"' "$W/$name-read.json" && grep -q '"large":200000' "$W/$name-read.json"; check $? "S1: Local Storage reached the page"
-      if [ "$MOVE_ENGINE" = tauri ]; then
-        grep -q "\"replyLanguage\":\"$SEED_LANGUAGE\"" "$W/$name-read.json"; check $? "S1: the setting changed in Electron (reply language $SEED_LANGUAGE) reads back on the Tauri page after the update relaunch"
-        grep -q "\"seedSessionId\":\"$SEED_ID\"" "$W/$name-read.json" && grep -q "\"seedSessionTitle\":\"$SEED_TITLE\"" "$W/$name-read.json"; check $? "S1: the conversation made in Electron is in the Tauri session list after the update relaunch (id and title)"
-        shots 02 tauri-after-update-relaunch new
-      fi
+      grep -q "\"replyLanguage\":\"$SEED_LANGUAGE\"" "$W/$name-read.json"; check $? "S1: the setting changed in Electron (reply language $SEED_LANGUAGE) reads back on the Tauri page after the update relaunch"
+      grep -q "\"seedSessionId\":\"$SEED_ID\"" "$W/$name-read.json" && grep -q "\"seedSessionTitle\":\"$SEED_TITLE\"" "$W/$name-read.json"; check $? "S1: the conversation made in Electron is in the Tauri session list after the update relaunch (id and title)"
+      shots 02 tauri-after-update-relaunch new
     fi
     # The new app reads the item Electron made (service "momo Safe Storage", account "momo Key") instead of making
     # a second one: a second item is a new password, and every secret Electron saved is lost with it.
@@ -528,7 +483,7 @@ scenario() {
     [ -z "$REAL_TAG" ] || real_installed_checks "$APPS" "$UD"
     if [ -n "$REAL_TAG" ]; then
       real_restart_checks "$APPS" "$UD"
-    elif [ "$MOVE_ENGINE" = tauri ]; then
+    else
       new_profile write | tee "$W/$name-native-write.json"; check ${PIPESTATUS[0]} "S1: the migrated native page saved new Korean data"
       new_profile quit | tee "$W/$name-native-quit.json"; local quit_rc=${PIPESTATUS[0]}
       if [ "$quit_rc" != 0 ] || ! wait_app "$APPS/Momo.app"; then
