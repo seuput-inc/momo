@@ -140,8 +140,10 @@
  *   its section shows no live state; an older device asks `sessions.live`, which this host no longer serves.
  * - The tabs the host's windows hold on a paired device that a session of the host opened: `sessions.remoteOpened {}`
  *   → RemoteOpenedReply; every change comes as the `host.remoteOpened` event. An older host answers `unsupported`.
- * - Sessions the host deleted: `sessions.deleted {paths}` → SessionsDeletedReply (which of the paths a device's tabs
- *   hold are deleted); each delete is pushed as the `host.sessionsDeleted` event. An older host answers `unsupported`.
+ * - Sessions the host deleted: `sessions.deleted {paths}` → `{paths}` (which of the paths a device's tabs hold are
+ *   deleted, read by the device's core as its link comes up); each delete is pushed as the `host.sessionsDeleted` event
+ *   (`{paths, backend?}`: the backend whose native session ids the paths are, whose tombstones then block only its
+ *   sessions). An older host answers `unsupported`.
  * - `sessions.stopBotWorker` and `sessions.deleteBotWorker` take `{sessionPath}`. The host checks its own bot
  *   chats and recorded folder before each operation. Never fall back to unguarded stop or delete on an older host.
  *
@@ -294,7 +296,8 @@ export const ITEMS_CHANGE_METHOD = "host.bots.itemsChange";
 export const ITEMS_V2_CHANGED = "host.bots.itemsV2Changed";
 /**
  * One of the host's bots posted in a group of the device it is sent to (data: BotsRoomPost): the device asked it
- * (`host.bots.command` `roomAsk`) and holds the room. Sent to that device only; an older device drops it.
+ * (`host.bots.command` `roomAsk`) and holds the room. Sent to that device only; an older device drops it. A device's
+ * core checks it (`devices/notices.rs`).
  */
 export const BOTS_ROOM_EVENT = "host.bots.roomPost";
 /**
@@ -986,13 +989,16 @@ export const SharedBotsSchema = z.looseObject({
 		items: z.array(z.looseObject({ id: z.string() })),
 	}),
 });
-/** The `host.bots.roomPost` event: a post of the host's bot `bot` in the device's group `room`, kept once by `id`. */
-export const BotsRoomPostSchema = z.object({
-	room: z.string().min(1).max(200),
-	bot: z.string().min(1).max(200),
-	text: z.string().min(1).max(20_000),
-	id: z.string().min(1).max(200),
-});
+/**
+ * The `host.bots.roomPost` event: a post of the host's bot `bot` in the device's group `room`, kept once by `id`
+ * (`room`, `bot`, `id` 1 to 200 characters, `text` 1 to 20000; a device's core checks it, `devices/notices.rs`).
+ */
+export interface BotsRoomPost {
+	room: string;
+	bot: string;
+	text: string;
+	id: string;
+}
 
 /** `host.schedules.command` reply and `host.schedules.changed` event: the host's schedules, runs and next starts. */
 export const SchedulesStateSchema: z.ZodType<SchedulesState> = z.object({
@@ -1337,12 +1343,13 @@ export function decodeBinaryRead(raw: unknown, method = "host.fs.readBinary"): I
 }
 
 /**
- * Sessions this computer's own person (or a device) deleted here (data: {@link SessionsDeletedReply}), sent to every
+ * Sessions this computer's own person (or a device) deleted here (data: `{paths, backend?}`), sent to every
  * connected device as they are deleted: a device closes every tab it holds of them, asleep ones too, and records the
  * delete under this host. `sessions.deleted {paths}` answers, for the session paths a device's tabs on this host hold
  * (`SessionsDeletedParams`), which of them are deleted (the tombstones, `deleted-sessions.ts`), so a device that was
  * off the link at the delete learns it as its link comes up. An older host answers `unsupported` and sends no push;
- * an older device drops the event name. A device's core checks the push (`devices/notices.rs`).
+ * an older device drops the event name. A device's core checks the push and reads the method as its link comes up
+ * (`devices/notices.rs`, `client.rs`).
  */
 export const SESSIONS_DELETED_EVENT = "host.sessionsDeleted";
 export const SESSIONS_DELETED_METHOD = "sessions.deleted";
@@ -1350,5 +1357,3 @@ export const SESSIONS_DELETED_MAX_PATHS = 2000;
 export const SessionsDeletedParams = z
 	.object({ paths: z.array(z.string().min(1).max(4096)).max(SESSIONS_DELETED_MAX_PATHS) })
 	.strict();
-/** `backend` (the push only): the backend whose native session id the paths are; the tombstones block only its session. */
-export const SessionsDeletedReply = z.object({ paths: z.array(z.unknown()), backend: z.unknown().optional() });

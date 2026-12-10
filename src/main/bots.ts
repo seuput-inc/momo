@@ -14,7 +14,7 @@ import type {
 	SharedBotsDelta,
 } from "../shared/bots";
 import type { ItemsV2Reply, ItemsV2Request } from "../shared/items-v2";
-import type { BotsRoomPostSchema, SharedBotsSchema } from "./remote/app-protocol";
+import type { BotsRoomPost, SharedBotsSchema } from "./remote/app-protocol";
 import type { PeerItemCheck, PeerItemStep, PeerItemVerdict } from "./remote/item-work";
 
 /** What this computer heard of a paired host's bots: a copy or a change of it, its link up or down, or that it is gone. */
@@ -29,7 +29,7 @@ export interface HostBotsUpdate {
 }
 
 /** A paired host's bot posted in one of this computer's groups (`host.bots.roomPost`), from host `device`. */
-export type HostBotsRoomPost = z.infer<typeof BotsRoomPostSchema> & { device: string };
+export type HostBotsRoomPost = BotsRoomPost & { device: string };
 
 export type PeerBotHome = { device: string; cwd: string; sessionId: string; sessionPath: string };
 export type PeerBotIntent = { context: BotContext; mail: { id: string; text: string; content: string } | null };

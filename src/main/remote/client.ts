@@ -16,10 +16,12 @@ import type { RemoteOpenedTab } from "../../shared/ipc-types";
 import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
-import type { AutopilotNoticeEvent } from "./app-protocol";
+import type { AutopilotNoticeEvent, BotsRoomPost } from "./app-protocol";
+import { onCoreAsk } from "./core-asks";
 import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
+import type { PeerItemCheck } from "./item-work";
 import { type TabHolder, tabHolderOf, WireEvent } from "./protocol";
 import type { SharingCore } from "./sharing";
 import { Link, type Liveness, type WireMessage } from "./wire";
@@ -27,7 +29,7 @@ import { Link, type Liveness, type WireMessage } from "./wire";
 export type LinkState = "connecting" | "online" | "offline";
 
 /** A line the core's client loop logs for its link (`remote-link` in gui-runtime.jsonl). */
-export type LinkLogEvent = "down" | "attempt" | "up" | "gate-probe";
+export type LinkLogEvent = "down" | "attempt" | "up" | "gate-probe" | "deleted-read-failed";
 
 /**
  * What may say the network or the computer changed: the client checks (online) or retries (offline) at once.
@@ -186,6 +188,11 @@ export interface RemoteClientOptions {
 	log?: (event: LinkLogEvent, details: Record<string, unknown>) => void;
 	/** The link's ping and dead timers (tests shorten them). */
 	liveness?: Liveness;
+	/**
+	 * The session paths this computer's tabs on the host hold, asked by the core as the link comes up (`remote.ask`
+	 * `held`) so it reads which of them the host deleted meanwhile (`sessions.deleted`, told as `sessionsDeleted`).
+	 */
+	held?: () => readonly string[];
 }
 
 /** The core's answer to one of main's requests (`remote.client.answer`). */
@@ -211,7 +218,9 @@ interface ClientTold {
 /**
  * A host's notice the core checked (`remote.client.notice`, `devices/notices.rs`): its model-wait counts, a change of its
  * session links, its models.yml, its project list (as sent: main checks it), its bots or its item feed, sessions it
- * deleted, an Autopilot run's notice, or a change of its session summaries that applies on the copy main holds.
+ * deleted (pushed, or read as the link came up), an Autopilot run's notice, a managed item's check it asks this
+ * computer (answered `host.item.verdict`), its bot's post in this computer's group, or a change of its session summaries
+ * that applies on the copy main holds.
  */
 export type HostNotice =
 	| { kind: "modelWait"; data: { counts: Record<string, number> } }
@@ -222,6 +231,8 @@ export type HostNotice =
 	| { kind: "autopilot"; data: AutopilotNoticeEvent }
 	| { kind: "bots"; data: SharedBotsDelta }
 	| { kind: "itemsV2"; data: null }
+	| { kind: "itemCheck"; data: { request: string; tab: string; check: PeerItemCheck } }
+	| { kind: "botsRoom"; data: BotsRoomPost }
 	| { kind: "summaries"; data: SummaryDelta | VersionedSummaries };
 
 const clients = new Map<number, RemoteClient>();
@@ -249,6 +260,7 @@ function route(): void {
 		};
 		clients.get(client)?.logged(event, details);
 	});
+	onCoreAsk("held", ask => clients.get(ask.client as number)?.held() ?? [], []);
 	// A core that ends takes every client's loop with it: each opens again in the next one, under a new number.
 	process.on(CORE_EXITED, () => {
 		const lost = [...clients.values()];
@@ -507,6 +519,11 @@ export class RemoteClient {
 	/** A notice of the host's the core checked, in its place among the link's events. */
 	noticed(notice: HostNotice): void {
 		if (!this.#closed) this.#emitter.emit("notice", notice);
+	}
+
+	/** The session paths this computer's tabs on the host hold (`remote.ask` `held`); none while closed. */
+	held(): readonly string[] {
+		return this.#closed ? [] : (this.#opts.held?.() ?? []);
 	}
 
 	/** A transition the core logged for this link. */

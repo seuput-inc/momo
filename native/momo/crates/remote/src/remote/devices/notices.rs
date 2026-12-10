@@ -5,8 +5,11 @@
 //! sessions' links (`host.sessionLinks.changed`) and of its models.yml (`host.models.changed`), its sidebar projects
 //! (`host.projects.changed`), the sessions it deleted (`host.sessionsDeleted`), an Autopilot run's notice
 //! (`host.autopilotNotice`), a change of its bots on the version a legacy reader holds (`host.bots.changed`) and of its
-//! item feed (`host.bots.itemsV2Changed`), and its sessions' summaries (`host.summaries`, read whole as
-//! `sessions.summaries` as the link comes up and whenever a change was made on a version this computer does not hold).
+//! item feed (`host.bots.itemsV2Changed`), a managed item's check (`host.item.check`, was `ItemChallenge`), its bot's
+//! post in this computer's group (`host.bots.roomPost`, was `BotsRoomPostSchema`), and its sessions' summaries
+//! (`host.summaries`, read whole as `sessions.summaries` as the link comes up and whenever a change was made on a
+//! version this computer does not hold). The sessions it deleted while the link was down are asked as the link comes up
+//! (`sessions.deleted`, the answer checked by `deleted_answer`) and told as a `host.sessionsDeleted` push is.
 //! Main hears each as `remote.client.notice {client, kind, data}`, a summary change only when it applies on the copy
 //! main holds, which main builds with the one `applySummaryChange` (`src/shared/session-summary.ts`) the windows use.
 //! The project list is passed on as sent: main checks it with the `SidebarProjectsStateSchema` its own reads of
@@ -36,8 +39,18 @@ pub const BOTS_EVENT: &str = "host.bots.changed";
 /// The host's item feed changed (`ITEMS_V2_CHANGED`: exactly `{ protocol: 2 }`).
 pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 
+/// The host asks whether this computer, an item's owner, grants its managed worker (`host.item.check`: `{ request,
+/// tab, check }`); main answers `host.item.verdict`.
+pub const ITEM_CHECK_EVENT: &str = "host.item.check";
+/// The host's bot posted in this computer's group (`BOTS_ROOM_EVENT`: `{ room, bot, text, id }`).
+pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
+/// Which of the given session paths the host deleted (`SESSIONS_DELETED_METHOD`: `{ paths }` → `{ paths }`), at most
+/// `SESSIONS_DELETED_MAX_PATHS` a read.
+pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
+pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
+
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 8] = [
+pub const NOTICES: [&str; 10] = [
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     MODELS_CHANGED_EVENT,
@@ -46,6 +59,8 @@ pub const NOTICES: [&str; 8] = [
     AUTOPILOT_NOTICE_EVENT,
     BOTS_EVENT,
     ITEMS_V2_CHANGED,
+    ITEM_CHECK_EVENT,
+    BOTS_ROOM_EVENT,
 ];
 
 /// What main is told of one of the host's plain notices: `(kind, data)`. None: not one of them, or malformed, so main
@@ -60,6 +75,8 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         AUTOPILOT_NOTICE_EVENT => autopilot(data).map(|data| ("autopilot", data)),
         BOTS_EVENT => bots_delta(data).then(|| ("bots", data.clone())),
         ITEMS_V2_CHANGED => items_changed(data).then_some(("itemsV2", Value::Null)),
+        ITEM_CHECK_EVENT => item_check(data).map(|data| ("itemCheck", data)),
+        BOTS_ROOM_EVENT => room_post(data).map(|data| ("botsRoom", data)),
         _ => None,
     }
 }
@@ -81,6 +98,88 @@ fn sessions_deleted(data: &Value) -> Option<Value> {
         told["backend"] = backend.clone();
     }
     Some(told)
+}
+
+/// A `sessions.deleted` answer (`SessionsDeletedReply`): the paths it names, the ones that are not a path left out.
+/// None: not an answer, so nothing it read is told.
+pub fn deleted_answer(data: &Value) -> Option<Vec<String>> {
+    let paths = data.get("paths")?.as_array()?;
+    Some(
+        paths
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// `{ request, tab, check: { item, generation, session, mail? } }` (`ItemChallenge`, item-work.ts), only those fields:
+/// `request` a UUID, `tab` `item-` and 32 hex digits, `item` 1 to 200 units, `generation` a positive safe integer,
+/// `session` 1 to 32768 units, `mail` absent, null or `{ key: 1 to 2048 units, fingerprint: 64 hex digits }`.
+fn item_check(data: &Value) -> Option<Value> {
+    let request = data.get("request")?.as_str().filter(|id| is_uuid(id))?;
+    let tab = data
+        .get("tab")?
+        .as_str()
+        .filter(|tab| tab.strip_prefix("item-").is_some_and(|key| hex(key, 32)))?;
+    let check = data.get("check")?;
+    let item = check.get("item").filter(|item| filled(Some(item), 200))?;
+    let generation = check
+        .get("generation")
+        .filter(|n| n.as_f64().is_some_and(|n| n > 0.0 && is_int(n)))?;
+    let session = check
+        .get("session")
+        .filter(|session| filled(Some(session), 32_768))?;
+    let mut checked = json!({"item": item, "generation": generation, "session": session});
+    match check.get("mail") {
+        None => {}
+        Some(Value::Null) => checked["mail"] = Value::Null,
+        Some(mail) => {
+            let key = mail.get("key").filter(|key| filled(Some(key), 2048))?;
+            let fingerprint = mail
+                .get("fingerprint")
+                .filter(|print| print.as_str().is_some_and(|print| hex(print, 64)))?;
+            checked["mail"] = json!({"key": key, "fingerprint": fingerprint});
+        }
+    }
+    Some(json!({"request": request, "tab": tab, "check": checked}))
+}
+
+/// `{ room, bot, text, id }` (`BotsRoomPost`): `text` 1 to 20000 units, the others 1 to 200; only those fields.
+fn room_post(data: &Value) -> Option<Value> {
+    let field = |key: &str, max: usize| data.get(key).filter(|value| filled(Some(value), max));
+    Some(json!({
+        "room": field("room", 200)?,
+        "bot": field("bot", 200)?,
+        "text": field("text", 20_000)?,
+        "id": field("id", 200)?,
+    }))
+}
+
+/// `len` lowercase hex digits.
+fn hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An RFC 9562 UUID as zod's `uuid()` takes one: 8-4-4-4-12 hex digits of version 1 to 8 and variant 10, or the nil or
+/// max UUID.
+fn is_uuid(id: &str) -> bool {
+    if id == "00000000-0000-0000-0000-000000000000" || id == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    {
+        return true;
+    }
+    let parts: Vec<&str> = id.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(part, len)| part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit()))
+        && matches!(parts[2].as_bytes()[0], b'1'..=b'8')
+        && matches!(
+            parts[3].as_bytes()[0],
+            b'8' | b'9' | b'a' | b'b' | b'A' | b'B'
+        )
 }
 
 /// `{ kind, title, body, sessionPath? }` (`AutopilotNoticeEvent`), only those fields.
@@ -430,6 +529,95 @@ mod tests {
         ] {
             assert_eq!(notice(ITEMS_V2_CHANGED, &bad), None);
         }
+    }
+
+    #[test]
+    fn checks_an_item_check_and_a_room_post_down_to_their_fields() {
+        let challenge = json!({
+            "request": "123e4567-e89b-42d3-a456-426614174000",
+            "tab": format!("item-{}", "a".repeat(32)),
+            "check": {
+                "item": "i1", "generation": 3, "session": "/s/a.jsonl", "x": 1,
+                "mail": {"key": "k", "fingerprint": "f".repeat(64), "y": 2},
+            },
+            "z": 3,
+        });
+        let Some(("itemCheck", told)) = notice(ITEM_CHECK_EVENT, &challenge) else {
+            panic!("a well-formed check is told")
+        };
+        assert_eq!(
+            told,
+            json!({
+                "request": "123e4567-e89b-42d3-a456-426614174000",
+                "tab": format!("item-{}", "a".repeat(32)),
+                "check": {"item": "i1", "generation": 3, "session": "/s/a.jsonl",
+                    "mail": {"key": "k", "fingerprint": "f".repeat(64)}},
+            })
+        );
+        let mut no_mail = challenge.clone();
+        no_mail["check"]["mail"] = Value::Null;
+        assert_eq!(
+            notice(ITEM_CHECK_EVENT, &no_mail).unwrap().1["check"]["mail"],
+            Value::Null
+        );
+        no_mail["check"].as_object_mut().unwrap().remove("mail");
+        assert!(
+            notice(ITEM_CHECK_EVENT, &no_mail).unwrap().1["check"]
+                .get("mail")
+                .is_none()
+        );
+        for (path, value) in [
+            ("request", json!("123e4567-e89b-92d3-a456-426614174000")),
+            ("request", json!("not-a-uuid")),
+            ("tab", json!(format!("item-{}", "A".repeat(32)))),
+            ("tab", json!("item-1")),
+            ("item", json!("")),
+            ("item", json!("x".repeat(201))),
+            ("generation", json!(0)),
+            ("generation", json!(1.5)),
+            ("session", json!("")),
+            ("mail", json!({"key": "", "fingerprint": "f".repeat(64)})),
+            ("mail", json!({"key": "k", "fingerprint": "F".repeat(64)})),
+        ] {
+            let mut bad = challenge.clone();
+            if matches!(path, "request" | "tab") {
+                bad[path] = value;
+            } else {
+                bad["check"][path] = value;
+            }
+            assert_eq!(notice(ITEM_CHECK_EVENT, &bad), None, "{bad}");
+        }
+        assert!(is_uuid("00000000-0000-0000-0000-000000000000"));
+
+        let post = json!({"room": "r", "bot": "b", "text": "hi", "id": "p1", "extra": 1});
+        assert_eq!(
+            notice(BOTS_ROOM_EVENT, &post),
+            Some((
+                "botsRoom",
+                json!({"room": "r", "bot": "b", "text": "hi", "id": "p1"})
+            ))
+        );
+        for (key, value) in [
+            ("room", json!("")),
+            ("bot", json!(1)),
+            ("text", json!("x".repeat(20_001))),
+            ("id", json!("x".repeat(201))),
+        ] {
+            let mut bad = post.clone();
+            bad[key] = value;
+            assert_eq!(notice(BOTS_ROOM_EVENT, &bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_the_paths_a_deleted_sessions_answer_names() {
+        assert_eq!(
+            deleted_answer(&json!({"paths": ["/s/a", "", 3, "/s/b"]})),
+            Some(vec!["/s/a".to_owned(), "/s/b".to_owned()])
+        );
+        assert_eq!(deleted_answer(&json!({"paths": []})), Some(vec![]));
+        assert_eq!(deleted_answer(&json!({"paths": "/s/a"})), None);
+        assert_eq!(deleted_answer(&json!(null)), None);
     }
 
     #[test]
