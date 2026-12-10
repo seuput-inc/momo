@@ -3,6 +3,7 @@ import type { AccountRotationMode } from "../shared/account-rotation";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { CustomProviderInput, IpcBenchmarkRunOptions, UpdateStatus } from "../shared/ipc-types";
 import type { OmpUpdateState } from "../shared/omp-update";
+import { MODEL_NOT_STARTED } from "../shared/rpc-types";
 import type { ScheduleDraft, SchedulesState } from "../shared/schedules";
 import { BENCHMARK_TIMEOUT_MS } from "./benchmark-runner";
 import {
@@ -113,6 +114,10 @@ function localMachine(
 		schedules: () => null,
 		sidebarProjects: () => null,
 		bridgeHealth: () => ({ results: [] }),
+		cliTools: {
+			state: async () => ({ autoUpdate: true, tools: [] }),
+			run: async () => ({ autoUpdate: true, tools: [] }),
+		},
 	});
 }
 
@@ -322,7 +327,7 @@ describe("machineFor", () => {
 		await expect(garbled.modelSetupResearchPick()).rejects.toThrow();
 	});
 
-	it("sends Settings › Schedules to a paired host's own service and checks its state", async () => {
+	it("sends Settings › Schedules to a paired host's own service", async () => {
 		const draft: ScheduleDraft = {
 			name: "Nightly",
 			prompt: "p",
@@ -357,20 +362,7 @@ describe("machineFor", () => {
 		const runNow = { action: "runNow" as const, id: "s1" };
 		await remote.schedules(runNow, undefined, undefined, "web-receipt");
 		expect(host.calls.at(-1)?.params).toEqual({ request: runNow, requestId: "web-receipt" });
-		const garbled = new RemoteMachine({
-			request: fakeHost(() => ({ paused: "no" })).request,
-			device: "host-b",
-			statsText,
-		});
-		await expect(garbled.schedules({ action: "get" })).rejects.toThrow();
 		await expect(localMachine(0).schedules({ action: "get" })).rejects.toThrow(/not available yet/);
-		await expect(
-			new RemoteMachine({
-				request: fakeHost(() => ({ id: 1, state })).request,
-				device: "host-b",
-				statsText,
-			}).createSchedule(draft),
-		).rejects.toThrow();
 	});
 
 	it("reads a paired host's omp update state, starts its update there and checks the replies", async () => {
@@ -489,6 +481,20 @@ describe("LocalMachine", () => {
 			error: "omp missing",
 		});
 		await expect(machine.abortBenchmark("window:1")).resolves.toBe(false);
+	});
+
+	it("reserves the caller before resolving omp and refunds a run withdrawn during preparation", async () => {
+		const machine = localMachine(0);
+		const first = machine.runBenchmark("peer", OPTIONS, "/tmp");
+		const busy = machine.runBenchmark("peer", OPTIONS, "/tmp");
+		const stopped = machine.abortBenchmark("peer");
+		const replacement = machine.runBenchmark("peer", OPTIONS, "/tmp");
+		await expect(busy).resolves.toMatchObject({ code: "benchmark_running" });
+		await expect(stopped).resolves.toBe(true);
+		const cancelled = await first;
+		expect(cancelled).toEqual({ success: false, error: "Benchmark cancelled" });
+		expect(MODEL_NOT_STARTED in cancelled).toBe(true);
+		await expect(replacement).resolves.toEqual({ success: false, error: "omp missing" });
 	});
 
 	it("reads the account-rotation pref as quota unless it is a known mode, and stores and pushes a change", async () => {

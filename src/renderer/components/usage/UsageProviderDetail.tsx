@@ -1,5 +1,5 @@
 /** Every account of the selected provider, beside the summary or in its place on narrow screens. */
-import { ChevronLeft, Power } from "lucide-react";
+import { ChevronLeft, Power, PowerOff } from "lucide-react";
 import { isSuppressedTransientFailure, type UsageEntry } from "../../../shared/usage-overview";
 import { cx, formatSpan } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -65,12 +65,6 @@ export default function UsageProviderDetail({
 					providerName={identity.name}
 					off={hidden.includes(entry.accountId)}
 					now={now}
-					onHistory={() =>
-						go(() => {
-							useUsageOverviewStore.getState().focus(entry.key);
-							ui().openInsights("usage");
-						})
-					}
 				/>
 			))}
 			<ListRow
@@ -87,13 +81,11 @@ function AccountDetail({
 	providerName,
 	off,
 	now,
-	onHistory,
 }: {
 	entry: UsageEntry;
 	providerName: string;
 	off: boolean;
 	now: number;
-	onHistory: () => void;
 }) {
 	const t = useT();
 	const measured = entry.windows.filter(window => window.used !== undefined);
@@ -112,24 +104,40 @@ function AccountDetail({
 	return (
 		<section className="border-t border-(--sc-line)" data-usage-account={entry.key}>
 			<div className="px-2 pt-2">
-				<h4 className="wrap-anywhere text-sc-sm font-medium">
-					{entry.accountLabel}
-					{entry.credential && ` · ${entry.credential}`}
-					{entry.active && (
-						<span className="text-(--sc-success)" data-usage-in-use>
-							{" "}
-							· {t("usage.inUse")}
-						</span>
-					)}
-					{entry.plan && (
-						<span
-							className="shrink-0 font-normal text-sc-sm text-(--sc-text-muted)"
-							data-usage-plan={entry.plan.tier}
-						>
-							· {entry.plan.label}
-						</span>
-					)}
-				</h4>
+				<div className="flex min-w-0 items-start gap-1">
+					<h4 className="min-w-0 flex-1 wrap-anywhere text-sc-sm font-medium">
+						{entry.accountLabel}
+						{entry.credential && ` · ${entry.credential}`}
+						{entry.active && (
+							<span className="text-(--sc-success)" data-usage-in-use>
+								{" "}
+								· {t("usage.inUse")}
+							</span>
+						)}
+						{entry.plan && (
+							<span
+								className="shrink-0 font-normal text-sc-sm text-(--sc-text-muted)"
+								data-usage-plan={entry.plan.tier}
+							>
+								· {entry.plan.label}
+							</span>
+						)}
+					</h4>
+					<IconButton
+						className="-mt-0.5 shrink-0 text-(--sc-text-muted)"
+						data-usage-toggle={off ? "on" : "off"}
+						icon={
+							off ? (
+								<PowerOff aria-hidden className="size-(--sc-icon-sm)" />
+							) : (
+								<Power aria-hidden className="size-(--sc-icon-sm)" />
+							)
+						}
+						label={t(off ? "usageView.detail.turnOn" : "usageView.detail.turnOff")}
+						onClick={() => useUsageOverviewStore.getState().setHidden(entry.accountId, !off)}
+						size="sm"
+					/>
+				</div>
 				<span className="truncate text-sc-xs text-(--sc-text-muted)" data-usage-detail-updated>
 					{updated}
 					{entry.source && ` · ${t(`usageView.source.${entry.source}`)}`}
@@ -176,19 +184,6 @@ function AccountDetail({
 						);
 					})
 				)}
-			</div>
-			<div className="mt-auto flex flex-col border-t border-(--sc-line) pt-1">
-				<ListRow
-					leading={<Power aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-muted)" />}
-					onClick={() => useUsageOverviewStore.getState().setHidden(entry.accountId, !off)}
-					rowProps={{ "data-usage-toggle": off ? "on" : "off" }}
-					title={t(off ? "usageView.detail.turnOn" : "usageView.detail.turnOff")}
-				/>
-				<ListRow
-					onClick={onHistory}
-					rowProps={{ "data-usage-detail-history": true }}
-					title={t("usageView.detail.history")}
-				/>
 			</div>
 		</section>
 	);

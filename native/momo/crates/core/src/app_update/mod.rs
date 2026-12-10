@@ -1,5 +1,7 @@
 //! Application updates have one owner on the hub thread. Checks can suspend for I/O. The
 //! scheduler, install admission and all status changes run to completion on that thread.
+pub(crate) mod cache;
+mod cache_lock;
 mod check;
 mod local;
 mod scheduler;
@@ -65,6 +67,7 @@ struct App {
     asked: Cell<bool>,
     local_busy: Cell<bool>,
     local: RefCell<local::LocalBuild>,
+    stop_pruning: watch::Sender<bool>,
     waiters: RefCell<Vec<oneshot::Sender<Value>>>,
     /// When the status last published said no update is out (`now_ms`), else `None`: the tray's "up to date" item
     /// (`appUpdate.tray`; was main's `notAvailableAt` beside `serveTray`).
@@ -283,6 +286,7 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
         asked: Cell::default(),
         local_busy: Cell::default(),
         local: RefCell::new(local::LocalBuild::restore(local_snapshot)),
+        stop_pruning: watch::channel(false).0,
         waiters: RefCell::default(),
         not_available_at: Cell::default(),
     });
@@ -359,6 +363,21 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
             Outcome::done()
         }
         "localBuild" => Outcome::Later(Box::pin(async move { app.local_build(p).await })),
+        "pruneCache" => {
+            if let Some(root) = p["root"].as_str() {
+                hub::spawn(cache::startup(
+                    root.into(),
+                    app.opts.version.clone(),
+                    app.out,
+                    app.stop_pruning.subscribe(),
+                ));
+            }
+            Outcome::done()
+        }
+        "stopPruning" => {
+            app.stop_pruning.send_replace(true);
+            Outcome::done()
+        }
         "started" => {
             app.note_data_format();
             app.local.borrow_mut().last = p["local"].clone();

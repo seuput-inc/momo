@@ -1,5 +1,5 @@
-//! The words of the app menu and the tray in each UI language (`native_labels.json`; Node's text-field context menu
-//! and `native-labels.test.ts` read the same file).
+//! The words of the app menu and the tray in each UI language (`native_labels.json`; `native-labels.test.ts` reads the
+//! same file).
 
 use serde::Deserialize;
 use std::collections::HashMap;

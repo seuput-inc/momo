@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeFileAtomicSync } from "../src/main/atomic-file";
+import { isRenameBlocked, RENAME_RETRY_MS } from "../resources/gui-bridge/rename-retry";
 import { cargoEnv, cargoPath, rustcPath } from "./cargo";
 import { releaseStripEnv, stripMachO } from "./mac-strip";
 
@@ -63,6 +63,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"scripts/cargo.ts",
 		"scripts/mac-strip.ts",
 		"scripts/worker-budget.ts",
+		"resources/gui-bridge/rename-retry.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
 		"resources/gui-bridge/modes/a2ui-catalog.json",
 		"resources/gui-bridge/modes/a2ui-schema.json",
@@ -207,6 +208,26 @@ export function checkNative(): NativeBuildRecord {
 	return record;
 }
 
+/** Publish build outputs before the app can start its core. Held Windows files can be replaced once released. */
+function stageFile(dest: string, prepare: (temp: string) => boolean): void {
+	const temp = `${dest}.tmp-${process.pid}`;
+	try {
+		if (!prepare(temp)) return;
+		for (let attempt = 0; ; attempt++) {
+			try {
+				fs.renameSync(temp, dest);
+				return;
+			} catch (error) {
+				const wait = RENAME_RETRY_MS[attempt];
+				if (wait === undefined || !isRenameBlocked(error)) throw error;
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+			}
+		}
+	} finally {
+		fs.rmSync(temp, { force: true });
+	}
+}
+
 /**
  * Builds the workspace and stages its binaries; returns the folder that holds them. cargo decides what is stale, so
  * a second call costs a fraction of a second. `quiet` keeps cargo's progress out of a test run's output.
@@ -240,19 +261,15 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 		const built = path.join(NATIVE_DIR, "target", "release", file);
 		if (!fs.existsSync(built)) throw new BuildError(`${built} was not produced.`);
 		const staged = path.join(target, file);
-		const temp = path.join(target, `${file}.tmp-${process.pid}`);
-		try {
+		stageFile(staged, temp => {
 			fs.copyFileSync(built, temp);
 			fs.chmodSync(temp, 0o755);
 			// macOS: cargo links unstripped (releaseStripEnv); Apple's strip runs on this copy, never on cargo's output.
 			stripMachO(temp);
 			binaries[file] = sha256(temp);
 			// Same bytes already staged: leave the file alone, so a run in another process keeps executing it.
-			if (fs.existsSync(staged) && sha256(staged) === binaries[file]) continue;
-			fs.renameSync(temp, staged);
-		} finally {
-			fs.rmSync(temp, { force: true });
-		}
+			return !fs.existsSync(staged) || sha256(staged) !== binaries[file];
+		});
 	}
 	const record: NativeBuildRecord = {
 		binaries,
@@ -269,7 +286,12 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 		previous !== null &&
 		previous.sourceSha256 === record.sourceSha256 &&
 		JSON.stringify(previous.binaries) === JSON.stringify(record.binaries);
-	if (!same) writeFileAtomicSync(manifest, `${JSON.stringify(record, null, "\t")}\n`);
+	if (!same) {
+		stageFile(manifest, temp => {
+			fs.writeFileSync(temp, `${JSON.stringify(record, null, "\t")}\n`);
+			return true;
+		});
+	}
 	return target;
 }
 

@@ -13,11 +13,9 @@ import {
 } from "../../resources/gui-bridge/extensions/activation-core";
 import {
 	classifySkillOrigin,
-	isExactSkillVersion,
 	isLinkedSpec,
 	isPinnedGitRef,
 	isPinnedNpmSpec,
-	isUnversionedInstall,
 } from "../../resources/gui-bridge/stock-helper/extension-specs";
 
 describe("isPinnedNpmSpec", () => {
@@ -68,7 +66,7 @@ describe("isPinnedGitRef", () => {
 	});
 });
 
-describe("isLinkedSpec / isUnversionedInstall", () => {
+describe("isLinkedSpec", () => {
 	it("recognizes stock's local-path specs, the ones PluginManager.upgrade refuses", () => {
 		for (const spec of ["file:../x", "link:../x", "workspace:*", "portal:../x", "FILE:/abs"]) {
 			expect(isLinkedSpec(spec)).toBe(true);
@@ -76,36 +74,6 @@ describe("isLinkedSpec / isUnversionedInstall", () => {
 		for (const spec of ["^1.0.0", "github:o/r", "https://example.com/x.git", "latest"]) {
 			expect(isLinkedSpec(spec)).toBe(false);
 		}
-	});
-
-	it("reads stock's 0.0.0 stand-in as a catalog that publishes no version", () => {
-		expect(isUnversionedInstall("0.0.0")).toBe(true);
-		expect(isUnversionedInstall("0.0.1")).toBe(false);
-		expect(isUnversionedInstall(null)).toBe(false);
-	});
-});
-
-describe("isExactSkillVersion", () => {
-	// The cases of EXACT_VERSION_RE in stock's skillshare/installer.ts (not exported): an exact version rather
-	// than a range or a dist-tag.
-	it.each([
-		["1.2.3", true],
-		["v1.2.3", true],
-		["1.2.3-beta.1", true],
-		["1.2.3+build.5", true],
-		["1.2.3-beta.1+build", true],
-		["^1.2.3", false],
-		["~1.2.3", false],
-		["1.2", false],
-		["1.x", false],
-		["latest", false],
-		["next", false],
-		[">=1.0.0", false],
-		["", false],
-		[null, false],
-		[undefined, false],
-	])("range %j → exact %j", (range, exact) => {
-		expect(isExactSkillVersion(range)).toBe(exact);
 	});
 });
 

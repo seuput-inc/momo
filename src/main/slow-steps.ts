@@ -13,7 +13,6 @@
  * A stall past 5 s that never ends is the hang watchdog's (hang-watchdog.ts), a late model call turn-stages'.
  */
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { LineBudget } from "./line-budget";
 
 export type SlowKind = "loop" | "ipc" | "hub" | "stock" | "tab-open";
 
@@ -41,6 +40,40 @@ const LOOP_CHECK_MS = 5_000;
 // shortcut: a longer gap is taken for the computer's sleep, which main's own thread cannot tell from a block;
 // read the powerMonitor's suspend here if a real stall of that length must be told (the hang watchdog keeps it).
 const LOOP_LAG_MAX_MS = 30_000;
+
+const HOUR_MS = 60 * 60_000;
+
+/**
+ * How many lines an hour a probe may write to `gui-runtime.jsonl`, so no symptom fills the log (slow steps, machine
+ * state, console windows). It stays beside its callers: each takes it synchronously and needs it while the core is
+ * gone or slow, which is what they report.
+ */
+export class LineBudget {
+	readonly #perHour: number;
+	#hourAt = 0;
+	#lines = 0;
+	#dropped = 0;
+
+	constructor(perHour: number) {
+		this.#perHour = perHour;
+	}
+
+	/** For a line to write: how many were left out since the last one written. Null: this one is left out too. */
+	take(now: number): number | null {
+		if (now - this.#hourAt >= HOUR_MS) {
+			this.#hourAt = now;
+			this.#lines = 0;
+		}
+		if (this.#lines >= this.#perHour) {
+			this.#dropped++;
+			return null;
+		}
+		this.#lines++;
+		const dropped = this.#dropped;
+		this.#dropped = 0;
+		return dropped;
+	}
+}
 
 export interface SlowStepsDeps {
 	log(message: string, details: Details): void;

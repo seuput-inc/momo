@@ -13,7 +13,7 @@ import { parseTodoReminder } from "../todo-reminder";
 const ANSWER_ENDS: ReadonlySet<string> = new Set(["stop", "end_turn", "endturn", "completed", "success"]);
 
 /** An assistant message that finished without an error, a stop or a steer: its words are the model's own. */
-function settledAnswer(message: AgentMessage, ends: ReadonlySet<string>): boolean {
+export function isSettledAnswer(message: AgentMessage, ends: ReadonlySet<string> = ANSWER_ENDS): boolean {
 	const reason = message.stopReason;
 	const endedNormally = reason == null || reason === "" || ends.has(reason.toLowerCase());
 	return (
@@ -89,7 +89,7 @@ function readerTextOf(block: MessageContent): string | null {
 
 /** Only a completed marker, never a result with NO_REPLY appended or a person's quotation. */
 export function quietMarker(message: AgentMessage): boolean {
-	return settledAnswer(message, ANSWER_ENDS) && withoutNoReply(message) === null;
+	return isSettledAnswer(message) && withoutNoReply(message) === null;
 }
 
 const LOOKUPS = ["read", "grep", "find", "ls", "glob"];
@@ -172,7 +172,7 @@ function speaks(block: MessageContent): boolean {
 
 /** Transcript projection only. Keep tool calls, images, real answers and the original journal records. */
 export function withoutNoReply(message: AgentMessage): AgentMessage | null {
-	if (!settledAnswer(message, WORK_ENDS)) return message;
+	if (!isSettledAnswer(message, WORK_ENDS)) return message;
 	const content = message.content;
 	if (typeof content === "string") {
 		const shown = withoutNoReplyTail(content);

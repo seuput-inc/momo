@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::idle::WatchProcesses;
 use super::{Pressure, ProcessRow, Reading};
 use crate::agent::{BackendId, BackendKind, ResumeHandle};
-use crate::server::{Call, Fault, Registry, Reply};
+use crate::server::{Call, Fault, Registry, Reply, Scope};
 
 /// Default proactive idle hibernation window (30 minutes, Orca's default idle stop; main sends the person's choice).
 pub const DEFAULT_PROACTIVE_QUIET_MS: u64 = 30 * 60_000;
@@ -127,7 +127,7 @@ impl ProcessSample {
         }
     }
 
-    /// Resident bytes for each PID whose sidecar has no live child work (mirrors `idleFootprints`).
+    /// Resident bytes for each PID whose omp sidecar has no live child work.
     pub fn idle_footprints(&self, pids: impl IntoIterator<Item = u32>) -> HashMap<u32, u64> {
         let mut bytes = HashMap::new();
         if let Some(busy) = &self.busy_parents {
@@ -820,10 +820,48 @@ fn default_evict_reason() -> EvictReason {
 }
 
 pub(super) fn register(registry: &mut Registry) {
+    // Pressure records run before an eviction pass so the pass can use the tabs current after the record.
+    momo_base::handle!(registry, "memory.watchReading", |call| async move {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WatchReading {
+            timeout_ms: u64,
+            test_reading: Option<Reading>,
+        }
+        let params: WatchReading = call.params()?;
+        let real = super::reading(params.timeout_ms, call.scope)
+            .await
+            .ok()
+            .flatten();
+        let short = is_memory_short(
+            params.test_reading.as_ref().or(real.as_ref()),
+            engine().policy().reserve_fraction,
+        );
+        Reply::json(&serde_json::json!({ "real": real, "memoryShort": short }))
+    });
     momo_base::handle!(registry, "memory.hibernateConfigure", |call| async move {
         let policy: HibernatePolicy = call.params()?;
         let applied = engine().configure(policy);
         Reply::json(&applied)
+    });
+    momo_base::handle!(registry, "memory.canGiveBack", |call| async move {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct GiveBack {
+            tab: TabInput,
+            timeout_ms: u64,
+        }
+        let GiveBack { tab, timeout_ms } = call.params()?;
+        if tab.quiet != Some(true) || tab.supports_hibernation == Some(false) {
+            return Reply::json(&false);
+        }
+        let kind = tab.backend.map_or(BackendKind::Omp, BackendId::kind);
+        let sample = if tab.pid.is_some() {
+            process_sample(None, std::slice::from_ref(&tab), timeout_ms, call.scope).await?
+        } else {
+            ProcessSample::default()
+        };
+        Reply::json(&sample.idle_footprint_for_backend(tab.pid, kind).is_some())
     });
     registry.add("memory.hibernateEvaluate", |call| {
         Box::pin(evaluate_rpc(call))
@@ -883,16 +921,28 @@ async fn evaluate_rpc(call: Call) -> Result<Reply, Fault> {
         Some(reading) => Some(reading),
         None => super::reading(timeout_ms, call.scope.clone()).await?,
     };
-    let mut sample = match params.watch_processes {
+    let sample =
+        process_sample(params.watch_processes, &params.tabs, timeout_ms, call.scope).await?;
+    let now_ms = params.now_ms.unwrap_or_else(crate::clock::wall_ms);
+    let pass = engine().evaluate(now_ms, reading.as_ref(), &params.tabs, &sample);
+    Reply::json(&pass)
+}
+
+async fn process_sample(
+    snapshot: Option<ProcessSample>,
+    tabs: &[TabInput],
+    timeout_ms: u64,
+    scope: Scope,
+) -> Result<ProcessSample, Fault> {
+    let mut sample = match snapshot {
         Some(sample) => sample,
         None => {
-            let rows = super::processes(timeout_ms, call.scope.clone()).await?;
+            let rows = super::processes(timeout_ms, scope).await?;
             ProcessSample::from_rows(rows, cfg!(windows))
         }
     };
     if sample.bridges.is_empty() {
-        let servers: HashSet<u32> = params
-            .tabs
+        let servers: HashSet<u32> = tabs
             .iter()
             .filter(|tab| {
                 tab.backend
@@ -907,9 +957,7 @@ async fn evaluate_rpc(call: Call) -> Result<Reply, Fault> {
                 .unwrap_or_default();
         }
     }
-    let now_ms = params.now_ms.unwrap_or_else(crate::clock::wall_ms);
-    let pass = engine().evaluate(now_ms, reading.as_ref(), &params.tabs, &sample);
-    Reply::json(&pass)
+    Ok(sample)
 }
 
 /// The children of `servers` (provider CLI processes) that are Momo's own `momo mcp` bridge (`control::session::mcp_cli`,
@@ -1036,6 +1084,37 @@ mod tests {
                 reason: BlockReason::Cooldown
             }
         );
+    }
+
+    #[test]
+    fn pressure_requires_a_fresh_quiet_window_after_work_visibility_or_absence() {
+        let mut engine = HibernateEngine::new(HibernatePolicy {
+            pressure_quiet_ms: 100,
+            ..HibernatePolicy::default()
+        });
+        let quiet = posix_sample(&[(10, 100), (20, 200), (30, 300)], &[1]);
+        let tabs = [
+            quiet_tab("work", 10),
+            quiet_tab("shown", 20),
+            quiet_tab("gone", 30),
+        ];
+        let warn = reading(8, Pressure::Warn);
+        engine.evaluate(0, Some(&warn), &tabs, &quiet);
+        let mut changed = tabs[..2].to_vec();
+        changed[1].visible = true;
+        let working = posix_sample(&[(10, 100), (20, 200)], &[1, 10]);
+        engine.evaluate(50, Some(&warn), &changed, &working);
+        for now in [100, 199] {
+            assert!(
+                engine
+                    .evaluate(now, Some(&warn), &tabs, &quiet)
+                    .evict
+                    .is_empty()
+            );
+        }
+        let pass = engine.evaluate(200, Some(&warn), &tabs, &quiet);
+        assert_eq!(pass.evict.len(), 1);
+        assert_eq!(pass.evict[0].tab_id, "gone");
     }
 
     #[test]
