@@ -25,13 +25,13 @@ async function build(): Promise<string> {
 	throw new Error("Cargo did not build shell-policy-fixture");
 }
 
-function fixtureBinary(): Promise<string> {
+export function shellPolicyBinary(): Promise<string> {
 	binary ??= build();
 	return binary;
 }
 
 export async function prepareShellPolicyFixture(): Promise<void> {
-	await fixtureBinary();
+	await shellPolicyBinary();
 }
 
 export interface ShellPolicyFixture {
@@ -40,7 +40,7 @@ export interface ShellPolicyFixture {
 }
 
 export async function shellPolicyFixture(): Promise<ShellPolicyFixture> {
-	const child = spawn(await fixtureBinary(), [], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+	const child = spawn(await shellPolicyBinary(), [], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
 	const { promise: closed, resolve: didClose } = Promise.withResolvers<number | null>();
 	child.once("close", didClose);
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
