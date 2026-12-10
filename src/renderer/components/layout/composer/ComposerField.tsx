@@ -183,7 +183,7 @@ const HINT_CLASS = "truncate px-3 pb-1 text-sc-xs text-(--sc-text-muted)";
 
 /**
  * The one-line hint under the field, first match wins: "Esc again to clear", "Esc again to stop the turn" (the first Esc of
- * a stop with a draft), the command's argument hint, why suggestions are off.
+ * a stop with a draft), the command's argument hint, why suggestions are off (never the self-retrying offline pause).
  */
 export function ComposerFieldHint({
 	escHint,
@@ -213,7 +213,8 @@ export function ComposerFieldHint({
 			</div>
 		);
 	if (argHint) return <div className={cx(HINT_CLASS, "font-mono")}>{argHint}</div>;
-	if (!unavailable) return null;
+	// A transient "offline" pause retries on its own backoff, so it stays silent.
+	if (!unavailable || unavailable.reason === "offline") return null;
 	return (
 		<div className={HINT_CLASS} data-next-prompt-unavailable role="status" title={unavailable.detail}>
 			{t(`input.suggestion.unavailable.${unavailable.reason}`)}

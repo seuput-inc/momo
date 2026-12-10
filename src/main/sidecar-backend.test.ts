@@ -165,6 +165,46 @@ describe("SidecarManager multi-backend wiring", () => {
 		}
 	});
 
+	it("reopens a fresh quota switch with the target runtime's launch settings exactly once", () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "fixture" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: { kind: "omp" },
+			accountId: "profile",
+			subProvider: "openai-codex",
+			model: "gpt-test",
+			prefsFile: "/fixture/prefs.json",
+		});
+		try {
+			sidecar.start();
+			const original = coreState.calls.find(c => c.method === "sidecar.open")!.params;
+			expect(original.spawnRotation).toBe("reopen_on_backend_change");
+			coreState.mockCore.emit("sidecar.agentBackend", {
+				tab: original.tab,
+				cmd: 2,
+				backend: CODEX_BACKEND,
+				accountId: "cli",
+				model: "gpt-test",
+				subProvider: null,
+				reopenForRotation: true,
+			});
+			const opens = coreState.calls.filter(c => c.method === "sidecar.open");
+			expect(opens).toHaveLength(2);
+			expect(opens[1].params).toMatchObject({
+				backend: CODEX_BACKEND,
+				accountId: "cli",
+				model: "gpt-test",
+				prefsFile: "/fixture/prefs.json",
+				spawnRotation: "already_selected",
+			});
+			expect(opens[1].params.tab).not.toBe(original.tab);
+			expect(opens[1].params.subProvider).toBeUndefined();
+		} finally {
+			sidecar.dispose();
+		}
+	});
+
 	it("passes non-OMP backend and resumeHandle to Rust sidecar.open and reopens on switchBackend", () => {
 		const resumeHandle = { backend: CODEX_BACKEND, nativeId: "thread-99", cwd: "/repo" };
 		const sidecar = new SidecarManager({

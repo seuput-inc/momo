@@ -254,7 +254,8 @@ export function ExecutionGroup({
 	const { state, failed, interrupted, runningAgents } = resolveWorkGroup({
 		live,
 		runningTools: running,
-		failedTools: verdict.failedCalls,
+		// A completed turn can have a failed check. Its check finding names the failure.
+		failedTools: turn?.answer ? 0 : verdict.failedCalls,
 		reportedFailures: lastOfWork ? failureCount : 0,
 		agentFailures: lastOfWork,
 		interruptedTools,

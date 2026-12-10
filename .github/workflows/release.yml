@@ -743,7 +743,6 @@ jobs:
           "$NODE" --version | grep -Fx "v$(jq -r .version scripts/node-runtime-pin.json)"
           test -f "$APP/Contents/Resources/app/out/main/index.js"
           test -f "$APP/Contents/Resources/app/out/preload/tauri.js"
-          test ! -e "$APP/Contents/Resources/app/out/preload/shell.js"
           # Preview's own browser runtime (resources/preview-browser.json, bun scripts/stage-preview-browser.ts): its record
           # and the executable it names are in the package, signed like the rest.
           PB="$APP/Contents/Resources/preview-browser"
@@ -1335,7 +1334,6 @@ jobs:
           test -f dist/win-unpacked/resources/app/out/main/index.js
           test -f dist/win-unpacked/resources/app/out/preload/tauri.js
           test -f dist/win-unpacked/resources/app/out/renderer/index.html
-          test ! -e dist/win-unpacked/resources/app/out/preload/shell.js
           test ! -e dist/win-unpacked/resources/app.asar
           # Preview's own browser runtime (resources/preview-browser.json, bun scripts/stage-preview-browser.ts): its record
           # and the executable it names are in the package.

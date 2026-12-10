@@ -3,8 +3,7 @@ import { once } from "node:events";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { idleFootprints } from "./idle-release";
-import { listProcesses, type ProcessRow, readMemory, watchProcesses } from "./memory-sampler";
+import { hibernateEvaluate, listProcesses, type ProcessRow, readMemory, watchProcesses } from "./memory-sampler";
 import { DIES_WITH_TEST } from "./test-fake-omp";
 
 // parseMacSysctl, windowsReading and parsePs moved to the core process with their cases
@@ -95,7 +94,15 @@ it("matches the old release rules for this computer's live trees and absent pare
 		pids.add(row.pid);
 		pids.add(row.ppid);
 	}
-	const tabs = Array.from(pids, pid => ({ tabId: String(pid), pid, quiet: true }));
-	const bytes = idleFootprints(sample, tabs);
+	const tabs = Array.from(pids, pid => ({ tabId: String(pid), label: String(pid), pid, quiet: true }));
+	const pass = await hibernateEvaluate({ tabs, watchProcesses: sample, nowMs: 0 });
+	if (!pass) throw new Error("the core could not evaluate the live trees");
+	expect(pass.evaluations).toHaveLength(tabs.length);
+	const bytes = new Map(
+		pass.evaluations.map(({ pid, eligibility }) => [
+			pid,
+			eligibility.state === "blocked" ? undefined : eligibility.bytes,
+		]),
+	);
 	for (const pid of pids) expect(bytes.get(pid), `pid ${pid}`).toBe(referenceBytes(sample.rows, pid));
 });

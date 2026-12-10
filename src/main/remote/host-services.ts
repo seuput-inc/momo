@@ -55,6 +55,7 @@ import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
+import { CLI_TOOL_ACTIONS, CLI_TOOL_IDS } from "../../shared/cli-tools";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	HOST_UPDATE_ACTIONS,
@@ -917,6 +918,10 @@ const TerminalReadParams = z.object({
 	}),
 });
 const DesktopUpdateParams = z.object({ action: z.enum(HOST_UPDATE_ACTIONS) });
+/** Install and update name one CLI; a check without one checks every CLI. */
+const CliToolsRunParams = z
+	.object({ action: z.enum(CLI_TOOL_ACTIONS), cli: z.enum(CLI_TOOL_IDS).optional() })
+	.refine(p => p.action === "check" || p.cli !== undefined, { message: "Unknown CLI" });
 /** A session's worktree binding (`IpcTabWorktree`), as the device's agent names it for `host.git.*`. */
 const GitWorktree = z.object({
 	path: AbsolutePath,
@@ -2424,6 +2429,12 @@ export class LocalHostServices implements HostServices {
 				return this.#deps.machine.desktop();
 			case "host.desktop.update":
 				return this.#deps.machine.desktopUpdate(parse(DesktopUpdateParams, method, params).action);
+			case "host.cliTools.get":
+				return this.#deps.machine.cliTools();
+			case "host.cliTools.run": {
+				const { action, cli } = parse(CliToolsRunParams, method, params);
+				return this.#deps.machine.runCliTools(action, cli);
+			}
 			case "host.ompUpdate.get":
 				return this.#deps.machine.ompUpdate();
 			case "host.ompUpdate.now":

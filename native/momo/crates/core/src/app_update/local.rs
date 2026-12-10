@@ -18,6 +18,24 @@ impl LocalBuild {
     }
 }
 
+/// A record written by a newer build sets the floor even if the running build writes an older format.
+fn data_format_floor(profile: &std::path::Path, own: u64) -> u64 {
+    let recorded = std::fs::read(profile.join("data-format.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|record| {
+            let format = &record["format"];
+            // Older hosts used JSON.parse and Number.isInteger, so 2.0 and 2e0 are whole formats too.
+            format.as_u64().or_else(|| {
+                format
+                    .as_f64()
+                    .filter(|n| *n >= 1.0 && n.fract() == 0.0)
+                    .map(|n| n as u64)
+            })
+        });
+    own.max(recorded.unwrap_or_default())
+}
+
 impl App {
     pub(super) fn save_local(&self) {
         let local = self.local.borrow();
@@ -25,14 +43,7 @@ impl App {
     }
 
     fn data_format(&self) -> u64 {
-        let record = std::fs::read(self.opts.user_data.join("data-format.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["format"].as_u64());
-        self.opts
-            .own_format
-            .unwrap_or(1)
-            .max(record.unwrap_or_default())
+        data_format_floor(&self.opts.user_data, self.opts.own_format.unwrap_or(1))
     }
 
     pub(super) fn note_data_format(&self) {
@@ -172,5 +183,31 @@ impl App {
             _ => return Ok(Some(self.refused("unsupported", None))),
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::data_format_floor;
+
+    #[test]
+    fn recorded_format_only_raises_the_running_builds_floor() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("data-format.json");
+        assert_eq!(data_format_floor(profile.path(), 2), 2);
+        for (record, expected) in [
+            (r#"{"version":"0.5.0","format":3}"#, 3),
+            (r#"{"format":3.0}"#, 3),
+            (r#"{"format":3e0}"#, 3),
+            (r#"{"format":1}"#, 2),
+            (r#"{"format":0}"#, 2),
+            (r#"{"format":3.5}"#, 2),
+            (r#"{"format":"3"}"#, 2),
+            ("null", 2),
+            ("{", 2),
+        ] {
+            std::fs::write(&path, record).unwrap();
+            assert_eq!(data_format_floor(profile.path(), 2), expected, "{record}");
+        }
     }
 }

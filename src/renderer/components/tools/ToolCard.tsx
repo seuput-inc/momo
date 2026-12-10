@@ -14,6 +14,7 @@ import { basename, cx, dirname, durationBetween, resultDetails } from "../../lib
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { selectDesktopSlotPosition, useDesktopSlotStore } from "../../stores/desktop-slot";
+import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
@@ -350,7 +351,8 @@ export function ToolCard({
 			? entry.streamingArgs.slice(0, 160)
 			: undefined;
 	const Renderer = getToolRenderer(toolName);
-	const header = getToolHeader(toolName, args);
+	const cwd = useSessionStore(s => s.cwd);
+	const header = getToolHeader(toolName, args, cwd);
 	const KindIcon = header.icon;
 	const result = entry?.result;
 	const intent = showIntent ? stepIntent({ intent: entry?.intent, arguments: args }) : undefined;

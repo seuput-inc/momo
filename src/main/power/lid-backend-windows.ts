@@ -7,6 +7,7 @@
 
 import { readFileSync, rmSync } from "node:fs";
 import { writeFileAtomicSync } from "../atomic-file";
+import { core } from "../core/process";
 import type { LidBackend, LidHoldOutcome } from "./lid-awake";
 
 /** `SUB_BUTTONS` and `LIDACTION` by GUID: the aliases are English only in some powercfg builds. */
@@ -35,43 +36,36 @@ export interface LidMarker {
 	at: number;
 }
 
-const GUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The active scheme's GUID from `powercfg /getactivescheme`. */
-export function parseActiveScheme(output: string): string {
-	const scheme = GUID.exec(output)?.[0];
-	if (!scheme) throw new Error(`powercfg /getactivescheme: no scheme GUID in ${JSON.stringify(output.slice(0, 200))}`);
-	return scheme.toLowerCase();
+/** The active scheme's GUID from `powercfg /getactivescheme`, read by the core (`keepAwake.lidScheme`). */
+async function activeScheme(output: string): Promise<string> {
+	return (await core().call<string>("keepAwake.lidScheme", { output })).result;
 }
 
-/**
- * The AC value from `powercfg /query <scheme> <sub> <setting>`. The labels are localized ("Current AC Power Setting
- * Index", "현재 AC 전원 설정 인덱스"), so it reads the two `0x` values an index setting prints, AC first, then DC.
- */
-export function parseAcValue(output: string): number {
-	const values = [...output.matchAll(/:\s*0x([0-9a-f]+)\s*$/gim)].map(match => Number.parseInt(match[1] ?? "", 16));
-	if (values.length !== 2) throw new Error(`powercfg /query: expected AC and DC values, found ${values.length}`);
-	return values[0] ?? DO_NOTHING;
+/** The AC value from `powercfg /query`, and that output as it reads while held (`keepAwake.lidAction`). */
+async function lidAction(output: string): Promise<{ ac: number; idle: string }> {
+	return (await core().call<{ ac: number; idle: string }>("keepAwake.lidAction", { output })).result;
 }
 
 const queryArgs = (scheme: string) => ["/query", scheme, SUB_BUTTONS, LIDACTION];
 
-/**
- * The commands that put `marker`'s value back, given the scheme's current query output: none when the user changed the
- * value themselves meanwhile (it no longer reads "do nothing").
- */
-export function restoreCommands(marker: LidMarker, currentQuery: string): string[][] {
-	if (parseAcValue(currentQuery) !== DO_NOTHING) return [];
-	return [
-		["/setacvalueindex", marker.scheme, SUB_BUTTONS, LIDACTION, String(marker.ac)],
-		["/setactive", "SCHEME_CURRENT"],
-	];
+/** The commands that put `marker`'s value back. */
+const restoreCommands = (marker: LidMarker): string[][] => [
+	["/setacvalueindex", marker.scheme, SUB_BUTTONS, LIDACTION, String(marker.ac)],
+	["/setactive", "SCHEME_CURRENT"],
+];
+
+/** Whether to put the value back, given the current query: not when the user changed it meanwhile (not "do nothing"). */
+async function stillHeld(currentQuery: string): Promise<boolean> {
+	return (await lidAction(currentQuery)).ac === DO_NOTHING;
 }
 
 export class WindowsLidBackend implements LidBackend {
 	readonly name = "powercfg";
 	readonly #options: WindowsLidOptions;
-	#held: LidMarker | undefined;
+	/** The marker and its query's output as it reads while held: the quit restores only on that exact output. */
+	#held: (LidMarker & { idle: string }) | undefined;
 
 	constructor(options: WindowsLidOptions) {
 		this.#options = options;
@@ -85,10 +79,10 @@ export class WindowsLidBackend implements LidBackend {
 		const marker = this.#readMarker();
 		if (!marker) return null;
 		const { run } = this.#options.powercfg;
-		const commands = restoreCommands(marker, await run(queryArgs(marker.scheme)));
-		for (const command of commands) await run(command);
+		const restored = await stillHeld(await run(queryArgs(marker.scheme)));
+		if (restored) for (const command of restoreCommands(marker)) await run(command);
 		this.#removeMarker();
-		return { scheme: marker.scheme, ac: marker.ac, restored: commands.length > 0 };
+		return { scheme: marker.scheme, ac: marker.ac, restored };
 	}
 
 	async hold(): Promise<LidHoldOutcome> {
@@ -98,12 +92,12 @@ export class WindowsLidBackend implements LidBackend {
 			await this.#apply(this.#held.scheme);
 			return { changed: true, details: { scheme: this.#held.scheme, ac: this.#held.ac } };
 		}
-		const scheme = parseActiveScheme(await run(["/getactivescheme"]));
-		const ac = parseAcValue(await run(queryArgs(scheme)));
+		const scheme = await activeScheme(await run(["/getactivescheme"]));
+		const { ac, idle } = await lidAction(await run(queryArgs(scheme)));
 		if (ac === DO_NOTHING) return { changed: false, details: { scheme, ac } };
 		const marker: LidMarker = { scheme, ac, at: this.#options.now() };
 		this.#writeMarker(marker);
-		this.#held = marker;
+		this.#held = { ...marker, idle };
 		try {
 			await this.#apply(scheme);
 		} catch (error) {
@@ -119,15 +113,25 @@ export class WindowsLidBackend implements LidBackend {
 		const marker = this.#held;
 		if (!marker) return;
 		const { run } = this.#options.powercfg;
-		for (const command of restoreCommands(marker, await run(queryArgs(marker.scheme)))) await run(command);
+		if (await stillHeld(await run(queryArgs(marker.scheme)))) {
+			for (const command of restoreCommands(marker)) await run(command);
+		}
 		this.#restored(marker);
 	}
 
+	/**
+	 * At quit, without the core: restores only when the query prints exactly what it printed while held. Any other
+	 * output (the user changed a lid value meanwhile) keeps the marker, and the next launch's recover decides.
+	 */
 	releaseNow(): void {
 		const marker = this.#held;
 		if (!marker) return;
 		const { runSync } = this.#options.powercfg;
-		for (const command of restoreCommands(marker, runSync(queryArgs(marker.scheme)))) runSync(command);
+		if (runSync(queryArgs(marker.scheme)) !== marker.idle) {
+			this.#held = undefined;
+			return;
+		}
+		for (const command of restoreCommands(marker)) runSync(command);
 		this.#restored(marker);
 	}
 
@@ -137,7 +141,7 @@ export class WindowsLidBackend implements LidBackend {
 		await run(["/setactive", "SCHEME_CURRENT"]);
 	}
 
-	#restored(marker: LidMarker): void {
+	#restored(marker: LidMarker & { idle: string }): void {
 		if (this.#held !== marker) return;
 		this.#held = undefined;
 		this.#removeMarker();
