@@ -259,7 +259,7 @@ fn server(name: &str, command: &str, args: &[&str]) -> Value {
 
 fn plugin_check(over: Value) -> Value {
     merged(
-        json!({"installed": "1.0.0", "latest": "1.1.0", "pinned": false, "unversioned": false}),
+        json!({"installed": "1.0.0", "latest": "1.1.0", "pinned": false}),
         over,
     )
 }
@@ -273,7 +273,7 @@ fn upgrade(over: Value) -> Value {
 
 fn skill_check(over: Value) -> Value {
     merged(
-        json!({"installed": "1.0.0", "latest": "1.2.0", "within": "1.2.0", "pinned": false}),
+        json!({"installed": "1.0.0", "latest": "1.2.0", "within": "1.2.0", "range": "^1.0.0"}),
         over,
     )
 }
@@ -1119,12 +1119,12 @@ fn an_unversioned_plugin_and_a_skill_pinned_by_an_exact_range_are_never_changed(
         Harness::answer(
             &f.plugin_checks,
             "tools@official",
-            plugin_check(json!({"installed": "0.0.0", "latest": null, "unversioned": true})),
+            plugin_check(json!({"installed": "0.0.0", "latest": "0.0.0"})),
         );
         Harness::answer(
             &f.skill_checks,
             "@s/skill",
-            skill_check(json!({"pinned": true})),
+            skill_check(json!({"range": "1.0.0"})),
         );
         h.now(None).await.unwrap();
         assert_eq!(h.row("plugin:tools@official:user")["skip"], "unversioned");
@@ -2601,4 +2601,66 @@ fn a_pass_without_stock_inventory_checks_only_builtin_packs() {
             assert!(h.row(key)["last"].is_null(), "{key} was checked");
         }
     });
+}
+
+#[test]
+fn a_skill_check_s_exact_range_is_its_pin_as_the_worker_read_it() {
+    // The cases of the worker's `isExactSkillVersion` (`extension-specs.test.ts`), stock's EXACT_VERSION_RE in
+    // skillshare/installer.ts: an exact version rather than a range or a dist-tag. `None` stands for null and an
+    // absent range alike.
+    let table: [(Option<&str>, bool); 15] = [
+        (Some("1.2.3"), true),
+        (Some("v1.2.3"), true),
+        (Some("1.2.3-beta.1"), true),
+        (Some("1.2.3+build.5"), true),
+        (Some("1.2.3-beta.1+build"), true),
+        (Some("^1.2.3"), false),
+        (Some("~1.2.3"), false),
+        (Some("1.2"), false),
+        (Some("1.x"), false),
+        (Some("latest"), false),
+        (Some("next"), false),
+        (Some(">=1.0.0"), false),
+        (Some(""), false),
+        (Some("1.2.3-"), false),
+        (None, false),
+    ];
+    for (range, pinned) in table {
+        assert_eq!(
+            super::is_skill_pinned(&json!({"range": range})),
+            pinned,
+            "{range:?}"
+        );
+    }
+    assert!(!super::is_skill_pinned(&json!({})));
+}
+
+#[test]
+fn only_a_marketplace_install_at_stock_s_stand_in_with_nothing_newer_is_unversioned() {
+    // The worker's `isUnversionedInstall` with `outdated === undefined`: `0.0.0` is stock's record for a catalog
+    // entry with no version; an outdated entry has a newer `latest`.
+    let marketplace = json!({"channel": "marketplace"});
+    let check = |installed: Value, latest: Value| json!({"installed": installed, "latest": latest});
+    assert!(super::is_unversioned(
+        &marketplace,
+        &check(json!("0.0.0"), json!("0.0.0"))
+    ));
+    assert!(!super::is_unversioned(
+        &marketplace,
+        &check(json!("0.0.0"), json!("1.0.0"))
+    ));
+    assert!(!super::is_unversioned(
+        &marketplace,
+        &check(json!("0.0.1"), json!("0.0.1"))
+    ));
+    assert!(!super::is_unversioned(
+        &marketplace,
+        &check(Value::Null, Value::Null)
+    ));
+    for channel in ["npm", "git"] {
+        assert!(!super::is_unversioned(
+            &json!({"channel": channel}),
+            &check(json!("0.0.0"), json!("0.0.0"))
+        ));
+    }
 }
