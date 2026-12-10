@@ -17,6 +17,15 @@ use serde_json::json;
 use crate::relock::Relock;
 use crate::server::Events;
 
+/// The event main hears the list on. Every main connection hears it right after `ready` (`attach`), so a test that
+/// reads main's frames skips it with `is_state`.
+pub const STATE: &str = "diskFull.state";
+
+/// Whether `frame` is the list of `STATE`, which every main connection hears whether or not a file waits.
+pub fn is_state(frame: &serde_json::Value) -> bool {
+    frame["event"] == STATE
+}
+
 /// How long a change waits for the next one before it is told.
 const QUIET: Duration = Duration::from_millis(100);
 
@@ -44,7 +53,7 @@ impl State {
 
     fn send(&self, files: &[String]) {
         if let Some(events) = &self.events {
-            events.send("diskFull.state", &json!({ "files": files }));
+            events.send(STATE, &json!({ "files": files }));
         }
     }
 }
