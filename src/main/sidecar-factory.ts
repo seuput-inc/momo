@@ -30,7 +30,7 @@ import { agentBrowserStatus, resolveEgoBrowser } from "./agent-browsers";
 import { computerUseSpawn } from "./agent-desktop";
 import { bootModelSelector } from "./boot-model";
 import type { BridgeConnectResult, BridgeHealth } from "./bridge-health";
-import { resolveBuiltinPackDir } from "./builtin-packs";
+import { builtinPackDirs } from "./builtin-packs";
 import { controlEnv } from "./control-socket/env";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
@@ -512,16 +512,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				// The control tools' skill loads with them; the tools themselves follow the switch live (hostTools).
 				const own =
 					deps.agentControlPref && agentControlEnabled(deps.agentControlPref()) ? ["-e", deps.builtinDir] : [];
-				const pstackRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "pstack");
-				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", pstackRoot] : [];
-				const eccRoot = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ecc");
-				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", eccRoot] : [];
+				const packDir = await builtinPackDirs(deps.builtinDir, deps.userDataDir);
+				const pstack = deps.pstackPref && pstackEnabled(deps.pstackPref()) ? ["-e", packDir("pstack")] : [];
+				const ecc = deps.eccPref && eccEnabled(deps.eccPref()) ? ["-e", packDir("ecc")] : [];
 				// The formal-verification skill (resources/momo-builtin/formal): no switch, every spawn, skill only.
 				const formal = ["-e", join(deps.builtinDir, "formal")];
 				// Jakub Krehel's interface skills (resources/momo-builtin/interfaces): no switch, every spawn, skills only.
-				const interfaces = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "interfaces")];
-				const matt = ["-e", resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "matt")];
-				const ponytailDir = resolveBuiltinPackDir(deps.builtinDir, deps.userDataDir, "ponytail");
+				const interfaces = ["-e", packDir("interfaces")];
+				const matt = ["-e", packDir("matt")];
+				const ponytailDir = packDir("ponytail");
 				const ponytailManagedEnv: Record<string, string> =
 					ponytailDir !== join(deps.builtinDir, "ponytail")
 						? { MOMO_PONYTAIL_DIR: join(ponytailDir, "skills") }

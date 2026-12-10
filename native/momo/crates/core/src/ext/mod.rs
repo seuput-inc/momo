@@ -21,10 +21,13 @@ pub(crate) mod plugin_ui;
 pub(crate) mod running;
 pub(crate) mod seeds;
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
-use crate::server::{Fault, Registry};
+use crate::server::{Fault, Registry, Reply, on_pool};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// JavaScript's LineTerminator: what `.` does not match and `^` follows under the `m` flag.
 fn is_line_end(c: char) -> bool {
@@ -53,6 +56,29 @@ pub(crate) fn binary_facts(params: serde_json::Value) -> Result<serde_json::Valu
 }
 
 pub fn register(registry: &mut Registry) {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PackDirs {
+        builtin_dir: PathBuf,
+        user_data_dir: Option<PathBuf>,
+    }
+
+    registry.add("ext.builtinPackDirs", |call| {
+        Box::pin(async move {
+            let dirs: PackDirs = params(&call.params)?;
+            let paths = on_pool(
+                move || {
+                    builtin_packs::discover(&dirs.builtin_dir, dirs.user_data_dir.as_deref())
+                        .into_iter()
+                        .map(|pack| (pack.id, pack.active_dir))
+                        .collect::<BTreeMap<_, _>>()
+                },
+                "Built-in pack discovery panicked",
+            )
+            .await?;
+            Reply::json(&paths)
+        })
+    });
     plugin_ui::register(registry);
 }
 
