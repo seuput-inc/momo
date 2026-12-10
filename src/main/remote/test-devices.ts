@@ -63,6 +63,7 @@ function statusOf(tailnet: FakeTailnet): TailscaleStatus | null {
 export interface HostOptions {
 	services?: LocalHostServices;
 	bots?: RemoteDevicesDeps["bots"];
+	heldSessions?: RemoteDevicesDeps["heldSessions"];
 	logLink?: (event: string, details: Record<string, unknown>) => void;
 }
 
@@ -146,6 +147,7 @@ export class DevicesRig {
 			},
 			services: options.services ?? (services as unknown as LocalHostServices),
 			bots: options.bots,
+			heldSessions: options.heldSessions,
 			logLink: options.logLink,
 			machineInfo: () => ({ platform: "darwin", ompVersion: "18.8.0", home: "/home/u", sep: "/" }),
 			offlineMessage: () => "offline",

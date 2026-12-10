@@ -653,18 +653,22 @@ describe("the tabs a host keeps for this device", () => {
 		expect(b.services.call.mock.calls.some(call => call[1] === "tabs.kept")).toBe(true);
 	});
 
-	it("hears the sessions the host deletes as it deletes them, and asks which of its tabs' sessions are deleted", async () => {
-		const { a, b, hostId } = await rig.connected();
+	it("hears the sessions the host deletes as it deletes them, and reads which of its tabs' sessions it deleted as the link comes up", async () => {
+		const held = vi.fn(() => ["/s/gone.jsonl", "/s/kept.jsonl"]);
+		const { a, b } = await rig.pair({}, { heldSessions: held });
 		const heard: Array<[string, string[], unknown?]> = [];
 		a.devices.onHostSessionsDeleted((host, paths, backend) =>
 			heard.push(backend ? [host, paths, backend] : [host, paths]),
 		);
 		b.services.call.mockImplementation(async (_peer, method, params) =>
 			method === "sessions.deleted"
-				? { paths: SessionsDeletedParams.parse(params).paths.filter(path => path.includes("gone")) }
+				? { paths: [...SessionsDeletedParams.parse(params).paths.filter(path => path.includes("gone")), 7, ""] }
 				: null,
 		);
-		expect(await a.devices.deletedOnHost(hostId, ["/s/gone.jsonl", "/s/kept.jsonl"])).toEqual(["/s/gone.jsonl"]);
+		// The core's link client asks main which paths its tabs hold and the host which of them it deleted.
+		const { deviceId: hostId } = await a.devices.connect("nSTUDIO");
+		await vi.waitFor(() => expect(heard).toEqual([[hostId, ["/s/gone.jsonl"]]]));
+		expect(held).toHaveBeenCalledWith(hostId);
 		const conn = b.services.call.mock.calls.find(call => call[1] === "sessions.deleted")?.[3] as HostConnection;
 		conn.emit(SESSIONS_DELETED_EVENT, { paths: ["/s/a.jsonl", 7, "/s/b.jsonl"] });
 		conn.emit(SESSIONS_DELETED_EVENT, { paths: [] });
@@ -675,6 +679,7 @@ describe("the tabs a host keeps for this device", () => {
 		conn.emit(SESSIONS_DELETED_EVENT, { paths: ["omp-id"], backend: { kind: "omp" } });
 		await vi.waitFor(() =>
 			expect(heard).toEqual([
+				[hostId, ["/s/gone.jsonl"]],
 				[hostId, ["/s/a.jsonl", "/s/b.jsonl"]],
 				[hostId, ["native-id"], codex],
 				[hostId, ["omp-id"]],
@@ -682,12 +687,60 @@ describe("the tabs a host keeps for this device", () => {
 		);
 	});
 
-	it("ignores a host that does not know `sessions.deleted` (an older Momo)", async () => {
-		const { a, b, hostId } = await rig.connected();
-		b.services.call.mockImplementation(async () => {
-			throw codedError("unsupported", "Unknown method sessions.deleted");
+	it("ignores a host that does not know `sessions.deleted` (an older Momo) and logs one that fails it", async () => {
+		const lines: string[] = [];
+		const { a, b } = await rig.pair(
+			{},
+			{ heldSessions: () => ["/s/a.jsonl"], logLink: message => lines.push(message) },
+		);
+		const heard: string[][] = [];
+		a.devices.onHostSessionsDeleted((_host, paths) => heard.push(paths));
+		let refusal: "unsupported" | "remote_protocol" = "unsupported";
+		b.services.call.mockImplementation(async (_peer, method) => {
+			if (method === "sessions.deleted") throw codedError(refusal, "Unknown method sessions.deleted");
+			return null;
 		});
-		expect(await a.devices.deletedOnHost(hostId, ["/s/a.jsonl"])).toBeNull();
+		const asked = () => b.services.call.mock.calls.filter(call => call[1] === "sessions.deleted").length;
+		await a.devices.connect("nSTUDIO");
+		await vi.waitFor(() => expect(asked()).toBe(1));
+		refusal = "remote_protocol";
+		await b.devices.setHostEnabled(false);
+		await until(a, state => state.hosts[0]?.state !== "online");
+		await b.devices.setHostEnabled(true);
+		await a.devices.connect("nSTUDIO");
+		await vi.waitFor(() => expect(lines).toContain("deleted-read-failed"));
+		expect(lines.filter(line => line === "deleted-read-failed")).toHaveLength(1);
+		expect(heard).toEqual([]);
+	});
+
+	it("answers the host's item check with the owner's verdict and passes its bot's room post on, both as the core checked them", async () => {
+		const verdict = { allowed: true, mailKey: null };
+		const ownerGrantsPeerItem = vi.fn(async () => verdict);
+		const roomPost = vi.fn(async () => undefined);
+		const bots = () => ({ remote: vi.fn().mockResolvedValue({ applied: true }), roomPost, ownerGrantsPeerItem });
+		const { a, b } = await rig.pair({}, { bots });
+		b.services.call.mockResolvedValue(null);
+		const { deviceId: hostId } = await a.devices.connect("nSTUDIO");
+		await vi.waitFor(() => expect(b.services.call.mock.calls.length).toBeGreaterThan(0));
+		const conn = b.services.call.mock.calls[0]?.[3] as HostConnection;
+		const request = "123e4567-e89b-42d3-a456-426614174000";
+		const tab = `item-${"a".repeat(32)}`;
+		const check = { item: "i1", generation: 2, session: "/s/w.jsonl" };
+		conn.emit("host.item.check", { request: "not-a-uuid", tab, check });
+		conn.emit("host.item.check", { request, tab, check: { ...check, extra: 1 } });
+		conn.emit("host.bots.roomPost", { room: "r", bot: "b", text: "", id: "p0" });
+		conn.emit("host.bots.roomPost", { room: "r", bot: "b", text: "hi", id: "p1", extra: 1 });
+		await vi.waitFor(() =>
+			expect(b.services.call.mock.calls.some(call => call[1] === "host.item.verdict")).toBe(true),
+		);
+		expect(ownerGrantsPeerItem.mock.calls).toEqual([[hostId, tab, check]]);
+		expect(b.services.call.mock.calls.find(call => call[1] === "host.item.verdict")?.[2]).toEqual({
+			request,
+			...verdict,
+		});
+		await vi.waitFor(() =>
+			expect(roomPost.mock.calls).toEqual([[{ device: hostId, room: "r", bot: "b", text: "hi", id: "p1" }]]),
+		);
 	});
 
 	it("reads a working item's live tool and model over the paired host link", async () => {
@@ -843,6 +896,27 @@ describe("the tabs a host keeps for this device", () => {
 		expect(b.services.call.mock.calls.filter(call => call[1] === "host.bots.list")).toHaveLength(1);
 		await a.devices.setLegacyBotsDemand(false);
 		expect(b.services.call.mock.calls.filter(call => call[1] === "host.bots.unlist")).toHaveLength(1);
+	});
+
+	it("reads a host's item feed again shortly when a read fails while the link stays up", async () => {
+		const remote = vi.fn().mockResolvedValue({ applied: true });
+		const { a, b } = await rig.pair({}, { bots: () => ({ remote, roomPost: vi.fn() }) });
+		const seed = { protocol: 2, kind: "seed", version: "v.1", bots: [], open: [], counts: {} };
+		let fail = 2;
+		b.services.call.mockImplementation(async (_peer, method) => {
+			if (method !== "host.bots.itemsV2") return null;
+			if (fail-- > 0) throw codedError("remote_protocol", "busy");
+			return seed;
+		});
+		const { deviceId } = await a.devices.connect("nSTUDIO");
+		const reads = () => b.services.call.mock.calls.filter(call => call[1] === "host.bots.itemsV2").length;
+		await vi.waitFor(
+			() => expect(remote).toHaveBeenCalledWith(expect.objectContaining({ device: deviceId, feed: seed })),
+			{
+				timeout: 6_000,
+			},
+		);
+		expect(reads()).toBe(3);
 	});
 
 	it("reads a saved feed without a live link and refuses an uncached history or mutation", async () => {
