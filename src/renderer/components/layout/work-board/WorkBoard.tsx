@@ -51,6 +51,7 @@ import { resumedAgents } from "../../chat/work/work-run";
 import { Kbd, ProgressBar, StatusDot, type StatusTone } from "../../common";
 import { statusMeta, subagentElapsedMs, subagentPrimaryLabel } from "../../panels/subagent-graph";
 import { getToolHeader } from "../../tools/index";
+import { UsageStrip } from "../../usage/UsageStrip";
 import { AccountLimit } from "../AccountLimit";
 import { childUsageText } from "../sidebar/sidebar-family";
 import { BoardRow, BoardSection, CappedRows, elapsedLabel, KindMark, SECTION_CAP, WorkTreeButton } from "./board-parts";
@@ -235,7 +236,8 @@ function goalNote(
 /**
  * The meters line: the subscription accounts' windows and each metered provider's charge of this session, side by
  * side where they fit. The board's head draws it, and a phone's work sheet as its first line (`sheet`,
- * WorkRailSheet.tsx); with nothing to show it takes no room.
+ * WorkRailSheet.tsx), where the accounts are the sidebar footer's usage line (`UsageStrip sidebar`, #242); with
+ * nothing to show the board's line takes no room.
  */
 export function BoardMeters({ sheet = false }: { sheet?: boolean }) {
 	const spend = useSessionSpend();
@@ -246,7 +248,14 @@ export function BoardMeters({ sheet = false }: { sheet?: boolean }) {
 			className={sheet ? "omp-work-board-meters omp-work-sheet-meters" : "omp-work-board-meters"}
 			data-work-sheet-meters={sheet ? "" : undefined}
 		>
-			<AccountLimit />
+			{/* The phone's work sheet reads the accounts as the sidebar's footer does (#242): one line, a tap opens the panel. */}
+			{sheet ? (
+				<div className="w-full min-w-0" data-work-sheet-usage="">
+					<UsageStrip sidebar />
+				</div>
+			) : (
+				<AccountLimit />
+			)}
 			{!runTotals && hasCharge(spend) ? (
 				<Suspense fallback={null}>
 					<SessionSpendLine spend={spend} />
