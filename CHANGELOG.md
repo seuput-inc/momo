@@ -9,6 +9,8 @@ Claude Code 워커가 백그라운드 작업을 기다리다 30분에 강제 종
 - **봇 홈 할일목록 정렬**: 항목을 상태순(확인 필요·작업 중·대기 중·예정·완료)으로, 같은 상태 안에서는 이름순으로 보여 줍니다.
 - **Google AI Ultra 로그인**: Google Gemini OAuth(`google-ai-ultra`, omp 19.4.10 이상)로 로그인할 수 있고, 설정의 추천 프로바이더에 Google 카드와 아이콘이 생겼습니다. Gemini API 키는 그 카드 안에서 넣습니다.
 - **계정 추가**: 계정 추가 창에서 "분리 보관" 안내와 "기존 로그인 가져오기" 단계를 없애 한 번 고르면 바로 추가됩니다.
+- **휴대폰 봇 시트**: 사용량 한도를 사이드바 하단과 같은 모양으로 보여 주고, 작업 중인 할일 목록을 시트 안에 바로 펼쳐 보여 줍니다.
+- **휴대폰 모델 선택**: 모델 선택 시트가 목록 길이만큼만 높아지고, 검색 줄 끝에 × 닫기 버튼이 생겼습니다.
 - **기타**: macOS CI의 핵심 경로를 10분 안쪽으로 줄였고(`prepare` 대기, `agent-desktop` 순서, `http.rs`의 150초 대기 제거, 네이티브 빌드 캐시 키 수정), 네이티브(Rust) 전환을 이어 갔습니다.
 
 <!-- en -->
@@ -20,6 +22,8 @@ Claude Code workers waiting on background work are no longer killed at 30 minute
 - **Bot Home item order**: Items are ordered by status (needs review, in progress, waiting, upcoming, done), then by title.
 - **Google AI Ultra sign-in**: You can sign in with Google Gemini OAuth (`google-ai-ultra`, omp 19.4.10 or newer), and the featured providers in Settings show a Google card with its icon; the Gemini API key goes inside that card.
 - **Adding an account**: The add-account dialog drops the isolation note and the "import existing sign-in" step, so one pick adds the account.
+- **Phone bot sheet**: Usage limits look as they do in the sidebar footer, and the items at work show inline in the sheet.
+- **Phone model picker**: The model sheet is only as tall as its rows, and its search row ends in a × close button.
 - **Also**: The macOS CI critical path is under 10 minutes (`prepare` drain, `agent-desktop` order, no 150 s wait in `http.rs`, a fixed native build cache key), and the move to native Rust continues.
 
 ## [0.13.2] - 2026-12-10
