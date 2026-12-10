@@ -2,7 +2,8 @@
 //! which main lists to the agent) and the text the agent reads. Main does only what needs a window
 //! (main/preview/visuals.ts `runVisualizeTool`): reveal a visual, run the Preview check, look at a page, wait for the
 //! user's choice and close pages. A step answers either the agent's text (and what main still does with it) or what
-//! main must look at first; main then calls again with what it `seen`, and only the wording comes back.
+//! main must look at first; main then calls again with what it `seen` (or what the Preview check found on an opened
+//! page), and only the wording comes back.
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -93,12 +94,24 @@ impl Action {
 }
 
 /// What main saw when a step asked it to look: the page showing the visual (`VisualPages.inspect`, null when none is
-/// on screen) or the user's choice (`VisualPages.choose`).
+/// on screen), the user's choice (`VisualPages.choose`) or what the Preview check found on an opened page
+/// (preview-check.ts), whose hint main puts under the open's text.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Seen {
     Page(Option<PageSeen>),
     Choice(Choice),
+    Check(Checked),
+}
+
+/// What the Preview check found: the judge saw an error message or a blank page, or a native judge was there but the
+/// page went unjudged.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Checked {
+    Error,
+    Blank,
+    Unchecked,
 }
 
 #[derive(Deserialize)]
@@ -127,7 +140,7 @@ pub(super) enum Choice {
 }
 
 /// The agent's text: `isError` and, as main does with it, the visual to `reveal`, the version to `check` (the Preview
-/// check, whose hint main adds) and the visual whose pages to `close`.
+/// check, whose hint main asks for with what it found, `Seen::Check`) and the visual whose pages to `close`.
 pub(super) fn said(text: impl Into<String>, error: bool) -> Value {
     json!({ "text": text.into(), "isError": error })
 }
@@ -233,6 +246,21 @@ pub(super) fn seen(seen: Seen) -> Value {
             "closed" => said("The visual was closed before the user chose.", false),
             other => said(format!("Unknown choice outcome: {other}"), true),
         },
+        Seen::Check(Checked::Unchecked) => said(
+            "Preview check: could not check the page in time, so nobody has seen how it looks. Look at it with \
+             gui_visualize before you rely on it.",
+            false,
+        ),
+        Seen::Check(checked) => {
+            let saw = match checked {
+                Checked::Error => "the page shows an error message.",
+                _ => "the page looks blank (nothing rendered).",
+            };
+            said(
+                format!("Preview check: {saw} Look at it with {TOOL} or fix the page."),
+                false,
+            )
+        }
     }
 }
 
@@ -353,5 +381,22 @@ mod tests {
         assert_eq!(seen(json!({ "choice": "agent" }))["isError"], true);
         assert_eq!(seen(json!({ "choice": "timeout" }))["isError"], false);
         assert_eq!(seen(json!({ "choice": "closed" }))["isError"], false);
+        assert_eq!(
+            seen(json!({ "check": "error" })),
+            said(
+                "Preview check: the page shows an error message. Look at it with gui_visualize or fix the page.",
+                false
+            )
+        );
+        assert_eq!(
+            seen(json!({ "check": "blank" }))["text"],
+            "Preview check: the page looks blank (nothing rendered). Look at it with gui_visualize or fix the page."
+        );
+        assert_eq!(
+            seen(json!({ "check": "unchecked" }))["text"],
+            "Preview check: could not check the page in time, so nobody has seen how it looks. Look at it with \
+             gui_visualize before you rely on it."
+        );
+        assert!(serde_json::from_value::<Seen>(json!({ "check": "fine" })).is_err());
     }
 }

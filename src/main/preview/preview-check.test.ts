@@ -1,7 +1,7 @@
 /**
- * The Preview check (preview-check.ts) through `gui_visualize open`: the judge path adds a notice and a hint, and
- * every other outcome (switch off, no native judge, "did not decide", an error, a timeout) leaves the tool's answer
- * exactly what it was without the check.
+ * The Preview check (preview-check.ts) through `gui_visualize open`: the judge path adds a notice and a hint (worded by
+ * the core, `visuals/store/tool.rs`), and every other outcome (switch off, no native judge, "did not decide", an
+ * error, a timeout) leaves the tool's answer exactly what it was without the check.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -21,7 +21,6 @@ import {
 	type PreviewCheckDeps,
 	type PreviewCheckOutcome,
 	type PreviewImage,
-	previewHint,
 } from "./preview-check";
 import { runVisualizeTool, type VisualPages, VisualStore } from "./visuals";
 
@@ -257,13 +256,6 @@ describe("Preview check on gui_visualize open", () => {
 			await checkVisualPage(deps, "v", 1);
 			expect(deps.capture).toHaveBeenCalledWith("v", 1, pageMs, appearMs);
 		}
-	});
-});
-
-describe("previewHint", () => {
-	it("names what the judge saw and what to do", () => {
-		expect(previewHint("error")).toBe(HINT_ERROR);
-		expect(previewHint("blank")).toBe(HINT_BLANK);
 	});
 });
 

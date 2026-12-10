@@ -79,14 +79,6 @@ export interface PreviewCheckDeps {
 /** What the judge saw, or `"unchecked"`: a native judge was there, but the page went unjudged. */
 export type PreviewCheckOutcome = PreviewVerdict | "unchecked";
 
-/** What the agent reads under the tool result; English because tool results are model-facing. */
-export function previewHint(outcome: PreviewCheckOutcome): string {
-	if (outcome === "unchecked")
-		return "Preview check: could not check the page in time, so nobody has seen how it looks. Look at it with gui_visualize before you rely on it.";
-	const seen = outcome === "error" ? "the page shows an error message." : "the page looks blank (nothing rendered).";
-	return `Preview check: ${seen} Look at it with gui_visualize or fix the page.`;
-}
-
 /** `promise`'s value, or null once `ms` passed (its late answer is dropped). */
 export async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 	let timer: NodeJS.Timeout | undefined;
