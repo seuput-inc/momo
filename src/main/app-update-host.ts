@@ -28,7 +28,7 @@ import { markMainStep } from "./hang-watchdog";
 import { mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
 import { ghRunner } from "./local/git/exec";
-import { inspectLocalBuild, LOCAL_BUILD_COPY, removeStagedFolder } from "./local-build";
+import { inspectLocalBuild, LOCAL_BUILD_COPY, prepareLocalBuild, removeStagedFolder } from "./local-build";
 import { dataFormatOf, type LocalBuildPlatform } from "./local-build-core";
 import { writeRuntimeLog } from "./runtime-log";
 import type { InstallTrigger, UpdateLogDetails, WindowPresence } from "./shell-host/shell-calls";
@@ -739,16 +739,11 @@ function openOwner(options: AutoInstallProbe): void {
 async function answerUpdateHost(question: string, item: HubItem): Promise<unknown> {
 	const token = typeof item.token === "string" ? item.token : undefined;
 	switch (question) {
-		case "inspectLocal":
+		case "prepareLocal":
 			await localCleanup;
-			return inspectLocalBuild(
-				item.path,
-				localPlatform(),
-				updatesDirectory(),
-				installMode,
-				appVersion(),
-				Number(item.dataFormatSeen),
-			);
+			return prepareLocalBuild(item.path, localPlatform(), updatesDirectory(), installMode);
+		case "inspectLocal":
+			return inspectLocalBuild(item, appVersion());
 		case "stageLocal":
 			return switchLocalBuild(item.candidate as LocalBuildCandidate);
 		case "dropLocal":
