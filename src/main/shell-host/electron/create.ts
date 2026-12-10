@@ -132,7 +132,7 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 			createFromPath: NativeImage.createFromPath,
 			createFromDataURL: NativeImage.createFromDataURL,
 		},
-		safeStorage: createSafeStorage(facts.safeStorage, {
+		safeStorage: createSafeStorage(facts.exe, facts.safeStorage, {
 			warn: message => host.warn(message),
 			fetchKey: keychainFetcher(facts.exe, facts.paths.userData),
 		}),
