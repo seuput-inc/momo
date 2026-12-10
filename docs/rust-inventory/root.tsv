@@ -133,7 +133,7 @@ src/main/bridge-goal-continuation-stock.test.ts	tooling	-	Vitest suite: holds rp
 src/main/bridge-goal-time.test.ts	tooling	-	Vitest suite: goal time limit.
 src/main/bridge-guard.test.mjs	tooling	-	Checks that a missing stock job-tree export disables only the affected bridge action.
 src/main/bridge-health.test.ts	tooling	-	Vitest suite: unavailableFeatures.
-src/main/bridge-health.ts	port	2	Shell batch, §1.3(a,c): index.ts consumes take() once per warning, reads report() and asks supports() about account rotation. report() reads each local SidecarManager.processAlive in that tick. Move with the lifecycle and host callbacks; a cached probe alone cannot give the running count.
+src/main/bridge-health.ts	native-client	-	Synchronous bridgeHealth hub client: Rust owns probe claims, warnings, repair, reports and capability support; main supplies live bridge replies, SidecarManager liveness and runs the returned effects. The last acknowledged checkpoint survives core replacement.
 src/main/bridge-idle-maintenance-stock.test.ts	tooling	-	Vitest suite: holds the recap while the draft has text, shows it once cleared, re-arms on a settings write and keeps it from the model.
 src/main/bridge-image-refs-stock.test.ts	tooling	-	Vitest suite: names each picture by stock's content address, in every position stock externalizes, and changes nothing in place.
 src/main/bridge-image-subscription-stock.test.ts	tooling	-	Vitest suite: runs a call without a model on the subscription model and never falls through to a paid one.
@@ -237,7 +237,7 @@ src/main/default-workspace.test.ts	tooling	-	Vitest suite: the chats workspace o
 src/main/default-workspace.ts	native-client	1	fs.defaultWorkspace resolves Momo's chats workspace (~/momo/chats, core paths.rs) and creates it on demand.
 src/main/deleted-sessions.ts	native-client	2	Client of crates/agentctl/src/sessions/deleted.rs (hub kind deleted): the core keeps and saves the tombstones (write_kept) and answers the pool, the layout restore and the turn resume itself; main asks it synchronously for the session index (one which per list), a paired device and the agent tools. Goes with those callers.
 src/main/delivery-ledger.test.ts	tooling	-	Vitest suite: deliverOnce.
-src/main/delivery-ledger.ts	port	2	§1.3: ipc.ts and remote/host-services.ts share the in-flight transport Promise itself on duplicate delivery. Receiver: remote-web, with those transports.
+src/main/delivery-ledger.ts	port	2	§1.3(a,c): ipc.ts, web/ws-router.ts and remote/host-services.ts synchronously share the first transport Promise, including its reply or rejection. Accepted answers survive core replacement in Node. Move the claim, send and settlement together with the receiving transports so a core loss or lost reply cannot admit a second send.
 src/main/desktop-slot-exit.ts	mixed	3	Hub batch with sidecar.ts, §1.3(a,c): desktopSlotProcess captures the current spawn and bridge generation synchronously. A replacement core cannot attest to the old holder's exit; keep the receipt and its read-only OS observations with the captured process.
 src/main/desktop-slot-host.test.ts	tooling	-	Vitest suite: DesktopSlotHost.
 src/main/desktop-slot-host.ts	mixed	3	Hub batch with lane/IPC removal, §1.3(a,c): hub/desktop_slot.rs owns arbitration; ipc.ts attaches the sidecar and routes frames synchronously. Revoke/kill must check the captured client, not the tab's replacement, before delivering effects.
