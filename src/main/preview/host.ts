@@ -54,7 +54,7 @@ import { streamProfile } from "../web/preview-pacer";
 import { type OsrPage, PageStream, type PaintImage, POLL_MAX_WAIT_MS } from "../web/preview-stream";
 import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
 import { type PlacedSurface, previewLayout } from "./layout";
-import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-saver";
+import { pageProtection, previewMemorySaver, wakeForCommand } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
@@ -120,34 +120,6 @@ function devServerUrl(url: string): boolean {
 function pageCdp(contents: WebContents, method: string, params: unknown): Promise<unknown> {
 	const own = (contents as WebContents & { cdp?: (method: string, params?: unknown) => Promise<unknown> }).cdp;
 	return own ? own.call(contents, method, params) : Promise.reject(new Error("No DevTools access to this page"));
-}
-
-/** Preview commands that do not act on the shown tab's page, so a freed one stays freed (Memory Saver). */
-const LEAVES_FREED: ReadonlySet<PreviewRequest["action"]> = new Set([
-	"selectTab",
-	"closeTab",
-	"newTab",
-	"layout",
-	"agentStop",
-	"showVisual",
-	"openVisual",
-	"restoreVisuals",
-	"authAnswer",
-]);
-
-/** The page tools' `memoryFacts` answer, or null for anything else (a page that navigated, a missing field). */
-function memoryRead(value: unknown): PageFacts["page"] {
-	if (!value || typeof value !== "object") return null;
-	const read = value as Record<string, unknown>;
-	const fields = ["edited", "frames", "pictureInPicture", "pdf", "audible"] as const;
-	if (!fields.every(field => typeof read[field] === "boolean")) return null;
-	return {
-		edited: read.edited === true,
-		frames: read.frames === true,
-		pictureInPicture: read.pictureInPicture === true,
-		pdf: read.pdf === true,
-		audible: read.audible === true,
-	};
 }
 
 const pollRequestSchema = z.object({
@@ -749,14 +721,14 @@ export function registerPreviewHost(
 		const saver = previewMemorySaver();
 		for (const page of host.pages) {
 			const { id } = page;
-			saver.shown(id, shownNow(host, page), urgent => freeHidden(host, id, urgent));
+			saver.shown(id, shownNow(host, page), (urgent, current) => freeHidden(host, id, urgent, current));
 		}
 	};
 	/** What Memory Saver's protections need of `page`, read now (memory-saver.ts `pageProtection`). */
-	const pageFacts = async (host: PreviewHost, page: PreviewPage): Promise<PageFacts> => {
+	const pageFacts = async (host: PreviewHost, page: PreviewPage) => {
 		const { contents } = page;
 		const gone = contents.isDestroyed() || page.state.crashed;
-		const facts: PageFacts = {
+		const facts = {
 			gone,
 			loading: !gone && contents.isLoading(),
 			url: gone ? "" : contents.getURL(),
@@ -764,8 +736,6 @@ export function registerPreviewHost(
 			debugger: false,
 			// Momo's docked DevTools (`openDevtools`) inspect the page as Chromium's own would.
 			devtools: page.devtools !== null,
-			page: null,
-			post: null,
 			// The preview's sessions refuse every permission request and check (`sessionsOf`): no page can hold the
 			// camera, microphone or screen, or show notifications. Were one granted, these would say so.
 			capturing: false,
@@ -785,20 +755,18 @@ export function registerPreviewHost(
 			pageCdp(contents, "Page.getNavigationHistory", {}).catch(() => null),
 			pageCdp(contents, "Runtime.evaluate", { expression: WEB_AUDIO_PROBE, returnByValue: true }).catch(() => null),
 		]);
-		facts.page = memoryRead(read);
 		// Web Audio the page plays (an `AudioContext` running), read in the page's own world where Momo's wrapper counts
 		// every context made since the document started; a document that began before the wrapper, or a read that
 		// failed, cannot be told and counts as playing.
 		const playing = (webAudio as { result?: { value?: unknown } } | null)?.result?.value;
-		if (facts.page && playing !== false) facts.page = { ...facts.page, audible: true };
 		// Chromium marks an entry a form made (GET or POST) `form_submit`; loading its address again would not show it.
 		// A reload of a form's result keeps the POST, yet reads `reload`: either keeps the page (only the address would
 		// come back, as a GET).
 		const entries = (history as { currentIndex?: unknown; entries?: { transitionType?: unknown }[] } | null)?.entries;
 		const index = (history as { currentIndex?: unknown } | null)?.currentIndex;
 		const shown = Array.isArray(entries) && typeof index === "number" ? entries[index] : undefined;
-		facts.post = shown ? shown.transitionType === "form_submit" || shown.transitionType === "reload" : null;
-		return facts;
+		const post = shown ? shown.transitionType === "form_submit" || shown.transitionType === "reload" : null;
+		return { ...facts, page: read, webAudio: playing, post };
 	};
 	/** Installs, once per page, the main-world wrapper that counts the page's `AudioContext`s (every new document). */
 	const watchWebAudio = (contents: Electron.WebContents) => {
@@ -809,7 +777,12 @@ export function registerPreviewHost(
 		);
 	};
 	/** Memory Saver's free of the hidden tab `pageId`: false when the tab is gone, shown, or a protection keeps it. */
-	const freeHidden = async (host: PreviewHost, pageId: string, urgent: boolean): Promise<boolean> => {
+	const freeHidden = async (
+		host: PreviewHost,
+		pageId: string,
+		urgent: boolean,
+		current: () => boolean,
+	): Promise<boolean> => {
 		const target = () => {
 			const page = host.pages.find(candidate => candidate.id === pageId);
 			return page && !page.freed && !shownNow(host, page) && hosts.get(host.sender.id) === host ? page : null;
@@ -817,7 +790,7 @@ export function registerPreviewHost(
 		const page = target();
 		if (!page || pageProtection(await pageFacts(host, page), !urgent)) return false;
 		// Shown, closed or changed while it was read: it stays.
-		if (target() !== page || page.contents.isLoading()) return false;
+		if (!current() || target() !== page || page.contents.isLoading()) return false;
 		page.stopRetry();
 		const url = page.contents.getURL() || page.state.url;
 		releasePage(host, page);
@@ -1450,7 +1423,7 @@ export function registerPreviewHost(
 		const current = host;
 		// A freed tab comes back for anything done to it; what picks, opens or closes tabs, a hidden layout (`place` wakes
 		// it once shown) and a sign-in answer (a page waiting on one is never freed) leave it freed.
-		if (current.active.freed && !LEAVES_FREED.has(request.action)) wake(current, current.active);
+		if (current.active.freed && wakeForCommand(request.action)) wake(current, current.active);
 		const page = current.active;
 		if (request.action === "agentStart") {
 			// The agent's browser drives web pages only; a visual's page has no network and its own rules.
