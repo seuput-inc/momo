@@ -9,6 +9,7 @@ pub use momo_base::hub::*;
 
 mod desktop_slot;
 pub(crate) mod listen;
+mod preview_memory;
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ pub fn kinds() -> &'static [Kind] {
     &[
         probe::KIND,
         desktop_slot::KIND,
+        preview_memory::KIND,
         crate::browsing::layout::KIND,
         crate::visuals::KIND,
         crate::pool::KIND,
