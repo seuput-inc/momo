@@ -131,7 +131,8 @@ function formFor(seed: ScheduleSeed | null, cwd: string): Form {
 			pick: (webhook?.pick ?? []).join(", "),
 		},
 		model: seed?.model ?? "",
-		thinking: seed?.thinking ?? "",
+		// Off is no longer offered (#244): a schedule saved at Off opens on the default.
+		thinking: seed?.thinking && seed.thinking !== "off" ? seed.thinking : "",
 		worktree: seed?.worktree ?? false,
 		autoApprove: seed?.autoApprove ?? false,
 		enabled: seed?.enabled ?? true,
@@ -658,7 +659,7 @@ export function ScheduleDialog({
 						onChange={e => set("thinking", e.target.value as ScheduleThinking | "")}
 						options={[
 							{ value: "", label: t("schedules.field.thinkingDefault") },
-							...SCHEDULE_THINKING_LEVELS.map(level => ({
+							...SCHEDULE_THINKING_LEVELS.filter(level => level !== "off").map(level => ({
 								value: level,
 								label: t(`input.thinking.name.${level}`),
 							})),
