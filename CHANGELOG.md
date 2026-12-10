@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.13.4] - 2026-12-10
+
+모든 에이전트 백엔드에서 컨텍스트 사용량이 실제 값대로 보이고, 봇 홈 채팅과 사이드바 순서가 정리됐으며, 채팅 갱신이 멈추거나 원격 탭이 열리지 않던 문제를 고쳤습니다.
+
+- **컨텍스트 사용량 정확도**: Antigravity, Claude Code, Codex와 Anthropic·OpenAI·OpenRouter·Gemini API 직접 연결 모두에서 실제 컨텍스트 토큰을 추적합니다. 컴팩션 이후 경계를 반영하고, 같은 호출이 두 번 세어지던 문제를 없앴으며, 실측값 앞의 `~` 표시를 뺐습니다.
+- **봇 홈 채팅**: 봇에서 "새 채팅"을 누르면 기존 홈 채팅은 그대로 두고 서브 채팅이 추가됩니다. 홈 채팅에는 "<봇 이름> 홈 채팅" 제목이 자동으로 붙고, 서브 채팅의 `⋯` 메뉴에서 "홈 채팅으로 지정"할 수 있습니다.
+- **사이드바 순서**: 새로 만든 봇과 세션이 목록 맨 아래(만든 순서)에 추가됩니다.
+- **채팅 갱신**: 채팅 상단의 "갱신하는 중..."이 사라지지 않던 문제와 다시 불러올 때 `<momo-bot-note>`가 그대로 보이던 문제를 고쳤습니다.
+- **원격 탭 열기**: 다시 시도할 때 `port N is already open` 오류로 탭이 열리지 않던 문제를 고쳤습니다.
+- **워커 세션 정리**: 끝났거나 은퇴한 워커 세션의 저장 기록이 남아 쌓이던 문제를 고쳤습니다.
+- **입력창 실행 설정**: 실행/권한과 워크플로 버튼을 하나로 합쳤고, 오케스트레이션 역할별 모델 선택이 같은 왼쪽 선에서 시작하며, 실행 설정 팝오버와 휴대폰 시트의 머리 부분을 줄였습니다.
+- **기타**: macOS 테스트를 안정화했습니다.
+
+<!-- en -->
+
+Context usage now shows the real numbers on every agent backend, Bot Home chats and the sidebar order are tidied up, and stuck chat refreshes and remote tabs that would not open are fixed.
+
+- **Context usage accuracy**: Antigravity, Claude Code, Codex and direct Anthropic, OpenAI, OpenRouter and Gemini API connections all track the real context tokens. The count follows compaction boundaries, no longer counts one call twice, and measured values lose their `~`.
+- **Bot Home chats**: "New chat" on a bot keeps the existing home chat and adds a sub-chat. The home chat is titled "<bot name> home chat" automatically, and a sub-chat's `⋯` menu can make it the home chat.
+- **Sidebar order**: New bots and sessions are added at the bottom of the list, in creation order.
+- **Chat refresh**: "Refreshing…" at the top of a chat no longer stays forever, and a reload no longer shows a raw `<momo-bot-note>`.
+- **Opening remote tabs**: A retry no longer fails to open the tab with `port N is already open`.
+- **Worker session cleanup**: Finished or retired worker sessions no longer leave their saved records piling up.
+- **Composer Run settings**: The Run/permissions and Workflow buttons are one button, every orchestration role's model starts on the same left edge, and the head of the Run settings popover and phone sheet is more compact.
+- **Other**: macOS tests are steadier.
+
 ## [0.13.3] - 2026-12-10
 
 Claude Code 워커가 백그라운드 작업을 기다리다 30분에 강제 종료되던 문제와 봇 홈 할일목록이 앱 업데이트·재연결 뒤 어긋나던 문제를 고쳤고, Google AI Ultra(Gemini) 로그인과 더 간단한 계정 추가를 더했습니다.
