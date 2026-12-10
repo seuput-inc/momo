@@ -42,6 +42,23 @@ describe("botHomeName", () => {
 			const homeName = botHomeName(entry, bots);
 			return homeName ? { title: null, homeName } : undefined;
 		};
-		expect(tabs.map(entry => tabChipLabel(entry, tabs, rowOf))).toEqual(["모모", "유유", "유유 맥북", "Side chat"]);
+		expect(tabs.map(entry => tabChipLabel(entry, tabs, rowOf))).toEqual([
+			"모모 Home chat",
+			"유유 Home chat",
+			"유유 맥북 Home chat",
+			"Side chat",
+		]);
+	});
+
+	it("names a home chat after its bot over the title it first got, and follows a rename", () => {
+		// A Home that was titled by its first exchange ("첫 인사") reads as its bot's home chat.
+		const home = { ...tab("t1", "/bots/yuyu/home.jsonl"), title: "첫 인사" };
+		const rowOf = (list: ListedBot[]) => (entry: SessionTab) => {
+			const homeName = botHomeName(entry, list);
+			return homeName ? { title: "첫 인사", homeName } : undefined;
+		};
+		expect(tabChipLabel(home, [home], rowOf(bots))).toBe("유유 Home chat");
+		const renamed = bots.map(entry => (entry.id === "b2" ? { ...entry, name: "유진" } : entry));
+		expect(tabChipLabel(home, [home], rowOf(renamed))).toBe("유진 Home chat");
 	});
 });

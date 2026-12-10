@@ -22,7 +22,7 @@ import { forkSessionFromMessageInNewTab, isRenderableMessageText } from "../../l
 import { extractModelMentions, type ModelMentionChip } from "../../lib/model-mentions";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
 import { PREVIEW_SCROLL_LG } from "../../lib/preview";
-import { promptDisplayText, readAgentPrompt, readMailPrefix } from "../../lib/prompt-text";
+import { promptDisplayText, readAgentPrompt, readMailPrefix, withoutLaneWrappers } from "../../lib/prompt-text";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -693,12 +693,22 @@ export const MessageBubble = memo(function MessageBubble({
 	const shown = withoutNoReply(message);
 	if (!shown) return null;
 
-	const content: MessageContent[] = Array.isArray(shown.content)
+	const isUser = message.role === "user";
+	const raw: MessageContent[] = Array.isArray(shown.content)
 		? shown.content
 		: typeof shown.content === "string"
 			? [{ type: "text", text: shown.content }]
 			: [];
-	const isUser = message.role === "user";
+	// A transcript read back from another backend's stored conversation holds what its lane sent around the owner's
+	// words (the bot note after them, a worker contract ahead): the bubble shows the words alone (#252).
+	const content: MessageContent[] =
+		isUser && raw.some(block => block.type === "text" && withoutLaneWrappers(block.text) !== block.text)
+			? raw.flatMap((block): MessageContent[] => {
+					if (block.type !== "text") return [block];
+					const text = withoutLaneWrappers(block.text);
+					return text === block.text ? [block] : text.trim() ? [{ ...block, text }] : [];
+				})
+			: raw;
 	const first = content[0];
 	const mail = isUser && first?.type === "text" ? readMailPrefix(first.text) : null;
 	if (mail) {

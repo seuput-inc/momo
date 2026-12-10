@@ -332,7 +332,8 @@ describe("SidebarBots", () => {
 		await act(async () => {
 			dnd.props?.onDragEnd?.({ active: { id: "h" }, over: { id: "macbook\0m" } } as never);
 		});
-		expect(useBotsView.getState().order).toEqual(["macbook\0m", "mini\0n", "h"]);
+		// The new bot listed below the MacBook's (#257); dropped on it, it takes the top, and the mini keeps its place.
+		expect(useBotsView.getState().order).toEqual(["h", "mini\0n", "macbook\0m"]);
 	});
 
 	it("says each bot's second line, unfolds its chats and sorts by name on request", async () => {
@@ -346,7 +347,7 @@ describe("SidebarBots", () => {
 		]);
 		const names = () =>
 			[...container.querySelectorAll("[data-bot-row]")].map(row => row.getAttribute("data-bot-row"));
-		// Manual order with no saved order: the newest first (equal here), then as given.
+		// Manual order with no saved order: the oldest first (equal here), then by key.
 		expect(container.querySelector('[data-bot-entry="z"] [data-bot-line]')?.textContent).toBe(
 			"Reviews pull requests.",
 		);
