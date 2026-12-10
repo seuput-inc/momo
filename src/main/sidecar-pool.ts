@@ -97,7 +97,6 @@ import { type Hub, type HubItem, hub } from "./core/hub";
 import { CoreError, isCoreShutdown, isHubGivenUp } from "./core/process";
 import { deletedSessionsOpen } from "./deleted-sessions";
 import type { ExtensionApplyPlan } from "./extension-reload";
-import { ModelWaitTracker } from "./model-wait-count";
 import { noteOmpExit } from "./omp-exits";
 import type { WindowTabFact } from "./quit-guard";
 import { AGENT_REVIEW_EVENT } from "./remote/app-protocol";
@@ -273,6 +272,17 @@ const FORWARDED_TAB_EVENTS: ReadonlyArray<readonly [event: string, key: keyof ty
 /** `FORWARDED_TAB_EVENTS` by event name, for a device's tab in the core, which forwards them itself (`tabs.rs`). */
 export const FORWARDED_TAB_EVENT_KEYS: Readonly<Record<string, string>> = Object.fromEntries(FORWARDED_TAB_EVENTS);
 
+/**
+ * The events of a tab outside the pool that `pool/model_wait.rs` reads (a request sent or answered, the first output,
+ * a run's start or end), and of each only its type, phase and provider: the rest of a batch need not cross to the core.
+ */
+const MODEL_WAIT_EVENTS: ReadonlySet<string> = new Set(["model_request", "agent_start", "message_update", "agent_end"]);
+
+function modelWaitFrame(event: AgentSessionEvent): Record<string, unknown> {
+	if (event.type !== "model_request") return { type: event.type };
+	return { type: event.type, phase: event.phase, ...(event.provider ? { provider: event.provider } : {}) };
+}
+
 /** The frame tables the core's pool classifies a lane's frames by (`FrameTables`, handed at open). */
 const FRAME_TABLES = {
 	subagent: frameTypesOf("subagentFrame"),
@@ -434,8 +444,16 @@ export class SidecarPool {
 	/** The one builder of what every view's row shows of this computer's sessions (session-summaries.ts); set at startup. */
 	summaries: Pick<SessionSummaries, "track" | "changed"> | null = null;
 
-	/** Which tabs wait on one provider together (model-wait-count.ts); fed by every tab's events, here and by host-services. */
-	readonly modelWait = new ModelWaitTracker();
+	/**
+	 * This computer's own sessions waiting on each provider changed (the core's `pool/model_wait.rs`): the devices that
+	 * use it as their host say "n sessions wait together" from it.
+	 */
+	onModelWaitLocal: ((counts: Record<string, number>) => void) | null = null;
+	/**
+	 * An MCP change one session made (the core's `pool.mcpChanged`, pool/mcp_live.rs) reached the pool's tabs; the
+	 * tabs this computer hosts for paired devices take the same plan.
+	 */
+	onHostExtensionPlan: ((plan: ExtensionApplyPlan) => void) | null = null;
 	/**
 	 * A batch of a tab's events reached the windows `wins` that show it (from the core): a paired device that drives
 	 * the tab is charged its reply tokens (`ws-router.ts`).
@@ -444,9 +462,6 @@ export class SidecarPool {
 
 	constructor(factory: SidecarFactory) {
 		this.#factory = factory;
-		this.modelWait.onChange(snapshot => {
-			this.#call("modelWaitTogether", { together: [...snapshot.together] });
-		});
 	}
 
 	// ---- the core ------------------------------------------------------------------------------------------------
@@ -677,8 +692,11 @@ export class SidecarPool {
 					details: item.details as Record<string, unknown>,
 				});
 				return;
-			case "modelWaitForget":
-				this.modelWait.forget(item.tab as string);
+			case "modelWaitLocal":
+				this.onModelWaitLocal?.(item.counts as Record<string, number>);
+				return;
+			case "hostExtensionPlan":
+				this.onHostExtensionPlan?.(item.plan as ExtensionApplyPlan);
 				return;
 			case "turnStop":
 				recordTurnStop({ command: item.command as string, tab: item.tab as string, by: item.by as TurnStopBy });
@@ -1230,7 +1248,6 @@ export class SidecarPool {
 		// (`pool/page.rs`); a tab without a lane, and a notice main made, go there now.
 		sidecar.on("events", (events: AgentSessionEvent[], hostEvents = events) => {
 			const handle = this.#handles.get(tab);
-			this.modelWait.observe(tab, handle?.device ?? "", events);
 			if (handle && handle.shownIn.size > 0) this.onPagedEvents?.([...handle.shownIn], tab, events);
 			if (pooledByCore.has(events)) return;
 			feed("pageEvents", { events, ...(hostEvents !== events ? { host: hostEvents } : {}) });
@@ -1763,6 +1780,32 @@ export class SidecarPool {
 	 */
 	applyExtensionUpdate(plan: ExtensionApplyPlan): number {
 		return this.#call<number>("applyExtensionUpdate", { plan });
+	}
+
+	// ---- which tabs wait on one provider together (pool/model_wait.rs) ---------------------------------------------
+
+	/**
+	 * A batch of a tab this computer runs outside the pool (a tab it hosts for a paired device, `hosted:<resumeId>`).
+	 * The pool reads its own tabs' batches as it pages them; of these it reads only what ends or starts a wait.
+	 */
+	modelWaitObserve(key: string, events: readonly AgentSessionEvent[]): void {
+		const read = events.filter(event => MODEL_WAIT_EVENTS.has(event.type)).map(modelWaitFrame);
+		if (read.length > 0) this.#call("modelWaitObserve", { key, events: read });
+	}
+
+	/** A tab this computer ran outside the pool went away. */
+	modelWaitForget(key: string): void {
+		this.#call("modelWaitForget", { key });
+	}
+
+	/** A paired host's own per-provider count of its waiting sessions (`undefined`: none, or the host is gone). */
+	modelWaitHostCounts(deviceId: string, counts: Record<string, number> | undefined): void {
+		this.#call("modelWaitHostCounts", { scope: deviceId, counts: counts ?? null });
+	}
+
+	/** This computer's own waiting sessions per provider (the count a device using it as host shows). */
+	modelWaitLocal(): Record<string, number> {
+		return this.#call<Record<string, number>>("modelWaitLocal");
 	}
 
 	/** Resolves via the ACTIVE tab, so every existing ipc.ts handler keeps working unchanged. */

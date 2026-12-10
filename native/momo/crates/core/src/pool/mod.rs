@@ -10,7 +10,8 @@
 //!   sidecar emitted it. Every call carries main's clock (`now`) and whether main's layout hook is installed (`wt`).
 //! - Items the core pushes (their effects need nothing back): `send` (a window send, by `IPC_EVENTS` key), `wireFull`
 //!   and `unwireFull`, `listenClosed`, `command` (a command to a sidecar whose answer nobody reads), `emitView`,
-//!   `log` (a runtime-log line, `settle_watch.rs`), `modelWaitForget`, `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
+//!   `log` (a runtime-log line, `settle_watch.rs`), `modelWaitLocal` (`model_wait.rs`), `hostExtensionPlan`
+//!   (`mcp_live.rs`), `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
 //!   and `settle` (the end of a method that was `async`).
 //! - Questions the core asks (the collaborator answers at once, `ask`): `blocked`, `spawn`, `acquired`,
 //!   `facts`, `window`, `start`, `restart`, `sleep`, `adoptCwd`, `sideChannel`, `endViews`, `dispose`, `disposeSidecars`,
@@ -24,6 +25,8 @@ pub mod drain;
 mod later;
 pub mod layout;
 mod listen;
+mod mcp_live;
+mod model_wait;
 mod omap;
 mod page;
 mod persist;
@@ -89,6 +92,13 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
 /// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
 /// `tabInventory` through `rules::assess_quit_risk`. Read on the hub thread, where the pools live.
 pub fn register(registry: &mut crate::server::Registry) {
+    registry.add("pool.mcpChanged", |call| {
+        Box::pin(async move {
+            let change: Value = call.params()?;
+            mcp_changed(None, change).await?;
+            crate::server::Reply::json(&Value::Null)
+        })
+    });
     registry.add("pool.quitRisk", |_| {
         let (tx, rx) = tokio::sync::oneshot::channel();
         crate::hub::post(move || {
@@ -101,6 +111,20 @@ pub fn register(registry: &mut crate::server::Registry) {
             crate::server::Reply::json(&risk)
         })
     });
+}
+
+/// `pool.mcpChanged` `{names, all?}` (main's local MCP handlers, once a change succeeded): every live session of this
+/// computer follows it (`mcp_live.rs`), on main's pool (`id`: a test's). No pool yet: nothing to follow.
+pub(crate) async fn mcp_changed(id: Option<u64>, change: Value) -> Result<(), Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => ctx.mcp_changed(&change).await,
+                None => Ok(()),
+            }
+        })
+    })
+    .await?
 }
 
 /// Every pool's `tabInventory` rows (hosted views left out, as `tab_inventory` leaves them), assessed.
@@ -134,6 +158,11 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
         settle_watch_ms: opts["settleDiagnosticMs"]
             .as_u64()
             .unwrap_or(settle_watch::SETTLE_DIAGNOSTIC_MS),
+        model_wait: model_wait::ModelWait::new(
+            opts["modelWaitTogetherMs"]
+                .as_u64()
+                .unwrap_or(model_wait::MODEL_WAIT_TOGETHER_MS),
+        ),
         accounts_override: opts["accountsDir"]
             .as_str()
             .map(std::path::Path::new)
@@ -835,10 +864,24 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         "openRequests" => now(ctx.open_requests(p.i("win").unwrap_or(0))),
         "broadcastTargets" => now(ctx.broadcast_targets()),
         "tabIds" => now(ctx.tab_ids()),
-        "modelWaitTogether" => {
-            ctx.model_wait_together(&p.v("together"));
+        // ---- which tabs wait on one provider together (`model_wait.rs`) ----
+        "modelWaitObserve" => {
+            let events = p.v("events");
+            ctx.model_wait_observe(
+                &p.s("key").unwrap_or_default(),
+                events.as_array().map_or(&[][..], Vec::as_slice),
+            );
             Outcome::done()
         }
+        "modelWaitForget" => {
+            ctx.model_wait_forget(&p.s("key").unwrap_or_default());
+            Outcome::done()
+        }
+        "modelWaitHostCounts" => {
+            ctx.model_wait_host_counts(&p.s("scope").unwrap_or_default(), &p.v("counts"));
+            Outcome::done()
+        }
+        "modelWaitLocal" => now(ctx.model_wait_local()),
         // ---- notes from the windows and handlers ----
         "hasDraft" => now(Value::from(ctx.has_draft(&p.s("tab").unwrap_or_default()))),
         "noteDraft" => now(Value::from(ctx.note_draft(
