@@ -34,13 +34,18 @@ const coreState = vi.hoisted(() => {
 	const mockCore = {
 		generation: 1,
 		stops: 0,
-		on(event: string, listener: CoreListener) {
+		/** Like `CoreProcess.on`: answers with the unsubscribe a `CorePort` calls when it closes. */
+		on(event: string, listener: CoreListener): () => void {
 			let set = listeners.get(event);
 			if (!set) {
 				set = new Set();
 				listeners.set(event, set);
 			}
 			set.add(listener);
+			const added = set;
+			return () => {
+				added.delete(listener);
+			};
 		},
 		call: vi.fn((method: string, params: Record<string, unknown>, options?: CoreCallOptions) => {
 			calls.push({ method, params });

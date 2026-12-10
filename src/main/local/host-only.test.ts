@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import { HOST_ISSUED, hostIssued, hostOnlyCommandRefusal } from "./host-only";
 
 describe("host-only commands", () => {
-	it("refuses agent_turn_scope from anyone but main's host, and leaves every other command alone", () => {
+	it("reads both host-only refusals from the core and allows ordinary commands", () => {
 		expect(hostOnlyCommandRefusal({ type: "agent_turn_scope" })).toMatch(/only by Momo itself/);
+		expect(hostOnlyCommandRefusal({ type: "standing_sections_set" })).toMatch(/only by Momo itself/);
+		expect(hostOnlyCommandRefusal({ type: "constructor" })).toBeUndefined();
 		expect(hostOnlyCommandRefusal({ type: "prompt" })).toBeUndefined();
 	});
 
