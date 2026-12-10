@@ -6,7 +6,6 @@
  */
 import { homedir } from "node:os";
 import type { GithubAuthState } from "../../shared/github-auth";
-import { CorePort } from "../core/ports";
 import { core } from "../core/process";
 import { ghRunner, ownEnv, resolveBin } from "../local/git/exec";
 import { appleDeveloperDir } from "../setup/apple-git";
@@ -39,7 +38,7 @@ async function loginEnv(): Promise<Record<string, string>> {
 }
 
 /** Machine setup's gh item, for a sign-in that finds gh missing (the core's `tools` instance, `tools/client.ts`). */
-export type GithubInstallHooks = Pick<GithubAuthDeps, "installGh" | "cancelGhInstall">;
+export type GithubInstallHooks = Pick<GithubAuthDeps, "installGh">;
 
 export function createGithubAuthService(
 	onState: (state: GithubAuthState) => void,
@@ -58,24 +57,5 @@ export function createGithubAuthService(
 }
 
 export function registerGithubAuthIpc(service: GithubAuthService): void {
-	// `github-auth:*` channels route directly from tauri-shell to momo-core (`crates/base/src/gh/auth.rs`).
-	const port = new CorePort({
-		refresh: ({ force }: { force?: boolean }) => service.refresh(force === true),
-		startLogin: ({ scopes }: { scopes?: string | null }) =>
-			service.startLogin(scopes === "project" ? "project" : undefined),
-		openLogin: () => service.openLogin(),
-		cancelLogin: () => service.cancelLogin(),
-		logout: () => service.logout(),
-		switchAccount: ({ login, hasLogin }: { login?: unknown; hasLogin?: boolean }) =>
-			service.switchAccount(hasLogin ? login : undefined),
-		fillIdentity: () => service.fillIdentity(),
-		productStar: ({ star }: { star?: boolean }) => service.productStar(star === true),
-	});
-	const connect = () => {
-		void core()
-			.call("gh.authPort", { port: port.id })
-			.catch(() => {});
-	};
-	connect();
-	core().on("ready", connect);
+	service.bindIpc();
 }

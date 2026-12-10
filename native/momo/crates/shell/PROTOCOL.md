@@ -196,9 +196,10 @@ notice), and otherwise ask the quit chain with asker `last-window`; the window t
 | `wc.navigate` | shell→Node | `{wcId, kind: "will-navigate"\|"will-frame-navigate"\|"will-redirect", url, isMainFrame, isSameDocument, isRedirect}` | `{prevent: boolean}` — emitted only for pages whose Node side registered a listener for that kind (`wc.op watchEvents`, below), so a page nobody watches never blocks. The shell holds the navigation for the answer (an app page in Tauri's `on_navigation`, a Preview page's document request paused at `Fetch.requestPaused`): 2 s, then **prevents**. |
 | `wc.cdp.attach` | Node | `{wcId}` | `{}` — Preview pages only (an app page is no CDP target). Electron `debugger.attach`: a DevTools session of the debugger's own on the page; `wc.cdp.message` carries its events. |
 | `wc.cdp.detach` | Node | `{wcId}` | `{}` — its session ends, and with it what it set on the page (emulation, interception, scripts, auto-attach). |
-| `wc.cdp.send` | Node | `{wcId, method, params?, sessionId?, debugger?: true}` | `{result}`; protocol error → `error.code "cdp"`. Without `debugger` it goes to the page's own session and works with or without `attach`; the shim builds `capturePage`, `printToPDF`, `sendInputEvent`, `insertText` and `executeJavaScriptInIsolatedWorld` on it. With `debugger` (the shim's `debugger.sendCommand`) it goes to the debugger's own session, or to `sessionId`, one under it. |
+| `wc.cdp.send` | Node | `{wcId, method, params?, sessionId?, debugger?: true}` | `{result}`; protocol error → `error.code "cdp"`. Without `debugger` it goes to the page's own session and works with or without `attach`; the shim builds `capturePage`, `printToPDF`, `insertText` and `executeJavaScriptInIsolatedWorld` on it. With `debugger` (the shim's `debugger.sendCommand`) it goes to the debugger's own session, or to `sessionId`, one under it. |
 | `wc.cdp.message` (event) | shell→Node | `{wcId, method, params, sessionId?}` | the debugger's session's events (no `sessionId`) and those of the sessions under it; only while attached. The page's own session's events never come here. |
 | `wc.cdp.detached` (event) | shell→Node | `{wcId, reason}` | the page went away or DevTools took the page. |
+| `wc.input` | Node | `{wcId, event}` | `{result}` — Preview pages only. Electron `sendInputEvent`: the shell turns the mouse, wheel or key `event` into `Input.dispatchMouseEvent`/`Input.dispatchKeyEvent` on the page's own session (`preview/electron_input.rs`): positions divided by the page's zoom, wheel deltas negated and multiplied by its native scale, `char` keeps its text; a zoom or wheel scale that is not a finite number above 0 is `invalid`. |
 | `wc.frame` | Node | `{wcId, format: "jpeg"\|"png", quality?: 0..100, width?: number}` | `{width, height}` + `bin` = the page's **latest painted frame** encoded (offscreen Preview pages only), scaled to `width` DIP-independent pixels when given, never larger than the source. Encode only what is sent. |
 | `wc.paint` (event) | shell→Node | `{wcId, width, height, scale}` | an offscreen Preview page painted (dirty rect dropped; the full frame is `wc.frame`). |
 
@@ -311,7 +312,7 @@ On macOS, `undo`, `redo`, `cut`, `copy`, `paste` and `selectAll` without a custo
 role. AppKit sends the action to the first responder. A native edit does not produce a second Node click.
 
 Tauri: the application menu and the tray are the shell's own (`tauri-shell/src/app_menu.rs`, `tray.rs`; W3), built in
-main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (the text-field context menu); the
+main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (an app page's context menu is the system WebView's own); the
 host answers any other `menu.*` or `tray.*` (the retired `menu.setApplication`, `tray.create`, `tray.op`)
 `unsupported` and sends no `menu.click` or `tray.event`. Under the test
 inspector (`MOMO_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
@@ -538,7 +539,7 @@ What the Rust shell does differently from this table or from Electron. `../tauri
   there); an app page's `did-start-navigation` has no `frameProcessId`/`frameRoutingId` and a Preview page sends none;
   `will-prevent-unload` is not produced (a `beforeunload` dialog is let through).
 - **`input-event`** comes from the host's own input, not from the page: a Preview page reports `mouseUp`/`keyUp` after
-  the host dispatched a mouse release or key up to it (`wc.cdp.send` `Input.*`, or the native surface's input,
+  the host dispatched a mouse release or key up to it (`wc.cdp.send` `Input.*`, `wc.input`, or the native surface's input,
   `preview/mod.rs`); a script's `dispatchEvent` never counts.
 - **`wc.windowOpen`** is sent but not waited for: the popup is always cancelled.
 - **`wc.op`**: `setBackgroundThrottling`, `ignoreBeforeUnload` and `copyImageAt` answer `unsupported`;

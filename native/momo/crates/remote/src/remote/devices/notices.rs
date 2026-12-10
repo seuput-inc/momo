@@ -15,9 +15,8 @@
 //! (`sessions.deleted`, the answer checked by `deleted_answer`) and told as a `host.sessionsDeleted` push is.
 //! Main hears each as `remote.client.notice {client, kind, data}`, a summary change only when it applies on the copy
 //! main holds, which main builds with the one `applySummaryChange` (`src/shared/session-summary.ts`) the windows use.
-//! The project list and schedules state are passed on as sent: main checks them with `SidebarProjectsStateSchema` and
-//! `SchedulesStateSchema` that its own `host.projects.command` and `host.schedules.command` reads share, so those
-//! schemas are not copied. `sessions.changed` is passed on as sent (including null from an older host) for
+//! The project list is checked by main with its `host.projects.command` schema. Schedules use the same decoder
+//! as the command reply here. `sessions.changed` is passed on as sent (including null from an older host) for
 //! `HostSessionList.hostChanged`. The bots' version is the core's bots mirror's (`bots_share.rs`), not the link's.
 
 use serde_json::{Map, Value, json};
@@ -53,7 +52,7 @@ pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
 pub const SESSIONS_CHANGED_EVENT: &str = "sessions.changed";
 /// The host's omp updater state changed (`OMP_UPDATE_EVENT`: `OmpUpdateState`).
 pub const OMP_UPDATE_EVENT: &str = "host.ompUpdate.changed";
-/// The host's scheduled runs changed (`SCHEDULES_EVENT`: `SchedulesState`, checked by main).
+/// The host's scheduled runs changed (`SCHEDULES_EVENT`: `SchedulesState`).
 pub const SCHEDULES_EVENT: &str = "host.schedules.changed";
 /// A frame or close from a host tab's browser relay (`PREVIEW_RELAY_EVENT`: `PreviewRelayEvent`).
 pub const PREVIEW_RELAY_EVENT: &str = "host.previewRelay";
@@ -65,7 +64,7 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 15] = [
+pub const NOTICES: [&str; 14] = [
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     MODELS_CHANGED_EVENT,
@@ -78,10 +77,14 @@ pub const NOTICES: [&str; 15] = [
     BOTS_ROOM_EVENT,
     SESSIONS_CHANGED_EVENT,
     OMP_UPDATE_EVENT,
-    SCHEDULES_EVENT,
     PREVIEW_RELAY_EVENT,
     PORT_TUNNEL_EVENT,
 ];
+
+/// Decode only the schedule data carried in this frame, as for the same host's command reply.
+pub(super) fn schedules(frame: &[u8]) -> Option<Value> {
+    super::schedules::Method::Command.wire_reply(frame, "data")
+}
 
 /// What main is told of one of the host's plain notices: `(kind, data)`. None: not one of them, or malformed, so main
 /// hears nothing of it.
@@ -99,7 +102,6 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         BOTS_ROOM_EVENT => room_post(data).map(|data| ("botsRoom", data)),
         SESSIONS_CHANGED_EVENT => Some(("sessionsChanged", data.clone())),
         OMP_UPDATE_EVENT => omp_update(data).map(|data| ("ompUpdate", data)),
-        SCHEDULES_EVENT => data.is_object().then(|| ("schedules", data.clone())),
         PREVIEW_RELAY_EVENT => preview_relay(data).map(|data| ("previewRelay", data)),
         PORT_TUNNEL_EVENT => port_tunnel(data).map(|data| ("portTunnel", data)),
         _ => None,
@@ -682,13 +684,6 @@ mod tests {
             bad[key] = value;
             assert_eq!(notice(OMP_UPDATE_EVENT, &bad), None, "{bad}");
         }
-
-        let schedules = json!({"paused": false, "schedules": [], "runs": [], "nextRuns": {}});
-        assert_eq!(
-            notice(SCHEDULES_EVENT, &schedules),
-            Some(("schedules", schedules))
-        );
-        assert_eq!(notice(SCHEDULES_EVENT, &json!([])), None);
 
         assert_eq!(
             notice(

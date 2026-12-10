@@ -6,10 +6,11 @@
  * - Needs you (N): its items waiting on the owner's answer, one line each (dot, number, the question's first line);
  *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
- * - Items (`할일목록` in Korean): open items by status, then by title (`homeItemOrder`, #234), any active unlinked worker
+ * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #323: ready to review and
+ *   merge, a worker at work, in progress without one, waiting, planned), any active unlinked worker
  *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated),
- *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), each of the
- *   two by title. In-progress
+ *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), the latest
+ *   done first. In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
  *   progress or model, elapsed clock) with integrated Open (↗), Stop (■) and Merge actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
@@ -65,7 +66,7 @@ import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
 import { compactModelText, modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
-import { homeItemOrder } from "./bot-home-order";
+import { type HomeWork, homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
@@ -445,6 +446,16 @@ function workerMatchesItem(worker: BotWorker, item: ListedItem): boolean {
 function itemWorker(item: ListedItem, workers: readonly BotWorker[]): BotWorker | undefined {
 	const linked = workers.filter(worker => worker.state !== "closed" && workerMatchesItem(worker, item));
 	return linked.findLast(worker => worker.state === "working") ?? linked.at(-1);
+}
+
+/**
+ * What the item's row shows of its worker, for the list's order (`homeItemOrder`): finished with a branch to review
+ * and merge, or at work now (its worker's state, or the host's live line of it).
+ */
+function itemWork(item: ListedItem, workers: readonly BotWorker[], live: boolean): HomeWork | undefined {
+	const worker = itemWorker(item, workers);
+	if (worker?.state === "idle" && worker.branch) return "review";
+	return worker?.state === "working" || live ? "running" : undefined;
 }
 
 const GENERIC_PATH_ROOTS = new Set(["users", "home", "tmp", "var", "private", "opt", "etc"]);
@@ -844,7 +855,7 @@ export function BotInspectorHome({
 	);
 	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !closedIds.has(item.id));
 	const needs = itemsNeedingYou(open, null, Date.now());
-	const rest = homeItemOrder(open.filter(item => !needs.includes(item)));
+	const unasked = open.filter(item => !needs.includes(item));
 	const [earlier, setEarlier] = useState(false);
 
 	// Re-read this host's feed when Bot Home opens so a dropped push never leaves stale open items behind (#233).
@@ -855,13 +866,15 @@ export function BotInspectorHome({
 
 	const hasRunningWork =
 		(bot.workers ?? []).some(worker => worker.state === "working") ||
-		rest.some(
+		unasked.some(
 			item =>
 				item.status === "working" &&
 				("events" in item ? item.links.some(link => link.kind === "session") : item.sessionLinks.length > 0),
 		);
 	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}`).join(",")}`;
 	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
+	// One state reads together (#323): what waits for its merge, what a worker is at, then the rest by status.
+	const rest = homeItemOrder(unasked, item => itemWork(item, home.workers, home.liveByItem.has(item.id)));
 
 	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
 	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).
@@ -908,9 +921,10 @@ export function BotInspectorHome({
 	);
 	const unlinkedTitle = useWorkerItemTitles(bot, unresolvedUnlinked);
 
-	// Which done rows show before the fold is by recency (#76); each side of the fold reads by title (#234).
-	const recentDone = useMemo(() => homeItemOrder(done.rows.slice(0, RECENT_DONE)), [done.rows]);
-	const earlierDone = useMemo(() => homeItemOrder(done.rows.slice(RECENT_DONE)), [done.rows]);
+	// The done rows, the latest done first (#323); the three latest show before the fold (#76).
+	const doneRows = useMemo(() => homeItemOrder(done.rows), [done.rows]);
+	const recentDone = useMemo(() => doneRows.slice(0, RECENT_DONE), [doneRows]);
+	const earlierDone = useMemo(() => doneRows.slice(RECENT_DONE), [doneRows]);
 	const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
 		itemPlace(bot.id, bot.device, item.id),
 	);
@@ -983,7 +997,7 @@ export function BotInspectorHome({
 		);
 	};
 	const hasRows = rest.length > 0 || unlinkedWorkers.length > 0 || recentDone.length > 0;
-	// The open items by status and title, plus any active unlinked workers; under them the three latest done, earlier behind one line.
+	// The open items by state and number, plus any active unlinked workers; under them the three latest done, earlier behind one line.
 	const itemRows = hasRows ? (
 		<>
 			{(rest.length > 0 || unlinkedWorkers.length > 0) && (

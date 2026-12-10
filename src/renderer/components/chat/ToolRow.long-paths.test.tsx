@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
+import { useSessionStore } from "../../stores/session";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
 
 /**
@@ -69,6 +70,7 @@ afterEach(async () => {
 	await act(async () => root.unmount());
 	container.remove();
 	useToolsStore.getState().reset();
+	useSessionStore.getState().reset();
 	vi.restoreAllMocks();
 });
 
@@ -101,6 +103,18 @@ describe("tool rows with long text", () => {
 		expect(classesOf(name)).toEqual(expect.arrayContaining(["shrink-0", "max-w-[60%]"]));
 		expect(name?.getAttribute("title")).toBe(PATH_NAMED_TOOL);
 		expect(name?.textContent).toBe(PATH_NAMED_TOOL);
+	});
+
+	it.each([
+		["/Users/someone/work/repo", LONG_PATH, LONG_PATH.slice(LONG_PATH.indexOf("/Users/"))],
+		["/Users/someone/work/repo", "/Users/someone/work/repo/src/index.ts", "src/index.ts"],
+		["C:\\work\\repo", "..\\repo-other\\file.txt", "C:/work/repo-other/file.txt"],
+	])("uses the workspace %s to display a provider file title", async (cwd, path, expected) => {
+		useSessionStore.setState({ cwd });
+		const name = `File ${path}`;
+		await show([["file", entry(name, {})]], card("file", name, {}));
+		expect(row("file")?.querySelector(".omp-tool-name")?.textContent).toBe("File");
+		expect(row("file")?.querySelector(".omp-tool-summary")?.getAttribute("title")).toBe(expected);
 	});
 
 	it("clips a long MCP tool name with no target and shows its full name on hover", async () => {

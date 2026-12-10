@@ -1,5 +1,28 @@
 //! Node-compatible lexical path normalization, independent of the host filesystem.
 
+use std::path::PathBuf;
+
+/// The external omp profile used by both the native shell and its Node main. Preserve an override verbatim,
+/// including a relative path, and only consult the home folder when the override is absent or empty.
+pub fn omp_agent_dir() -> PathBuf {
+    agent_dir_from(std::env::var_os("PI_CODING_AGENT_DIR"), || {
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+    })
+}
+
+fn agent_dir_from(
+    profile: Option<std::ffi::OsString>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> PathBuf {
+    if let Some(dir) = profile.filter(|dir| !dir.is_empty()) {
+        return dir.into();
+    }
+    let home = home().unwrap_or_default();
+    host_join(&[&home.to_string_lossy(), ".omp", "agent"]).into()
+}
+
 /// node's `normalizeString`: `.` and `..` parts resolved, repeated separators folded.
 pub fn normalize_parts(
     path: &[char],
@@ -229,3 +252,28 @@ pub fn dirname(win: bool, path: &str) -> String {
 
 /// The separator of a PATH list on this computer (node's `path.delimiter`).
 pub const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omp_profile_uses_the_override_verbatim_or_the_home_default() {
+        let explicit = "relative profile/../🦊";
+        assert_eq!(
+            agent_dir_from(Some(explicit.into()), || panic!("unused home")),
+            PathBuf::from(explicit)
+        );
+        let home = std::path::Path::new("test-home/temp/..");
+        for profile in [None, Some("".into())] {
+            assert_eq!(
+                agent_dir_from(profile, || Some(home.into())),
+                PathBuf::from("test-home").join(".omp").join("agent")
+            );
+        }
+        assert_eq!(
+            agent_dir_from(None, || Some(PathBuf::new())),
+            PathBuf::from(".omp").join("agent")
+        );
+    }
+}

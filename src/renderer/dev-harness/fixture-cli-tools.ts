@@ -1,10 +1,15 @@
 /**
- * The dev harness's provider CLIs (Settings › Accounts › CLI tools, `shared/cli-tools.ts`): Claude Code as the
+ * The dev harness's provider CLIs (Settings › Updates & about › CLI tools, `shared/cli-tools.ts`): Claude Code as the
  * person's own copy, Codex CLI with a newer version waiting, Antigravity CLI missing. Install and Update now play the
- * core's pushes (bytes arriving, then up to date) on `cli-tools:state`.
+ * core's pushes (bytes arriving, then up to date) on `cli-tools:state`. A paired computer (a device id after the CLI)
+ * answers its own list: everything Momo's, Antigravity CLI with a newer version waiting. omp's line in the same list
+ * (`shared/omp-update.ts`): this computer's is current, the paired computer's has a newer omp held back; Update now
+ * plays the updater's pushes (checking, updating, then current) on `omp-update:state` / `host-omp-update:state`.
  */
 import type { CliToolKind, CliToolStatus, CliToolsState } from "../../shared/cli-tools";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
+import tested from "../../shared/omp-tested.json";
+import type { OmpUpdateState } from "../../shared/omp-update";
 
 const MB = 1024 * 1024;
 
@@ -38,6 +43,14 @@ export function createCliToolsFixture(emit: (channel: string, payload: unknown) 
 			row("antigravity", "agy", { phase: "missing", installed: false, source: null }),
 		],
 	};
+	const remote: CliToolsState = {
+		autoUpdate: true,
+		tools: [
+			row("claude_code", "claude", { version: "2.1.335", latest: "2.1.335" }),
+			row("codex", "codex", { version: "0.173.0", latest: "0.173.0" }),
+			row("antigravity", "agy", { phase: "update_available", version: "1.5.20", latest: "1.5.23" }),
+		],
+	};
 	const snapshot = (): CliToolsState => structuredClone(state);
 	const patch = (cli: CliToolKind, next: Partial<CliToolStatus>) => {
 		const at = state.tools.findIndex(tool => tool.cli === cli);
@@ -68,9 +81,64 @@ export function createCliToolsFixture(emit: (channel: string, payload: unknown) 
 			});
 		}, 1000);
 	};
+	const NEWER_OMP = "19.4.1";
+	const omp = (patch: Partial<OmpUpdateState>): OmpUpdateState => ({
+		enabled: true,
+		scheduled: true,
+		phase: "idle",
+		installed: tested.version,
+		latest: tested.version,
+		checkedAt: Date.now(),
+		updatedTo: null,
+		failure: null,
+		tested: tested.version,
+		held: null,
+		...patch,
+	});
+	let localOmp = omp({});
+	let remoteOmp = omp({ latest: NEWER_OMP, held: { version: NEWER_OMP, reason: "untested" } });
+	/** A manual pass: a check, the install of the newest omp, then idle on it. */
+	const playOmp = (read: () => OmpUpdateState, write: (next: OmpUpdateState) => void) => {
+		const target = read().latest ?? read().installed;
+		write({ ...read(), phase: "checking", failure: null });
+		setTimeout(() => write({ ...read(), phase: "updating" }), 1500);
+		setTimeout(
+			() => write({ ...read(), phase: "idle", installed: target, latest: target, updatedTo: target, held: null }),
+			4500,
+		);
+	};
+	const ompAnswer = (channel: string, args: unknown[]): { value: unknown } | undefined => {
+		const writeLocal = (next: OmpUpdateState) => {
+			localOmp = next;
+			emit(IPC_EVENTS.OMP_UPDATE_STATE, structuredClone(localOmp));
+		};
+		const writeRemote = (next: OmpUpdateState) => {
+			remoteOmp = next;
+			emit(IPC_EVENTS.HOST_OMP_UPDATE_STATE, { device: args[0], state: structuredClone(remoteOmp) });
+		};
+		switch (channel) {
+			case IPC_COMMANDS.OMP_UPDATE_GET_STATE:
+				return { value: structuredClone(localOmp) };
+			case IPC_COMMANDS.OMP_UPDATE_NOW:
+				if (localOmp.phase === "idle") playOmp(() => localOmp, writeLocal);
+				return { value: undefined };
+			case IPC_COMMANDS.HOST_OMP_UPDATE_GET:
+				return { value: structuredClone(remoteOmp) };
+			case IPC_COMMANDS.HOST_OMP_UPDATE_NOW:
+				if (remoteOmp.phase === "idle") playOmp(() => remoteOmp, writeRemote);
+				return { value: structuredClone(remoteOmp) };
+			default:
+				return undefined;
+		}
+	};
 	return {
 		answer(channel: string, args: unknown[]): { value: unknown } | undefined {
+			const ompValue = ompAnswer(channel, args);
+			if (ompValue) return ompValue;
 			const cli = args[0] as CliToolKind | undefined;
+			const device = channel === IPC_COMMANDS.CLI_TOOLS_GET_STATE ? args[0] : args[1];
+			if (typeof device === "string" && device && channel.startsWith("cli-tools:"))
+				return { value: structuredClone(remote) };
 			switch (channel) {
 				case IPC_COMMANDS.CLI_TOOLS_GET_STATE:
 					return { value: snapshot() };

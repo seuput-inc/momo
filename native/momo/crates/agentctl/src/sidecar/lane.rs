@@ -643,6 +643,16 @@ pub struct Tuning {
     pub restart_delays_ms: Option<Vec<u64>>,
 }
 
+/// A hosted lane with a new backend needs that backend's process tag, permissions and host options.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum SpawnRotation {
+    #[default]
+    InLane,
+    ReopenOnBackendChange,
+    AlreadySelected,
+}
+
 /// `sidecar.open`'s params.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -652,6 +662,8 @@ pub struct OpenParams {
     pub cwd: String,
     #[serde(default)]
     pub fresh: bool,
+    #[serde(default)]
+    spawn_rotation: SpawnRotation,
     #[serde(default)]
     pub event_filter: Vec<String>,
     /// Main's lanes send every event through the hub (`pool/page.rs`); a test's may not.
@@ -1033,6 +1045,7 @@ pub struct Lane {
     generation: u64,
     /// `start()` calls so far; a superseded resolution must not spawn.
     start_seq: u64,
+    spawn_rotation: SpawnRotation,
     spawn_counter: u64,
     /// The stall watchdog's timer of an agent backend's turns runs (`agent_lane/stall.rs`); it ends with the inbox.
     stall_ticker: bool,
@@ -1187,6 +1200,7 @@ impl Lane {
             restart_epoch: 0,
             generation: 0,
             start_seq: 0,
+            spawn_rotation: params.spawn_rotation,
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
@@ -2645,6 +2659,7 @@ impl Lane {
         }
         // Only a fresh lane can move without a history snapshot. Restores use the #58 switch at prompt submission.
         if self.start_seq == 0
+            && self.spawn_rotation != SpawnRotation::AlreadySelected
             && self.is_new
             && self.session_path.is_none()
             && self.agent.resume_handle.is_none()
@@ -2664,9 +2679,44 @@ impl Lane {
             };
             match crate::usage::rotation::registered(&self.agent.accounts(), &req) {
                 Ok(d) if d["action"] == "switch" => {
-                    self.agent.account_id = d["accountId"].as_str().map(String::from);
-                    self.agent.isolated_env.clear();
-                    self.agent.direct_api = None;
+                    let target = d["accountId"].as_str().unwrap_or_default();
+                    let binding = match self.agent.accounts().resolve_session(target) {
+                        Ok(binding) => binding,
+                        Err(err) => {
+                            self.set_status("error", Detail::message(err));
+                            return;
+                        }
+                    };
+                    let model = d["modelId"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| self.agent.model.clone());
+                    let provider = if d.get("modelId").is_some() {
+                        d["subProvider"].as_str().map(String::from)
+                    } else {
+                        self.agent.sub_provider.clone()
+                    };
+                    if self.spawn_rotation == SpawnRotation::ReopenOnBackendChange
+                        && self.agent.backend != binding.backend
+                    {
+                        self.emit("sidecar.agentBackend", json!({
+                            "accountId":target, "backend":binding.backend, "model":model, "subProvider":provider,
+                            "quotaSwitchLabel":d["label"], "reopenForRotation":true
+                        }));
+                        return;
+                    }
+                    if let Err(fault) = self.agent.apply_selection(
+                        binding.account_id,
+                        binding.backend,
+                        model.clone().unwrap_or_default(),
+                        provider,
+                        binding.isolated_env,
+                        binding.custom_base_url,
+                    ) {
+                        self.set_status("error", Detail::message(fault.message));
+                        return;
+                    }
+                    self.agent.model = model;
                     self.emit("sidecar.agentBackend",json!({"accountId":self.agent.account_id,"backend":self.agent.backend,
                         "model":self.agent.model,"subProvider":self.agent.sub_provider,"quotaSwitchLabel":d["label"]}));
                 }
@@ -6303,6 +6353,7 @@ mod codex_r10_lane_tests {
             restart_epoch: 0,
             generation: 1,
             start_seq: 1,
+            spawn_rotation: SpawnRotation::InLane,
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,

@@ -8,10 +8,8 @@
  */
 
 import { join } from "node:path";
-import { BrowserWindow, Menu, shell } from "electron";
+import { BrowserWindow, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
-import { editableContextMenuTemplate } from "./editable-context-menu";
-import { editLabels } from "./i18n";
 import { publishWindowCwd } from "./shell-host/electron/index";
 import type { WindowPresence } from "./shell-host/shell-calls";
 import type { ClientWindow } from "./web/client-window";
@@ -63,7 +61,7 @@ export class WindowManager {
 		const win = new BrowserWindow({
 			show: false,
 			...(this.launchPresence ? { presence: this.launchPresence } : {}),
-			// The shell injects `window.omp` (out/preload/shell.js) into every window of this session itself.
+			// The shell injects `window.omp` (out/preload/tauri.js) into every window of this session itself.
 			webPreferences: {
 				contextIsolation: true,
 				nodeIntegration: false,
@@ -71,15 +69,8 @@ export class WindowManager {
 				spellcheck: true,
 			},
 		});
-
-		win.webContents.on("context-menu", (_event, params) => {
-			const template = editableContextMenuTemplate(params, editLabels(), {
-				replaceMisspelling: suggestion => win.webContents.replaceMisspelling(suggestion),
-				addToDictionary: word => win.webContents.session.addWordToSpellCheckerDictionary(word),
-				copyImageAt: (x, y) => win.webContents.copyImageAt(x, y),
-			});
-			if (template.length > 0) Menu.buildFromTemplate(template).popup({ window: win });
-		});
+		// A page's own context menu is the system WebView's (WKWebView, WebView2: spelling suggestions, Copy Image): the
+		// shell serves no `context-menu` watch for an app window (PROTOCOL.md §4).
 
 		const record: WindowRecord = { win, id: win.webContents.id, cwd };
 		this.#records.set(record.id, record);

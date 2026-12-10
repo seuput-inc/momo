@@ -5,6 +5,7 @@
  * level, as they do there.
  */
 import type { UiLanguage } from "../../../shared/ui-language";
+import { bindAgentPaths } from "../../agent-paths";
 import { core } from "../../core/process";
 import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
@@ -32,6 +33,8 @@ const hello = await client.call<{ protocol: number; facts: HostFacts }>("hello",
 	protocol: 1,
 });
 if (hello.protocol !== 1) throw new Error(`The shell speaks host protocol ${hello.protocol}, this main speaks 1`);
+
+bindAgentPaths(hello.facts);
 
 export const appIconPath = hello.facts.appIcon.path;
 
