@@ -4,11 +4,27 @@
 //! app menu, the tray, the last window, a restart dialog, a signal) is written to `gui-runtime.jsonl` here, with who
 //! asked, and the chain's next step tells Node it was asked (`asked`), so main logs no second asker and freezes for an
 //! approved one.
+//!
+//! A committed quit is bounded: the first `teardown` sent starts a countdown (`FORCE_EXIT_AFTER`, main's
+//! `quit-watchdog.ts` before). From there nothing may keep the process alive: a wedged teardown (a sidecar that never
+//! exits, a stuck socket close) leaves the windows gone but the process running, and the updater's swap helper
+//! (relaunch mode) or installer (NSIS) waits for this process to exit before it replaces the bundle, so the update
+//! never applies. When the countdown runs out before the quit ended, the line main's watchdog wrote goes to
+//! `gui-runtime.jsonl`, Node is sent the `forced` step (its forced-exit hooks, the relaunch swap among them, then
+//! `app.exit(0)`), and a Node that has not asked for the exit `FORCED_GRACE` later is ended by the shell itself.
+//! The same idea as Orca's `update-install-exit-watchdog.ts` (MIT), reimplemented.
 
 use crate::wire::WireError;
-use crate::{log, native_sink};
+use crate::{lifecycle, log, native_sink};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+/// Long enough for a healthy teardown (sidecars get their SIGTERM grace), short enough that an update is not stranded.
+pub const FORCE_EXIT_AFTER: Duration = Duration::from_secs(30);
+/// How long Node has, after the `forced` step was sent, to run its hooks and ask `app.exit` before the shell ends.
+const FORCED_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
 pub enum Admission {
@@ -47,6 +63,8 @@ pub enum Step {
     Will,
     Settle,
     Exit,
+    /// The committed quit outlived `FORCE_EXIT_AFTER`: Node runs its forced-exit hooks and calls `app.exit(0)`.
+    Forced,
 }
 
 impl Step {
@@ -60,6 +78,7 @@ impl Step {
             Step::Will => "will",
             Step::Settle => "settle",
             Step::Exit => "exit",
+            Step::Forced => "forced",
         }
     }
 }
@@ -114,7 +133,9 @@ fn reply(step: Step, result: &Result<Value, WireError>) -> Option<Reply> {
         Step::Before | Step::Confirm | Step::Close | Step::Will => value
             .as_bool()
             .map(|go| if go { Reply::Go } else { Reply::Veto }),
-        Step::Finalize | Step::Teardown | Step::Exit => value.is_null().then_some(Reply::Go),
+        Step::Finalize | Step::Teardown | Step::Exit | Step::Forced => {
+            value.is_null().then_some(Reply::Go)
+        }
         Step::Settle => match value.as_i64() {
             Some(code @ (0 | 1)) => Some(Reply::Settled(code as i32)),
             _ => None,
@@ -131,6 +152,8 @@ pub struct Chain {
     tickets: u64,
     /// An ask of the shell's own not yet told to Node: the next step sent carries it (`Hook::asked`).
     asked: Option<bool>,
+    /// The force-exit countdown started (once per run), with whether it was for an update.
+    watchdog: Option<bool>,
 }
 
 impl Chain {
@@ -238,6 +261,8 @@ impl Chain {
                 self.stage = Stage::Ended;
                 return None;
             }
+            // Node asked `app.exit` before it answered, which ended the chain.
+            (Step::Forced, _) => return None,
         })
     }
 
@@ -246,6 +271,26 @@ impl Chain {
         self.stage = Stage::Ended;
         self.running = None;
         self.installer_pending = false;
+    }
+
+    /// A `teardown` was sent: true when this starts the force-exit countdown. A later teardown (none is sent twice,
+    /// but an update's after an ordinary one's veto) keeps the first countdown, so it is never extended.
+    fn arm(&mut self, update: bool) -> bool {
+        if self.watchdog.is_some() {
+            return false;
+        }
+        self.watchdog = Some(update);
+        true
+    }
+
+    /// The countdown ran out: the `forced` step, unless the quit already ended. The step still running (the wedged
+    /// one) is no longer current, so its late answer is dropped.
+    fn expire(&mut self) -> Option<Hook> {
+        self.watchdog?;
+        if self.stage == Stage::Ended {
+            return None;
+        }
+        Some(self.issue(Step::Forced, None))
     }
 
     /// The quit is committed (Node's `quitApproved`): a Dock click no longer opens or restores a window, and closing the
@@ -342,11 +387,48 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
     // Node's teardown destroyed its tray; the shell's goes at the same step.
     if hook.step == Step::Teardown {
         crate::tray::remove();
+        if chain.lock().expect("quit chain").arm(hook.update) {
+            force_exit_after(chain, hook.update);
+        }
     }
     native_sink::request("app.quitHook", hook.params(), None, move |result| {
         let next = chain.lock().expect("quit chain").answer(ticket, result);
         send(chain, next);
     });
+}
+
+/// The countdown of a committed quit (the module's doc). Its thread never holds the process: the exit ends it.
+fn force_exit_after(chain: &'static Mutex<Chain>, update: bool) {
+    std::thread::spawn(move || {
+        std::thread::sleep(FORCE_EXIT_AFTER);
+        if lifecycle::EXITING.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(hook) = chain.lock().expect("quit chain").expire() else {
+            return;
+        };
+        native_sink::write_runtime_line(forced_report(update, FORCE_EXIT_AFTER));
+        log::log("quit.forced", json!({"update":update}));
+        send(chain, Some(hook));
+        std::thread::sleep(FORCED_GRACE);
+        if lifecycle::EXITING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        log::log("quit.forcedByShell", json!({"update":update}));
+        chain.lock().expect("quit chain").terminate();
+        crate::exit_after_preview(0, None);
+    });
+}
+
+/// Main's watchdog line (`background-task`): a committed quit is wedged, not failed, so the exit code stays clean.
+fn forced_report(update: bool, after: Duration) -> Value {
+    let reason = if update { "update" } else { "quit" };
+    let timeout_ms = after.as_millis() as u64;
+    json!({
+        "source":"background-task",
+        "message":format!("Shutdown did not finish within {timeout_ms}ms of committing the {reason}; forcing exit"),
+        "details":{"watchdog":"quit","reason":reason,"timeoutMs":timeout_ms},
+    })
 }
 
 #[cfg(test)]
@@ -358,7 +440,7 @@ mod tests {
         match step {
             Before | Confirm | Close | Will => json!(true),
             Settle => json!(0),
-            Finalize | Teardown | Exit => Value::Null,
+            Finalize | Teardown | Exit | Forced => Value::Null,
         }
     }
 
@@ -689,6 +771,72 @@ mod tests {
                 json!(format!("Quit asked by {who}"))
             );
         }
+    }
+
+    #[test]
+    fn the_force_exit_countdown_starts_once_and_is_never_extended() {
+        let mut chain = Chain::default();
+        assert!(chain.expire().is_none(), "no countdown before a teardown");
+        assert!(chain.arm(false));
+        assert!(
+            !chain.arm(true),
+            "a later teardown keeps the first countdown"
+        );
+        assert_eq!(chain.watchdog, Some(false));
+    }
+
+    #[test]
+    fn an_expired_countdown_sends_forced_and_drops_the_wedged_steps_answer() {
+        let mut chain = Chain::default();
+        let settle = until(&mut chain, Admission::Approved, Settle);
+        assert!(chain.arm(false));
+        let forced = chain.expire().expect("the quit has not ended");
+        assert_eq!(forced.params(), json!({"step":"forced","update":false}));
+        assert!(
+            chain.answer(settle.ticket, Ok(json!(0))).is_none(),
+            "the wedged step's late answer is stale"
+        );
+        assert!(chain.answer(forced.ticket, Ok(Value::Null)).is_none());
+    }
+
+    #[test]
+    fn an_updates_forced_step_is_named_for_the_update() {
+        let mut chain = Chain::default();
+        assert!(chain.begin_installer());
+        let teardown = chain
+            .installer_receipt(Receipt::Started { pid: 1 })
+            .expect("teardown");
+        assert!(teardown.update);
+        assert!(chain.arm(teardown.update));
+        assert_eq!(
+            chain.expire().expect("forced").params(),
+            json!({"step":"forced","update":true})
+        );
+    }
+
+    #[test]
+    fn an_ended_quit_is_not_forced() {
+        let mut chain = Chain::default();
+        until(&mut chain, Admission::Approved, Close);
+        assert!(chain.arm(false));
+        chain.terminate();
+        assert!(chain.expire().is_none());
+    }
+
+    #[test]
+    fn the_forced_line_is_main_watchdogs() {
+        assert_eq!(
+            forced_report(true, FORCE_EXIT_AFTER),
+            json!({
+                "source":"background-task",
+                "message":"Shutdown did not finish within 30000ms of committing the update; forcing exit",
+                "details":{"watchdog":"quit","reason":"update","timeoutMs":30000},
+            })
+        );
+        assert_eq!(
+            forced_report(false, Duration::from_millis(5))["details"]["reason"],
+            "quit"
+        );
     }
 
     #[test]
