@@ -476,6 +476,7 @@ function LegacyOmpModelPicker() {
 					}
 					describedBy={activeDetail ? detailId : undefined}
 					nav={nav}
+					onClose={close}
 					onQueryChange={setQuery}
 					query={query}
 				/>
