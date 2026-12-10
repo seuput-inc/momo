@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
-import { onMcpChange } from "../mcp-live";
 import { setTranscriptionTargets } from "../transcription-target";
 import { type AgentHostContext, agentHostCommand, registeredProviders, withSessionMcp } from "./agent-host";
+
+/** What the MCP handlers told the core's `pool.mcpChanged` (every live session follows, pool/mcp_live.rs). */
+const mcpChanges = vi.hoisted((): unknown[] => []);
+vi.mock("../core/process", async importOriginal => ({
+	...(await importOriginal<typeof import("../core/process")>()),
+	core: () => ({
+		call: async (method: string, params: unknown) => {
+			if (method === "pool.mcpChanged") mcpChanges.push(params);
+			return { result: null };
+		},
+	}),
+}));
 
 /** A tab on another backend's host context: `ompTab` is a ready omp tab of this computer, or none. */
 function hostCtx(ompTab: { command: ReturnType<typeof vi.fn> } | null = null) {
@@ -124,7 +135,9 @@ describe("agentHostCommand on a tab with no omp", () => {
  * server and signs in to it. Its lane runs no omp, so these used to be refused as omp-only.
  */
 describe("agentHostCommand's MCP changes on a tab with no omp", () => {
-	afterEach(() => onMcpChange(undefined));
+	afterEach(() => {
+		mcpChanges.length = 0;
+	});
 
 	function helper(answers: Record<string, unknown>) {
 		const { ctx } = hostCtx();
@@ -135,9 +148,8 @@ describe("agentHostCommand's MCP changes on a tab with no omp", () => {
 			},
 		);
 		ctx.stock = stock;
-		const changes: unknown[] = [];
-		onMcpChange(change => changes.push(change));
-		return { ctx, stock, changes };
+		mcpChanges.length = 0;
+		return { ctx, stock, changes: mcpChanges };
 	}
 
 	it("adds a server through an omp tab in its folder, else with stock's writer in the helper", async () => {
@@ -182,7 +194,6 @@ describe("agentHostCommand's MCP changes on a tab with no omp", () => {
 		expect(
 			await agentHostCommand({ id: "7", type: "mcp_reauth", name: "other" } as RpcCommand, busy.ctx),
 		).toMatchObject({ success: false, code: "oauth_busy" });
-		onMcpChange(undefined);
 
 		const cancelled = helper({
 			"mcp.signIn": { ok: false, error: "cancelled" },

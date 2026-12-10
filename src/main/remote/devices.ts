@@ -61,7 +61,6 @@ import {
 } from "../../shared/sidebar-projects";
 import type { HostBots, HostBotsUpdate } from "../bots";
 import { core } from "../core/process";
-import type { ModelWaitTracker } from "../model-wait-count";
 import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
 import type { Visitor, WebBlocks } from "../web/blocks-store";
@@ -124,8 +123,8 @@ export interface RemoteDevicesDeps {
 	broadcast: (channel: string, data: unknown) => void;
 	/** Host role services (this machine's sidecars, sessions, files). */
 	services: LocalHostServices;
-	/** Receives a paired host's own count of the sessions waiting on each provider (model-wait-count.ts). */
-	modelWait?: Pick<ModelWaitTracker, "setHostCounts">;
+	/** Receives a paired host's own count of the sessions waiting on each provider (the pool's `modelWaitHostCounts`). */
+	modelWaitHostCounts?: (deviceId: string, counts: Record<string, number> | undefined) => void;
 	/** Machine part of the host hello. */
 	machineInfo: () => HostMachineInfo;
 	/** Status message of a tab whose host is unreachable, in the UI language. */
@@ -1027,7 +1026,7 @@ export class RemoteDevices {
 				link.mirrorDirty = false;
 				link.legacyReady = false;
 				link.legacyPull = undefined;
-				this.#deps.modelWait?.setHostCounts(deviceId, undefined);
+				this.#deps.modelWaitHostCounts?.(deviceId, undefined);
 				if (link.summaries) {
 					link.summaries = undefined;
 					this.#deps.broadcast(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, {
@@ -1058,7 +1057,7 @@ export class RemoteDevices {
 			switch (notice.kind) {
 				case "modelWait":
 					// The host's own count (its account); none from an older host leaves this computer's view.
-					this.#deps.modelWait?.setHostCounts(deviceId, notice.data.counts);
+					this.#deps.modelWaitHostCounts?.(deviceId, notice.data.counts);
 					return;
 				case "models":
 					// The windows read the focused tab's catalog and the open list again, which is that host's when a tab of it is focused.

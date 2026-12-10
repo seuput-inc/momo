@@ -470,6 +470,7 @@ impl Ctx {
                     self.send_shown(tab, "SUBAGENT_FRAMES", Value::Array(frames));
                 }
                 Batch::Events(events) => {
+                    self.model_wait_tab_events(tab, &events);
                     self.send_events(tab, &events);
                     projected.extend(project_events(read.as_deref().unwrap_or(&events)));
                     read = None;

@@ -39,9 +39,9 @@ import type {
 	RpcWorkspaceDirectoriesResult,
 } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees } from "../agent-worktrees";
-import { noteMcpChange } from "../mcp-live";
 import type { RpcClient } from "../rpc-client";
 import { autopilotBranchStatus } from "./autopilot";
+import { noteMcpChange } from "./extensions";
 import { cancelTake, ompFact, ompLaunch, SPEECH_COMMANDS, speechWithoutOmp, webPeek } from "./misc";
 import { LocalCommandError, type OmpRuntime } from "./types";
 

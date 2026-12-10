@@ -1254,18 +1254,14 @@ impl Ctx {
         })
     }
 
-    /// Which tabs wait on one provider together: the tracker's snapshot, narrowed to the tabs the pool knows.
-    pub(super) fn model_wait_together(&self, together: &Value) {
+    /// Which tabs wait on one provider together (`model_wait.rs`'s counts), narrowed to the tabs the pool knows, to
+    /// the windows that show the pool's tabs.
+    pub(super) fn model_wait_together(&self, together: &std::collections::BTreeMap<String, u64>) {
         let tabs: Map<String, Value> = self.with(|pool| {
             together
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|pair| {
-                    let key = pair.get(0)?.as_str()?;
-                    pool.has(key)
-                        .then(|| (key.to_string(), pair.get(1).cloned().unwrap_or(Value::Null)))
-                })
+                .iter()
+                .filter(|(key, _)| pool.has(key))
+                .map(|(key, count)| (key.clone(), Value::from(*count)))
                 .collect()
         });
         let wins: Vec<i64> = self.with(|pool| {
