@@ -10,9 +10,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CliToolKind, CliToolStatus, CliToolsState } from "../../../shared/cli-tools";
-import type { HostView } from "../../../shared/ipc-types";
+import type { HostView, IpcHostOmpUpdate } from "../../../shared/ipc-types";
+import type { OmpUpdateState } from "../../../shared/omp-update";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useCliToolsStore } from "../../stores/cli-tools";
+import { useOmpUpdateStore } from "../../stores/omp-update";
 import { useRemoteStore } from "../../stores/remote";
 import { CliInstallInline } from "./accounts/CliToolsBlock";
 import { CliToolsSection } from "./CliToolsSection";
@@ -59,8 +61,62 @@ const install = vi.fn(async (_cli: CliToolKind, device?: string) => of(device));
 const check = vi.fn(async (_cli?: CliToolKind | null, device?: string) => of(device));
 const update = vi.fn(async (_cli: CliToolKind, device?: string) => of(device));
 const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
+
+function ompState(patch: Partial<OmpUpdateState> = {}): OmpUpdateState {
+	return {
+		enabled: true,
+		scheduled: true,
+		phase: "idle",
+		installed: "19.2.0",
+		latest: "19.2.0",
+		checkedAt: 1,
+		updatedTo: null,
+		failure: null,
+		tested: "19.2.0",
+		held: null,
+		...patch,
+	};
+}
+/** This computer's omp as its updater reports it, and each paired computer's by device id (none: it cannot say). */
+let localOmp = ompState();
+const remoteOmp = new Map<string, OmpUpdateState>();
+let pushOmp: ((state: OmpUpdateState) => void) | null = null;
+/** Every paired computer's line listens: a push reaches them all and each keeps its own device's. */
+const hostOmpListeners = new Set<(update: IpcHostOmpUpdate) => void>();
+const pushHostOmp = (update: IpcHostOmpUpdate) => {
+	for (const listener of hostOmpListeners) listener(update);
+};
+const ompNow = vi.fn(async () => {});
+const hostOmpGet = vi.fn(async (device: string) => {
+	const state = remoteOmp.get(device);
+	if (!state) throw new Error("Unknown method host.ompUpdate.get");
+	return state;
+});
+const hostOmpNow = vi.fn(async (device: string) => ({
+	...(remoteOmp.get(device) ?? ompState()),
+	phase: "checking" as const,
+}));
+
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
+		ompUpdate: {
+			getState: async () => localOmp,
+			now: ompNow,
+			onState: (listener: (state: OmpUpdateState) => void) => {
+				pushOmp = listener;
+				return () => {
+					pushOmp = null;
+				};
+			},
+		},
+		hostOmpUpdate: {
+			get: hostOmpGet,
+			now: hostOmpNow,
+			onState: (listener: (update: IpcHostOmpUpdate) => void) => {
+				hostOmpListeners.add(listener);
+				return () => hostOmpListeners.delete(listener);
+			},
+		},
 		prefs: { get: async () => undefined, set: prefsSet },
 		cliTools: {
 			getState,
@@ -101,6 +157,10 @@ afterEach(async () => {
 	root = null;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useCliToolsStore.getState().reset();
+	useOmpUpdateStore.getState().reset();
+	localOmp = ompState();
+	remoteOmp.clear();
+	for (const fn of [ompNow, hostOmpGet, hostOmpNow]) fn.mockClear();
 	useRemoteStore.setState({ state: null } as never);
 	remote.clear();
 	for (const fn of [getState, install, check, update, prefsSet]) fn.mockClear();
@@ -180,10 +240,14 @@ describe("CliToolsSection", () => {
 		expect(byId("cli-tools-download-antigravity")?.textContent).toBe(translate("cliTools.downloadPage"));
 	});
 
-	it("the switch writes toolsAutoUpdate", async () => {
+	it("the one 'Keep tools up to date' switch writes toolsAutoUpdate", async () => {
 		snapshot = { autoUpdate: true, tools: [tool("claude_code")] };
 		await mount(<CliToolsSection />);
-		const toggle = () => document.body.querySelector("#setting-cli-tools-auto-update [role='switch']") as HTMLElement;
+		const toggle = () => document.body.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
+		expect(translate("toolsUpdate.auto")).toBe("Keep tools up to date");
+		expect(document.body.querySelector("#setting-gui-toolsAutoUpdate")?.textContent).toContain(
+			translate("toolsUpdate.auto"),
+		);
 		expect(toggle().getAttribute("aria-checked")).toBe("true");
 		await act(async () => toggle().click());
 		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false);
@@ -213,7 +277,7 @@ describe("CliToolsSection", () => {
 			translate("cliTools.phase.update_available", { latest: "1.3.0" }),
 		);
 		// The switch is this computer's alone.
-		expect(document.body.querySelectorAll("[id^='setting-cli-tools-auto-update']").length).toBe(1);
+		expect(document.body.querySelectorAll("[id^='setting-gui-toolsAutoUpdate']").length).toBe(1);
 
 		await act(async () => byId("cli-tools-install-codex", "studio")?.click());
 		expect(install).toHaveBeenLastCalledWith("codex", "studio");
@@ -242,6 +306,121 @@ describe("CliToolsSection", () => {
 		const retry = group?.querySelector("[data-settings-section-head] button") as HTMLElement | null;
 		await act(async () => retry?.click());
 		expect(group?.querySelector("[role='alert']")).toBeNull();
+	});
+});
+
+describe("CliToolsSection omp", () => {
+	const ompRow = (scope = "local") =>
+		document.body.querySelector(
+			`[data-cli-tools-device='${scope}'] [data-cli-tools-row='omp']`,
+		) as HTMLElement | null;
+
+	it("lists this computer's omp as one line beside the CLIs, with its updater's state and Update now", async () => {
+		snapshot = { autoUpdate: true, tools: [tool("claude_code"), tool("codex"), tool("antigravity")] };
+		await mount(<CliToolsSection />);
+		const rows = Array.from(document.body.querySelectorAll("[data-cli-tools-device='local'] [data-cli-tools-row]"));
+		expect(rows.map(row => row.getAttribute("data-cli-tools-row"))).toEqual([
+			"omp",
+			"claude_code",
+			"codex",
+			"antigravity",
+		]);
+		const row = ompRow() as HTMLElement;
+		expect(row.id).toBe("setting-cli-tools-omp");
+		expect(row.children.length).toBe(1);
+		expect(row.querySelector("[data-backend-mark='omp']")).not.toBeNull();
+		expect(row.textContent).toContain("OMP");
+		expect(byId("cli-tools-version-omp")?.textContent).toBe("v19.2.0");
+		expect(byId("cli-tools-version-omp")?.className).toContain("tabular-nums");
+		expect(byId("cli-tools-status-omp")?.textContent).toBe(translate("cliTools.phase.up_to_date"));
+		expect(byId("cli-tools-update-omp")).toBeNull();
+		await act(async () => byId("cli-tools-now-omp")?.click());
+		expect(ompNow).toHaveBeenCalledTimes(1);
+
+		// A newer omp Momo holds back: the state names it, the button installs it, and the line under it says why.
+		await act(async () => pushOmp?.(ompState({ latest: "19.4.1", held: { version: "19.4.1", reason: "untested" } })));
+		expect(byId("cli-tools-status-omp")?.textContent).toBe(
+			translate("cliTools.phase.update_available", { latest: "19.4.1" }),
+		);
+		expect(row.querySelector("[data-testid='omp-update-held']")?.textContent).toBe(
+			`${translate("ompUpdate.held.untested", { latest: "19.4.1", tested: "19.2.0" })} ${translate("ompUpdate.held.hintAnyway")}`,
+		);
+		await act(async () => byId("cli-tools-update-omp")?.click());
+		expect(ompNow).toHaveBeenCalledTimes(2);
+
+		await act(async () => pushOmp?.(ompState({ latest: "19.4.1", phase: "updating" })));
+		expect(byId("cli-tools-status-omp")?.textContent).toBe(translate("cliTools.phase.updating"));
+		expect(byId("cli-tools-update-omp")).toBeNull();
+		expect((byId("cli-tools-now-omp") as HTMLButtonElement).disabled).toBe(true);
+
+		await act(async () => pushOmp?.(ompState({ failure: { reason: "install", detail: "exit 1: EBUSY" } })));
+		expect(byId("cli-tools-status-omp")?.textContent).toBe(translate("cliTools.phase.error"));
+		expect(row.textContent).toContain("exit 1: EBUSY");
+	});
+
+	it("says a computer without omp has none and offers nothing, and follows the switch from omp's updater alone", async () => {
+		localOmp = ompState({ installed: null, latest: null, enabled: false, stockAutoTaken: true });
+		getState.mockRejectedValueOnce(new Error("no CLI manager"));
+		await mount(<CliToolsSection />);
+		expect(byId("cli-tools-status-omp")?.textContent).toBe(translate("cliTools.phase.missing"));
+		expect(byId("cli-tools-version-omp")).toBeNull();
+		expect(ompRow()?.querySelector("button")).toBeNull();
+		const toggle = document.body.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
+		expect(toggle.getAttribute("aria-checked")).toBe("false");
+		expect(document.body.querySelector("[data-testid='omp-stock-auto-taken']")?.textContent).toBe(
+			translate("ompUpdate.stockAutoTaken"),
+		);
+	});
+
+	it("lists a paired computer's omp in that computer's group and asks its own updater", async () => {
+		snapshot = { autoUpdate: true, tools: [tool("claude_code")] };
+		remoteOmp.set(
+			"studio",
+			ompState({ installed: "19.2.0", latest: "19.4.1", held: { version: "19.4.1", reason: "untested" } }),
+		);
+		hosts([
+			{ deviceId: "studio", name: "Studio", state: "online" },
+			{ deviceId: "old", name: "Old", state: "online" },
+			{ deviceId: "laptop", name: "Laptop", state: "offline" },
+		]);
+		await mount(<CliToolsSection />);
+		expect(hostOmpGet).toHaveBeenCalledWith("studio");
+		expect(hostOmpGet).not.toHaveBeenCalledWith("laptop");
+		expect(ompRow("studio")?.id).toBe("setting-cli-tools-omp-studio");
+		expect(byId("cli-tools-version-omp", "studio")?.textContent).toBe("v19.2.0");
+		expect(byId("cli-tools-status-omp", "studio")?.textContent).toBe(
+			translate("cliTools.phase.update_available", { latest: "19.4.1" }),
+		);
+		// A computer that cannot say what its omp is gets no made-up line; one that is not connected gets none.
+		expect(ompRow("old")).toBeNull();
+		expect(ompRow("laptop")).toBeNull();
+
+		await act(async () => byId("cli-tools-update-omp", "studio")?.click());
+		expect(hostOmpNow).toHaveBeenCalledWith("studio");
+		expect(ompNow).not.toHaveBeenCalled();
+		expect(byId("cli-tools-status-omp", "studio")?.textContent).toBe(translate("cliTools.phase.checking"));
+		// Another computer's push never moves this line; its own does.
+		await act(async () => pushHostOmp({ device: "old", state: ompState({ installed: "1.0.0" }) }));
+		expect(byId("cli-tools-version-omp", "studio")?.textContent).toBe("v19.2.0");
+		await act(async () =>
+			pushHostOmp({
+				device: "studio",
+				state: ompState({ installed: "19.4.1", latest: "19.4.1", updatedTo: "19.4.1" }),
+			}),
+		);
+		expect(byId("cli-tools-version-omp", "studio")?.textContent).toBe("v19.4.1");
+		expect(byId("cli-tools-status-omp", "studio")?.textContent).toBe(translate("cliTools.phase.up_to_date"));
+	});
+
+	it("uses no wording that splits the tools into omp and the rest", async () => {
+		const { en } = await import("../../locales/en");
+		const { ko } = await import("../../locales/ko");
+		for (const table of [en, ko] as Record<string, string>[]) {
+			for (const [key, text] of Object.entries(table)) {
+				if (key.startsWith("cliTools.") || key === "toolsUpdate.auto")
+					expect(text).not.toMatch(/non-?omp|비-?\s?omp/i);
+			}
+		}
 	});
 });
 
