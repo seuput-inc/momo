@@ -65,12 +65,6 @@ export default function UsageProviderDetail({
 					providerName={identity.name}
 					off={hidden.includes(entry.accountId)}
 					now={now}
-					onHistory={() =>
-						go(() => {
-							useUsageOverviewStore.getState().focus(entry.key);
-							ui().openInsights("usage");
-						})
-					}
 				/>
 			))}
 			<ListRow
@@ -87,13 +81,11 @@ function AccountDetail({
 	providerName,
 	off,
 	now,
-	onHistory,
 }: {
 	entry: UsageEntry;
 	providerName: string;
 	off: boolean;
 	now: number;
-	onHistory: () => void;
 }) {
 	const t = useT();
 	const measured = entry.windows.filter(window => window.used !== undefined);
@@ -183,11 +175,6 @@ function AccountDetail({
 					onClick={() => useUsageOverviewStore.getState().setHidden(entry.accountId, !off)}
 					rowProps={{ "data-usage-toggle": off ? "on" : "off" }}
 					title={t(off ? "usageView.detail.turnOn" : "usageView.detail.turnOff")}
-				/>
-				<ListRow
-					onClick={onHistory}
-					rowProps={{ "data-usage-detail-history": true }}
-					title={t("usageView.detail.history")}
 				/>
 			</div>
 		</section>
