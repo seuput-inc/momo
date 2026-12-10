@@ -285,16 +285,20 @@ impl CodexStreamParser {
                 let token_usage = params_obj
                     .and_then(|map| map.get("tokenUsage"))
                     .and_then(Value::as_object);
-                let usage_obj = token_usage
-                    .and_then(|tu| {
-                        tu.get("last")
-                            .or_else(|| tu.get("total"))
-                            .and_then(Value::as_object)
+                let last = token_usage.and_then(|tu| tu.get("last").and_then(Value::as_object));
+                let usage_obj = last
+                    .or_else(|| {
+                        token_usage.and_then(|tu| tu.get("total").and_then(Value::as_object))
                     })
                     .or_else(|| {
                         params_obj.and_then(|map| map.get("usage").and_then(Value::as_object))
                     });
                 if let Some(mut usage) = usage_obj.map(parse_codex_usage) {
+                    // Only `last` is one model call; `total` is the thread's running sum, never what the context
+                    // window holds now.
+                    if last.is_none() {
+                        usage.context_tokens = None;
+                    }
                     usage.context_window = token_usage
                         .and_then(|tu| {
                             tu.get("modelContextWindow")
@@ -386,7 +390,12 @@ impl CodexStreamParser {
             }
             "turn.completed" => {
                 if let Some(usage_obj) = obj.get("usage").and_then(Value::as_object) {
-                    let usage = parse_codex_usage(usage_obj);
+                    // `codex exec`'s `turn.completed.usage` adds up the thread's model calls (its
+                    // `total_token_usage`): billing, never the context the window holds now.
+                    let usage = TokenUsage {
+                        context_tokens: None,
+                        ..parse_codex_usage(usage_obj)
+                    };
                     if !usage.is_empty() {
                         events.push(AgentEvent::Usage { usage });
                     }
@@ -839,6 +848,40 @@ fn compute_suffix_delta(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_one_model_calls_usage_reads_as_the_context_the_window_holds() {
+        // #248: `codex exec`'s `turn.completed.usage` and app-server's `tokenUsage.total` add up the thread's model
+        // calls; read as the window's fill they grow past the window on a long thread.
+        let usage_of = |line: &str| {
+            let mut parser = CodexStreamParser::new();
+            parser
+                .parse_line(line)
+                .unwrap()
+                .into_iter()
+                .find_map(|event| match event {
+                    AgentEvent::Usage { usage } => Some(usage),
+                    _ => None,
+                })
+                .expect("usage event")
+        };
+        let exec = usage_of(
+            r#"{"type":"turn.completed","usage":{"input_tokens":2400000,"cached_input_tokens":2100000,"output_tokens":9000}}"#,
+        );
+        assert_eq!(exec.input_tokens, 2_400_000);
+        assert_eq!(exec.context_tokens, None);
+
+        let total = usage_of(
+            r#"{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"threadId":"t","tokenUsage":{"total":{"inputTokens":2400000,"outputTokens":9000},"modelContextWindow":272000}}}"#,
+        );
+        assert_eq!(total.context_tokens, None);
+        assert_eq!(total.context_window, Some(272_000));
+
+        let last = usage_of(
+            r#"{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"threadId":"t","tokenUsage":{"total":{"inputTokens":2400000,"outputTokens":9000},"last":{"inputTokens":61000,"cachedInputTokens":60000,"outputTokens":800},"modelContextWindow":272000}}}"#,
+        );
+        assert_eq!(last.context_tokens, Some(61_800));
+    }
 
     #[test]
     fn parses_codex_exec_jsonl_lifecycle_and_incremental_updates() {

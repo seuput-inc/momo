@@ -33,6 +33,9 @@ pub(super) struct ContextUsageTracker {
     last_request_usage: Option<TokenUsage>,
     /// Cumulative token breakdown across the session for `get_session_stats`.
     cumulative: TokenUsage,
+    /// When the backend last confirmed a compaction: transcript messages from before it are no longer in the
+    /// context (the summary stands in for them), so an estimate counts only what came after.
+    compacted_at_ms: Option<u64>,
 }
 
 impl ContextUsageTracker {
@@ -51,6 +54,13 @@ impl ContextUsageTracker {
         self.runtime_context_window = None;
         self.last_anchored_tokens = None;
         self.last_request_usage = None;
+    }
+
+    /// A compaction the backend confirmed at `now_ms`: the measured occupancy of the request before it no longer
+    /// holds, and the estimate counts only the messages after it until the next request is measured.
+    pub(super) fn on_compacted(&mut self, now_ms: u64) {
+        self.last_anchored_tokens = None;
+        self.compacted_at_ms = Some(now_ms);
     }
 
     pub(super) fn runtime_context_window(&self) -> Option<u64> {
@@ -114,13 +124,11 @@ impl ContextUsageTracker {
             slot.cost_usd = Some(cost);
         }
 
+        // Only a reading the backend names as one request's occupancy anchors the context: a usage without it is
+        // a turn's or a thread's sum (agy's `result.usage`, ACP's prompt answer, `codex exec`'s `turn.completed`),
+        // which counts the prompt once per model call and grows past the window on a long tool loop.
         if let Some(ctx) = usage.context_tokens.filter(|&n| n > 0) {
             self.last_anchored_tokens = Some(ctx);
-        } else if let Some(last) = self.last_request_usage.as_ref() {
-            let ctx = prompt_tokens_of(backend, last).saturating_add(last.output_tokens);
-            if ctx > 0 {
-                self.last_anchored_tokens = Some(ctx);
-            }
         }
     }
 
@@ -492,10 +500,19 @@ pub(super) fn build_context_snapshot(
         });
     }
 
-    for (index, msg) in history.iter().enumerate() {
+    let active_from = active_history_start(history);
+    for (index, msg) in history.iter().enumerate().skip(active_from) {
         let Some(role) = msg.get("role").and_then(Value::as_str) else {
             continue;
         };
+        if let Some(at) = tracker.compacted_at_ms
+            && msg
+                .get("timestamp")
+                .and_then(Value::as_u64)
+                .is_some_and(|ts| ts > 0 && ts < at)
+        {
+            continue;
+        }
         let text = message_preview_text(msg);
         let content_tokens = estimate_tokens(&text);
         let tokens = if content_tokens > 0 {
@@ -581,6 +598,33 @@ pub(super) fn build_context_snapshot(
         anchored,
         categories,
         entries,
+    }
+}
+
+/// The marker agy (Antigravity CLI) opens its compaction summary with: the conversation before it is folded into it.
+const CONTEXT_SUMMARY_MARKER: &str = "<CONTEXT_SUMMARY>";
+
+/// The first transcript message still in the backend's context: the latest one carrying a compaction summary
+/// (`<CONTEXT_SUMMARY>`), else the first. A confirmed compaction's time (`compacted_at_ms`) is applied per message by
+/// the caller, as messages may sit out of time order (mail inserted mid-turn).
+fn active_history_start(history: &[Value]) -> usize {
+    history
+        .iter()
+        .rposition(|msg| message_text_contains(msg, CONTEXT_SUMMARY_MARKER))
+        .unwrap_or(0)
+}
+
+/// Whether a transcript message's text (a string body or its `text` blocks) contains `needle`.
+fn message_text_contains(msg: &Value, needle: &str) -> bool {
+    match msg.get("content") {
+        Some(Value::String(text)) => text.contains(needle),
+        Some(Value::Array(blocks)) => blocks.iter().any(|block| {
+            block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(needle))
+        }),
+        _ => false,
     }
 }
 
@@ -693,5 +737,105 @@ pub(super) fn cap_preview(text: &str) -> Value {
             "totalChars": total_chars,
             "truncated": false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AGY: BackendId = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+
+    fn text_message(role: &str, text: &str, timestamp: u64) -> Value {
+        json!({"role": role, "content": [{"type": "text", "text": text}], "timestamp": timestamp})
+    }
+
+    fn snapshot(tracker: &ContextUsageTracker, history: &[Value]) -> ContextSnapshot {
+        build_context_snapshot(
+            AGY,
+            "gemini-4-neon".to_owned(),
+            1_000_000,
+            tracker,
+            &[],
+            history,
+        )
+    }
+
+    #[test]
+    fn a_turns_summed_usage_never_reads_as_the_context_the_window_holds() {
+        // The owner's report (#248): a Gemini 4 Neon tab read `~1.1M / 1.0M` while agy had compacted. A turn's
+        // sum counts the prompt once per model call; only a single request's reading is the window's fill.
+        let mut tracker = ContextUsageTracker::default();
+        tracker.observe(
+            AGY,
+            &TokenUsage {
+                input_tokens: 1_050_000,
+                output_tokens: 9_000,
+                ..TokenUsage::default()
+            },
+        );
+        assert_eq!(tracker.last_anchored_tokens, None);
+        assert_eq!(tracker.cumulative().input_tokens, 1_050_000);
+
+        tracker.observe(
+            AGY,
+            &TokenUsage {
+                context_tokens: Some(42_000),
+                context_window: Some(1_048_576),
+                ..TokenUsage::default()
+            },
+        );
+        let snap = snapshot(&tracker, &[text_message("user", "hi", 1)]);
+        assert!(snap.anchored);
+        assert_eq!(snap.used_tokens, 42_000);
+        assert_eq!(tracker.runtime_context_window(), Some(1_048_576));
+    }
+
+    #[test]
+    fn a_confirmed_compaction_drops_the_old_reading_and_the_messages_before_it() {
+        let mut tracker = ContextUsageTracker::default();
+        tracker.observe(
+            AGY,
+            &TokenUsage {
+                context_tokens: Some(900_000),
+                ..TokenUsage::default()
+            },
+        );
+        let long = "x".repeat(400_000);
+        let history = vec![
+            text_message("user", &long, 1_000),
+            text_message("assistant", &long, 2_000),
+            text_message("user", "after the compaction", 5_000),
+        ];
+        let before = snapshot(&tracker, &history);
+        assert_eq!(before.used_tokens, 900_000);
+
+        tracker.on_compacted(4_000);
+        let after = snapshot(&tracker, &history);
+        assert!(!after.anchored);
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(
+            after.used_tokens,
+            estimate_tokens(&message_preview_text(&history[2])) + 4
+        );
+    }
+
+    #[test]
+    fn an_estimate_starts_at_agys_context_summary() {
+        let tracker = ContextUsageTracker::default();
+        let long = "y".repeat(800_000);
+        let history = vec![
+            text_message("user", &long, 1),
+            text_message("assistant", &long, 2),
+            text_message(
+                "user",
+                "<CONTEXT_SUMMARY>\nwhat was done\n</CONTEXT_SUMMARY>",
+                3,
+            ),
+            text_message("assistant", "ok", 4),
+        ];
+        let snap = snapshot(&tracker, &history);
+        assert_eq!(snap.entries.len(), 2);
+        assert!(snap.used_tokens < 100, "{}", snap.used_tokens);
     }
 }
