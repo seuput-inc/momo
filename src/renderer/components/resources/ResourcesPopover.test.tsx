@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineResources, SpaceState } from "../../../shared/ipc-types";
-import { machineResources } from "../../../shared/machine-resources";
+import { machineCpuShare, machineResources } from "../../../shared/machine-resources";
 import { hostResourceUsageFixture, resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
 import { I18nProvider } from "../../lib/i18n";
 import { useRemoteStore } from "../../stores/remote";
@@ -151,22 +151,36 @@ describe("Resources popover › Memory", () => {
 			other: 8 * GB,
 			free: 5 * GB,
 		});
-		// Shared pages can make Momo's sum exceed what is in use: the bar never passes the machine.
-		expect(memoryParts({ totalBytes: 20 * GB, systemBytes: 16 * GB, availableBytes: 4 * GB })).toEqual({
-			momo: 12 * GB,
+		// Footprints can count compressed pages at full size: in use is never less than Momo's (issue #261 read
+		// `4.3/16 GB` beside `Momo 7.3 GB`), and the bar never passes the machine.
+		expect(memoryParts({ totalBytes: 7 * GB, systemBytes: 16 * GB, availableBytes: 12 * GB })).toEqual({
+			momo: 7 * GB,
 			other: 0,
-			free: 4 * GB,
+			free: 9 * GB,
+		});
+		expect(memoryParts({ totalBytes: 20 * GB, systemBytes: 16 * GB, availableBytes: 4 * GB })).toEqual({
+			momo: 16 * GB,
+			other: 0,
+			free: 0,
 		});
 		expect(memoryParts({ totalBytes: GB, systemBytes: null })).toBeNull();
 		usage.app.cpuPercent = 4;
 		usage.closed.cpuPercent = null;
 		expect(momoCpu(usage)).toBeCloseTo(4 + usage.workspaces.reduce((n, w) => n + (w.cpuPercent ?? 0), 0));
+		// The machine's row reads Momo's share of all its cores: 148% of one core on 8 is 19%; an older host's, one core's.
+		expect(machineCpuShare({ cpuPercent: 148, cpuCores: 8 })).toBe(18.5);
+		expect(machineCpuShare({ cpuPercent: 1200, cpuCores: 8 })).toBe(100);
+		expect(machineCpuShare({ cpuPercent: 126, cpuCores: null })).toBe(126);
+		usage.app.cpuPercent = 4 + 160 - (momoCpu(usage) ?? 0);
 		workspaceUse.mockResolvedValueOnce(usage);
 		await mount(<MemoryPane />);
 		// One row for this computer: Momo's CPU, memory in use of the machine's, what Momo holds; the parts in its tooltip.
 		const row = all("[data-resources-machine='local']")[0];
 		expect(row.getAttribute("data-state")).toBe("read");
-		expect(row.querySelector("[data-resources-cpu]")?.textContent).toMatch(/^\d+%$/);
+		expect(row.querySelector("[data-resources-cpu]")?.textContent).toBe("20%");
+		expect(row.querySelector("[data-resources-cpu]")?.getAttribute("title")).toBe(
+			"Share of all 8 cores · 160% of one core",
+		);
 		expect(row.querySelector("[data-resources-ram]")?.textContent).toBe("10.6/16 GB");
 		expect(row.querySelector("[data-resources-momo]")?.textContent).toBe("2.9 GB");
 		expect(row.querySelector("button")?.getAttribute("title")).toBe("Momo 2.9 GB · Other 7.7 GB · Free 5.4 GB");
@@ -218,6 +232,22 @@ describe("Resources popover › Memory", () => {
 			"loose-folders",
 			"/work/website",
 		]);
+	});
+
+	it("offers to give a chat's agent back only while its tab is quiet, never beside a busy one's CPU", async () => {
+		const usage = resourceUsageFixture();
+		const chat = usage.workspaces.flatMap(w => w.sessions).find(s => s.tag === "tab:tab-2");
+		if (!chat) throw new Error("fixture has no provider CLI chat");
+		chat.cpuPercent = 103;
+		workspaceUse.mockImplementation(async () => structuredClone(usage));
+		await mount(<MemoryPane />);
+		await click(all("[data-resource-workspace='/Users/me/.omp/wt/momo-settings-dark-mode'] button")[0]);
+		expect(all("[data-resource-session='tab:tab-2'] [data-resource-give-back]")).toHaveLength(0);
+		chat.quiet = true;
+		chat.cpuPercent = 0;
+		await act(async () => vi.advanceTimersByTime(2_000));
+		await flush();
+		expect(all("[data-resource-session='tab:tab-2'] [data-resource-give-back='tab-2']")).toHaveLength(1);
 	});
 
 	it("lists a provider CLI chat and goes to its tab; a tab in no window of this one says so", async () => {
@@ -369,11 +399,23 @@ describe("Resources popover › Memory", () => {
 		expect(all("[data-resources-machine='local'] button")[0].getAttribute("aria-pressed")).toBe("true");
 		expect(all("[data-resource-sleep]").length).toBeGreaterThan(0);
 		expect(hostUse.mock.calls.at(-2)).toEqual(["pc-b", false]);
-		// A paired host is asked every 5 seconds while the popover shows.
+		// A paired host is asked every 5 seconds while the popover shows this computer's list.
 		const asked = hostUse.mock.calls.length;
 		await act(async () => vi.advanceTimersByTime(5_000));
 		await flush();
 		expect(hostUse.mock.calls.length).toBe(asked + 2);
+		// The picked host's list is read every 2 seconds, the others' rows at their slower pace.
+		await click(all("[data-resources-machine='pc-b'] button")[0]);
+		hostUse.mockClear();
+		await act(async () => vi.advanceTimersByTime(2_000));
+		await flush();
+		expect(hostUse.mock.calls).toEqual([["pc-b", true]]);
+		await act(async () => vi.advanceTimersByTime(2_000));
+		await flush();
+		expect(hostUse.mock.calls.slice(1)).toEqual([
+			["pc-b", true],
+			["pc-d", false],
+		]);
 		setFocusedSessionRuntime(null);
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 		useRemoteStore.getState().reset();
