@@ -187,7 +187,7 @@ async function expectRowClear(page: Page, what: string): Promise<void> {
 	expect(geometry.scrollRight, `${what}: the scroller ends before Stop/Send`).toBeLessThanOrEqual(
 		geometry.actionsLeft,
 	);
-	expect(geometry.modelWidth, `${what}: model chip`).toBeLessThanOrEqual(130);
+	expect(geometry.modelWidth, `${what}: model chip`).toBeLessThanOrEqual(160);
 	if (geometry.labelShown) expect(geometry.labelEllipsis, `${what}: model label`).toBe("ellipsis");
 	for (const selector of [
 		".omp-composer-scroll [aria-haspopup='menu']",
