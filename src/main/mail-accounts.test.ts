@@ -124,6 +124,7 @@ describe("MailAccounts", () => {
 function wouldAskBox(): SecretBox & { fetches: number } {
 	const state = { fetches: 0 };
 	const storage = createSafeStorage(
+		"no-shell-while-unavailable",
 		{ kind: "mac-v10-lazy" },
 		{
 			warn: () => undefined,
