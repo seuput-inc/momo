@@ -246,10 +246,18 @@ export class RemoteHost {
 		return this.#opts.sharing.rebind();
 	}
 
-	/** Stop listening and end every device's connection. */
+	/** Sharing turned off: the core stores pref `remote.hostEnabled` false, stops listening, and every device's connection ends. */
 	async stop(): Promise<void> {
-		for (const conn of [...this.#connections]) conn.link.destroy();
+		this.close();
 		await this.#opts.sharing.setHost(false).catch(() => undefined);
+	}
+
+	/**
+	 * Every device's connection ends, the switch untouched: the app quits or updates (the core's devices instance stops
+	 * listening as it is disposed), and the next launch shares again. Never `setHost(false)`, which turns sharing off.
+	 */
+	close(): void {
+		for (const conn of [...this.#connections]) conn.link.destroy();
 	}
 
 	/** `ip:port` for each tailnet address it listens on. */

@@ -1,9 +1,12 @@
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { IpcBenchmarkRunOptions } from "../shared/ipc-types";
-import { BENCHMARK_TIMEOUT_MS, BenchmarkRunner, benchmarkArgs, parseBenchmarkSummary } from "./benchmark-runner";
+import { MODEL_NOT_STARTED } from "../shared/rpc-types";
+import { BenchmarkRunner, benchmarkArgs, parseBenchmarkSummary } from "./benchmark-runner";
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 
 const OPTIONS: IpcBenchmarkRunOptions = {
@@ -57,7 +60,7 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 	});
 
 	it("runs the selected launcher in the host workspace and accepts its JSON on a nonzero exit", async () => {
-		const model = "local/한 글";
+		const model = "local/한 글 & ! %BENCHMARK_TEST%";
 		await withLauncher(
 			`import { writeFileSync } from "node:fs";
 			writeFileSync("args.json", JSON.stringify([process.argv.slice(2), process.env.BENCHMARK_TEST, process.env.OTEL_SDK_DISABLED]));
@@ -102,10 +105,63 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 					error: "[benchmark_invalid_model] Invalid model selector",
 				});
 				const missing = join(cwd, "missing-omp.exe");
-				await expect(runner.run(missing, cwd, OPTIONS, env)).resolves.toMatchObject({
+				const failed = await runner.run(missing, cwd, OPTIONS, env);
+				expect(MODEL_NOT_STARTED in failed).toBe(true);
+				expect(failed).toMatchObject({
 					success: false,
 					error: `spawn ${missing} ENOENT`,
 				});
+			},
+		);
+	});
+
+	it("waits for a wrapper's omp to finish writing after the wrapper exits", async () => {
+		await withLauncher(
+			`import { spawn } from "node:child_process";
+			 const script = 'process.stdin.resume(); process.stdin.on("end", () => console.log(JSON.stringify({runs:1,models:[],failures:0})))';
+			 spawn(process.execPath, ["-e", script], {stdio:["pipe","inherit","inherit"]});
+			 process.exit(7);`,
+			async (runner, bin, cwd, env) => {
+				await expect(runner.run(bin, cwd, OPTIONS, env)).resolves.toMatchObject({ success: true, exitCode: 7 });
+			},
+		);
+	});
+
+	it("charges a launcher that starts and exits 127 with no report", async () => {
+		await withLauncher("process.exit(127)", async (runner, bin, cwd, env) => {
+			const result = await runner.run(bin, cwd, OPTIONS, env);
+			expect(result.success).toBe(false);
+			expect(MODEL_NOT_STARTED in result).toBe(false);
+		});
+	});
+
+	it("ends a running launcher before releasing its caller slot", async () => {
+		await withLauncher(
+			'import { connect } from "node:net"; connect(Number(process.env.PORT), "127.0.0.1");',
+			async (runner, bin, cwd, env) => {
+				const server = createServer();
+				server.listen(0, "127.0.0.1");
+				try {
+					await once(server, "listening");
+					const where = server.address();
+					if (!where || typeof where === "string") throw new Error("missing listener");
+					const connected = once(server, "connection");
+					const run = runner.run(bin, cwd, OPTIONS, { ...env, PORT: String(where.port) });
+					const [socket] = await Promise.race([
+						connected,
+						run.then(result => {
+							throw new Error(`launcher ended before connecting: ${JSON.stringify(result)}`);
+						}),
+					]);
+					const closed = once((socket as Socket).resume(), "close");
+					expect(runner.abort()).toBe(true);
+					expect(runner.running).toBe(true);
+					await expect(run).resolves.toMatchObject({ success: false, error: "Benchmark cancelled" });
+					await closed;
+					expect(runner.running).toBe(false);
+				} finally {
+					server.close();
+				}
 			},
 		);
 	});
@@ -133,13 +189,13 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 
 	it("stops the launcher on the 15-minute deadline", async () => {
 		await withLauncher('console.log(\'{"runs":1,"models":[],"failures":0}\');', async (runner, bin, cwd, env) => {
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			// The supervisor receives the absolute deadline and uses its monotonic clock from there.
+			const clock = vi.spyOn(Date, "now").mockReturnValue(0);
 			try {
 				const run = runner.run(bin, cwd, OPTIONS, env);
-				vi.advanceTimersByTime(BENCHMARK_TIMEOUT_MS);
 				await expect(run).resolves.toMatchObject({ success: false, error: "Benchmark timed out after 15 minutes" });
 			} finally {
-				vi.useRealTimers();
+				clock.mockRestore();
 			}
 		});
 	});

@@ -1,7 +1,7 @@
 /**
  * The link's event encoding in the real momo-core binary (native-rust ledger R4, `crates/remote/src/remote/events/`)
  * against the TypeScript in `link-events.ts`: every call the TypeScript tests made (`link-events.test.ts`,
- * `link-slim.test.ts` (captured as `message-update-slim`; `subagent-frames` holds the deleted batcher's rows), `frame-bookkeeping.test.ts`, the installed omp's run of
+ * `link-slim.test.ts` (captured as `message-update-slim`; `subagent-frames` holds the deleted batcher's rows), the deleted `frame-bookkeeping.test.ts`, the installed omp's run of
  * `link-events-stock.test.ts` and the traffic rig's streams of `link-traffic-report.test.ts`, captured by
  * `link-events-capture.ts`) is made again on the core, which must answer the very JSON text the TypeScript gave and
  * send the very tab events. The host's sender and read chains are the core's alone since R-H (`remote/host_tabs.rs`):
@@ -13,7 +13,6 @@ import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { AgentSessionEvent, SubagentFrame } from "../../shared/rpc-types";
 import { core } from "../core/process";
-import { withoutFrameBookkeeping } from "../frame-bookkeeping";
 import {
 	createLinkEventDecoder,
 	createLinkEventEncoder,
@@ -35,6 +34,13 @@ const FILES = [
 
 /** Rows whose TypeScript is gone: the second suite still replays them on the core. */
 const CORE_ONLY: ReadonlySet<string> = new Set(["sender", "readEncoder", "readDecoder"]);
+
+/**
+ * Pure calls whose rule is the core's alone: the request bookkeeping leaves every frame in the lane
+ * (`agentctl/src/sidecar/stream.rs`, `without_bookkeeping`) and a subagent's event in `slim_subagent_frame`, so the
+ * TypeScript keeps no copy of it. The second suite still replays them on the core.
+ */
+const CORE_ONLY_OPS: ReadonlySet<string> = new Set(["withoutFrameBookkeeping", "slimSubagentFrame"]);
 
 const rowsOf = (name: string): Row[] =>
 	(JSON.parse(gunzipSync(readFileSync(join(CAPTURED_DIR, `${name}.json.gz`))).toString("utf8")) as { rows: Row[] })
@@ -70,7 +76,6 @@ function typeScript(row: Row): Answer[] {
 		else if (op.op === "slimMessageUpdate")
 			out = text(slimMessageUpdate(input as Extract<Event, { type: "message_update" }>));
 		else if (op.op === "slimSubagentFrame") out = text(slimSubagentFrame(input as SubagentFrame));
-		else if (op.op === "withoutFrameBookkeeping") out = text(withoutFrameBookkeeping(input as object));
 		answers.push({ out, sends: [] });
 	}
 	return answers;
@@ -84,7 +89,7 @@ describe("the captured rows", () => {
 			if (CORE_ONLY.has(row.kind)) continue;
 			for (const [index, answer] of typeScript(row).entries()) {
 				const op = row.ops[index];
-				if (op?.op === "encodedReadKey") continue;
+				if (op?.op === "encodedReadKey" || CORE_ONLY_OPS.has(op?.op ?? "")) continue;
 				const sends = (op?.sends ?? []).map(({ name: event, arg }) => ({ name: event, arg }));
 				if (answer.out !== (op?.out ?? null) || JSON.stringify(answer.sends) !== JSON.stringify(sends))
 					differences.push(`${row.test} [${row.kind}] op ${index} ${op?.op}`);

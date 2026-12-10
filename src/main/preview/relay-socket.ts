@@ -1,8 +1,12 @@
 /**
  * The agent's relay as the preview host sees it: one text-frame socket to stock's browser relay. A tab on this computer
- * dials the relay's loopback address (`localRelaySocket`); a tab on a paired host reaches the relay over the link
- * (`LinkRelaySocket`, remote/link-relay-socket.ts). `agentStart` (host.ts) runs the same code over either.
+ * dials the relay's loopback address through the core (`CoreRelaySocket`); a tab on a paired host reaches the relay
+ * over the link (`LinkRelaySocket`, remote/link-relay-socket.ts), whose host end dials the same core socket
+ * (remote/preview-relay-tunnels.ts). `agentStart` (host.ts) runs the same code over either. The socket itself, its
+ * handshake, frame limit and end, is the core's (`remotebytes/relay.rs`); this only routes its events by number.
  */
+import { core } from "../core/process";
+
 export interface RelaySocket {
 	/** Resolves once frames may be sent; rejects when the relay cannot be reached or closes first. */
 	readonly ready: Promise<void>;
@@ -14,23 +18,93 @@ export interface RelaySocket {
 	onClose(listener: (lost: boolean) => void): void;
 }
 
-/** A tab on this computer: stock's relay on its loopback port (`relayExtensionUrl` has vetted `target`). */
-export function localRelaySocket(target: string): RelaySocket {
-	const socket = new WebSocket(target);
-	const { promise: ready, resolve, reject } = Promise.withResolvers<void>();
-	// Nobody may be awaiting `ready` when it rejects (the socket closes before agentStart's await returns).
-	ready.catch(() => {});
-	socket.addEventListener("open", () => resolve(), { once: true });
-	socket.addEventListener("error", () => reject(new Error("The browser relay did not answer")), { once: true });
-	socket.addEventListener("close", () => reject(new Error("The browser relay closed")), { once: true });
-	return {
-		ready,
-		get isOpen() {
-			return socket.readyState === WebSocket.OPEN;
-		},
-		send: data => socket.send(data),
-		close: () => socket.close(),
-		onMessage: listener => socket.addEventListener("message", message => listener(String(message.data))),
-		onClose: listener => socket.addEventListener("close", () => listener(false)),
-	};
+/** What the core says of an open socket: a frame the relay sent, or the socket's end. */
+type CoreEvent = { kind: "message"; data: string } | { kind: "close" };
+
+const sockets = new Map<number, (event: CoreEvent) => void>();
+let nextSocket = 0;
+let routed = false;
+
+function route(): void {
+	if (routed) return;
+	routed = true;
+	core().on("remotebytes.relay", data => {
+		const { socket, ...event } = data as { socket: number } & CoreEvent;
+		sockets.get(socket)?.(event);
+	});
+}
+
+/** The core's socket to a relay endpoint this computer vetted (`relayExtensionUrl`), never one a device names. */
+export class CoreRelaySocket implements RelaySocket {
+	readonly ready: Promise<void>;
+	readonly #socket = ++nextSocket;
+	readonly #opened = Promise.withResolvers<void>();
+	/** Stops the core's open while it dials: the core names no socket before it answers, so a close cannot reach it. */
+	readonly #opening = new AbortController();
+	readonly #messageListeners: Array<(data: string) => void> = [];
+	readonly #closeListeners: Array<(lost: boolean) => void> = [];
+	/** What the core says before its open is answered waits for it, as a WebSocket's events wait for its `open`. */
+	#early: CoreEvent[] | null = [];
+	#open = false;
+	#closed = false;
+
+	constructor(target: string) {
+		// Nobody may be awaiting `ready` when it rejects (the socket closes before the owner's await returns).
+		this.ready = this.#opened.promise;
+		this.ready.catch(() => {});
+		route();
+		sockets.set(this.#socket, event => (this.#early ? this.#early.push(event) : this.#receive(event)));
+		core()
+			.call("remotebytes.relayOpen", { socket: this.#socket, target }, { signal: this.#opening.signal })
+			.then(
+				() => {
+					// Closed while the core's answer was on its way: the socket it opened ends here.
+					if (this.#closed) return core().push("remotebytes.relayClose", { socket: this.#socket });
+					this.#open = true;
+					this.#opened.resolve();
+					for (const event of this.#early?.splice(0) ?? []) this.#receive(event);
+					this.#early = null;
+				},
+				() => this.#end(new Error("The browser relay did not answer")),
+			);
+	}
+
+	get isOpen(): boolean {
+		return this.#open;
+	}
+
+	send(data: string): void {
+		if (!this.#open) throw new Error("The browser relay is not open");
+		core().push("remotebytes.relaySend", { socket: this.#socket, data });
+	}
+
+	close(): void {
+		if (this.#closed) return;
+		if (this.#open) core().push("remotebytes.relayClose", { socket: this.#socket });
+		else this.#opening.abort();
+		this.#end(new Error("The browser relay closed"));
+	}
+
+	onMessage(listener: (data: string) => void): void {
+		this.#messageListeners.push(listener);
+	}
+
+	onClose(listener: (lost: boolean) => void): void {
+		this.#closeListeners.push(listener);
+	}
+
+	#receive(event: CoreEvent): void {
+		if (this.#closed) return;
+		if (event.kind === "message") for (const listener of this.#messageListeners) listener(event.data);
+		else this.#end(new Error("The browser relay closed"));
+	}
+
+	#end(reason: Error): void {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#open = false;
+		sockets.delete(this.#socket);
+		this.#opened.reject(reason);
+		for (const listener of this.#closeListeners) listener(false);
+	}
 }

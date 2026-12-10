@@ -48,7 +48,7 @@ fn triplet(s: &str) -> Option<[&str; 3]> {
     (parts.next().is_none() && three.into_iter().all(digits)).then_some(three)
 }
 
-fn semver(s: &str) -> bool {
+pub(crate) fn semver(s: &str) -> bool {
     let identifier = |text: &str| {
         !text.is_empty()
             && text
@@ -264,7 +264,7 @@ impl Field {
                 .object(raw, path, issues)?,
                 Files => Fields([
                     ("mac", File("momo-mac-arm64.dmg")),
-                    ("windows", File("momo-windows-setup.exe")),
+                    ("windows", File(super::WINDOWS_SETUP)),
                 ])
                 .object(raw, path, issues)?,
                 File(name) => Fields([

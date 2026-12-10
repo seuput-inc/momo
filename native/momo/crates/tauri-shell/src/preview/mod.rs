@@ -3,6 +3,7 @@ pub(crate) mod cleanup;
 mod commands;
 mod contexts;
 mod dialogs;
+mod electron_input;
 mod events;
 mod frame_scope;
 mod frames;
@@ -713,7 +714,12 @@ enum Execution {
 enum EvaluationKind {
     JavaScript(ScriptDocument),
     Cdp(Arc<Entry>),
-    Input(Arc<Entry>, Option<&'static str>),
+    /// The last command's reply is the evaluation's; `Vec` holds the earlier commands of the same input event.
+    Input(
+        Arc<Entry>,
+        Option<&'static str>,
+        Vec<shell_preview::CommandReply>,
+    ),
     Navigate(Arc<Entry>),
     Load {
         entry: Arc<Entry>,
@@ -746,8 +752,11 @@ impl Evaluation {
                 original(self.identity)?;
                 json!({"result":answer})
             }
-            EvaluationKind::Input(entry, release) => {
+            EvaluationKind::Input(entry, release, earlier) => {
                 let wc = self.identity.wc;
+                for reply in earlier {
+                    reply.receive().await.map_err(wire)?;
+                }
                 owns(pages, wc, &entry)?;
                 if let Some(kind) = release {
                     wc_event(wc, "input-event", json!([{"type":kind}]));
@@ -952,6 +961,46 @@ async fn execute(
                 .map_err(wire)?;
             json!({})
         }
+        "wc.input" => {
+            let zoom = runtime()
+                .registry
+                .lock()
+                .expect("registry")
+                .page(wc)
+                .map_or(1.0, |page| page.zoom);
+            let native_scale = entry
+                .document
+                .lock()
+                .expect("Preview document")
+                .viewport
+                .device_scale_factor;
+            let mut replies = Vec::new();
+            let mut release = None;
+            for (method, mut command) in
+                electron_input::commands(&params["event"], zoom, native_scale)?
+            {
+                release = match (method, command["type"].as_str()) {
+                    ("Input.dispatchMouseEvent", Some("mouseReleased")) => Some("mouseUp"),
+                    ("Input.dispatchKeyEvent", Some("keyUp")) => Some("keyUp"),
+                    _ => None,
+                };
+                input_scale::scale_input(method, &mut command, entry.page.emulation_scale())?;
+                replies.push(
+                    browser
+                        .submit_command(method, command, Some(&entry.page.session_id))
+                        .map_err(wire)?,
+                );
+            }
+            let reply = replies
+                .pop()
+                .ok_or_else(|| WireError::new("invalid", "input event made no command"))?;
+            // Submissions stay in the FIFO; Chromium may hold these replies until its dialog is answered.
+            return Ok(Execution::Awaiting(Evaluation {
+                reply,
+                identity,
+                kind: EvaluationKind::Input(entry, release, replies),
+            }));
+        }
         "wc.cdp.send" => {
             let method = crate::string(params, "method")?;
             let session = if params["debugger"].as_bool() == Some(true) {
@@ -1056,7 +1105,7 @@ async fn execute(
                 return Ok(Execution::Awaiting(Evaluation {
                     reply,
                     identity,
-                    kind: EvaluationKind::Input(entry, release),
+                    kind: EvaluationKind::Input(entry, release, Vec::new()),
                 }));
             }
             let mut answer = reply.receive().await.map_err(wire)?;
@@ -2813,7 +2862,7 @@ async fn refresh_state(entry: &Entry, wc: u64) {
 
 fn document_bound(method: &str, params: &Value) -> bool {
     match method {
-        "wc.frame" => true,
+        "wc.frame" | "wc.input" => true,
         "wc.op" => params["op"].as_str() == Some("executeJavaScript"),
         "wc.cdp.send" => !matches!(
             params["method"].as_str(),
@@ -2867,8 +2916,8 @@ pub fn dispatch(call: node_host::Call) -> Option<node_host::Call> {
                 .as_u64()
                 .and_then(|win| registry.by_window(win))
                 .is_some_and(|page| page.kind == Kind::PreviewOffscreen),
-            "wc.op" | "wc.cdp.attach" | "wc.cdp.detach" | "wc.cdp.send" | "wc.frame" => call.params
-                ["wcId"]
+            "wc.op" | "wc.cdp.attach" | "wc.cdp.detach" | "wc.cdp.send" | "wc.input"
+            | "wc.frame" => call.params["wcId"]
                 .as_u64()
                 .is_some_and(|wc| registry.is_preview(wc)),
             _ => false,

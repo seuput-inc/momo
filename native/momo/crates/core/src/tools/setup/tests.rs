@@ -1275,6 +1275,31 @@ fn cancels_the_running_install_and_the_rest_of_its_pipeline() {
     });
 }
 
+#[test]
+fn github_sign_in_cancels_only_a_running_gh_installer() {
+    local(|dir| async move {
+        for item in ["node", "gh"] {
+            let h = Rc::new(harness(
+                &dir,
+                machine(&[(item, Presence::Missing)]),
+                Options {
+                    hold: Some(item),
+                    ..Options::default()
+                },
+            ));
+            let owner = Rc::clone(&h);
+            let run = tokio::task::spawn_local(async move { owner.retry(item).await });
+            until("installer started", || h.phase(item) == "running").await;
+            assert_eq!(crate::server::cancel_running_gh(&h.tools), item == "gh");
+            if item == "node" {
+                assert!(h.cancel(), "the other install must still be running");
+            }
+            run.await.unwrap().unwrap();
+            assert_eq!(h.phase(item), "cancelled");
+        }
+    });
+}
+
 /// "kills the running install on dispose and starts nothing after it"
 #[test]
 fn the_close_ends_the_running_install_and_starts_nothing_after_it() {
