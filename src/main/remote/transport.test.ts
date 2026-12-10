@@ -716,20 +716,18 @@ describe("a host's ports, one of them silent", () => {
 });
 
 describe("authenticated link", () => {
-	it("round-trips requests and pushes events", async () => {
+	it("round-trips requests", async () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
 		const remote = client(a, paired, hosts);
-		const events: [string, unknown][] = [];
-		remote.on("event", (event, data) => events.push([event, data]));
 		remote.connect();
 		await untilState(remote, "online");
 
 		expect(remote.hello).toEqual({ protocol: 1, appVersion: APP_VERSION, name: "Studio", ...MACHINE });
 		expect(rig.host.connections().map(peer => peer.deviceId)).toEqual([a.identity.deviceId]);
 		expect(await remote.request("echo", { nested: [1, "two"] })).toEqual({ nested: [1, "two"] });
+		// The host's event ends in the core (`devices/client.rs`); its reply still comes after it.
 		expect(await remote.request("push", { n: 7 })).toBe("sent");
-		expect(events).toEqual([["pushed", { n: 7 }]]);
 
 		const coded = await rejection(remote.request("coded", null));
 		expect(coded.code).toBe("remote_offline");
@@ -1208,13 +1206,8 @@ describe("the host's traffic line", () => {
 	it("says once a window what a busy link sent and received, by kind, with no payload", async () => {
 		const { lines, remote, deviceId, waitTraffic } = await connectedLink();
 		const pad = "x".repeat(300_000);
-		const pushed = Promise.withResolvers<unknown>();
-		remote.on("event", (event, data) => {
-			if (event === "pushed") pushed.resolve(data);
-		});
+		// The host sent its (deflated) event before it answered: both are in this window.
 		await remote.request("push", { pad });
-		// The device said it reads deflated frames: the host's event crosses deflated and arrives whole.
-		expect(await pushed.promise).toEqual({ pad });
 		// Advance the manual clock once both request and deflated event are recorded in the same window:
 		// on a wall-clock interval, a split put the ~400 B deflated event alone in a second window below
 		// `TRAFFIC_LOG_MIN_BYTES`, so no second traffic line was ever emitted.
