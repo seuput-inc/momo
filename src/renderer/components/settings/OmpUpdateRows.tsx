@@ -22,7 +22,7 @@ import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useOmpUpdateStore } from "../../stores/omp-update";
 import { toast, toastError } from "../../stores/toast";
-import { BackendMark } from "../agent-backends/BackendMark";
+import { OmpMark } from "../agent-backends/OmpMark";
 import { Button, IconButton, InlineNotice } from "../common";
 import type { Translate } from "./shared";
 import { ToolLine } from "./ToolLine";
@@ -322,7 +322,7 @@ export function OmpToolRow({
 		<ToolLine
 			action={action}
 			extra={testedKind === "tested" && shown && <OmpTestedNote className="min-w-0 truncate" inline state={shown} />}
-			mark={<BackendMark backend={OMP_BACKEND} className="size-4" />}
+			mark={<OmpMark className="size-4" />}
 			name={name}
 			phase={phase}
 			row="omp"
