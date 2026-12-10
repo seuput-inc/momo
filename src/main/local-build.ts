@@ -14,7 +14,6 @@ import {
 } from "./local-build-core";
 import { updateHost } from "./shell-host/shell-calls";
 import { inspectBundleFromDmg } from "./shell-host/update-bundle";
-import { systemVersion } from "./system-version";
 import { scrubUpdateText } from "./update-redaction";
 
 /** The private copy's name: one at a time, and a name the macOS staging accepts beside its releases. */
@@ -74,7 +73,7 @@ export async function inspectLocalBuild(item: HubItem, version: string) {
 				arch: process.arch,
 				version,
 				identity: platform === "mac" ? "com.seuput.momo" : "Momo",
-				systemVersion: platform === "mac" ? systemVersion() : undefined,
+				systemVersion: platform === "mac" ? process.getSystemVersion() : undefined,
 				dataFormatSeen: Number(item.dataFormatSeen),
 			},
 			appCompatibility.dataFormats,
