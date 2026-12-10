@@ -40,6 +40,7 @@ import {
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
+import { CLI_TOOL_ACTIONS, type CliToolAction, isCliToolKind } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -3919,6 +3920,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		startHostOmpUpdate: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).startOmpUpdate(),
 		// The bridge self-check's latest result per omp version: this computer's, or the paired host's own (omp.bridge_health).
 		getBridgeHealth: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).bridgeHealth(),
+	});
+	// A paired computer's provider CLIs (`cli-tools:*` with a device id last, `agent/cli_manager/ipc.rs`): that computer
+	// answers from its own manager (`host.cliTools.*`); this computer's own CLIs never come through here.
+	bindCorePort("cliTools.hostIpcPort", {
+		getHostCliTools: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).cliTools(),
+		runHostCliTools: (call: CoreIpcPortCall) => {
+			const [action, cli, device] = call.args ?? [];
+			if (!CLI_TOOL_ACTIONS.includes(action as CliToolAction)) {
+				throw codedError("invalid_preference_key", "Invalid CLI tools action");
+			}
+			if (cli !== null && cli !== undefined && !isCliToolKind(cli)) {
+				throw codedError("invalid_preference_key", "Unknown CLI");
+			}
+			if (!deviceOf(device)) throw codedError("invalid_preference_key", "No paired computer named");
+			return machineFor(callerFromPort(call), device).runCliTools(
+				action as CliToolAction,
+				isCliToolKind(cli) ? cli : undefined,
+			);
+		},
 	});
 	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
 	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`).
