@@ -362,6 +362,37 @@ pub async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>,
     Ok(share_reading(total_kb, free_kb).map(|reading| Reading { machine, ..reading }))
 }
 
+/// The memory of `reading`'s machine in use now, as its own monitor counts it: macOS Activity Monitor's "Memory Used"
+/// (`sys::memory_in_use`; `kern.memorystatus_level` counts reclaimable pages as available, so its complement read
+/// a fraction of that), Linux `MemTotal - MemAvailable` (the page cache is not in use), Windows the physical memory
+/// not available. Falls back to the reading's own complement when the finer read fails; never more than the total.
+pub fn in_use(reading: &Reading) -> u64 {
+    #[cfg(target_os = "macos")]
+    let finer = crate::sys::memory_in_use();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let finer = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| meminfo_in_use(&text));
+    #[cfg(windows)]
+    let finer: Option<u64> = None;
+    finer
+        .unwrap_or_else(|| reading.total_bytes.saturating_sub(reading.available_bytes))
+        .min(reading.total_bytes)
+}
+
+/// `MemTotal - MemAvailable` of `/proc/meminfo`, in bytes; none when either is missing.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn meminfo_in_use(text: &str) -> Option<u64> {
+    let field = |name: &str| {
+        text.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next()? == name).then(|| digits::<u64>(fields.next()?))?
+        })
+    };
+    let (total, available) = (field("MemTotal:")?, field("MemAvailable:")?);
+    Some(total.saturating_sub(available).saturating_mul(1024))
+}
+
 /// Every process with its parent and resident bytes (on macOS its footprint, `with_footprints`).
 #[cfg(unix)]
 async fn processes(timeout_ms: u64, scope: Scope) -> Result<Vec<ProcessRow>, Fault> {
@@ -463,6 +494,25 @@ mod tests {
                 "{total} {free}"
             );
         }
+    }
+
+    /// Linux's in use leaves the page cache out: `MemAvailable`, not `MemFree`, is what is not in use.
+    #[test]
+    fn linux_in_use_is_total_less_available() {
+        let text = "MemTotal:       16000000 kB\nMemFree:          500000 kB\nMemAvailable:    9000000 kB\n";
+        assert_eq!(meminfo_in_use(text), Some(7_000_000 * 1024));
+        assert_eq!(meminfo_in_use("MemTotal: 10 kB\nMemFree: 5 kB\n"), None);
+    }
+
+    /// This machine's in use is read and lies within its memory.
+    #[tokio::test]
+    async fn in_use_is_within_the_machine() {
+        let reading = reading(10_000, Scope::detached()).await.unwrap().unwrap();
+        let used = in_use(&reading);
+        assert!(
+            used > 0 && used <= reading.total_bytes,
+            "{used} of {reading:?}"
+        );
     }
 
     /// The difference: `Number()` read these spellings, which neither program prints; here they are no value.

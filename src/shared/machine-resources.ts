@@ -13,6 +13,17 @@ export function momoCpu(usage: Pick<ResourceUsage, "app" | "closed" | "workspace
 	return rates.length > 0 ? rates.reduce((sum, rate) => sum + rate, 0) : null;
 }
 
+/**
+ * Momo's share of the whole machine's processors, 0 to 100: `cpuPercent` is of one core (a busy session reads 103%),
+ * the machine has `cpuCores` of them. With the core count unknown (an older host), the one-core figure.
+ */
+export function machineCpuShare(resources: Pick<MachineResources, "cpuPercent" | "cpuCores">): number | null {
+	const { cpuPercent, cpuCores } = resources;
+	if (cpuPercent === null) return null;
+	if (!cpuCores || cpuCores <= 0) return cpuPercent;
+	return Math.min(100, Math.max(0, cpuPercent / cpuCores));
+}
+
 /** The row's figures of `usage`; with `detail` the whole reading rides along (the selected computer's list). */
 export function machineResources(usage: ResourceUsage, detail: boolean): MachineResources {
 	return {
@@ -21,6 +32,7 @@ export function machineResources(usage: ResourceUsage, detail: boolean): Machine
 		momoBytes: usage.totalBytes,
 		systemBytes: usage.systemBytes ?? null,
 		availableBytes: usage.availableBytes ?? null,
+		cpuCores: usage.cpuCores ?? null,
 		sessions: usage.workspaces.reduce((count, workspace) => count + workspace.sessions.length, 0),
 		...(detail ? { usage } : {}),
 	};

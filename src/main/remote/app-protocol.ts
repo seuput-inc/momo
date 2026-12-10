@@ -1125,6 +1125,7 @@ const ResourceProcessSchema = z.object({
 const ResourceHistory = z.array(z.number()).catch([]);
 const ResourceSessionSchema = z.object({
 	rootOnly: z.boolean().optional(),
+	quiet: z.boolean().optional(),
 	cpuPercent: z.number().nullable().optional(),
 	// A backend this release does not know draws no mark.
 	backend: z
@@ -1165,6 +1166,7 @@ const ResourceSessionSchema = z.object({
 const ResourceUsageSchema: z.ZodType<ResourceUsage> = z.object({
 	systemBytes: z.number().nullable(),
 	availableBytes: z.number().nullable().optional(),
+	cpuCores: z.number().nullable().optional(),
 	agentBytes: z.number(),
 	terminalBytes: z.number(),
 	ptys: z.array(
@@ -1254,6 +1256,8 @@ export const MachineResourcesSchema: z.ZodType<MachineResources | null> = z
 		momoBytes: z.number(),
 		systemBytes: z.number().nullable(),
 		availableBytes: z.number().nullable(),
+		// An older host names no core count: its CPU reads as one core's.
+		cpuCores: z.number().nullable().catch(null),
 		sessions: z.number().int().nonnegative(),
 		usage: ResourceUsageSchema.optional(),
 	})
