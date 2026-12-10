@@ -75,6 +75,7 @@ const FACTS: HostFacts = {
 	system: { onBattery: false, online: true },
 	versions: { shell: "0.1.0" },
 	safeStorage: { unavailable: "test" },
+	ompAgentDir: "/test/agent",
 	nativeIpc: [],
 	coreOwner: "",
 };

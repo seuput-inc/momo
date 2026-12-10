@@ -40,6 +40,10 @@ mod native_ui;
 mod netmap;
 mod network;
 mod node_host;
+// Share the core's Node-compatible path join and external omp profile without linking the whole core.
+#[allow(dead_code)]
+#[path = "../../base/src/fs/path.rs"]
+mod node_path;
 mod notification_popup;
 mod notify_spec;
 mod notify_triage;
