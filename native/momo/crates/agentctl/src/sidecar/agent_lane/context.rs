@@ -29,7 +29,7 @@ pub(super) struct ContextUsageTracker {
     runtime_context_window: Option<u64>,
     /// Anchored context occupancy (prompt + output tokens) from the latest single model call.
     last_anchored_tokens: Option<u64>,
-    /// Latest single-request usage (merged across Anthropic `message_start` + `message_delta`).
+    /// Latest token reading in the journal (the backend parsers assemble streamed request usage).
     last_request_usage: Option<TokenUsage>,
     /// Cumulative token breakdown across the session for `get_session_stats`.
     cumulative: TokenUsage,
@@ -106,24 +106,12 @@ impl ContextUsageTracker {
             self.runtime_context_window = Some(cw);
         }
 
-        let prompt = prompt_tokens_of(backend, usage);
-        if prompt > 0 {
+        if total_tokens(backend, usage) > 0 {
             self.last_request_usage = Some(usage.clone());
-        } else if usage.output_tokens > 0 || usage.reasoning_tokens > 0 {
-            let slot = self
-                .last_request_usage
-                .get_or_insert_with(TokenUsage::default);
-            slot.output_tokens = usage.output_tokens;
-            if usage.reasoning_tokens > 0 {
-                slot.reasoning_tokens = usage.reasoning_tokens;
-            }
-            if let Some(cost) = usage.cost_usd {
-                slot.cost_usd = Some(cost);
-            }
-        } else if let Some(cost) = usage.cost_usd
-            && let Some(slot) = self.last_request_usage.as_mut()
-        {
-            slot.cost_usd = Some(cost);
+        } else if let Some(cost) = usage.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
+            self.last_request_usage
+                .get_or_insert_with(TokenUsage::default)
+                .cost_usd = Some(cost);
         }
 
         // Only a reading the backend names as one request's occupancy anchors the context: a usage without it is
@@ -134,32 +122,34 @@ impl ContextUsageTracker {
         }
     }
 
-    /// Formats the latest request's usage into the pi-ai / renderer `message.usage` shape
-    /// expected by `UsageRow.tsx` (`readUsage`) and `ContextUsageDetails.tsx`.
     pub(super) fn last_message_usage_json(&self, backend: BackendId) -> Option<Value> {
-        let usage = self.last_request_usage.as_ref()?;
-        let uncached_input = uncached_input_tokens(backend, usage);
-        let total = uncached_input
-            .saturating_add(usage.output_tokens)
-            .saturating_add(usage.cache_read_tokens)
-            .saturating_add(usage.cache_write_tokens);
-        let cost = usage.cost_usd.filter(|c| c.is_finite() && *c > 0.0);
-        if total == 0 && cost.is_none() {
-            return None;
-        }
-        let mut obj = serde_json::Map::new();
-        obj.insert("input".to_owned(), json!(uncached_input));
+        message_usage_json(backend, self.last_request_usage.as_ref()?).map(Value::Object)
+    }
+}
+
+/// The billing fields this event contributes to one assistant message. ACP window occupancy
+/// has none. A CLI's final cost-only event supplements the tokens already on that step.
+pub(super) fn message_usage_json(
+    backend: BackendId,
+    usage: &TokenUsage,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut obj = serde_json::Map::new();
+    if total_tokens(backend, usage) > 0 {
+        obj.insert(
+            "input".to_owned(),
+            json!(uncached_input_tokens(backend, usage)),
+        );
         obj.insert("output".to_owned(), json!(usage.output_tokens));
         obj.insert("cacheRead".to_owned(), json!(usage.cache_read_tokens));
         obj.insert("cacheWrite".to_owned(), json!(usage.cache_write_tokens));
         if usage.reasoning_tokens > 0 {
             obj.insert("reasoning".to_owned(), json!(usage.reasoning_tokens));
         }
-        if let Some(total_cost) = cost {
-            obj.insert("cost".to_owned(), json!({ "total": total_cost }));
-        }
-        Some(Value::Object(obj))
     }
+    if let Some(cost) = usage.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
+        obj.insert("cost".to_owned(), json!({ "total": cost }));
+    }
+    (!obj.is_empty()).then_some(obj)
 }
 
 /// Whether `usage.input_tokens` already includes `usage.cache_read_tokens` for `backend`.
@@ -834,6 +824,18 @@ mod tests {
         let mut tracker = ContextUsageTracker::default();
         tracker.observe(claude, &usage(100, 900, 50, 0, Some(1_050)));
         assert_eq!(tracker.cumulative().input_tokens, 100);
+    }
+
+    #[test]
+    fn restoring_an_output_only_reading_keeps_only_its_own_tokens() {
+        let mut tracker = ContextUsageTracker::default();
+        tracker.observe(AGY, &usage(4_800, 535_300, 218, 0, None));
+        tracker.observe(AGY, &usage(0, 0, 12, 0, None));
+        tracker.observe(AGY, &usage(0, 0, 0, 0, Some(40_000)));
+        assert_eq!(
+            tracker.last_message_usage_json(AGY),
+            Some(json!({"input": 0, "output": 12, "cacheRead": 0, "cacheWrite": 0}))
+        );
     }
 
     #[test]

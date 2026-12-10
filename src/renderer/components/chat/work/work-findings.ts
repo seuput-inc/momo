@@ -9,8 +9,9 @@ import { agentDesktopCall, isAgentDesktopLookupMiss } from "../../../lib/agent-d
 import { resultText } from "../../../lib/format";
 import { xdevWriteTarget } from "../../../lib/xdev";
 import type { ToolEntry } from "../../../stores/tools";
-import { editArgumentPaths } from "../../tools/edit-args";
+import { acpFileTitlePath, editArgumentPaths, projectPath } from "../../tools/edit-args";
 import { getToolActivity } from "../../tools/index";
+import type { WorkTurn } from "../chat-stream-utils";
 import { isInterruptedError } from "./WorkStatus";
 import {
 	type CommandCall,
@@ -20,7 +21,6 @@ import {
 	type StepCall,
 	type TurnScope,
 } from "./work-checks";
-import { projectPath } from "./work-run";
 import { guardRefusal, isSkippedWork } from "./work-view";
 
 /** A call whose failure or success can decide a verdict: an edit, or any other call that is no read, search or `wait`. */
@@ -91,7 +91,7 @@ export function stepOperations(entries: readonly (readonly [string, ToolEntry])[
 export function turnScope(
 	entries: readonly (readonly [string, ToolEntry])[],
 	commands: readonly CommandCall[],
-	end: { running: boolean; failedEnd: boolean },
+	end: Pick<WorkTurn, "running" | "failedEnd" | "answer"> & Partial<Pick<WorkTurn, "stops">>,
 ): TurnScope {
 	const fixes: OperationCall[] = [];
 	const lastRuns = new Map<CheckKind, number>();
@@ -123,7 +123,7 @@ export function turnScope(
 		failedEnd: end.failedEnd,
 		fixes,
 		lastRuns,
-		...(lastStep !== undefined ? { lastStep } : {}),
+		...(lastStep !== undefined && !end.answer && !end.stops?.has(lastStep) ? { lastStep } : {}),
 	};
 }
 
@@ -135,6 +135,8 @@ export function operationLabel(call: OperationCall, cwd: string): string {
 	}
 	const device = call.toolName === "write" ? xdevWriteTarget(call.args) : null;
 	if (device) return `xd://${device}`;
+	const titledPath = acpFileTitlePath(call.toolName, cwd);
+	if (titledPath) return `File ${titledPath}`;
 	const paths = editArgumentPaths(call.args).map(path => projectPath(path, cwd));
 	return paths.length ? `${call.toolName} ${paths.join(", ")}` : call.toolName;
 }
