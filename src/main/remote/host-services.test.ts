@@ -2411,7 +2411,9 @@ describe("LocalHostServices", () => {
 		if (!tab3) throw new Error("expected third sidecar");
 		tab3.setStatus("ready");
 		const origCommand3 = tab3.rpcClient.command.bind(tab3.rpcClient);
-		const sentPromptIds: string[] = [];
+		// Each prompt waits on its own core round trip (`noteTypedPrompt`) before it is sent, so B may reach the omp
+		// before A: the wire ids and replies are bound to each prompt's message, never to the order they were sent in.
+		const sentPromptIds = new Map<string, string>();
 		const replyA = Promise.withResolvers<RpcResponse>();
 		const replyB = Promise.withResolvers<RpcResponse>();
 		vi.spyOn(tab3.rpcClient, "command").mockImplementation(cmd => {
@@ -2419,28 +2421,30 @@ describe("LocalHostServices", () => {
 				if (typeof cmd.id !== "string" || !cmd.id.startsWith("gui-m-")) {
 					throw new Error(`expected wire gui-m-* id at send time, got ${String(cmd.id)}`);
 				}
-				sentPromptIds.push(cmd.id);
-				return sentPromptIds.length === 1 ? replyA.promise : replyB.promise;
+				sentPromptIds.set(cmd.message, cmd.id);
+				return cmd.message === "first" ? replyA.promise : replyB.promise;
 			}
 			return origCommand3(cmd);
 		});
 		const submitEarlyA = services.call(
 			x.peer,
 			"tab.command",
-			// Even if two paired devices send the same incoming `gui-m-1` id, the host allocates fresh distinct ids.
-			{ rtab: "h3", command: { type: "prompt", message: "first", id: "gui-m-1" } },
+			// Even if two paired devices send the same incoming `gui-m-*` id, the host allocates fresh distinct ids.
+			{ rtab: "h3", command: { type: "prompt", message: "first", id: "gui-m-device" } },
 			x,
 		);
 		const submitEarlyB = services.call(
 			x.peer,
 			"tab.command",
-			{ rtab: "h3", command: { type: "prompt", message: "second", id: "gui-m-1" } },
+			{ rtab: "h3", command: { type: "prompt", message: "second", id: "gui-m-device" } },
 			x,
 		);
-		await vi.waitFor(() => expect(sentPromptIds).toHaveLength(2));
-		const [reqIdA, reqIdB] = sentPromptIds as [string, string];
-		expect(reqIdA).not.toBe("gui-m-1");
-		expect(reqIdB).not.toBe("gui-m-1");
+		await vi.waitFor(() => expect(sentPromptIds.size).toBe(2), { timeout: 3000 });
+		const reqIdA = sentPromptIds.get("first");
+		const reqIdB = sentPromptIds.get("second");
+		if (!reqIdA || !reqIdB) throw new Error("expected both prompts sent");
+		expect(reqIdA).not.toBe("gui-m-device");
+		expect(reqIdB).not.toBe("gui-m-device");
 		expect(reqIdA).not.toBe(reqIdB);
 
 		// Deliver B's early prompt_result(agentInvoked=false) BEFORE A or B resolves, plus id-less & unmatched frames.
