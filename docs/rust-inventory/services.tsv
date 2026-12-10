@@ -127,11 +127,11 @@ src/main/formal/tlc-parse.test.ts	exception	Test coverage for TLC output statist
 src/main/formal/toolchain.test.ts	exception	Test coverage for toolchain asset pins and installation.
 src/main/formal/verify-all.test.ts	exception	Test coverage for verification manifest and example handling.
 src/main/github-auth/cli.ts	native-client	Forwards account checks, Git identity, logout, switching and repository star operations to gh.authCheck, gh.authIdentity, gh.authLogout, gh.authSwitch and gh.star.
-src/main/github-auth/ipc.ts	mixed	setup.appleDeveloperDir checks Apple's git stub without opening its install dialog. All 8 github-auth:* channels route directly tauri-shell -> momo-core via H(c) (crates/base/src/gh/auth.rs over gh.authPort); main wires loginEnv (the whole login environment from the core's tools.spawnEnvOver over ownEnv) to the stock PTY with noninteractive GH_BROWSER.
+src/main/github-auth/ipc.ts	mixed	Binds the native GitHub sign-in service to the eight direct GitHub IPC channels. Supplies the stock PTY login environment and checks Apple's git stub without opening its install dialog.
 src/main/github-auth/pty.test.ts	tooling	Exercises login handles through the real core and stock terminal worker with a recording PtySession.
 src/main/github-auth/pty.ts	native-client	Forwards login handle operations to gh.loginPtyCreate/Read/Write/Kill in the creating core generation. The core owns the scrollback cursor and retirement; stock owns the PTY.
 src/main/github-auth/service.test.ts	exception	Exercises signed-out, unavailable and authenticated gh states and login flows against a fake executable.
-src/main/github-auth/service.ts	port	Shell GitHub login batch, §1.3a,c: cancelLogin synchronously retires the active flow and cancels setup's gh install if that flow started it. Login start, account switching and shutdown share this state. Move with setup cancellation and the IPC handlers.
+src/main/github-auth/service.ts	native-client	Forwards connection-card actions to gh.authService and mirrors its state. The Rust service owns device-code prompts, timeouts, account checks, and cancellation of the login terminal or its setup install; main supplies tool runners, setup hooks and stock PTY I/O.
 src/main/github-auth/test-fake-gh.ts	exception	Writes a fake gh executable and seeds account records for sign-in tests.
 src/main/interfaces/interfaces-stock.test.ts	exception	Test coverage for stock SDK discovery, visibility and prompt cost of the interface skills.
 src/main/interfaces/pack-drift.test.ts	exception	Test coverage for the interface skills pack pin, file integrity and sync refusals.
