@@ -417,6 +417,17 @@ fn without_note(text: &str) -> &str {
     }
 }
 
+/// A prompt as the person (or the agent that opened the session) gave it: the pending worker contract this lane put
+/// ahead of it and the bot note it put after it taken off. The provider's stored conversation keeps the message it was
+/// sent, so a transcript read back from it (a resume, a journal) showed both inside the owner's bubble (#252).
+pub(super) fn owner_words(text: &str) -> &str {
+    let text = text
+        .strip_prefix(worker_contract())
+        .and_then(|rest| rest.strip_prefix("\n\n"))
+        .unwrap_or(text);
+    without_note(text)
+}
+
 /// Whether `backend` takes standing instructions per turn apart from the user's message.
 pub(super) fn takes_instructions(backend: BackendId) -> bool {
     match backend {

@@ -253,8 +253,9 @@ export const BOT_SORTS = ["manual", "smart", "recent", "name"] as const;
 export type BotSort = (typeof BOT_SORTS)[number];
 
 /**
- * The bots in the order the person picked (`manual`: their own order, a bot not in it on top; `smart`: the ones that
- * need the person first, then the most recent; `recent`; `name`), paused ones left out when `hidePaused`.
+ * The bots in the order the person picked (`manual`: their own order, a bot not in it below, oldest first, so a new bot
+ * lands at the bottom; `smart`: the ones that need the person first, then the most recent; `recent`; `name`), paused
+ * ones left out when `hidePaused`.
  */
 export function sortBots(
 	bots: readonly Bot[],
@@ -268,14 +269,20 @@ export function sortBots(
 		// with the same id; an order saved before that names it by its bare id.
 		const key = botOrderKey(bot);
 		const at = order.includes(key) ? order.indexOf(key) : order.indexOf(bot.id);
-		// A bot the order does not name yet is newer than every one it does: on top, newest first.
-		return at === -1 ? -1 - Date.parse(bot.createdAt) / 1e13 : at;
+		// A bot the order does not name yet is newer than every one it does: below them, oldest first, so a new bot
+		// lands at the bottom and never pushes the person's order down (the owner's request, #257).
+		return at === -1 ? order.length : at;
+	};
+	const created = (bot: Bot) => {
+		const at = Date.parse(bot.createdAt);
+		return Number.isFinite(at) ? at : 0;
 	};
 	const factOf = (bot: Bot) => facts.get(botPageKey(bot.id, bot.device));
 	const recency = (bot: Bot) => Date.parse(factOf(bot)?.latest ?? bot.createdAt);
 	const collator = new Intl.Collator(undefined, { sensitivity: "base" });
 	const shown = bots.filter(bot => !(hidePaused && bot.paused));
-	const byPlace = (a: Bot, b: Bot) => placed(a) - placed(b);
+	const byPlace = (a: Bot, b: Bot) =>
+		placed(a) - placed(b) || created(a) - created(b) || botOrderKey(a).localeCompare(botOrderKey(b));
 	switch (sort) {
 		case "name":
 			return shown.toSorted((a, b) => collator.compare(a.name, b.name) || byPlace(a, b));
@@ -370,6 +377,17 @@ export function botTreeFacts(projects: SidebarProjectsState): BotTreeFacts {
 	};
 }
 
+/** When stock made a session (its fixed `created`, else its `modified`); oldest first, equal times by path. */
+function byCreated(a: SessionInfo, b: SessionInfo): number {
+	const at = (row: SessionInfo) => {
+		const created = Date.parse(row.created);
+		if (Number.isFinite(created)) return created;
+		const modified = Date.parse(row.modified);
+		return Number.isFinite(modified) ? modified : 0;
+	};
+	return at(a) - at(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
 /** One bot's rows in the Bots section: every chat (`all`), the ones the filter shows (`chats`) and their workers. */
 export interface BotTree<T> {
 	all: T[];
@@ -391,10 +409,10 @@ function rowMatches(row: SessionInfo, query: string): boolean {
 /**
  * The one rule every viewer of a computer's bot reads (its own sidebar, a paired device's host section and that
  * device's Bots section): which of the computer's rows are the bot's chats (a row a bot lists, or one working in its
- * folder; archived, empty and finished-worktree rows left out; Home first, then the newest) and which of its workers
- * nest under which chat (`botWorkerChildren`). `rows` are that computer's rows: the index's with the viewer's live
- * rows (`liveTabId`), by its path rules (`options`). A filter that does not find the bot by name keeps the chats it
- * finds.
+ * folder; archived, empty and finished-worktree rows left out; Home first, then the rest oldest first, so a new chat
+ * lands at the bottom, #257) and which of its workers nest under which chat (`botWorkerChildren`). `rows` are that
+ * computer's rows: the index's with the viewer's live rows (`liveTabId`), by its path rules (`options`). A filter that
+ * does not find the bot by name keeps the chats it finds.
  */
 export function botTree<T extends SessionInfo & { liveTabId?: string }>(
 	bot: Bot,
@@ -421,7 +439,7 @@ export function botTree<T extends SessionInfo & { liveTabId?: string }>(
 	const home = (row: T) => sameSessionPath(row.path, bot.home, options);
 	const all = [...available.values()]
 		.filter(row => botFolderOf(owners, row, facts.botsRoot) !== undefined)
-		.toSorted((a, b) => Number(home(b)) - Number(home(a)) || Date.parse(b.modified) - Date.parse(a.modified));
+		.toSorted((a, b) => Number(home(b)) - Number(home(a)) || byCreated(a, b));
 	const chats = botMatches(bot, query) ? all : all.filter(row => rowMatches(row, query));
 	return { all, chats, children: botWorkerChildren(bot, chats, available, facts.sessionParents) };
 }
