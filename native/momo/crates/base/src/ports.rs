@@ -103,7 +103,14 @@ struct AskEvent<'a, A: Serialize> {
 }
 
 impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
-    /// Opens port `id` (main's number) with the state main sent first. Refuses an id already open.
+    /// Opens port `id` (main's number) with the state main sent first.
+    ///
+    /// Main numbers its ports once per process and never gives one number to two of its objects, so the same id
+    /// opened again on the same connection is main opening the same `CorePort` again after it lost track of the first
+    /// open: an open whose answer it never read (a timeout, a core busy at launch), a step after the open that failed,
+    /// or a retry after `no_instance`. The core's earlier port of that id is stale then: it is closed (what waits on
+    /// it fails, and what the subsystem tied to its end runs) and the new one takes its place, so the id never stays
+    /// refused for the rest of the process (#254). An id still open for another live connection is refused.
     pub fn open(events: &Events, id: u64, state: S) -> Result<Arc<Port<S>>, Fault> {
         let port = Arc::new(Port {
             id,
@@ -118,15 +125,39 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
             }),
             closed: watch::channel(false).0,
         });
-        let mut all = ports();
-        if all.contains_key(&id) {
-            return Err(Fault::new(
-                "port_taken",
-                format!("port {id} is already open"),
-            ));
+        let stale = {
+            let mut all = ports();
+            if all
+                .get(&id)
+                .is_some_and(|open| open.events().reaches_another(events))
+            {
+                return Err(Fault::new(
+                    "port_taken",
+                    format!("port {id} is already open on another connection"),
+                ));
+            }
+            all.insert(id, port.clone())
+        };
+        // Closed outside the registry's lock: closing removes only its own entry, never the port that replaced it.
+        if let Some(stale) = stale {
+            stale.close();
         }
-        all.insert(id, port.clone());
         Ok(port)
+    }
+
+    /// Whether a later open of the same id took this port's place: what a subsystem tied to this port's end must
+    /// then leave alone, because the id now belongs to its successor.
+    pub fn is_superseded(&self) -> bool {
+        ports().get(&self.id).is_some_and(|open| !self.is(open))
+    }
+
+    /// Whether this port is open on the connection `events` sends to: main asking again for a port it already holds.
+    pub fn serves(&self, events: &Events) -> bool {
+        !self.is_closed() && self.events.same_output(events)
+    }
+
+    fn is(&self, sink: &Arc<dyn Sink>) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(sink), std::ptr::from_ref(self))
     }
 
     /// Opens a port from a request's raw state.
@@ -287,7 +318,12 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Sink for Port<S> {
         for (_, waiter) in pending {
             let _ = waiter.send(Err(PortError::closed()));
         }
-        ports().remove(&self.id);
+        {
+            let mut all = ports();
+            if all.get(&self.id).is_some_and(|open| self.is(open)) {
+                all.remove(&self.id);
+            }
+        }
         self.closed.send_replace(true);
     }
 
@@ -549,6 +585,65 @@ mod tests {
         );
         assert!(port.ask_raw("y", &()).await.is_err());
         assert!(sink(9_002).is_none());
+    }
+
+    /// #254: main opens the same port again on its connection (an open whose answer it never read, a step after the
+    /// open that failed, a retry after `no_instance`). The open never fails with "port N is already open": the stale
+    /// port closes (what waited on it fails), the new one answers, and closing the stale one leaves the new one alone.
+    #[tokio::test]
+    async fn opening_an_open_port_again_on_its_connection_replaces_the_stale_one() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = crate::server::test_events(&tx);
+        let stale: Arc<Port<State>> = Port::open(&events, 9_014, State::default()).unwrap();
+        let waiting = {
+            let stale = stale.clone();
+            tokio::spawn(async move { stale.ask_raw("x", &()).await })
+        };
+        tokio::task::yield_now().await;
+
+        let fresh: Arc<Port<State>> = Port::open(&events, 9_014, State::default())
+            .expect("the same connection opens its port again");
+        assert!(stale.is_closed());
+        assert!(stale.is_superseded());
+        assert!(!fresh.is_superseded());
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().code.as_deref(),
+            Some("port_closed")
+        );
+        // The stale port closing again must not unregister its successor.
+        stale.close();
+        let held = sink(9_014).expect("the new port is registered");
+        assert!(fresh.is(&held));
+        Sink::state(&*held, 1, &raw(r#"{"n":5}"#)).unwrap();
+        assert_eq!(fresh.state().n, 5);
+
+        // A third open is as good: the id never stays refused.
+        let third: Arc<Port<State>> = Port::open(&events, 9_014, State::default()).unwrap();
+        assert!(fresh.is_closed());
+        third.close();
+        assert!(sink(9_014).is_none());
+    }
+
+    #[test]
+    fn a_port_open_on_another_live_connection_is_refused_and_a_dead_one_s_is_replaced() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = crate::server::test_events(&tx);
+        let (other_tx, _other_rx) = tokio::sync::mpsc::unbounded_channel();
+        let other = crate::server::test_events(&other_tx);
+        let mine: Arc<Port<State>> = Port::open(&events, 9_015, State::default()).unwrap();
+        assert!(mine.serves(&events));
+        assert!(!mine.serves(&other));
+        let refused = Port::<State>::open(&other, 9_015, State::default())
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, "port_taken");
+        assert!(!mine.is_closed());
+
+        // Its connection ended without closing it: a later main's port of that number takes its place.
+        drop(tx);
+        let next: Arc<Port<State>> = Port::open(&other, 9_015, State::default()).unwrap();
+        assert!(mine.is_closed());
+        next.close();
     }
 
     #[tokio::test]

@@ -328,7 +328,10 @@ fn open(call: Call) -> Answer {
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
-        locked(&INSTANCES).remove(&id);
+        // A later open of the same id (main opening again) owns the entry now.
+        if !port.is_superseded() {
+            locked(&INSTANCES).remove(&id);
+        }
     });
     done()
 }

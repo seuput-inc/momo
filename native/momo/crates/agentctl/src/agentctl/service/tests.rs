@@ -1174,3 +1174,44 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
 
     control.host.port().close();
 }
+
+/// #254: main opens agent control again on the same port (an `agentControl.open` whose answer it never read, its
+/// `itemsLegacyAudience` step failing, a retry after `no_instance`). The open never fails with "port N is already open",
+/// the new service answers on the port, and the stale one's end leaves it registered.
+#[tokio::test]
+async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let events = crate::server::test_events(&tx);
+    let open_call = || crate::server::Call {
+        params: serde_json::value::to_raw_value(&json!({
+            "port": 9_254,
+            "state": state_json(&[("a", "w1")]),
+        }))
+        .unwrap(),
+        bin: None,
+        scope: crate::server::Scope::detached(),
+        events: events.clone(),
+    };
+    super::open(open_call()).await.expect("first open");
+    let stale = super::instance(9_254).unwrap();
+
+    super::open(open_call())
+        .await
+        .expect("the same port opens again");
+    let fresh = super::instance(9_254).unwrap();
+    assert!(stale.host.port().is_closed());
+    assert!(!Arc::ptr_eq(stale.host.port(), fresh.host.port()));
+    // The stale service's end ran (it waits on its port's close): the new one stays.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let kept = super::instance(9_254).expect("the new service is still registered");
+    assert!(Arc::ptr_eq(kept.host.port(), fresh.host.port()));
+    assert!(!fresh.host.port().is_closed());
+
+    fresh.host.port().close();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(super::instance(9_254).is_err());
+}

@@ -331,10 +331,13 @@ pub fn register(registry: &mut Registry) {
             let id = params.port;
             tokio::spawn(async move {
                 port.until_closed().await;
-                SHIPS
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id);
+                // A later open of the same id (main opening again) owns the entry now.
+                if !port.is_superseded() {
+                    SHIPS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&id);
+                }
             });
             Ok(json!({}))
         })
