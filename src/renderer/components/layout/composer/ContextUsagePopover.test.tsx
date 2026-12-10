@@ -671,4 +671,47 @@ describe("ContextUsagePopover", () => {
 		expect(buttonNamed(translate("contextUsage.handoff"))).toBeUndefined();
 		expect(buttonNamed(translate("contextUsage.fullReport"))).toBeDefined();
 	});
+
+	it("holds each category's share to the window, never past 100% (#248)", async () => {
+		useModelStore.setState({
+			nativeBackend: true,
+			model: { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google", contextWindow: 1_000_000 },
+		});
+		getContextReport.mockResolvedValueOnce({
+			type: "response",
+			command: "get_context_report",
+			success: true,
+			data: {
+				model: "gemini-4-neon",
+				contextWindow: 1_000_000,
+				breakdown: {
+					anchored: false,
+					contextWindow: 1_000_000,
+					usedTokens: 1_073_300,
+					systemPromptTokens: 3_300,
+					systemToolsTokens: 0,
+					systemContextTokens: 0,
+					instructionFilesTokens: 0,
+					skillsTokens: 0,
+					messagesTokens: 1_070_000,
+				},
+			} satisfies RpcContextReportResult,
+		});
+		useSessionStore.setState({
+			contextUsage: { contextWindow: 1_000_000, percent: 100, tokens: 1_073_300 },
+			sessionId: "agy-over-window",
+			status: "ready",
+		});
+
+		await mount();
+		await act(async () => {
+			(container.querySelector("button") as unknown as HTMLButtonElement).click();
+			await Promise.resolve();
+		});
+		await act(() => vi.dynamicImportSettled());
+
+		const dialog = document.querySelector("#omp-context-usage-popover");
+		expect(dialog?.textContent).toContain(`${translate("contextUsage.category.messages")}~1.1M100%`);
+		expect(dialog?.textContent).not.toContain("107%");
+	});
 });

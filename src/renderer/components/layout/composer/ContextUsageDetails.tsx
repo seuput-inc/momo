@@ -172,9 +172,11 @@ export default function ContextUsageDetails({
 				) : categories.length > 0 ? (
 					<div className={cx("mt-3", sheet ? "space-y-2" : "space-y-1.5")}>
 						{categories.map(category => {
+							// A share of the window, held to it like the headline percent: an estimate past the window
+							// (a backend that measures nothing) never reads as "107%" beside "100%".
 							const share =
 								capacityKnown && contextWindow > 0
-									? Math.max(1, Math.round((category.tokens / contextWindow) * 100))
+									? Math.min(100, Math.max(1, Math.round((category.tokens / contextWindow) * 100)))
 									: null;
 							return (
 								<div className="flex items-center gap-2.5" key={category.key}>
