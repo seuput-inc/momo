@@ -1,7 +1,7 @@
 /**
  * A bot's Chats (Orca's `BotChatsPanel.tsx`, `BotChatTreeGroup.tsx`, `BotChatRowMenu.tsx`, `BotNewChatMenuItems.tsx`;
  * FK-B14, B15): every chat of the bot, its home chat first and named so, newest after; a search over their titles;
- * New chat in its folder (with the bot's model); each row opens the chat, and its menu renames or deletes it (never the
+ * New chat in its folder (with the bot's model), added beside the home chat, which stays the home chat; each row opens the chat, and its menu renames or deletes it (never the
  * home chat, which always exists). What a chat's agents opened lists under it in the sidebar's family rows.
  */
 import { MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
@@ -64,7 +64,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 			session =>
 				!isHome(session.path) &&
 				sameSessionPath(session.cwd, bot.folder, pathOptions) &&
-				sessionHasContent(session),
+				// A New chat still empty lists while its tab is open, under the Home it was added beside.
+				(sessionHasContent(session) || findSessionTab(tabs, session.path, bot.device, pathOptions) !== undefined),
 		)
 		.toSorted((a, b) => Date.parse(b.modified) - Date.parse(a.modified))
 		.filter(session =>
