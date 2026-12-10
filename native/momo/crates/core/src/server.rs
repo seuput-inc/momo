@@ -157,6 +157,7 @@ where
 async fn close_first(ending: &Events) -> Closing<'_, ()> {
     crate::git::admission::close_all(ending);
     crate::logs::close_all(ending);
+    let lid_closed = crate::keepawake::close_connection(ending);
     let mcp_hub_closed = crate::mcp_hub::close_all(ending);
     crate::control::close_all(ending).await;
     crate::ssh::close_all(ending);
@@ -167,6 +168,7 @@ async fn close_first(ending: &Events) -> Closing<'_, ()> {
     crate::sidecar::close_all(ending).await;
     crate::ports::close_all(ending);
     Box::pin(async move {
+        let _ = lid_closed.await;
         mcp_hub_closed.await;
         crate::web::store::flush_all().await;
     })

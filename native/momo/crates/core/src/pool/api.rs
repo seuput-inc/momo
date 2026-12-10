@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::AutoCloseTurn;
-use super::rules::OmpRestart;
+use super::rules::{ExtensionApply, OmpRestart};
 use super::split::{
     MAX_SPLIT_LEAVES, SplitNode, as_split_layout, read_remembered_splits, read_split_node,
     split_tab_ids,
@@ -2625,12 +2625,14 @@ impl Ctx {
             else {
                 continue;
             };
-            let decision = self
-                .ask("decide", json!({"kind": "ext", "tab": tab, "busy": busy}))
-                .await?;
-            match decision.as_str() {
-                Some("skip") => continue,
-                Some("wait") => {
+            // Main holds the sidecar (its status); the rule is `rules::extension_apply_decision`.
+            let facts = self.ask("restartFacts", json!({"tab": tab})).await?;
+            let Some(status) = facts["status"].as_str() else {
+                continue;
+            };
+            match super::rules::extension_apply_decision(status, busy) {
+                ExtensionApply::Skip => continue,
+                ExtensionApply::Wait => {
                     self.with(|pool| {
                         if let Some(entry) = pool.entry_mut(&tab) {
                             let merged = match &entry.extension_pending {
@@ -2642,7 +2644,7 @@ impl Ctx {
                     });
                     waiting += 1;
                 }
-                _ => self.apply_extension_plan(&tab, seq, plan).await?,
+                ExtensionApply::Now => self.apply_extension_plan(&tab, seq, plan).await?,
             }
         }
         Ok(waiting)

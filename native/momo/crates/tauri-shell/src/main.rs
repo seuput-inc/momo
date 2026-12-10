@@ -31,6 +31,7 @@ mod last_close;
 mod launch_protection;
 #[cfg(any(target_os = "macos", test))]
 mod mac_drag;
+mod mac_permissions;
 mod menu_model;
 mod migrate_watch;
 mod native_chrome;

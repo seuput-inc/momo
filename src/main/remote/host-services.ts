@@ -123,14 +123,13 @@ import { CoreError, core } from "../core/process";
 import { deletedSessions } from "../deleted-sessions";
 import { deliverOnce } from "../delivery-ledger";
 import { discardOpenedWorktree, savedWorktreesForSpawn } from "../disk/saved-worktrees";
-import { type ExtensionApplyPlan, extensionApplyDecision, mergeApplyPlans } from "../extension-reload";
+import { type ExtensionApplyPlan, extensionApply } from "../extension-reload";
 import { coreGit } from "../local/git/exec";
 import { createWorktree } from "../local/git/worktree";
 import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
-import type { MacPermissions } from "../mac-permissions";
 import type { MachineServices } from "../machine-services";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
 import { noteOmpExit } from "../omp-exits";
@@ -158,6 +157,7 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "../session-targets";
+import type { MacPermissions } from "../shell-host/shell-calls";
 import type { SidecarSessionIdentity } from "../sidecar";
 import { type SidecarPool, STOP_SESSION_WAIT_MS } from "../sidecar-pool";
 import {
@@ -4156,10 +4156,16 @@ export class LocalHostServices implements HostServices {
 	applyExtensionUpdate(plan: ExtensionApplyPlan): number {
 		let waiting = 0;
 		for (const tab of this.#tabs.values()) {
-			const decision = extensionApplyDecision({ status: tab.sidecar.status, busy: runBusy(tab.run) });
-			if (decision === "skip" || tab.viewing) continue;
+			if (tab.viewing) continue;
+			const { decision, pending } = extensionApply({
+				status: tab.sidecar.status,
+				busy: runBusy(tab.run),
+				pending: tab.extensionPending,
+				plan,
+			});
+			if (decision === "skip") continue;
 			if (decision === "wait") {
-				tab.extensionPending = tab.extensionPending ? mergeApplyPlans(tab.extensionPending, plan) : plan;
+				tab.extensionPending = pending ?? plan;
 				waiting++;
 				continue;
 			}
