@@ -287,10 +287,10 @@ src/main/ipc.ts	mixed	4	registerIpcHandlers now serves 0 page IPC channels direc
 src/main/launch-guard.test.ts	tooling	-	Vitest suite: crash-loop guard.
 src/main/launch-profile-stock.test.ts	tooling	-	Vitest suite: treats the token after each flag as stock's argv parser reads it.
 src/main/line-budget.ts	port	1	LineBudget.take enforces an hourly allowance and counts suppressed lines for the next admitted report.
-src/main/local-build-core.test.ts	tooling	-	Vitest suite: the local build switch's rules (the picked path, the version-to-format table, checkLocalBuild, a Windows setup's headers).
-src/main/local-build-core.ts	mixed	4	app_update/local.rs reads and advances the profile’s data-format record. U21 still validates picked paths, package identity, CPU, OS and version compatibility in main, including the version-to-format table and Windows PE inspection.
-src/main/local-build.test.ts	tooling	-	Vitest suite: copying a picked build, removing a staged folder and reading a Windows setup's headers.
-src/main/local-build.ts	port	4	U21: filesystem adapter for a developer’s local package. Copies without following links, reads PE headers or asks the shell to inspect the image. The appUpdate hub admits switches and publishes the result.
+src/main/local-build-core.test.ts	tooling	-	Vitest suite: package paths, version-to-format table, manifest compatibility and the packaged Windows CPU.
+src/main/local-build-core.ts	mixed	4	appUpdate owns the data-format record and PE reader. Main checks package paths, maps PE facts to a Windows manifest and checks identity, CPU, OS and version against the running build.
+src/main/local-build.test.ts	tooling	-	Vitest suite: safe staged-folder removal and checking and preserving a Windows installer through the real appUpdate hub.
+src/main/local-build.ts	mixed	4	appUpdate.localBuild copies the picked package, reads its PE resource and removes a refused copy. Main adapts macOS shell inspection, supplies the manifest verdict and removes staged bundle folders.
 src/main/local-engines.test.ts	tooling	-	Vitest suite: localEngineSettings and the core's models.probeLocalEngine.
 src/main/local-engines.ts	native-client	2	models.localEngines.open/set/close (crates/core/src/models/detect.rs) own the probes, the ledger, the switch pref and the models.yml writes. The client passes this launch's engine table and test seams, opens again on each core and after an omp update replaced the stock helper, and routes changed/failed to windows, devices and the runtime log.
 src/main/log-watcher.test.ts	tooling	-	Vitest suite: opening logs later replays complete lines once, including split appends.
