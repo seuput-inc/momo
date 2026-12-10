@@ -22,6 +22,7 @@ pub fn kinds() -> &'static [Kind] {
         probe::KIND,
         momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
+        momo_base::snowflake::KIND,
         desktop_slot::KIND,
         preview_memory::KIND,
         crate::browsing::layout::KIND,
@@ -37,6 +38,7 @@ pub fn kinds() -> &'static [Kind] {
         crate::sessions::deleted::KIND,
         crate::sessions::kinds::KIND,
         crate::remote::quota::KIND,
+        crate::usage::distribution::KIND,
     ]
 }
 

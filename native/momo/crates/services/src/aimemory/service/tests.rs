@@ -1049,3 +1049,38 @@ async fn writes_the_recall_address_owner_only_and_keeps_an_earlier_one_until_the
     .await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn main_s_run_answer_becomes_a_ran_a_cancel_or_a_start_failure() {
+    use super::pass::ran_of;
+    let ran = |answer: Value| ran_of(&answer, "/bin/ai-memory");
+    let ok = ran(json!({"code": 0, "output": "done\n"})).unwrap();
+    assert!(ok.ok && !ok.cancelled);
+    assert_eq!(ok.output, "done\n");
+    let failed = ran(json!({"code": 2, "output": "boom\n"})).unwrap();
+    assert!(!failed.ok && !failed.cancelled);
+    assert_eq!(failed.output, "boom\n");
+    // A cancel wins over however the supervisor then ended, a start failure included.
+    for answer in [
+        json!({"code": 130, "output": "x", "cancelled": true}),
+        json!({"error": "EACCES", "output": "", "cancelled": true}),
+    ] {
+        let cancelled = ran(answer).unwrap();
+        assert!(cancelled.cancelled && !cancelled.ok);
+    }
+    let message = |answer: Value| ran(answer).err().unwrap().message();
+    assert_eq!(
+        message(json!({"error": "EACCES", "output": ""})),
+        "ai-memory could not start: EACCES"
+    );
+    assert_eq!(
+        message(json!({"code": 127, "output": "\u{1b}[31mexec: not found\u{1b}[0m\r\n  \n"})),
+        "ai-memory could not start: exec: not found"
+    );
+    assert_eq!(
+        message(json!({"code": 127, "output": ""})),
+        "ai-memory could not start: /bin/ai-memory"
+    );
+    // A supervisor that ended with no status (a signal) failed, not started.
+    assert!(!ran(json!({"code": null, "output": ""})).unwrap().ok);
+}

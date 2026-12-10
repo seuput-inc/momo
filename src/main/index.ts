@@ -260,6 +260,7 @@ import {
 	readPreviousRunEnd,
 	serveSessions,
 	app as shellApp,
+	shellEngine,
 	shellIpc,
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
@@ -294,7 +295,6 @@ import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
-import { shellEngine, systemVersion } from "./system-version";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -2222,13 +2222,13 @@ const appStartup = app.whenReady().then(async () => {
 		system: () => ({
 			appVersion: appVersion(),
 			packaged: app.isPackaged,
-			electron: shellEngine(),
+			electron: shellEngine,
 			chrome: process.versions.chrome ?? "?",
 			node: process.versions.node ?? "?",
 			platform: process.platform,
 			arch: process.arch,
 			osRelease: release(),
-			osVersion: systemVersion(),
+			osVersion: process.getSystemVersion(),
 			language: deviceLanguage() ?? null,
 		}),
 		setupState: () => toolsClient.state().setup,
