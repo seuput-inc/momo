@@ -59,7 +59,7 @@ import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
-import { compactBotHistory, hasStreamingReply, withoutBareNoReply } from "./bots/quiet-turns";
+import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
 import {
 	buildHistoryRowKeys,
 	buildHistoryRows,
@@ -91,6 +91,7 @@ import { StreamingText } from "./StreamingText";
 import { FoldedReminders } from "./TodoReminderNote";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
 import { type TurnUsage, turnUsageRows } from "./turn-usage";
+import { UsageRow } from "./UsageRow";
 import { ChatJumpPill } from "./viewport/ChatJumpPill";
 import { ConversationNavigator, useConversationRailWake } from "./viewport/ConversationNavigator";
 import { type ContentAnchor, contentAnchor } from "./viewport/content-anchor";
@@ -287,9 +288,9 @@ function SessionTranscript() {
 	// Each work card's turn: which of a card's failures the work ended on is its whole turn's to say (`TurnScope`).
 	const workTurnsRef = useRef<ReadonlyMap<HistoryRow, WorkTurnRow>>(new Map());
 	const turnOfRow = useMemo(() => {
-		workTurnsRef.current = workTurns(historyRows, isStreaming, workTurnsRef.current);
+		workTurnsRef.current = workTurns(historyRows, isStreaming, displayMessages, workTurnsRef.current);
 		return workTurnsRef.current;
-	}, [historyRows, isStreaming]);
+	}, [historyRows, isStreaming, displayMessages]);
 	const repeatedClocks = useMemo(() => repeatedClockRows(historyRows), [historyRows]);
 	const goalOfRow = useMemo(() => turnGoals(historyRows), [historyRows]);
 	const latestResponse = useMemo(() => latestResponseRow(historyRows, isStreaming), [historyRows, isStreaming]);
@@ -1654,7 +1655,11 @@ export const ProcessGroup = memo(function ProcessGroup({
 }) {
 	const changeExpanded = useCallback((next: boolean) => onExpandedChange(rowKey, next), [onExpandedChange, rowKey]);
 	const stageCall = useMemo(createStageCall, []);
-	const output = useMemo(() => summarizeMessagesOutput(row.messages), [row.messages]);
+	const quietUsage = endsTurn && turn?.answer?.usage && quietMarker(turn.answer) ? turn.answer : undefined;
+	const output = useMemo(
+		() => summarizeMessagesOutput(quietUsage ? [...row.messages, quietUsage] : row.messages),
+		[row.messages, quietUsage],
+	);
 	// Non-live rows select constants, so tool and token events never re-render them.
 	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
@@ -1695,6 +1700,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 							>
 								<div className="omp-process-group">
 									<StepGroups appendOnly={live} messages={row.messages} />
+									{quietUsage && <UsageRow message={quietUsage} />}
 									{hasThinking || liveCards.length > 0 ? (
 										<div className="omp-process-group--live">
 											{hasThinking ? <ReasoningRow live /> : null}
