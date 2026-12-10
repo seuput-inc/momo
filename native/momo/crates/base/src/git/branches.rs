@@ -571,10 +571,13 @@ pub async fn predict(git: &Git, worktree: &WorktreeRef) -> Result<Prediction, Fa
 /// What a merge needs before its hooks run: the parent's branch, or the refusal `merge_problem` gives (a
 /// `branch_error`), and `git merge-tree`'s prediction.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeCheck {
-    base_branch: Option<String>,
-    merge: Prediction,
+#[serde(untagged)]
+pub enum MergeCheck {
+    Ready {
+        #[serde(rename = "baseBranch")]
+        base_branch: Option<String>,
+    },
+    Refused(Merged),
 }
 
 /// A merge's checks before anything is touched (`mergeBranch`'s first steps): the branch's facts, what a merge
@@ -584,9 +587,11 @@ pub async fn merge_check(git: &Git, worktree: &WorktreeRef) -> Result<MergeCheck
     if let Some(problem) = merge_problem(worktree, &facts) {
         return Err(branch_error(problem));
     }
-    Ok(MergeCheck {
-        base_branch: facts.base_branch,
-        merge: predict(git, worktree).await?,
+    Ok(match predict(git, worktree).await? {
+        Prediction::Conflict { files } => MergeCheck::Refused(Merged::conflict(files, true)),
+        _ => MergeCheck::Ready {
+            base_branch: facts.base_branch,
+        },
     })
 }
 
@@ -1145,6 +1150,39 @@ async fn remote_copy(git: &Git, cwd: &str, branch: &str) -> Result<Option<Remote
     }
 }
 
+async fn removable_tip(git: &Git, worktree: &WorktreeRef) -> Result<Option<String>, Fault> {
+    let (facts, tip) = judge_landing(git, worktree).await?;
+    Ok(tip.filter(|_| facts.landed && facts.clean))
+}
+
+/// A repository with an archive hook must run it under the host's supervisor before removal.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ArchiveRemoval {
+    Hook { archive: bool },
+    Finished(Option<SafeRemoval>),
+}
+
+pub async fn remove_or_archive(
+    git: &Git,
+    worktree: &WorktreeRef,
+    keep_branch: bool,
+    script: Option<&str>,
+) -> Result<ArchiveRemoval, Fault> {
+    if let Some(script) = script
+        && super::seed::find_hook(&worktree.base_cwd, &worktree.path, script).is_some()
+    {
+        return Ok(if removable_tip(git, worktree).await?.is_some() {
+            ArchiveRemoval::Hook { archive: true }
+        } else {
+            ArchiveRemoval::Finished(None)
+        });
+    }
+    Ok(ArchiveRemoval::Finished(
+        remove_safe(git, worktree, keep_branch, None).await?,
+    ))
+}
+
 /// Remove an agent session's worktree and its branch, losing nothing: only a registered linked worktree of the
 /// repository at `base_cwd`, still on its branch at the tip judged, with no uncommitted or untracked file and whose
 /// work has landed in the parent's HEAD or upstream goes (another clone's worktree at a reused path never does).
@@ -1158,8 +1196,7 @@ pub async fn remove_safe(
     keep_branch: bool,
     saved_dir: Option<&str>,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    let (facts, tip) = judge_landing(git, worktree).await?;
-    let Some(tip) = tip.filter(|_| facts.landed && facts.clean) else {
+    let Some(tip) = removable_tip(git, worktree).await? else {
         return Ok(None);
     };
     let on = Some((worktree.branch.as_str(), tip.as_str()));
@@ -1183,8 +1220,7 @@ pub async fn remove_safe(
 /// A worktree an open just made and nobody used, as its `prepare` hears of it.
 #[derive(Serialize)]
 pub struct Discardable {
-    path: String,
-    repo: String,
+    worktree: super::orphans::Orphan,
     tip: String,
 }
 
@@ -1228,8 +1264,7 @@ pub async fn discard_check(
     let wanted = worktree.path.clone();
     let path = blocking(move || real(&wanted).unwrap_or(wanted)).await?;
     Ok(Some(Discardable {
-        path,
-        repo,
+        worktree: super::orphans::Orphan::untouched(path, repo, worktree.branch.clone()),
         tip: tip.to_owned(),
     }))
 }
@@ -1268,6 +1303,17 @@ pub enum Merged {
         files: Vec<String>,
         predicted: bool,
     },
+}
+
+impl Merged {
+    fn conflict(files: Vec<String>, predicted: bool) -> Self {
+        Self::Conflict {
+            merged: false,
+            reason: "conflict",
+            files,
+            predicted,
+        }
+    }
 }
 
 /// `git merge --no-ff` of the branch into the parent checkout's current branch `base_branch`, with a merge commit
@@ -1320,12 +1366,7 @@ pub async fn merge(
             .collect();
         git.raw(cwd, &["merge", "--abort"]).await?;
         if !files.is_empty() {
-            return Ok(Merged::Conflict {
-                merged: false,
-                reason: "conflict",
-                files,
-                predicted: false,
-            });
+            return Ok(Merged::conflict(files, false));
         }
         let stderr = js_trim(&result.stderr);
         let reason = if stderr.is_empty() {

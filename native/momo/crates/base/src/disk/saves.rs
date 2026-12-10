@@ -2,8 +2,7 @@
 //! temp file), the caller still gets the error and keeps its state in memory, and the same content is tried again
 //! here on a backoff until it lands or a newer save of that file replaces it. Main hears of it as
 //! `store.saveFailed {file}` once per file and `store.saved {file}` when the file is no longer waiting for space, and
-//! tells the person once (`src/main/disk-full.ts`, `core-saves.ts`). The TypeScript twin is `writeFileAtomicDeferred`
-//! in `src/main/atomic-file.ts`, which waits the same 5 s doubling to a minute.
+//! tells the person once (`src/main/disk-full.ts`, `core-saves.ts`). Main's deferred writer uses the same waits in `deferred.rs`.
 //!
 //! Each file's writes and retries take that file's turn, so a retry never lands older content over a newer save. The
 //! bookkeeping lock is never held across a write: `waiting_content` runs on the hub thread (every prefs read), so one
@@ -22,7 +21,7 @@ use super::tree::write_atomic_if;
 use crate::server::{Events, Fault, Registry, Reply};
 
 /// Waits between tries while the disk stays full; the last one repeats.
-const RETRY_MS: [u64; 5] = [5_000, 10_000, 20_000, 40_000, 60_000];
+pub(super) const RETRY_MS: [u64; 5] = [5_000, 10_000, 20_000, 40_000, 60_000];
 
 type Writer = dyn Fn(&Path, &[u8], Option<u32>, u32) -> Result<bool, Fault> + Send + Sync;
 
