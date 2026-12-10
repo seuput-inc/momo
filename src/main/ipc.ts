@@ -1298,8 +1298,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (decision.action === "switch") {
 					const next = deps.accountsBridge.resolveAccountSelection({
 						accountId: decision.accountId,
-						modelId: sidecar.model,
-						subProvider: effectiveSubProvider,
+						modelId: decision.modelId ?? sidecar.model,
+						subProvider: decision.modelId !== undefined ? decision.subProvider : effectiveSubProvider,
 					});
 					const applied =
 						next &&
@@ -2029,8 +2029,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					? decision?.action === "switch"
 						? deps.accountsBridge.resolveAccountSelection({
 								accountId: decision.accountId,
-								modelId: sidecar.model,
-								subProvider: effectiveSubProvider,
+								modelId: decision.modelId ?? sidecar.model,
+								subProvider: decision.modelId !== undefined ? decision.subProvider : effectiveSubProvider,
 							})
 						: undefined
 					: deps.accountsBridge.selectNextFallback({

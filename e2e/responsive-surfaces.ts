@@ -926,13 +926,17 @@ async function resetSidebarOptions(page: Page): Promise<void> {
 	await pickSidebarOption(page, /^Hide sleeping/, false);
 }
 
-/** Settings › Models & accounts through the sidebar's Settings row and the section's own nav entry, as a person does; the local engine switch under Custom endpoints in view. */
-async function openSettingsModels(page: Page, look: Look): Promise<void> {
+/** Open the registered accounts of the selected device through Settings. */
+async function openSettingsAccounts(page: Page, look: Look): Promise<void> {
 	await openDrawer(page, look);
 	await page.locator('[data-destination="settings"]').first().click();
 	const nav = page.locator('[data-settings-section="accounts"]');
 	await nav.waitFor({ state: "visible", timeout: 15_000 });
 	await nav.click();
+}
+
+async function openSettingsModels(page: Page, look: Look): Promise<void> {
+	await openSettingsAccounts(page, look);
 	const row = page.locator("[data-settings-page] [data-local-engine-detect]");
 	await row.waitFor({ state: "visible", timeout: 30_000 });
 	await row.scrollIntoViewIfNeeded();
@@ -2467,6 +2471,14 @@ export const SURFACES: readonly Surface[] = [
 			...(section === "general" || section === "appearance" ? { parity: { session: "work" } } : {}),
 		}),
 	),
+	{
+		id: "settings-accounts",
+		area: "B",
+		title: "Settings › Accounts, connected accounts by provider",
+		open: openSettingsAccounts,
+		ready: "[data-settings-page] #settings-accounts-list [data-account-connection]",
+		parity: { session: "work" },
+	},
 	{
 		id: "settings-models",
 		area: "B",
