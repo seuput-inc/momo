@@ -9,12 +9,9 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PreviewCheckResult } from "../../../resources/gui-bridge/modes/judge-assist-contracts";
 import {
-	type CapturedImage,
 	checkVisualPage,
 	createTabCheck,
-	judgeImage,
 	PREVIEW_CHECK_BEHIND_MS,
-	PREVIEW_CHECK_IMAGE_MAX,
 	PREVIEW_CHECK_JUDGE_MS,
 	PREVIEW_CHECK_PROBE_MS,
 	PREVIEW_CHECK_TOTAL_MS,
@@ -60,7 +57,10 @@ function fakeDeps(overrides: Partial<PreviewCheckDeps> = {}) {
 }
 
 /** What `gui_visualize open` answers for a fresh visual, the id masked; `check` is the context's (none = no check). */
-async function open(check?: (id: string, version: number) => Promise<PreviewCheckOutcome | null>) {
+async function open(
+	check?: (id: string, version: number, capture: boolean) => Promise<PreviewCheckOutcome | null>,
+	source: { html: string } | { target: string } = { html: "<p>hi</p>" },
+) {
 	const store = new VisualStore(path.join(root, `visuals-${++stores}`));
 	const pages: VisualPages = {
 		close: () => {},
@@ -72,13 +72,23 @@ async function open(check?: (id: string, version: number) => Promise<PreviewChec
 	const revealed: string[] = [];
 	const result = await runVisualizeTool(
 		{ tabId: "tab", cwd: root, store, pages, reveal: id => revealed.push(id), ...(check ? { check } : {}) },
-		{ action: "open", html: "<p>hi</p>" },
+		{ action: "open", ...source },
 	);
 	const id = /visual ([0-9a-f]{16})/.exec(result.text)?.[1] ?? "";
 	return { id, revealed, isError: result.isError, text: result.text.replace(id, "<id>") };
 }
 
 describe("Preview check on gui_visualize open", () => {
+	it.each([true, false])("leaves a web visual uncaptured when judge availability is %s", async available => {
+		const { deps } = fakeDeps({ available: async () => available });
+		const source = { target: "https://example.com/" };
+		const checked = await open((id, version, capture) => checkVisualPage(deps, id, version, capture), source);
+		const plain = await open(undefined, source);
+		expect(checked.text).toBe(available ? `${plain.text}\n${HINT_UNCHECKED}` : plain.text);
+		expect(deps.capture).not.toHaveBeenCalled();
+		expect(deps.judge).not.toHaveBeenCalled();
+	});
+
 	it("tells the agent the page shows an error and flags that page", async () => {
 		const { deps, flagged } = fakeDeps({ judge: judgedAs("error") });
 		const withCheck = await open((id, version) => checkVisualPage(deps, id, version));
@@ -472,38 +482,5 @@ describe("createTabCheck", () => {
 			})("v", 1);
 			expect(capture).toHaveBeenCalledWith("v", 1, pageMs, appearMs);
 		}
-	});
-});
-
-describe("judgeImage", () => {
-	const fake = (width: number, height: number, empty = false) => {
-		const resized: Array<{ width: number; height: number }> = [];
-		const image: CapturedImage = {
-			isEmpty: () => empty,
-			getSize: () => ({ width, height }),
-			resize: options => {
-				resized.push(options);
-				return fake(options.width, options.height).image;
-			},
-			toPNG: () => Buffer.from(`${width}x${height}`),
-		};
-		return { image, resized };
-	};
-
-	it("keeps a picture that is small enough", () => {
-		const { image, resized } = fake(1000, 700);
-		expect(judgeImage(image)).toEqual({ data: Buffer.from("1000x700").toString("base64"), mimeType: "image/png" });
-		expect(resized).toEqual([]);
-	});
-
-	it("scales the longer side down to the limit, keeping the proportions", () => {
-		const wide = fake(2560, 1440);
-		expect(judgeImage(wide.image)?.data).toBe(Buffer.from(`${PREVIEW_CHECK_IMAGE_MAX}x720`).toString("base64"));
-		const tall = fake(1000, 4000);
-		expect(judgeImage(tall.image)?.data).toBe(Buffer.from("320x1280").toString("base64"));
-	});
-
-	it("sends nothing for a capture with no pixels, which is no evidence of a blank page", () => {
-		expect(judgeImage(fake(0, 0, true).image)).toBeNull();
 	});
 });

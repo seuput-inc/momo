@@ -1974,6 +1974,9 @@ fn main() {
 }
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let argv: Vec<String> = std::env::args().collect();
+    if let Some(code) = shell_core::migrate::safe_storage::cipher_cli(&argv[1..]) {
+        return Ok(code);
+    }
     let relaunched_by = take_relaunch_marker();
     // WebView2's loader reads these for any app: a release host must not open DevTools or another profile on request.
     #[cfg(all(windows, not(feature = "test-automation")))]

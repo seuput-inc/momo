@@ -1,13 +1,12 @@
-//! Direct core IPC handler for the `runtime:startup-mark` send (H(c), routed `tauri-shell -> momo-core` over
-//! `runtime.ipcPort`). The mark stays main's (`src/main/startup-timing.ts`): its `sinceLaunchMs` is on main's clock,
-//! as every mark of a launch, and it moves main's hang-watchdog step. `runtime:error-report` is the shell's own
-//! (`tauri-shell/src/native_sink.rs`, `page_error_report`).
+//! Renderer marks reach main through the IPC port for a sample on the same monotonic clock as host marks.
+//! The core admits each mark and builds its `logs.runtime` report. Main carries the checkpoint across restarts.
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry, Reply};
 
 static PORT: IpcPort = IpcPort::new(
     "runtime_unavailable",
@@ -15,11 +14,54 @@ static PORT: IpcPort = IpcPort::new(
 );
 
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("runtime.startupMark", |call| {
+        Box::pin(async move { startup_mark(call.params()?) })
+    });
     registry.add("runtime.ipcPort", |call| PORT.open_call(call));
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Mark {
+    written: Vec<String>,
+    mark: String,
+    elapsed: f64,
+    #[serde(default)]
+    details: Map<String, Value>,
+}
+
+const RENDERER_STARTUP_MARKS: &[&str] =
+    &["renderer-mounted", "first-run-check", "first-run-visible"];
+
+fn startup_mark(mut sample: Mark) -> Result<Reply, Fault> {
+    if sample.written.contains(&sample.mark) {
+        return Reply::json(&Value::Null);
+    }
+    sample
+        .details
+        .insert("sinceLaunchMs".into(), json!(sample.elapsed.round() as u64));
+    let phase = if sample.mark == "first-run-check" {
+        "running"
+    } else {
+        "startup"
+    };
+    sample.written.push(sample.mark.clone());
+    Reply::json(&json!({
+        "written": sample.written, "phase": phase,
+        "report": {"source": "startup-timing", "message": sample.mark, "details": sample.details}
+    }))
+}
+
 pub(super) fn ipc_startup_mark(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("startupMark", ctx, args)
+    if args
+        .first()
+        .and_then(Value::as_str)
+        .is_some_and(|name| RENDERER_STARTUP_MARKS.contains(&name))
+    {
+        PORT.ask_void("startupMark", ctx, args)
+    } else {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 #[cfg(test)]
@@ -50,19 +92,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn records_each_launch_mark_once_on_the_supplied_clock() {
+        let mut written = json!([]);
+        for (name, phase) in [
+            ("omp-resolved", "startup"),
+            ("renderer-mounted", "startup"),
+            ("first-run-check", "running"),
+            ("first-run-visible", "startup"),
+        ] {
+            let sample = |written: &Value| {
+                let params = json!({
+                    "mark": name, "elapsed": 12.5, "written": written,
+                    "details": {"ok": true, "sinceLaunchMs": 0}
+                });
+                serde_json::from_value(params).unwrap()
+            };
+            let answer: Value =
+                serde_json::from_str(startup_mark(sample(&written)).unwrap().result.get()).unwrap();
+            assert_eq!(answer["phase"], phase);
+            assert_eq!(
+                answer["report"],
+                json!({
+                    "source": "startup-timing", "message": name, "details": {"ok": true, "sinceLaunchMs": 13}
+                })
+            );
+            written = answer["written"].clone();
+            assert_eq!(startup_mark(sample(&written)).unwrap().result.get(), "null");
+        }
+    }
+
     #[tokio::test]
     async fn forwards_startup_mark_over_port() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         PORT.replace(None);
 
-        assert_eq!(
-            ipc_startup_mark(ctx(Some(1), None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "runtime_unavailable"
-        );
+        for value in [
+            Value::Null,
+            json!(["renderer-mounted"]),
+            json!("app-ready"),
+            json!("other"),
+        ] {
+            assert!(
+                ipc_startup_mark(ctx(Some(1), None), vec![value])
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for name in ["renderer-mounted", "first-run-check", "first-run-visible"] {
+            assert_eq!(
+                ipc_startup_mark(ctx(Some(1), None), vec![json!(name)])
+                    .await
+                    .err()
+                    .unwrap()
+                    .code,
+                "runtime_unavailable"
+            );
+        }
 
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 93_203, Value::Null).unwrap();

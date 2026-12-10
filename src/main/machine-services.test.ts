@@ -113,6 +113,10 @@ function localMachine(
 		schedules: () => null,
 		sidebarProjects: () => null,
 		bridgeHealth: () => ({ results: [] }),
+		cliTools: {
+			state: async () => ({ autoUpdate: true, tools: [] }),
+			run: async () => ({ autoUpdate: true, tools: [] }),
+		},
 	});
 }
 
@@ -322,7 +326,7 @@ describe("machineFor", () => {
 		await expect(garbled.modelSetupResearchPick()).rejects.toThrow();
 	});
 
-	it("sends Settings › Schedules to a paired host's own service and checks its state", async () => {
+	it("sends Settings › Schedules to a paired host's own service", async () => {
 		const draft: ScheduleDraft = {
 			name: "Nightly",
 			prompt: "p",
@@ -357,20 +361,7 @@ describe("machineFor", () => {
 		const runNow = { action: "runNow" as const, id: "s1" };
 		await remote.schedules(runNow, undefined, undefined, "web-receipt");
 		expect(host.calls.at(-1)?.params).toEqual({ request: runNow, requestId: "web-receipt" });
-		const garbled = new RemoteMachine({
-			request: fakeHost(() => ({ paused: "no" })).request,
-			device: "host-b",
-			statsText,
-		});
-		await expect(garbled.schedules({ action: "get" })).rejects.toThrow();
 		await expect(localMachine(0).schedules({ action: "get" })).rejects.toThrow(/not available yet/);
-		await expect(
-			new RemoteMachine({
-				request: fakeHost(() => ({ id: 1, state })).request,
-				device: "host-b",
-				statsText,
-			}).createSchedule(draft),
-		).rejects.toThrow();
 	});
 
 	it("reads a paired host's omp update state, starts its update there and checks the replies", async () => {

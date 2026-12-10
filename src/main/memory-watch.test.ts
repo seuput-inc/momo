@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { readWatchMemory } from "./idle-release";
 import {
 	hibernateConfigure,
 	hibernateEvaluate,
 	hibernateMark,
 	type MemoryReading,
-	readMemory,
 	watchProcesses,
 } from "./memory-sampler";
 import { SAMPLE_MS, startMemoryWatch } from "./memory-watch";
@@ -18,8 +18,9 @@ vi.mock("./memory-record", async importOriginal => ({
 	}),
 }));
 
+vi.mock("./idle-release", () => ({ readWatchMemory: vi.fn() }));
+
 vi.mock("./memory-sampler", () => ({
-	readMemory: vi.fn(),
 	watchProcesses: vi.fn(),
 	hibernateConfigure: vi.fn(),
 	hibernateEvaluate: vi.fn(),
@@ -32,14 +33,14 @@ afterEach(() => {
 	vi.resetAllMocks();
 });
 
-it("uses the tabs after recordShort and keeps quiet time across a failed listing", async () => {
+it("evaluates the tabs after the pressure record and skips evaluation on a failed listing", async () => {
 	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
 	vi.setSystemTime(0);
 	const GiB = 1024 ** 3;
 	const real: MemoryReading = { totalBytes: 16 * GiB, availableBytes: 8 * GiB, pressure: "normal" };
 	const rows = [{ pid: 17, ppid: 1, bytes: 2 * GiB }];
 	const snapshot = { rows, busyParents: [1], quietTrees: [] };
-	vi.mocked(readMemory).mockResolvedValue(real);
+	vi.mocked(readWatchMemory).mockResolvedValue({ real, memoryShort: true });
 	vi.mocked(watchProcesses).mockResolvedValueOnce(snapshot).mockResolvedValueOnce(null).mockResolvedValue(snapshot);
 	const oldTab = { tabId: "old", label: "closed", pid: 16, quiet: true };
 	const newTab = { tabId: "new", label: "new tab", pid: 17, quiet: true };
@@ -48,6 +49,18 @@ it("uses the tabs after recordShort and keeps quiet time across a failed listing
 	const log = vi.fn((message: string, _details: Record<string, unknown>) => {
 		if (message === "memory short") current = newTab;
 	});
+	vi.mocked(hibernateEvaluate)
+		.mockResolvedValueOnce(null)
+		.mockResolvedValueOnce(null)
+		.mockResolvedValue({
+			memoryShort: true,
+			pressure: "normal",
+			residentCount: 1,
+			evaluations: [],
+			evict: [
+				{ tabId: "new", label: "new tab", pid: 17, bytes: 2 * GiB, quietMs: SAMPLE_MS, reason: "memoryPressure" },
+			],
+		});
 	const firstSample = Promise.withResolvers<void>();
 	const sampled = vi.fn(() => firstSample.resolve());
 	const release = vi.fn(() => true);
@@ -58,10 +71,11 @@ it("uses the tabs after recordShort and keeps quiet time across a failed listing
 		release,
 		owners: () => [],
 		testReading: () => ({ ...real, availableBytes: GiB }),
-		releaseQuietMs: 2 * SAMPLE_MS,
+		releaseQuietMs: 0,
 	});
 	await firstSample.promise;
 	expect(sampled).toHaveBeenLastCalledWith(real, rows, [newTab], 0);
+	expect(readWatchMemory).toHaveBeenCalledWith({ ...real, availableBytes: GiB });
 	expect(release).not.toHaveBeenCalled();
 	const reads = tabs.mock.calls.length;
 	await vi.advanceTimersByTimeAsync(SAMPLE_MS);
@@ -69,10 +83,20 @@ it("uses the tabs after recordShort and keeps quiet time across a failed listing
 	expect(sampled).toHaveBeenLastCalledWith(real, null, [], SAMPLE_MS);
 	expect(release).not.toHaveBeenCalled();
 	await vi.advanceTimersByTimeAsync(SAMPLE_MS);
+	expect(hibernateEvaluate).toHaveBeenCalledTimes(2);
+	expect(hibernateEvaluate).toHaveBeenLastCalledWith({
+		tabs: [newTab],
+		nowMs: 2 * SAMPLE_MS,
+		reading: { ...real, availableBytes: GiB },
+		watchProcesses: snapshot,
+	});
+	expect(release).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(SAMPLE_MS);
 	expect(release.mock.calls).toEqual([["new"]]);
 	expect(log).toHaveBeenCalledWith("memory release", {
 		tab: "new",
 		label: "new tab",
+		reason: "memoryPressure",
 		gb: 2,
 		availableGb: 1,
 		pressure: "normal",
@@ -89,7 +113,7 @@ it("marks only the tabs that confirmed hibernation after the core picked them", 
 		{ pid: 102, ppid: 1, bytes: 2 * GiB },
 	];
 	const snapshot = { rows, busyParents: [1], quietTrees: [] };
-	vi.mocked(readMemory).mockResolvedValue(reading);
+	vi.mocked(readWatchMemory).mockResolvedValue({ real: reading, memoryShort: true });
 	vi.mocked(watchProcesses).mockResolvedValue(snapshot);
 	vi.mocked(hibernateConfigure).mockResolvedValue(null);
 	vi.mocked(hibernateEvaluate).mockResolvedValue({
@@ -189,7 +213,7 @@ it("sends the person's idle stop window with the pressure window, null for Never
 	vi.setSystemTime(0);
 	const GiB = 1024 ** 3;
 	const reading: MemoryReading = { totalBytes: 16 * GiB, availableBytes: 8 * GiB, pressure: "normal" };
-	vi.mocked(readMemory).mockResolvedValue(reading);
+	vi.mocked(readWatchMemory).mockResolvedValue({ real: reading, memoryShort: false });
 	vi.mocked(watchProcesses).mockResolvedValue({ rows: [], busyParents: [1], quietTrees: [] });
 	vi.mocked(hibernateConfigure).mockImplementation(async policy => ({
 		proactiveQuietMs: policy.proactiveQuietMs ?? null,
@@ -235,7 +259,10 @@ it("asks the core again at the next sample when it did not take the policy", asy
 	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
 	vi.setSystemTime(0);
 	const GiB = 1024 ** 3;
-	vi.mocked(readMemory).mockResolvedValue({ totalBytes: 16 * GiB, availableBytes: 8 * GiB, pressure: "normal" });
+	vi.mocked(readWatchMemory).mockResolvedValue({
+		real: { totalBytes: 16 * GiB, availableBytes: 8 * GiB, pressure: "normal" },
+		memoryShort: false,
+	});
 	vi.mocked(watchProcesses).mockResolvedValue({ rows: [], busyParents: [1], quietTrees: [] });
 	vi.mocked(hibernateConfigure).mockResolvedValue(null);
 	const evaluated = Promise.withResolvers<void>();
