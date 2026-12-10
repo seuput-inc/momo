@@ -35,7 +35,8 @@
 # Trust: this workflow starts only from a push to main that touches
 # package.json or from a manual dispatch (write access), never from a pull
 # request. Every job has a read-only token except `publish` (contents: write),
-# and the signing secrets are read by the `mac` Package step alone. Every
+# and the signing secrets are read by the `mac` Package step alone, plus
+# `SIGNPATH_API_TOKEN` by `win`'s SignPath steps (CODE_SIGNING_POLICY.md). Every
 # action is pinned to a commit.
 name: release
 
@@ -1371,6 +1372,80 @@ jobs:
           path: ${{ runner.temp }}/tauri-smoke/
           if-no-files-found: ignore
           retention-days: 3
+      # SignPath Foundation code signing (CODE_SIGNING_POLICY.md), dormant until the owner sets all four of the
+      # `SIGNPATH_API_TOKEN` secret and the `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and
+      # `SIGNPATH_SIGNING_POLICY_SLUG` variables: with any one empty, `enabled` is false, every SignPath step below
+      # skips and the unsigned setup ships exactly as before. Only `main` signs (a dry run from another ref does not).
+      # The token is read here and by the submit step alone. What is signed is the NSIS setup only: the binaries
+      # inside it are checked against their build records' SHA-256 when packaging (scripts/after-pack.cjs) and,
+      # for ai-memory, at runtime, so they cannot be re-signed after packaging.
+      - id: signpath
+        name: Check SignPath configuration
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ] \
+            && [ -n "$SIGNPATH_PROJECT_SLUG" ] && [ -n "$SIGNPATH_SIGNING_POLICY_SLUG" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "SignPath signing: on"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath signing: off (unsigned setup)"
+          fi
+      - id: signpath-unsigned
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: momo-win-unsigned
+          path: dist/momo-${{ env.V }}-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+      - if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.signpath-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 900
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed
+      # The signed setup replaces the unsigned one before anything stages, uploads or hashes it: `publish` computes
+      # the in-app updater's size and SHA-512 from `momo-win`, and the legacy `latest.yml` (written by electron-builder
+      # from the unsigned bytes) gets the signed file's sha512 and size here.
+      - if: steps.signpath.outputs.enabled == 'true'
+        name: Replace the setup with the signed one
+        shell: bash
+        run: |
+          set -euo pipefail
+          SETUP="dist/momo-$V-setup.exe"
+          SIGNED="$RUNNER_TEMP/signpath-signed/momo-$V-setup.exe"
+          test -f "$SIGNED"
+          if cmp -s "$SIGNED" "$SETUP"; then
+            echo "::error::SignPath returned the setup unchanged"
+            exit 1
+          fi
+          cp "$SIGNED" "$SETUP"
+          powershell -NoProfile -Command "\$s = Get-AuthenticodeSignature -LiteralPath '$SETUP'; if (\$s.Status -ne 'Valid') { throw \"Authenticode status: \$(\$s.Status)\" }; \$s.SignerCertificate.Subject"
+          if [ -f dist/latest.yml ]; then
+            SHA512=$(openssl dgst -sha512 -binary "$SETUP" | base64 | tr -d '\n')
+            SIZE=$(wc -c < "$SETUP" | tr -d ' ')
+            sed -i -E "s|^( *)sha512: .*|\1sha512: $SHA512|; s|^( *)size: .*|\1size: $SIZE|" dist/latest.yml
+            grep -Fq "sha512: $SHA512" dist/latest.yml
+            grep -Fq "size: $SIZE" dist/latest.yml
+            if grep -E '^ *sha512: ' dist/latest.yml | grep -vqF "sha512: $SHA512"; then
+              echo "::error::latest.yml still names the unsigned setup's sha512"
+              exit 1
+            fi
+            cat dist/latest.yml
+          fi
       - name: Stage assets
         shell: bash
         run: |
