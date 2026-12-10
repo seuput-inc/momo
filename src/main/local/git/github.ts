@@ -3,21 +3,18 @@
  * releases, notifications and repositories, plus a GitHub Enterprise host and
  * another repository than the tab's checkout. Contract: `src/shared/github.ts`.
  * The operations run in the core process (`native/momo/crates/base/src/gh/center.rs`,
- * `gh.github`); main keeps the check of what the page sent (`parseGithubRequest`)
- * and spells a clone's destination and its folder with node's `path`.
+ * `gh.github`); main keeps the check of the request's shape (`parseGithubRequest`).
+ * The core checks the host, the repository and a new repository's name against the
+ * shared patterns and resolves a clone's destination and its folder, before gh is looked up.
  * Failures carry gh_missing / gh_unauthenticated / not_a_repo / no_github_remote
  * (as `pr_repo` finds the checkout's repository) or github_failed with gh's own message.
  */
-import * as path from "node:path";
 import { z } from "zod";
 import {
-	GITHUB_HOST_PATTERN,
 	GITHUB_IMAGE_MAX_BYTES,
 	GITHUB_IMAGE_TYPES,
 	GITHUB_LOGIN_PATTERN,
 	GITHUB_REACTIONS,
-	GITHUB_REPO_NAME_PATTERN,
-	GITHUB_REPO_PATTERN,
 	type GithubOp,
 	type GithubRequest,
 	type GithubResults,
@@ -68,11 +65,11 @@ const requestSchema = z
 		z.object({ op: z.literal("repo_get") }),
 		z.object({
 			op: z.literal("repo_create"),
-			name: z.string().refine(name => GITHUB_REPO_NAME_PATTERN.test(name) || GITHUB_REPO_PATTERN.test(name)),
+			name: z.string(),
 			visibility: z.enum(["public", "private", "internal"]),
 			description: z.string().trim().max(350),
 		}),
-		z.object({ op: z.literal("repo_clone"), destination: z.string().refine(path.isAbsolute) }),
+		z.object({ op: z.literal("repo_clone"), destination: z.string() }),
 		z.object({ op: z.literal("repo_fork") }),
 		z.object({ op: z.literal("workflow_list") }),
 		z.object({ op: z.literal("run_list"), workflow: word.optional() }),
@@ -178,12 +175,7 @@ const requestSchema = z
 				.optional(),
 		}),
 	])
-	.and(
-		z.object({
-			host: z.string().regex(GITHUB_HOST_PATTERN).optional(),
-			repo: z.string().regex(GITHUB_REPO_PATTERN).optional(),
-		}),
-	);
+	.and(z.object({ host: z.string().optional(), repo: z.string().optional() }));
 
 export function parseGithubRequest(raw: unknown): GithubRequest {
 	const parsed = requestSchema.safeParse(raw);
@@ -193,13 +185,11 @@ export function parseGithubRequest(raw: unknown): GithubRequest {
 
 /** `background`: an automatic re-read of the page, held behind GitHub's rate limit and pace (core `gh/gate.rs`). */
 export async function githubCommand(cwd: string, raw: unknown, background = false): Promise<GithubResults[GithubOp]> {
-	const request = parseGithubRequest(raw);
-	const destination = request.op === "repo_clone" ? path.resolve(request.destination) : null;
 	return ghRequest(
 		"gh.github",
 		{
 			cwd,
-			request: destination === null ? request : { ...request, destination, parent: path.dirname(destination) },
+			request: parseGithubRequest(raw),
 			cloneTimeoutMs: CLONE_TIMEOUT_MS,
 			logTimeoutMs: LOG_TIMEOUT_MS,
 			...(background ? { background } : {}),

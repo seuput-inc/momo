@@ -58,6 +58,7 @@ export const accountsOrchestrationEn = {
 	"accounts.wizard.openAuthUrl": "Open sign-in page",
 	"accounts.wizard.cancelLogin": "Cancel sign-in",
 	"accounts.wizard.loginCancelled": "Sign-in cancelled",
+	"accounts.wizard.ompWithoutSignIn": "Add without signing in",
 
 	"orchestration.loading": "Loading orchestration settings",
 	"orchestration.roles.title": "Model roles",
@@ -154,6 +155,7 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 	"accounts.wizard.openAuthUrl": "로그인 페이지 열기",
 	"accounts.wizard.cancelLogin": "로그인 취소",
 	"accounts.wizard.loginCancelled": "로그인을 취소했어요",
+	"accounts.wizard.ompWithoutSignIn": "로그인 없이 추가",
 
 	"orchestration.loading": "오케스트레이션 설정을 불러오는 중이에요",
 	"orchestration.roles.title": "역할별 모델",

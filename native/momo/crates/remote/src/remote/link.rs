@@ -322,8 +322,8 @@ pub enum Command {
     HostTab(TabCommand),
 }
 
-/// Reads a delivered frame (its `t`, its JSON) before main; true when the core took it.
-pub type Router = std::sync::Arc<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
+/// Reads a delivered frame (its `t`, its JSON) before main; true when the core took it. A host router may project the params of a request it forwards.
+pub type Router = std::sync::Arc<dyn Fn(&str, &mut Vec<u8>) -> bool + Send + Sync>;
 
 /// A link's handle and the queue its task will read.
 pub fn channel() -> (Link, mpsc::UnboundedReceiver<Command>) {
@@ -560,7 +560,7 @@ impl Task {
                 },
                 None => payload,
             };
-            let json = match self.reader.incoming.json(&body, secure) {
+            let mut json = match self.reader.incoming.json(&body, secure) {
                 Ok(json) => json.into_owned(),
                 Err(_) => return Some(Reason::Protocol),
             };
@@ -595,7 +595,7 @@ impl Task {
                 kind if self
                     .router
                     .as_ref()
-                    .is_some_and(|router| router(kind, &json)) => {}
+                    .is_some_and(|router| router(kind, &mut json)) => {}
                 _ => self.events.send_bin(
                     "remote.message",
                     &LinkRef {

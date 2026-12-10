@@ -4,7 +4,8 @@
 //! `ssh -G`, `ssh-keygen` and `ssh-add` through the shared runner (`crate::run`).
 //!
 //! The core reads and saves `<userData>/ssh-forwards.json` (`store`). Main keeps the live forwards and their retry
-//! and grace clocks (`src/main/ssh/service.ts`). Each run carries `How`: the three programs, the whole environment,
+//! and grace clocks (`src/main/ssh/service.ts`); what they change reaches every desktop window through the core
+//! (`ssh.toolsBroadcast`, was main's window loop in `src/main/ssh/ipc.ts`). Each run carries `How`: the three programs, the whole environment,
 //! the home folder, its own ssh folder, and how long a short run may take.
 //!
 //! A forward or a watch is named by main (`service`, `run`). Its request answers once the ssh started; from then on
@@ -89,6 +90,34 @@ pub fn register(registry: &mut Registry) {
         }
         Reply::json(&Done {})
     });
+    // Pushed in the read loop, as each line comes: main's state and prompt changes reach the windows in its order.
+    registry.add("ssh.toolsBroadcast", |call| {
+        let told = params(&call)
+            .map(tools_broadcast)
+            .and_then(|()| Reply::json(&Done {}));
+        Box::pin(async move { told })
+    });
+}
+
+/// `SSH_TOOLS_STATE` and `SSH_TOOLS_PROMPT` (`src/shared/ssh-tools.ts`).
+const SSH_TOOLS_STATE: &str = "ssh-tools:state";
+const SSH_TOOLS_PROMPT: &str = "ssh-tools:prompt";
+
+/// What main's `SshTools` tells every window: its whole state, or a question that now waits.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
+enum ToolsBroadcast {
+    State(serde_json::Value),
+    Prompt(serde_json::Value),
+}
+
+/// Every desktop window hears it (`pages.broadcast`); with no shell connected, a page reads the state when it asks.
+fn tools_broadcast(told: ToolsBroadcast) {
+    let (channel, data) = match told {
+        ToolsBroadcast::State(data) => (SSH_TOOLS_STATE, data),
+        ToolsBroadcast::Prompt(data) => (SSH_TOOLS_PROMPT, data),
+    };
+    crate::ipc::pages::broadcast(channel, data);
 }
 
 #[derive(Deserialize)]
@@ -840,6 +869,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("momo-core-ssh-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn tools_broadcasts_go_to_every_window_on_their_channel_and_refuse_other_kinds() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (events, _keep, mut frames) = Events::capture();
+        crate::ipc::pages::attach(events);
+        for (told, channel) in [
+            (
+                json!({"kind": "state", "data": {"forwards": []}}),
+                SSH_TOOLS_STATE,
+            ),
+            (
+                json!({"kind": "prompt", "data": {"id": "p1"}}),
+                SSH_TOOLS_PROMPT,
+            ),
+        ] {
+            tools_broadcast(serde_json::from_value(told.clone()).unwrap());
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["event"], "pages.broadcast");
+            assert_eq!(
+                parsed["data"],
+                json!({"channel": channel, "data": told["data"]})
+            );
+        }
+        for refused in [json!({"kind": "agent", "data": {}}), json!({"data": {}})] {
+            assert!(serde_json::from_value::<ToolsBroadcast>(refused).is_err());
+        }
     }
 
     #[test]

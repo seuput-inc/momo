@@ -501,7 +501,8 @@ impl Service {
         Ok(staged.to_string_lossy().into_owned())
     }
 
-    /// `ai-memory <args>` under main's runner; `env` over main's environment.
+    /// `ai-memory <args>` under the setup supervisor main starts (an isolated one outlives the app and must hold no
+    /// handle of it); `env` over main's environment. Main answers how the supervisor ended (`ran_of`).
     async fn run(
         &self,
         bin: &str,
@@ -525,21 +526,7 @@ impl Service {
             }
             answered => answered?,
         };
-        if let Some(spawn) = answered.get("spawn") {
-            let detail = spawn.as_str().unwrap_or(bin);
-            return Err(Failure::step(format!(
-                "ai-memory could not start: {detail}"
-            )));
-        }
-        Ok(Ran {
-            ok: answered.get("ok") == Some(&Value::Bool(true)),
-            cancelled: answered.get("cancelled") == Some(&Value::Bool(true)),
-            output: answered
-                .get("output")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-        })
+        ran_of(&answered, bin)
     }
 
     /// Only Momo's own build serves: `setup` repoints a unit that already runs Momo's, so a unit running
@@ -1039,3 +1026,39 @@ impl Service {
         }
     }
 }
+
+/// What main's run of the supervisor came to (`#run` of `src/main/ai-memory/service.ts`), was `SetupRunner`'s outcome:
+/// `{error}` when the supervisor did not start, else `{code, output, cancelled}`. A cancel is never a failure; exit
+/// 127 is the supervisor's (or a shell's) "could not start the command", told by the output's last line.
+pub(super) fn ran_of(answered: &Value, bin: &str) -> Result<Ran, Failure> {
+    let output = answered
+        .get("output")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let could_not_start =
+        |detail: &str| Failure::step(format!("ai-memory could not start: {detail}"));
+    if answered.get("cancelled") == Some(&Value::Bool(true)) {
+        return Ok(Ran {
+            ok: false,
+            cancelled: true,
+            output: output.to_owned(),
+        });
+    }
+    if let Some(error) = answered.get("error") {
+        return Err(could_not_start(error.as_str().unwrap_or(bin)));
+    }
+    let code = answered.get("code").and_then(Value::as_i64);
+    if code == Some(NOT_STARTED) {
+        return Err(could_not_start(
+            &text::last_line(output).unwrap_or_else(|| bin.to_owned()),
+        ));
+    }
+    Ok(Ran {
+        ok: code == Some(0),
+        cancelled: false,
+        output: output.to_owned(),
+    })
+}
+
+/// The supervisor's exit status when it could not start the command, as a shell's.
+const NOT_STARTED: i64 = 127;

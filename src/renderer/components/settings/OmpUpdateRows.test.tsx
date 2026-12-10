@@ -1,8 +1,7 @@
 /**
- * Settings › Updates & about › This computer › omp updates: the one "Keep tools up to date" switch is on by
- * default (state's `enabled`) and writes the `toolsAutoUpdate` pref, "Update now"
- * asks main and is off while an update runs, the status line says what main
- * learned from npm, and a failed attempt keeps its reason and the retry note.
+ * Settings › Updates & about › This computer › omp's machine-setup row: "Update now" asks main and is off while an
+ * update runs, the status line says what main learned from npm, and a failed attempt keeps its reason and the retry
+ * note. The "Keep tools up to date" switch and omp's own line are CLI tools' (`CliToolsSection.test.tsx`).
  */
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -12,7 +11,7 @@ import type { OmpUpdateState } from "../../../shared/omp-update";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { ko } from "../../locales/ko";
 import { useOmpUpdateStore } from "../../stores/omp-update";
-import { OmpUpdateNowButton, OmpUpdateRows, OmpUpdateStatus } from "./OmpUpdateRows";
+import { OmpStockAutoTakenNote, OmpUpdateNowButton, OmpUpdateStatus } from "./OmpUpdateRows";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -59,19 +58,18 @@ const api = {
 		};
 	}),
 };
-const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
-Object.assign(window as unknown as Record<string, unknown>, {
-	omp: { ompUpdate: api, prefs: { get: async () => undefined, set: prefsSet } },
-});
+Object.assign(window as unknown as Record<string, unknown>, { omp: { ompUpdate: api } });
 
 let root: Root | null = null;
 async function mount(state: OmpUpdateState): Promise<void> {
 	current.state = state;
+	// The store is read by whoever shows omp first (CLI tools' line on this page).
+	useOmpUpdateStore.getState().ensureLoaded();
 	root = createRoot(document.body as unknown as Element);
 	await act(async () =>
 		root?.render(
 			<I18nProvider>
-				<OmpUpdateRows />
+				<OmpStockAutoTakenNote />
 				<OmpUpdateNowButton />
 				<OmpUpdateStatus />
 			</I18nProvider>,
@@ -87,7 +85,6 @@ const push = (state: OmpUpdateState) =>
 	act(async () => {
 		listener?.(state);
 	});
-const toggle = () => document.body.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
 const nowButton = () => document.body.querySelector("[data-testid='omp-update-now']") as HTMLButtonElement;
 const status = () => document.body.querySelector("[data-testid='omp-update-status']")?.textContent;
 const testedNote = () => document.body.querySelector("[data-testid='omp-tested']")?.textContent;
@@ -97,22 +94,13 @@ afterEach(async () => {
 	root = null;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useOmpUpdateStore.getState().reset();
-	for (const fn of [...Object.values(api), prefsSet]) fn.mockClear();
+	for (const fn of Object.values(api)) fn.mockClear();
 });
 
 describe("OmpUpdateRows", () => {
-	it("shows one 'Keep tools up to date' switch on by default, says nothing while omp is current, and turns all three off", async () => {
+	it("says nothing while omp is current", async () => {
 		await mount(ompUpdateState());
-		expect(translate("toolsUpdate.auto")).toBe("Keep tools up to date");
-		expect(document.body.textContent).toContain(translate("toolsUpdate.auto"));
-		expect(document.body.querySelector("#setting-gui-ompAutoUpdate")).toBeNull();
-		expect(toggle().getAttribute("aria-checked")).toBe("true");
 		expect(status()).toBeUndefined();
-		await act(async () => toggle().click());
-		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false);
-		// Main pushes the new state after the pref change.
-		await push(ompUpdateState({ enabled: false }));
-		expect(toggle().getAttribute("aria-checked")).toBe("false");
 	});
 
 	it("asks main to update now, and offers it only while nothing runs", async () => {

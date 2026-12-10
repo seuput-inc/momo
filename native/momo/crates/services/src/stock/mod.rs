@@ -37,6 +37,8 @@
 
 mod install_stamp;
 mod lease;
+mod login_pty;
+mod mcp_refresh;
 pub mod pty_registry;
 mod scrollback;
 mod search;
@@ -78,6 +80,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const READ_BUFFER: usize = 64 * 1024;
 
 pub fn register(registry: &mut Registry) {
+    registry.add("stock.mcpHold", mcp_refresh::open);
+    login_pty::register(registry);
     shells::register(registry);
     scrollback::register(registry);
     registry.add("stock.request", enqueue);
@@ -342,10 +346,27 @@ fn place(call: &mut Call) -> Result<Placed, Fault> {
             "stock.request's params hold a line break",
         ));
     }
+    place_request(
+        &call.events,
+        host,
+        method,
+        Duration::from_millis(timeout_ms),
+        tuning,
+        call.bin.take(),
+    )
+}
+
+fn place_request(
+    events: &Events,
+    host: String,
+    method: String,
+    timeout: Duration,
+    tuning: Tuning,
+    bytes: Option<Vec<u8>>,
+) -> Result<Placed, Fault> {
     let worker = tuning.worker.unwrap_or_else(|| Worker::of(&method));
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let timeout = Duration::from_millis(timeout_ms);
-    let input = Input::new(id, &method, call.bin.take())?;
+    let input = Input::new(id, &method, bytes)?;
     let (reply, answer) = oneshot::channel();
     let inbox = {
         // Sent under the table's lock, so a stop that takes the lane out never leaves a request behind it.
@@ -353,17 +374,17 @@ fn place(call: &mut Call) -> Result<Placed, Fault> {
         let entry = lanes
             .entry((host.clone(), worker))
             .or_insert_with(|| Entry {
-                inbox: Lane::start(host, worker, call.events.clone()),
-                events: call.events.clone(),
+                inbox: Lane::start(host, worker, events.clone()),
+                events: events.clone(),
             });
-        entry.events = call.events.clone();
+        entry.events = events.clone();
         let _ = entry.inbox.send(Msg::Request {
             id,
             input,
             method,
             timeout,
             tuning,
-            events: call.events.clone(),
+            events: events.clone(),
             reply,
         });
         entry.inbox.clone()
@@ -479,6 +500,7 @@ fn launched(call: &Call) -> Result<Reply, Fault> {
 
 async fn stop(call: Call) -> Result<Reply, Fault> {
     let StopParams { host } = call.params()?;
+    login_pty::forget(|pty_host, _| pty_host == host);
     end_lanes(|(lane_host, _), _| *lane_host == host, STOP_WAIT).await;
     Reply::json(&Done {})
 }
@@ -486,6 +508,7 @@ async fn stop(call: Call) -> Result<Reply, Fault> {
 /// Ends every lane whose last request came over the output `events` writes to (or over one that is gone): the
 /// connection ended, and what waited on its workers has nobody to answer.
 pub async fn close_all(events: &Events) {
+    login_pty::forget(|_, owner| !owner.reaches_another(events));
     end_lanes(|_, entry| !entry.events.reaches_another(events), CLOSE_WAIT).await;
 }
 
@@ -1110,6 +1133,25 @@ impl Drop for Withdraw {
     }
 }
 
+/// Reserves the request in its worker lane before another command can pass it.
+fn place_json(
+    events: &Events,
+    host: &str,
+    method: &str,
+    params: &serde_json::Value,
+    timeout: Duration,
+) -> Result<Placed, Fault> {
+    let bytes = serde_json::to_vec(params).map_err(Fault::internal)?;
+    place_request(
+        events,
+        host.to_owned(),
+        method.to_owned(),
+        timeout,
+        Tuning::default(),
+        Some(bytes),
+    )
+}
+
 /// One request to a worker of `host`, made from inside the core (`stock.request`'s lane machinery, the same lanes and
 /// the same messages): `params` is the request's JSON, the answer the worker's result (`null` for none). A worker is
 /// started, if none runs, by asking main through `events` as for any request. It fails at `timeout` with
@@ -1121,33 +1163,9 @@ pub async fn request_in_process(
     params: &serde_json::Value,
     timeout: Duration,
 ) -> Result<serde_json::Value, Fault> {
-    // `Value`'s compact JSON never holds a raw line break, which a worker would read as two requests.
-    let text = serde_json::to_vec(params).map_err(Fault::internal)?;
-    let worker = Worker::of(method);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let input = Input::new(id, method, Some(text))?;
-    let (reply, answer) = oneshot::channel();
-    let inbox = {
-        // Sent under the table's lock, so a stop that takes the lane out never leaves a request behind it.
-        let mut lanes = LANES.relock();
-        let entry = lanes
-            .entry((host.to_owned(), worker))
-            .or_insert_with(|| Entry {
-                inbox: Lane::start(host.to_owned(), worker, events.clone()),
-                events: events.clone(),
-            });
-        entry.events = events.clone();
-        let _ = entry.inbox.send(Msg::Request {
-            id,
-            input,
-            method: method.to_owned(),
-            timeout,
-            tuning: Tuning::default(),
-            events: events.clone(),
-            reply,
-        });
-        entry.inbox.clone()
-    };
+    let Placed {
+        id, inbox, answer, ..
+    } = place_json(events, host, method, params, timeout)?;
     let mut withdraw = Withdraw {
         inbox,
         id,

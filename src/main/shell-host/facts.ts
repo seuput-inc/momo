@@ -48,6 +48,7 @@ export const PATH_NAMES = [
 export type PathName = (typeof PATH_NAMES)[number];
 
 export interface HostFacts {
+	ompAgentDir: string;
 	paths: Record<PathName, string>;
 	legacyUserDataMigration?: string;
 	exe: string;
@@ -62,7 +63,10 @@ export interface HostFacts {
 	displays: DisplayFact[];
 	primaryDisplayId: number;
 	system: { onBattery: boolean; online: boolean };
-	versions: { chrome: string; cef: string; shell: string };
+	/** The shell's version and its name as the diagnostics show it (`engine`: `momo-shell 0.1.0`). */
+	versions: { shell: string; engine: string };
+	/** The kernel release and the OS marketing version (macOS 15.5.0 for Darwin 24.5.0; Windows 10.0.22631). */
+	os: { release: string; version: string };
 	safeStorage: SafeStorageFact;
 	/** The page channels the shell serves itself (`crates/tauri-shell/src/ipc_router.json`). */
 	nativeIpc: Array<{ channel: string; dir: "invoke" | "send" }>;

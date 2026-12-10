@@ -529,67 +529,68 @@ impl Ctx {
         Ok(if slept == true { Ok(()) } else { Err("gone") })
     }
 
-    /// `settleFacts`: what the settle diagnostic logs: stock's own settle predicate inputs and main's run flags.
+    /// `settleFacts`: what the settle diagnostic and the turn-wait line log ([`Ctx::settle_facts_of`]).
     pub(super) async fn settle_facts(&self, token: u64, tab: &str) -> R<()> {
-        if !self.with(|pool| pool.has(tab)) {
-            self.settle_ok(token, json!({"gone": true}));
-            return Ok(());
-        }
         let ctx = self.clone();
         let tab = tab.to_string();
         super::spawn(async move {
-            let response = ctx
-                .out
-                .ask_later(
-                    "rpc",
-                    &json!({"tab": tab, "command": {"type": "get_state"}}),
-                )
-                .await;
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    ctx.settle_err(token, Some(&error.code), &error.message);
-                    return;
-                }
-            };
-            let data = response.get("data").cloned().unwrap_or(Value::Null);
-            let count = |key: &str| data["queuedMessages"][key].as_array().map_or(0, Vec::len);
-            let mut stock = Map::new();
-            for key in [
-                "isSettled",
-                "isStreaming",
-                "isCompacting",
-                "queuedMessageCount",
-                "hasPendingAsyncWork",
-            ] {
-                if let Some(value) = data.get(key) {
-                    stock.insert(key.into(), value.clone());
-                }
+            match ctx.settle_facts_of(&tab).await {
+                Ok(facts) => ctx.settle_ok(token, facts),
+                Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
             }
-            stock.insert(
-                "queued".into(),
-                json!({"steering": count("steering"), "followUp": count("followUp")}),
-            );
-            if let Some(value) = data.get("messageCount") {
-                stock.insert("messageCount".into(), value.clone());
-            }
-            let facts = ctx.with(|pool| {
-                let entry = pool.entry(&tab)?;
-                let mut facts = Map::new();
-                facts.insert("stock".into(), Value::Object(stock));
-                facts.insert("run".into(), entry.tracking.run.to_value());
-                facts.insert("status".into(), Value::from(entry.status.clone()));
-                if let Some(reason) = entry
-                    .tracking
-                    .last_outcome()
-                    .and_then(|last| last.get("stopReason"))
-                {
-                    facts.insert("lastRun".into(), reason.clone());
-                }
-                Some(Value::Object(facts))
-            });
-            ctx.settle_ok(token, facts.unwrap_or_else(|| json!({"gone": true})));
         });
         Ok(())
+    }
+
+    /// Stock's own settle predicate inputs (`get_state`) and the pool's run flags for the tab; `{gone: true}` for a tab
+    /// the pool no longer holds. A failed `get_state` is the error.
+    pub(super) async fn settle_facts_of(&self, tab: &str) -> R<Value> {
+        if !self.with(|pool| pool.has(tab)) {
+            return Ok(json!({"gone": true}));
+        }
+        let response = self
+            .out
+            .ask_later(
+                "rpc",
+                &json!({"tab": tab, "command": {"type": "get_state"}}),
+            )
+            .await?;
+        let data = response.get("data").cloned().unwrap_or(Value::Null);
+        let count = |key: &str| data["queuedMessages"][key].as_array().map_or(0, Vec::len);
+        let mut stock = Map::new();
+        for key in [
+            "isSettled",
+            "isStreaming",
+            "isCompacting",
+            "queuedMessageCount",
+            "hasPendingAsyncWork",
+        ] {
+            if let Some(value) = data.get(key) {
+                stock.insert(key.into(), value.clone());
+            }
+        }
+        stock.insert(
+            "queued".into(),
+            json!({"steering": count("steering"), "followUp": count("followUp")}),
+        );
+        if let Some(value) = data.get("messageCount") {
+            stock.insert("messageCount".into(), value.clone());
+        }
+        let facts = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            let mut facts = Map::new();
+            facts.insert("stock".into(), Value::Object(stock));
+            facts.insert("run".into(), entry.tracking.run.to_value());
+            facts.insert("status".into(), Value::from(entry.status.clone()));
+            if let Some(reason) = entry
+                .tracking
+                .last_outcome()
+                .and_then(|last| last.get("stopReason"))
+            {
+                facts.insert("lastRun".into(), reason.clone());
+            }
+            Some(Value::Object(facts))
+        });
+        Ok(facts.unwrap_or_else(|| json!({"gone": true})))
     }
 }
