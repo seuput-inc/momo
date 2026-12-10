@@ -2687,7 +2687,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 				"Momo asks for ranked lines with its own skip token, the helper's decisions run without omp, and the computer-use prompt serves another engine.",
 		},
 		summary:
-			"Copies of stock's composer-prediction-controller reply normalizer, the helper's exact-version regex and provider ids, and the computer-use safety prompt.",
+			"Copies of stock's composer-prediction-controller reply normalizer, the extensions worker's skill provider ids, and the computer-use safety prompt.",
 		files: [
 			"resources/gui-bridge/modes/next-prompt-core.ts",
 			"resources/gui-bridge/stock-helper/extension-specs.ts",
