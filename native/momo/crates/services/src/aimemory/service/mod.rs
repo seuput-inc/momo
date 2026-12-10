@@ -13,9 +13,10 @@
 //! Main opens one service (`aimemory.service.open`, named by main) and is its typed client
 //! (`src/main/ai-memory/service.ts`). What only main has the core asks for with the event `aimemory.service.ask`
 //! `{service, ask, what, …}`, answered by the request `aimemory.service.answer` `{ask, value}` or `{ask, error}`:
-//! - `run` `{bin, args, env, isolated}` → `{ok, cancelled, output}` or `{spawn}`: an `ai-memory` command under main's
-//!   `SetupRunner` and the setup supervisor (`setup --yes` isolated: the service host outlives the app and must hold
-//!   no handle of it); `aimemory.service.cancel` `{ask}` stops it.
+//! - `run` `{bin, args, env, isolated}` → `{code, output, cancelled}` or `{error, output, cancelled}`: an `ai-memory`
+//!   command under the setup supervisor main starts (`setup --yes` isolated: the service host outlives the app and
+//!   must hold no handle of it), told back as it ended; `pass::ran_of` decides what that came to.
+//!   `aimemory.service.cancel` `{ask}` stops it.
 //! - `agentDir`, `terminalPref`, `persistTerminal {enabled}`, `bunPresent`, `beforeStart`, `spawnEnv`,
 //!   `disabledLists {files}` (each config's `disabledExtensions`, read with main's YAML reader), and the test seams
 //!   `codeRequirement {file}` and `unit {op}`.

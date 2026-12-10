@@ -50,6 +50,7 @@ function sourceFiles(): Map<string, string> {
 	for (const file of [
 		"native/momo/rust-toolchain.toml",
 		"native/momo/crates/core/src/owner.rs",
+		"native/momo/crates/base/src/fs/path.rs",
 		"native/momo/crates/core/src/ipc/channels.json",
 		"native/momo/Cargo.toml",
 		"native/momo/.cargo/config.toml",

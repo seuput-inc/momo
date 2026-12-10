@@ -78,6 +78,7 @@ import {
 	type RpcWorktreeCreateResult,
 	type TextContent,
 } from "../../shared/rpc-types";
+import type { ScheduleCreated, SchedulesState } from "../../shared/schedules";
 import type { SessionSummary, VersionedSummaries } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import { agentDir } from "../agent-paths";
@@ -89,13 +90,7 @@ import { createWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktr
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
 import { parseNativeSessionOwner, type VerifiedNativeSessionOwner } from "../native-session-delete";
 import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
-import {
-	GIT_METHODS,
-	GIT_REQUEST_TIMEOUT_MS,
-	ScheduleCreatedSchema,
-	SchedulesStateSchema,
-	WorktreeCreateReply,
-} from "../remote/app-protocol";
+import { GIT_METHODS, GIT_REQUEST_TIMEOUT_MS, WorktreeCreateReply } from "../remote/app-protocol";
 import { uploadToHost } from "../remote/host-upload";
 import { ItemArtifactPart, type PeerItemAsk } from "../remote/item-work";
 import type { RunProcess, ScheduleService, ThreadWake } from "../schedules";
@@ -2052,14 +2047,8 @@ export class AgentControlRuntime {
 					const remote = deps.remote;
 					if (!remote) return null;
 					return {
-						command: async request =>
-							SchedulesStateSchema.parse(
-								await remote.request<unknown>(device, "host.schedules.command", { request }),
-							),
-						create: async draft =>
-							ScheduleCreatedSchema.parse(
-								await remote.request<unknown>(device, "host.schedules.create", { draft }),
-							),
+						command: request => remote.request<SchedulesState>(device, "host.schedules.command", { request }),
+						create: draft => remote.request<ScheduleCreated>(device, "host.schedules.create", { draft }),
 					} satisfies SchedulesHost;
 				}
 				const service = deps.schedules?.();

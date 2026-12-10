@@ -54,9 +54,9 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 			configurable: true,
 			writable: true,
 		});
-		Object.defineProperty(process.versions, "chrome", { value: facts.versions.chrome, configurable: true });
 		Object.defineProperty(process.versions, "shell", { value: facts.versions.shell, configurable: true });
-		Object.defineProperty(process.versions, "cef", { value: facts.versions.cef, configurable: true });
+		// Electron's own call, answered from the shell's facts (Node has none).
+		Object.defineProperty(process, "getSystemVersion", { value: () => facts.os.version, configurable: true });
 	}
 
 	const initState: InitState = { schemes: [] };
@@ -134,7 +134,7 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 			createFromPath: NativeImage.createFromPath,
 			createFromDataURL: NativeImage.createFromDataURL,
 		},
-		safeStorage: createSafeStorage(facts.safeStorage, {
+		safeStorage: createSafeStorage(facts.exe, facts.safeStorage, {
 			warn: message => host.warn(message),
 			fetchKey: keychainFetcher(facts.exe, facts.paths.userData),
 		}),

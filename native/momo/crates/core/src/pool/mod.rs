@@ -14,7 +14,7 @@
 //!   and `settle` (the end of a method that was `async`).
 //! - Questions the core asks (the collaborator answers at once, `ask`): `blocked`, `spawn`, `acquired`,
 //!   `facts`, `window`, `start`, `restart`, `sleep`, `adoptCwd`, `sideChannel`, `endViews`, `dispose`, `disposeSidecars`,
-//!   `announce`, `decide`, `selfDevice`, `snowflake`, the hooks `onRunningChange`,
+//!   `announce`, `decide`, `selfDevice`, the hooks `onRunningChange`,
 //!   `onSessionFilesChanged` and `onWindowTabsChanged`; and, for what main answers with a promise (`ask_later`):
 //!   `rpc`, `sideChannelLater` and `exiting`.
 
@@ -149,6 +149,8 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
             .as_str()
             .map(std::path::Path::new)
             .map(crate::accounts::registry_for_dir),
+        #[cfg(test)]
+        test_tab_ids: (opts["testTabIds"] == true).then_some(0),
         ..Pool::default()
     };
     let ctx = Ctx {

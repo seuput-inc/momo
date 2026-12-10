@@ -338,6 +338,21 @@ pub struct Orphan {
     modified_at: u64,
 }
 
+impl Orphan {
+    pub(super) fn untouched(path: String, repo: String, branch: String) -> Self {
+        Self {
+            path,
+            repo,
+            branch: Some(branch),
+            state: State::Untouched,
+            squashed: false,
+            commits_ahead: 0,
+            dirty_files: 0,
+            modified_at: crate::clock::wall_ms(),
+        }
+    }
+}
+
 async fn inspect_one(git: &Git, primary: &str, candidate: &Candidate) -> Result<Orphan, Fault> {
     let branch = candidate.branch.as_deref();
     // Joined to the end, not `try_join!`: a failing `log` must not drop the landing check while its `merge-tree`

@@ -9,9 +9,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { agentDir } from "../agent-paths";
 import { coreGit, coreHeld } from "../local/git/exec";
-import { isInside } from "../local/git/parse";
 import { stepStalled } from "../serial-chain";
-import { realFolder } from "../worktree-removals";
+import { isInside, realFolder } from "../worktree-removals";
 
 export type RegenerableReason =
 	| "cachedir-tag"
