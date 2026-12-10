@@ -43,6 +43,7 @@ import { pushTabExtensionUiRequest, useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
+import { preloadDictationViews } from "./ComposerUnderField";
 import { InputArea } from "./InputArea";
 import * as imageUtils from "./input-area-utils";
 import { clearMentionFiles } from "./input-area-utils";
@@ -1854,7 +1855,12 @@ describe("InputArea dictation", () => {
 	let transcribeAudio: Mock;
 	let mic: FakeMic;
 
-	beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+	// The bar and the failure notice load at the app's first idle moment, long before a take; load them before
+	// each test (instant once cached) so a take draws them in the same render, as it does in the app.
+	beforeEach(async () => {
+		await preloadDictationViews();
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+	});
 
 	async function mountWithMic(): Promise<void> {
 		mic = installFakeMic();
