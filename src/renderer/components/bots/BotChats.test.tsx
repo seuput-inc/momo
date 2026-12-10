@@ -134,7 +134,9 @@ describe("BotChats delete guard", () => {
 			);
 		});
 		const home = document.querySelector('[data-bot-chat="home"]');
-		expect(home?.querySelector("[data-list-row-title]")?.textContent).toBe(translate("bots.chats.home"));
+		expect(home?.querySelector("[data-list-row-title]")?.textContent).toBe(
+			translate("bots.chats.homeOf", { name: "Ada" }),
+		);
 		expect(home?.querySelector("[aria-haspopup=menu]")).toBeNull();
 		const sideRow = [...globalThis.document.querySelectorAll(".omp-list-row")].find(row =>
 			row.textContent?.includes("Side chat"),
@@ -203,4 +205,138 @@ it("keeps Home available when the bot has no indexed messages yet", async () => 
 	} finally {
 		open.mockRestore();
 	}
+});
+
+it("New chat on a bot with a Home keeps that Home and lists the new chat under it", async () => {
+	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockImplementation(async () => {
+		// The core adds the new chat beside the Home: `home` stays, the chat joins `sessions`, a tab holds it.
+		useTabsStore.setState(state => ({
+			tabs: [
+				...state.tabs,
+				{
+					id: "t-new",
+					cwd: "/bots/ada",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/new.jsonl",
+					unreadDone: false,
+				} satisfies SessionTab,
+			],
+		}));
+		sessionListFeed("global").store.setState({
+			sessions: [
+				...sessions,
+				{
+					...sessions[1]!,
+					id: "new",
+					path: "/s/new.jsonl",
+					title: "",
+					firstMessage: "",
+					messageCount: 0,
+					modified: "2026-11-22T00:00:00Z",
+				},
+			],
+		});
+		return "t-new";
+	});
+	const withNew = { ...bot, sessions: [...bot.sessions, "/s/new.jsonl"] };
+	try {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const button = document.querySelector("[data-bot-new-chat]");
+		await act(async () => button?.dispatchEvent(new Event("click", { bubbles: true })));
+		expect(open).toHaveBeenCalledWith({ cwd: bot.folder, localBot: bot.id, botHome: { id: bot.id, rotate: true } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={withNew} />
+				</I18nProvider>,
+			),
+		);
+		const rows = [...document.querySelectorAll("[data-bot-chat]")];
+		expect(rows[0]?.getAttribute("data-bot-chat")).toBe("home");
+		expect(rows[0]?.querySelector("[data-list-row-title]")?.textContent).toBe(
+			translate("bots.chats.homeOf", { name: "Ada" }),
+		);
+		const titles = rows.slice(1).map(row => row.querySelector("[data-list-row-title]")?.textContent);
+		expect(titles).toEqual([translate("bots.chats.untitled"), "Side chat"]);
+	} finally {
+		open.mockRestore();
+	}
+});
+
+it("Set as home chat makes a chat the bot lists its Home, and the former Home lists as one of its chats", async () => {
+	const { useBotsStore } = await import("../../stores/bots");
+	const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+	try {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const sideRow = [...document.querySelectorAll(".omp-list-row")].find(row =>
+			row.textContent?.includes("Side chat"),
+		);
+		const menuBtn = sideRow?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']") ?? null;
+		await act(async () => {
+			reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
+				menuBtn,
+			).onClick({
+				currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect },
+			});
+		});
+		const setHome = [...document.querySelectorAll<HTMLButtonElement>("[role='menu'] button")].find(btn =>
+			btn.textContent?.includes(translate("bots.chats.setHome")),
+		);
+		expect(setHome).toBeDefined();
+		await act(async () => {
+			reactProps<{ onClick: (event: { altKey: boolean }) => void }>(setHome!).onClick({ altKey: false });
+		});
+		expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, home: "/s/side.jsonl" });
+
+		// The host answers with the side chat as Home: it heads the list as the bot's home chat.
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={{ ...bot, home: "/s/side.jsonl" }} />
+				</I18nProvider>,
+			),
+		);
+		const rows = [...document.querySelectorAll("[data-bot-chat]")];
+		expect(rows[0]?.getAttribute("data-bot-chat")).toBe("home");
+		expect(rows[0]?.querySelector("[data-list-row-title]")?.textContent).toBe(
+			translate("bots.chats.homeOf", { name: "Ada" }),
+		);
+		expect(rows.slice(1).map(row => row.querySelector("[data-list-row-title]")?.textContent)).toEqual(["Home"]);
+	} finally {
+		command.mockRestore();
+	}
+});
+
+it("offers Set as home chat only on a chat the bot lists", async () => {
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotChats bot={{ ...bot, sessions: ["/s/home.jsonl"] }} />
+			</I18nProvider>,
+		),
+	);
+	const sideRow = [...document.querySelectorAll(".omp-list-row")].find(row => row.textContent?.includes("Side chat"));
+	const menuBtn = sideRow?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']") ?? null;
+	await act(async () => {
+		reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
+			menuBtn,
+		).onClick({
+			currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect },
+		});
+	});
+	const labels = [...document.querySelectorAll("[role='menu'] button")].map(btn => btn.textContent);
+	expect(labels.some(label => label?.includes(translate("bots.chats.setHome")))).toBe(false);
 });

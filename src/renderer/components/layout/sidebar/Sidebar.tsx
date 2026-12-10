@@ -843,6 +843,10 @@ export function Sidebar({
 	// filtered out of it as well (Orca lists a bot's chats under the bot only).
 	const botRows = useMemo(() => botRowOwners(localBots), [localBots]);
 	const homeTitle = t("bots.chats.home");
+	const homeTitleOf = useCallback(
+		(path: string) => t("bots.chats.homeOf", { name: botRows.homeName(path) ?? "" }),
+		[botRows, t],
+	);
 	const workerOpeners = useMemo(() => {
 		const openers = new Map<string, string | undefined>();
 		for (const bot of localBots)
@@ -856,7 +860,8 @@ export function Sidebar({
 				const review = reviewOfPath.get(reviewKey(undefined, session.path));
 				return {
 					...session,
-					...(!session.device && botRows.isHome(session.path) && { title: homeTitle, autoTitle: undefined }),
+					...(!session.device &&
+						botRows.isHome(session.path) && { title: homeTitleOf(session.path), autoTitle: undefined }),
 					childProblem: review?.failed ? "failed" : reviewUnmerged(review) ? "unmerged" : session.childProblem,
 					openedBySession:
 						session.openedBySession ??
@@ -947,7 +952,7 @@ export function Sidebar({
 			reviewOfPath,
 			workerOpeners,
 			botRows,
-			homeTitle,
+			homeTitleOf,
 			ownerCatalog,
 			rowTabs,
 			hostedByKey,
@@ -2481,7 +2486,7 @@ export function Sidebar({
 		// The name the running omp reports (its summary) outranks the index's, which follows the journal later.
 		const homeChat = !session.device && botRows.isHome(session.path);
 		const shownParts = homeChat
-			? { title: homeTitle }
+			? { title: homeTitleOf(session.path) }
 			: sessionDisplayParts(
 					{
 						...session,
@@ -2986,7 +2991,7 @@ export function Sidebar({
 					const state = sessionRowState(session);
 					return {
 						path: session.path,
-						title: botRows.isHome(session.path) ? homeTitle : sessionDisplayTitle(session, ""),
+						title: botRows.isHome(session.path) ? homeTitleOf(session.path) : sessionDisplayTitle(session, ""),
 						modified: session.modified,
 						waiting: state.waitingLabel,
 						running: state.running,

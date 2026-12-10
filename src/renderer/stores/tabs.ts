@@ -757,10 +757,10 @@ export type TabRowOf = (tab: SessionTab) => TabRow | undefined;
 
 /**
  * The name a listed row gives an untitled tab, as the sidebar and the focused tab show it: "" when it gives none.
- * A bot's home chat is its bot's name in the tab strip: two bots' home chats open side by side stay told apart.
+ * A bot's home chat is `<bot name> Home chat` in the tab strip: two bots' home chats open side by side stay told apart.
  */
 function listedName(row: TabRow | undefined): string {
-	if (row?.homeName) return row.homeName;
+	if (row?.homeName) return translate("bots.chats.homeOf", { name: row.homeName });
 	if (!row?.title?.trim() && !row?.firstMessage?.trim()) return "";
 	return sessionDisplayTitle({ title: row.title, firstMessage: row.firstMessage ?? "" }, "");
 }

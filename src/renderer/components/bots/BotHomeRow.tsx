@@ -36,7 +36,7 @@ export function BotHomeRow({
 			secondary={secondary}
 			selected={selected}
 			size="sm"
-			title={<span className="font-semibold">{t("bots.chats.home")}</span>}
+			title={<span className="font-semibold">{t("bots.chats.homeOf", { name: bot.name })}</span>}
 			onClick={() => void openBotHome(bot).catch(() => {})}
 		/>
 	);

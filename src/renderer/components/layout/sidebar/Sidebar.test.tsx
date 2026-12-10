@@ -4694,7 +4694,9 @@ describe("Sidebar device sections", () => {
 				if (paired) await act(() => vi.dynamicImportSettled());
 				const rows = container.querySelector('[data-bot-chats="ada"]')!;
 				expect(rows.querySelectorAll('[data-bot-chat="home"]')).toHaveLength(1);
-				expect(rows.querySelector("[data-list-row-title]")?.textContent).toBe(translate("bots.chats.home"));
+				expect(rows.querySelector("[data-list-row-title]")?.textContent).toBe(
+					translate("bots.chats.homeOf", { name: "Ada" }),
+				);
 				expect(rows.textContent).toContain("Ada drifted chat");
 				const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("home");
 				try {
