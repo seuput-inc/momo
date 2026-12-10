@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -53,11 +52,7 @@ struct Captured {
 impl Hook {
     pub(super) fn run(self, events: mpsc::Sender<Event>, received: mpsc::Receiver<Event>) -> i32 {
         // Main starts the clock before spawning the supervisor. Use a monotonic clock after this handoff.
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let remaining = Duration::from_millis(self.deadline_ms).saturating_sub(now);
-        let deadline = Instant::now() + remaining.min(Duration::from_millis(i32::MAX as u64));
+        let deadline = super::deadline(self.deadline_ms);
         let name = match self.kind {
             Kind::Setup => "setup",
             Kind::PreMerge => "pre-merge",
@@ -69,14 +64,14 @@ impl Hook {
         let (code, timed_out, output) = match self.start(name) {
             Ok(capture) => {
                 let drain = thread::spawn(move || output.drain(capture.reader));
-                let (code, timed_out) = wait(capture.held, events, received, Some(deadline));
+                let end = wait(capture.held, events, received, Some(deadline), 0);
                 // A service that left the POSIX process group can still hold a writer. Drain queued bytes,
                 // but do not let that descriptor hold the supervisor or the repository lock open.
                 #[cfg(unix)]
                 let _ = capture.writer.shutdown(std::net::Shutdown::Write);
                 (
-                    code,
-                    timed_out,
+                    end.supervisor_code(),
+                    end.timed_out,
                     drain.join().expect("hook output reader panicked"),
                 )
             }
