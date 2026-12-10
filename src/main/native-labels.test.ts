@@ -1,12 +1,10 @@
 /**
- * Native labels (the app menu, the text-field context menu, the tray) follow
+ * Native labels (the app menu, the tray) follow
  * the UI language and call each place by the name the window uses for it:
  * Electron's role items default to English whatever the language, and a menu
  * item that opens a page under another name reads as a different feature.
  * The shell's app menu and tray read their words from `native_labels.json`.
  */
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import NATIVE_LABELS from "../../native/momo/crates/tauri-shell/src/native_labels.json";
 import { en } from "../renderer/locales/en";
@@ -22,11 +20,6 @@ const sameName = (native: string, renderer: string) =>
 	native.replace(/…$/, "").toLowerCase() === renderer.replace(/…$/, "").toLowerCase();
 
 describe("native menu roles", () => {
-	it("labels every role item of the text-field context menu", () => {
-		const source = fs.readFileSync(path.join(__dirname, "editable-context-menu.ts"), "utf8");
-		expect(source.match(/\{\s*role: "\w+"(?: as const)?\s*\}/g) ?? []).toEqual([]);
-	});
-
 	it("keeps Electron's English role names in English", () => {
 		const electronNames: Record<string, string> = {
 			"menu.undo": "Undo",
