@@ -386,6 +386,14 @@ The system-permission calls main makes on macOS (`systemPreferences.isTrustedAcc
 `system.mediaAccessStatus {mediaType}` → `{status}`; both Node → shell, answered `{trusted: false}` /
 `{status: "not-determined"}` off macOS.
 
+The computer-use and device grants Settings shows are the shell's own (`tauri-shell/src/mac_permissions.rs`; it was
+main's `mac-permissions.ts`): `macPermissions.status {agentDesktop}` → the `MacPermissionStatus` object,
+`macPermissions.request {permission, paneOnly?, agentDesktop}` → the status after the ask and the System Settings pane,
+`macPermissions.askMissing {agentDesktop}` → `{asked}`, the launch's and each window focus's automatic pass (one
+missing, never-asked grant at a time; pref `macPermissionsRequested`, read from `<userData>/prefs.json` and written
+through the core's `prefs.update`). `agentDesktop` is the executable sessions run, or null. Off macOS the status is
+null and nothing is asked.
+
 `system.watchFolderPrompts {}` → `{}` starts reading the system log for the folder dialogs macOS shows on Momo's
 account (Tauri shell, macOS only: `folder_prompts.rs`); each is the event `system.folderPrompt {service, responsible}`,
 which the shell handles itself (`native_sink.rs`, never sent to Node): the first shows the one Full Disk Access notice,

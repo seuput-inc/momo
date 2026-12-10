@@ -3,11 +3,9 @@
  * App lifecycle: ready → window, sidecar, session index, IPC, tray, menu, the shell's window commands, updater.
  */
 
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import {
 	app,
 	BrowserWindow,
@@ -191,7 +189,6 @@ import {
 } from "./local/settings";
 import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
-import { MacPermissions } from "./mac-permissions";
 import { LocalMachine } from "./machine-services";
 import { MachineState } from "./machine-state";
 import { MailAccounts } from "./mail-accounts";
@@ -264,14 +261,12 @@ import {
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
 import {
-	accessibilityTrusted,
 	defaultSessionCachePath,
 	desktopAway,
-	nativeMacPermission,
 	onDesktopAwayChange,
 	prefersReducedMotion,
 	safeStorageUnavailableReason,
-	screenRecordingGranted,
+	macPermissions as shellMacPermissions,
 	updateHost,
 } from "./shell-host/shell-calls";
 import { macBundlePath } from "./shell-host/update-bundle";
@@ -293,7 +288,6 @@ import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
-import { seedSpellchecker } from "./system-languages";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -919,8 +913,6 @@ const appStartup = app.whenReady().then(async () => {
 	windowManager = new WindowManager();
 	// Before any window exists: each one is created under the app's theme, not the OS's (window-chrome.ts).
 	nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
-	// The windows' spellchecker follows the system language, not the en-US the trimmed locales leave (system-languages.ts).
-	seedSpellchecker(session.defaultSession, app.getPreferredSystemLanguages(), process.platform);
 
 	// Tools setup installed into the managed dir (PortableGit, Node/gh archives)
 	// reach every process spawned from here on, sidecars included.
@@ -1700,18 +1692,11 @@ const appStartup = app.whenReady().then(async () => {
 	sidecarPool.summaries = sessionSummaries;
 	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
 	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Device permissions and a failed computer-use step keep the state and the button.
-	const macPermissions = new MacPermissions({
-		platform: process.platform,
-		prefs: prefsStore(),
-		// The copy sessions run (the bundled one, or a newer managed one): it runs under Momo either way.
-		agentDesktop: async () =>
-			(await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
-		run: async (executable, args) => (await promisify(execFile)(executable, [...args], { timeout: 30_000 })).stdout,
-		accessibilityTrusted: prompt => accessibilityTrusted(prompt),
-		screenGranted: () => screenRecordingGranted(),
-		nativePermission: nativeMacPermission,
-		openPane: url => shell.openExternal(url),
-	});
+	// The shell reads and asks them as the signed app; each call names the copy sessions run (the bundled one, or a
+	// newer managed one): it runs under Momo either way.
+	const macPermissions = shellMacPermissions(
+		async () => (await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
+	);
 	const hostServices = new LocalHostServices({
 		updateWorkChanged: updateHostFacts,
 		macPermissions,
