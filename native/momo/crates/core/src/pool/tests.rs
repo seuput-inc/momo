@@ -3506,24 +3506,6 @@ async fn a_lane_frames_go_to_its_windows_before_the_answer_and_main_reads_the_pr
     assert_eq!(told[2]["data"]["pooled"], true);
 }
 
-/// `pool.quitRisk` assesses as `assessQuitRisk` does (`src/main/quit-guard.test.ts`'s cases).
-#[test]
-fn the_quit_risk_counts_only_in_flight_tabs_and_the_windows_holding_them() {
-    use super::assess_quit_risk;
-    assert_eq!(
-        assess_quit_risk(&[(1, true), (1, false), (2, true), (3, false)]),
-        json!({"workingTabs": 2, "totalTabs": 4, "workingWindows": 2})
-    );
-    assert_eq!(
-        assess_quit_risk(&[(7, true), (7, true), (7, true)])["workingWindows"],
-        json!(1)
-    );
-    assert_eq!(
-        assess_quit_risk(&[]),
-        json!({"workingTabs": 0, "totalTabs": 0, "workingWindows": 0})
-    );
-}
-
 #[tokio::test]
 async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
     let mut main = Main::start(opts()).await;
