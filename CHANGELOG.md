@@ -11,6 +11,11 @@
 - **원격 탭 열기**: 다시 시도할 때 `port N is already open` 오류로 탭이 열리지 않던 문제를 고쳤습니다.
 - **워커 세션 정리**: 끝났거나 은퇴한 워커 세션의 저장 기록이 남아 쌓이던 문제를 고쳤습니다.
 - **입력창 실행 설정**: 실행/권한과 워크플로 버튼을 하나로 합쳤고, 오케스트레이션 역할별 모델 선택이 같은 왼쪽 선에서 시작하며, 실행 설정 팝오버와 휴대폰 시트의 머리 부분을 줄였습니다.
+- **리소스 모니터**는 macOS 활성 상태 보기와 같은 기준으로 메모리를 계산합니다. 시스템 메모리 사용량은 항상 Momo 사용량 이상이며, CPU 사용률은 기기 전체 기준 0~100%로 표시합니다. 1,000 MB부터는 1.0 GB로 표시하고, 팝오버가 열려 있는 동안 로컬·원격 기기 수치를 2초마다 갱신합니다.
+- **계정 사용량**은 같은 공급자에 계정이 여러 개면 한도를 모두 쓴 계정보다 실제 요청을 처리할 수 있는 활성 계정을 먼저 보여 줍니다.
+- **추천 프롬프트**에서 이미 요청했거나 진행 중이거나 끝난 작업을 제외합니다. 기본 봇은 복사할 답장 초안을 `text` 코드 블록에 담습니다.
+- **디스크 자동 관리**는 무거운 작업에 필요한 여유 공간을 5~6 GiB로 낮췄습니다. 여유 공간이 12 GiB 미만이면 사용하지 않는 작업 트리의 재생성 가능한 빌드 결과물을 자동 정리합니다.
+- **탭 닫기**와 창 레이아웃 조회가 겹칠 때 코어가 중단되던 문제를 고쳤습니다.
 - **기타**: macOS 테스트를 안정화했습니다.
 
 <!-- en -->
@@ -24,6 +29,11 @@ Context usage now shows the real numbers on every agent backend, Bot Home chats 
 - **Opening remote tabs**: A retry no longer fails to open the tab with `port N is already open`.
 - **Worker session cleanup**: Finished or retired worker sessions no longer leave their saved records piling up.
 - **Composer Run settings**: The Run/permissions and Workflow buttons are one button, every orchestration role's model starts on the same left edge, and the head of the Run settings popover and phone sheet is more compact.
+- **Resource monitor** memory figures on macOS now follow Activity Monitor. System memory usage is always at least as high as Momo’s, CPU usage is shown on a 0–100% scale for the whole machine, and 1,000 MB displays as 1.0 GB. Local and remote readings refresh every two seconds while the popover is open.
+- **Account usage** now shows the active account that can handle requests ahead of an account that has used its full allowance with the same provider.
+- **Prompt suggestions** skip work you already requested, started or finished. Default bots put copyable reply drafts in a `text` code block.
+- **Automatic disk care** lowers the free space required for heavy tasks to 5–6 GiB. When free space falls below 12 GiB, Momo clears rebuildable output from idle worktrees.
+- **Closing a tab** while Momo reads the window layout no longer crashes the core.
 - **Other**: macOS tests are steadier.
 
 ## [0.13.3] - 2026-12-10
