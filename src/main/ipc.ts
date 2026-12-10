@@ -205,7 +205,6 @@ import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
-import type { MacPermissions } from "./mac-permissions";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
 import type { MediaStreams } from "./media-stream";
@@ -259,6 +258,7 @@ import {
 	sessionTargets,
 } from "./session-targets";
 import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
+import type { MacPermissions } from "./shell-host/shell-calls";
 import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";

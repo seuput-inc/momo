@@ -4,6 +4,7 @@
  * What each one changed is in INVENTORY.md.
  */
 import * as electron from "electron";
+import type { MacPermission, MacPermissionStatus } from "../../shared/mac-permissions";
 import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from "../../shared/preview-profiles";
 import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./update-bundle";
 
@@ -51,9 +52,6 @@ interface AsyncForms {
 	};
 	systemPreferences: {
 		getAnimationSettingsAsync(): Promise<{ prefersReducedMotion: boolean }>;
-		isTrustedAccessibilityClientAsync(prompt: boolean): Promise<boolean>;
-		getMediaAccessStatusAsync(mediaType: string): Promise<string>;
-		nativeMacPermission(permission: string, request: boolean): Promise<boolean | null>;
 	};
 }
 
@@ -134,19 +132,37 @@ export function onDesktopAwayChange(listener: (away: boolean | undefined) => voi
 	shim().powerMonitor.on("desktop-away", listener);
 }
 
-/** `systemPreferences.isTrustedAccessibilityClient(prompt)` (macOS). */
-export function accessibilityTrusted(prompt: boolean): Promise<boolean> {
-	return shim().systemPreferences.isTrustedAccessibilityClientAsync(prompt);
+/**
+ * The shell's macOS grants (`macPermissions.*`, tauri-shell mac_permissions.rs): it reads and asks them as the signed
+ * app and remembers its own asks (pref `macPermissionsRequested`). `agentDesktop` is the executable sessions run, or
+ * null; the shell runs it for Screen Recording's state and ask.
+ */
+export interface MacPermissionsHost {
+	status(agentDesktop: string | null): Promise<MacPermissionStatus | null>;
+	request(
+		permission: MacPermission,
+		paneOnly: boolean,
+		agentDesktop: string | null,
+	): Promise<MacPermissionStatus | null>;
+	askMissing(agentDesktop: string | null): Promise<MacPermission[]>;
 }
 
-/** `systemPreferences.getMediaAccessStatus("screen") === "granted"` (macOS). */
-export async function screenRecordingGranted(): Promise<boolean> {
-	return (await shim().systemPreferences.getMediaAccessStatusAsync("screen")) === "granted";
+/** What Settings, a paired device and the launch's automatic asks call (`status`/`request` on this machine). */
+export interface MacPermissions {
+	status(): Promise<MacPermissionStatus | null>;
+	request(permission: MacPermission, paneOnly?: boolean): Promise<MacPermissionStatus | null>;
+	/** Asks macOS for a missing computer-use grant Momo never asked for; what it asked. */
+	askMissing(): Promise<MacPermission[]>;
 }
 
-export function nativeMacPermission(
-	permission: "microphone" | "notifications",
-	request: boolean,
-): Promise<boolean | null> {
-	return shim().systemPreferences.nativeMacPermission(permission, request);
+/** The shell's grants, each call naming the agent-desktop a session started now runs (none under a test's fake). */
+export function macPermissions(agentDesktop: () => Promise<string | null>): MacPermissions {
+	const host = (electron as unknown as { macPermissionsHost?: MacPermissionsHost }).macPermissionsHost;
+	const executable = () => agentDesktop().catch(() => null);
+	return {
+		status: async () => (host ? host.status(await executable()) : null),
+		request: async (permission, paneOnly = false) =>
+			host ? host.request(permission, paneOnly, await executable()) : null,
+		askMissing: async () => (host ? host.askMissing(await executable()) : []),
+	};
 }

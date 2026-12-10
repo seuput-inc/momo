@@ -3,11 +3,9 @@
  * App lifecycle: ready → window, sidecar, session index, IPC, tray, menu, the shell's window commands, updater.
  */
 
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import {
 	app,
 	BrowserWindow,
@@ -154,8 +152,7 @@ import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./conso
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
 import { hub, sharedInstance, takeHubMinute } from "./core/hub";
 import { CorePort } from "./core/ports";
-import { core, isCoreShutdown, shutdownCore } from "./core/process";
-import { routeCoreSaves } from "./core-saves";
+import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 import { initDeletedSessions } from "./deleted-sessions";
 import type { DesktopSlotHost } from "./desktop-slot-host";
@@ -166,8 +163,6 @@ import { DiskCare, registerDiskCareIpc, volumeFreeBytes } from "./disk/care";
 import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
-import { diskFull } from "./disk-full";
-import { bindDiskFullNotice, describeFiles } from "./disk-full-notice";
 import { DraftPictures } from "./draft-pictures";
 import { EMPTY_APPLY_PLAN } from "./extension-reload";
 import { createGithubAuthService, registerGithubAuthIpc } from "./github-auth/ipc";
@@ -191,7 +186,6 @@ import {
 } from "./local/settings";
 import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
-import { MacPermissions } from "./mac-permissions";
 import { LocalMachine } from "./machine-services";
 import { MachineState } from "./machine-state";
 import { MailAccounts } from "./mail-accounts";
@@ -263,14 +257,12 @@ import {
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
 import {
-	accessibilityTrusted,
 	defaultSessionCachePath,
 	desktopAway,
-	nativeMacPermission,
 	onDesktopAwayChange,
 	prefersReducedMotion,
 	safeStorageUnavailableReason,
-	screenRecordingGranted,
+	macPermissions as shellMacPermissions,
 	updateHost,
 } from "./shell-host/shell-calls";
 import { macBundlePath } from "./shell-host/update-bundle";
@@ -292,7 +284,6 @@ import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
-import { seedSpellchecker } from "./system-languages";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -320,7 +311,6 @@ import { WebClientWindow } from "./web/web-client-window";
 import { WebHost } from "./web/web-host";
 import { WebTabLayouts } from "./web/web-tab-layouts";
 import { WindowManager } from "./window";
-import { nativeThemeSource } from "./window-chrome";
 import {
 	isWorktreeStartCandidate,
 	readLiveLifecycleSettings,
@@ -802,32 +792,24 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	core().leftBehindFile = join(app.getPath("userData"), "left-behind-worktrees.json");
 	core().userDataDir = app.getPath("userData");
+	// The files the core could not save for a full disk (crates/base/src/disk/full.rs): the shell's one notice and the
+	// toast in every window, and the paired phone's page. A core that ends takes its retries with it.
+	const publishFull = (files: readonly string[]) => {
+		publishDiskFull(files);
+		webHost?.router.publishDiskFull(files);
+	};
+	core().on("diskFull.state", data => {
+		const files = (data as { files?: unknown } | null)?.files;
+		if (Array.isArray(files) && files.every(file => typeof file === "string")) publishFull(files);
+	});
+	core().on(CORE_EXITED, () => publishFull([]));
 	// Boot momo-core asynchronously in parallel with launch protection so a slow cold start (e.g., Windows Defender
 	// scanning a freshly updated unsigned binary) completes before the first synchronous hub call (prefsStore) instead
 	// of hitting HUB_WAIT_LIMIT_MS (4 s).
 	const coreReady = core().waitReady();
 	coreReady.catch(() => undefined);
 	const { guard, safeMode, stableAfterMs } = await launch;
-	// A full disk is told once, by one notification that goes when the files are saved; the writers retry on their own.
-	bindDiskFullNotice(diskFull, {
-		show: notice => {
-			const shown = new Notification(notice);
-			shown.show();
-			return { close: () => shown.close() };
-		},
-		text: names => ({
-			title: mainT("diskFull.title"),
-			body: mainT("diskFull.body", undefined, { what: describeFiles(names) }),
-		}),
-	});
-	// The same notice as a toast in every window and on the paired phone's page, closed when the files are saved.
-	diskFull.onChange(files => {
-		publishDiskFull(files);
-		webHost?.router.publishDiskFull(files);
-	});
 	onPairedPagePush(({ connId, channel, payload }) => webHost?.router.deliverToConnection(connId, channel, payload));
-	// The core's stores (web devices, paired computers, schedules, journals) join it.
-	routeCoreSaves(core(), diskFull);
 	await coreReady;
 	// A preference file that no longer parsed was moved aside and put back from its backup (the core's prefs): said once.
 	prefsStore();
@@ -924,10 +906,8 @@ const appStartup = app.whenReady().then(async () => {
 		if (guard) shellApp.stabilizeOnCleanQuit();
 	}
 	windowManager = new WindowManager();
-	// Before any window exists: each one is created under the app's theme, not the OS's (window-chrome.ts).
-	nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
-	// The windows' spellchecker follows the system language, not the en-US the trimmed locales leave (system-languages.ts).
-	seedSpellchecker(session.defaultSession, app.getPreferredSystemLanguages(), process.platform);
+	// Before any window exists: each one is created under the app's theme, not the OS's (crates/agent/src/prefs/theme.rs).
+	nativeTheme.themeSource = prefsStore().themeSource();
 
 	// Tools setup installed into the managed dir (PortableGit, Node/gh archives)
 	// reach every process spawned from here on, sidecars included.
@@ -1345,9 +1325,9 @@ const appStartup = app.whenReady().then(async () => {
 		sessions: () => sessionIndex.listKnown(),
 		pinned: () => sidebarViewOf(prefsStore().get(AGENT_HIDDEN_PREFS_KEY)).pinnedProjects,
 		layout: {
-			read: () => readSidebarPrefs(prefsStore().get(SIDEBAR_PREFS_KEY)),
-			write: change => {
-				const { change: applied, log } = prefsStore().updateSidebar(change, "host");
+			read: sight => prefsStore().sidebarLayout(sight),
+			write: (sight, change) => {
+				const { change: applied, log } = prefsStore().updateSidebarLayout(sight, change);
 				if (log) writeRuntimeLog(log);
 				if (applied) sidebarPrefsChanged();
 			},
@@ -1707,18 +1687,11 @@ const appStartup = app.whenReady().then(async () => {
 	sidecarPool.summaries = sessionSummaries;
 	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
 	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Device permissions and a failed computer-use step keep the state and the button.
-	const macPermissions = new MacPermissions({
-		platform: process.platform,
-		prefs: prefsStore(),
-		// The copy sessions run (the bundled one, or a newer managed one): it runs under Momo either way.
-		agentDesktop: async () =>
-			(await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
-		run: async (executable, args) => (await promisify(execFile)(executable, [...args], { timeout: 30_000 })).stdout,
-		accessibilityTrusted: prompt => accessibilityTrusted(prompt),
-		screenGranted: () => screenRecordingGranted(),
-		nativePermission: nativeMacPermission,
-		openPane: url => shell.openExternal(url),
-	});
+	// The shell reads and asks them as the signed app; each call names the copy sessions run (the bundled one, or a
+	// newer managed one): it runs under Momo either way.
+	const macPermissions = shellMacPermissions(
+		async () => (await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
+	);
 	const hostServices = new LocalHostServices({
 		updateWorkChanged: updateHostFacts,
 		macPermissions,
@@ -3201,7 +3174,7 @@ const appStartup = app.whenReady().then(async () => {
 				toolsClient.extPrefChanged();
 			}
 			if (key === "themeName" || key === "theme") {
-				nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+				nativeTheme.themeSource = prefsStore().themeSource();
 			}
 		},
 	});

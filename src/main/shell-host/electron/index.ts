@@ -4,6 +4,7 @@
  * for the facts before any main code runs, so Electron's synchronous `app.getPath()` and friends work at module top
  * level, as they do there.
  */
+import type { MacPermission } from "../../../shared/mac-permissions";
 import type { UiLanguage } from "../../../shared/ui-language";
 import { bindAgentPaths } from "../../agent-paths";
 import { core } from "../../core/process";
@@ -16,7 +17,7 @@ import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from ".
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
-import type { PreviewProfileHost, UpdateHost } from "../shell-calls";
+import type { MacPermissionsHost, PreviewProfileHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
 import { createElectron } from "./create";
 
@@ -141,6 +142,15 @@ export const updateHost: UpdateHost = {
 	saveUpdateTokenCiphertext: bytes => client.call("updateAuth.save", {}, { bin: bytes }),
 	dropUpdateTokenFile: () => client.call("updateAuth.drop"),
 	clearUpdateTokenFiles: () => client.call("updateAuth.clear"),
+};
+
+/** The macOS grants the shell reads and asks for (`macPermissions.*`, tauri-shell mac_permissions.rs). */
+export const macPermissionsHost: MacPermissionsHost = {
+	status: agentDesktop => client.call("macPermissions.status", { agentDesktop }),
+	request: (permission, paneOnly, agentDesktop) =>
+		client.call("macPermissions.request", { permission, paneOnly, agentDesktop }),
+	askMissing: async agentDesktop =>
+		(await client.call<{ asked: MacPermission[] }>("macPermissions.askMissing", { agentDesktop })).asked,
 };
 
 export const previewProfileHost: PreviewProfileHost = {
