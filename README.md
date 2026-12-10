@@ -95,10 +95,6 @@ bun run dev
 - [Autopilot](docs/autopilot.md) · [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows dev](docs/windows-dev.md)
 - Architecture &amp; design: [AGENTS.md](AGENTS.md) · [Work board](docs/work-board-design.md) · [Work card](docs/work-card-design.md) · [CHANGELOG.md](CHANGELOG.md)
 
-## Code signing
-
-Free code signing provided by SignPath.io, certificate by SignPath Foundation. Windows releases are built and signed only by this repository's release workflow; see the [code signing policy](CODE_SIGNING_POLICY.md) for who approves signing, what is signed, and the privacy policy.
-
 ## Contributing · Security · License
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache License 2.0](LICENSE) · [Notice](NOTICE) · [Third-party notices](THIRD_PARTY_NOTICES.txt) · [`momobot` MIT License](LICENSES/MIT-momobot.txt)
