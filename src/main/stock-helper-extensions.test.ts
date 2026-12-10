@@ -865,8 +865,18 @@ describe("extensions worker on a fake install", () => {
 		const worker = startWorker(fake.root);
 		const check = (id: string, scope: "user" | "project" = "user", cwd: string | null = null) =>
 			ok(worker.ask<SkillCheckResult>("extensions.skill.check", { id, scope, cwd }));
-		expect(await check("@me/range")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: "1.4.0", range: "^1.0.0" });
-		expect(await check("@me/exact")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: "1.4.0", range: "1.0.0" });
+		expect(await check("@me/range")).toEqual({
+			installed: "1.0.0",
+			latest: "2.0.0",
+			within: "1.4.0",
+			range: "^1.0.0",
+		});
+		expect(await check("@me/exact")).toEqual({
+			installed: "1.0.0",
+			latest: "2.0.0",
+			within: "1.4.0",
+			range: "1.0.0",
+		});
 		expect(await check("@me/norange")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: null, range: null });
 		expect(await check("@me/inproject", "project", project)).toEqual({
 			installed: "1.0.0",
