@@ -119,8 +119,14 @@ html[data-shell="phone"] .omp-dialog-panel.omp-dialog-panel--sheet {
 	border-radius: var(--sc-radius-xl) var(--sc-radius-xl) 0 0;
 }
 
-html[data-shell="phone"] .omp-dialog-panel--sheet:is(.omp-dialog-size-full, .omp-dialog-size-picker, .omp-dialog-size-picker-compact, .omp-dialog-size-lg) {
+html[data-shell="phone"] .omp-dialog-panel--sheet:is(.omp-dialog-size-full, .omp-dialog-size-picker, .omp-dialog-size-lg) {
 	height: calc(100dvh - var(--kb-inset) - var(--safe-t) - 12px);
+}
+
+/* The model pickers are as tall as their rows, up to 72% of the screen: a provider's five models leave no empty
+   sheet under them, a long list scrolls between the search row and the effort rows. */
+html[data-shell="phone"] .omp-dialog-panel--sheet.omp-dialog-size-picker-compact {
+	max-height: min(72dvh, calc(100dvh - var(--kb-inset) - var(--safe-t) - 12px));
 }
 
 html[data-shell="phone"] .omp-dialog-panel--sheet.omp-scale-in {

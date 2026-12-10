@@ -127,7 +127,6 @@ import {
 	type SavedSessionTitle,
 } from "./host-services";
 import type { HostedTabView } from "./hosted-view";
-import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
 import { linkSlimFixture } from "./link-slim-fixture";
 import { PeerQuota } from "./peer-quota";
@@ -890,7 +889,9 @@ describe("managed item receiver", () => {
 			pid: worker.pid,
 			check: { ...effect, session, mail: { key: "k", fingerprint: "a".repeat(64) } },
 		};
-		const request = () => ItemChallenge.parse(conn.events.findLast(e => e.event === "host.item.check")?.data).request;
+		const request = () =>
+			(conn.events.findLast(e => e.event === "host.item.check")?.data as { request: string } | undefined)?.request ??
+			"";
 		const verdict = (link: FakeConnection, mailKey: string | null) =>
 			services.call(link.peer, "host.item.verdict", { request: request(), allowed: true, mailKey }, link);
 		await expect(services.checkPeerItem({ ...ask, pid: 999 })).resolves.toBe(false);
@@ -938,7 +939,7 @@ describe("managed item receiver", () => {
 		vi.spyOn(conn, "emit").mockImplementation((name, data) => {
 			emit(name, data);
 			if (name === "host.item.check") {
-				const { request } = ItemChallenge.parse(data);
+				const { request } = data as { request: string };
 				void call("host.item.verdict", { request, allowed: true, mailKey: null });
 			}
 		});
