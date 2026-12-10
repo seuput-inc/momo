@@ -223,8 +223,8 @@ src/main/power/lid-awake.test.ts	exception	Test coverage for lid hold recovery a
 src/main/power/lid-awake.ts	port	The host/work wrappers and will-quit share the live backend; dispose calls releaseNow before returning. Move with the shell quit owner (§1.3a,c).
 src/main/power/lid-backend-mac.test.ts	exception	Test coverage for caffeinate restarting after an unexpected exit.
 src/main/power/lid-backend-mac.ts	port	The synchronous quit path kills this caffeinate handle; pmset has no time limit while every core request has a deadline. Move with the shell power owner (§1.3a,c).
-src/main/power/lid-backend-windows.test.ts	exception	Test coverage for Windows powercfg parsing and restoration.
-src/main/power/lid-backend-windows.ts	port	Async AC reconciliation and synchronous quit restoration read one saved previous value. Each of the three powercfg calls at quit may take 5 s; the synchronous core hub allows 2 s. Move both paths together (§1.3a,c).
+src/main/power/lid-backend-windows.test.ts	exception	Test coverage for the Windows lid hold and restoration over the core's powercfg reads.
+src/main/power/lid-backend-windows.ts	mixed	The core reads powercfg's output (keepAwake.lidScheme, keepAwake.lidAction). Node keeps the powercfg runs, the hold and the marker: synchronous quit restoration cannot wait on the core, so it compares the query with the output the core predicted for the held value; each of the three powercfg calls at quit may take 5 s, the synchronous core hub allows 2 s (§1.3a,c).
 src/main/pstack/pack-drift.test.ts	exception	Test coverage for pstack pack pins and integrity.
 src/main/routines/email.test.ts	exception	Test coverage for mail trigger cursors across relaunch.
 src/main/routines/fake-imap.ts	exception	Fake mailbox server supplies scripted IMAP exchanges to tests.
