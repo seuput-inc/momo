@@ -735,6 +735,8 @@ fn desktop_process(call: Call) -> Answer {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BridgeParams {
+    #[serde(skip)]
+    judge: Option<Judge>,
     tab: String,
     seq: u64,
     method: String,
@@ -752,11 +754,15 @@ struct GuiBridgeParams {
     seq: u64,
     spawn_id: u64,
     command: GuiBridgeCommand,
+    #[serde(default, deserialize_with = "keep_null")]
+    image: Option<Box<RawValue>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum GuiBridgeCommand {
+    JudgeAvailable,
+    JudgePreviewCheck,
     GetAdvisorStats,
     GetCheckoutPeers,
     GetAutopilot,
@@ -780,7 +786,27 @@ enum GuiBridgeCommand {
 impl From<GuiBridgeParams> for BridgeParams {
     fn from(gui: GuiBridgeParams) -> Self {
         let empty_params = || Some(RawValue::from_string("{}".into()).expect("empty JSON object"));
+        let judge = match gui.command {
+            GuiBridgeCommand::JudgeAvailable => Some(Judge::Available),
+            GuiBridgeCommand::JudgePreviewCheck => Some(Judge::Preview),
+            _ => None,
+        };
         let (method, params) = match gui.command {
+            GuiBridgeCommand::JudgeAvailable => ("judge_assist.available", empty_params()),
+            GuiBridgeCommand::JudgePreviewCheck => {
+                #[derive(Serialize)]
+                struct Preview {
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    image: Option<Box<RawValue>>,
+                }
+                (
+                    "judge_assist.preview_check",
+                    Some(
+                        serde_json::value::to_raw_value(&Preview { image: gui.image })
+                            .expect("raw JSON image"),
+                    ),
+                )
+            }
             GuiBridgeCommand::GetAdvisorStats => ("advisor_stats", empty_params()),
             GuiBridgeCommand::GetCheckoutPeers => ("checkout_peers.get", empty_params()),
             GuiBridgeCommand::GetAutopilot => ("modes.autopilot_status", empty_params()),
@@ -801,6 +827,7 @@ impl From<GuiBridgeParams> for BridgeParams {
             GuiBridgeCommand::WorktreeLifecycleSettings => ("worktree_lifecycle_settings", None),
         };
         Self {
+            judge,
             tab: gui.tab,
             seq: gui.seq,
             method: method.into(),
@@ -824,6 +851,27 @@ struct BridgeAnswer {
     result: Option<Box<RawValue>>,
 }
 
+enum Judge {
+    Available,
+    Preview,
+}
+
+impl Judge {
+    /// A bridge failure or an unreadable verdict is a successful "did not decide" for the tab.
+    fn answer(&self, raw: Option<&RawValue>) -> Value {
+        let value: Value = raw
+            .and_then(|v| serde_json::from_str(v.get()).ok())
+            .unwrap_or_default();
+        match self {
+            Self::Available => serde_json::json!({ "available": value["available"] == true }),
+            Self::Preview => serde_json::json!({
+                "problem": value["problem"].as_str().filter(|s| matches!(*s, "blank" | "error")),
+                "judged": value["judged"] == true
+            }),
+        }
+    }
+}
+
 /// A request to this spawn's bridge.
 fn bridge_request<P: serde::de::DeserializeOwned + Into<BridgeParams>>(call: Call) -> Answer {
     let params = match call.params::<P>() {
@@ -845,10 +893,12 @@ fn bridge_request<P: serde::de::DeserializeOwned + Into<BridgeParams>>(call: Cal
     let scope = call.scope;
     Box::pin(async move {
         tokio::select! {
-            answer = answer => match answer {
-                Ok(Ok(result)) => Reply::json(&BridgeAnswer { result }),
-                Ok(Err(fault)) => Err(fault),
-                Err(_) => Err(Fault::new("bridge_disconnected", "gui-bridge not connected")),
+            answer = answer => {
+                let result = answer.unwrap_or_else(|_| Err(Fault::new("bridge_disconnected", "gui-bridge not connected")));
+                match params.judge {
+                    Some(judge) => Reply::json(&serde_json::json!({ "result": judge.answer(result.ok().flatten().as_deref()) })),
+                    None => Reply::json(&BridgeAnswer { result: result? }),
+                }
             },
             () = scope.on_cancel() => Err(Fault::cancelled()),
         }
