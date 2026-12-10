@@ -1,5 +1,6 @@
 //! Application updates have one owner on the hub thread. Checks can suspend for I/O. The
 //! scheduler, install admission and all status changes run to completion on that thread.
+mod background_work;
 mod check;
 mod local;
 mod scheduler;
@@ -419,6 +420,7 @@ fn has_owner() -> bool {
 /// `{status, notAvailableAt}`, idle while main has not opened the owner yet, as main's status was; `appUpdate.run
 /// {action}` (`check`, `download` or `install`) runs the item's action, refused while no owner is open, as main's was.
 pub fn register(registry: &mut crate::server::Registry) {
+    background_work::register(registry);
     registry.add("appUpdate.tray", |_| {
         Box::pin(async move {
             let answer = if has_owner() {

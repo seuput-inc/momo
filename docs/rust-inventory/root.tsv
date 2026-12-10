@@ -38,8 +38,8 @@ src/main/autopilot-cycle-end-land.test.ts	tooling	-	Vitest suite: a cycle's end:
 src/main/autopilot-cycle-end.test.ts	tooling	-	Vitest suite: a cycle's end.
 src/main/autopilot-land-check.test.ts	tooling	-	Vitest suite: checkLandCandidate.
 src/main/autopilot-late-step.test.ts	tooling	-	Vitest suite: a pipeline step stopped at its bound that answers late.
-src/main/autopilot-notice-route.test.ts	tooling	-	Vitest suite: routeHostAutopilotNotice.
-src/main/autopilot-notice-route.ts	port	3	Shell batch, §1.3(a,c): ipc.ts receives RemoteDevices.onAutopilotNotice as a void listener. It matches SidecarPool.resumeFacts synchronously before notifying the matching tab and its phones, or showing the fallback banner. Move with that IPC and device callback.
+src/main/autopilot-notice-route.test.ts	tooling	-	Vitest suite: routeHostAutopilotNotice; sidecar-pool.test.ts asks the real core's hostNoticeTab.
+src/main/autopilot-notice-route.ts	native-client	3	The core's pool picks the tab for a paired host's Autopilot notice (hub pool hostNoticeTab, pool/api.rs host_notice_tab: the first non-hosted tab on that host's session file, in resumeFacts order). Main only carries the notice out by that answer: notifyTab and the paired phones' Web Push, or the fallback Electron banner. Moves with ipc.ts's RemoteDevices.onAutopilotNotice listener and the notification owners.
 src/main/autopilot-restart-resume.test.ts	tooling	-	Vitest suite: restart.
 src/main/autopilot-ship-land-merge.test.ts	tooling	-	Vitest suite: a default branch that moved on and merges cleanly.
 src/main/autopilot-ship-land.test.ts	tooling	-	Vitest suite: land.
@@ -52,8 +52,8 @@ src/main/autopilot-start-wait.test.ts	tooling	-	Vitest suite: the Autopilot tab'
 src/main/autopilot-test-rig.ts	tooling	-	installAutopilotRig, World and FakeSidecar construct the fake session pool and real Git fixtures for coordinator tests.
 src/main/autopilot.test.ts	tooling	-	Vitest suite: pure helpers.
 src/main/autopilot.ts	native-client	3	Autopilot opens the run via autopilot.open (crates/autopilot/src/autopilot/coordinator.rs), sends commands/events, serves host callbacks and mirrors synchronous reads; Rust owns run transitions.
-src/main/background-work.test.ts	tooling	-	Vitest suite: summarizeJobRows.
-src/main/background-work.ts	port	3	index.ts snapshots the pool's and paired host's live bridge handles for quit. askBackgroundWork's deadline covers those exact promises including delivery to main; querying tab IDs in the core could reach a replacement spawn or omit the host-side deadline. Move with both bridge owners.
+src/main/background-work.test.ts	tooling	-	Vitest suite: askBackgroundWork against the real core's backgroundWork.tally, namedBackgroundWork and backgroundWorkSentence.
+src/main/background-work.ts	mixed	3	The core tallies the answers (backgroundWork.tally, app_update/background_work.rs: running-row rules, merge, failed or late omps as unknown). Main keeps the composer.jobs requests under one deadline each: index.ts snapshots the pool's and paired host's live bridge handles for quit, and the deadline covers those exact promises including delivery to main; querying tab IDs in the core could reach a replacement spawn or omit the host-side deadline. It also keeps the confirm's localized sentence (namedBackgroundWork) with app-quit.ts. Move with both bridge owners.
 src/main/benchmark-runner.test.ts	tooling	-	Vitest suite: benchmark runner contract.
 src/main/benchmark-runner.ts	port	2	MachineServices reads running and aborts synchronously (§1.3a,c). Run the selected launcher: an explicit Windows .cmd even beside .cmd.exe, or a versioned MOMO_OMP wrapper without a manifest. A guessed entry bypasses the wrapper. The native supervisor must distinguish spawn failure from exit and preserve null exitCode on signals; no general shell RPC.
 src/main/boot-model.test.ts	tooling	-	Vitest suite: recognizes every stock no-model boot failure.
