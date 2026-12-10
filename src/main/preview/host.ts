@@ -53,10 +53,10 @@ import { InputMapper, InputSequence, previewStreamBatchSchema } from "../web/pre
 import { streamProfile } from "../web/preview-pacer";
 import { type OsrPage, PageStream, type PaintImage, POLL_MAX_WAIT_MS } from "../web/preview-stream";
 import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
-import { applyPreviewLayout, fitPreviewFrame, MIN_FRAME_SCALE } from "./layout";
+import { type PlacedSurface, previewLayout } from "./layout";
 import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
-import { judgeImage, PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
+import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
 import { parseVisualUrl, visualMayNavigate } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
@@ -83,24 +83,6 @@ const PAGE_OPENS_WINDOW_MS = 2000;
 const PROBLEM_TEXT_MAX = 2000;
 /** A `data-choice` click counts for the agent only after a real mouse or key release on that page this recently (C143). */
 const GESTURE_WINDOW_MS = 1000;
-/** The share of the panel's height docked DevTools take under their page, and the least either keeps. */
-const DEVTOOLS_DOCK_SHARE = 0.4;
-const DEVTOOLS_DOCK_MIN = 120;
-/**
- * The panel's box split between a page and its docked DevTools: the page on top, DevTools below. A panel too low for
- * both keeps the page and its DevTools at half each.
- */
-function splitDevtoolsDock(bounds: PreviewBounds): { page: PreviewBounds; dock: PreviewBounds } {
-	const dockHeight =
-		bounds.height >= DEVTOOLS_DOCK_MIN * 2
-			? Math.max(DEVTOOLS_DOCK_MIN, Math.min(bounds.height - DEVTOOLS_DOCK_MIN, bounds.height * DEVTOOLS_DOCK_SHARE))
-			: bounds.height / 2;
-	const pageHeight = Math.round(bounds.height - dockHeight);
-	return {
-		page: { ...bounds, height: pageHeight },
-		dock: { x: bounds.x, y: bounds.y + pageHeight, width: bounds.width, height: bounds.height - pageHeight },
-	};
-}
 /** Widest region screenshot sent to the agent, in pixels. */
 const REGION_MAX_WIDTH = 1600;
 /** The Preview check looks for its page this often, and gives `capturePage` at least this long. */
@@ -241,7 +223,7 @@ interface PreviewPage {
 	factor: number;
 	/**
 	 * The agent's visual this page shows (`gui_visualize`), its version and the core's view of it when it was shown
-	 * (`VisualStore.show`): its label and version menu.
+	 * (`VisualStore.forTab`): its label and version menu.
 	 */
 	visual: { id: string; version: number; view: PreviewVisualView } | null;
 	/** When the user last released a mouse button or key on this page (epoch ms; the C143 gesture). */
@@ -278,6 +260,13 @@ interface PreviewPage {
 	session: Session;
 	/** The opt-in persistent profile the page lives in (`state.profile`); null for the ephemeral default. */
 	profile: PreviewProfileRef | null;
+}
+
+function applyZoom(page: PreviewPage, factor: number): void {
+	if (factor !== page.factor || page.contents.getZoomFactor() !== factor) {
+		page.factor = factor;
+		page.contents.setZoomFactor(factor);
+	}
 }
 
 interface AgentLink {
@@ -503,7 +492,7 @@ export interface PreviewHostHandlers {
 export function registerPreviewHost(
 	bind: (handlers: PreviewHostHandlers) => void,
 	isRemote: (senderId: number, tabId?: string) => boolean,
-	visuals: VisualStore,
+	visuals: Pick<VisualStore, "serve" | "forTab">,
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
 	history?: BrowsingHistory,
@@ -538,68 +527,74 @@ export function registerPreviewHost(
 	 * A web viewer's shown page: its offscreen window is the frame's size times `profile.dpr / screen scale` and
 	 * zoomed by the same, so a frame pixel is a phone pixel whatever the host screen's density is.
 	 */
-	const placeStreamed = (host: PreviewHost, layout: NonNullable<PreviewHost["layout"]>) => {
+	const placeStreamed = (
+		host: PreviewHost,
+		layout: NonNullable<PreviewHost["layout"]>,
+		surface: PlacedSurface,
+		zoom: number,
+	) => {
 		const page = host.active;
 		for (const other of host.pages) if (other !== page) other.stream?.setVisible(false);
-		const { stream, osr, contents } = page;
+		const { stream, osr } = page;
 		if (!stream || !osr || osr.isDestroyed()) return;
-		const fitted = fitPreviewFrame(layout.bounds, PREVIEW_VIEWPORTS[page.state.viewport]);
-		const profile = streamProfile(fitted.bounds.width, layout.dpr);
+		const { bounds } = surface;
+		if (!bounds) {
+			stream.setVisible(false);
+			return;
+		}
+		const profile = streamProfile(bounds.width, layout.dpr);
 		const scale = profile.dpr / Math.max(0.5, viewers?.hostScale() ?? 1);
 		page.streamScale = scale;
-		const width = Math.max(1, Math.min(MAX_STREAM_DIP, Math.round(fitted.bounds.width * scale)));
-		const height = Math.max(1, Math.min(MAX_STREAM_DIP, Math.round(fitted.bounds.height * scale)));
+		const width = Math.max(1, Math.min(MAX_STREAM_DIP, Math.round(bounds.width * scale)));
+		const height = Math.max(1, Math.min(MAX_STREAM_DIP, Math.round(bounds.height * scale)));
 		const [currentWidth, currentHeight] = osr.getContentSize();
 		if (currentWidth !== width || currentHeight !== height) osr.setContentSize(width, height);
-		const factor = Math.max(MIN_FRAME_SCALE, page.state.zoom * fitted.scale) * scale;
-		if (factor !== page.factor || contents.getZoomFactor() !== factor) {
-			page.factor = factor;
-			contents.setZoomFactor(factor);
-		}
+		applyZoom(page, zoom * scale);
 		stream.configure({
 			rect: {
-				x: fitted.bounds.x - layout.bounds.x,
-				y: fitted.bounds.y - layout.bounds.y,
-				width: fitted.bounds.width,
-				height: fitted.bounds.height,
+				x: bounds.x - layout.bounds.x,
+				y: bounds.y - layout.bounds.y,
+				width: bounds.width,
+				height: bounds.height,
 			},
-			pixelWidth: Math.round(fitted.bounds.width * profile.dpr),
+			pixelWidth: Math.round(bounds.width * profile.dpr),
 			profile,
 		});
-		stream.setVisible(layout.visible && fitted.bounds.width > 0 && fitted.bounds.height > 0);
+		stream.setVisible(surface.visible);
 	};
 	/** Size the shown page to the panel and its frame, zoom it, and hide every other tab. */
 	const place = (host: PreviewHost) => {
 		if (host.active.freed && host.layout?.visible) wake(host, host.active);
 		reportShown(host);
 		if (!host.layout) return;
+		const page = host.active;
+		const placement = previewLayout({
+			bounds: host.layout.bounds,
+			visible: host.layout.visible,
+			frame: PREVIEW_VIEWPORTS[page.state.viewport],
+			zoom: page.state.zoom,
+			window: host.win?.getContentSize() ?? null,
+			docked: Boolean(page.devtools),
+		});
 		if (!host.win) {
-			placeStreamed(host, host.layout);
+			placeStreamed(host, host.layout, placement.page, placement.factor);
 			return;
 		}
-		const [width, height] = host.win.getContentSize();
 		for (const page of host.pages) {
 			if (page === host.active) continue;
 			page.view?.setVisible(false);
 			// A page's DevTools stay with it while another tab shows, out of sight.
 			page.devtools?.view.setVisible(false);
 		}
-		const page = host.active;
 		if (!page.view) return;
-		const split = page.devtools ? splitDevtoolsDock(host.layout.bounds) : null;
-		if (page.devtools && split)
-			applyPreviewLayout(page.devtools.view, split.dock, host.layout.visible && !page.state.crashed, {
-				width,
-				height,
-			});
-		const fitted = fitPreviewFrame(split?.page ?? host.layout.bounds, PREVIEW_VIEWPORTS[page.state.viewport]);
-		applyPreviewLayout(page.view, fitted.bounds, host.layout.visible, { width, height });
-		const { contents } = page;
-		const factor = Math.max(MIN_FRAME_SCALE, page.state.zoom * fitted.scale);
-		if (factor !== page.factor || contents.getZoomFactor() !== factor) {
-			page.factor = factor;
-			contents.setZoomFactor(factor);
+		const { dock, factor } = placement;
+		if (page.devtools && dock) {
+			if (dock.bounds) page.devtools.view.setBounds(dock.bounds);
+			page.devtools.view.setVisible(dock.visible && !page.state.crashed);
 		}
+		if (placement.page.bounds) page.view.setBounds(placement.page.bounds);
+		page.view.setVisible(placement.page.visible);
+		applyZoom(page, factor);
 	};
 	const stopAgent = (host: PreviewHost) => {
 		const waiting = host.redial;
@@ -862,7 +857,7 @@ export function registerPreviewHost(
 		loadInto(host, page, freed.freed?.url ?? freed.state.url);
 		return page;
 	};
-	/** Show `shown` (a visual's version and address, `VisualStore.show`) in `page`, which must be of its session. */
+	/** Show `shown` (a visual's version and address, `VisualStore.forTab`) in `page`, which must be of its session. */
 	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url, session }: VisualShown) => {
 		if (page.state.session !== session) throw new Error("Visual in the wrong session");
 		page.visual = { id: view.id, version: view.version, view };
@@ -1116,7 +1111,7 @@ export function registerPreviewHost(
 		});
 		contents.on("did-navigate", (_event, url) => {
 			page.backgroundActivity = false;
-			if (kind === "web" && previewUrl(url)) visit = url;
+			if (kind === "web") visit = url;
 			// The retried server answered: the page it committed replaces the failure. Chromium's own error page is no answer.
 			if (retry && !url.startsWith("chrome-error:")) {
 				clearTimeout(retry.timer);
@@ -1231,9 +1226,8 @@ export function registerPreviewHost(
 	 * each such page has its own cookie jar (the native host gives every visual page its own browser context), and a
 	 * reused page would hand the old visual's cookies to the new one.
 	 */
-	async function showVisual(host: PreviewHost, visualId: string, version: number | undefined, show: boolean) {
-		const shownVisual = await visuals.show(visualId, version);
-		if (!shownVisual) return;
+	function showVisual(host: PreviewHost, shownVisual: VisualShown, show: boolean) {
+		const visualId = shownVisual.view.id;
 		const wanted = shownVisual.view.version;
 		const kind = shownVisual.session;
 		// A persistent profile's page is never taken for a visual: the visual would see the profile's sign-ins.
@@ -1565,22 +1559,10 @@ export function registerPreviewHost(
 			request.action === "restoreVisuals"
 		) {
 			if (current.remote(request.tabId)) throw new Error("Visuals are for tabs on this computer");
-			if (request.action === "openVisual" && !(await visuals.addToTab(request.tabId, request.visualId)))
-				throw new Error("Unknown visual");
 			await current.sessions.ready;
-			const own = await visuals.forTab(request.tabId);
-			if (request.action === "restoreVisuals") {
-				for (const [index, id] of own.entries())
-					await showVisual(current, id, undefined, request.show && index === 0);
-			} else {
-				if (!own.includes(request.visualId)) throw new Error("Unknown visual");
-				await showVisual(
-					current,
-					request.visualId,
-					request.action === "showVisual" ? request.version : undefined,
-					true,
-				);
-			}
+			const views = await visuals.forTab(request);
+			for (const [index, view] of views.entries())
+				showVisual(current, view, request.action !== "restoreVisuals" || (request.show && index === 0));
 		} else if (request.action === "layout") {
 			const dpr = Number.isFinite(request.dpr) ? Math.min(4, Math.max(0.5, request.dpr ?? 1)) : 1;
 			current.layout = { bounds: request.bounds, visible: request.visible, dpr };
@@ -1897,12 +1879,14 @@ export function registerPreviewHost(
 							shown.page.contents.capturePage().catch(() => null),
 							Math.max(CAPTURE_MIN_MS, deadline - Date.now()),
 						);
-						// The page captures once more at the bound: `judgeImage` only ever sees a picture within it.
-						return picture
-							? judgeImage(
-									await fitImage(picture, { width: PREVIEW_CHECK_IMAGE_MAX, height: PREVIEW_CHECK_IMAGE_MAX }),
-								)
-							: null;
+						if (!picture || picture.isEmpty()) return null;
+						const image = await fitImage(picture, {
+							width: PREVIEW_CHECK_IMAGE_MAX,
+							height: PREVIEW_CHECK_IMAGE_MAX,
+						});
+						const { width, height } = image.getSize();
+						if (image.isEmpty() || Math.max(width, height) > PREVIEW_CHECK_IMAGE_MAX) return null;
+						return { data: image.toPNG().toString("base64"), mimeType: "image/png" };
 					}
 				} else if (!onScreenVisualPage(visualId, version) && Date.now() - started >= appearMs) {
 					// No window has put it on screen within what the caller allows (preview-check.ts): waiting longer would only delay the tool.
