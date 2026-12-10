@@ -1,5 +1,7 @@
 //! Main's synchronous atomic writes. A deferred write owns its staged file until
 //! rename succeeds or its hub instance closes. Only the first attempt holds the caller.
+//! While a deferred write waits for space its file is held in the disk-full list (`full.rs`) until it lands, fails
+//! otherwise or is called off.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,7 +12,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 
-use super::{saves, tree};
+use super::{full, saves, tree};
 use crate::hub::{Kind, Out, Outcome, params, spawn};
 use crate::server::Fault;
 
@@ -55,10 +57,12 @@ struct Pending {
     write: Write,
     staged: Option<tree::Staged>,
     retry: Retry,
+    /// The file's place in the disk-full list, from its first full disk until this write ends.
+    full: Option<full::Hold>,
 }
 
 impl Pending {
-    fn attempt(&mut self, out: Out) -> Result<Option<Duration>, Fault> {
+    fn attempt(&mut self) -> Result<Option<Duration>, Fault> {
         let w = &self.write;
         let mut blocked = false;
         let result = (|| {
@@ -78,22 +82,15 @@ impl Pending {
         })();
         match result {
             Ok(()) => Ok(None),
-            Err(fault) => self
-                .after_error(blocked, fault, || out.push(&json!({"k": "full"})))
-                .map(Some),
+            Err(fault) => self.after_error(blocked, fault).map(Some),
         }
     }
 
-    fn after_error(
-        &mut self,
-        blocked: bool,
-        fault: Fault,
-        report_full: impl FnOnce(),
-    ) -> Result<Duration, Fault> {
+    fn after_error(&mut self, blocked: bool, fault: Fault) -> Result<Duration, Fault> {
         if saves::disk_full(&fault) {
             self.staged.take();
-            if self.retry.full == 0 {
-                report_full();
+            if self.full.is_none() {
+                self.full = Some(full::WATCH.hold(&self.write.file));
             }
         }
         self.retry.wait(blocked, fault)
@@ -153,8 +150,9 @@ fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
                 write: w,
                 staged: None,
                 retry: Retry::default(),
+                full: None,
             };
-            let mut delay = match pending.attempt(out) {
+            let mut delay = match pending.attempt() {
                 Ok(None) => return Outcome::ok(&false),
                 Ok(Some(delay)) => delay,
                 Err(e) => return Outcome::Now(Err(e)),
@@ -169,7 +167,7 @@ fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
                         _ = &mut cancelled => break,
                         _ = crate::clock::sleep(delay) => {}
                     }
-                    match pending.attempt(out) {
+                    match pending.attempt() {
                         Ok(Some(next)) => delay = next,
                         Ok(None) => {
                             out.push(&json!({"k": "saved"}));
@@ -232,23 +230,20 @@ mod tests {
             },
             staged: Some(tree::stage(&file, text.as_bytes(), None, 0o777).unwrap()),
             retry: Retry::default(),
+            full: None,
         };
         let mut cancelled = pending("obsolete");
         let full = || Fault::new("io", "ENOSPC: rename");
-        let mut reports = 0;
-        cancelled
-            .after_error(false, full(), || reports += 1)
-            .unwrap();
-        cancelled
-            .after_error(false, full(), || reports += 1)
-            .unwrap();
-        assert_eq!(reports, 1);
+        cancelled.after_error(false, full()).unwrap();
+        cancelled.after_error(false, full()).unwrap();
+        assert_eq!(full::WATCH.holders(&file), 1, "one hold per write");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(std::fs::read(&file).unwrap(), b"old");
         drop(cancelled);
+        assert_eq!(full::WATCH.holders(&file), 0);
         let mut latest = pending("latest");
-        latest.after_error(false, full(), || {}).unwrap();
-        assert_eq!(latest.attempt(Out::of(1)).unwrap(), None);
+        latest.after_error(false, full()).unwrap();
+        assert_eq!(latest.attempt().unwrap(), None);
         assert_eq!(std::fs::read(&file).unwrap(), b"latest");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
