@@ -6,9 +6,8 @@ import { ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { isDeletableSessionPath, isNativeSessionId } from "../shared/native-session";
 import {
-	cliJournalId,
 	deleteNativeSessionJournal,
-	nativeJournalStem,
+	deleteNativeSessionJournalDetailed,
 	parseNativeSessionOwner,
 	resolveNativeDeleteOwner,
 } from "./native-session-delete";
@@ -108,8 +107,8 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			kind: "provider_cli",
 			provider: "claude_code",
 		};
-		const agyStem = cliJournalId("antigravity", sharedNativeId);
-		const claudeStem = cliJournalId("claude_code", sharedNativeId);
+		const agyStem = "cli-antigravity-126f838583de2b212fbacb7e15dd52b1";
+		const claudeStem = "cli-claude_code-52e6edaa7d83485fb6abf1c1f55e1008";
 		const agyJournal = path.join(journalsDir, `${agyStem}.jsonl`);
 		const claudeJournal = path.join(journalsDir, `${claudeStem}.jsonl`);
 		const rawSameName = path.join(journalsDir, `${sharedNativeId}.jsonl`);
@@ -178,7 +177,7 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			kind: "provider_cli",
 			provider: "codex",
 		};
-		const stem = cliJournalId("claude_code", nativeId);
+		const stem = "cli-claude_code-961a750a5929f48e9843b0627c7833f4";
 		const file = path.join(journalsDir, `${stem}.jsonl`);
 		await fs.writeFile(file, journalHeaderLine(stem, claudeBackend));
 
@@ -241,7 +240,6 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		expect(resolveNativeDeleteOwner(nativeId, undefined, [ownerFor(claudeBackend, nativeId)])).toEqual(
 			ownerFor(claudeBackend, nativeId),
 		);
-		expect(nativeJournalStem(ownerFor(claudeBackend, nativeId))).toBe(stem);
 	});
 
 	it("refuses a header Rust's JournalHeader would not read: missing or invalid version and createdAtMs (B1)", async () => {
@@ -250,7 +248,7 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		await fs.mkdir(journalsDir, { recursive: true });
 		const backend: Exclude<IpcAgentBackendId, { kind: "omp" }> = { kind: "provider_cli", provider: "codex" };
 		const nativeId = "header-check";
-		const stem = cliJournalId("codex", nativeId);
+		const stem = "cli-codex-5878e36c027840852a70a469381477a7";
 		const file = path.join(journalsDir, `${stem}.jsonl`);
 		const base = { type: "header", journalId: stem, backend };
 		for (const bad of [
@@ -261,6 +259,8 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			{ ...base, version: "1", createdAtMs: 1 },
 			{ ...base, version: 1, createdAtMs: -1 },
 			{ ...base, version: 1, createdAtMs: 1.25 },
+			{ ...base, version: 1, createdAtMs: Number.MAX_SAFE_INTEGER + 1 },
+			{ ...base, version: 1, createdAtMs: 1, systemPrompt: "x".repeat(64 * 1024) },
 			{ ...base, version: 1, createdAtMs: "1700000000000" },
 			{ ...base, version: 1, createdAtMs: 1, metadata: { tab: 7 } },
 			{ ...base, version: 1, createdAtMs: 1, metadata: null },
@@ -292,7 +292,7 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			provider: "antigravity",
 		};
 		const nativeId = "escaped-root-session";
-		const stem = cliJournalId("antigravity", nativeId);
+		const stem = "cli-antigravity-3bc858909f9d9f353e3bd7f9ee6195ae";
 		const externalJournal = path.join(externalDir, `${stem}.jsonl`);
 		await fs.writeFile(externalJournal, journalHeaderLine(stem, agyBackend));
 
@@ -309,6 +309,22 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		expect(await fs.readFile(externalJournal, "utf8")).toBe(journalHeaderLine(stem, agyBackend));
 	});
 
+	it("requires a real absolute profile and returns the journal reference for an unwritten session", async () => {
+		const base = await makeTempDir("momo-profile-boundary-");
+		const nativeId = "direct:unwritten";
+		const owner = ownerFor({ kind: "direct_api", provider: "open_ai" }, nativeId);
+		const profile = path.join(base, "profile");
+		await expect(deleteNativeSessionJournalDetailed(nativeId, owner, profile)).resolves.toEqual({
+			journalRef: "momo-journal:openai:unwritten",
+		});
+		await fs.mkdir(profile);
+		const alias = path.join(base, "alias");
+		await fs.symlink(profile, alias, "junction");
+		for (const invalid of [alias, "relative-profile"]) {
+			await expect(deleteNativeSessionJournal(nativeId, owner, invalid)).rejects.toThrow("[invalid_session_path]");
+		}
+	});
+
 	it("refuses file symlinks and path traversal inside a real agent-journals directory (B2)", async () => {
 		const profileRoot = await makeTempDir("momo-journals-escape-");
 		const journalsDir = path.join(profileRoot, "agent-journals");
@@ -319,7 +335,7 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			provider: "antigravity",
 		};
 		const nativeId = "symlink-victim";
-		const stem = cliJournalId("antigravity", nativeId);
+		const stem = "cli-antigravity-b05b80327d6b9b59c9652ed3b373ac77";
 		await fs.writeFile(outside, journalHeaderLine(stem, agyBackend));
 
 		// Symlink placed at the exact expected journal path pointing outside journalsDir:
@@ -360,8 +376,8 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 			kind: "provider_cli",
 			provider: "claude_code",
 		};
-		const agyStem = cliJournalId("antigravity", nativeId);
-		const claudeStem = cliJournalId("claude_code", nativeId);
+		const agyStem = "cli-antigravity-edc3ee0e1c7088e01a83294002b967a4";
+		const claudeStem = "cli-claude_code-448d88def02f62b2f258aef0895cb368";
 		const agyJournal = path.join(journalsDir, `${agyStem}.jsonl`);
 		const claudeJournal = path.join(journalsDir, `${claudeStem}.jsonl`);
 		await fs.writeFile(agyJournal, journalHeaderLine(agyStem, agyBackend));
@@ -398,6 +414,33 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		expect(ipcErrorCode(wslErr)).toBe("wsl_session_unavailable");
 	});
 
+	it("returns both references when the pending file belongs to another backend", async () => {
+		const profile = await makeTempDir("momo-promoted-ref-");
+		const dir = path.join(profile, "agent-journals");
+		await fs.mkdir(dir);
+		const backend = { kind: "provider_cli", provider: "claude_code" } as const;
+		const nativeId = "confirmed";
+		const pendingId = "momo-pending-alias";
+		const confirmedStem = "cli-claude_code-ecbd9c6cd7399fe763bbfe36afd92cd6";
+		const pendingStem = "cli-claude_code-5b72380339f691745e14196f65d81c26";
+		const primary = JSON.parse(journalHeaderLine(confirmedStem, backend));
+		primary.metadata = { previousPendingId: pendingId };
+		await fs.writeFile(path.join(dir, `${confirmedStem}.jsonl`), JSON.stringify(primary));
+		const pendingFile = path.join(dir, `${pendingStem}.jsonl`);
+		const other = journalHeaderLine(pendingStem, { kind: "provider_cli", provider: "codex" });
+		await fs.writeFile(pendingFile, other);
+
+		await expect(deleteNativeSessionJournalDetailed(nativeId, ownerFor(backend, nativeId), profile)).resolves.toEqual(
+			{
+				journalRef: `momo-journal:claude_code:${confirmedStem}`,
+				pendingNativeId: pendingId,
+				pendingJournalRef: `momo-journal:claude_code:${pendingStem}`,
+			},
+		);
+		expect(await fs.readdir(dir)).toEqual([path.basename(pendingFile)]);
+		expect(await fs.readFile(pendingFile, "utf8")).toBe(other);
+	});
+
 	it("deletes leftover previousPendingId journal alongside the promoted journal and fires onNativeChanged", async () => {
 		const base = await makeTempDir("momo-index-pending-");
 		const sessionsDir = path.join(base, "sessions");
@@ -415,9 +458,9 @@ describe("deleteNativeSessionJournal (B1 + B2)", () => {
 		};
 		const pendingId = "momo-pending-worker-256";
 		const confirmedId = "550e8400-e29b-41d4-a716-446655440256";
-		const pendingStem = cliJournalId("claude_code", pendingId);
-		const confirmedStem = cliJournalId("claude_code", confirmedId);
-		const codexStem = cliJournalId("codex", pendingId);
+		const pendingStem = "cli-claude_code-179f01c32a189f19b6db97f585d423a0";
+		const confirmedStem = "cli-claude_code-ba3d0c215f706cec0a9b857fc0bbd3a6";
+		const codexStem = "cli-codex-4e0fbda5593de22d39fb563890668a95";
 
 		await fs.writeFile(path.join(journalsDir, `${pendingStem}.jsonl`), journalHeaderLine(pendingStem, claudeBackend));
 		await fs.writeFile(
