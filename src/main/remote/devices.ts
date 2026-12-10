@@ -18,7 +18,6 @@
  * The whole picture goes to every window as `remote:state` on each change.
  */
 
-import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -26,7 +25,7 @@ import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { botRowOwners, orphanBotRow } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
 import { KEEP_AWAKE_WORKING_PREF } from "../../shared/desktop-prefs";
-import { codedError, type IpcErrorCode, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
+import { codedError, type IpcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	type HostView,
 	IPC_EVENTS,
@@ -70,9 +69,7 @@ import {
 	type AutopilotNoticeEvent,
 	ITEMS_CHANGE_METHOD,
 	ITEMS_V2_METHOD,
-	KEPT_TABS_METHOD,
-	KeptTab,
-	KeptTabsReply,
+	type KeptTab,
 	SchedulesStateSchema,
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
@@ -83,7 +80,7 @@ import { type HostMachineInfo, RemoteHost } from "./host-server";
 import type { LocalHostServices } from "./host-services";
 import { HostSessionList } from "./host-session-list";
 import type { Identity } from "./identity";
-import { type PeerItemAsk, SharedArtifactAnswer, SharedArtifactRead } from "./item-work";
+import type { PeerItemAsk, SharedArtifactAnswer } from "./item-work";
 import { type KeepAwakeBlocker, KeepAwakePolicy } from "./keep-awake";
 import { LinkRelaySocket } from "./link-relay-socket";
 import { PeerQuota, type QuotaReservation } from "./peer-quota";
@@ -99,6 +96,9 @@ export const TRANSCRIPT_CACHE_BYTES = 128 * 1024 * 1024;
 
 /** Usage counters reach the Settings view at most this often. */
 const QUOTA_BROADCAST_MS = 1_000;
+/** A shared artifact's record as the host keeps it. */
+type SharedArtifact = z.infer<typeof SharedArtifactAnswer>["artifact"];
+
 const Limit = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
 const PeerLimitsPayload = z.object({
 	deviceId: z.string().min(1),
@@ -607,23 +607,26 @@ export class RemoteDevices {
 
 	/**
 	 * The tabs a paired host keeps running for this computer that no connection holds (`tabs.kept`), the ones that
-	 * still have work. Null from a host that does not know the method (an older Momo); an entry this side cannot
-	 * read is left out.
+	 * still have work, checked by the core (`devices/host_call.rs`): null from a host that does not know the method (an
+	 * older Momo); an entry it cannot read is left out.
 	 */
 	async keptTabs(deviceId: string): Promise<KeptTab[] | null> {
-		let reply: unknown;
+		return (await this.#coreRead<{ tabs: KeptTab[] | null }>(deviceId, "remote.client.keptTabs")).tabs;
+	}
+
+	/** One of the core's checked reads on host `deviceId`'s link, failing as `request` does. */
+	async #coreRead<T>(deviceId: string, method: string, params: object = {}): Promise<T> {
+		const link = this.#links.get(deviceId);
+		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
 		try {
-			reply = await this.request<unknown>(deviceId, KEPT_TABS_METHOD, {});
+			return await link.client.call<T>(method, params);
 		} catch (error) {
-			if (ipcErrorCode(error) === "unsupported") return null;
-			throw error;
+			if (!(error instanceof RemoteError)) throw error;
+			// The core already read a link's failure as `request` does (`fault_of`): an uncoded one is its message alone.
+			if (error.code !== "port_error" && isIpcErrorCode(error.code) && !/\[[a-z_]+\] /.test(error.message))
+				throw codedError(error.code, error.message);
+			throw new Error(error.message);
 		}
-		const parsed = KeptTabsReply.safeParse(reply);
-		if (!parsed.success) return null;
-		return parsed.data.tabs.flatMap(entry => {
-			const tab = KeptTab.safeParse(entry);
-			return tab.success ? [tab.data] : [];
-		});
 	}
 
 	/**
@@ -786,26 +789,16 @@ export class RemoteDevices {
 
 	/**
 	 * An artifact paired host `device` shared with this computer (`host.artifacts.read`; the host's core refuses one it
-	 * revoked or did not share with this computer). The bytes must hash to the SHA-256 the host recorded, so both
-	 * computers hold the same artifact or this one holds none.
+	 * revoked or did not share with this computer). The core checks the bytes hash to the SHA-256 the host recorded
+	 * (`artifact_corrupt` otherwise, `devices/host_call.rs`), so both computers hold the same artifact or this one holds none.
 	 */
-	async readSharedArtifact(
-		device: string,
-		id: string,
-	): Promise<{ artifact: z.infer<typeof SharedArtifactAnswer>["artifact"]; bytes: Buffer }> {
-		const link = this.#links.get(device);
-		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
-		const answer = SharedArtifactAnswer.parse(
-			await link.client.request("host.artifacts.read", SharedArtifactRead.parse({ id })),
+	async readSharedArtifact(device: string, id: string): Promise<{ artifact: SharedArtifact; bytes: Buffer }> {
+		const answer = await this.#coreRead<{ artifact: SharedArtifact; dataBase64: string }>(
+			device,
+			"remote.client.sharedArtifact",
+			{ id },
 		);
-		const bytes = Buffer.from(answer.dataBase64, "base64");
-		if (
-			answer.artifact.id !== id ||
-			bytes.length !== answer.artifact.size ||
-			createHash("sha256").update(bytes).digest("hex") !== answer.artifact.sha256
-		)
-			throw codedError("artifact_corrupt", "The shared artifact arrived damaged");
-		return { artifact: answer.artifact, bytes };
+		return { artifact: answer.artifact, bytes: Buffer.from(answer.dataBase64, "base64") };
 	}
 
 	async itemsChange(device: string, request: ItemChangeRequest): Promise<ItemChangeResult> {

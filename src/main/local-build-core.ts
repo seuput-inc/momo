@@ -76,22 +76,6 @@ export function dataFormatOf(version: string, steps: readonly DataFormatStep[]):
 	return found?.format;
 }
 
-export function parseDataFormatRecord(raw: string): number | undefined {
-	try {
-		const value: unknown = JSON.parse(raw);
-		if (typeof value !== "object" || value === null) return undefined;
-		const format = (value as Record<string, unknown>).format;
-		return typeof format === "number" && Number.isInteger(format) && format >= 1 ? format : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** The record after a healthy start of a build writing `own`: it only ever goes up. */
-export function nextDataFormatRecord(recorded: number | undefined, own: number): number {
-	return Math.max(recorded ?? 0, own);
-}
-
 /* -------------------------------------------------------------------- the check */
 
 /** What a package holds, read from its image (macOS) or its PE headers (Windows); undefined = could not be read. */
