@@ -48,7 +48,6 @@ fn default_answer(q: &str, item: &Value) -> Value {
             Value::Object(facts)
         }
         "window" => json!({"destroyed": false, "web": false}),
-        "decide" => json!("wait"),
         "switchBackend" => json!(true),
         "start" => {
             STARTED.with(|started| {
