@@ -528,13 +528,18 @@ mod tests {
             }
         };
 
+        // The watch calls pause/resume first, then flips `is_paused` and says so: wait for the line, the last of the
+        // three, or the test reads between them (CI run 48432968876: resumed, but no "resuming" line yet).
+        let said_line = |prefix: &str| said.lock().unwrap().iter().any(|l| l.starts_with(prefix));
         critical.store(true, Ordering::Relaxed);
-        wait_for(&|| pauses.load(Ordering::Relaxed) == 1);
+        wait_for(&|| said_line("pausing heavy command"));
+        assert_eq!(pauses.load(Ordering::Relaxed), 1);
         assert!(watch.is_paused());
         assert!(!stopped.load(Ordering::Relaxed));
 
         critical.store(false, Ordering::Relaxed);
-        wait_for(&|| resumes.load(Ordering::Relaxed) == 1);
+        wait_for(&|| said_line("resuming heavy command"));
+        assert_eq!(resumes.load(Ordering::Relaxed), 1);
         assert!(!watch.is_paused());
         assert!(!stopped.load(Ordering::Relaxed));
         assert!(!watch.stopped_for_memory());

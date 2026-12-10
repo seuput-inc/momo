@@ -2935,6 +2935,7 @@ mod tests {
         turn
     }
 
+    #[cfg(unix)]
     #[derive(Default)]
     struct FakeTurn {
         text: String,
