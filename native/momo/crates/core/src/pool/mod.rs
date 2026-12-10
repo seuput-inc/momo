@@ -931,6 +931,10 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await
         }),
         "deviceSessionFiles" => now(ctx.device_session_files(&p.s("device").unwrap_or_default())),
+        "hostNoticeTab" => now(ctx.host_notice_tab(
+            &p.s("host").unwrap_or_default(),
+            &p.s("sessionFile").unwrap_or_default(),
+        )),
         "closeHostDeletedSessions" => later(async move {
             // `backend`: whose native session ids the paths are; the tombstones then block only that backend's.
             let backend = p

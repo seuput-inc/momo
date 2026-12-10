@@ -1002,6 +1002,56 @@ async fn an_agent_opened_tab_without_an_opener_says_so_across_relaunch_and_resee
 }
 
 #[tokio::test]
+async fn a_hosts_autopilot_notice_reaches_the_tab_that_shows_its_run() {
+    // autopilot-notice-route.ts: the tab on this host's session file, never a local tab or another host's on the same
+    // path, nor a hosted view; none (or no session path) is null, the plain banner.
+    let mut main = Main::start(opts()).await;
+    let tab = |tab: &str, device: Value, hosted: bool, file: &str| {
+        json!({"tab": tab, "win": 1, "device": device, "hosted": hosted, "kind": "agent", "status": "ready",
+               "full": [], "views": [], "sessionFile": file})
+    };
+    main.call(
+        "seed",
+        json!({"tabs": [
+            tab("local", Value::Null, false, "/h/run.jsonl"),
+            tab("other-host", json!("h2"), false, "/h/run.jsonl"),
+            tab("hosted", json!("h1"), true, "/h/run.jsonl"),
+            tab("view", json!("h1"), false, "/h/run.jsonl"),
+            tab("later", json!("h1"), false, "/h/run.jsonl"),
+        ]}),
+    )
+    .await;
+    let ask = |host: &str, file: Option<&str>| match file {
+        Some(file) => json!({"host": host, "sessionFile": file}),
+        None => json!({"host": host}),
+    };
+    assert_eq!(
+        main.call("hostNoticeTab", ask("h1", Some("/h/run.jsonl")))
+            .await,
+        "view"
+    );
+    assert_eq!(
+        main.call("hostNoticeTab", ask("h2", Some("/h/run.jsonl")))
+            .await,
+        "other-host"
+    );
+    assert_eq!(
+        main.call("hostNoticeTab", ask("h1", Some("/h/other.jsonl")))
+            .await,
+        Value::Null
+    );
+    assert_eq!(
+        main.call("hostNoticeTab", ask("h1", None)).await,
+        Value::Null
+    );
+    assert_eq!(
+        main.call("hostNoticeTab", ask("h3", Some("/h/run.jsonl")))
+            .await,
+        Value::Null
+    );
+}
+
+#[tokio::test]
 async fn an_agent_s_answer_claims_the_ask_and_no_other_answer_lands_until_it_is_released() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, None, false).await;

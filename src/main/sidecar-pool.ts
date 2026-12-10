@@ -2328,6 +2328,14 @@ export class SidecarPool {
 		return this.#call<string[]>("closeAsleepTabsIn", { device, folders: [...folders] });
 	}
 
+	/**
+	 * The tab here that shows paired host `host`'s run on `sessionFile` (its `host.autopilotNotice`), in `resumeFacts`
+	 * order and never a hosted view; null when none does (autopilot-notice-route.ts).
+	 */
+	hostNoticeTab(host: string, sessionFile: string): string | null {
+		return this.#call<string | null>("hostNoticeTab", { host, sessionFile });
+	}
+
 	/** The session files the tabs here hold on paired host `device`: what `sessions.deleted` asks that host about. */
 	deviceSessionFiles(device: string): string[] {
 		return this.#call<string[]>("deviceSessionFiles", { device });
