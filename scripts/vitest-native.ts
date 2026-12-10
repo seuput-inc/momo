@@ -2,9 +2,12 @@
 // a test actually resolves a binary in this checkout (Cargo serializes builders).
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { vi } from "vitest";
 import { bindAgentPaths } from "../src/main/agent-paths";
+import { bindMomoPaths } from "../src/main/momo-paths";
+import { BOTS_FOLDER, LEGACY_WORKTREES_FOLDER, WORKSPACES_FOLDER } from "../src/shared/momo-paths";
 import { claimRunTemp } from "./run-temp";
 
 // A standalone test has no shell to supply its launch facts. Tests can select their isolated omp profile
@@ -12,6 +15,20 @@ import { claimRunTemp } from "./run-temp";
 bindAgentPaths({
 	get ompAgentDir() {
 		return process.env.PI_CODING_AGENT_DIR || join(claimRunTemp(), `omp-agent-${process.pid}`);
+	},
+});
+// Momo's roots follow a case's own `MOMO_TEST_MOMO_HOME` (vitest.setup.ts gives each worker one), as the shell
+// resolves them at launch (`paths.rs` `momo_home`).
+const momoRoot = (folder: string) => join(testMomoHome(), ...folder.split("/"));
+const testMomoHome = () => process.env.MOMO_TEST_MOMO_HOME || homedir();
+bindMomoPaths({
+	get momoPaths() {
+		return {
+			home: testMomoHome(),
+			botsRoot: momoRoot(BOTS_FOLDER),
+			workspacesRoot: momoRoot(WORKSPACES_FOLDER),
+			legacyWorktreesRoot: momoRoot(LEGACY_WORKTREES_FOLDER),
+		};
 	},
 });
 
