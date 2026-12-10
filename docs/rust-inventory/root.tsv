@@ -7,7 +7,7 @@ src/main/agent-browsers.test.ts	tooling	-	Vitest suite: findChromiumBrowsers.
 src/main/agent-browsers.ts	mixed	2	The core owns executable discovery (ego-browser on its own spawn PATH), the relay install's omp environment (omp_run_env), browsers.status, its automatic selection, cache and reprobe change detection. Shell (§1.3c,d) supplies install places, the platform's native-host browsers and sends the reprobe notification to live sessions.
 src/main/agent-desktop.test.ts	tooling	-	Vitest suite: the agent-desktop a session runs.
 src/main/agent-desktop.ts	native-client	2	setup.pickAgentDesktop checks the bundle, probes the managed executable once per file identity and selects the copy. The client maps this result and the existing shared pref/bridge contract to session spawn args and env.
-src/main/agent-paths.ts	port	1	SessionIndex, LogWatcher and the model config need the external omp runtime's agent profile path when they construct their services. agentDir joins the environment or home path synchronously; it performs no directory I/O. Momo's own folders are momo-paths.ts.
+src/main/agent-paths.ts	native-client	-	Reads the external omp profile path resolved by momo_base::fs::path and passed to main by the Tauri shell.
 src/main/agent-power-migration.test.ts	tooling	-	Vitest suite: the agent-power migration of crates/agent/src/prefs/powers.rs, run through the real core (native parity).
 src/main/agent-worktrees.test.ts	tooling	-	Exercises list and orphan-only clear through the core against an isolated stock CLI.
 src/main/agent-worktrees.ts	native-client	1	Forwards the resolved executable, environment and cwd once to omp.worktrees. Rust starts stock and interprets its reply; stock decides which worktrees are orphaned.
@@ -22,7 +22,7 @@ src/main/app-update-host.ts	mixed	4	U4/U5: appUpdate owns the status, checks, in
 src/main/app-update-test-rig.ts	tooling	-	Real appUpdate hub and shell receipt fixture for the updater suites.
 src/main/atomic-file-disk-full.test.ts	tooling	-	Vitest suite: a write on a full disk.
 src/main/atomic-file.test.ts	tooling	-	Vitest suite: atomic file writes.
-src/main/atomic-file.ts	port	1	writeFileAtomicSync/writeFileAtomic replace sibling temp files; AtomicSaver schedules/replaces deferred writes and disk-full retries.
+src/main/atomic-file.ts	native-client	-	Client of disk::tree and the atomic hub writer for immediate writes, cancellable retries and disk-full notices; disk.sweepStaleTemps cleans up abandoned siblings.
 src/main/autopilot-actions.test.ts	tooling	-	Vitest suite: ship actions from the screen.
 src/main/autopilot-approver.test.ts	tooling	-	Vitest suite: decideApproval.
 src/main/autopilot-approver.ts	port	2	handle starts the reply and returns whether it consumed the card in the same extensionUi event. Stock shares findBanViolation; the page shares approvalChoices. Neither rule has independent I/O (§1.3a,c,d).
