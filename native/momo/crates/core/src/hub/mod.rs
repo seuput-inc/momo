@@ -20,6 +20,7 @@ pub use listen::listen_from_env;
 pub fn kinds() -> &'static [Kind] {
     &[
         probe::KIND,
+        momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
         momo_base::snowflake::KIND,
         desktop_slot::KIND,
