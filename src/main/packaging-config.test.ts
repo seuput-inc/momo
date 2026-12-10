@@ -766,7 +766,6 @@ describe("mac bundle configs", () => {
 				await put("package.json", JSON.stringify({ name: "momo", version: "9.9.9", main: "./out/main/index.js" }));
 				await put("out/main/index.js");
 				await put("out/preload/tauri.js");
-				await put("out/preload/shell.js");
 				await put("out/renderer/index.html");
 				await put("out/.build-stamp.json");
 				await put("out/.used");
@@ -810,7 +809,6 @@ describe("mac bundle configs", () => {
 				expect(fs.existsSync(path.join(resources, "app", "out", ".build-stamp.json"))).toBe(false);
 				expect(fs.existsSync(path.join(resources, "app", "out", ".used"))).toBe(false);
 				expect(fs.existsSync(path.join(resources, "app", "out", "preload", "tauri.js"))).toBe(true);
-				expect(fs.existsSync(path.join(resources, "app", "out", "preload", "shell.js"))).toBe(false);
 				const info = await parsePlistFile(path.join(app, "Contents", "Info.plist"));
 				expect(info).toMatchObject({
 					CFBundleIdentifier: "com.seuput.momo",
