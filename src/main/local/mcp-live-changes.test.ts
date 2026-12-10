@@ -1,8 +1,18 @@
-import { afterEach, describe, expect, it } from "vitest";
-import type { McpLiveChange } from "../../../resources/gui-bridge/extensions/mcp-contracts";
-import { onMcpChange } from "../mcp-live";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { handlers } from "./extensions";
 import type { LocalCommandContext } from "./types";
+
+/** What the MCP handlers told the core's `pool.mcpChanged` (every live session follows, pool/mcp_live.rs). */
+const changes = vi.hoisted((): unknown[] => []);
+vi.mock("../core/process", async importOriginal => ({
+	...(await importOriginal<typeof import("../core/process")>()),
+	core: () => ({
+		call: async (method: string, params: unknown) => {
+			if (method === "pool.mcpChanged") changes.push(params);
+			return { result: null };
+		},
+	}),
+}));
 
 /** A session whose bridge answers each MCP method with `replies[method]`, or throws it when it is an Error. */
 function session(replies: Record<string, unknown>): LocalCommandContext {
@@ -21,8 +31,6 @@ function session(replies: Record<string, unknown>): LocalCommandContext {
 	};
 }
 
-const changes: McpLiveChange[] = [];
-onMcpChange(change => changes.push(change));
 afterEach(() => {
 	changes.length = 0;
 });

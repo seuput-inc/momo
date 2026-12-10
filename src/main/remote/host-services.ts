@@ -131,7 +131,6 @@ import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
 import type { MachineServices } from "../machine-services";
-import type { ModelWaitTracker } from "../model-wait-count";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
 import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
@@ -511,10 +510,19 @@ export interface HostServicesDeps {
 		| "notePrompted"
 		| "beginMove"
 	> &
-		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart" | "sidecarOf" | "ownerLanes">> & {
-			/** Counts the tabs a device runs here among those waiting on one provider (model-wait-count.ts). */
-			modelWait?: Pick<ModelWaitTracker, "observe" | "forget" | "snapshot">;
-		};
+		/** `modelWait*`: counts the tabs a device runs here among those waiting on one provider (pool/model_wait.rs). */
+		Partial<
+			Pick<
+				SidecarPool,
+				| "targetAnswer"
+				| "beginPendingStart"
+				| "sidecarOf"
+				| "ownerLanes"
+				| "modelWaitObserve"
+				| "modelWaitForget"
+				| "modelWaitLocal"
+			>
+		>;
 	/** Moves a path to this machine's trash (Electron `shell.trashItem`). */
 	trashItem: (abs: string) => Promise<void>;
 	graceMs?: number;
@@ -1761,7 +1769,7 @@ export class LocalHostServices implements HostServices {
 	): Promise<unknown> {
 		if (!this.#conns.has(conn)) {
 			this.#conns.add(conn);
-			const counts = this.#deps.localTabs.modelWait?.snapshot.local;
+			const counts = this.#deps.localTabs.modelWaitLocal?.();
 			if (counts && Object.keys(counts).length > 0) emitSafely(conn, MODEL_WAIT_EVENT, { counts });
 			this.#connOf.set(peer.deviceId, conn);
 		}
@@ -4050,7 +4058,7 @@ export class LocalHostServices implements HostServices {
 			});
 			this.#emit(tab, "events", stamped);
 			// A tab a window shows is counted by the pool; a device's own tab waits on this computer's account too.
-			if (!tab.viewing) this.#deps.localTabs.modelWait?.observe(`hosted:${tab.resumeId}`, "", events);
+			if (!tab.viewing) this.#deps.localTabs.modelWaitObserve?.(`hosted:${tab.resumeId}`, events);
 			// Another device's tab here is charged to that device as it runs (its own tab sees the same replies), and a
 			// device's view of an Autopilot run it started here counts nothing: the run itself is charged (`runEvents`).
 			if (typeof tab.viewing === "object" || (tab.viewing && this.#chargedSession(tab.sessionFile))) return;
@@ -4915,7 +4923,7 @@ export class LocalHostServices implements HostServices {
 		const tab = this.#tabs.get(key);
 		if (!tab) return;
 		this.#tabs.delete(key);
-		this.#deps.localTabs.modelWait?.forget(`hosted:${tab.resumeId}`);
+		this.#deps.localTabs.modelWaitForget?.(`hosted:${tab.resumeId}`);
 		clearTimeout(tab.graceTimer);
 		clearTimeout(tab.botTimer);
 		clearTimeout(tab.hostWaitTimer);

@@ -16,12 +16,25 @@
  * (`imageRefs`: a paired device, which reads each blob once, `read_image_blob`).
  */
 
+import type { McpLiveChange } from "../../../resources/gui-bridge/extensions/mcp-contracts";
 import { transcriptPageMessages } from "../../../resources/gui-bridge/transcript-page";
-import { core } from "../core/process";
-import { noteMcpChange } from "../mcp-live";
+import { core, isCoreShutdown } from "../core/process";
 import { resolveImageBlobs } from "./image-blobs";
 import { forgetRemovedPluginUi } from "./plugin-ui";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
+
+/**
+ * Every live session of this computer follows an MCP change that succeeded, the tabs it hosts for paired devices
+ * included: the core's `pool.mcpChanged` (pool/mcp_live.rs) makes it an extension apply plan. A paired host's tab runs
+ * its handlers on the host, so the host's sessions follow there.
+ */
+export function noteMcpChange(change: McpLiveChange): void {
+	void core()
+		.call("pool.mcpChanged", change)
+		.catch(error => {
+			if (!isCoreShutdown(error)) console.warn("[mcp] the other sessions were not told of a change", error);
+		});
+}
 
 /** Forward a command to the bridge method of the same name, params minus the frame envelope. */
 const viaBridge: LocalHandler = ({ type, id: _id, ...params }, ctx) => ctx.bridge.request(type, params);
