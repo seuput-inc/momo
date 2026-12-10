@@ -10,7 +10,7 @@ import type { FileEditTarget } from "./web/file-edit-reports";
 import { readLiveLifecycleSettings, type WorktreeLifecycle } from "./worktree-lifecycle";
 
 export interface TabReleaseDeps {
-	sidecarPool: Pick<SidecarPool, "sidecarForTab" | "isHostedView" | "canReleaseTab" | "fileEdits">;
+	sidecarPool: Pick<SidecarPool, "sidecarForTab" | "isHostedView" | "canReleaseTab">;
 	/** A tab owning a `worktree.onStart` worktree re-reads `worktree.onExit` from its live session before it goes. */
 	worktreeLifecycle: Pick<WorktreeLifecycle, "refreshExitPolicy">;
 }
@@ -48,8 +48,7 @@ export async function prepareTabClose(
 	const { expectedTurn, unlessDirty } = prep;
 	if (expectedTurn !== undefined) {
 		if (!sidecar.closeHostTurn) return true;
-		if (!pool.canReleaseTab(tabId, expectedTurn)) return false;
-		if (unlessDirty && pool.fileEdits(unlessDirty, tabId) === "dirty") return false;
+		if (!pool.canReleaseTab(tabId, expectedTurn, unlessDirty)) return false;
 		if (!(await sidecar.closeHostTurn(expectedTurn.host ?? null))) return false;
 		return pool.sidecarForTab(win, tabId) === sidecar;
 	}
