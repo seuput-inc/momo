@@ -55,7 +55,7 @@ src/main/autopilot.ts	native-client	3	Autopilot opens the run via autopilot.open
 src/main/background-work.test.ts	tooling	-	Vitest suite: summarizeJobRows.
 src/main/background-work.ts	port	3	index.ts snapshots the pool's and paired host's live bridge handles for quit. askBackgroundWork's deadline covers those exact promises including delivery to main; querying tab IDs in the core could reach a replacement spawn or omit the host-side deadline. Move with both bridge owners.
 src/main/benchmark-runner.test.ts	tooling	-	Vitest suite: benchmark runner contract.
-src/main/benchmark-runner.ts	port	2	MachineServices reads running and aborts synchronously (§1.3a,c). Run the selected launcher: an explicit Windows .cmd even beside .cmd.exe, or a versioned MOMO_OMP wrapper without a manifest. A guessed entry bypasses the wrapper. The native supervisor must distinguish spawn failure from exit and preserve null exitCode on signals; no general shell RPC.
+src/main/benchmark-runner.ts	mixed	2	The Rust benchmark supervisor runs the selected launcher, caps combined output, owns its deadline and ends its tree. MachineServices reads running and aborts in the same tick (§1.3a,c); main holds the stop handle and adapts options, summary and pre-start refunds.
 src/main/boot-model.test.ts	tooling	-	Vitest suite: recognizes every stock no-model boot failure.
 src/main/boot-model.ts	mixed	2	models.bootSelector caches the installed Bun catalog probe in core. §1.3(a), hub batch: sidecar.ts reads isNoModelBootFailure before choosing its exit plan. Stock's catalog stays in Bun; main supplies the script and its own variables, the core the spawn environment with omp's folders on PATH.
 src/main/bot-chat-tab.ts	mixed	3	The core validates the bot and its recorded chat. Main checks live local and hosted tab ownership and attaches the requesting window or starts the sidecar with the pool.
@@ -258,7 +258,7 @@ src/main/extension-reload.test.ts	tooling	-	Vitest suite: mergeApplyPlans.
 src/main/extension-reload.ts	port	1	§1.3(a,b,c), hub batch: host-services.ts consumes the decision and changes tab.extensionPending before returning its apply count. sidecar-pool.ts and ext-update/updater.ts use the same merge. No independent I/O; move with hosted tab state.
 src/main/extension-specs.test.ts	tooling	-	Vitest suite: isPinnedNpmSpec.
 src/main/external-url.test.ts	tooling	-	Vitest exercises the Rust page-link allow-list before the platform opener.
-src/main/fenced-fs.ts	port	1	fs proxies Node promise filesystem methods through fencedEffect so a stopped serial-chain step cannot issue later operations.
+src/main/fenced-fs.ts	port	1	Move with the repo-lock callers. scm.discard fences lstat, realpath and recursive rm; worktree-orphans resolves candidate roots under the same lock. Each Node promise is registered synchronously with the current SerialChain step and drains before the next holder (§1.3c).
 src/main/fixtures/a2ui-spec-cases.json	exception	-	A2UI v1.0 specification test cases (Apache-2.0, Google LLC) used by bridge-a2ui-stock.test.ts.
 src/main/frame-bookkeeping.test.ts	tooling	-	Vitest suite: withoutFrameBookkeeping.
 src/main/frame-bookkeeping.ts	port	1	The core strips page frames (pool/page.rs, without_frame_bookkeeping); main still strips what its own listeners and the link read (SidecarManager.#onEvents/#dispatchFrame, slimSubagentFrame in link-events.ts) in the same dispatch. withoutRequestBookkeeping is also the bridge transcript rule; the adapter has no independent I/O.

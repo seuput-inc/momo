@@ -42,7 +42,7 @@ import type { OmpUpdateState } from "../shared/omp-update";
 import { modelNotStarted } from "../shared/rpc-types";
 import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../shared/schedules";
 import type { SidebarProjectsRequest, SidebarProjectsState } from "../shared/sidebar-projects";
-import { BENCHMARK_TIMEOUT_MS, BenchmarkRunner } from "./benchmark-runner";
+import { BENCHMARK_TIMEOUT_MS, BenchmarkRunner, benchmarkAlreadyRunning } from "./benchmark-runner";
 import { ModelSetupRunner } from "./model-setup-runner";
 import { deleteModelsProvider, modelsCatalog, setModelOverride, upsertModelsProvider } from "./models-config";
 import type { OmpResolution } from "./omp-runtime";
@@ -288,23 +288,30 @@ export class LocalMachine implements MachineServices {
 		cwd: string | null,
 	): Promise<IpcBenchmarkRunResult> {
 		if (!cwd) return modelNotStarted({ success: false, error: "No active workspace", code: "no_workspace" });
-		const resolution = await this.#deps.benchmarkOmp();
-		if (!resolution.ok) return modelNotStarted({ success: false, error: resolution.error });
-		const runner = this.#benchmarks.get(caller) ?? new BenchmarkRunner();
+		if (this.#benchmarks.has(caller)) return benchmarkAlreadyRunning();
+		const runner = new BenchmarkRunner();
 		this.#benchmarks.set(caller, runner);
 		try {
-			return await runner.run(resolution.runtime.bin, cwd, options, await this.#deps.benchmarkEnv());
+			const resolution = await this.#deps.benchmarkOmp();
+			const launch = resolution.ok
+				? { bin: resolution.runtime.bin, env: await this.#deps.benchmarkEnv() }
+				: resolution;
+			// A disconnect can withdraw this reservation while either launch prerequisite is pending.
+			if (this.#benchmarks.get(caller) !== runner)
+				return modelNotStarted({ success: false, error: "Benchmark cancelled" });
+			if ("error" in launch) return modelNotStarted({ success: false, error: launch.error });
+			return await runner.run(launch.bin, cwd, options, launch.env);
 		} finally {
-			if (!runner.running && this.#benchmarks.get(caller) === runner) this.#benchmarks.delete(caller);
+			if (this.#benchmarks.get(caller) === runner) this.#benchmarks.delete(caller);
 		}
 	}
 
 	async abortBenchmark(caller: string): Promise<boolean> {
 		const runner = this.#benchmarks.get(caller);
 		if (!runner) return false;
-		const aborted = runner.abort();
-		if (!runner.running) this.#benchmarks.delete(caller);
-		return aborted;
+		if (runner.running) return runner.abort();
+		this.#benchmarks.delete(caller);
+		return true;
 	}
 
 	async runModelSetup(caller: string, request: ModelSetupRequest): Promise<IpcModelSetupRunResult> {
