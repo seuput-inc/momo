@@ -238,7 +238,6 @@ import { onSessionDeleted, setSessionDeleteLog } from "./session-mutations";
 import { listTaggedProcesses, SESSION_PROCESSES_FILE, SessionProcesses } from "./session-processes";
 import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./session-scratch";
 import { SessionSummaries, type SummarySource } from "./session-summaries";
-import { SettleWatch } from "./settle-watch";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
 import { findBun } from "./setup/supervisor";
 import {
@@ -319,8 +318,6 @@ import { WebClientWindow } from "./web/web-client-window";
 import { WebHost } from "./web/web-host";
 import { WebTabLayouts } from "./web/web-tab-layouts";
 import { WindowManager } from "./window";
-import { nativeThemeSource } from "./window-chrome";
-import { resolveWindowSpawnTarget } from "./window-spawn-target";
 import {
 	isWorktreeStartCandidate,
 	readLiveLifecycleSettings,
@@ -762,7 +759,7 @@ async function spawnWindow(
 	}
 	const [fallback, work] = await Promise.all([resolveInitialCwd(), defaultWorkspace()]);
 	if (quitApproved()) return null;
-	const target = resolveWindowSpawnTarget(cwd, pendingSessionPath, kind, fallback, work);
+	const target = sidecarPool.windowSpawnTarget({ cwd, sessionPath: pendingSessionPath, kind }, fallback, work);
 	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
 	// used to wait for never ran in a window whose tab list had not named its tab yet.
 	const win = windowManager.createWindow({ cwd: target.cwd, ...(page ? { page } : {}) });
@@ -908,8 +905,8 @@ const appStartup = app.whenReady().then(async () => {
 		if (guard) shellApp.stabilizeOnCleanQuit();
 	}
 	windowManager = new WindowManager();
-	// Before any window exists: each one is created under the app's theme, not the OS's (window-chrome.ts).
-	nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+	// Before any window exists: each one is created under the app's theme, not the OS's (crates/agent/src/prefs/theme.rs).
+	nativeTheme.themeSource = prefsStore().themeSource();
 	// The windows' spellchecker follows the system language, not the en-US the trimmed locales leave (system-languages.ts).
 	seedSpellchecker(session.defaultSession, app.getPreferredSystemLanguages(), process.platform);
 
@@ -1329,9 +1326,9 @@ const appStartup = app.whenReady().then(async () => {
 		sessions: () => sessionIndex.listKnown(),
 		pinned: () => sidebarViewOf(prefsStore().get(AGENT_HIDDEN_PREFS_KEY)).pinnedProjects,
 		layout: {
-			read: () => readSidebarPrefs(prefsStore().get(SIDEBAR_PREFS_KEY)),
-			write: change => {
-				const { change: applied, log } = prefsStore().updateSidebar(change, "host");
+			read: sight => prefsStore().sidebarLayout(sight),
+			write: (sight, change) => {
+				const { change: applied, log } = prefsStore().updateSidebarLayout(sight, change);
 				if (log) writeRuntimeLog(log);
 				if (applied) sidebarPrefsChanged();
 			},
@@ -2891,10 +2888,6 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	// An ask opening or answered, a title, a step: what the rows show of the session may have changed.
 	sidecarPool.observeTabs(() => hostServices.workChanged());
-	sidecarPool.settleWatch = new SettleWatch({
-		facts: tabId => sidecarPool.settleFacts(tabId),
-		log: details => writeRuntimeLog({ source: "settle-watch", message: "still settling", details }),
-	});
 	sidecarPool.observeTabs(activity => turnWait.activity(activity));
 	setInterval(() => {
 		if (!quitApproved()) turnWait.sweep();
@@ -3189,7 +3182,7 @@ const appStartup = app.whenReady().then(async () => {
 				toolsClient.extPrefChanged();
 			}
 			if (key === "themeName" || key === "theme") {
-				nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+				nativeTheme.themeSource = prefsStore().themeSource();
 			}
 		},
 	});

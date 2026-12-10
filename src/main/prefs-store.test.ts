@@ -112,6 +112,11 @@ describe("the preference files the core owns", () => {
 		expect(() => prefs.updateSidebar({ op: "set-everything" }, "web")).toThrow(
 			"[invalid_preference_key] Invalid sidebar change",
 		);
+		expect(prefs.themeSource()).toBe("system");
+		prefs.set("theme", "dark");
+		expect(prefs.themeSource()).toBe("dark");
+		prefs.set("themeName", "matcha");
+		expect(prefs.themeSource()).toBe("light");
 	});
 
 	it("rejects missing, null, array, or non-string prefs:get payloads instead of returning the whole store", () => {
