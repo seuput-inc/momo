@@ -10,7 +10,7 @@
 //!   sidecar emitted it. Every call carries main's clock (`now`) and whether main's layout hook is installed (`wt`).
 //! - Items the core pushes (their effects need nothing back): `send` (a window send, by `IPC_EVENTS` key), `wireFull`
 //!   and `unwireFull`, `listenClosed`, `command` (a command to a sidecar whose answer nobody reads), `emitView`,
-//!   `settleWatch`, `modelWaitForget`, `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
+//!   `log` (a runtime-log line, `settle_watch.rs`), `modelWaitForget`, `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
 //!   and `settle` (the end of a method that was `async`).
 //! - Questions the core asks (the collaborator answers at once, `ask`): `blocked`, `spawn`, `acquired`,
 //!   `facts`, `window`, `start`, `restart`, `sleep`, `adoptCwd`, `sideChannel`, `endViews`, `dispose`, `disposeSidecars`,
@@ -29,6 +29,7 @@ mod page;
 mod persist;
 mod routes;
 mod run;
+mod settle_watch;
 mod split;
 mod state;
 #[cfg(test)]
@@ -141,6 +142,9 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
             .and_then(|max| usize::try_from(max).ok())
             .unwrap_or(8),
         stop_wait_ms: opts["stopSessionWaitMs"].as_u64().unwrap_or(60_000),
+        settle_watch_ms: opts["settleDiagnosticMs"]
+            .as_u64()
+            .unwrap_or(settle_watch::SETTLE_DIAGNOSTIC_MS),
         accounts_override: opts["accountsDir"]
             .as_str()
             .map(std::path::Path::new)
@@ -596,6 +600,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             Outcome::done()
         }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
+        "windowSpawnTarget" => Outcome::Now(windows::spawn_target(&p)),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),
         "tabSeen" => {

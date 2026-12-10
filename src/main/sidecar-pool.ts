@@ -63,6 +63,8 @@ import {
 	type IpcTabRunOutcome,
 	type IpcTabWorktree,
 	type RemoteOpenedTab,
+	type RuntimeErrorSource,
+	type SessionKind,
 } from "../shared/ipc-types";
 import {
 	isOrchestrationRole,
@@ -103,8 +105,8 @@ import { AGENT_REVIEW_EVENT } from "./remote/app-protocol";
 import { HostedTabView } from "./remote/hosted-view";
 import type { TabHolder } from "./remote/protocol";
 import { type PendingStartGuard, RpcTimeoutError } from "./rpc-client";
+import { writeRuntimeLog } from "./runtime-log";
 import type { SessionSummaries, SummaryFacts, SummarySource } from "./session-summaries";
-import type { SettleWatch } from "./settle-watch";
 import {
 	type BotCallSource,
 	frameTypesOf,
@@ -430,8 +432,6 @@ export class SidecarPool {
 	onTabReleased: ((tabId: string, exited: Promise<void>) => void) | null = null;
 	/** A tab's sidecar was created (Autopilot attaches its approval and readiness listeners). */
 	onAcquire: ((tabId: string, sidecar: SidecarLike) => void) | null = null;
-	/** Diagnostic only: a turn that ended but stays settling past a minute leaves one runtime-log line (settle-watch.ts). */
-	settleWatch: SettleWatch | null = null;
 	/** The one builder of what every view's row shows of this computer's sessions (session-summaries.ts); set at startup. */
 	summaries: Pick<SessionSummaries, "track" | "changed"> | null = null;
 
@@ -670,18 +670,14 @@ export class SidecarPool {
 					?.views.get(item.view as number)
 					?.emit(item.event as string, item.arg ?? undefined);
 				return;
-			case "settleWatch": {
-				const tab = item.tab as string;
-				if (item.op === "frame") {
-					this.settleWatch?.noteFrame(
-						tab,
-						item.frame as "prompt_result" | "session_settled",
-						item.settled as boolean,
-					);
-				} else if (item.op === "track") this.settleWatch?.track(tab, item.settling as boolean);
-				else this.settleWatch?.forget(tab);
+			case "log":
+				// A runtime-log line the core wrote (the settle diagnostic, pool/settle_watch.rs).
+				writeRuntimeLog({
+					source: item.source as RuntimeErrorSource,
+					message: item.message as string,
+					details: item.details as Record<string, unknown>,
+				});
 				return;
-			}
 			case "modelWaitForget":
 				this.modelWait.forget(item.tab as string);
 				return;
@@ -1259,7 +1255,19 @@ export class SidecarPool {
 
 	// ---- the pool's methods ---------------------------------------------------------------------------------------
 
-	/** What the settle diagnostic logs: stock's own settle predicate inputs and main's run flags. */
+	/**
+	 * The tab a newly created window starts (pool/windows.rs `spawn_target`), from the window's request and main's two
+	 * lookups: `fallback` (the initial cwd) and `work` (the GUI-owned Work workspace).
+	 */
+	windowSpawnTarget(
+		request: { cwd?: string; sessionPath?: string; kind?: SessionKind },
+		fallback: string,
+		work: string,
+	): { cwd: string; kind: SessionKind; fresh: boolean; placeholder: boolean } {
+		return this.#call("windowSpawnTarget", { ...request, fallback, work });
+	}
+
+	/** What the turn-wait line logs: stock's own settle predicate inputs and the pool's run flags. */
 	settleFacts(tabId: string): Promise<Record<string, unknown>> {
 		return this.#later("settleFacts", { tab: tabId });
 	}

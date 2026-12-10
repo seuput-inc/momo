@@ -8,7 +8,7 @@ use super::split::{
     SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
     split_tab_ids,
 };
-use super::state::{Closer, Ctx, Entry, Pool, R};
+use super::state::{Closer, Ctx, Entry, P, Pool, R};
 use crate::web::router;
 
 /// The paired page an agent's release must not take a dirty tab from (`tabs.agentClose`'s `unlessDirty`): the router
@@ -665,7 +665,7 @@ impl Ctx {
 
     async fn release_detached(&self, tab: &str, seq: u64) -> R<()> {
         self.push(&json!({"k": "modelWaitForget", "tab": tab}));
-        self.push(&json!({"k": "settleWatch", "op": "forget", "tab": tab}));
+        self.settle_watch_forget(tab);
         self.on_running_change().await?;
         let session_file = self.with(|pool| {
             pool.by_seq(seq)
@@ -1018,4 +1018,26 @@ impl Ctx {
                 .collect()
         }))
     }
+}
+
+/// `windowSpawnTarget` (was `src/main/window-spawn-target.ts`): the tab a newly created window starts, from the window's
+/// request (`cwd`, `sessionPath`, `kind`) and main's two lookups (`fallback`: the initial cwd, `work`: the GUI-owned
+/// Work workspace). A window asked for with none of the three starts a full agent in the Work workspace, as a
+/// placeholder: it does not inherit the last Code project, and `fresh` keeps the CLI's auto-resume from attaching an
+/// unrelated transcript. Otherwise the asked cwd (an empty one is the fallback) with the asked kind (`agent` by default).
+pub(super) fn spawn_target(p: &P) -> R<Value> {
+    let cwd = p.os("cwd");
+    let kind = p.os("kind");
+    if cwd.is_none() && p.os("sessionPath").is_none() && kind.is_none() {
+        return Ok(
+            json!({"cwd": p.s("work")?, "kind": "agent", "fresh": true, "placeholder": true}),
+        );
+    }
+    let cwd = match cwd.filter(|cwd| !cwd.is_empty()) {
+        Some(cwd) => cwd,
+        None => p.s("fallback")?,
+    };
+    Ok(
+        json!({"cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": false, "placeholder": false}),
+    )
 }
