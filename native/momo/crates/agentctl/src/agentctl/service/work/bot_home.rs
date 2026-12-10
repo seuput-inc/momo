@@ -342,7 +342,27 @@ impl AgentControl {
                 }
             }
         };
-        if bot.home.as_ref() != Some(&path) || bot.home_handle != handle {
+        // New chat adds a chat beside a live Home and never takes its place; only a bot without
+        // one (first run, its Home deleted) gets the new chat as its Home.
+        let state = self.host.state();
+        let live_home = bot.home.as_ref().is_some_and(|home| {
+            state.deleted_at_path(home, None).is_none()
+                && !crate::sessions::deleted::has(home, None)
+        });
+        drop(state);
+        if rotate && live_home {
+            self.bots()
+                .change_peer(id, |b| {
+                    if !b.sessions.contains(&path) {
+                        b.sessions.push(path.clone());
+                    }
+                    if let Some(pin) = pin {
+                        b.chat_pins.push(pin);
+                    }
+                })
+                .map_err(Fail::Tool)?;
+            self.bots_changed();
+        } else if bot.home.as_ref() != Some(&path) || bot.home_handle != handle {
             self.bots()
                 .change_peer(id, |b| {
                     b.home = Some(path.clone());

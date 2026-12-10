@@ -204,3 +204,64 @@ it("keeps Home available when the bot has no indexed messages yet", async () => 
 		open.mockRestore();
 	}
 });
+
+it("New chat on a bot with a Home keeps that Home and lists the new chat under it", async () => {
+	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockImplementation(async () => {
+		// The core adds the new chat beside the Home: `home` stays, the chat joins `sessions`, a tab holds it.
+		useTabsStore.setState(state => ({
+			tabs: [
+				...state.tabs,
+				{
+					id: "t-new",
+					cwd: "/bots/ada",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/new.jsonl",
+					unreadDone: false,
+				} satisfies SessionTab,
+			],
+		}));
+		sessionListFeed("global").store.setState({
+			sessions: [
+				...sessions,
+				{
+					...sessions[1]!,
+					id: "new",
+					path: "/s/new.jsonl",
+					title: "",
+					firstMessage: "",
+					messageCount: 0,
+					modified: "2026-11-22T00:00:00Z",
+				},
+			],
+		});
+		return "t-new";
+	});
+	const withNew = { ...bot, sessions: [...bot.sessions, "/s/new.jsonl"] };
+	try {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const button = document.querySelector("[data-bot-new-chat]");
+		await act(async () => button?.dispatchEvent(new Event("click", { bubbles: true })));
+		expect(open).toHaveBeenCalledWith({ cwd: bot.folder, localBot: bot.id, botHome: { id: bot.id, rotate: true } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={withNew} />
+				</I18nProvider>,
+			),
+		);
+		const rows = [...document.querySelectorAll("[data-bot-chat]")];
+		expect(rows[0]?.getAttribute("data-bot-chat")).toBe("home");
+		expect(rows[0]?.querySelector("[data-list-row-title]")?.textContent).toBe(translate("bots.chats.home"));
+		const titles = rows.slice(1).map(row => row.querySelector("[data-list-row-title]")?.textContent);
+		expect(titles).toEqual([translate("bots.chats.untitled"), "Side chat"]);
+	} finally {
+		open.mockRestore();
+	}
+});
