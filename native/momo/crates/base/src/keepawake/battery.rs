@@ -1,4 +1,7 @@
-//! The read-only Windows laptop probe. A failed probe must not enable a lid hold.
+//! The read-only laptop probes. A failed probe must not enable a lid hold.
+//!
+//! `keepAwake.windowsBattery {file, prefix, env, cwd}` counts Win32_Battery through PowerShell;
+//! `keepAwake.macBattery {}` reads `/usr/bin/pmset -g batt` (was `lid-backend-mac.ts`'s `isLaptop`).
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -114,9 +117,58 @@ pub(super) async fn query(call: Call) -> Result<Reply, Fault> {
     Reply::json(&has_battery(&String::from_utf8_lossy(&stdout)))
 }
 
+/// `pmset -g batt` names a MacBook's own battery `InternalBattery-0`; a UPS shows under another name.
+fn mac_has_battery(report: &str) -> bool {
+    report.contains("InternalBattery")
+}
+
+pub(super) async fn mac_query(call: Call) -> Result<Reply, Fault> {
+    const PMSET: &str = "/usr/bin/pmset";
+    if call.scope.cancelled() {
+        return Err(Fault::cancelled());
+    }
+    let mut command = Command::new(PMSET);
+    command
+        .args(["-g", "batt"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|e| Fault::new("spawn_failed", format!("spawn {PMSET} {}", uv_code(&e))))?;
+    let output = tokio::select! {
+        () = call.scope.on_cancel() => return Err(Fault::cancelled()),
+        () = tokio::time::sleep(Duration::from_secs(10)) => {
+            return Err(Fault::new("battery_probe", format!("{PMSET} -g batt timed out")));
+        }
+        output = child.wait_with_output() => output.map_err(|e| Fault::new("battery_probe", e.to_string()))?,
+    };
+    if !output.status.success() {
+        return Err(Fault::new(
+            "battery_probe",
+            format!(
+                "Command failed: {PMSET} -g batt\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    Reply::json(&mac_has_battery(&String::from_utf8_lossy(&output.stdout)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_is_a_laptop_only_with_its_internal_battery() {
+        let laptop = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t100%; charged; 0:00 remaining present: true\n";
+        assert!(mac_has_battery(laptop));
+        assert!(!mac_has_battery("Now drawing from 'AC Power'\n"));
+        assert!(!mac_has_battery(
+            "Now drawing from 'AC Power'\n -Back-UPS ES 700 (id=1)\t100%; charging; present: true\n"
+        ));
+    }
 
     #[test]
     fn reads_a_positive_decimal_prefix_like_parse_int() {

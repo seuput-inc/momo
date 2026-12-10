@@ -57,7 +57,7 @@ import { type PlacedSurface, previewLayout } from "./layout";
 import { pageProtection, previewMemorySaver, wakeForCommand } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
-import { localRelaySocket, type RelaySocket } from "./relay-socket";
+import { CoreRelaySocket, type RelaySocket } from "./relay-socket";
 import { visualDestination } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
 
@@ -1438,7 +1438,7 @@ export function registerPreviewHost(
 			// A paired host's tab runs its agent there: its relay listens on the host's loopback, so the relay's frames
 			// cross the link, and the page the agent drives is still this one. The target above is the host's, not dialed here.
 			const remote = current.remote(request.tabId);
-			const socket = remote ? current.tunnel(request.tabId) : localRelaySocket(target);
+			const socket = remote ? current.tunnel(request.tabId) : new CoreRelaySocket(target);
 			if (!socket) throw new Error("Agent browsing is not available for this tab");
 			let lastPublished = 0;
 			let latest = "";
