@@ -26,6 +26,7 @@ import { useModelWait } from "../../lib/model-wait";
 import { motionAllowed } from "../../lib/motion";
 import { useNowTick } from "../../lib/now-tick";
 import { type MessagesStore, useMessagesStore } from "../../stores/messages";
+import { useSessionStore } from "../../stores/session";
 import { useSessionRuntime } from "../../stores/session-runtime-context";
 import { type SubagentNode, type SubagentsStore, useSubagentsStore } from "../../stores/subagents";
 import { useTabsStore } from "../../stores/tabs";
@@ -205,6 +206,7 @@ export function LiveStepPeek({
 	headline?: string;
 }) {
 	const turnIsLive = state === "running";
+	const cwd = useSessionStore(s => s.cwd);
 	const t = useT();
 	// The main card's thinking head says a long unanswered request as that wait; an agent lane keeps its own words.
 	const modelWait = useModelWait();
@@ -298,7 +300,7 @@ export function LiveStepPeek({
 	/** The shown surface marks a focus; programmatic scrolls toward it must not read as the reader's. */
 	const focusFollowRef = useRef(false);
 	const previousStep = useRef(selected);
-	const header = entry ? getToolHeader(entry.toolName, entry.args) : null;
+	const header = entry ? getToolHeader(entry.toolName, entry.args, cwd) : null;
 	// A finished group always states its outcome, also while one agent lane stays open.
 	const outcomeMode = !nested && !turnIsLive && following;
 	const kind = surfaceKey === "thinking" ? "thinking" : (header?.tool ?? "thinking");
@@ -530,7 +532,7 @@ export function LiveStepPeek({
 		!nested && !turnIsLive
 			? completion
 			: entry && surfaceKey !== "thinking"
-				? workNarrative(entry.toolName, settledArgs(entry), t, undefined, entry.intent)
+				? workNarrative(entry.toolName, settledArgs(entry), t, undefined, entry.intent, cwd)
 				: (!nested && modelWait) || t(thinkingLive || nested ? "chat.thinking.live" : "workBoard.step.working");
 	const waitsOnModel = !nested && !!modelWait && narrative === modelWait;
 	const waitingNames = waitingFor ? waitingFor.split(", ") : [];
@@ -778,12 +780,12 @@ export function LiveStepPeek({
 				{picks.map(step => {
 					const item = selectToolEntry(tools.getState(), step.id);
 					if (!item) return null;
-					const meta = getToolHeader(item.toolName, item.args);
+					const meta = getToolHeader(item.toolName, item.args, cwd);
 					const StepIcon = meta.icon;
 					const current = step.ids.includes(surfaceKey);
 					const active = item.status === "running";
 					const failed = item.status === "error" || (item.isError && item.status !== "aborted");
-					const label = workNarrative(item.toolName, settledArgs(item), t, undefined, item.intent);
+					const label = workNarrative(item.toolName, settledArgs(item), t, undefined, item.intent, cwd);
 					return (
 						<li key={step.ids[0]}>
 							{/* controls-ok: the omp-work-parallel-row class draws the whole control */}
@@ -824,7 +826,7 @@ export function LiveStepPeek({
 	function renderSurface(id = surfaceKey) {
 		const entry = selectToolEntry(tools.getState(), id);
 		const partial = tools.getState().partialResults.get(id);
-		const header = entry ? getToolHeader(entry.toolName, entry.args) : null;
+		const header = entry ? getToolHeader(entry.toolName, entry.args, cwd) : null;
 		const Renderer = entry ? getToolRenderer(entry.toolName) : null;
 		const Icon = header?.icon ?? Brain;
 		const kind = header?.tool ?? "thinking";
@@ -1020,7 +1022,7 @@ export function LiveStepPeek({
 					{steps.map((step, index) => {
 						const item = selectToolEntry(tools.getState(), step.id);
 						if (!item) return null;
-						const meta = getToolHeader(item.toolName, item.args);
+						const meta = getToolHeader(item.toolName, item.args, cwd);
 						const StepIcon = meta.icon;
 						const label = `${index + 1}. ${meta.labelKey ? t(meta.labelKey, meta.labelParams) : meta.tool}${meta.path || meta.target ? ` · ${meta.path || meta.target}` : ""}`;
 						const current = step.ids.includes(selected);
