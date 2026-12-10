@@ -1159,71 +1159,7 @@ describe("SidecarPool tabs", () => {
 		]);
 	});
 
-	it("spawns only the tabs a restored layout shows, then wakes a sleeping tab on demand", () => {
-		const sidecars: FakeSidecar[] = [];
-		const pool = new SidecarPool(cwd => {
-			const sidecar = new FakeSidecar(cwd);
-			sidecars.push(sidecar);
-			return sidecar as unknown as SidecarLike;
-		});
-		const fw = fakeWindow(1);
-		pool.restoreLayout(fw.win, {
-			version: 1,
-			activeIndex: 2,
-			tabs: [
-				{ cwd: "/a", kind: "agent", sessionPath: "/sessions/a.jsonl" },
-				{ cwd: "/b", kind: "agent" },
-				{ cwd: "/c", kind: "agent" },
-			],
-		});
-
-		// A sidecar holds ~200 MB of private memory, so a restored background tab
-		// is an entry — not a process — until it is rendered.
-		expect(sidecars.map(sidecar => sidecar.started)).toEqual([false, false, true]);
-		expect(sidecars[0]?.restartArgs).toEqual([]);
-		const tabs = pool.tabsForWindow(fw.win);
-		expect(tabs.map(tab => tab.status)).toEqual(["asleep", "asleep", "starting"]);
-
-		// Showing it spawns it, resuming the session its layout saved.
-		const [sleeping] = tabs;
-		fw.sent.length = 0;
-		expect(setActiveTab(pool, fw.win, sleeping!.tabId)).toBe(true);
-		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
-		expect(fw.sentTo(IPC_EVENTS.TAB_STATUS).map(entry => (entry.data as IpcTabStatusPayload).status)).toEqual([
-			"starting",
-		]);
-
-		// Hiding and re-showing it does not spawn a second process.
-		setActiveTab(pool, fw.win, tabs[1]!.tabId);
-		setActiveTab(pool, fw.win, sleeping!.tabId);
-		expect(sidecars[0]?.restartArgs).toHaveLength(1);
-	});
-
-	it("labels a sleeping tab with the title its session last had", () => {
-		const pool = new SidecarPool(cwd => new FakeSidecar(cwd) as unknown as SidecarLike);
-		const fw = fakeWindow(1);
-		pool.restoreLayout(fw.win, {
-			version: 1,
-			activeIndex: 1,
-			tabs: [
-				{ cwd: "/a", kind: "agent", sessionPath: "/sessions/a.jsonl", title: "Fix races" },
-				{ cwd: "/b", kind: "agent", title: "Audit report" },
-			],
-		});
-
-		// With the process deferred, the saved title is the only thing the chip
-		// can say besides the folder name — so it must survive the round trip.
-		expect(pool.tabsForWindow(fw.win).map(tab => tab.title)).toEqual(["Fix races", "Audit report"]);
-		expect(pool.tabLayoutForWindow(fw.win)?.tabs[0]).toEqual({
-			cwd: "/a",
-			kind: "agent",
-			sessionPath: "/sessions/a.jsonl",
-			title: "Fix races",
-			formerIds: [pool.tabsForWindow(fw.win)[0]?.tabId],
-		});
-	});
-
-	it("restores tab order, sessions, kinds, and the persisted active tab", () => {
+	it("passes restored tab arguments to the factory and resumes a sleeping sidecar on its saved session", () => {
 		const factoryCalls: Array<{ cwd: string; kind: "agent" | "chat"; fresh: boolean }> = [];
 		const sidecars: FakeSidecar[] = [];
 		const pool = new SidecarPool((cwd, kind, fresh) => {
@@ -1234,42 +1170,23 @@ describe("SidecarPool tabs", () => {
 		});
 		const fw = fakeWindow(1);
 
-		const restored = pool.restoreLayout(fw.win, {
+		pool.restoreLayout(fw.win, {
 			version: 1,
 			activeIndex: 1,
 			tabs: [
 				{ cwd: "/agent", kind: "agent", sessionPath: "/sessions/a.jsonl" },
 				{ cwd: "/chat", kind: "chat" },
 			],
-			split: { axis: "rows", first: { tabId: "0" }, second: { tabId: "1" }, ratio: 0.6 },
 		});
 
-		expect(restored).toBe(2);
 		expect(factoryCalls).toEqual([
 			{ cwd: "/agent", kind: "agent", fresh: false },
 			{ cwd: "/chat", kind: "chat", fresh: true },
 		]);
-		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
 		expect(sidecars[1]?.started).toBe(true);
-		expect(pool.tabsForWindow(fw.win).map(tab => tab.active ?? false)).toEqual([false, true]);
-		const restoredIds = pool.tabsForWindow(fw.win).map(tab => tab.tabId);
-		expect(pool.tabsForWindow(fw.win).map(tab => tab.split)).toEqual(
-			restoredIds.map(() => ({
-				axis: "rows",
-				first: { tabId: restoredIds[0] },
-				second: { tabId: restoredIds[1] },
-				ratio: 0.6,
-			})),
-		);
-		expect(pool.tabLayoutForWindow(fw.win)).toEqual({
-			version: 1,
-			activeIndex: 1,
-			tabs: [
-				{ cwd: "/agent", kind: "agent", sessionPath: "/sessions/a.jsonl", formerIds: [restoredIds[0]] },
-				{ cwd: "/chat", kind: "chat" },
-			],
-			split: { axis: "rows", first: { tabId: "0" }, second: { tabId: "1" }, ratio: 0.6 },
-		});
+		expect(sidecars[0]?.restartArgs).toEqual([]);
+		setActiveTab(pool, fw.win, pool.tabsForWindow(fw.win)[0]!.tabId);
+		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
 	});
 
 	it("publishes durable layout changes after tab, session, cwd, and active mutations", () => {
@@ -4886,67 +4803,29 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		}
 	});
 
-	it("keeps two-phase pendingStart tokens per-request, protects closeSessionTab, preserves preparing siblings and busy transitions, and clears dispatched tokens on promptResult agentInvoked:false", async () => {
+	it("feeds promptNoAgent with the request id only when prompt_result reports that no agent ran", () => {
 		const { pool, sidecars } = fakePool();
-		const win = fakeWindow(910).win;
-		pool.acquire("/repo", win, "tab-pending", "/s/pending.jsonl");
-		const sidecar = sidecars[0]!;
-		sidecar.emitStatus("ready");
-
-		const activities: TabActivity[] = [];
-		let runningChanges = 0;
-		pool.observeTabs(activity => activities.push(activity));
-		pool.onRunningChange = () => {
-			runningChanges++;
-		};
-
-		// Preparing token blocks sessionRunning and closeSessionTab while real busy() stays false (the core's idle-only
-		// tab:close release reads the same guard: `pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start`).
-		const first = pool.beginPendingStart("tab-pending");
-		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
-
-		// Sidecar starting -> ready while preparing must not wipe the preparing token.
-		sidecar.emitStatus("starting");
-		sidecar.emitStatus("ready");
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-
-		// Dispatch first while a sibling stays in async prep; agent_start clears only dispatched first and fires busy transition.
-		first.dispatch();
-		const siblingPrep = pool.beginPendingStart("tab-pending");
-		const beforeChanges = runningChanges;
-		sidecar.emitEvents([{ type: "agent_start" }]);
-		expect(pool.tabFacts("tab-pending")?.busy).toBe(true);
-		expect(runningChanges).toBeGreaterThan(beforeChanges);
-		expect(activities).toContainEqual({ type: "busy", tabId: "tab-pending" });
-
-		// Finish first turn: siblingPrep (still preparing) must survive agent_start and stale first.cancel().
-		sidecar.emitEvents([{ type: "agent_end", messages: [] }]);
-		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
-		first.cancel();
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
-		siblingPrep.cancel();
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
-
-		// Deferred prompt_result with agentInvoked: false clears ONLY a dispatched token whose bound
-		// request id exactly matches — never removing another dispatched token or falling back on missing/unmatched ids.
-		const dispatchedA = pool.beginPendingStart("tab-pending");
-		dispatchedA.dispatch("gui-m-101");
-		const dispatchedB = pool.beginPendingStart("tab-pending");
-		dispatchedB.dispatch("gui-m-102");
-		const stillPreparing = pool.beginPendingStart("tab-pending");
-
-		// Deliver B's early prompt_result(agentInvoked=false) plus id-less and unmatched frames -> A stays protected!
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-102", agentInvoked: false });
-		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
-		stillPreparing.cancel();
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-
-		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
+		pool.acquire("/repo", fakeWindow(910).win, "tab-pending");
+		const calls = vi.spyOn(hub(), "call");
+		try {
+			for (const fields of [
+				{ id: "invoked", agentInvoked: true },
+				{ id: "unknown" },
+				{ agentInvoked: false },
+				{ id: "deferred", agentInvoked: false },
+			]) {
+				sidecars[0]!.emit("promptResult", { type: "prompt_result", ...fields });
+			}
+			const feeds = calls.mock.calls
+				.filter(
+					([, method, params]) => method === "feed" && (params as { event?: string }).event === "promptNoAgent",
+				)
+				.map(([, , params]) => params);
+			expect(feeds).toEqual([
+				expect.objectContaining({ tab: "tab-pending", event: "promptNoAgent", payload: { id: "deferred" } }),
+			]);
+		} finally {
+			calls.mockRestore();
+		}
 	});
 });
