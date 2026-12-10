@@ -90,7 +90,7 @@ const DEVTOOLS_DOCK_MIN = 120;
  * The panel's box split between a page and its docked DevTools: the page on top, DevTools below. A panel too low for
  * both keeps the page and its DevTools at half each.
  */
-export function splitDevtoolsDock(bounds: PreviewBounds): { page: PreviewBounds; dock: PreviewBounds } {
+function splitDevtoolsDock(bounds: PreviewBounds): { page: PreviewBounds; dock: PreviewBounds } {
 	const dockHeight =
 		bounds.height >= DEVTOOLS_DOCK_MIN * 2
 			? Math.max(DEVTOOLS_DOCK_MIN, Math.min(bounds.height - DEVTOOLS_DOCK_MIN, bounds.height * DEVTOOLS_DOCK_SHARE))
@@ -423,7 +423,7 @@ const WEB_AUDIO_WRAPPER = `(() => {
 /** True when a context plays, false when none does, anything else when the wrapper was not there for this document. */
 const WEB_AUDIO_PROBE = "typeof globalThis.__momoWebAudio === 'function' ? globalThis.__momoWebAudio() : null";
 
-export interface PreviewWebSupport {
+interface PreviewWebSupport {
 	/** Whether `win`'s active tab (or `tabId`) runs on a paired host: its loopback addresses stay blocked. */
 	isRemote(win: ClientWindow, tabId?: string): boolean;
 	/** Device pixels per DIP of the screen the offscreen windows paint on (a frame is the window's size times this). */
@@ -449,7 +449,7 @@ const DEFAULT_STREAM_GEOMETRY = {
  * This computer's Preview browsing history (core `browsing.rs`), kept outside the Preview's browser. Main only records
  * the addresses its pages commit; the page lists, removes and clears through `preview:history`, served by the core.
  */
-export interface BrowsingHistory {
+interface BrowsingHistory {
 	add(url: string, title: string): Promise<unknown>;
 }
 
