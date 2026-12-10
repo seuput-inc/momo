@@ -15,7 +15,7 @@ use super::{
 use crate::agent::turn_state::DETAIL_COMPACTED;
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalKind, BackendId, ProviderCliKind, ResumeHandle,
-    SessionLifecycleState, TurnFinishReason,
+    SessionLifecycleState, TokenUsage, TurnFinishReason,
 };
 
 /// Claude Code's tool that sets its own wake-up (`/loop` pacing), and the delay bounds it clamps to.
@@ -68,6 +68,18 @@ pub struct ClaudeStreamParser {
     last_step_prompt_tokens: Option<u64>,
     /// Context occupancy (`prompt + output`) of the latest single model call in this turn.
     last_step_context_tokens: Option<u64>,
+    /// The streamed model call's usage so far (`message_start`'s, completed by its `message_delta`): one Usage per
+    /// call is emitted from it, so a call's prompt is counted once, never once per stream event.
+    pending_step_usage: TokenUsage,
+    /// Whether this turn's model calls reached the lane one by one: the `result`'s summed counts would then count
+    /// them twice and only its cost, context and window are passed on.
+    streamed_step_usage: bool,
+    /// Claude Code compacted the conversation since the last model call: the `result`'s readings (the summary
+    /// request reads the whole conversation before it) no longer say what the context holds.
+    compacted_since_step: bool,
+    /// The main model of the session (`init`, then each top-level call's `message.model`), whose `modelUsage`
+    /// entry names the window: a turn's `modelUsage` also lists the small model Claude Code uses on the side.
+    model: Option<String>,
 }
 
 impl ClaudeStreamParser {
@@ -136,6 +148,9 @@ impl ClaudeStreamParser {
         self.last_rate_limit_resets_at_ms = None;
         self.last_step_prompt_tokens = None;
         self.last_step_context_tokens = None;
+        self.pending_step_usage = TokenUsage::default();
+        self.streamed_step_usage = false;
+        self.compacted_since_step = false;
     }
 
     /// Parses one NDJSON line from Claude Code stdout into zero or more normalized events.
@@ -220,6 +235,9 @@ impl ClaudeStreamParser {
         match non_empty_str(obj, "subtype") {
             Some("init") => {
                 let model = non_empty_str(obj, "model").map(str::to_owned);
+                if model.is_some() {
+                    self.model.clone_from(&model);
+                }
                 events.push(AgentEvent::SessionStateChanged {
                     state: SessionLifecycleState::Ready,
                     detail: model,
@@ -235,6 +253,9 @@ impl ClaudeStreamParser {
             // Claude Code's mark that the conversation was compacted (manual or automatic): `status: compacting` above
             // said it began.
             Some("compact_boundary") => {
+                self.last_step_prompt_tokens = None;
+                self.last_step_context_tokens = None;
+                self.compacted_since_step = true;
                 events.push(AgentEvent::SessionStateChanged {
                     state: SessionLifecycleState::Running,
                     detail: Some(DETAIL_COMPACTED.to_owned()),
@@ -301,25 +322,36 @@ impl ClaudeStreamParser {
                 self.active_tool_calls.clear();
                 self.last_message_id = msg_id.clone();
 
+                let top_level = !is_subagent(obj);
+                if top_level && model.is_some() {
+                    self.model.clone_from(&model);
+                }
                 self.ensure_turn_open(msg_id, model, events);
 
-                if let Some(usage_obj) = message
+                // One call's usage is passed on once, at its `message_delta`; here only what the context holds as
+                // the call begins (its prompt), so the ring moves before a long answer ends.
+                self.pending_step_usage = message
                     .and_then(|msg| msg.get("usage"))
                     .and_then(Value::as_object)
-                {
-                    let mut usage = parse_anthropic_usage(usage_obj);
+                    .map(parse_anthropic_usage)
+                    .unwrap_or_default();
+                if top_level {
+                    let usage = &self.pending_step_usage;
                     let prompt = usage
                         .input_tokens
                         .saturating_add(usage.cache_read_tokens)
                         .saturating_add(usage.cache_write_tokens);
                     if prompt > 0 {
+                        self.compacted_since_step = false;
                         self.last_step_prompt_tokens = Some(prompt);
                         let ctx = prompt.saturating_add(usage.output_tokens);
                         self.last_step_context_tokens = Some(ctx);
-                        usage.context_tokens = Some(ctx);
-                    }
-                    if !usage.is_empty() {
-                        events.push(AgentEvent::Usage { usage });
+                        events.push(AgentEvent::Usage {
+                            usage: TokenUsage {
+                                context_tokens: Some(ctx),
+                                ..TokenUsage::default()
+                            },
+                        });
                     }
                 }
             }
@@ -401,23 +433,40 @@ impl ClaudeStreamParser {
                     self.last_stop_reason = Some(map_anthropic_stop_reason(Some(reason)));
                 }
                 if let Some(usage_obj) = event.get("usage").and_then(Value::as_object) {
-                    let mut usage = parse_anthropic_usage(usage_obj);
-                    let prompt = usage
-                        .input_tokens
-                        .saturating_add(usage.cache_read_tokens)
-                        .saturating_add(usage.cache_write_tokens);
-                    let base = if prompt > 0 {
-                        self.last_step_prompt_tokens = Some(prompt);
-                        Some(prompt)
-                    } else {
-                        self.last_step_prompt_tokens
-                    };
-                    if let Some(prompt_tokens) = base {
-                        let ctx = prompt_tokens.saturating_add(usage.output_tokens);
-                        self.last_step_context_tokens = Some(ctx);
-                        usage.context_tokens = Some(ctx);
+                    // `message_delta`'s counts are the call's running totals (the prompt's again, when it names
+                    // them): they complete `message_start`'s, never add to them.
+                    let delta = parse_anthropic_usage(usage_obj);
+                    let mut usage = std::mem::take(&mut self.pending_step_usage);
+                    for (slot, value) in [
+                        (&mut usage.input_tokens, delta.input_tokens),
+                        (&mut usage.output_tokens, delta.output_tokens),
+                        (&mut usage.cache_read_tokens, delta.cache_read_tokens),
+                        (&mut usage.cache_write_tokens, delta.cache_write_tokens),
+                    ] {
+                        if value > 0 {
+                            *slot = value;
+                        }
+                    }
+                    if !is_subagent(obj) {
+                        let prompt = usage
+                            .input_tokens
+                            .saturating_add(usage.cache_read_tokens)
+                            .saturating_add(usage.cache_write_tokens);
+                        let base = if prompt > 0 {
+                            self.compacted_since_step = false;
+                            self.last_step_prompt_tokens = Some(prompt);
+                            Some(prompt)
+                        } else {
+                            self.last_step_prompt_tokens
+                        };
+                        if let Some(prompt_tokens) = base {
+                            let ctx = prompt_tokens.saturating_add(usage.output_tokens);
+                            self.last_step_context_tokens = Some(ctx);
+                            usage.context_tokens = Some(ctx);
+                        }
                     }
                     if !usage.is_empty() {
+                        self.streamed_step_usage = true;
                         events.push(AgentEvent::Usage { usage });
                     }
                 }
@@ -642,6 +691,13 @@ impl ClaudeStreamParser {
         if let Some(cost) = obj.get("total_cost_usd").and_then(Value::as_f64) {
             usage.cost_usd = Some(cost);
         }
+        // `result.usage` adds up the turn's model calls; each streamed call already reached the lane on its own.
+        if std::mem::take(&mut self.streamed_step_usage) {
+            usage = TokenUsage {
+                cost_usd: usage.cost_usd,
+                ..TokenUsage::default()
+            };
+        }
         // Claude Code `result.usage` sums across all steps (`iterations`) in a multi-step turn;
         // prefer the last single iteration (or last streamed step) for context window occupancy.
         let last_iter_ctx = usage_obj
@@ -659,27 +715,30 @@ impl ClaudeStreamParser {
                     (ctx > 0).then_some(ctx)
                 })
             });
-        let result_ctx = usage
-            .input_tokens
-            .saturating_add(usage.cache_read_tokens)
-            .saturating_add(usage.cache_write_tokens)
-            .saturating_add(usage.output_tokens);
-        usage.context_tokens = last_iter_ctx
-            .or(self.last_step_context_tokens)
-            .or_else(|| (result_ctx > 0).then_some(result_ctx));
-        // Claude Code reports the active model's exact contextWindow in `modelUsage` / `model_usage_since_last_result`.
+        // The summed usage is one call's only when the turn made one call.
+        let single_call_ctx = usage_obj
+            .filter(|_| obj.get("num_turns").and_then(Value::as_u64) == Some(1))
+            .map(parse_anthropic_usage)
+            .map(|sum| {
+                sum.input_tokens
+                    .saturating_add(sum.cache_read_tokens)
+                    .saturating_add(sum.cache_write_tokens)
+                    .saturating_add(sum.output_tokens)
+            })
+            .filter(|&ctx| ctx > 0);
+        // After a compaction with no model call since, the readings are the conversation before it.
+        usage.context_tokens = if std::mem::take(&mut self.compacted_since_step) {
+            None
+        } else {
+            last_iter_ctx
+                .or(self.last_step_context_tokens)
+                .or(single_call_ctx)
+        };
+        // Claude Code reports each model's exact contextWindow in `modelUsage` / `model_usage_since_last_result`.
         usage.context_window = ["model_usage_since_last_result", "modelUsage"]
             .into_iter()
             .find_map(|key| obj.get(key).and_then(Value::as_object))
-            .and_then(|models| {
-                models.values().find_map(|entry| {
-                    entry
-                        .get("contextWindow")
-                        .or_else(|| entry.get("context_window"))
-                        .and_then(Value::as_u64)
-                        .filter(|&cw| cw > 0)
-                })
-            });
+            .and_then(|models| main_model_window(models, self.model.as_deref()));
         if !usage.is_empty() {
             events.push(AgentEvent::Usage { usage });
         }
@@ -848,10 +907,225 @@ impl ClaudeStreamParser {
     }
 }
 
+/// Whether a stream-json line comes from a subagent (Task) Claude Code runs inside a tool call: its calls hold the
+/// subagent's own context, never the conversation's.
+fn is_subagent(obj: &Map<String, Value>) -> bool {
+    non_empty_str(obj, "parent_tool_use_id").is_some()
+}
+
+/// The window of the conversation's model among `modelUsage`'s entries: the one named `model` (an entry's key may
+/// carry a `[1m]`-style suffix), else the one that read the most prompt tokens (the main loop's, never the small
+/// model's that titles and summarizes on the side).
+fn main_model_window(models: &Map<String, Value>, model: Option<&str>) -> Option<u64> {
+    let window = |entry: &Value| {
+        entry
+            .get("contextWindow")
+            .or_else(|| entry.get("context_window"))
+            .and_then(Value::as_u64)
+            .filter(|&cw| cw > 0)
+    };
+    let base = |id: &str| {
+        id.split('[')
+            .next()
+            .unwrap_or(id)
+            .trim()
+            .to_ascii_lowercase()
+    };
+    if let Some(model) = model.map(base).filter(|m| !m.is_empty())
+        && let Some(cw) = models
+            .iter()
+            .find(|(key, _)| base(key) == model)
+            .and_then(|(_, entry)| window(entry))
+    {
+        return Some(cw);
+    }
+    let prompt_read = |entry: &Value| {
+        [
+            "inputTokens",
+            "cacheReadInputTokens",
+            "cacheCreationInputTokens",
+        ]
+        .iter()
+        .map(|key| entry.get(*key).and_then(Value::as_u64).unwrap_or(0))
+        .fold(0u64, u64::saturating_add)
+    };
+    models
+        .values()
+        .filter(|entry| window(entry).is_some())
+        .max_by_key(|entry| (prompt_read(entry), window(entry)))
+        .and_then(window)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn usages_of(parser: &mut ClaudeStreamParser, lines: &[&str]) -> Vec<TokenUsage> {
+        lines
+            .iter()
+            .flat_map(|line| parser.parse_line(line).unwrap())
+            .filter_map(|event| match event {
+                AgentEvent::Usage { usage } => Some(usage),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn summed(usages: &[TokenUsage]) -> (u64, u64, u64, u64) {
+        usages.iter().fold((0, 0, 0, 0), |acc, u| {
+            (
+                acc.0 + u.input_tokens,
+                acc.1 + u.output_tokens,
+                acc.2 + u.cache_read_tokens,
+                acc.3 + u.cache_write_tokens,
+            )
+        })
+    }
+
+    #[test]
+    fn each_model_call_counts_once_and_the_window_holds_the_last_calls_prompt() {
+        // #250: `message_start`, `message_delta` (whose usage repeats the prompt's counts) and the `result`'s summed
+        // usage each reached the lane, so a call's prompt was counted three times in the session's tokens.
+        let mut parser = ClaudeStreamParser::new();
+        let usages = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-4-6"}"#,
+                r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-opus-4-6","usage":{"input_tokens":10,"cache_creation_input_tokens":2000,"cache_read_input_tokens":30000,"output_tokens":1}}}}"#,
+                r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":10,"cache_creation_input_tokens":2000,"cache_read_input_tokens":30000,"output_tokens":200}}}"#,
+                r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","model":"claude-opus-4-6","usage":{"input_tokens":5,"cache_creation_input_tokens":300,"cache_read_input_tokens":32000,"output_tokens":1}}}}"#,
+                r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":90}}}"#,
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.4,"usage":{"input_tokens":15,"cache_creation_input_tokens":2300,"cache_read_input_tokens":62000,"output_tokens":290},"modelUsage":{"claude-haiku-4-5":{"inputTokens":900,"contextWindow":200000},"claude-opus-4-6":{"inputTokens":15,"cacheReadInputTokens":62000,"contextWindow":1000000}}}"#,
+            ],
+        );
+        // Each call's counts once; the result adds nothing but its cost, the context and the window.
+        assert_eq!(summed(&usages), (15, 290, 62_000, 2_300));
+        let last = usages.last().unwrap();
+        assert_eq!(last.cost_usd, Some(0.4));
+        assert_eq!(last.context_tokens, Some(5 + 300 + 32_000 + 90));
+        // The main model's window, never the side model's that sorts first.
+        assert_eq!(last.context_window, Some(1_000_000));
+        // Every reading on the way named one call's occupancy, never the turn's sum.
+        assert!(
+            usages
+                .iter()
+                .filter_map(|u| u.context_tokens)
+                .all(|ctx| ctx <= 32_395)
+        );
+    }
+
+    #[test]
+    fn a_turn_without_streamed_calls_keeps_the_results_counts_and_only_a_single_call_anchors() {
+        let mut parser = ClaudeStreamParser::new();
+        let single = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"usage":{"input_tokens":100,"cache_read_input_tokens":900,"output_tokens":20}}"#,
+            ],
+        );
+        assert_eq!(summed(&single), (100, 20, 900, 0));
+        assert_eq!(single[0].context_tokens, Some(1_020));
+
+        parser.reset_turn();
+        let looped = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":4,"usage":{"input_tokens":400,"cache_read_input_tokens":3600,"output_tokens":80}}"#,
+            ],
+        );
+        assert_eq!(summed(&looped), (400, 80, 3_600, 0));
+        // Four calls' sum is not what the window holds.
+        assert_eq!(looped[0].context_tokens, None);
+    }
+
+    #[test]
+    fn a_compaction_drops_the_turns_stale_context_until_the_next_call() {
+        let mut parser = ClaudeStreamParser::new();
+        let usages = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":5,"cache_read_input_tokens":180000,"output_tokens":1}}}}"#,
+                r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}}"#,
+                r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":180055}}"#,
+            ],
+        );
+        assert_eq!(usages.last().unwrap().context_tokens, Some(180_055));
+        // The `result` after it (the summary request read the whole conversation before it) anchors nothing.
+        let after = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"usage":{"input_tokens":180000,"output_tokens":3000,"iterations":[{"input_tokens":180000,"output_tokens":3000}]}}"#,
+            ],
+        );
+        assert!(
+            after.iter().all(|u| u.context_tokens.is_none()),
+            "{after:?}"
+        );
+
+        // A compaction-only turn whose calls were not streamed still counts its tokens, without a context.
+        parser.reset_turn();
+        let unstreamed = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"system","subtype":"compact_boundary"}"#,
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"usage":{"input_tokens":180000,"output_tokens":3000}}"#,
+            ],
+        );
+        assert_eq!(summed(&unstreamed), (180_000, 3_000, 0, 0));
+        assert_eq!(unstreamed[0].context_tokens, None);
+
+        // The next call measures the compacted context again.
+        parser.reset_turn();
+        let next = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","usage":{"input_tokens":12000,"output_tokens":1}}}}"#,
+            ],
+        );
+        assert_eq!(next[0].context_tokens, Some(12_001));
+    }
+
+    #[test]
+    fn a_subagents_calls_count_but_never_read_as_the_conversations_context() {
+        let mut parser = ClaudeStreamParser::new();
+        let usages = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":50000,"output_tokens":1}}}}"#,
+                r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":40}}}"#,
+                r#"{"type":"stream_event","parent_tool_use_id":"toolu_task","event":{"type":"message_start","message":{"id":"sub1","usage":{"input_tokens":3000,"output_tokens":1}}}}"#,
+                r#"{"type":"stream_event","parent_tool_use_id":"toolu_task","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}}"#,
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"usage":{"input_tokens":53000,"output_tokens":50}}"#,
+            ],
+        );
+        assert_eq!(summed(&usages), (53_000, 50, 0, 0));
+        assert!(
+            usages
+                .iter()
+                .filter_map(|u| u.context_tokens)
+                .all(|ctx| ctx >= 50_000)
+        );
+        assert_eq!(usages.last().unwrap().context_tokens, Some(50_040));
+    }
+
+    #[test]
+    fn the_window_falls_back_to_the_model_that_read_the_most() {
+        let models = json!({
+            "claude-haiku-4-5": {"inputTokens": 900, "contextWindow": 200000},
+            "claude-sonnet-4-6[1m]": {"inputTokens": 40, "cacheReadInputTokens": 90000, "contextWindow": 1000000}
+        });
+        let models = models.as_object().unwrap();
+        assert_eq!(main_model_window(models, None), Some(1_000_000));
+        assert_eq!(
+            main_model_window(models, Some("claude-sonnet-4-6")),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            main_model_window(models, Some("claude-haiku-4-5")),
+            Some(200_000)
+        );
+    }
 
     #[test]
     fn parses_streaming_claude_turn_without_duplicating_final_assistant_blocks() {

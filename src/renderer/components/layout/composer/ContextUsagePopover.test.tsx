@@ -140,7 +140,7 @@ afterEach(async () => {
 	getContextReport.mockReset();
 	thresholdsKnown = false;
 	useMessagesStore.getState().reset();
-	useModelStore.setState({ model: null });
+	useModelStore.setState({ model: null, nativeBackend: false });
 	useSessionStore.getState().reset();
 	useUiStore.getState().closeSessionOverlays();
 });
@@ -159,7 +159,8 @@ describe("ContextUsagePopover", () => {
 		await act(() => vi.dynamicImportSettled());
 		expect(getContextReport).toHaveBeenCalledTimes(1);
 		expect(trigger.querySelector("[data-context-arc]")?.getAttribute("data-context-arc")).toBe("16");
-		expect(document.querySelector("[data-context-figure]")?.textContent).toBe("~161.9k / 1.0M");
+		// The report is anchored (the backend measured it): said as it is, never as an estimate.
+		expect(document.querySelector("[data-context-figure]")?.textContent).toBe("161.9k / 1.0M");
 	});
 
 	it("shows a reported window without claiming zero tokens before a measurement", async () => {
@@ -242,7 +243,8 @@ describe("ContextUsagePopover", () => {
 		expect(document.querySelector("#omp-context-usage-popover")?.getAttribute("role")).toBe("dialog");
 		const dialog = document.querySelector("#omp-context-usage-popover");
 		expect(dialog?.textContent).toContain("Context usage 16%");
-		expect(dialog?.textContent).toContain("~161.9k / 1.0M");
+		expect(dialog?.textContent).toContain("161.9k / 1.0M");
+		expect(dialog?.textContent).not.toContain("~161.9k");
 		// The used tokens are said once, in the header; what is left once, on the muted line under it.
 		expect(dialog?.textContent?.match(/161\.9k/g)).toHaveLength(1);
 		expect(dialog?.textContent?.match(/838\.1k/g)).toHaveLength(1);
@@ -482,6 +484,48 @@ describe("ContextUsagePopover", () => {
 		);
 	});
 
+	it("marks only an estimated reading with ~ (#250)", async () => {
+		getContextReport.mockResolvedValueOnce({
+			type: "response",
+			command: "get_context_report",
+			success: true,
+			data: { ...report, breakdown: { ...report.breakdown, anchored: false } } as RpcContextReportResult,
+		});
+		useSessionStore.setState({
+			contextUsage: { contextWindow: 1_000_000, percent: 16.19, tokens: 161_900 },
+			sessionId: "session-estimate",
+			status: "ready",
+		});
+		await mount();
+		await act(async () => (container.querySelector("button") as unknown as HTMLButtonElement).click());
+		await act(() => vi.dynamicImportSettled());
+		expect(document.querySelector("[data-context-figure]")?.textContent).toBe("~161.9k / 1.0M");
+	});
+
+	it("drops stock's compaction point once the tab moves to another backend (#250)", async () => {
+		thresholdsKnown = true;
+		useModelStore.setState({ model: { provider: "acme", id: "m", name: "Model" } as never, nativeBackend: false });
+		useSessionStore.setState({
+			contextUsage: { contextWindow: 200_000, percent: 40, tokens: 80_000 },
+			sessionId: "session-switch-backend",
+			status: "ready",
+		});
+		await mount();
+		await act(async () => {});
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		expect(trigger.getAttribute("data-context-ring")).toBe("danger");
+
+		// The same model id on a Claude Code / Codex / agy / direct API tab: stock's point no longer applies.
+		await act(async () => useModelStore.setState({ nativeBackend: true }));
+		expect(trigger.getAttribute("aria-label")).toBe(
+			translate("contextUsage.ring", { percent: 40, used: "80.0k", window: "200.0k" }),
+		);
+		expect(trigger.getAttribute("data-context-ring")).toBe("ok");
+		await act(async () => trigger.click());
+		await act(() => vi.dynamicImportSettled());
+		expect(document.querySelector("[data-context-compacts]")).toBeNull();
+	});
+
 	it("closes a pinned popover from its trigger, Escape, and an outside pointer", async () => {
 		useSessionStore.setState({
 			contextUsage: { contextWindow: 1_000_000, percent: 16.19, tokens: 161_900 },
@@ -660,7 +704,8 @@ describe("ContextUsagePopover", () => {
 
 		const dialog = document.querySelector("#omp-context-usage-popover");
 		expect(dialog?.textContent).toContain("Context usage 2%");
-		expect(dialog?.textContent).toContain("~19.5k / 1.0M");
+		expect(dialog?.textContent).toContain("19.5k / 1.0M");
+		expect(dialog?.textContent).not.toContain("~19.5k");
 		expect(dialog?.textContent).not.toContain(translate("contextUsage.unavailable"));
 		expect(dialog?.textContent).toContain(translate("contextUsage.category.system"));
 		expect(dialog?.textContent).toContain(translate("contextUsage.category.tools"));
