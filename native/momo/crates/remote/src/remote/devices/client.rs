@@ -12,7 +12,8 @@
 //! device's tab in the core (`tabs.rs`), the host's names (`host.name`, `device.rename`) to the devices instance
 //! (`naming.rs`), the tabs its sessions opened on paired devices and its Mobile web address to the client's own view
 //! of it (`host_view.rs`, read again as the link comes up and told with its state), the host's notices (model waits,
-//! session links, models, projects, deleted sessions, Autopilot runs, bots and item-feed changes) and its session
+//! session links, models, projects, deleted sessions, Autopilot runs, bots, item-feed changes, item checks, room
+//! posts, session-list changes, omp updater state, schedules, browser relay and port tunnels) and its session
 //! summaries are checked here and told as `remote.client.notice` (`notices.rs`; the summaries read whole as the link
 //! comes up and after a missed change); every other event goes to main as `remote.message`.
 
