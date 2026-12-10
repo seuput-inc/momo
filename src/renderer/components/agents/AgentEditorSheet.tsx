@@ -416,7 +416,10 @@ function AgentEditorForm(p: {
 	const t = useT();
 	const rpc = useTabRpc();
 	const remoteTab = useFocusedTabDevice() !== undefined;
-	const [draft, setDraft] = useState<AgentDraft>(target.draft);
+	// Off is no longer offered (#244): a file saved at Off opens on Inherit.
+	const [draft, setDraft] = useState<AgentDraft>(() =>
+		target.draft.thinkingLevel === "off" ? { ...target.draft, thinkingLevel: "" } : target.draft,
+	);
 	const [scope, setScope] = useState<AgentFileScope>(target.scope);
 	const [spawnsMode, setSpawnsMode] = useState<SpawnsMode>(
 		target.draft.spawns === "*" ? "all" : target.draft.spawns.length > 0 ? "custom" : "none",
@@ -658,7 +661,11 @@ function AgentEditorForm(p: {
 					onChange={e => set("thinkingLevel", e.target.value)}
 					options={[
 						{ value: "", label: t("agentStudio.thinking.inherit") },
-						...tOptions(t, "input.thinking.name", AGENT_THINKING_LEVELS),
+						...tOptions(
+							t,
+							"input.thinking.name",
+							AGENT_THINKING_LEVELS.filter(level => level !== "off"),
+						),
 					]}
 					value={draft.thinkingLevel}
 				/>
