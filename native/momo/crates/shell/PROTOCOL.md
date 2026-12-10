@@ -311,7 +311,7 @@ On macOS, `undo`, `redo`, `cut`, `copy`, `paste` and `selectAll` without a custo
 role. AppKit sends the action to the first responder. A native edit does not produce a second Node click.
 
 Tauri: the application menu and the tray are the shell's own (`tauri-shell/src/app_menu.rs`, `tray.rs`; W3), built in
-main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (the text-field context menu); the
+main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (an app page's context menu is the system WebView's own); the
 host answers any other `menu.*` or `tray.*` (the retired `menu.setApplication`, `tray.create`, `tray.op`)
 `unsupported` and sends no `menu.click` or `tray.event`. Under the test
 inspector (`MOMO_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
