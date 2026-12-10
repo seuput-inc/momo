@@ -1421,6 +1421,9 @@ fn canonicalize_existing_ancestor(resolved: &str) -> String {
 /// (e.g. macOS `/var` -> `/private/var`, Windows junctions/symlinks), collapses `.`/`..` dot-segments,
 /// strips Windows `\\?\` prefixes, and case-folds Windows paths (drive-letter case and separators).
 pub fn canonical_local_path_key(path: &str) -> String {
+    if path.starts_with("momo-journal:") {
+        return path.to_owned();
+    }
     let stripped_input = strip_windows_verbatim_prefix(path);
     if !cfg!(windows)
         && (is_windows_drive_path(&stripped_input) || stripped_input.starts_with(r"\\"))
