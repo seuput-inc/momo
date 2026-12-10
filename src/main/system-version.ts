@@ -21,7 +21,7 @@ export function systemVersion(platform: NodeJS.Platform = process.platform, kern
 	return Number.isInteger(darwin) && darwin >= 20 ? `${macosMajor(darwin)}.${minor}.${patch}` : kernel;
 }
 
-/** The browser engine's shell, as the diagnostics and the feedback form name it (`momo-shell 0.1.0, CEF 156.0.26`). */
+/** The shell, as the diagnostics and the feedback form name it (`momo-shell 0.1.0`). */
 export function shellEngine(versions: Record<string, string | undefined> = process.versions): string {
-	return `momo-shell ${versions.shell ?? "?"}, CEF ${versions.cef ?? "?"}`;
+	return `momo-shell ${versions.shell ?? "?"}`;
 }

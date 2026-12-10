@@ -1,5 +1,5 @@
 //! The bridge's register and restatement rules (`resources/gui-bridge/modes/next-prompt-core.ts`: `koreanRegisterOf`,
-//! `matchRegister`, `SentMessages`) for a tab of another backend, whose lane has no omp process to run them in
+//! `matchRegister`, `SentMessages`, `requestParts`, `WorkInHand`) for a tab of another backend, whose lane has no omp process to run them in
 //! (AGENTS.md › No duplicate of stock logic, case b). The tests below are `bridge-next-prompt-core.test.ts`'s own
 //! cases; a change to either copy changes both.
 
@@ -223,38 +223,80 @@ fn units(text: &str) -> Vec<String> {
 }
 
 /// `SentMessages`: what the user already sent, to catch a candidate that restates one (F1 of a weighted longest common
-/// subsequence of units, each weighted by its rarity across the sent messages).
+/// subsequence of units, each weighted by its rarity across the sent messages). A message of several requests is
+/// compared whole and request by request ([`request_parts`]).
 pub(super) struct SentMessages {
-    sent: Vec<Vec<String>>,
-    weight: std::collections::HashMap<String, f64>,
-    unseen: f64,
+    /// Each sent message whole, then its parts when it has several, oldest first.
+    sent: Vec<Vec<Vec<String>>>,
+    weights: UnitWeights,
 }
 
 impl SentMessages {
     /// `texts`: what the user typed, oldest first.
     pub fn new<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        let sent: Vec<Vec<String>> = texts.into_iter().map(units).collect();
-        let mut documents: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        for message in &sent {
+        let sent: Vec<Vec<Vec<String>>> = texts
+            .into_iter()
+            .map(|text| {
+                let parts = request_parts(text, false);
+                let mut all = vec![units(text)];
+                if parts.len() > 1 {
+                    all.extend(parts.iter().map(|part| units(part)));
+                }
+                all
+            })
+            .collect();
+        let weights = UnitWeights::new(sent.iter().map(|message| message[0].as_slice()));
+        Self { sent, weights }
+    }
+
+    /// The text restates the latest sent message, or, from [`COPY_MIN_UNITS`] units on, any sent message.
+    pub fn is_copy(&self, text: &str) -> bool {
+        let units = units(text);
+        let Some(latest) = self.sent.last() else {
+            return false;
+        };
+        if units.is_empty() {
+            return false;
+        }
+        let restates = |message: &Vec<Vec<String>>| {
+            message
+                .iter()
+                .any(|part| self.weights.similarity(&units, part) >= COPY_SIMILARITY)
+        };
+        restates(latest) || (units.len() >= COPY_MIN_UNITS && self.sent.iter().any(restates))
+    }
+}
+
+/// `UnitWeights`: units weighted by their rarity across the documents (inverse document frequency).
+struct UnitWeights {
+    weight: std::collections::HashMap<String, f64>,
+    unseen: f64,
+}
+
+impl UnitWeights {
+    fn new<'a>(documents: impl IntoIterator<Item = &'a [String]>) -> Self {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut total = 2usize;
+        for document in documents {
+            total += 1;
             let unique: std::collections::HashSet<&str> =
-                message.iter().map(String::as_str).collect();
+                document.iter().map(String::as_str).collect();
             for unit in unique {
-                *documents.entry(unit).or_default() += 1;
+                *counts.entry(unit).or_default() += 1;
             }
         }
-        let total = (sent.len() + 2) as f64;
-        let weight = documents
+        let total = total as f64;
+        let weight = counts
             .into_iter()
             .map(|(unit, count)| (unit.to_owned(), (total / (1.0 + count as f64)).ln()))
             .collect();
         Self {
-            sent,
             weight,
             unseen: total.ln(),
         }
     }
 
+    /// F1 of the weighted longest common subsequence: 0 (nothing in common) … 1 (the same units in the same order).
     fn similarity(&self, a: &[String], b: &[String]) -> f64 {
         if a.is_empty() || b.is_empty() {
             return 0.0;
@@ -279,24 +321,96 @@ impl SentMessages {
             2.0 * previous[b.len()] / total
         }
     }
+}
 
-    /// The text restates the latest sent message, or, from [`COPY_MIN_UNITS`] units on, any sent message.
-    pub fn is_copy(&self, text: &str) -> bool {
+/// `requestParts`: a text's separate requests or statements: its lines (list markers and heading marks off) and
+/// sentences, and with `clauses` also the parts between commas and semicolons.
+pub(super) fn request_parts(text: &str, clauses: bool) -> Vec<String> {
+    let mut parts = Vec::new();
+    for line in text.lines() {
+        let body = without_list_marker(line.trim());
+        let body = body.trim_start_matches('#').trim_start();
+        let mut sentence = String::new();
+        let mut chars = body.chars().peekable();
+        let mut sentences = Vec::new();
+        while let Some(c) = chars.next() {
+            sentence.push(c);
+            let ends = matches!(c, '。' | '！' | '？')
+                || (matches!(c, '.' | '!' | '?')
+                    && chars.peek().is_some_and(|n| n.is_whitespace()));
+            if ends {
+                sentences.push(std::mem::take(&mut sentence));
+            }
+        }
+        sentences.push(sentence);
+        for sentence in sentences {
+            let pieces: Vec<&str> = if clauses {
+                sentence.split([',', ';', '，', '；', '、']).collect()
+            } else {
+                vec![sentence.as_str()]
+            };
+            for piece in pieces {
+                let piece = piece.trim();
+                if !piece.is_empty() {
+                    parts.push(piece.to_owned());
+                }
+            }
+        }
+    }
+    parts
+}
+
+/// `LIST_MARKER` off a line: "1. ", "2) ", "- ", "* ", "• ".
+fn without_list_marker(line: &str) -> &str {
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    let rest = if (1..=2).contains(&digits) && line[digits..].starts_with(['.', ')']) {
+        &line[digits + 1..]
+    } else if line.starts_with(['-', '*', '•']) {
+        &line[line.chars().next().map_or(0, char::len_utf8)..]
+    } else {
+        return line;
+    };
+    if rest.starts_with(char::is_whitespace) {
+        rest.trim_start()
+    } else {
+        line
+    }
+}
+
+/// `WORK_MIN_UNITS`: a shorter candidate is never judged against the work in hand.
+pub(super) const WORK_MIN_UNITS: usize = 6;
+
+/// `WorkInHand`: work asked for, under way or done that the user's own messages do not show, to catch a candidate
+/// asking for it again (similar to one of its parts, from [`WORK_MIN_UNITS`] units on).
+pub(super) struct WorkInHand {
+    parts: Vec<Vec<String>>,
+    weights: UnitWeights,
+}
+
+impl WorkInHand {
+    pub fn new<'a>(work: &[String], sent: impl IntoIterator<Item = &'a str>) -> Self {
+        let parts = work
+            .iter()
+            .flat_map(|text| request_parts(text, true))
+            .map(|part| units(&part))
+            .filter(|units| !units.is_empty())
+            .collect();
+        let documents: Vec<Vec<String>> = sent
+            .into_iter()
+            .map(units)
+            .chain(work.iter().map(|text| units(text)))
+            .collect();
+        let weights = UnitWeights::new(documents.iter().map(Vec::as_slice));
+        Self { parts, weights }
+    }
+
+    pub fn has(&self, text: &str) -> bool {
         let units = units(text);
-        let Some(latest) = self.sent.last() else {
-            return false;
-        };
-        if units.is_empty() {
-            return false;
-        }
-        if self.similarity(&units, latest) >= COPY_SIMILARITY {
-            return true;
-        }
-        units.len() >= COPY_MIN_UNITS
+        units.len() >= WORK_MIN_UNITS
             && self
-                .sent
+                .parts
                 .iter()
-                .any(|sent| self.similarity(&units, sent) >= COPY_SIMILARITY)
+                .any(|part| self.weights.similarity(&units, part) >= COPY_SIMILARITY)
     }
 }
 
@@ -482,5 +596,21 @@ mod tests {
         assert!(latest.is_copy("배포해줘"));
         assert!(latest.is_copy("배포해 줘!"));
         assert!(!SentMessages::new([]).is_copy("배포해줘"));
+    }
+
+    #[test]
+    fn one_request_out_of_a_message_of_several_is_a_restatement() {
+        let several = "엔딩 화면 이렇게 고쳐줘\n1. 엔딩 로고는 정중앙에 깔끔하게 배치해줘\n2. 모바일 화면 미리보기도 같이 뽑아줘\n3. 배경음 볼륨은 조금 줄여줘";
+        assert_eq!(request_parts(several, false).len(), 4);
+        assert!(
+            SentMessages::new(["인트로 고쳐줘", several]).is_copy("모바일 화면 미리보기도 뽑아줘")
+        );
+        let older = SentMessages::new([several, "좋아"]);
+        assert!(older.is_copy("엔딩 로고를 정중앙에 깔끔하게 배치해줘"));
+        assert!(!older.is_copy("엔딩 화면 전환 효과도 넣어줘"));
+        assert_eq!(
+            request_parts("로고는 배치했고, 미리보기도 뽑았어요. 끝!", true),
+            vec!["로고는 배치했고", "미리보기도 뽑았어요.", "끝!"]
+        );
     }
 }

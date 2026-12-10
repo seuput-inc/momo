@@ -207,6 +207,7 @@ impl Lane {
         let Some(prompt) = suggest::request(&history, &self.suggest.children) else {
             return;
         };
+        let children = self.suggest.children.clone();
         let agent = &self.agent;
         // The tab's own account environment and direct API settings, as its own session gets them.
         let spec = agent.build_spec(&self.tab, &self.cwd);
@@ -246,7 +247,7 @@ impl Lane {
             let started = Instant::now();
             let result = single_shot::generate(helper, prompt, cancelled, timeout)
                 .await
-                .map(|reply| suggest::candidates(&reply, &history));
+                .map(|reply| suggest::candidates(&reply, &history, &children));
             let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _ = inbox.send(Msg::AgentSuggestDone(Box::new(SuggestDone {
                 generation,

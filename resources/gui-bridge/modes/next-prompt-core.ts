@@ -388,41 +388,60 @@ export const COPY_MIN_UNITS = 14;
  * endings and everyday words (해줘, 끝나면) hardly do, and the order must match.
  */
 export class SentMessages {
-	readonly #sent: string[][];
-	readonly #weight = new Map<string, number>();
-	readonly #unseen: number;
+	/** Each sent message whole, then its parts when it has several ({@link requestParts}), oldest first. */
+	readonly #sent: string[][][];
+	readonly #weights: UnitWeights;
 
 	/** `texts`: what the user typed, oldest first ({@link sentTexts}). */
 	constructor(texts: readonly string[]) {
-		this.#sent = texts.map(text => (text.toLowerCase().match(COPY_UNIT) ?? []).slice(0, COPY_MAX_UNITS));
-		const documents = new Map<string, number>();
-		for (const units of this.#sent)
-			for (const unit of new Set(units)) documents.set(unit, (documents.get(unit) ?? 0) + 1);
-		const total = this.#sent.length + 2;
-		for (const [unit, count] of documents) this.#weight.set(unit, Math.log(total / (1 + count)));
-		this.#unseen = Math.log(total);
+		this.#sent = texts.map(text => {
+			const parts = requestParts(text, false);
+			return [copyUnits(text), ...(parts.length > 1 ? parts.map(copyUnits) : [])];
+		});
+		this.#weights = new UnitWeights(this.#sent.map(([whole]) => whole ?? []));
 	}
 
 	/** 0 (nothing in common) … 1 (the same units in the same order). */
 	similarity(text: string, sent: string): number {
-		return this.#similarity(
-			(text.toLowerCase().match(COPY_UNIT) ?? []).slice(0, COPY_MAX_UNITS),
-			(sent.toLowerCase().match(COPY_UNIT) ?? []).slice(0, COPY_MAX_UNITS),
-		);
+		return this.#weights.similarity(copyUnits(text), copyUnits(sent));
 	}
 
-	/** The text restates the latest sent message, or, from {@link COPY_MIN_UNITS} units on, any sent message. */
+	/**
+	 * The text restates the latest sent message, or, from {@link COPY_MIN_UNITS} units on, any sent message. A message
+	 * of several requests (one per line or sentence) is compared whole and request by request: a list of asks dilutes
+	 * the whole, so "모바일 미리보기도 같이 뽑아줘" restated from a five-line message went through (reported, #263).
+	 */
 	isCopy(text: string): boolean {
-		const units = (text.toLowerCase().match(COPY_UNIT) ?? []).slice(0, COPY_MAX_UNITS);
+		const units = copyUnits(text);
 		const latest = this.#sent.at(-1);
 		if (units.length === 0 || latest === undefined) return false;
-		if (this.#similarity(units, latest) >= COPY_SIMILARITY) return true;
-		return (
-			units.length >= COPY_MIN_UNITS && this.#sent.some(sent => this.#similarity(units, sent) >= COPY_SIMILARITY)
-		);
+		const restates = (message: string[][]) =>
+			message.some(part => this.#weights.similarity(units, part) >= COPY_SIMILARITY);
+		if (restates(latest)) return true;
+		return units.length >= COPY_MIN_UNITS && this.#sent.some(restates);
+	}
+}
+
+/** A text's comparison units ({@link COPY_UNIT}), its first {@link COPY_MAX_UNITS}. */
+function copyUnits(text: string): string[] {
+	return (text.toLowerCase().match(COPY_UNIT) ?? []).slice(0, COPY_MAX_UNITS);
+}
+
+/** Units weighted by their rarity across `documents` (inverse document frequency), and the similarity they give. */
+class UnitWeights {
+	readonly #weight = new Map<string, number>();
+	readonly #unseen: number;
+
+	constructor(documents: readonly (readonly string[])[]) {
+		const counts = new Map<string, number>();
+		for (const units of documents) for (const unit of new Set(units)) counts.set(unit, (counts.get(unit) ?? 0) + 1);
+		const total = documents.length + 2;
+		for (const [unit, count] of counts) this.#weight.set(unit, Math.log(total / (1 + count)));
+		this.#unseen = Math.log(total);
 	}
 
-	#similarity(a: readonly string[], b: readonly string[]): number {
+	/** F1 of the weighted longest common subsequence: 0 (nothing in common) … 1 (the same units in the same order). */
+	similarity(a: readonly string[], b: readonly string[]): number {
 		if (a.length === 0 || b.length === 0) return 0;
 		const weight = (unit: string) => this.#weight.get(unit) ?? this.#unseen;
 		let previous = new Float64Array(b.length + 1);
@@ -435,6 +454,105 @@ export class SentMessages {
 		}
 		const total = [...a, ...b].reduce((sum, unit) => sum + weight(unit), 0);
 		return total === 0 ? 0 : (2 * (previous[b.length] ?? 0)) / total;
+	}
+}
+
+/**
+ * A text's separate requests or statements: its lines (list markers off) and sentences, and with `clauses` also the
+ * parts between commas and semicolons (a reply's "로고는 중앙에 배치했고, 모바일 미리보기도 뽑는 중입니다" is two pieces
+ * of work). Empty parts are left out.
+ */
+export function requestParts(text: string, clauses: boolean): string[] {
+	const parts: string[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const body = line
+			.trim()
+			.replace(LIST_MARKER, "")
+			.replace(/^#+\s*/u, "");
+		for (const sentence of body.split(/(?<=[.!?])\s+|(?<=[。！？])/u))
+			for (const part of clauses ? sentence.split(/[,;，；、]\s*/u) : [sentence])
+				if (part.trim() !== "") parts.push(part.trim());
+	}
+	return parts;
+}
+
+// ───────────────────────────── work already in hand ─────────────────────────────
+
+/**
+ * A candidate shorter than this many units is never judged against the work in hand: short generic steps ("테스트
+ * 돌려줘", "로그 보여줘") stay worth suggesting after work that named them.
+ */
+export const WORK_MIN_UNITS = 6;
+
+/**
+ * A part of the latest reply that claims no work: a question or an offer put to the user, something not done, still
+ * left, or only possible ("아직 모바일 미리보기는 만들지 않았어요", "다음으로 배포할 수 있습니다"). Asking for it is a new
+ * request, so such a part is never work in hand.
+ */
+const NOT_CLAIMED: readonly RegExp[] = [
+	...ASKS_USER,
+	...OFFERS_USER,
+	/[?？]/u,
+	/아직|않|못|없|안\s|남은|남았|남아|전에|대신|수\s?있|제안|추천|권장|고려|필요하|다음\s?단계|다음으로|나중에|할까|원하/u,
+	/\b(?:not|no|never|yet|pending|todo|remaining|left|before|instead|could|can|might|may|should|would|suggest|recommend|consider|next step|later)\b|n['’]t\b/iu,
+];
+
+/**
+ * The pieces of work the latest reply says it did, is doing or will do: its parts ({@link requestParts}) that claim
+ * work ({@link NOT_CLAIMED} leaves the rest). Nothing when the reply waits for the user's decision: then its listed
+ * options are what the user may pick.
+ */
+export function claimedWork(reply: string, decisionPending: boolean): string[] {
+	if (decisionPending) return [];
+	return requestParts(reply, true).filter(part => !NOT_CLAIMED.some(pattern => pattern.test(part)));
+}
+
+/**
+ * Work already asked for, under way or done that the user's own messages do not show: what the latest reply claims
+ * ({@link claimedWork}), the todo list (every item, done or open), what each running subagent was handed and the
+ * sessions the main agent opened. The model re-suggested such work (reported, #263: "엔딩 로고는 정중앙에 깔끔하게
+ * 배치해줘" while the reply said it was doing just that).
+ */
+export function workInHandTexts(
+	messages: readonly unknown[],
+	extras: SessionExtras,
+	decisionPending: boolean,
+): string[] {
+	const texts: string[] = [];
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index];
+		if (!isRec(message) || message.role === "user") break;
+		if (message.role !== "assistant") continue;
+		const text = messageText(message).trim();
+		if (!text) continue;
+		texts.push(...claimedWork(text, decisionPending));
+		break;
+	}
+	for (const phase of extras.todoPhases ?? []) for (const task of phase.tasks) texts.push(task.content);
+	const subagents = new Set((extras.runningJobs ?? []).filter(job => job.type === "task").map(job => job.label));
+	if (subagents.size > 0) texts.push(...taskIntents(messages, subagents).values());
+	for (const opened of extras.openedSessions ?? []) texts.push(opened.title);
+	return texts.filter(text => text.trim() !== "");
+}
+
+/**
+ * The work in hand ({@link workInHandTexts}), to catch a candidate that asks for it again: similar
+ * ({@link COPY_SIMILARITY}) to one of its parts, from {@link WORK_MIN_UNITS} units on. Units are weighted over the
+ * user's messages and the work together, so the words every request shares count little.
+ */
+export class WorkInHand {
+	readonly #parts: string[][];
+	readonly #weights: UnitWeights;
+
+	constructor(work: readonly string[], sent: readonly string[] = []) {
+		this.#parts = work.flatMap(text => requestParts(text, true).map(copyUnits)).filter(units => units.length > 0);
+		this.#weights = new UnitWeights([...sent, ...work].map(copyUnits));
+	}
+
+	has(text: string): boolean {
+		const units = copyUnits(text);
+		if (units.length < WORK_MIN_UNITS) return false;
+		return this.#parts.some(part => this.#weights.similarity(units, part) >= COPY_SIMILARITY);
 	}
 }
 
@@ -458,6 +576,8 @@ export interface CleanOptions {
 	register?: KoreanRegister;
 	/** What the user already sent: a candidate restating it ({@link SentMessages.isCopy}) is a request already made. */
 	sent?: SentMessages;
+	/** Work asked for, under way or done ({@link WorkInHand}): a candidate asking for it again is dropped. */
+	work?: WorkInHand;
 	/** `false`: the last reply asks nothing ({@link awaitsDecision}), so a pure approval ({@link isApprovalOnly}) is dropped. */
 	decisionPending?: boolean;
 	/** What the user typed ({@link sentTexts}): candidates take their openers and final punctuation ({@link userVoice}). */
@@ -482,7 +602,7 @@ export function cleanCandidates(reply: string, options: CleanOptions = {}): stri
 		const text = cleanCandidateLine(line, options.register, voice);
 		if (text === undefined) continue;
 		const key = candidateKey(text);
-		if (key === "" || seen.has(key) || options.sent?.isCopy(text)) continue;
+		if (key === "" || seen.has(key) || options.sent?.isCopy(text) || options.work?.has(text)) continue;
 		if (options.decisionPending === false && isApprovalOnly(text)) continue;
 		seen.add(key);
 		out.push(text);
@@ -501,7 +621,18 @@ export interface AppFacts {
 	failure?: { tool: string; command?: string; exitCode?: number; message?: string };
 	/** Files changed this turn, in order, deduplicated. */
 	changedFiles?: string[];
-	todos?: { done: number; total: number; inProgress?: string; next?: string };
+	/**
+	 * The todo list: counts, the item in progress, the next one, and up to {@link FACT_TODOS_SHOWN} more of the open
+	 * items (`open`) and of the latest finished ones (`finished`), so the model sees the whole plan, not two items of it.
+	 */
+	todos?: {
+		done: number;
+		total: number;
+		inProgress?: string;
+		next?: string;
+		open?: string[];
+		finished?: string[];
+	};
 	/** A question the agent asked this turn and the user's answer (the turn went on after it). */
 	answered?: { question?: string; answer: string };
 	/** Subagents and background jobs of the main agent and its subagents running right now (stock `getAsyncJobTree`). */
@@ -529,6 +660,7 @@ export interface RunningWork {
 const FACT_VALUE_CHARS = 120;
 const FACT_FILES_SHOWN = 5;
 const FACT_RUNNING_SHOWN = 4;
+const FACT_TODOS_SHOWN = 3;
 
 function clip(text: string, max = FACT_VALUE_CHARS): string {
 	const flat = oneLine(text);
@@ -558,10 +690,17 @@ export function buildAppState(facts: AppFacts): string {
 		);
 	}
 	if (facts.todos && facts.todos.total > 0 && facts.todos.done < facts.todos.total) {
-		const { done, total, inProgress, next } = facts.todos;
+		const { done, total, inProgress, next, open, finished } = facts.todos;
+		const list = (items: readonly string[]) =>
+			items
+				.slice(0, FACT_TODOS_SHOWN)
+				.map(item => clip(item, 50))
+				.join(" | ");
 		const detail = [
 			inProgress ? `in progress: ${clip(inProgress, 70)}` : undefined,
 			next ? `next: ${clip(next, 70)}` : undefined,
+			open && open.length > 0 ? `also open: ${list(open)}` : undefined,
+			finished && finished.length > 0 ? `finished: ${list(finished)}` : undefined,
 		]
 			.filter(Boolean)
 			.join("; ");
@@ -775,11 +914,18 @@ export function extractFacts(messages: readonly unknown[], extras: SessionExtras
 		if (tasks.length > 0 && open.length > 0) {
 			const inProgress = tasks.find(task => task.status === "in_progress");
 			const next = open.find(task => task !== inProgress && task.status !== "blocked");
+			const others = open.filter(task => task !== inProgress && task !== next).map(task => task.content);
+			const finished = tasks
+				.filter(task => task.status === "completed")
+				.map(task => task.content)
+				.slice(-FACT_TODOS_SHOWN);
 			facts.todos = {
 				done: tasks.length - open.length,
 				total: tasks.length,
 				...(inProgress ? { inProgress: inProgress.content } : {}),
 				...(next ? { next: next.content } : {}),
+				...(others.length > 0 ? { open: others } : {}),
+				...(finished.length > 0 ? { finished } : {}),
 			};
 		}
 	}
@@ -815,7 +961,8 @@ export function extractFacts(messages: readonly unknown[], extras: SessionExtras
  */
 export const SUGGEST_INSTRUCTIONS = [
 	"You predict the message the user will type next in the conversation below.",
-	`Write exactly ${MAX_CANDIDATES} candidates, the most likely first, one per line (${MAX_CANDIDATES} lines): no numbering, no quotes, no preamble, no markdown. Make them different next steps, not rewordings of one.`,
+	"First rule, above every other: a candidate is only a step nobody has asked for, started or finished yet. Never suggest what the user already asked for (in any wording), what the assistant did, is doing, said it will do or handed to a subagent or another session, or a todo item, open or finished. Suggest instead what is still untouched: checking the result, an edge case, a test, a PR or release step, another area, or an answer to an open choice.",
+	`Write exactly ${MAX_CANDIDATES} candidates, the most likely first, one per line (${MAX_CANDIDATES} lines): no numbering, no quotes, no preamble, no markdown. Make them different next steps, not rewordings of one. When fewer new steps exist, write only those: a repeated step is worse than a missing line.`,
 	"Each candidate is a message the user sends to the assistant. Write as the user, never as the assistant: never address the user, never offer, promise or announce what you will do, never explain or comment.",
 	"Write each one as this user would: their voice, language, tone and typical length, as their own messages in the conversation show; mirror how they phrase requests, never repeat, reword or re-ask what they already sent. <user-style> names their register (in Korean 반말 or 존댓말): every candidate uses it.",
 	`Keep every candidate short, usually 3 to 8 words: never over ${ASKED_CANDIDATE_CHARS_CJK} characters in Korean, Chinese or Japanese, or ${MAX_CANDIDATE_CHARS} in other languages.`,

@@ -7,6 +7,14 @@
 
 /** A worktree no one changed for this long loses the build output and dependencies its project can make again. */
 export const DISK_CARE_ARTIFACT_IDLE_DAYS = 3;
+/**
+ * Free bytes on Momo's volume under which disk care runs at once (`pressure`) and drops the build output of every
+ * closed worktree idle `DISK_CARE_PRESSURE_IDLE_MS`, not only those idle `DISK_CARE_ARTIFACT_IDLE_DAYS`: twice the
+ * heavy commands' 6 GiB start floor (`crates/checks/src/heavy.rs` `min_free`), so space comes back before builds wait.
+ */
+export const DISK_CARE_PRESSURE_FREE_BYTES = 12 * 1024 ** 3;
+/** Under pressure, a worktree no one changed for this long (no tab, no process in it) loses its build output. */
+export const DISK_CARE_PRESSURE_IDLE_MS = 2 * 60 * 60_000;
 
 /** Where Momo's disk goes, measured in allocated blocks (a copy-on-write clone counts in full). */
 export type DiskPartId =
@@ -62,7 +70,8 @@ export type DiskCareActionKind =
 	| "terminal-history"
 	| "app-temp";
 
-export type DiskCareTrigger = "launch" | "daily" | "user" | "agent";
+/** `pressure`: free space on Momo's volume fell under `DISK_CARE_PRESSURE_FREE_BYTES`. */
+export type DiskCareTrigger = "launch" | "daily" | "user" | "agent" | "pressure";
 
 export interface DiskCareActionTotal {
 	kind: DiskCareActionKind;
