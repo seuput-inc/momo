@@ -1,16 +1,21 @@
 /**
- * Settings › Accounts › CLI tools: one row per provider CLI with its version, whose copy runs and what it is doing;
- * Install when missing, Update now when a newer version waits, else Check; the switch writes `toolsAutoUpdate`; a
- * push from the core redraws the rows; the sign-in line shows only while its CLI installs.
+ * Settings › Updates & about › CLI tools: one row per provider CLI with its version, whose copy runs and what it is
+ * doing; Install when missing, Update now when a newer version waits, else Check; the switch writes
+ * `toolsAutoUpdate`; a push from the core redraws this computer's rows; every paired computer gets its own group, read
+ * and driven with its device id, and one that is not connected shows only that; the sign-in line shows only while its
+ * CLI installs.
  */
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CliToolKind, CliToolStatus, CliToolsState } from "../../../../shared/cli-tools";
-import { I18nProvider, translate } from "../../../lib/i18n";
-import { useCliToolsStore } from "../../../stores/cli-tools";
-import { CliInstallInline, CliToolsBlock } from "./CliToolsBlock";
+import type { CliToolKind, CliToolStatus, CliToolsState } from "../../../shared/cli-tools";
+import type { HostView } from "../../../shared/ipc-types";
+import { I18nProvider, translate } from "../../lib/i18n";
+import { useCliToolsStore } from "../../stores/cli-tools";
+import { useRemoteStore } from "../../stores/remote";
+import { CliInstallInline } from "./accounts/CliToolsBlock";
+import { CliToolsSection } from "./CliToolsSection";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -45,16 +50,20 @@ function tool(cli: CliToolKind, patch: Partial<CliToolStatus> = {}): CliToolStat
 }
 
 let snapshot: CliToolsState;
+/** Each paired computer's CLIs by device id. */
+const remote = new Map<string, CliToolsState>();
+const of = (device?: string) => (device === undefined ? snapshot : (remote.get(device) ?? snapshot));
 let push: ((state: CliToolsState) => void) | null = null;
-const install = vi.fn(async (_cli: CliToolKind) => snapshot);
-const check = vi.fn(async (_cli?: CliToolKind) => snapshot);
-const update = vi.fn(async (_cli: CliToolKind) => snapshot);
+const getState = vi.fn(async (device?: string) => of(device));
+const install = vi.fn(async (_cli: CliToolKind, device?: string) => of(device));
+const check = vi.fn(async (_cli?: CliToolKind | null, device?: string) => of(device));
+const update = vi.fn(async (_cli: CliToolKind, device?: string) => of(device));
 const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
 		prefs: { get: async () => undefined, set: prefsSet },
 		cliTools: {
-			getState: async () => snapshot,
+			getState,
 			install,
 			check,
 			update,
@@ -78,7 +87,13 @@ async function mount(node: React.ReactNode): Promise<void> {
 		await promise;
 	});
 }
-const byId = (id: string) => document.body.querySelector(`[data-testid='${id}']`) as HTMLElement | null;
+const byId = (id: string, scope = "local") =>
+	document.body.querySelector(`[data-cli-tools-device='${scope}'] [data-testid='${id}']`) as HTMLElement | null;
+const inline = (cli: CliToolKind) =>
+	document.body.querySelector(`[data-testid='cli-install-inline-${cli}']`) as HTMLElement | null;
+function hosts(list: HostView[]): void {
+	useRemoteStore.setState({ state: { hosts: list } as never });
+}
 const statusOf = (cli: CliToolKind) => byId(`cli-tools-status-${cli}`)?.textContent;
 
 afterEach(async () => {
@@ -86,10 +101,12 @@ afterEach(async () => {
 	root = null;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useCliToolsStore.getState().reset();
-	for (const fn of [install, check, update, prefsSet]) fn.mockClear();
+	useRemoteStore.setState({ state: null } as never);
+	remote.clear();
+	for (const fn of [getState, install, check, update, prefsSet]) fn.mockClear();
 });
 
-describe("CliToolsBlock", () => {
+describe("CliToolsSection", () => {
 	it("shows each CLI's version, source and state with the one action that fits", async () => {
 		snapshot = {
 			autoUpdate: true,
@@ -99,7 +116,7 @@ describe("CliToolsBlock", () => {
 				tool("antigravity", { phase: "update_available", latest: "1.2.0" }),
 			],
 		};
-		await mount(<CliToolsBlock />);
+		await mount(<CliToolsSection />);
 		expect(document.body.textContent).toContain(translate("cliTools.title"));
 		expect(byId("cli-tools-version-claude_code")?.textContent).toBe("v2.1.332");
 		expect(byId("cli-tools-source-claude_code")?.textContent).toBe(translate("cliTools.source.system"));
@@ -122,7 +139,7 @@ describe("CliToolsBlock", () => {
 
 	it("follows the core's pushes: download progress, a deferred update, an error", async () => {
 		snapshot = { autoUpdate: true, tools: [tool("claude_code"), tool("codex"), tool("antigravity")] };
-		await mount(<CliToolsBlock />);
+		await mount(<CliToolsSection />);
 		await act(async () =>
 			push?.({
 				autoUpdate: true,
@@ -148,7 +165,7 @@ describe("CliToolsBlock", () => {
 			autoUpdate: true,
 			tools: [tool("antigravity", { phase: "missing", installed: false, installable: false, version: null })],
 		};
-		await mount(<CliToolsBlock />);
+		await mount(<CliToolsSection />);
 		expect(statusOf("antigravity")).toBe(translate("cliTools.phase.missingManual"));
 		expect(byId("cli-tools-install-antigravity")).toBeNull();
 		expect(document.body.textContent).toContain(translate("cliTools.downloadPage"));
@@ -156,12 +173,66 @@ describe("CliToolsBlock", () => {
 
 	it("the switch writes toolsAutoUpdate", async () => {
 		snapshot = { autoUpdate: true, tools: [tool("claude_code")] };
-		await mount(<CliToolsBlock />);
+		await mount(<CliToolsSection />);
 		const toggle = () => document.body.querySelector("#setting-cli-tools-auto-update [role='switch']") as HTMLElement;
 		expect(toggle().getAttribute("aria-checked")).toBe("true");
 		await act(async () => toggle().click());
 		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false);
 		expect(toggle().getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("lists every paired computer: one that is connected with its own CLIs and actions, one that is not as offline", async () => {
+		snapshot = { autoUpdate: true, tools: [tool("claude_code")] };
+		remote.set("studio", {
+			autoUpdate: true,
+			tools: [
+				tool("claude_code", { version: "2.0.0" }),
+				tool("codex", { phase: "missing", installed: false, version: null, source: null }),
+				tool("antigravity", { phase: "update_available", latest: "1.3.0" }),
+			],
+		});
+		hosts([
+			{ deviceId: "studio", name: "Studio", state: "online" },
+			{ deviceId: "laptop", name: "Laptop", state: "offline" },
+		]);
+		await mount(<CliToolsSection />);
+		expect(getState).toHaveBeenCalledWith("studio");
+		expect(getState).not.toHaveBeenCalledWith("laptop");
+		expect(byId("cli-tools-version-claude_code")?.textContent).toBe("v1.0.0");
+		expect(byId("cli-tools-version-claude_code", "studio")?.textContent).toBe("v2.0.0");
+		expect(byId("cli-tools-status-antigravity", "studio")?.textContent).toBe(
+			translate("cliTools.phase.update_available", { latest: "1.3.0" }),
+		);
+		// The switch is this computer's alone.
+		expect(document.body.querySelectorAll("[id^='setting-cli-tools-auto-update']").length).toBe(1);
+
+		await act(async () => byId("cli-tools-install-codex", "studio")?.click());
+		expect(install).toHaveBeenLastCalledWith("codex", "studio");
+		await act(async () => byId("cli-tools-update-antigravity", "studio")?.click());
+		expect(update).toHaveBeenLastCalledWith("antigravity", "studio");
+		await act(async () => byId("cli-tools-check-all-studio", "studio")?.click());
+		expect(check).toHaveBeenLastCalledWith(null, "studio");
+
+		const offline = document.body.querySelector("[data-cli-tools-device='laptop']");
+		expect(offline?.textContent).toContain("Laptop");
+		expect(offline?.textContent).toContain(translate("remote.state.offline"));
+		expect(offline?.querySelector("button")).toBeNull();
+	});
+
+	it("a paired computer that cannot answer shows why and a retry", async () => {
+		snapshot = { autoUpdate: true, tools: [tool("claude_code")] };
+		getState.mockImplementation(async (device?: string) => {
+			if (device === "old") throw new Error("Unknown method host.cliTools.get");
+			return snapshot;
+		});
+		hosts([{ deviceId: "old", name: "Old", state: "online" }]);
+		await mount(<CliToolsSection />);
+		const group = document.body.querySelector("[data-cli-tools-device='old']");
+		expect(group?.querySelector("[role='alert']")?.textContent).toBe(translate("cliTools.readFailed"));
+		getState.mockImplementation(async (device?: string) => of(device));
+		const retry = group?.querySelector("[data-settings-section-head] button") as HTMLElement | null;
+		await act(async () => retry?.click());
+		expect(group?.querySelector("[role='alert']")).toBeNull();
 	});
 });
 
@@ -169,10 +240,8 @@ describe("CliInstallInline", () => {
 	it("shows only while its CLI installs", async () => {
 		snapshot = { autoUpdate: true, tools: [tool("codex", { phase: "installing", installed: false })] };
 		await mount(<CliInstallInline cli="codex" />);
-		expect(byId("cli-install-inline-codex")?.textContent).toContain(
-			translate("cliTools.inline.installing", { name: "Codex CLI" }),
-		);
+		expect(inline("codex")?.textContent).toContain(translate("cliTools.inline.installing", { name: "Codex CLI" }));
 		await act(async () => push?.({ autoUpdate: true, tools: [tool("codex")] }));
-		expect(byId("cli-install-inline-codex")).toBeNull();
+		expect(inline("codex")).toBeNull();
 	});
 });
