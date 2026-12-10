@@ -58,7 +58,7 @@ import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-sav
 import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
-import { parseVisualUrl, visualMayNavigate } from "./visual-navigation";
+import { visualDestination } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
 
 /** Activity marks and console problems reach the panel at most this often. */
@@ -1002,7 +1002,7 @@ export function registerPreviewHost(
 		// What the page itself starts (a link, `location`, a form, a meta refresh, a frame's load, a redirect):
 		// a visual's page stays inside its visual, a web page keeps to web addresses.
 		const mayGo = (url: string) =>
-			kind === "visual" ? visualMayNavigate(page.visual?.id ?? null, url) : allowed(owner(), url) !== null;
+			kind === "visual" ? visualDestination(page.visual?.id ?? null, url) !== null : allowed(owner(), url) !== null;
 		contents.on("will-frame-navigate", details => {
 			if (mayGo(details.url)) return;
 			details.preventDefault();
@@ -1120,10 +1120,9 @@ export function registerPreviewHost(
 			}
 			// A visual's page that leaves its own address (for an empty document) no longer shows it; a web visual
 			// browses on.
-			if (page.visual) {
-				const shown = parseVisualUrl(url);
-				if (shown?.id === page.visual.id) page.visual = { ...page.visual, version: shown.version };
-				else if (kind === "visual") page.visual = null;
+			if (kind === "visual" && page.visual) {
+				const version = visualDestination(page.visual.id, url)?.version;
+				page.visual = version === undefined ? null : { ...page.visual, version: Number(version) };
 			}
 			// Chromium keeps zoom per origin; the user's level follows the page across origins.
 			if (page === owner().active) place(owner());
