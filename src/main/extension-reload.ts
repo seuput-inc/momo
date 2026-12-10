@@ -17,7 +17,7 @@ export interface ExtensionApplyPlan {
 	/** MCP servers whose package or binary changed: reconnect them. */
 	reconnect: string[];
 	/**
-	 * MCP configuration or credentials another session changed (mcp-live.ts): the bridge's `mcp_sync` brings the
+	 * MCP configuration or credentials another session changed (the core's pool/mcp_live.rs): the bridge's `mcp_sync` brings the
 	 * tab's connections to what disk says, touching only what moved.
 	 */
 	mcp?: McpLiveChange;

@@ -1,5 +1,5 @@
 /**
- * Which tabs wait on the model together (`IpcModelWaitTogether`, src/main/model-wait-count.ts), mirrored from main:
+ * Which tabs wait on the model together (`IpcModelWaitTogether`, the core's pool/model_wait.rs), mirrored from main:
  * per tab id, how many sessions of the account the tab uses wait with it. Main pushes the whole map on every change;
  * nothing is read back, so a window opened mid-wait hears it at the next change.
  */

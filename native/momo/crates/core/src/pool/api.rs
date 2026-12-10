@@ -1254,18 +1254,14 @@ impl Ctx {
         })
     }
 
-    /// Which tabs wait on one provider together: the tracker's snapshot, narrowed to the tabs the pool knows.
-    pub(super) fn model_wait_together(&self, together: &Value) {
+    /// Which tabs wait on one provider together (`model_wait.rs`'s counts), narrowed to the tabs the pool knows, to
+    /// the windows that show the pool's tabs.
+    pub(super) fn model_wait_together(&self, together: &std::collections::BTreeMap<String, u64>) {
         let tabs: Map<String, Value> = self.with(|pool| {
             together
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|pair| {
-                    let key = pair.get(0)?.as_str()?;
-                    pool.has(key)
-                        .then(|| (key.to_string(), pair.get(1).cloned().unwrap_or(Value::Null)))
-                })
+                .iter()
+                .filter(|(key, _)| pool.has(key))
+                .map(|(key, count)| (key.clone(), Value::from(*count)))
                 .collect()
         });
         let wins: Vec<i64> = self.with(|pool| {
@@ -2358,6 +2354,24 @@ impl Ctx {
             .collect();
         self.close_finished(&asleep).await?;
         Ok(json!(asleep))
+    }
+
+    /// The tab of this computer that shows a paired host's run (`host.autopilotNotice`): the first tab, in
+    /// `resumeFacts` order, on that host's session file. Null when none does (main shows a plain banner).
+    pub(super) fn host_notice_tab(&self, host: &str, session_file: &str) -> Value {
+        if session_file.is_empty() {
+            return Value::Null;
+        }
+        self.with(|pool| {
+            pool.entries
+                .iter()
+                .find(|entry| {
+                    !entry.hosted_view
+                        && entry.device.as_deref() == Some(host)
+                        && entry.session_file.as_deref() == Some(session_file)
+                })
+                .map_or(Value::Null, |entry| Value::from(entry.tab_id.clone()))
+        })
     }
 
     pub(super) fn device_session_files(&self, device: &str) -> Value {

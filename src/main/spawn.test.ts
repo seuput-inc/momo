@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { executableName, findOnPath, launcherNames, needsShell, spawnArgs, spawnCommand } from "./spawn";
+import { executableFiles, executableName, findOnPath, launcherNames, launchSpec } from "./spawn";
 import { RM_TEMP } from "./test-fake-omp";
 
 const made: string[] = [];
@@ -26,20 +26,20 @@ async function tool(dir: string, name: string, mode = 0o755): Promise<string> {
 describe("Windows shims", () => {
 	it("runs .cmd shims through cmd.exe with the shim path and every argument quoted", () => {
 		const shim = "C:\\Users\\First Last\\AppData\\Roaming\\npm\\omp.cmd";
-		expect(needsShell(shim, "win32")).toBe(true);
-		expect(spawnCommand(shim, "win32")).toBe(`"${shim}"`);
-		expect(spawnArgs(shim, ["--append-system-prompt", 'say "hi"'], "win32")).toEqual([
-			'"--append-system-prompt"',
-			'"say ""hi"""',
-		]);
+		expect(launchSpec(shim, ["--append-system-prompt", 'say "hi"'], "win32")).toEqual({
+			file: `"${shim}"`,
+			args: ['"--append-system-prompt"', '"say ""hi"""'],
+			shell: true,
+		});
 		// A real executable (bun's omp.exe shim) and every macOS bin spawn directly, argv verbatim.
 		const exe = "C:\\Users\\First Last\\.bun\\bin\\omp.exe";
-		expect(needsShell(exe, "win32")).toBe(false);
-		expect(spawnCommand(exe, "win32")).toBe(exe);
-		expect(spawnArgs(exe, ['say "hi"'], "win32")).toEqual(['say "hi"']);
-		expect(needsShell("C:\\x\\tool.BAT", "win32")).toBe(true);
-		expect(needsShell("/opt/tools/omp.cmd", "darwin")).toBe(false);
-		expect(spawnCommand("/opt/tools/omp.cmd", "darwin")).toBe("/opt/tools/omp.cmd");
+		expect(launchSpec(exe, ['say "hi"'], "win32")).toEqual({ file: exe, args: ['say "hi"'], shell: false });
+		expect(launchSpec("C:\\x\\tool.BAT", [], "win32").shell).toBe(true);
+		expect(launchSpec("/opt/tools/omp.cmd", ["a b"], "darwin")).toEqual({
+			file: "/opt/tools/omp.cmd",
+			args: ["a b"],
+			shell: false,
+		});
 	});
 
 	it("looks a tool up as .exe then .cmd on Windows, never the bare POSIX script; by its name elsewhere", () => {
@@ -81,6 +81,9 @@ describe("findOnPath", () => {
 		const gh = await tool(path.join(root, "late"), "gh");
 		const pathEnv = [path.join(root, "early"), path.join(root, "late")].join(path.delimiter);
 		expect(findOnPath(["gh"], pathEnv, process.platform)).toBe(gh);
+		expect(executableFiles([path.join(root, "early", "gh"), gh, path.join(root, "none")], process.platform)).toEqual([
+			gh,
+		]);
 	});
 
 	it("splits a Windows PATH on semicolons and takes any file there", async () => {

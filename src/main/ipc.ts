@@ -1757,7 +1757,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	deps.remoteDevices.onAutopilotNotice((host, notice) =>
 		routeHostAutopilotNotice(
 			{
-				facts: () => sidecarPool.resumeFacts(),
+				tabFor: (host, sessionFile) => sidecarPool.hostNoticeTab(host, sessionFile),
 				notifyTab,
 				webPush: (tabId, event) => deps.webTabNotice.current?.(tabId, event),
 				banner: event => {
