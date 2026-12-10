@@ -1908,6 +1908,8 @@ const appStartup = app.whenReady().then(async () => {
 		logLink: (message, details) => writeRuntimeLog({ source: "remote-link", message, details }),
 		// A paired host's bots, listed here from the copy its link carries (the core keeps it).
 		bots: () => hostBots.current,
+		// What the core's link client asks the host about as the link comes up (`sessions.deleted`).
+		heldSessions: device => sidecarPool.deviceSessionFiles(device),
 	});
 	remoteDevices = devices;
 	// The core's records are mirrored before anything asks for a host's tabs or the device lists.
@@ -2439,25 +2441,9 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	devices.onHostProjects(closeFinishedTabs);
 	// A session its host deleted closes every tab here on it, asleep ones too: told as it is deleted
-	// (`host.sessionsDeleted`) and, for a delete this computer was off the link for, asked as the link comes up
-	// (`sessions.deleted`, the paths this computer's tabs on that host hold; an older host answers none).
+	// (`host.sessionsDeleted`) and, for a delete this computer was off the link for, read by the core's link client as
+	// the link comes up (`sessions.deleted`, the paths `heldSessions` names; an older host answers none).
 	devices.onHostSessionsDeleted((host, paths, backend) => closeHostDeletedTabs(host, paths, backend));
-	devices.onHostOnline(host => {
-		const held = sidecarPool.deviceSessionFiles(host);
-		if (held.length === 0) return;
-		void devices
-			.deletedOnHost(host, held)
-			.then(deleted => {
-				if (deleted && deleted.length > 0) closeHostDeletedTabs(host, deleted);
-			})
-			.catch((error: unknown) =>
-				writeRuntimeLog({
-					source: "tab-layout",
-					message: "deleted sessions read failed",
-					details: { level: "warn", device: host, error: error instanceof Error ? error.message : String(error) },
-				}),
-			);
-	});
 	aiMemorySync.start();
 	const aiMemoryIpc = registerAiMemoryIpc(aiMemory, {
 		openExternal: url => shell.openExternal(url),
