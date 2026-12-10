@@ -180,6 +180,7 @@ export function resourceUsageFixture(): ResourceUsage {
 		totalBytes: totalBytes + terminalBytes,
 		systemBytes: 16 * GB,
 		availableBytes: 5.4 * GB,
+		cpuCores: 8,
 		ptys,
 		terminalBytes,
 		agentBytes: totalBytes - app.bytes,

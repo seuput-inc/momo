@@ -6536,6 +6536,7 @@ describe("LocalHostServices host.* calls", () => {
 			sampledAtMs: 5,
 			systemBytes: 64,
 			availableBytes: 40,
+			cpuCores: 4,
 			totalBytes: 9,
 			workspaces: [{ cpuPercent: 2, sessions: [{}, {}] }],
 			app: { cpuPercent: 1 },
@@ -6550,6 +6551,7 @@ describe("LocalHostServices host.* calls", () => {
 			momoBytes: 9,
 			systemBytes: 64,
 			availableBytes: 40,
+			cpuCores: 4,
 			sessions: 2,
 		};
 		await expect(services.call(x.peer, "host.resources.get", {}, x)).resolves.toEqual(glance);
