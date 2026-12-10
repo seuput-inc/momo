@@ -638,13 +638,19 @@ impl SyncHarness {
         harness
     }
 
+    /// The next frame main hears, past the disk-full list every main connection hears.
     async fn next(&mut self) -> Value {
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(30), self.lines.read_line(&mut line))
-            .await
-            .expect("memsync core did not respond within 30s")
-            .unwrap();
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(30), self.lines.read_line(&mut line))
+                .await
+                .expect("memsync core did not respond within 30s")
+                .unwrap();
+            let frame = serde_json::from_str(&line).unwrap();
+            if !momo_base::disk::full::is_state(&frame) {
+                return frame;
+            }
+        }
     }
 
     async fn send(&mut self, frame: Value) {

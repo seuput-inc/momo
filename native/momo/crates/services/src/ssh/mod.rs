@@ -1028,13 +1028,19 @@ mod tests {
         (lines, client_write)
     }
 
+    /// The next frame main hears, past the disk-full list every main connection hears.
     async fn next(lines: &mut Lines) -> Value {
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(30), lines.read_line(&mut line))
-            .await
-            .expect("the core sent nothing for 30 s")
-            .unwrap();
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(30), lines.read_line(&mut line))
+                .await
+                .expect("the core sent nothing for 30 s")
+                .unwrap();
+            let frame = serde_json::from_str(&line).unwrap();
+            if !momo_base::disk::full::is_state(&frame) {
+                return frame;
+            }
+        }
     }
 
     async fn send(write: &mut WriteHalf<DuplexStream>, id: u64, method: &str, params: Value) {
