@@ -97,6 +97,36 @@ for (const theme of ["dark", "light"] as const)
 				await expect(panel).toContainText(ko ? "새 서브 채팅" : "New side chat");
 				await page.waitForTimeout(400);
 				await page.screenshot({ path: path.join(SHOTS, `bot-new-chat-after-${theme}-${lang}.png`) });
+
+				// Set as home chat on the new chat's menu; the host answers with it as Home, the former Home beside it.
+				const sideRow = panel.locator('[data-bot-chat="side"]', { hasText: ko ? "새 서브 채팅" : "New side chat" });
+				await sideRow.hover();
+				await sideRow.locator("button[aria-haspopup='menu']").click();
+				const setHome = page.locator("[role='menu'] button", {
+					hasText: ko ? "홈 채팅으로 지정" : "Set as home chat",
+				});
+				await setHome.waitFor();
+				await page.waitForTimeout(300);
+				await page.screenshot({ path: path.join(SHOTS, `bot-set-home-menu-${theme}-${lang}.png`) });
+				await page.evaluate(async () => {
+					const harness = window.__harness;
+					if (!harness?.bots) throw new Error("No harness host");
+					const state = await harness.bots({ action: "get" });
+					const bot = state.bots[0]!;
+					const added = bot.sessions.at(-1)!;
+					const next = { ...state, bots: [{ ...bot, home: added }, ...state.bots.slice(1)] };
+					harness.bots = async () => next;
+				});
+				await setHome.click();
+				await page.evaluate(
+					channel => window.__harness?.emit(channel, { device: null, reseed: true }),
+					ITEMS_V2_CHANGED,
+				);
+				await expect(panel.locator('[data-bot-chat="home"]')).toContainText(
+					ko ? "Synthetic bot 홈 채팅" : "Synthetic bot Home chat",
+				);
+				await page.waitForTimeout(400);
+				await page.screenshot({ path: path.join(SHOTS, `bot-set-home-after-${theme}-${lang}.png`) });
 			} finally {
 				await context.close();
 			}

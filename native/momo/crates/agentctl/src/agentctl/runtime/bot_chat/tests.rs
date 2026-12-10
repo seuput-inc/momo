@@ -690,6 +690,65 @@ async fn new_chat_on_a_bot_without_a_home_becomes_its_home() {
     let side = host.open_home_chat(ADA, true).await.unwrap();
     assert_ne!(side["path"], first["path"]);
     assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), first);
+
+    // Set as home chat: the side chat becomes Home, the former Home stays one of its chats.
+    let side_path = side["path"].as_str().unwrap();
+    let first_path = first["path"].as_str().unwrap();
+    host.set_home_chat(ADA, side_path).await.unwrap();
+    let bot = host.bots().find(ADA).unwrap().clone();
+    assert_eq!(bot.home.as_deref(), Some(side_path));
+    assert!(bot.sessions.iter().any(|s| s == first_path));
+    assert_eq!(
+        host.open_home_chat(ADA, false).await.unwrap()["path"],
+        side["path"]
+    );
+    assert!(
+        host.set_home_chat(ADA, "/elsewhere/other.jsonl")
+            .await
+            .is_err()
+    );
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn agents_see_a_bots_home_titled_after_the_bot_whatever_it_was_first_named() {
+    let root = tempfile::tempdir().unwrap();
+    let host = rig(
+        98411,
+        json!({}),
+        Files {
+            bots: Some(root.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Ok(Value::Null),
+    )
+    .0;
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Yuyu".into(),
+        folder: "/bots/yuyu".into(),
+        home: Some("/bots/yuyu/home.jsonl".into()),
+        sessions: vec![
+            "/bots/yuyu/home.jsonl".into(),
+            "/bots/yuyu/side.jsonl".into(),
+        ],
+        ..Default::default()
+    });
+    let tab = |path: &str, title: &str, device: Option<&str>| {
+        serde_json::from_value::<crate::agentctl::service::types::ControlTab>(json!({
+            "tabId": path, "status": "ready", "cwd": "/bots/yuyu", "title": title,
+            "sessionPath": path, "device": device,
+        }))
+        .unwrap()
+    };
+    let mut tabs = vec![
+        tab("/bots/yuyu/home.jsonl", "First greeting", None),
+        tab("/bots/yuyu/side.jsonl", "Side chat", None),
+        tab("/bots/yuyu/home.jsonl", "Theirs", Some("mac-1")),
+    ];
+    host.title_bot_homes(&mut tabs);
+    let titles: Vec<&str> = tabs.iter().map(|tab| tab.title.as_str()).collect();
+    assert_eq!(titles, ["Yuyu home chat", "Side chat", "Theirs"]);
     host.host.port().close();
 }
 

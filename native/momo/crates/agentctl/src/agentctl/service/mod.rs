@@ -871,6 +871,7 @@ impl AgentControl {
             return self.run_a2ui(caller_tab_id, &tabs, args, call).await;
         }
         self.name_untitled(&mut tabs).await;
+        self.title_bot_homes(&mut tabs);
         let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id).cloned();
         // Item mail reconciles its own durable intent and checks current authorization even on replay.
         if known_tool == Tool::Send && args.get("item").is_some() {
