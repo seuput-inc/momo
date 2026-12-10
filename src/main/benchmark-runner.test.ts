@@ -155,9 +155,10 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 							throw new Error(`launcher ended before connecting: ${JSON.stringify(result)}`);
 						}),
 					]);
-					// Windows resets the connection of a process it ended (ECONNRESET), POSIX closes it: either way it ends.
+					// Windows resets the connection of a process it ended (ECONNRESET), POSIX closes it: either way it ends
+					// with `close`. Not `once(socket, "close")`, which rejects on the reset's `error` that comes first.
 					const ended = (socket as Socket).resume().on("error", () => {});
-					const closed = once(ended, "close");
+					const closed = new Promise<void>(resolve => ended.once("close", () => resolve()));
 					expect(runner.abort()).toBe(true);
 					expect(runner.running).toBe(true);
 					await expect(run).resolves.toMatchObject({ success: false, error: "Benchmark cancelled" });
