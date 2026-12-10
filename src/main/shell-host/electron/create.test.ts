@@ -77,6 +77,12 @@ const FACTS: HostFacts = {
 	os: { release: "24.5.0", version: "15.5.0" },
 	safeStorage: { unavailable: "test" },
 	ompAgentDir: "/test/agent",
+	momoPaths: {
+		home: "/test",
+		botsRoot: "/test/.momo/bots",
+		workspacesRoot: "/test/momo/workspaces",
+		legacyWorktreesRoot: "/test/.omp/wt",
+	},
 	nativeIpc: [],
 	coreOwner: "",
 };
