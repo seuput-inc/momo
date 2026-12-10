@@ -21,6 +21,8 @@ use crate::hub::{LocalFuture, Outcome};
 use crate::server::Fault;
 
 const HOUR: u64 = 60 * 60 * 1000;
+/// How long [`H::eventually`] waits in real time for what other threads bring in.
+const EVENTUALLY_MS: u64 = 30_000;
 const TESTED: &str = "18.9.0";
 const APP: &str = "0.135.0";
 /// 2026-11-20T00:00:00.000Z, when every world starts.
@@ -369,6 +371,30 @@ impl H {
             self.tools.clock.fire(timer, Some(target));
         }
         self.settle().await;
+    }
+
+    /// [`Self::advance`]`(0)` until `done` holds, letting real time pass between tries: what the hub thread awaits
+    /// from other threads (the prefs writer, the blocking pool) lands on a loaded runner's time, not within a count of
+    /// yields. Fails naming `what` after [`EVENTUALLY_MS`] of real time.
+    async fn eventually(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(EVENTUALLY_MS);
+        loop {
+            self.advance(0).await;
+            if done(self) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never came within {EVENTUALLY_MS} ms: {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Whether the omp timer waits for its next tick (its delay armed on main's clock), so a rearm reaches it.
+    fn timer_waits(&self) -> bool {
+        let due = self.w.now.get() + super::super::next_check_delay(0);
+        self.w.armed.borrow().values().any(|armed| *armed == due)
     }
 
     fn start(&self) {
@@ -748,13 +774,23 @@ fn turning_the_pref_on_checks_now_and_off_stops_the_timers_checks() {
             ..Opt::default()
         });
         h.start();
-        h.advance(0).await;
+        // The rearm reaches only a timer that waits: its launch tick (nothing, the pref is off) ended first.
+        h.eventually("the omp timer waits", H::timer_waits).await;
         assert_eq!(h.count("fetch"), 0);
         h.pref("toolsAutoUpdate", json!(true));
+        h.eventually("the pref reads on", |h| h.tools.auto_update())
+            .await;
         h.pref_changed();
-        h.advance(0).await;
+        h.eventually("the rearmed check fetches", |h| h.count("fetch") >= 1)
+            .await;
         assert_eq!(h.count("fetch"), 1);
+        h.eventually("the pass ended and the timer waits again", |h| {
+            h.state()["phase"] == "idle" && h.timer_waits()
+        })
+        .await;
         h.pref("toolsAutoUpdate", json!(false));
+        h.eventually("the pref reads off", |h| !h.tools.auto_update())
+            .await;
         h.pref_changed();
         h.advance(CHECK_INTERVAL_MS * 2).await;
         assert_eq!(h.count("fetch"), 1);
