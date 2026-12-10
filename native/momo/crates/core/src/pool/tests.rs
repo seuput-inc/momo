@@ -98,6 +98,16 @@ impl Main {
         let id = self.next;
         let line = json!({"id": id, "method": method, "params": params}).to_string() + "\n";
         self.write.write_all(line.as_bytes()).await.unwrap();
+        self.reply_to(id, |_| false).await.unwrap()
+    }
+
+    /// Reads frames until the reply to request `id`, answering the core's questions and keeping its items, except
+    /// the first question `hold` picks: that one is returned unanswered (`Err`) for the test to answer later.
+    async fn reply_to(
+        &mut self,
+        id: u64,
+        mut hold: impl FnMut(&Value) -> bool,
+    ) -> Result<Value, Value> {
         loop {
             let mut line = String::new();
             assert!(
@@ -106,26 +116,41 @@ impl Main {
             );
             let frame: Value = serde_json::from_str(&line).unwrap();
             if frame["id"] == id {
-                return frame;
+                return Ok(frame);
             }
-            if frame["event"] == "hub.out" {
-                for item in frame["data"]["items"].as_array().unwrap() {
-                    if item["k"] == "ask" {
-                        let q = item["q"].as_str().unwrap().to_string();
-                        self.asked.push((q.clone(), item.clone()));
-                        let value = (self.answer)(&q, item);
-                        self.next += 1;
-                        let reply = json!({"id": self.next, "method": "hub.answer",
-                                           "params": {"ask": item["ask"], "value": value}})
-                        .to_string()
-                            + "\n";
-                        self.write.write_all(reply.as_bytes()).await.unwrap();
-                    } else {
-                        self.items.push(item.clone());
-                    }
+            if frame["event"] != "hub.out" {
+                continue;
+            }
+            let items = frame["data"]["items"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let mut held = None;
+            for item in items {
+                if item["k"] != "ask" {
+                    self.items.push(item);
+                } else if held.is_none() && hold(&item) {
+                    held = Some(item);
+                } else {
+                    let q = item["q"].as_str().unwrap().to_string();
+                    self.asked.push((q.clone(), item.clone()));
+                    let value = (self.answer)(&q, &item);
+                    self.reply_ask(&item, value).await;
                 }
             }
+            if let Some(item) = held {
+                return Err(item);
+            }
         }
+    }
+
+    async fn reply_ask(&mut self, item: &Value, value: Value) {
+        self.next += 1;
+        let reply = json!({"id": self.next, "method": "hub.answer",
+                           "params": {"ask": item["ask"], "value": value}})
+        .to_string()
+            + "\n";
+        self.write.write_all(reply.as_bytes()).await.unwrap();
     }
 
     async fn call(&mut self, method: &str, mut params: Value) -> Value {
@@ -692,6 +717,52 @@ async fn a_pending_wsl_tab_recovers_its_reservation_without_its_old_live_tab_id(
     assert_eq!(spawn["wslTabTag"], tag);
     let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
     assert_eq!(saved["tabs"][0]["wslTabTag"], tag);
+}
+
+/// A tab closed while the window's layout waits on main's facts is left out of the saved layout, instead of the hub
+/// thread panicking on it ("a listed tab is in the pool") and the core restarting under every caller (the Windows
+/// native smoke's new-tab shortcut, v0.13.4).
+#[tokio::test]
+async fn a_tab_closed_while_the_layout_reads_its_facts_is_left_out_not_a_panic() {
+    let mut main = Main::start(opts()).await;
+    for (tab, file) in [("a", "/s/a.jsonl"), ("b", "/s/b.jsonl")] {
+        main.call(
+            "acquire",
+            json!({"cwd": "/work", "win": 1, "tab": tab, "kind": "agent", "fresh": false, "sessionPath": file}),
+        )
+        .await;
+    }
+    // The layout request goes out, and its `facts` question is held unanswered.
+    main.next += 1;
+    let layout_id = main.next;
+    let line = json!({"id": layout_id, "method": "hub.call",
+                      "params": {"to": main.instance, "method": "tabLayoutForWindow", "params": {"win": 1, "now": 1_000}}})
+    .to_string()
+        + "\n";
+    main.write.write_all(line.as_bytes()).await.unwrap();
+    let held = main
+        .reply_to(layout_id, |item| item["q"] == "facts")
+        .await
+        .expect_err("the layout waits on its facts");
+    // Meanwhile the person closes tab "a".
+    assert_eq!(main.call("releaseTab", json!({"tab": "a"})).await, true);
+    main.reply_ask(&held, default_answer("facts", &held)).await;
+    // Before the fix the hub thread panicked here and never answered: fail instead of hanging.
+    let frame = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        main.reply_to(layout_id, |_| false),
+    )
+    .await
+    .expect("the hub answered the layout")
+    .unwrap();
+    assert_eq!(frame["ok"], true, "{frame}");
+    let saved = &frame["result"];
+    let tabs = saved["tabs"].as_array().unwrap();
+    assert_eq!(tabs.len(), 1, "{saved}");
+    assert_eq!(tabs[0]["sessionPath"], "/s/b.jsonl");
+    assert_eq!(saved["activeIndex"], 0);
+    // The hub is still answering.
+    assert_eq!(main.call("tabIds", json!({})).await, json!(["b"]));
 }
 
 #[tokio::test]

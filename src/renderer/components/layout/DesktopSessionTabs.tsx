@@ -154,7 +154,7 @@ export function DesktopSessionTabs() {
 	const active = stripTabs.find(tab => tab.id === activeId);
 	const closable = stripTabs.some(tab => !tab.ghost && tab.id !== activeId);
 	if (!active) return null;
-	// A bot's home chat is named by its bot in the strip, focused or not (the runtime title reads "Home chat").
+	// A bot's home chat is `<bot> Home chat` in the strip, focused or not, from its listed row.
 	const focusedTitle =
 		active.ghost || (!sessionId && active.title) || listedRowOf(active)?.homeName
 			? tabChipParts(active, stripTabs, listedRowOf)
