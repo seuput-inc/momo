@@ -13,7 +13,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createSafeStorage, keychainFetcher } from "./safe-storage";
+import { shellPolicyBinary } from "../../shell-policy-test-rig";
+import { createSafeStorage as createStorage, keychainFetcher } from "./safe-storage";
+
+const createSafeStorage = createStorage.bind(null, await shellPolicyBinary());
 
 const PLAIN = "hello momo — 한글 🚀";
 
@@ -54,6 +57,11 @@ describe("safeStorage, Windows v10 (AES-256-GCM)", () => {
 		expect(first.equals(second)).toBe(false);
 		expect(storage.decryptString(first)).toBe(PLAIN);
 		expect(Buffer.from(ELECTRON_WINDOWS.enc, "base64").length).toBe(3 + 12 + Buffer.byteLength(PLAIN) + 16);
+	});
+
+	it("round-trips NULs, newlines and a result larger than the default subprocess buffer", () => {
+		const text = "\0한\n".repeat(220000);
+		expect(storage.decryptString(storage.encryptString(text))).toBe(text);
 	});
 
 	it("refuses another prefix, a tampered value and a wrong key", () => {

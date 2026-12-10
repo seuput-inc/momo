@@ -30,6 +30,7 @@ export function workNarrative(
 	t: Translate,
 	progress?: AgentProgress,
 	wireIntent?: string,
+	cwd = "",
 ): string {
 	for (const intent of [wireIntent, args.intent, progress?.currentToolIntent, progress?.lastIntent, args.i]) {
 		if (typeof intent === "string" && intent.trim() && !GENERIC_INTENT.test(intent.trim())) return intent.trim();
@@ -53,7 +54,7 @@ export function workNarrative(
 			? t("chat.work.runningAgentsMore", { names: shown, count: names.length - 3 })
 			: t("chat.work.runningAgents", { names: shown });
 	}
-	const header = getToolHeader(tool, args);
+	const header = getToolHeader(tool, args, cwd);
 	const label = header.labelKey ? t(header.labelKey, header.labelParams) : header.tool;
 	// Stock labels a cell by its title, else "running <language>" (eval.ts): "Run code js" named
 	// the wire token, and "Run code Count rows" put a label before the title.

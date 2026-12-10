@@ -73,8 +73,10 @@ const FACTS: HostFacts = {
 	],
 	primaryDisplayId: 1,
 	system: { onBattery: false, online: true },
-	versions: { chrome: "156.0.1", cef: "156.0.26", shell: "0.1.0" },
+	versions: { shell: "0.1.0", engine: "momo-shell 0.1.0" },
+	os: { release: "24.5.0", version: "15.5.0" },
 	safeStorage: { unavailable: "test" },
+	ompAgentDir: "/test/agent",
 	nativeIpc: [],
 	coreOwner: "",
 };
@@ -106,6 +108,7 @@ function fakeShell(shell: ShellClient) {
 		"view.op",
 		"wc.op",
 		"wc.cdp.send",
+		"wc.input",
 		"session.create",
 		"session.op",
 		"menu.popup",
@@ -840,26 +843,20 @@ describe("webContents", () => {
 			contextId: 7,
 			expression: "1",
 		});
-		expect(cdp.find(call => call.method === "Input.dispatchMouseEvent")?.params).toMatchObject({
-			type: "mouseWheel",
-			deltaY: -60,
-		});
-		expect(cdp.find(call => call.method === "Input.dispatchKeyEvent")?.params).toMatchObject({
-			type: "rawKeyDown",
-			key: "ArrowLeft",
-			windowsVirtualKeyCode: 37,
-		});
+		expect(fake.callsOf("wc.input").map(call => call.params)).toEqual([
+			{ wcId: webContents.id, event: { type: "mouseWheel", x: 5, y: 6, deltaX: 0, deltaY: 40 } },
+			{ wcId: webContents.id, event: { type: "keyDown", keyCode: "Left" } },
+		]);
 		expect(cdp.at(-1)).toMatchObject({ method: "Input.insertText", params: { text: "한" } });
 	});
 
 	it("delivers a click's move, press and release, then typed text, in the order they were sent however late the shell answers", async () => {
 		const { webContents } = new electron.BrowserWindow({});
 		const lateFirstAnswer = Promise.withResolvers<void>();
-		let arrived = 0;
-		fake.answers.set("wc.cdp.send", () => {
-			arrived += 1;
-			return arrived === 1 ? lateFirstAnswer.promise.then(() => ({ result: {} })) : { result: {} };
-		});
+		fake.answers.set("wc.input", () =>
+			fake.callsOf("wc.input").length === 1 ? lateFirstAnswer.promise.then(() => ({ result: {} })) : { result: {} },
+		);
+		fake.answers.set("wc.cdp.send", () => ({ result: {} }));
 		webContents.sendInputEvent({ type: "mouseMove", x: 40, y: 12 });
 		webContents.sendInputEvent({ type: "mouseDown", x: 40, y: 12, button: "left", clickCount: 1 });
 		webContents.sendInputEvent({ type: "mouseUp", x: 40, y: 12, button: "left", clickCount: 1 });
@@ -867,67 +864,22 @@ describe("webContents", () => {
 		await settle();
 		lateFirstAnswer.resolve();
 		await typed;
-		expect(fake.callsOf("wc.cdp.send").map(call => call.params)).toMatchObject([
-			{ method: "Input.dispatchMouseEvent", params: { type: "mouseMoved", x: 40, y: 12 } },
-			{
-				method: "Input.dispatchMouseEvent",
-				params: { type: "mousePressed", x: 40, y: 12, button: "left", clickCount: 1 },
-			},
-			{
-				method: "Input.dispatchMouseEvent",
-				params: { type: "mouseReleased", x: 40, y: 12, button: "left", clickCount: 1 },
-			},
+		expect(
+			fake.calls
+				.filter(call => call.method === "wc.input" || call.method === "wc.cdp.send")
+				.map(call => call.params),
+		).toMatchObject([
+			{ event: { type: "mouseMove", x: 40, y: 12 } },
+			{ event: { type: "mouseDown", x: 40, y: 12, button: "left", clickCount: 1 } },
+			{ event: { type: "mouseUp", x: 40, y: 12, button: "left", clickCount: 1 } },
 			{ method: "Input.insertText", params: { text: "한" } },
 		]);
 	});
 
-	it("converts positions by page zoom and wheel magnitudes by actual native scale independently", async () => {
+	it("hands the shell a phone wheel gesture in window DIPs on 1x and 2x hosts through the actual mapper", async () => {
 		const { webContents } = new electron.BrowserWindow({});
-		fake.answers.set("wc.cdp.send", () => ({ result: {} }));
-		const sentAt = async (factor: number, nativeScaleFactor: number) => {
-			await shell.event("wc.state", { wcId: webContents.id, nativeScaleFactor });
-			await settle();
-			webContents.setZoomFactor(factor);
-			const before = fake.callsOf("wc.cdp.send").length;
-			webContents.sendInputEvent({ type: "mouseMove", x: 200, y: 116 });
-			webContents.sendInputEvent({ type: "mouseDown", x: 200, y: 116, button: "left", clickCount: 1 });
-			webContents.sendInputEvent({ type: "mouseUp", x: 200, y: 116, button: "left", clickCount: 1 });
-			webContents.sendInputEvent({ type: "mouseWheel", x: 200, y: 116, deltaX: -60, deltaY: -480 });
-			webContents.sendInputEvent({ type: "keyDown", keyCode: "a" });
-			await settle();
-			return fake
-				.callsOf("wc.cdp.send")
-				.slice(before)
-				.map(call => call.params);
-		};
-		// A 1× host screen shows a phone frame at 2×: the window is twice the frame and the page is zoomed by 2.
-		expect(await sentAt(2, 1)).toMatchObject([
-			{ method: "Input.dispatchMouseEvent", params: { type: "mouseMoved", x: 100, y: 58 } },
-			{ method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 100, y: 58, button: "left" } },
-			{ method: "Input.dispatchMouseEvent", params: { type: "mouseReleased", x: 100, y: 58, button: "left" } },
-			{ method: "Input.dispatchMouseEvent", params: { type: "mouseWheel", x: 100, y: 58, deltaX: 60, deltaY: 480 } },
-			{ method: "Input.dispatchKeyEvent", params: { type: "rawKeyDown", key: "a" } },
-		]);
-		expect(await sentAt(0.5, 2)).toMatchObject([
-			{ method: "Input.dispatchMouseEvent", params: { type: "mouseMoved", x: 400, y: 232 } },
-			{ method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 400, y: 232, button: "left" } },
-			{ method: "Input.dispatchMouseEvent", params: { type: "mouseReleased", x: 400, y: 232, button: "left" } },
-			{
-				method: "Input.dispatchMouseEvent",
-				params: { type: "mouseWheel", x: 400, y: 232, deltaX: 120, deltaY: 960 },
-			},
-			{ method: "Input.dispatchKeyEvent", params: { type: "rawKeyDown", key: "a" } },
-		]);
-	});
-
-	it("preserves a phone wheel gesture across 1x and 2x hosts through the actual mapper and shim", async () => {
-		const { webContents } = new electron.BrowserWindow({});
-		fake.answers.set("wc.cdp.send", () => ({ result: {} }));
 		for (const nativeScaleFactor of [1, 2]) {
 			const scale = 2 / nativeScaleFactor;
-			await shell.event("wc.state", { wcId: webContents.id, nativeScaleFactor });
-			await settle();
-			webContents.setZoomFactor(scale);
 			const mapper = new InputMapper();
 			for (const op of mapper.map(
 				{ t: "wheel", x: 0.5, y: 0.8, dx: 30, dy: 240 },
@@ -940,46 +892,31 @@ describe("webContents", () => {
 				if (op.op === "event") webContents.sendInputEvent(op.event);
 			}
 			await settle();
-			expect(fake.callsOf("wc.cdp.send").at(-1)?.params).toMatchObject({
-				method: "Input.dispatchMouseEvent",
-				params: { type: "mouseWheel", deltaX: 60, deltaY: 480 },
+			// The shell divides by the page's native scale (`preview/electron_input.rs`): 60 and 480 native px.
+			expect(fake.callsOf("wc.input").at(-1)?.params.event).toMatchObject({
+				type: "mouseWheel",
+				deltaX: -60 / nativeScaleFactor,
+				deltaY: -480 / nativeScaleFactor,
 			});
 		}
 	});
 
-	it("refuses mouse and wheel input at a zoom factor that is not a finite number above 0, and still takes keys", async () => {
-		const { webContents } = new electron.BrowserWindow({});
-		fake.answers.set("wc.cdp.send", () => ({ result: {} }));
-		for (const factor of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-			webContents.setZoomFactor(factor);
-			expect(() => webContents.sendInputEvent({ type: "mouseDown", x: 1, y: 2, button: "left" })).toThrow(
-				RangeError,
-			);
-			expect(() => webContents.sendInputEvent({ type: "mouseWheel", x: 1, y: 2, deltaY: 3 })).toThrow(RangeError);
-		}
-		webContents.sendInputEvent({ type: "keyDown", keyCode: "a" });
-		await settle();
-		expect(fake.callsOf("wc.cdp.send").map(call => call.params.method)).toEqual(["Input.dispatchKeyEvent"]);
-	});
-
-	it("logs an input event the page refused and still delivers the ones after it", async () => {
+	it("logs an input event the shell refused and still delivers the ones after it", async () => {
 		const { webContents } = new electron.BrowserWindow({});
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		try {
-			fake.answers.set("wc.cdp.send", ({ params: command }) => {
-				if (typeof command === "object" && command !== null && "type" in command && command.type === "mousePressed")
+			fake.answers.set("wc.input", ({ event }) => {
+				if (typeof event === "object" && event !== null && "type" in event && event.type === "mouseDown")
 					throw new HostError("cdp", "Target closed");
 				return { result: {} };
 			});
 			webContents.sendInputEvent({ type: "mouseDown", x: 1, y: 2, button: "left", clickCount: 1 });
 			webContents.sendInputEvent({ type: "mouseUp", x: 1, y: 2, button: "left", clickCount: 1 });
-			await webContents.insertText("a");
 			await settle();
 			expect(warn).toHaveBeenCalledWith(expect.stringMatching(/sendInputEvent: .*Target closed/));
-			expect(fake.callsOf("wc.cdp.send").map(call => call.params.method)).toEqual([
-				"Input.dispatchMouseEvent",
-				"Input.dispatchMouseEvent",
-				"Input.insertText",
+			expect(fake.callsOf("wc.input").map(call => (call.params.event as { type: string }).type)).toEqual([
+				"mouseDown",
+				"mouseUp",
 			]);
 		} finally {
 			warn.mockRestore();

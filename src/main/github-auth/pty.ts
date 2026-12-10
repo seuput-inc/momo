@@ -4,9 +4,9 @@
  * worker (`pty.request` in resources/gui-bridge/stock-helper/terminals.ts):
  * no second native addon, and the worker's stdin EOF kills it with the app.
  */
-import { setTimeout as delay } from "node:timers/promises";
-import type { TerminalSnapshot } from "../../shared/terminal-types";
-import { stockHelperRequest } from "../stock-helper";
+import { core } from "../core/process";
+import { ompAvailability, refuseWithoutOmp } from "../omp-availability";
+import { stockHelperHost } from "../stock-helper";
 
 export interface PtyChunk {
 	/** Output since the previous read (may be empty when the process just exited). */
@@ -32,45 +32,29 @@ export interface PtySpawn {
 
 export type PtyLauncher = (spawn: PtySpawn) => Promise<PtyHandle>;
 
-/** How often the stock helper's scrollback is read while gh runs. */
-const POLL_MS = 150;
-let sequence = 0;
-
-export const stockPtyLauncher: PtyLauncher = async spawn => {
-	const owner = `github-auth:${++sequence}`;
-	const request = (operation: unknown) =>
-		stockHelperRequest<TerminalSnapshot[]>("pty.request", { owner, ...spawn, operation });
-	const [created] = await request({ action: "create", cols: 120, rows: 30 });
-	if (!created) throw new Error("The stock helper started no PTY");
-	const id = created.id;
-	let offset = 0;
-	let killed = false;
+export async function openLoginPty(spawn: PtySpawn, host: string): Promise<PtyHandle> {
+	const { result: owner, generation } = await core().call<string>(
+		"gh.loginPtyCreate",
+		{ host, spawn },
+		{ timeoutMs: Infinity },
+	);
+	const options = { generation, timeoutMs: Infinity };
 	return {
-		async read() {
-			for (;;) {
-				if (killed) return { data: "", exited: true };
-				const snapshot = (await request({ action: "list", offsets: { [id]: offset } })).find(
-					entry => entry.id === id,
-				);
-				if (!snapshot) return { data: "", exited: true };
-				offset = snapshot.offset;
-				if (snapshot.output || snapshot.exited) {
-					return {
-						data: snapshot.output,
-						exited: snapshot.exited,
-						exitCode: snapshot.exitCode,
-						error: snapshot.error,
-					};
-				}
-				await delay(POLL_MS);
-			}
+		read: async () => (await core().call<PtyChunk>("gh.loginPtyRead", { owner }, options)).result,
+		write: data => {
+			void core()
+				.call("gh.loginPtyWrite", { owner, data }, options)
+				.catch(() => {});
 		},
-		write(data) {
-			void request({ action: "write", id, data }).catch(() => undefined);
-		},
-		kill() {
-			killed = true;
-			void stockHelperRequest("terminal.dispose", { owner }).catch(() => undefined);
+		kill: () => {
+			void core()
+				.call("gh.loginPtyKill", { owner }, options)
+				.catch(() => {});
 		},
 	};
+}
+
+export const stockPtyLauncher: PtyLauncher = async spawn => {
+	if (ompAvailability() === "missing") throw refuseWithoutOmp("omp is not installed yet");
+	return openLoginPty(spawn, stockHelperHost());
 };

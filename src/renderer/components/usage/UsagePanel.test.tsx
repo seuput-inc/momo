@@ -319,7 +319,7 @@ describe("the usage popover", () => {
 		expect(detailPanel()).toBeNull();
 	});
 
-	it("opens a measured row's detail and its history in Insights, the footer's details on every account, and manages accounts", async () => {
+	it("opens a measured row's detail, the footer's details on every account, and manages accounts", async () => {
 		overview = screenshot();
 		const openInsights = vi.fn();
 		const openAccounts = vi.fn();
@@ -327,12 +327,11 @@ describe("the usage popover", () => {
 		await openPopover();
 		const codex = await openDetail(rows()[1]);
 		expect(codex?.querySelector("[data-usage-detail-window]")?.textContent).toMatch(/^5h· resets in 2[89]d .*6%$/);
-		await click(codex?.querySelector("[data-usage-detail-history] button"));
-		expect(openInsights).toHaveBeenLastCalledWith("usage");
-		expect(useUsageOverviewStore.getState().focusKey).toBe("acct_codex");
-		await click(strip());
+		// One way to the history: the footer, never a link on each account.
+		expect(codex?.querySelector("[data-usage-detail-history]")).toBeNull();
 		await click(panel()?.querySelector("[data-usage-details] button"));
-		expect(openInsights).toHaveBeenCalledTimes(2);
+		expect(openInsights).toHaveBeenLastCalledWith("usage");
+		expect(openInsights).toHaveBeenCalledTimes(1);
 		expect(useUsageOverviewStore.getState().focusKey).toBeNull();
 		await click(strip());
 		await click(panel()?.querySelector("[data-usage-manage] button"));
@@ -416,7 +415,7 @@ describe("the usage popover", () => {
 		await openPopover();
 		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("first");
 		const detail = await openDetail(rows()[0]);
-		await click(detail?.querySelector('[data-usage-account="first"] [data-usage-toggle] button'));
+		await click(detail?.querySelector('[data-usage-account="first"] [data-usage-toggle]'));
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("second");
 		expect(strip()?.querySelector('[data-usage-chip="second"]')).not.toBeNull();
@@ -519,7 +518,7 @@ describe("Antigravity's quota pools", () => {
 		await openPopover();
 		const row = () => rows().find(item => item.getAttribute("data-usage-entry") === "acct_agy");
 		const detail = await openDetail(row());
-		await click(detail?.querySelector('[data-usage-toggle="off"] button'));
+		await click(detail?.querySelector('[data-usage-toggle="off"]'));
 		expect(useUsageOverviewStore.getState().hidden).toEqual(["acct_agy"]);
 		expect(prefsSet).toHaveBeenLastCalledWith("usagePopover", expect.objectContaining({ hidden: ["acct_agy"] }));
 		expect(container.querySelector('[data-usage-chip="acct_agy"]')).toBeNull();
@@ -527,7 +526,7 @@ describe("Antigravity's quota pools", () => {
 		expect(row()?.querySelector("[data-usage-window]")).toBeNull();
 		await click(panel()?.querySelector("[data-usage-refresh]"));
 		expect(refreshCall).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: ["acct_agy"] }));
-		await click(detailPanel()?.querySelector('[data-usage-toggle="on"] button'));
+		await click(detailPanel()?.querySelector('[data-usage-toggle="on"]'));
 		expect(useUsageOverviewStore.getState().hidden).toEqual([]);
 	});
 });

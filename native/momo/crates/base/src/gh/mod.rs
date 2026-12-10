@@ -654,8 +654,8 @@ struct EditParams {
     base: Option<String>,
 }
 
-/// `request`: what `parseGithubRequest` passed; `cloneTimeoutMs`, `logTimeoutMs`: main's timeouts of a clone and of a
-/// run log.
+/// `request`: what `parseGithubRequest` passed (`center::admit` checks the rest); `cloneTimeoutMs`, `logTimeoutMs`:
+/// main's timeouts of a clone and of a run log.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CenterParams {

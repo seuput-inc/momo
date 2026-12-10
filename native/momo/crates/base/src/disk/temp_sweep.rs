@@ -5,7 +5,7 @@
 //! - its name is `momo-archive-<32 hex>` (`archive.rs` makes it), it is a real folder, not a link;
 //! - it holds exactly its receipt (`receipt-<32 hex>`) and at most its own dump (`momo-dump-<id>.zip`, the folder's
 //!   id), each a plain file: anything else (a person's file, a subfolder, a link) keeps it;
-//! - neither the folder nor anything in it was written for `ARCHIVE_AGE`, so a dump still being written or read is
+//! - neither the folder nor anything in it was written for `STALE_AGE`, so a dump still being written or read is
 //!   left alone.
 //!
 //! It is removed file by file, by those exact names, and the folder last with a plain `remove_dir`, which fails when
@@ -14,14 +14,14 @@
 
 use crate::handle;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::server::{Registry, Reply};
 
-const ARCHIVE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Serialize, Debug, Default, PartialEq)]
 pub struct Swept {
@@ -94,7 +94,7 @@ pub fn sweep(temp: &Path, now: SystemTime) -> Swept {
         let Some((files, bytes, newest)) = proven(&folder, id) else {
             continue;
         };
-        if now.duration_since(newest).unwrap_or_default() < ARCHIVE_AGE {
+        if now.duration_since(newest).unwrap_or_default() < STALE_AGE {
             continue;
         }
         if files.iter().all(|file| fs::remove_file(file).is_ok()) && fs::remove_dir(&folder).is_ok()
@@ -106,7 +106,60 @@ pub fn sweep(temp: &Path, now: SystemTime) -> Swept {
     swept
 }
 
+/// The sibling name used by both Rust and earlier Node writers: `<file>.<pid>-<counter>.tmp`.
+fn atomic_temp_name(name: &str) -> bool {
+    let Some((_, suffix)) = name
+        .strip_suffix(".tmp")
+        .and_then(|base| base.rsplit_once('.'))
+    else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    suffix
+        .split_once('-')
+        .is_some_and(|(pid, counter)| digits(pid) && digits(counter))
+}
+
+fn sweep_files(dir: &Path, now: SystemTime) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            if !entry.file_name().to_str().is_some_and(atomic_temp_name) {
+                return false;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::metadata(&path) else {
+                return false;
+            };
+            meta.is_file()
+                && meta
+                    .modified()
+                    .is_ok_and(|mtime| now.duration_since(mtime).unwrap_or_default() >= STALE_AGE)
+                && super::tree::unlink(&path, &meta).is_ok()
+        })
+        .count()
+}
+
+#[derive(Deserialize)]
+struct SweepFiles {
+    dir: PathBuf,
+    now: u64,
+}
+
 pub(super) fn register(registry: &mut Registry) {
+    handle!(registry, "disk.sweepStaleTemps", |call| async move {
+        let SweepFiles { dir, now } = call.params()?;
+        let removed = crate::git::read::blocking(move || {
+            SystemTime::UNIX_EPOCH
+                .checked_add(Duration::from_millis(now))
+                .map_or(0, |now| sweep_files(&dir, now))
+        })
+        .await?;
+        Reply::json(&removed)
+    });
     handle!(registry, "disk.sweepTemp", |call| async move {
         let _ = call;
         let swept =

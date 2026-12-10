@@ -35,15 +35,11 @@ describe("github requests", () => {
 		});
 	});
 
-	it("refuses anything gh could read as a flag, a host part in repo, and a clone without an absolute path", () => {
+	it("refuses anything gh could read as a flag and malformed shapes", () => {
 		for (const bad of [
 			{ op: "release_get", tag: "--help" },
 			{ op: "workflow_dispatch", workflow: "ci.yml", ref: "-x" },
 			{ op: "workflow_dispatch", workflow: "ci.yml", ref: "a b" },
-			{ op: "issue_list", state: "open", repo: "github.com/o/r" },
-			{ op: "issue_list", state: "open", host: "evil.com/x" },
-			{ op: "repo_clone", repo: "o/r", destination: "relative/dir" },
-			{ op: "repo_create", name: "a b", visibility: "public", description: "" },
 			{ op: "repo_create", name: "ok", description: "" },
 			{ op: "notification_read", id: "../user" },
 			{ op: "issue_get", number: 0 },
@@ -298,6 +294,22 @@ describe.skipIf(process.platform === "win32")("gh through the core, against a st
 				url: "https://github.com/o/r/pull/7",
 			},
 		]);
+	});
+
+	it("has the core refuse a malformed host, repository, name or clone destination before gh runs", async () => {
+		for (const bad of [
+			{ op: "issue_list", state: "open", repo: "github.com/o/r" },
+			{ op: "issue_list", state: "open", host: "evil.com/x" },
+			{ op: "repo_clone", repo: "o/r", destination: "relative/dir" },
+			{ op: "repo_create", name: "a b", visibility: "public", description: "" },
+		]) {
+			const refused = await run([VIEW], () => githubCommand(repo, bad));
+			expect(refused.result, JSON.stringify(bad)).toMatchObject({
+				message: expect.stringMatching(/^Invalid GitHub request: /),
+				code: "github_failed",
+			});
+			expect(refused.seen).toEqual([]);
+		}
 	});
 
 	it("refuses a clone into a folder that exists before gh runs", async () => {

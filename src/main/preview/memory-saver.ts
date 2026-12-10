@@ -1,128 +1,22 @@
-/**
- * Preview Memory Saver: a Preview tab left hidden for the person's awake hours (`shared/preview-memory-saver.ts`,
- * default 4) gives its page back, and the tab loads its address again when it is shown, with a note that it was freed
- * to save memory (`host.ts` frees and wakes; this file decides when). Time asleep does not count. At most
- * `MEMORY_SAVER_MAX_PENDING` frees are in flight. Under critical memory pressure (the memory watch's sample) the page
- * hidden longest, at least `URGENT_HIDDEN_MS`, goes early, one per sample. A protected page (`pageProtection`) is
- * never freed: the host reads its facts at the moment of the free, and a page it refused stays for the rest of that
- * hidden time (an urgent refusal keeps its normal deadline).
- *
- * After Orca's Memory Saver, stablyai/orca `src/main/browser/guest-lifecycle/browser-page-idle-discard.ts`,
- * `browser-page-idle-episode.ts`, `browser-page-urgent-discard.ts`, `browser-page-memory.ts`,
- * `manager/registration/browser-guest-discard-protection.ts` and `browser-guest-idle-protection.ts` at d75eb51c, MIT;
- * re-implemented.
- */
+/** Browser-side timers and page handles for the core's Preview Memory Saver (hub/preview_memory.rs). */
 import { type PreviewMemorySaverPolicy, previewMemorySaverPolicy } from "../../shared/preview-memory-saver";
+import { hub, sharedInstance } from "../core/hub";
 import type { MemoryPressure } from "../memory-sampler";
 
-/** Frees in flight at once (Orca's bound on pending discard requests). */
-export const MEMORY_SAVER_MAX_PENDING = 4;
-/** Under critical pressure a page hidden at least this long may go before its hours (Chromium's urgent discarding). */
-export const URGENT_HIDDEN_MS = 10 * 60_000;
-/** A page shown again more often than this is one the person keeps coming back to: it is never freed. */
-const MAX_REVISITS = 15;
+const instance = sharedInstance("previewMemory");
 
-/** Why a page stays; Orca's protection reasons. */
-export type PageProtection =
-	| "gone"
-	| "loading"
-	| "held"
-	| "debugger"
-	| "devtools"
-	| "observer"
-	| "frames"
-	| "edits"
-	| "post"
-	| "picture-in-picture"
-	| "pdf"
-	| "audio"
-	| "capture"
-	| "url"
-	| "notifications"
-	| "background-activity";
-
-/** What the host knows of a page when it is about to be freed. */
-export interface PageFacts {
-	/** Destroyed or crashed. */
-	gone: boolean;
-	loading: boolean;
-	url: string;
-	/** The agent's browser or a sign-in prompt holds it, or it shows the agent's visual. */
-	held: boolean;
-	debugger: boolean;
-	devtools: boolean;
-	/** The page's own read (page-scripts `memoryFacts`); null when it did not answer. */
-	page: { edited: boolean; frames: boolean; pictureInPicture: boolean; pdf: boolean; audible: boolean } | null;
-	/** The shown entry came from a form submission (a reload would send another request); null when unknown. */
-	post: boolean | null;
-	/** Camera, microphone or screen granted to it. */
-	capturing: boolean;
-	/** Notifications granted to it. */
-	notifications: boolean;
-	/** Its title changed while it was hidden and not loading, since its last commit. */
-	backgroundActivity: boolean;
+export function pageProtection(facts: Record<string, unknown>, proactive: boolean): string | null {
+	return hub().callOnce(instance, "protection", { ...facts, proactive });
 }
 
-/**
- * Why `facts` keep the page, or null when it may go. `proactive` (a free when the hours are up, not an urgent one)
- * adds the protections that only hold off idle freeing: notifications and background activity.
- */
-export function pageProtection(facts: PageFacts, proactive: boolean): PageProtection | null {
-	if (facts.gone) return "gone";
-	if (facts.held) return "held";
-	if (facts.debugger) return "debugger";
-	if (facts.devtools) return "devtools";
-	if (facts.loading) return "loading";
-	const page = facts.page;
-	if (!page || facts.post === null) return "observer";
-	// Input does not bubble out of a child frame, so a draft in one cannot be seen: such a page stays.
-	if (page.frames) return "frames";
-	if (page.edited) return "edits";
-	// A restore loads the address again with GET: a form's result would come back as another page.
-	if (facts.post) return "post";
-	if (page.pictureInPicture) return "picture-in-picture";
-	if (page.pdf) return "pdf";
-	if (page.audible) return "audio";
-	if (facts.capturing) return "capture";
-	// Only web pages are freed; a visual's document and an empty tab stay.
-	if (!/^https?:/i.test(facts.url)) return "url";
-	if (proactive && facts.backgroundActivity) return "background-activity";
-	if (proactive && facts.notifications) return "notifications";
-	return null;
+export function wakeForCommand(action: string): boolean {
+	return hub().callOnce(instance, "wakeForCommand", action);
 }
 
-/** Wall time less the time the computer slept (powerMonitor `suspend`/`resume`). */
+/** Wall-time input for the native awake clock. */
 export class AwakeClock {
-	#slept = 0;
-	#since: number | null = null;
-	readonly #wall: () => number;
-
-	constructor(wall: () => number = Date.now) {
-		this.#wall = wall;
-	}
-
-	get awake(): boolean {
-		return this.#since === null;
-	}
-
-	now(): number {
-		const wall = this.#wall();
-		return wall - this.#slept - (this.#since === null ? 0 : wall - this.#since);
-	}
-
-	suspend(): void {
-		this.#since ??= this.#wall();
-	}
-
-	resume(): void {
-		if (this.#since === null) return;
-		this.#slept += this.#wall() - this.#since;
-		this.#since = null;
-	}
+	constructor(readonly wall: () => number = Date.now) {}
 }
-
-/** Frees one page: true when it was freed, false when a protection (or anything else) kept it. */
-type FreeAttempt = (urgent: boolean) => Promise<boolean>;
 
 interface MemorySaverTimers {
 	set(fn: () => void, ms: number): unknown;
@@ -134,137 +28,101 @@ const REAL_TIMERS: MemorySaverTimers = {
 	clear: handle => clearTimeout(handle as NodeJS.Timeout),
 };
 
-/** One page's current shown or hidden stretch. */
-interface Episode {
-	visible: boolean;
-	/** Awake-clock time it was hidden; null while shown. */
-	hiddenAt: number | null;
-	revisits: number;
-	/** A free was asked this hidden stretch (in flight, done or refused). */
-	consumed: boolean;
-	/** Refused an urgent free; it still gets its normal one. */
-	urgentRefused: boolean;
-	free: FreeAttempt;
+type FreeAttempt = (urgent: boolean, current: () => boolean) => Promise<boolean>;
+type Change =
+	| { kind: "shown"; id: string; visible: boolean }
+	| { kind: "closed"; id: string }
+	| { kind: "settled"; ticket: number; freed: boolean }
+	| { kind: "suspend" | "resume" };
+
+interface Plan {
+	state: unknown;
+	delay: number | null;
+	frees: { id: string; ticket: number; urgent: boolean }[];
 }
 
 export class PreviewMemorySaver {
 	readonly #clock: AwakeClock;
 	readonly #timers: MemorySaverTimers;
-	readonly #pages = new Map<string, Episode>();
-	readonly #pending = new Set<Episode>();
-	#policy: PreviewMemorySaverPolicy = previewMemorySaverPolicy(undefined, undefined);
+	readonly #handles = new Map<string, { visible: boolean; free: FreeAttempt }>();
+	#policy = previewMemorySaverPolicy(undefined, undefined);
+	#state: unknown = null;
+	#changes: (Change & { wall: number })[] = [];
 	#timer: unknown;
 
-	constructor(clock: AwakeClock = new AwakeClock(), timers: MemorySaverTimers = REAL_TIMERS) {
+	constructor(clock = new AwakeClock(), timers = REAL_TIMERS) {
 		this.#clock = clock;
 		this.#timers = timers;
 	}
 
-	/** A change of the setting moves every waiting deadline at once; freed pages stay freed. */
 	configure(policy: PreviewMemorySaverPolicy): void {
 		this.#policy = policy;
-		this.#schedule();
+		if (this.#handles.size) this.#step();
 	}
 
 	suspend(): void {
-		this.#clock.suspend();
-		this.#schedule();
+		this.#change({ kind: "suspend" });
 	}
 
 	resume(): void {
-		this.#clock.resume();
-		this.#schedule();
+		this.#change({ kind: "resume" });
 	}
 
-	/** The page `pageId` is shown or hidden now; `free` frees it. A report that changes nothing costs nothing. */
-	shown(pageId: string, visible: boolean, free: FreeAttempt): void {
-		const previous = this.#pages.get(pageId);
+	shown(id: string, visible: boolean, free: FreeAttempt): void {
+		const previous = this.#handles.get(id);
 		if (previous?.visible === visible) {
 			previous.free = free;
 			return;
 		}
-		this.#pages.set(pageId, {
-			visible,
-			hiddenAt: visible ? null : this.#clock.now(),
-			revisits: (previous?.revisits ?? 0) + (previous && !previous.visible && visible ? 1 : 0),
-			consumed: false,
-			urgentRefused: false,
-			free,
-		});
-		this.#schedule();
+		this.#handles.set(id, { visible, free });
+		this.#change({ kind: "shown", id, visible });
 	}
 
-	/** The tab closed. A free in flight still counts until it settles. */
-	closed(pageId: string): void {
-		if (this.#pages.delete(pageId)) this.#schedule();
+	closed(id: string): void {
+		if (this.#handles.delete(id)) this.#change({ kind: "closed", id });
 	}
 
-	/** One memory sample: under critical pressure the page hidden longest (at least `URGENT_HIDDEN_MS`) goes now. */
 	sample(pressure: MemoryPressure | null | undefined): void {
-		if (pressure !== "critical" || !this.#policy.enabled || !this.#clock.awake || this.#pending.size > 0) return;
-		const next = this.#oldest(episode => !episode.urgentRefused);
-		if (!next || next[1].hiddenAt + URGENT_HIDDEN_MS > this.#clock.now()) return;
-		this.#dispatch(next[0], next[1], true);
-		this.#schedule();
+		if (this.#handles.size) this.#step(pressure);
 	}
 
-	#waiting(episode: Episode): episode is Episode & { hiddenAt: number } {
-		return !episode.visible && !episode.consumed && episode.revisits <= MAX_REVISITS && episode.hiddenAt !== null;
+	#change(change: Change): void {
+		this.#changes.push({ ...change, wall: this.#clock.wall() });
+		this.#step();
 	}
 
-	#oldest(
-		also: (episode: Episode) => boolean = () => true,
-	): [pageId: string, episode: Episode & { hiddenAt: number }] | null {
-		let found: [string, Episode & { hiddenAt: number }] | null = null;
-		for (const [pageId, episode] of this.#pages)
-			if (this.#waiting(episode) && also(episode) && (!found || episode.hiddenAt < found[1].hiddenAt))
-				found = [pageId, episode];
-		return found;
-	}
-
-	#schedule(): void {
+	#step(trigger?: MemoryPressure | "timer" | null): void {
 		if (this.#timer !== undefined) this.#timers.clear(this.#timer);
-		this.#timer = undefined;
-		if (!this.#policy.enabled || !this.#clock.awake || this.#pending.size >= MEMORY_SAVER_MAX_PENDING) return;
-		const next = this.#oldest();
-		if (!next) return;
-		this.#timer = this.#timers.set(
-			() => this.#pump(),
-			Math.max(0, next[1].hiddenAt + this.#policy.idleMs - this.#clock.now()),
-		);
-	}
-
-	#pump(): void {
-		this.#timer = undefined;
-		if (this.#policy.enabled && this.#clock.awake) {
-			while (this.#pending.size < MEMORY_SAVER_MAX_PENDING) {
-				const next = this.#oldest();
-				if (!next || next[1].hiddenAt + this.#policy.idleMs > this.#clock.now()) break;
-				this.#dispatch(next[0], next[1], false);
-			}
-		}
-		this.#schedule();
-	}
-
-	#dispatch(pageId: string, episode: Episode, urgent: boolean): void {
-		episode.consumed = true;
-		this.#pending.add(episode);
-		const settle = (freed: boolean) => {
-			this.#pending.delete(episode);
-			// A protection that refused an urgent free may lift: the page keeps its normal deadline.
-			if (!freed && urgent && this.#pages.get(pageId) === episode) {
-				episode.consumed = false;
-				episode.urgentRefused = true;
-			}
-			this.#schedule();
-		};
-		let attempt: Promise<boolean>;
+		let plan: Plan;
 		try {
-			attempt = episode.free(urgent);
+			plan = hub().callOnce<Plan>(instance, "step", {
+				state: this.#state,
+				changes: this.#changes,
+				wall: this.#clock.wall(),
+				...this.#policy,
+				trigger,
+			});
 		} catch {
-			attempt = Promise.resolve(false);
+			// A lost reply made no browser effects. Replay visibility, sleep and completions from the
+			// last acknowledged checkpoint, in order, before asking for another deadline.
+			this.#timer = this.#timers.set(() => this.#step(), 1_000);
+			return;
 		}
-		attempt.then(settle, () => settle(false));
+		this.#changes = [];
+		this.#state = plan.state;
+		this.#timer = plan.delay === null ? undefined : this.#timers.set(() => this.#step("timer"), plan.delay);
+		for (const { id, ticket, urgent } of plan.frees) void this.#free(id, ticket, urgent);
+	}
+
+	async #free(id: string, ticket: number, urgent: boolean): Promise<void> {
+		let freed = false;
+		try {
+			const handle = this.#handles.get(id);
+			if (handle) freed = await handle.free(urgent, () => this.#handles.get(id) === handle);
+		} catch {
+			// A failed page read or close counts as a refused free.
+		}
+		this.#change({ kind: "settled", ticket, freed });
 	}
 }
 

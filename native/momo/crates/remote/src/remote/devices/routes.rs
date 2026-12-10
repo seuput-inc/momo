@@ -12,12 +12,15 @@
 //!
 //! A name that is not a device name is refused `invalid_name`; an instance that is gone refuses the request.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::super::codec::scan;
 use super::super::link::{Command, Router};
+use super::schedules::Method as ScheduleMethod;
 use super::section_order::EXCHANGE;
 use super::{Devices, instance};
 use crate::server::Fault;
@@ -67,13 +70,6 @@ impl Route {
     }
 }
 
-/// A request frame's method, read before the whole frame.
-#[derive(Deserialize)]
-struct Head<'a> {
-    #[serde(borrow)]
-    method: Option<std::borrow::Cow<'a, str>>,
-}
-
 #[derive(Deserialize)]
 struct Request {
     id: u64,
@@ -81,22 +77,51 @@ struct Request {
     params: Value,
 }
 
-/// The route of a delivered frame of kind `kind`, when the core answers it.
-fn route_of(kind: &str, json: &[u8]) -> Option<Route> {
+#[derive(Deserialize)]
+struct Head<'a> {
+    #[serde(borrow)]
+    method: Option<Cow<'a, str>>,
+}
+
+fn method_of<'a>(kind: &str, frame: &'a [u8]) -> Option<Cow<'a, str>> {
     if kind != "req" {
         return None;
     }
-    serde_json::from_slice::<Head>(json)
-        .ok()?
-        .method
-        .as_deref()
-        .and_then(Route::of)
+    if let Ok(head) = serde_json::from_slice::<Head>(frame) {
+        return head.method;
+    }
+    // Main's JSON.parse still sees the last method in an ambiguous envelope. Schedule params
+    // must be checked there too; all other frames retain their previous route to main.
+    let raw = scan::Value::root(frame)?.get("method")?;
+    let name: String = serde_json::from_slice(raw.raw()).ok()?;
+    ScheduleMethod::of(&name).map(|_| Cow::Owned(name))
+}
+
+/// Project only params, retaining the original request envelope for main's epoch, id and cancellation
+/// checks. Null tells its schedule dispatcher to refuse the request before calling the service.
+fn check_schedule(frame: &mut Vec<u8>, method: ScheduleMethod) {
+    let Some(params) = scan::Value::root(frame).and_then(|v| v.get("params")) else {
+        return;
+    };
+    let raw = params.raw();
+    let start = raw.as_ptr() as usize - frame.as_ptr() as usize;
+    let checked = method
+        .wire_params(params)
+        .unwrap_or_else(|| b"null".to_vec());
+    frame.splice(start..start + raw.len(), checked);
 }
 
 /// What host link `link` of instance `devices` reads before main: the requests above, answered on the link.
 pub fn host_router(devices: u64, link: u64) -> Router {
     Arc::new(move |kind, json| {
-        let Some(route) = route_of(kind, json) else {
+        let Some(method) = method_of(kind, json) else {
+            return false;
+        };
+        if let Some(schedule) = ScheduleMethod::of(&method) {
+            check_schedule(json, schedule);
+            return false;
+        }
+        let Some(route) = Route::of(&method) else {
             return false;
         };
         let Ok(request) = serde_json::from_slice::<Request>(json) else {
@@ -134,7 +159,11 @@ mod tests {
         let frame = |kind: &str, method: &str| {
             json!({"t": kind, "id": 1, "method": method, "event": method}).to_string()
         };
-        let route = |kind: &str, method: &str| route_of(kind, frame(kind, method).as_bytes());
+        let route = |kind: &str, method: &str| {
+            method_of(kind, frame(kind, method).as_bytes())
+                .as_deref()
+                .and_then(Route::of)
+        };
         assert_eq!(route("req", EXCHANGE), Some(Route::Exchange));
         assert_eq!(route("req", PEER_NAME), Some(Route::PeerName));
         assert_eq!(route("req", HOST_RENAME), Some(Route::HostRename));
@@ -143,13 +172,19 @@ mod tests {
         assert_eq!(route("evt", PEER_NAME), None);
 
         let router = host_router(0, 0);
-        assert!(!router("req", frame("req", "tab.open").as_bytes()));
-        assert!(!router("evt", frame("evt", HOST_RENAME).as_bytes()));
+        assert!(!router("req", &mut frame("req", "tab.open").into_bytes()));
+        assert!(!router("evt", &mut frame("evt", HOST_RENAME).into_bytes()));
+        let mut duplicate =
+            br#"{"t":"req","id":1,"method":"other","method":"host.rename"}"#.to_vec();
+        assert!(!router("req", &mut duplicate));
         // A request without an id is left to main, which ignores it.
         assert!(!router(
             "req",
-            br#"{"t":"req","method":"sidebar.deviceOrder.exchange"}"#
+            &mut br#"{"t":"req","method":"sidebar.deviceOrder.exchange"}"#.to_vec()
         ));
-        assert!(!router("req", br#"{"t":"req","method":"peer.name"}"#));
+        assert!(!router(
+            "req",
+            &mut br#"{"t":"req","method":"peer.name"}"#.to_vec()
+        ));
     }
 }

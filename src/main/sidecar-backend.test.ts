@@ -34,13 +34,18 @@ const coreState = vi.hoisted(() => {
 	const mockCore = {
 		generation: 1,
 		stops: 0,
-		on(event: string, listener: CoreListener) {
+		/** Like `CoreProcess.on`: answers with the unsubscribe a `CorePort` calls when it closes. */
+		on(event: string, listener: CoreListener): () => void {
 			let set = listeners.get(event);
 			if (!set) {
 				set = new Set();
 				listeners.set(event, set);
 			}
 			set.add(listener);
+			const added = set;
+			return () => {
+				added.delete(listener);
+			};
 		},
 		call: vi.fn((method: string, params: Record<string, unknown>, options?: CoreCallOptions) => {
 			calls.push({ method, params });
@@ -160,6 +165,46 @@ describe("SidecarManager multi-backend wiring", () => {
 			});
 			coreState.mockCore.call.mockRejectedValueOnce(new CoreError("core_exited", "lost reply"));
 			await expect(sidecar.rpcClient!.stock({ type: "prompt", message: "look" })).rejects.toThrow("lost reply");
+		} finally {
+			sidecar.dispose();
+		}
+	});
+
+	it("reopens a fresh quota switch with the target runtime's launch settings exactly once", () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "fixture" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: { kind: "omp" },
+			accountId: "profile",
+			subProvider: "openai-codex",
+			model: "gpt-test",
+			prefsFile: "/fixture/prefs.json",
+		});
+		try {
+			sidecar.start();
+			const original = coreState.calls.find(c => c.method === "sidecar.open")!.params;
+			expect(original.spawnRotation).toBe("reopen_on_backend_change");
+			coreState.mockCore.emit("sidecar.agentBackend", {
+				tab: original.tab,
+				cmd: 2,
+				backend: CODEX_BACKEND,
+				accountId: "cli",
+				model: "gpt-test",
+				subProvider: null,
+				reopenForRotation: true,
+			});
+			const opens = coreState.calls.filter(c => c.method === "sidecar.open");
+			expect(opens).toHaveLength(2);
+			expect(opens[1].params).toMatchObject({
+				backend: CODEX_BACKEND,
+				accountId: "cli",
+				model: "gpt-test",
+				prefsFile: "/fixture/prefs.json",
+				spawnRotation: "already_selected",
+			});
+			expect(opens[1].params.tab).not.toBe(original.tab);
+			expect(opens[1].params.subProvider).toBeUndefined();
 		} finally {
 			sidecar.dispose();
 		}
