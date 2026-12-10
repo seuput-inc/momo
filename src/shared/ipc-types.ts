@@ -566,7 +566,10 @@ export const IPC_COMMANDS = {
 	CLI_UPDATE_GET_STATE: "cli-update:get-state",
 	/** Check and update one tool (a CliToolId) or all now, whatever the pref says (runs in the background) */
 	CLI_UPDATE_NOW: "cli-update:now",
-	/** The provider CLIs (the core's `agent/cli_manager`): whole CliToolsState snapshot */
+	/**
+	 * The provider CLIs (the core's `agent/cli_manager`): whole CliToolsState snapshot. These four take a paired
+	 * computer's device id last (`[device]`, `[cli, device]`): main asks that computer over the link.
+	 */
 	CLI_TOOLS_GET_STATE: "cli-tools:get-state",
 	/** Install one CLI (a CliToolKind) when it is missing; progress arrives through CLI_TOOLS_STATE */
 	CLI_TOOLS_INSTALL: "cli-tools:install",
@@ -3379,11 +3382,15 @@ export interface OmpApi {
 	};
 	/** The provider CLIs Momo's CLI accounts run: installed when missing, kept current (the core's `agent/cli_manager`). */
 	cliTools: {
-		getState(): Promise<CliToolsState>;
-		/** Each answers the state at once; the work runs on and reports through `onState`. */
-		install(cli: CliToolKind): Promise<CliToolsState>;
-		check(cli?: CliToolKind): Promise<CliToolsState>;
-		update(cli: CliToolKind): Promise<CliToolsState>;
+		/** `device`: a paired computer's CLIs (asked over the link); absent = this computer's. */
+		getState(device?: string): Promise<CliToolsState>;
+		/**
+		 * Each answers the state at once; the work runs on and reports through `onState` (this computer's) or the next
+		 * `getState(device)` (a paired computer's).
+		 */
+		install(cli: CliToolKind, device?: string): Promise<CliToolsState>;
+		check(cli?: CliToolKind | null, device?: string): Promise<CliToolsState>;
+		update(cli: CliToolKind, device?: string): Promise<CliToolsState>;
 		onState(callback: (state: CliToolsState) => void): () => void;
 	};
 	/** ai-memory, Momo's memory (src/main/ai-memory/): state and read-only browsing of what it holds. Always on: no switch. */

@@ -36,6 +36,7 @@ import {
 	wrapAgentMessage,
 } from "../../shared/agent-control";
 import type { BotHomeChat, SharedBots } from "../../shared/bots";
+import type { CliToolAction, CliToolKind, CliToolsState } from "../../shared/cli-tools";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
 	CustomProviderInput,
@@ -363,6 +364,7 @@ function fakeLocalTabs() {
 	return { tab, owned, closed, running, stopped, views, viewed, touched, prompted, moveLog, named, localTabs };
 }
 
+const CLI_TOOLS: CliToolsState = { autoUpdate: true, tools: [] };
 const DESKTOP: HostDesktopState = {
 	version: "1.2.3",
 	update: { state: "downloaded", version: "1.3.0", mode: "relaunch" },
@@ -441,6 +443,8 @@ function fakeMachine() {
 			}),
 		),
 		bridgeHealth: vi.fn(async () => ({ results: [] })),
+		cliTools: vi.fn(async (): Promise<CliToolsState> => CLI_TOOLS),
+		runCliTools: vi.fn(async (_action: CliToolAction, _cli?: CliToolKind): Promise<CliToolsState> => CLI_TOOLS),
 	} satisfies MachineServices;
 }
 
@@ -6577,6 +6581,25 @@ describe("LocalHostServices host.* calls", () => {
 				/Invalid host.desktop.update/,
 			);
 		}
+	});
+
+	it("serves the host's CLI tools and passes only known actions on known CLIs to its manager", async () => {
+		const { services, machine } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await expect(services.call(x.peer, "host.cliTools.get", {}, x)).resolves.toEqual(CLI_TOOLS);
+		await services.call(x.peer, "host.cliTools.run", { action: "install", cli: "codex" }, x);
+		expect(machine.runCliTools).toHaveBeenLastCalledWith("install", "codex");
+		await services.call(x.peer, "host.cliTools.run", { action: "check" }, x);
+		expect(machine.runCliTools).toHaveBeenLastCalledWith("check", undefined);
+		for (const bad of [
+			{},
+			{ action: "remove", cli: "codex" },
+			{ action: "update" },
+			{ action: "install", cli: "sh" },
+		]) {
+			await expect(services.call(x.peer, "host.cliTools.run", bad, x)).rejects.toThrow(/Invalid host.cliTools.run/);
+		}
+		expect(machine.runCliTools).toHaveBeenCalledTimes(2);
 	});
 
 	it("reads the host's local engine detection and validates writes", async () => {
