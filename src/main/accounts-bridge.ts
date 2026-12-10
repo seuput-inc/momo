@@ -1244,8 +1244,8 @@ export class AccountsCoreBridge {
 	 * Resolve the runtime account+model for an orchestration role.
 	 * Roles without an explicit model inherit the composer's saved coordinator.
 	 */
-	resolveRoleSelection(role: OrchestrationRoleKey): ResolvedAccountSelection | undefined {
-		return this.#workerSelection({ role, slot: 0 }, false);
+	resolveRoleSelection(role: OrchestrationRoleKey, pinned?: IpcAgentBackendId): ResolvedAccountSelection | undefined {
+		return this.#workerSelection({ role, slot: 0 }, false, pinned);
 	}
 
 	#resolveRefs(refs: AccountModelRef[]): ResolvedAccountSelection[] {
@@ -1268,16 +1268,23 @@ export class AccountsCoreBridge {
 	 * just assigned there, with the task's nature as a soft preference; exhausted and cooled-down models are out, and
 	 * a tie goes round robin by slot. The chosen model's sibling accounts then rotate by the rotation mode. The core's
 	 * pre-flight and the launch of one open ask with the same route and get the same model.
+	 *
+	 * `pinned`: the backend the pre-flight already checked and the tab is opened on (`sidecar-factory.ts`). The pick
+	 * then stays among the pool's models of that backend, so a launch whose remembered pick expired (`ROUTE_PICK_MS`)
+	 * or whose loads changed while it queued still runs a configured model, never the backend account's first cached
+	 * one. A pool with no model of that backend answers as if no pool were set.
 	 */
-	workerSelection(route: WorkerRoute): ResolvedAccountSelection | undefined {
-		return this.#workerSelection(route, true);
+	workerSelection(route: WorkerRoute, pinned?: IpcAgentBackendId): ResolvedAccountSelection | undefined {
+		return this.#workerSelection(route, true, pinned);
 	}
 
 	#workerSelection(
 		{ role, slot, parent, nature }: WorkerRoute,
 		record: boolean,
+		pinned?: IpcAgentBackendId,
 	): ResolvedAccountSelection | undefined {
-		const pool = role ? this.#rolePool(role) : [];
+		const fullPool = role ? this.#rolePool(role) : [];
+		const pool = pinned ? fullPool.filter(c => ipcBackendsEqual(c.backend, pinned)) : fullPool;
 		if (pool.length) {
 			const now = Date.now();
 			// A model is out once every account of its group is spent or cooling down for it; one spent account of
