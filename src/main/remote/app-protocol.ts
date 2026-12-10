@@ -186,18 +186,7 @@ import type { LocalEngineDetectState } from "../../shared/local-engines";
 import type { ModelSetupStatus } from "../../shared/model-setup";
 import { OMP_UPDATE_FAILURE_REASONS, OMP_UPDATE_HOLD_REASONS, type OmpUpdateState } from "../../shared/omp-update";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest } from "../../shared/rpc-types";
-import {
-	type ScheduleCreated,
-	type SchedulesRequest,
-	type SchedulesState,
-	WEBHOOK_SENDERS,
-} from "../../shared/schedules";
-import {
-	ScheduleFrequencySchema,
-	ScheduleRunSchema,
-	ScheduleThinkingSchema,
-	WebhookCallSchema,
-} from "../../shared/schedules-schema";
+import type { ScheduleDraft, SchedulesRequest } from "../../shared/schedules";
 import { SIDEBAR_ENTRY_FIELDS } from "../../shared/sidebar-prefs";
 import type { SidebarLayoutChange, SidebarProjectsRequest, SidebarProjectsState } from "../../shared/sidebar-projects";
 import { SIGN_IN_PAGE_MAX_CHARS } from "../sign-in-callback";
@@ -277,8 +266,8 @@ export const OMP_UPDATE_EVENT = "host.ompUpdate.changed";
  */
 export const MODEL_WAIT_EVENT = "host.modelWait.changed";
 /**
- * The host's scheduled runs changed (data: SchedulesState); sent to every connected device. A device's core passes it
- * on (`devices/notices.rs`) and its main checks it with `SchedulesStateSchema`.
+ * The host's scheduled runs changed (data: SchedulesState); sent to every connected device. The device's core checks it with the same
+ * decoder as the command reply (`remote/devices/schedules.rs`).
  */
 export const SCHEDULES_EVENT = "host.schedules.changed";
 /**
@@ -958,44 +947,14 @@ export const OmpUpdateStateSchema: z.ZodType<OmpUpdateState> = z.object({
 	stockAutoTaken: z.boolean().optional(),
 });
 
-const ScheduleDraftSchema = z.object({
-	name: z.string().max(200),
-	prompt: z.string().max(200_000),
-	cwd: z.string().max(4096),
-	frequency: ScheduleFrequencySchema,
-	model: z.string().max(200).nullable(),
-	autoApprove: z.boolean(),
-	enabled: z.boolean(),
-	thinking: ScheduleThinkingSchema.nullable().optional(),
-	worktree: z.boolean().optional(),
-});
-
-const ScheduleId = z.string().min(1).max(200);
-
-/** `host.schedules.command` params: one Settings › Schedules action on the host's own service. */
-export const SchedulesCommandParams: z.ZodType<{ request: SchedulesRequest; requestId?: string }> = z.object({
-	requestId: z.string().min(1).max(100).optional(),
-	request: z.discriminatedUnion("action", [
-		z.object({ action: z.literal("get") }),
-		z.object({ action: z.literal("save"), id: ScheduleId.optional(), draft: ScheduleDraftSchema }),
-		z.object({ action: z.literal("delete"), id: ScheduleId }),
-		z.object({ action: z.literal("setEnabled"), id: ScheduleId, enabled: z.boolean() }),
-		z.object({ action: z.literal("setPaused"), paused: z.boolean() }),
-		z.object({ action: z.literal("runNow"), id: ScheduleId }),
-		z.object({ action: z.literal("stop"), runId: ScheduleId }),
-		z.object({ action: z.literal("rotateKey"), id: ScheduleId, keepOld: z.boolean() }),
-		z.object({
-			action: z.literal("setSecret"),
-			id: ScheduleId,
-			sender: z.enum(WEBHOOK_SENDERS).nullable(),
-			secret: z.string().min(1).max(500).optional(),
-		}),
-		z.object({ action: z.literal("sampleCall"), id: ScheduleId }),
-	]),
-});
-
-export const SchedulesLogParams = z.object({ runId: ScheduleId });
-export const SchedulesCreateParams = z.object({ draft: ScheduleDraftSchema });
+/** The host link projects these params in Rust (remote/devices/schedules.rs) before delivering a request. */
+export interface SchedulesCommandParams {
+	request: SchedulesRequest;
+	requestId?: string;
+}
+export interface SchedulesCreateParams {
+	draft: ScheduleDraft;
+}
 /** `host.bots.home {name}` → `{path, name}`: one of the host's bots by name, refused unless the asking device is in its reach. */
 export const BotsHomeParams = z.object({ name: z.string().trim().min(1).max(200), fromBot: z.boolean().optional() });
 /**
@@ -1023,31 +982,6 @@ export interface BotsRoomPost {
 	text: string;
 	id: string;
 }
-
-/** `host.schedules.command` reply and `host.schedules.changed` event: the host's schedules, runs and next starts. */
-export const SchedulesStateSchema: z.ZodType<SchedulesState> = z.object({
-	paused: z.boolean(),
-	schedules: z.array(
-		ScheduleDraftSchema.extend({
-			id: z.string(),
-			createdAt: z.string(),
-			device: z.string().optional(),
-			needsHostActivation: z.boolean().optional(),
-			fired: z
-				.object({ run: z.string(), at: z.string(), outcome: z.enum(["event_matched", "deadline_expired"]) })
-				.optional(),
-		}),
-	),
-	runs: z.array(ScheduleRunSchema),
-	nextRuns: z.record(z.string(), z.string().nullable()),
-	calls: z.record(z.string(), z.array(WebhookCallSchema)).optional(),
-});
-
-/** `host.schedules.create` reply: the id this save made and the state after it. */
-export const ScheduleCreatedSchema: z.ZodType<ScheduleCreated> = z.object({
-	id: z.string(),
-	state: SchedulesStateSchema,
-});
 
 const ProjectPath = z.string().min(1).max(4096);
 const ProjectOrder = z.array(ProjectPath);

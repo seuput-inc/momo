@@ -41,6 +41,7 @@ use super::notices::{
     self, Change, SESSIONS_DELETED_MAX_PATHS, SESSIONS_DELETED_METHOD, SUMMARIES_EVENT,
     SUMMARIES_METHOD, Summaries,
 };
+use super::schedules::Method as ScheduleMethod;
 use super::section_order::CHANGED as ORDER_CHANGED;
 use super::tab::LinkError;
 use crate::clock;
@@ -174,7 +175,7 @@ struct Requests {
     /// The link they ride: its number and handle.
     link: Option<(u64, wire::Link)>,
     next: u64,
-    pending: HashMap<u64, Waiter>,
+    pending: HashMap<u64, (Option<ScheduleMethod>, Waiter)>,
 }
 
 pub struct Client {
@@ -959,7 +960,7 @@ impl Client {
         let mut pending = pending;
         let mut main = Vec::new();
         for id in ids {
-            match pending.remove(&id) {
+            match pending.remove(&id).map(|(_, waiter)| waiter) {
                 Some(Waiter::Core(waiting)) => {
                     let _ = waiting.send(Err(offline.clone()));
                 }
@@ -1015,7 +1016,9 @@ impl Client {
                 &format!("frame of {} bytes exceeds the 16 MiB cap", bytes.len()),
             ));
         }
-        requests.pending.insert(id, waiter);
+        requests
+            .pending
+            .insert(id, (ScheduleMethod::of(method), waiter));
         link.command(Command::Send(bytes));
         Ok((id, link_id, link))
     }
@@ -1024,7 +1027,7 @@ impl Client {
     /// on). The waiter, if it still waits.
     fn expire(&self, id: u64, link_id: u64, link: &wire::Link) -> Option<Waiter> {
         let mut requests = self.requests();
-        let waiter = requests.pending.remove(&id)?;
+        let (_, waiter) = requests.pending.remove(&id)?;
         if requests
             .link
             .as_ref()
@@ -1114,16 +1117,19 @@ impl Client {
                     }
                     requests.pending.remove(&id)
                 };
-                match waiting {
-                    Some(Waiter::Core(waiting)) => {
-                        let _ = waiting.send(answer_of(&frame));
+                let Some((schedule, waiter)) = waiting else {
+                    return true;
+                };
+                let answer = answer_of(&frame, schedule, json);
+                match waiter {
+                    Waiter::Core(waiting) => {
+                        let _ = waiting.send(answer);
                     }
                     // Told now, in the drain: main hears it before the frames behind it on the link.
-                    Some(Waiter::Main { call, done }) => {
+                    Waiter::Main { call, done } => {
                         let _ = done.send(());
-                        self.tell_answer(call, answer_of(&frame));
+                        self.tell_answer(call, answer);
                     }
-                    None => {}
                 }
                 true
             }
@@ -1161,6 +1167,12 @@ impl Client {
                     }
                     return true;
                 }
+                if head.event == notices::SCHEDULES_EVENT {
+                    if let Some(data) = notices::schedules(json) {
+                        self.tell_notice("schedules", data);
+                    }
+                    return true;
+                }
                 if notices::NOTICES.contains(&&*head.event) {
                     if let Ok(frame) = serde_json::from_slice::<Value>(json)
                         && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
@@ -1185,9 +1197,15 @@ impl Client {
 pub const TAB_EVENT: &str = "tab.event";
 
 /// A `res` frame as its caller reads it (`WireResponse`): the result, or the host's coded refusal with its holder.
-fn answer_of(frame: &Value) -> Answer {
+fn answer_of(frame: &Value, schedule: Option<ScheduleMethod>, bytes: &[u8]) -> Answer {
     if frame.get("ok") == Some(&Value::Bool(true)) {
-        return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
+        let raw = &frame["result"];
+        return match schedule {
+            Some(method) => method
+                .wire_reply(bytes, "result")
+                .ok_or_else(|| LinkError::new("protocol", "Invalid schedule reply from host")),
+            None => Ok(raw.clone()),
+        };
     }
     let error = frame.get("error").cloned().unwrap_or(Value::Null);
     let code = error
@@ -1611,6 +1629,43 @@ mod tests {
         );
         client.close();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn schedule_changes_precede_the_next_reply_and_each_id_checks_its_own_shape() {
+        let (client, mut commands, dir, mut heard) = online_client_told("schedule-order");
+        client.request_for_main(11, "host.schedules.create", json!({}), None);
+        client.request_for_main(12, "host.schedules.command", json!({}), None);
+        let log = client.request("host.schedules.log", json!({}), None);
+        let (create, command, read) = (
+            sent(&mut commands),
+            sent(&mut commands),
+            sent(&mut commands),
+        );
+        let _ = told_now(&mut heard);
+        let state = json!({"paused":false,"schedules":[],"runs":[],"nextRuns":{}});
+        let change =
+            |data: Value| json!({"event":notices::SCHEDULES_EVENT,"data":data}).to_string();
+        let reply = |request: &Value, result: &Value| {
+            json!({"id":request["id"],"ok":true,"result":result}).to_string()
+        };
+        assert!(client.route(1, "evt", change(json!({"paused":"bad"})).as_bytes()));
+        assert!(client.route(1, "evt", change(state.clone()).as_bytes()));
+        assert!(client.route(2, "res", reply(&command, &Value::Null).as_bytes()));
+        assert!(client.route(1, "res", reply(&command, &state).as_bytes()));
+        assert!(client.route(1, "res", reply(&create, &state).as_bytes()));
+        assert!(client.route(1, "res", reply(&read, &state).as_bytes()));
+        let messages = told_now(&mut heard);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0].0, "remote.client.notice");
+        assert_eq!(messages[0].1["data"], state);
+        assert_eq!(messages[1].1["call"], 12);
+        assert_eq!(messages[1].1["answer"]["result"], state);
+        assert_eq!(messages[2].1["call"], 11);
+        assert_eq!(messages[2].1["answer"]["error"]["code"], "protocol");
+        assert_eq!(log.await.unwrap_err().code, "protocol");
+        client.close();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
