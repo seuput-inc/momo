@@ -3,7 +3,7 @@
  * (kept out of the first-screen bundle).
  */
 
-import { Check, RefreshCw, RotateCw } from "lucide-react";
+import { Check, RefreshCw, RotateCw, X } from "lucide-react";
 import {
 	type ComponentProps,
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -17,7 +17,7 @@ import {
 	useState,
 } from "react";
 import type { RpcActiveTool, RpcResponse, RpcToolSource } from "../../../shared/rpc-types";
-import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
+import { pickerSearchUsesKeyboard, useShellMode } from "../../hooks/use-shell-mode";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { cx, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -312,8 +312,11 @@ export function ModelSearchBar(p: {
 	onQueryChange: (value: string) => void;
 	describedBy?: string;
 	actions?: ReactNode;
+	/** Closes the picker: a phone's sheet ends this row in the close button every other sheet has. */
+	onClose?: () => void;
 }) {
 	const t = useT();
+	const sheet = useShellMode() === "phone";
 	return (
 		<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
 			<div className="min-w-0 flex-1">
@@ -332,6 +335,16 @@ export function ModelSearchBar(p: {
 				/>
 			</div>
 			{p.actions}
+			{sheet && p.onClose && (
+				<IconButton
+					data-model-picker-close
+					icon={<X />}
+					label={t("common.close")}
+					onClick={p.onClose}
+					size="lg"
+					tooltip={false}
+				/>
+			)}
 		</div>
 	);
 }
