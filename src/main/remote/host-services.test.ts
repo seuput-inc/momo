@@ -91,7 +91,7 @@ import { SidecarManager } from "../sidecar";
 import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
 import { StockHelper } from "../stock-helper";
 import { testOmpAccount } from "../test-omp-account";
-import { setTurnStopLog } from "../turn-stop-log";
+import { setTurnStopLog, type TurnStopFacts } from "../turn-stop-log";
 import { UploadStore } from "../web/uploads";
 import { FS_BINARY_REMOTE_MAX_BYTES } from "../workspace-fs";
 import { withRemovalClaim } from "../worktree-removals";
@@ -4279,8 +4279,8 @@ describe("LocalHostServices", () => {
 	});
 
 	it("logs a paired device's Stop on this host with the device and its control, and omp never sees the origin", async () => {
-		const lines: Array<Record<string, string | number>> = [];
-		setTurnStopLog({ write: details => lines.push(details), sessionOf: () => undefined });
+		const lines: TurnStopFacts[] = [];
+		setTurnStopLog({ write: stop => lines.push(stop), sessionOf: () => undefined });
 		try {
 			const { services, sidecars } = setup();
 			const x = new FakeConnection(peer("device-x"));
@@ -4294,14 +4294,14 @@ describe("LocalHostServices", () => {
 				x,
 			);
 			expect(sidecars[0]?.commands).toEqual([{ type: "abort_and_restore_queue" }]);
+			// The core names it a desktop device's Stop (crates/services/src/logs/turn_stop.rs).
 			expect(lines).toEqual([
 				{
 					command: "abort_and_restore_queue",
 					tab: "peer:device-x:t1",
-					by: "desktop-device",
-					surface: "esc",
-					device: "device-x",
-					session: "one.jsonl",
+					peer: "device-x",
+					origin: { surface: "esc" },
+					session: "/s/one.jsonl",
 				},
 			]);
 		} finally {
