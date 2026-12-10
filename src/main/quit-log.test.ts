@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { exitReport, quitAskedReport } from "./quit-log";
-import { appendRuntimeLogAtPath, type RuntimeLogReport, tailLogLines } from "./runtime-log-core";
+import { appendRuntimeLogAtPath, type RuntimeLogReport } from "./runtime-log-core";
 import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "./shell-policy-test-rig";
 
 const dirs: string[] = [];
@@ -64,7 +64,7 @@ describe("app-quit lines", () => {
 			[300, [busy]],
 		]);
 		const report = await previousRunEnd(file, 300);
-		const lines = await tailLogLines(file, 400);
+		const lines = (await fs.readFile(file, "utf8")).trimEnd().split("\n");
 		const last = JSON.parse(lines.at(-2) ?? "{}") as { timestamp: string };
 		expect(report).toMatchObject({
 			source: "app-quit",
