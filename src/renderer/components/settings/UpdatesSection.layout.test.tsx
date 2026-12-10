@@ -42,6 +42,7 @@ let activeHost: typeof MINI | undefined = MINI;
 
 vi.mock("../../stores/remote", () => ({
 	useFocusedHost: () => activeHost,
+	usePairedHosts: () => [],
 	useHostView: (deviceId: string | undefined) =>
 		activeHost && activeHost.deviceId === deviceId ? { deviceId, name: activeHost.name, state: "online" } : undefined,
 }));

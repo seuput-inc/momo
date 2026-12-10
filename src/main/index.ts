@@ -57,6 +57,7 @@ import {
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
 import { BOTS_STATE } from "../shared/bots";
+import type { CliToolsState } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
@@ -1556,6 +1557,12 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		schedules: () => scheduleService,
 		sidebarProjects: () => sidebarProjects,
+		// A paired computer reads and drives this computer's CLIs (Settings › Updates & about there).
+		cliTools: {
+			state: async () => (await core().call<CliToolsState>("cliTools.state")).result,
+			run: async (action, cli) =>
+				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
+		},
 		// With the omp update this computer holds back, for `momo_app` `omp.bridge_health`.
 		bridgeHealth: () => {
 			const state = tools?.state().omp;
