@@ -1,30 +1,42 @@
-/**
- * Launch timings in `gui-runtime.jsonl` (`source: "startup-timing"`, the mark
- * as `message`, `details.sinceLaunchMs` = ms since this main process started,
- * on main's clock for every mark, renderer marks included): how long a launch
- * takes to reach the first tab's ready session and the first-run wizard, and
- * how long the wizard takes once machine setup made omp usable. Each mark is
- * written once per launch; e2e/first-run-no-omp.e2e.ts reads them.
- */
-import { isRendererStartupMark, type StartupMark } from "../shared/startup-timing";
+import { app } from "electron";
+import type { StartupMark } from "../shared/startup-timing";
+import { core } from "./core/process";
 import { markMainStep } from "./hang-watchdog";
-import { writeRuntimeLog } from "./runtime-log";
+import { runtimeLogPath } from "./runtime-log";
 
-const written = new Set<StartupMark>();
+// Keep the core's opaque checkpoint for this main launch, including across a core restart.
+let checkpoint = Promise.resolve<string[]>([]);
 
-export function markStartup(mark: StartupMark, details: Record<string, string | number | boolean> = {}): void {
-	if (written.has(mark)) return;
-	written.add(mark);
-	// The first-run check is the last launch mark: from there main is running.
-	markMainStep(mark === "first-run-check" ? "running" : "startup", mark);
-	writeRuntimeLog({
-		source: "startup-timing",
-		message: mark,
-		details: { ...details, sinceLaunchMs: Math.round(performance.now()) },
+function record(mark: string, details?: Record<string, string | number | boolean>): void {
+	const elapsed = performance.now();
+	checkpoint = checkpoint.then(async written => {
+		try {
+			const { result } = await core().call<{
+				written: string[];
+				phase: "startup" | "running";
+				report: object;
+			} | null>("runtime.startupMark", { written, mark, details, elapsed });
+			if (result) {
+				written = result.written;
+				markMainStep(result.phase, mark);
+				await core().call("logs.runtime", {
+					file: runtimeLogPath(),
+					context: { appVersion: app.getVersion(), platform: process.platform, pid: process.pid },
+					report: result.report,
+				});
+			}
+		} catch {
+			// Diagnostic writes are best effort.
+		}
+		return written;
 	});
 }
 
-/** A mark a renderer sent over IPC: only the renderer's own names count. */
+export function markStartup(mark: StartupMark, details?: Record<string, string | number | boolean>): void {
+	record(mark, details);
+}
+
 export function markStartupFromRenderer(mark: unknown): void {
-	if (isRendererStartupMark(mark)) markStartup(mark);
+	// The core IPC port forwards only admitted renderer marks.
+	if (typeof mark === "string") record(mark);
 }

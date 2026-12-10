@@ -1,5 +1,8 @@
-//! A picked build and a release use the same install admission. The shell adapter supplies the verified files.
+//! A picked build and a release use the same install admission. The core copies the selected package before the host checks its manifest.
 use super::*;
+use std::path::Path;
+mod package;
+mod pe;
 
 #[derive(Default)]
 pub(super) struct LocalBuild {
@@ -18,6 +21,24 @@ impl LocalBuild {
     }
 }
 
+/// A record written by a newer build sets the floor even if the running build writes an older format.
+fn data_format_floor(profile: &std::path::Path, own: u64) -> u64 {
+    let recorded = std::fs::read(profile.join("data-format.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|record| {
+            let format = &record["format"];
+            // Older hosts used JSON.parse and Number.isInteger, so 2.0 and 2e0 are whole formats too.
+            format.as_u64().or_else(|| {
+                format
+                    .as_f64()
+                    .filter(|n| *n >= 1.0 && n.fract() == 0.0)
+                    .map(|n| n as u64)
+            })
+        });
+    own.max(recorded.unwrap_or_default())
+}
+
 impl App {
     pub(super) fn save_local(&self) {
         let local = self.local.borrow();
@@ -25,14 +46,7 @@ impl App {
     }
 
     fn data_format(&self) -> u64 {
-        let record = std::fs::read(self.opts.user_data.join("data-format.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["format"].as_u64());
-        self.opts
-            .own_format
-            .unwrap_or(1)
-            .max(record.unwrap_or_default())
+        data_format_floor(&self.opts.user_data, self.opts.own_format.unwrap_or(1))
     }
 
     pub(super) fn note_data_format(&self) {
@@ -108,27 +122,59 @@ impl App {
         Ok(answer?.unwrap_or_else(|| self.local_state()))
     }
 
+    async fn inspect_local(&self, request: &Value) -> Result<Option<Value>, Fault> {
+        // The host waits for its startup sweep and checks the picked path before a previous pick is lost.
+        let prepared = self.out.ask_later("prepareLocal", request).await?;
+        if let Some(reason) = prepared["reason"].as_str() {
+            return Ok(Some(self.refused(reason, prepared["detail"].as_str())));
+        }
+        let picked = request["path"]
+            .as_str()
+            .ok_or_else(|| Fault::internal("missing local build path"))?;
+        let copy = prepared["copy"]
+            .as_str()
+            .ok_or_else(|| Fault::internal("missing private copy path"))?;
+        let windows = prepared["platform"] == "windows";
+        if windows && self.status()["local"] == true {
+            // The staged NSIS installer still uses this exact file until the restart or cancellation.
+            return Ok(Some(self.refused("busy", None)));
+        }
+        self.local.borrow_mut().pick = Value::Null;
+        let dest = PathBuf::from(copy);
+        let source = PathBuf::from(picked);
+        let result =
+            tokio::task::spawn_blocking(move || package::replace_pick(&source, &dest, windows))
+                .await
+                .map_err(Fault::internal)?;
+        let facts = match result {
+            Ok(facts) => facts,
+            Err(error) => return Ok(Some(self.refused("path", Some(&error.to_string())))),
+        };
+        let reply = self.out.ask_later("inspectLocal", &json!({
+            "copy":copy, "file":Path::new(picked).file_name().and_then(|s| s.to_str()), "platform":prepared["platform"],
+            "facts":facts, "dataFormatSeen":self.data_format()
+        })).await;
+        if !reply.as_ref().is_ok_and(|v| !v["candidate"].is_null()) {
+            tokio::fs::remove_file(copy).await.map_err(Fault::io)?;
+            let reply = reply?;
+            return Ok(Some(self.refused(
+                reply["reason"].as_str().unwrap_or("malformed"),
+                reply["detail"].as_str(),
+            )));
+        }
+        let candidate = reply?["candidate"].take();
+        self.log(
+            "download",
+            &json!({"event":"local-ready","version":candidate["version"],"arch":candidate["arch"]}),
+        );
+        self.local.borrow_mut().pick = candidate;
+        Ok(None)
+    }
+
     async fn mutate_local(&self, action: &str, request: &Value) -> Result<Option<Value>, Fault> {
         let candidate = self.local.borrow().pick.clone();
         match action {
-            "inspect" => {
-                let reply = self
-                    .out
-                    .ask_later(
-                        "inspectLocal",
-                        &json!({"path":request["path"],"dataFormatSeen":self.data_format()}),
-                    )
-                    .await?;
-                if reply["keptPick"] != true {
-                    self.local.borrow_mut().pick = Value::Null;
-                }
-                if let Some(reason) = reply["reason"].as_str() {
-                    return Ok(Some(self.refused(reason, reply["detail"].as_str())));
-                }
-                let candidate = &reply["candidate"];
-                self.local.borrow_mut().pick = candidate.clone();
-                self.log("download",&json!({"event":"local-ready","version":candidate["version"],"arch":candidate["arch"]}));
-            }
+            "inspect" => return self.inspect_local(request).await,
             "switch" => {
                 if candidate.is_null() {
                     return Ok(Some(self.refused("busy", Some("no checked local build"))));
@@ -172,5 +218,31 @@ impl App {
             _ => return Ok(Some(self.refused("unsupported", None))),
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::data_format_floor;
+
+    #[test]
+    fn recorded_format_only_raises_the_running_builds_floor() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("data-format.json");
+        assert_eq!(data_format_floor(profile.path(), 2), 2);
+        for (record, expected) in [
+            (r#"{"version":"0.5.0","format":3}"#, 3),
+            (r#"{"format":3.0}"#, 3),
+            (r#"{"format":3e0}"#, 3),
+            (r#"{"format":1}"#, 2),
+            (r#"{"format":0}"#, 2),
+            (r#"{"format":3.5}"#, 2),
+            (r#"{"format":"3"}"#, 2),
+            ("null", 2),
+            ("{", 2),
+        ] {
+            std::fs::write(&path, record).unwrap();
+            assert_eq!(data_format_floor(profile.path(), 2), expected, "{record}");
+        }
     }
 }

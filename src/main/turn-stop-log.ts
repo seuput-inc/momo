@@ -1,10 +1,10 @@
 /**
- * One runtime-log line (source `turn-stop`) for every Stop that reaches an omp: the tab, the session file's name and
- * who asked. A stopped turn is never continued (turn-resume.ts), so when a turn ended by a Stop nobody remembers,
- * this line names the window and control, the paired device, the agent tool or the part of Momo that sent it.
- * No message text. Electron-free: index.ts points it at the runtime log.
+ * One runtime-log line (source `turn-stop`) for every Stop that reaches an omp. The core's `logs.turnStop`
+ * (crates/services/src/logs/turn_stop.rs) decides who asked and writes the line; main hands it what it knows: a Stop it
+ * issued itself (`recordTurnStop`), or where a dispatcher received one and the command's origin (`dispatchedCommand`).
+ * Electron-free: index.ts points it at the core.
  */
-import type { RpcCommand } from "../shared/rpc-types";
+import type { RpcCommand, StopOrigin } from "../shared/rpc-types";
 
 type StopCommand = Extract<RpcCommand, { type: "abort" | "abort_and_prompt" | "abort_and_restore_queue" }>;
 
@@ -54,25 +54,25 @@ export interface TurnStop {
 	channel?: string;
 }
 
+/** What main knows of one Stop: a Stop it issued names `by`; a dispatched one carries its site and origin. */
+export type TurnStopFacts =
+	| TurnStop
+	| (Omit<StopSite, "tab"> & { command: string; tab: string; origin?: StopOrigin; by?: undefined });
+
 export interface TurnStopSink {
-	write(details: Record<string, string | number>): void;
+	write(stop: TurnStopFacts): void;
 	sessionOf(tab: string): string | undefined;
 }
 
 let sink: TurnStopSink | null = null;
 
-/** Where `recordTurnStop` writes (index.ts: the runtime log); null stops it. */
+/** Where `recordTurnStop` writes (index.ts: the core's `logs.turnStop`); null stops it. */
 export function setTurnStopLog(next: TurnStopSink | null): void {
 	sink = next;
 }
 
-export function recordTurnStop(stop: TurnStop): void {
-	if (!sink) return;
-	const { session = sink.sessionOf(stop.tab), ...rest } = stop;
-	const details: Record<string, string | number> = {};
-	for (const [key, value] of Object.entries(rest)) if (value !== undefined) details[key] = value;
-	if (session) details.session = session.split(/[\\/]/).at(-1) ?? session;
-	sink.write(details);
+export function recordTurnStop(stop: TurnStopFacts): void {
+	if (sink) sink.write({ ...stop, session: stop.session ?? sink.sessionOf(stop.tab) });
 }
 
 /** Where a dispatcher received a command. `peer`: on a host, the paired desktop device that sent it. */
@@ -88,36 +88,14 @@ export interface StopSite {
 }
 
 /**
- * A dispatcher's view of one command: a Stop is logged with who asked (the command's `origin`, else what the site
- * knows) and comes back without its origin, unless it goes on to a paired host, which reads and logs it itself.
- * Any other command comes back as it is.
+ * A dispatcher's view of one command: a Stop is logged with where it came in and its `origin` (the core decides who
+ * asked) and comes back without its origin, unless it goes on to a paired host, which reads and logs it itself. Any
+ * other command comes back as it is.
  */
 export function dispatchedCommand(command: RpcCommand, site: StopSite): RpcCommand {
 	if (!isStopCommand(command)) return command;
 	const { origin } = command;
-	// Only host-issued Stops (no IPC channel, no remote peer) may carry a schedule origin.
-	const scheduled = !site.peer && !site.channel && Boolean(origin?.schedule);
-	const by: TurnStopBy = site.peer
-		? "desktop-device"
-		: scheduled
-			? "schedule"
-			: origin?.agentControl
-				? "agent-control"
-				: site.webDevice
-					? "web-device"
-					: "window";
-	recordTurnStop({
-		command: command.type,
-		tab: site.tab,
-		session: site.session,
-		by,
-		surface: scheduled ? origin?.schedule : origin?.surface,
-		window: site.peer || scheduled ? undefined : site.window,
-		device: scheduled ? undefined : (site.peer ?? site.webDevice),
-		caller: origin?.agentControl,
-		host: site.host,
-		channel: origin?.surface || origin?.agentControl || scheduled ? undefined : site.channel,
-	});
+	recordTurnStop({ ...site, command: command.type, origin });
 	if (site.host || origin === undefined) return command;
 	const { origin: _origin, ...rest } = command;
 	return rest;

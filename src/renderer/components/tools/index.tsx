@@ -48,7 +48,7 @@ import { resultDetails, sanitizeToolText } from "../../lib/format";
 import { translate } from "../../lib/i18n";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
-import { editArgumentPaths, editArgumentSummary, hasUriScheme } from "./edit-args";
+import { acpFileTitlePath, editArgumentPaths, editArgumentSummary, hasUriScheme, projectPath } from "./edit-args";
 import { AskRenderer } from "./renderers/AskRenderer";
 import { AstEditRenderer } from "./renderers/AstEditRenderer";
 import { AstGrepRenderer } from "./renderers/AstGrepRenderer";
@@ -619,7 +619,7 @@ const FILE_TARGET_TOOLS: Record<string, true> = { read: true, write: true, edit:
  * icon, and the target — a file (name-first), a command, a pattern. Device
  * calls (`write xd://lsp`) read as the device that ran.
  */
-export function getToolHeader(name: string, args: Record<string, unknown>): ToolHeader {
+export function getToolHeader(name: string, args: Record<string, unknown>, cwd = ""): ToolHeader {
 	const device = name === "write" ? xdevWriteTarget(args) : undefined;
 	const tool = device || name;
 	const info = TOOL_META[tool] ?? (isA2uiToolName(tool) ? TOOL_META.a2ui : undefined);
@@ -653,14 +653,16 @@ export function getToolHeader(name: string, args: Record<string, unknown>): Tool
 		);
 		return header;
 	}
+	const titledPath = acpFileTitlePath(name, cwd);
+	if (titledPath) return { ...header, tool: "File", path: titledPath, target: clipCardText(titledPath) };
 	if (FILE_TARGET_TOOLS[name]) {
 		const paths = name === "edit" || name === "apply_patch" ? editArgumentPaths(args) : [];
 		const path = paths[0] ?? argLine(args, ["path", "file", "file_path"]);
 		if (path && !hasUriScheme(path)) {
 			// The path stays whole: the row clips it on screen and keeps all of it in its tooltip, and the files a
 			// turn changed or showed open by it. Only the plain-text target is cut to the card's length.
-			header.path = path;
-			header.target = clipCardText(path);
+			header.path = cwd ? projectPath(path, cwd) : path;
+			header.target = clipCardText(header.path);
 			if (paths.length > 1) header.moreFiles = paths.length - 1;
 			return header;
 		}

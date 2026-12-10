@@ -1,6 +1,12 @@
 /**
- * Pure decisions of the extensions worker (extensions.ts), kept free of stock imports so tests and main can
- * read them without an omp install. Each one names the stock fact it rests on.
+ * Pure decisions of the extensions worker (extensions.ts), kept free of stock imports so tests can read them
+ * without an omp install. Each one names the stock fact it rests on.
+ *
+ * Only what the worker must decide beside stock's own records stays here: the linked/pinned refusal that
+ * `extensions.plugin.upgrade` reads from the spec stock records right before it calls `upgrade`, and a skill's
+ * origin inside the discovery walk. A check's raw facts (a skill's manifest `range`, a marketplace plugin's
+ * installed and catalog versions) go to the core, which decides a skill's pin and an unversioned catalog entry
+ * (`crates/core/src/tools/ext.rs`).
  */
 
 /** What `plugins/package.json` records for a plugin stock installed from a local path (`PluginManager.upgrade` refuses it). */
@@ -35,25 +41,6 @@ export function isPinnedNpmSpec(spec: string | null | undefined, installed: stri
 export function isPinnedGitRef(ref: string | undefined): boolean {
 	if (ref === undefined || ref === "") return false;
 	return /^[0-9a-f]{7,40}$/i.test(ref) || /^v?\d+\.\d+/.test(ref);
-}
-
-/**
- * Stock records a catalog entry that publishes no version as `0.0.0` (`installPlugin`: `resolveCatalogVersion
- * ?? "0.0.0"`), and `checkForUpdates` skips an entry without a catalog version, so an install at `0.0.0`
- * the catalog does not list as outdated has nothing to compare.
- */
-export function isUnversionedInstall(installed: string | null): boolean {
-	return installed === "0.0.0";
-}
-
-/**
- * A skill manifest range that is one exact version (`1.2.3`, `v1.2.3`, `1.2.3-beta.1+build`). Copy of
- * `EXACT_VERSION_RE` in stock's `skillshare/installer.ts` (not exported).
- */
-export function isExactSkillVersion(range: string | null | undefined): boolean {
-	return (
-		range !== null && range !== undefined && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(range)
-	);
 }
 
 /** Capability providers whose skills come from an installed plugin (`discovery/{claude-plugins,agent-plugins,omp-plugins}.ts`). */
