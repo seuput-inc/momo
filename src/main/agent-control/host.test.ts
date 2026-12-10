@@ -33,7 +33,7 @@ import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { deleteNativeSessionJournal } from "../native-session-delete";
-import { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
+import type { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
 import type { ScheduleService } from "../schedules";
 import { SidecarManager } from "../sidecar";
 import * as stock from "../stock-helper";
@@ -1576,8 +1576,8 @@ describe("AgentControlRuntime", () => {
 	function pairedHost(service: Pick<ScheduleService, "command" | "create">) {
 		const request = vi.fn(async (_device: string, method: string, params: unknown) =>
 			method === "host.schedules.create"
-				? service.create(SchedulesCreateParams.parse(params).draft)
-				: service.command(SchedulesCommandParams.parse(params).request),
+				? service.create((params as SchedulesCreateParams).draft)
+				: service.command((params as SchedulesCommandParams).request),
 		);
 		return { hosts: () => [{ deviceId: "dev-1", name: "Studio", state: "online" as const }], request };
 	}

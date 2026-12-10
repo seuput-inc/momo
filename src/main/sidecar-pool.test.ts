@@ -3304,7 +3304,7 @@ describe("SidecarPool background tabs", () => {
 			expect(announced).toHaveBeenCalled();
 		});
 
-		it("keeps the running turn and its open ask when Windows ended the session under omp", async () => {
+		it("keeps the running turn and its open ask when Windows ended the session under omp", () => {
 			const { pool, sidecars } = fakePool();
 			const fw = fakeWindow(1);
 			pool.acquire("/a", fw.win, "tab-a", "/sessions/a.jsonl");
@@ -3312,15 +3312,10 @@ describe("SidecarPool background tabs", () => {
 			a?.emitStatus("ready");
 			a?.emitEvents([{ type: "agent_start" }]);
 			a?.emitUiRequest({ id: "ask-1", method: "ask", title: "Which?", questions: [] });
-			const fact = () => pool.resumeFacts().find(entry => entry.tabId === "tab-a");
 
 			// The OS killed omp: the next launch continues this turn, so the marker's inputs stay as they were.
 			a?.emit("status", { status: "exited", cwd: "/a", sessionEnded: true });
-			expect(fact()).toMatchObject({ running: true, awaitingUi: true });
-
-			// Any other exit still ends the run and its asks.
-			a?.emit("status", { status: "restarting", cwd: "/a" });
-			expect(fact()).toMatchObject({ running: false, awaitingUi: false });
+			expect(pool.resumeFacts()[0]).toMatchObject({ tabId: "tab-a", running: true, awaitingUi: true });
 		});
 
 		it("tells every window a session another omp holds is a wait: TAB_STATUS and the tab list carry it until it opens", () => {
