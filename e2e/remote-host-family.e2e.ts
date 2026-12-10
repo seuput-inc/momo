@@ -177,6 +177,11 @@ test(reopenChild, { tag: "@smoke" }, async () => {
 			await expect.poll(async () => (await hostTabs()).find(tab => tab.active)?.sessionPath).toBe(childSession);
 			await pane.getByRole("button", { name: "Stop", exact: true }).click();
 			await expect.poll(async () => (await hostTabs()).find(tab => tab.tabId === child)?.status).toBe("ready");
+			// Main's list says ready before the page has heard it, and ⌘W on a tab the page still sees running only arms
+			// it (tab-close.ts `tabNeedsCloseConfirm`: the tab's own status, the active tab's stream): the close waits for
+			// the page's own view (win-e2e 48609333173 pressed ⌃W while the page still saw the run, and the child stayed).
+			await expect(pane).toHaveAttribute("data-tab-status", "ready");
+			await expect(pane.locator("[data-turn-running]")).toHaveCount(0);
 			await b.keyboard.press("ControlOrMeta+w");
 			await expect.poll(async () => (await hostTabs()).some(tab => tab.sessionPath === childSession)).toBe(false);
 
