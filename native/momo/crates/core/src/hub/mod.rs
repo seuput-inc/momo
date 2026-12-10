@@ -14,6 +14,7 @@ mod preview_memory;
 mod probe;
 #[cfg(test)]
 mod tests;
+mod worktree_removals;
 
 pub use listen::listen_from_env;
 
@@ -28,6 +29,7 @@ pub fn kinds() -> &'static [Kind] {
         bridge_health::KIND,
         desktop_slot::KIND,
         preview_memory::KIND,
+        worktree_removals::KIND,
         crate::browsing::layout::KIND,
         crate::browsing::relay::KIND,
         crate::visuals::KIND,
