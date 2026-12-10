@@ -1,7 +1,8 @@
 /**
- * The dev harness's provider CLIs (Settings › Accounts › CLI tools, `shared/cli-tools.ts`): Claude Code as the
+ * The dev harness's provider CLIs (Settings › Updates & about › CLI tools, `shared/cli-tools.ts`): Claude Code as the
  * person's own copy, Codex CLI with a newer version waiting, Antigravity CLI missing. Install and Update now play the
- * core's pushes (bytes arriving, then up to date) on `cli-tools:state`.
+ * core's pushes (bytes arriving, then up to date) on `cli-tools:state`. A paired computer (a device id after the CLI)
+ * answers its own list: everything Momo's, Antigravity CLI with a newer version waiting.
  */
 import type { CliToolKind, CliToolStatus, CliToolsState } from "../../shared/cli-tools";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
@@ -38,6 +39,14 @@ export function createCliToolsFixture(emit: (channel: string, payload: unknown) 
 			row("antigravity", "agy", { phase: "missing", installed: false, source: null }),
 		],
 	};
+	const remote: CliToolsState = {
+		autoUpdate: true,
+		tools: [
+			row("claude_code", "claude", { version: "2.1.335", latest: "2.1.335" }),
+			row("codex", "codex", { version: "0.173.0", latest: "0.173.0" }),
+			row("antigravity", "agy", { phase: "update_available", version: "1.5.20", latest: "1.5.23" }),
+		],
+	};
 	const snapshot = (): CliToolsState => structuredClone(state);
 	const patch = (cli: CliToolKind, next: Partial<CliToolStatus>) => {
 		const at = state.tools.findIndex(tool => tool.cli === cli);
@@ -71,6 +80,9 @@ export function createCliToolsFixture(emit: (channel: string, payload: unknown) 
 	return {
 		answer(channel: string, args: unknown[]): { value: unknown } | undefined {
 			const cli = args[0] as CliToolKind | undefined;
+			const device = channel === IPC_COMMANDS.CLI_TOOLS_GET_STATE ? args[0] : args[1];
+			if (typeof device === "string" && device && channel.startsWith("cli-tools:"))
+				return { value: structuredClone(remote) };
 			switch (channel) {
 				case IPC_COMMANDS.CLI_TOOLS_GET_STATE:
 					return { value: snapshot() };
