@@ -1,6 +1,6 @@
 import type { PreviewBounds } from "../../shared/preview";
 
-export interface PreviewSurface {
+interface PreviewSurface {
 	setBounds(bounds: PreviewBounds): void;
 	setVisible(visible: boolean): void;
 }
