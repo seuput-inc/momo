@@ -717,3 +717,396 @@ async fn done_report_mail_reminds_coordinator_to_close_working_item() {
     );
     receiver.lock().unwrap().take();
 }
+
+#[tokio::test]
+async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_delete_journal() {
+    use crate::agent::journal::cli_journal_id;
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+
+    // Case 1: `worktree: false` paired Claude Code worker whose `work.session` stayed `momo-pending-*`
+    // while the tab promoted to its real UUID and lacked `nativeHandle` on the snapshot.
+    {
+        let root = Scratch::new();
+        let files = flow_files(&root);
+        let mails = Mails::default();
+        let receiver = Receiver::default();
+        let deleted: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let closed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let deleted_ref = deleted.clone();
+        let world_ref: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let state_ver = Arc::new(std::sync::atomic::AtomicU64::new(10));
+        let opener = worker_main(receiver.clone());
+        let (control, asked, bot) = ada_in(&root, &files, mails.clone(), move |method, args| {
+            match method {
+                "command" if args["command"]["type"] == "get_state" => Some(
+                    json!({ "success": true, "data": { "isStreaming": false, "isCompacting": false, "queuedMessageCount": 0 } }),
+                ),
+                "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                    Some(json!({ "success": false, "error": "unsupported" }))
+                }
+                "command" if args["command"]["type"] == "get_transcript_page" => {
+                    Some(json!({ "success": true, "data": { "messages": [] } }))
+                }
+                "storedMessages" => Some(json!([])),
+                "exited" => Some(json!(null)),
+                "deleteStored" => {
+                    deleted_ref.lock().unwrap().push(args["session"].clone());
+                    Some(json!(null))
+                }
+                _ => opener(method, args),
+            }
+        })
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let folder = control.bot_named("Ada").unwrap().folder;
+
+        let added = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({ "action": "add", "title": "Release v0.13.1" }),
+                None,
+            )
+            .await;
+        assert!(!added.is_error, "{}", added.text);
+        let item = control
+            .items()
+            .find(&bot, "#1")
+            .unwrap()
+            .unwrap()
+            .id
+            .clone();
+
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let pending_id = "momo-pending-release-256";
+        let real_id = "claude-release-uuid-256";
+        let mut world = opened_world(&folder);
+        world["manageEnabled"] = json!(true);
+        world["tabs"][1]["busy"] = json!(true);
+        world["tabs"][3] = json!({
+            "tabId": "work1",
+            "title": "v0.13.1",
+            "cwd": "/repo",
+            "device": "mac-mini",
+            "deviceName": "Mac mini",
+            "status": "ready",
+            "busy": false,
+            "asks": [],
+            "hidden": false,
+            "sessionPath": real_id,
+            "backend": claude,
+            "autoClosable": true,
+            "lastRun": { "id": 1, "stopReason": "stop", "reply": "Released.\nResult: ok" },
+            "closeTurn": { "pool": 1, "entry": 2, "turn": 1 }
+        });
+        *world_ref.lock().unwrap() = Some(world.clone());
+        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::ports::apply_state(control.host.port(), v, &world.to_string()).unwrap();
+
+        {
+            let mut store = control.items();
+            store
+                .commit_work(
+                    &item,
+                    crate::agentctl::journal::items::ItemWork {
+                        generation: 1,
+                        requested_by: "/s/bot.jsonl".into(),
+                        device: Some("mac-mini".into()),
+                        released: false,
+                        revoked: false,
+                        process_tag: None,
+                        retired: Vec::new(),
+                        revoked_workers: Vec::new(),
+                        request: None,
+                        effect_key: "eff-release".into(),
+                        accepted_tab: Some("work1".into()),
+                        session: Some(pending_id.into()),
+                    },
+                )
+                .unwrap();
+        }
+        // `settle_item_links` promotes the paired worker's pending `work.session` to the confirmed UUID.
+        assert!(control.settle_item_links(&control.host.state()));
+        assert_eq!(
+            control
+                .items()
+                .get(&item)
+                .and_then(|i| i.work.as_ref().and_then(|w| w.session.clone())),
+            Some(real_id.to_owned())
+        );
+
+        let done = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({ "action": "done", "item": item }),
+                None,
+            )
+            .await;
+        assert!(!done.is_error, "{}", done.text);
+
+        let close_watch = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                let target = {
+                    let log = asked.lock().unwrap();
+                    log.iter().find_map(|(method, args)| {
+                        (method == "view" && args["event"]["how"] == "close")
+                            .then(|| args["event"]["tabId"].as_str().map(str::to_owned))
+                            .flatten()
+                    })
+                };
+                if let Some(id) = target {
+                    closed.lock().unwrap().push(id.clone());
+                    if let Some(world) = world_ref.lock().unwrap().as_mut()
+                        && let Some(tabs) = world["tabs"].as_array_mut()
+                    {
+                        tabs.retain(|t| t["tabId"] != id);
+                    }
+                    if let Some(world) = world_ref.lock().unwrap().clone() {
+                        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        crate::ports::apply_state(control.host.port(), v, &world.to_string())
+                            .unwrap();
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
+        auto_res.unwrap();
+        assert_eq!(*closed.lock().unwrap(), vec!["work1".to_owned()]);
+        let rows = deleted.lock().unwrap().clone();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["path"], real_id);
+        assert_eq!(rows[0]["device"], "mac-mini");
+        assert_eq!(rows[0]["nativeHandle"]["nativeId"], real_id);
+        assert_eq!(rows[0]["nativeHandle"]["backend"], json!(claude));
+        receiver.lock().unwrap().take();
+    }
+
+    // Case 2: asleep `worktree: false` Codex throwaway worker reads transcript via `momo-journal:codex:...`
+    // and falls back to deleting by `momo-journal:codex:...` if deleting by raw native id fails.
+    {
+        let root = Scratch::new();
+        let files = flow_files(&root);
+        let mails = Mails::default();
+        let receiver = Receiver::default();
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let native_id = "codex-asleep-256";
+        let expected_ref = crate::sessions::journal_ref(codex, &cli_journal_id(codex, native_id));
+        let stored_reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let deleted_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let reads_ref = stored_reads.clone();
+        let del_ref = deleted_paths.clone();
+        let world_ref: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let state_ver = Arc::new(std::sync::atomic::AtomicU64::new(10));
+        let opener = worker_main(receiver.clone());
+        let (control, asked, _) = ada_in(&root, &files, mails.clone(), move |method, args| {
+            match method {
+                "storedMessages" => {
+                    let path = args["session"]["path"].as_str().unwrap_or("").to_owned();
+                    reads_ref.lock().unwrap().push(path.clone());
+                    if path.starts_with("momo-journal:") {
+                        Some(json!([
+                            { "role": "user", "content": "<momo-agent-message from=\"Ada\">Check</momo-agent-message>" },
+                            { "role": "assistant", "content": "Checked.\nResult: ok", "stopReason": "stop" }
+                        ]))
+                    } else {
+                        Some(json!([]))
+                    }
+                }
+                "exited" => Some(json!(null)),
+                "deleteStored" => {
+                    let path = args["session"]["path"].as_str().unwrap_or("").to_owned();
+                    del_ref.lock().unwrap().push(path.clone());
+                    if path.starts_with("momo-journal:") {
+                        Some(json!(null))
+                    } else {
+                        Some(json!({ "error": "invalid_session_path", "code": "invalid_session_path", "message": "raw id rejected" }))
+                    }
+                }
+                _ => opener(method, args),
+            }
+        })
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let mut world = opened_world(&folder);
+        world["manageEnabled"] = json!(true);
+        world["tabs"][3] = json!({
+            "tabId": "work1",
+            "title": "Throwaway codex",
+            "cwd": "/repo",
+            "status": "asleep",
+            "busy": false,
+            "asks": [],
+            "hidden": false,
+            "sessionPath": native_id,
+            "backend": codex,
+            "autoClosable": true,
+            "lastRun": { "id": 1, "stopReason": "stop", "reply": "Checked.\nResult: ok" },
+            "closeTurn": { "pool": 1, "entry": 2, "turn": 1 }
+        });
+        *world_ref.lock().unwrap() = Some(world.clone());
+        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::ports::apply_state(control.host.port(), v, &world.to_string()).unwrap();
+        control.mem().throwaway.insert("work1".into());
+        control.mem().collected.insert("work1".into());
+        // Seed mailbox done so throwaway does not wait a second pass for auto_done delivery.
+        control
+            .run(
+                "work1",
+                "momo_report",
+                json!({ "kind": "done", "text": "Checked.\nResult: ok", "id": "r-codex-256" }),
+                None,
+            )
+            .await;
+
+        let close_watch = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                let target = {
+                    let log = asked.lock().unwrap();
+                    log.iter().find_map(|(method, args)| {
+                        (method == "view" && args["event"]["how"] == "close")
+                            .then(|| args["event"]["tabId"].as_str().map(str::to_owned))
+                            .flatten()
+                    })
+                };
+                if let Some(id) = target {
+                    if let Some(world) = world_ref.lock().unwrap().as_mut()
+                        && let Some(tabs) = world["tabs"].as_array_mut()
+                    {
+                        tabs.retain(|t| t["tabId"] != id);
+                    }
+                    if let Some(world) = world_ref.lock().unwrap().clone() {
+                        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        crate::ports::apply_state(control.host.port(), v, &world.to_string())
+                            .unwrap();
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
+        auto_res.unwrap();
+        assert!(
+            stored_reads.lock().unwrap().contains(&expected_ref),
+            "asleep native worker must read storedMessages via journal ref: {:?}",
+            *stored_reads.lock().unwrap()
+        );
+        assert_eq!(
+            *deleted_paths.lock().unwrap(),
+            vec![native_id.to_owned(), expected_ref]
+        );
+        receiver.lock().unwrap().take();
+    }
+
+    // Case 3: restored `worktree: true` Direct API worker whose landed worktree is removed also deletes its journal.
+    {
+        let root = Scratch::new();
+        let files = flow_files(&root);
+        let mails = Mails::default();
+        let receiver = Receiver::default();
+        let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let native_id = "direct:550e8400-e29b-41d4-a716-446655440999";
+        let expected_ref =
+            crate::sessions::journal_ref(direct, "550e8400-e29b-41d4-a716-446655440999");
+        let deleted: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let removed_wt: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let del_ref = deleted.clone();
+        let wt_ref = removed_wt.clone();
+        let world_ref: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let state_ver = Arc::new(std::sync::atomic::AtomicU64::new(10));
+        let opener = worker_main(receiver.clone());
+        let (control, asked, _) = ada_in(&root, &files, mails.clone(), move |method, args| {
+            match method {
+                "storedMessages" => {
+                    if args["session"]["path"] == expected_ref {
+                        Some(json!([
+                            { "role": "user", "attribution": "agent", "content": "<momo-agent-message from=\"Ada\">\nFix\n</momo-agent-message>" },
+                            { "role": "assistant", "content": "Fixed.\nResult: ok", "stopReason": "stop" }
+                        ]))
+                    } else {
+                        Some(json!([]))
+                    }
+                }
+                "exited" => Some(json!(null)),
+                "landing" => Some(json!({ "hasWork": true, "landed": true, "clean": true })),
+                "removeSafeWorktree" => {
+                    wt_ref
+                        .lock()
+                        .unwrap()
+                        .push(args["worktree"]["branch"].as_str().unwrap().to_owned());
+                    Some(json!({ "removal": "removed" }))
+                }
+                "deleteStored" => {
+                    del_ref.lock().unwrap().push(args["session"].clone());
+                    Some(json!(null))
+                }
+                _ => opener(method, args),
+            }
+        })
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let mut world = opened_world(&folder);
+        world["manageEnabled"] = json!(true);
+        world["tabs"][3] = json!({
+            "tabId": "work1",
+            "title": "Restored direct worker",
+            "cwd": "/wt/w",
+            "status": "asleep",
+            "busy": false,
+            "asks": [],
+            "hidden": false,
+            "sessionPath": native_id,
+            "backend": direct,
+            "autoClosable": true,
+            "restored": true,
+            "closeTurn": { "pool": 1, "entry": 2, "turn": 0 },
+            "worktree": { "path": "/wt/w", "branch": "momo/agent/w", "baseCwd": "/repo" }
+        });
+        *world_ref.lock().unwrap() = Some(world.clone());
+        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::ports::apply_state(control.host.port(), v, &world.to_string()).unwrap();
+
+        let close_watch = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                let target = {
+                    let log = asked.lock().unwrap();
+                    log.iter().find_map(|(method, args)| {
+                        (method == "view" && args["event"]["how"] == "close")
+                            .then(|| args["event"]["tabId"].as_str().map(str::to_owned))
+                            .flatten()
+                    })
+                };
+                if let Some(id) = target {
+                    if let Some(world) = world_ref.lock().unwrap().as_mut()
+                        && let Some(tabs) = world["tabs"].as_array_mut()
+                    {
+                        tabs.retain(|t| t["tabId"] != id);
+                    }
+                    if let Some(world) = world_ref.lock().unwrap().clone() {
+                        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        crate::ports::apply_state(control.host.port(), v, &world.to_string())
+                            .unwrap();
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
+        auto_res.unwrap();
+        assert_eq!(*removed_wt.lock().unwrap(), vec!["momo/agent/w".to_owned()]);
+        let rows = deleted.lock().unwrap().clone();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["path"], native_id);
+        assert_eq!(rows[0]["nativeHandle"]["nativeId"], native_id);
+        receiver.lock().unwrap().take();
+    }
+}

@@ -506,7 +506,15 @@ impl Items {
             let tab_matches = work.accepted_tab.as_deref().is_some_and(|accepted| {
                 accepted == tab || former_ids.iter().any(|old| old == accepted)
             });
-            (work.device.as_deref() == device && tab_matches && work.session.as_deref() == session)
+            let session_matches = work.session.as_deref() == session
+                || (work
+                    .session
+                    .as_deref()
+                    .is_some_and(crate::agent::journal::is_pending_native_id)
+                    && session.is_some_and(|s| {
+                        !s.is_empty() && !crate::agent::journal::is_pending_native_id(s)
+                    }));
+            (work.device.as_deref() == device && tab_matches && session_matches)
                 .then_some(item.status == "done" || (item.status == "canceled" && work.released))
         })
     }
