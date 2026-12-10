@@ -4992,7 +4992,7 @@ impl AgentBackend {
             }
             // The core's Look around wake (`agent_lane/turn_scope.rs`): `start` takes the scope and starts the wake-up's
             // own turn in one step, `clear` says how that token's turn stands, `stop` aborts that turn alone.
-            "agent_turn_scope" => {
+            momo_base::control::TURN_SCOPE => {
                 self.turn_scope_command(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
             // `momo_session_send` to this tab while it works (omp: stock's aside, `agent_control.aside`). Idle, the message
@@ -5277,7 +5277,7 @@ impl AgentBackend {
             "set_goal" => {
                 self.handle_set_goal(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
-            "standing_sections_set" => {
+            momo_base::control::STANDING_SECTIONS => {
                 self.person_sections = PersonSections::from_command(parsed)?;
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
