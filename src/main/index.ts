@@ -161,7 +161,7 @@ import type { DesktopSlotHost } from "./desktop-slot-host";
 import { poolTabFor, registerDiagnosticBundleIpc } from "./diagnostic-bundle";
 import { currentDiagnosticsReport, type DiagnosticsDeps, registerDiagnosticsIpc } from "./diagnostics";
 import { systemCacheTools } from "./disk/caches";
-import { DiskCare, registerDiskCareIpc } from "./disk/care";
+import { DiskCare, registerDiskCareIpc, volumeFreeBytes } from "./disk/care";
 import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
@@ -2957,6 +2957,8 @@ const appStartup = app.whenReady().then(async () => {
 		clearHttpCache: () => session.defaultSession.clearCache(),
 		httpCachePath: () => defaultSessionCachePath() ?? join(app.getPath("userData"), "Cache"),
 		cacheTools: systemCacheTools(),
+		// Momo's worktrees (`~/momo/workspaces`) and its data: under pressure a run starts at once (disk/care.ts).
+		freeBytes: () => volumeFreeBytes([homedir(), app.getPath("userData")]),
 		scratch: {
 			root: scratchCare.root,
 			sweep: async () => {
