@@ -494,6 +494,38 @@ pub fn responsible_pid(pid: u32) -> Option<u32> {
     u32::try_from(responsible).ok().filter(|&found| found > 0)
 }
 
+/// The memory in use as Activity Monitor's "Memory Used" counts it (`host_statistics64`, `HOST_VM_INFO64`): app
+/// memory (anonymous pages less the purgeable ones), wired and the compressor's own pages, in bytes. The file cache
+/// and free pages are not in use. None when the call fails.
+#[cfg(target_os = "macos")]
+pub fn memory_in_use() -> Option<u64> {
+    unsafe extern "C" {
+        fn mach_host_self() -> libc::mach_port_t;
+    }
+    let mut info = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: `info` is a live `vm_statistics64` and `count` says how many `integer_t` of it the call may write;
+    // `mach_host_self` takes nothing and names this host.
+    let read = unsafe {
+        libc::host_statistics64(
+            mach_host_self(),
+            libc::HOST_VM_INFO64,
+            info.as_mut_ptr().cast(),
+            &raw mut count,
+        )
+    };
+    if read != libc::KERN_SUCCESS {
+        return None;
+    }
+    // SAFETY: all of `vm_statistics64` is integers, zeroed was already a valid value, and a success filled it.
+    let info = unsafe { info.assume_init() };
+    // SAFETY: `sysconf` reads a constant of this process.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    let app = u64::from(info.internal_page_count).saturating_sub(u64::from(info.purgeable_count));
+    let pages = app + u64::from(info.wire_count) + u64::from(info.compressor_page_count);
+    Some(pages.saturating_mul(page))
+}
+
 /// `phys_footprint` of `pid` (`proc_pid_rusage`, `RUSAGE_INFO_V4`): what Activity Monitor's Memory column and
 /// `footprint` show, its compressed and swapped pages included. None for a process this user may not read (another
 /// user's, as launchd) and one that is gone.

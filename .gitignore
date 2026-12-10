@@ -29,9 +29,8 @@ resources/agent-desktop-bin/
 resources/momo-bin/
 # The Node runtime the shell build starts main with (scripts/node-runtime-pin.json): bun run build:node puts node and its record here (never committed)
 resources/node/
-# The CEF shell built from native/momo/crates/shell: bun run build:shell stages it here (never committed)
+# Legacy shell and licence staging directories from before the Tauri shell (nothing writes them now)
 resources/momo-shell/
-# CEF's CREDITS.html and LICENSE.txt out of its archive: bun run stage:cef-licenses (never committed)
 resources/shell-licenses/
 # The Tauri host and launcher built from native/momo/crates/tauri-shell: bun run build:tauri stages them here (never committed)
 resources/momo-tauri/
