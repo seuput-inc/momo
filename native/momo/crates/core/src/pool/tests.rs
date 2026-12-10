@@ -4163,7 +4163,7 @@ async fn one_session_s_mcp_change_reaches_the_pool_s_tabs_and_the_tabs_this_comp
     assert!(
         main.asked
             .iter()
-            .any(|(q, item)| q == "decide" && item["kind"] == "ext" && item["tab"] == "a"),
+            .any(|(q, item)| q == "restartFacts" && item["tab"] == "a"),
         "{:?}",
         main.asked
     );
