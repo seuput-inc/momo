@@ -251,8 +251,11 @@ pub fn entry_size(path: &Path, meta: &fs::Metadata) -> Result<u64, Fault> {
     Ok(meta.len())
 }
 
-/// Waits of a refused rename (`RETRY_MS` in `atomic-file.ts`): 20 ms doubling, about 5 s in all.
-const RENAME_RETRY_MS: [u64; 8] = [20, 40, 80, 160, 320, 640, 1_280, 2_560];
+/// Shorter waits when main needs the file in the same tick.
+pub(super) const SYNC_RETRY_MS: [u64; 6] = [10, 20, 40, 80, 160, 320];
+
+/// Waits of a refused rename: 20 ms doubling, about 5 s in all.
+pub(super) const RENAME_RETRY_MS: [u64; 8] = [20, 40, 80, 160, 320, 640, 1_280, 2_560];
 
 /// `writeFileAtomic(file, bytes, { mode, dirMode })` of `src/main/atomic-file.ts`: written to a sibling
 /// temp file, then renamed over `file`, so a crash never leaves half a file. Windows refuses that rename (`EPERM`,
@@ -262,15 +265,52 @@ const RENAME_RETRY_MS: [u64; 8] = [20, 40, 80, 160, 320, 640, 1_280, 2_560];
 pub fn write_atomic(
     file: &Path,
     bytes: &[u8],
-    mode: u32,
+    mode: impl Into<Option<u32>>,
     dir_mode: u32,
     scope: &Scope,
 ) -> Result<bool, Fault> {
     live(scope)?;
-    write_atomic_if(file, bytes, Some(mode), dir_mode, &|| !scope.cancelled())
+    write_atomic_if(file, bytes, mode.into(), dir_mode, &|| !scope.cancelled())
 }
 
-fn atomic_temp(file: &Path, mode: Option<u32>) -> Result<(PathBuf, fs::File), Fault> {
+/// A staged sibling belongs to its writer until the rename succeeds. Dropping a pending write removes it.
+pub(super) struct Staged {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.published {
+            #[cfg(windows)]
+            if let Ok(meta) = fs::symlink_metadata(&self.path) {
+                let _ = unlink(&self.path, &meta);
+            }
+            #[cfg(not(windows))]
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Staged {
+    pub(super) fn replace(&mut self, file: &Path) -> io::Result<()> {
+        fs::rename(&self.path, file)?;
+        self.published = true;
+        Ok(())
+    }
+
+    pub(super) fn rename_fault(&self, file: &Path, error: &io::Error) -> Fault {
+        NodeError::with_dest(
+            error,
+            "rename",
+            Some(&self.path.to_string_lossy()),
+            Some(&file.to_string_lossy()),
+        )
+        .fault(crate::fs::error::Codes::None)
+    }
+}
+
+fn atomic_temp(file: &Path, mode: Option<u32>) -> Result<(Staged, fs::File), Fault> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -287,7 +327,15 @@ fn atomic_temp(file: &Path, mode: Option<u32>) -> Result<(PathBuf, fs::File), Fa
             next_temp()
         ));
         match options.open(&temp) {
-            Ok(staged) => return Ok((temp, staged)),
+            Ok(handle) => {
+                return Ok((
+                    Staged {
+                        path: temp,
+                        published: false,
+                    },
+                    handle,
+                ));
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(fault(&error, "open", &temp)),
         }
@@ -314,37 +362,49 @@ pub fn write_atomic_with_retries(
     commit: &dyn Fn() -> bool,
     waits: &[u64],
 ) -> Result<bool, Fault> {
+    let mut staged = stage(file, bytes, mode, dir_mode)?;
+    replace_retrying(&mut staged, file, commit, waits, Staged::replace)
+}
+
+pub(super) fn stage(
+    file: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    dir_mode: u32,
+) -> Result<Staged, Fault> {
     if let Some(dir) = file.parent() {
         make_dirs(dir, dir_mode)?;
     }
-    let (temp, staged) = atomic_temp(file, mode)?;
-    let written = (|| {
-        let mut staged = staged;
-        staged
-            .write_all(bytes)
-            .map_err(|error| fault(&error, "write", &temp))?;
-        drop(staged);
-        if let Some(mode) = mode {
-            chmod(&temp, mode)?;
-        }
-        replace_retrying(&temp, file, commit, waits, || fs::rename(&temp, file))
-    })();
-    if !matches!(written, Ok(true)) {
-        let _ = fs::remove_file(&temp);
+    let (staged, mut handle) = atomic_temp(file, mode)?;
+    let result = handle.write_all(bytes);
+    drop(handle);
+    result.map_err(|error| fault(&error, "write", &staged.path))?;
+    if let Some(mode) = mode {
+        chmod(&staged.path, mode)?;
     }
-    written
+    Ok(staged)
+}
+
+/// The legacy disk RPCs use the service code `io`. Main's atomic file functions instead expose Node's errno code.
+pub(super) fn write_fault(mut fault: Fault) -> Fault {
+    if fault.code == "io"
+        && let Some((code, _)) = fault.message.split_once(": ")
+    {
+        fault.code = code.to_owned().into();
+    }
+    fault
 }
 
 fn replace_retrying(
-    temp: &Path,
+    staged: &mut Staged,
     file: &Path,
     commit: &dyn Fn() -> bool,
     waits: &[u64],
-    replace: impl Fn() -> io::Result<()>,
+    replace: impl Fn(&mut Staged, &Path) -> io::Result<()>,
 ) -> Result<bool, Fault> {
     let mut waits = waits.iter();
     while commit() {
-        match replace() {
+        match replace(staged, file) {
             Ok(()) => return Ok(true),
             Err(error) => {
                 if rename_blocked(&error)
@@ -353,13 +413,7 @@ fn replace_retrying(
                     std::thread::sleep(Duration::from_millis(*wait));
                     continue;
                 }
-                return Err(NodeError::with_dest(
-                    &error,
-                    "rename",
-                    Some(&temp.to_string_lossy()),
-                    Some(&file.to_string_lossy()),
-                )
-                .fault(crate::fs::error::Codes::None));
+                return Err(staged.rename_fault(file, &error));
             }
         }
     }
@@ -389,29 +443,27 @@ pub fn write_durable(
     file: &Path,
     write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
 ) -> Result<(), Fault> {
-    let (temp, staged) = atomic_temp(file, Some(0o600))?;
-    let result = (|| {
-        let mut writer = io::BufWriter::with_capacity(256 * 1024, staged);
-        write(&mut writer)
-            .and_then(|()| writer.flush())
-            .and_then(|()| writer.get_ref().sync_all())
-            .map_err(|e| fault(&e, "write", &temp))?;
-        drop(writer);
-        #[cfg(windows)]
-        let replace = || crate::sys::replace_durable(&temp, file);
-        #[cfg(not(windows))]
-        let replace = || fs::rename(&temp, file);
-        replace_retrying(&temp, file, &|| true, &RENAME_RETRY_MS, replace)?;
-        #[cfg(unix)]
-        if let Some(dir) = file.parent() {
-            sync_dir(dir).map_err(|e| fault(&e, "fsync", dir))?;
-        }
+    let (mut staged, handle) = atomic_temp(file, Some(0o600))?;
+    let mut writer = io::BufWriter::with_capacity(256 * 1024, handle);
+    write(&mut writer)
+        .and_then(|()| writer.flush())
+        .and_then(|()| writer.get_ref().sync_all())
+        .map_err(|e| fault(&e, "write", &staged.path))?;
+    drop(writer);
+    #[cfg(windows)]
+    let replace = |staged: &mut Staged, file: &Path| {
+        crate::sys::replace_durable(&staged.path, file)?;
+        staged.published = true;
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+    };
+    #[cfg(not(windows))]
+    let replace = Staged::replace;
+    replace_retrying(&mut staged, file, &|| true, &RENAME_RETRY_MS, replace)?;
+    #[cfg(unix)]
+    if let Some(dir) = file.parent() {
+        sync_dir(dir).map_err(|e| fault(&e, "fsync", dir))?;
     }
-    result
+    Ok(())
 }
 
 fn next_temp() -> u64 {
@@ -421,7 +473,7 @@ fn next_temp() -> u64 {
 }
 
 /// `isRenameBlocked`: a held target refuses the rename on Windows only; elsewhere a refusal is real.
-fn rename_blocked(error: &io::Error) -> bool {
+pub(super) fn rename_blocked(error: &io::Error) -> bool {
     cfg!(windows)
         && matches!(
             crate::fs::error::uv_code(error),
@@ -441,13 +493,29 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn dropping_a_stage_removes_its_temp_and_preserves_the_last_published_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state");
+        stage(&file, b"saved", Some(0o600), 0o700)
+            .unwrap()
+            .replace(&file)
+            .unwrap();
+        drop(stage(&file, b"pending", Some(0o400), 0o700).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"saved");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn atomic_temp_is_private_before_any_bytes_are_written() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp("private-stage");
-        let (path, staged) = atomic_temp(&dir.join("kept.json"), Some(0o600)).unwrap();
-        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        let (temp, staged) = atomic_temp(&dir.join("kept.json"), Some(0o600)).unwrap();
+        assert_eq!(
+            fs::metadata(&temp.path).unwrap().permissions().mode() & 0o077,
+            0
+        );
         drop(staged);
         fs::remove_dir_all(dir).unwrap();
     }

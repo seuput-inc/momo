@@ -10,6 +10,9 @@ use crate::git::parse::js_number;
 use crate::server::Fault;
 use serde_json::Value;
 
+pub(crate) use metadata::semver as is_release_version;
+pub(crate) const WINDOWS_SETUP: &str = "momo-windows-setup.exe";
+
 const METADATA_ERROR: &str = "ERR_MOMO_UPDATE_METADATA";
 const PLATFORM_ERROR: &str = "ERR_MOMO_UPDATE_PLATFORM";
 const LOOKUP_ERROR: &str = "ERR_MOMO_RELEASE_LOOKUP";

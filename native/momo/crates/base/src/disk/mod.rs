@@ -12,6 +12,7 @@
 mod cache;
 mod cache_policy;
 mod cleanup;
+pub mod deferred;
 use crate::relock::Relock;
 pub use cleanup::holds as cleanup_holds;
 mod facts;
@@ -129,9 +130,38 @@ struct CheckoutParams {
     record: saved::Checkout,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AtomicWrite {
+    file: std::path::PathBuf,
+    mode: Option<u32>,
+    dir_mode: Option<u32>,
+}
+
 pub fn register(registry: &mut Registry) {
     run_state::register(registry);
     saves::register(registry);
+    handle!(registry, "disk.writeAtomic", |call| async move {
+        let write: AtomicWrite = call.params()?;
+        let bytes = call
+            .bin
+            .ok_or_else(|| Fault::invalid_params("missing file contents"))?;
+        let written = blocking(move || {
+            tree::write_atomic(
+                &write.file,
+                &bytes,
+                write.mode,
+                write.dir_mode.unwrap_or(0o777),
+                &call.scope,
+            )
+        })
+        .await?
+        .map_err(tree::write_fault)?;
+        if !written {
+            return Err(Fault::cancelled());
+        }
+        Reply::json(&())
+    });
     registry.add("disk.usage", |call| Box::pin(usage::handle(call)));
     registry.add("disk.spaceScan", |call| Box::pin(space::scan(call)));
     registry.add("disk.cleanupScan", |call| Box::pin(cleanup::handle(call)));

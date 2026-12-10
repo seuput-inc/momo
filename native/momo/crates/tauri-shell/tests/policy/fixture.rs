@@ -1,5 +1,7 @@
 #[path = "../../../shell/src/facts/app_icon.rs"]
 mod app_icon;
+#[path = "../../../shell/src/migrate/safe_storage/cipher.rs"]
+mod cipher;
 mod clipboard;
 #[path = "../../src/diagnostic_bundle_name.rs"]
 mod diagnostic_bundle_name;
@@ -33,6 +35,10 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(code) = cipher::cli(&args) {
+        std::process::exit(code);
+    }
     let mut out = io::stdout().lock();
     let mut captured = None;
     let mut launch = None;
