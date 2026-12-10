@@ -85,14 +85,19 @@ impl Driver {
             .expect("the core sent nothing for 120 s")
     }
 
-    /// The next frame, none when there is none in `wait`.
+    /// The next frame, none when there is none in `wait`; the disk-full list every main connection hears is skipped.
     pub async fn try_next(&mut self, wait: Duration) -> Option<Value> {
-        let mut line = String::new();
-        let read = tokio::time::timeout(wait, self.lines.read_line(&mut line))
-            .await
-            .ok()?;
-        read.unwrap();
-        Some(serde_json::from_str(&line).unwrap())
+        loop {
+            let mut line = String::new();
+            let read = tokio::time::timeout(wait, self.lines.read_line(&mut line))
+                .await
+                .ok()?;
+            read.unwrap();
+            let frame = serde_json::from_str(&line).unwrap();
+            if !momo_base::disk::full::is_state(&frame) {
+                return Some(frame);
+            }
+        }
     }
 
     async fn send_frame(&mut self, frame: Value) {

@@ -186,6 +186,15 @@ mod tests {
     /// Set for the stand-in of a session's omp (`a_sessions_omp`).
     const STAND_IN: &str = "MOMO_TEST_LEFTOVERS_STAND_IN";
 
+    /// The pid a stand-in names (`program <pid>`). Run one test at a time (`RUST_TEST_THREADS=1`), libtest writes
+    /// `test <name> ... ` before the test body runs, so the name may follow it on the same line.
+    fn named_program(out: impl std::io::Read) -> Option<u32> {
+        std::io::BufReader::new(out)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.split_once("program ")?.1.trim().parse().ok())
+    }
+
     /// A session as Momo starts one: its omp (here this test binary, tagged, leading a process group of its own as
     /// `sys::own_group` starts a tab's omp) and a long system program the omp started (`sleep`, `ping` on Windows),
     /// which inherits the tag. On macOS 27 the kernel hides the environment of Apple's own programs (`/bin/sleep`),
@@ -222,11 +231,7 @@ mod tests {
                 command.creation_flags(0x0800_0000);
             }
             let mut omp = command.spawn().unwrap();
-            let out = std::io::BufReader::new(omp.stdout.take().unwrap());
-            let program = out
-                .lines()
-                .map_while(Result::ok)
-                .find_map(|line| line.strip_prefix("program ")?.trim().parse().ok())
+            let program = named_program(omp.stdout.take().unwrap())
                 .expect("the stand-in names the program it started");
             Session { omp, program }
         }
@@ -365,11 +370,7 @@ mod tests {
         // One scan sees the tagged leader, as the core's scans of a live session do.
         wait_tagged(ENV_DETACHED, &[(leader.id(), TAG)]).await;
         std::io::Write::write_all(leader.stdin.as_mut().unwrap(), b"go\n").unwrap();
-        let out = std::io::BufReader::new(leader.stdout.take().unwrap());
-        let program: u32 = out
-            .lines()
-            .map_while(Result::ok)
-            .find_map(|line| line.strip_prefix("program ")?.trim().parse().ok())
+        let program = named_program(leader.stdout.take().unwrap())
             .expect("the child names the program it started");
         let _ = leader.wait();
         struct Reap(u32);
