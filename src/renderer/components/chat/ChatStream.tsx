@@ -84,6 +84,7 @@ import { TODO_STATUS_LABEL_KEY, TodoStatusIcon } from "./dock/TodoStatusIcon";
 import { ExecutionGroup } from "./ExecutionGroup";
 import { createStageCall, StageCallContext, useStageCall, WorkCardPending } from "./LiveStepPeek";
 import { drawsMessageActions, MessageBubble } from "./MessageBubble";
+import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
 import { installPaneKeys } from "./pane-keys";
 import { ReasoningRow } from "./reasoning/ReasoningRow";
 import { StreamingText } from "./StreamingText";
@@ -359,6 +360,15 @@ function SessionTranscript() {
 	const currentWorkRow = liveTail
 		? tailRowIndex
 		: rows.findLastIndex(row => row.kind === "process" || row.kind === "streaming");
+	// A session's mail and the run it woke share one row (#294): the work card right under a mail draws inside it.
+	const mailFolds = useMemo(
+		() => mailWorkFolds(rows, transcriptDetail === "compact", !liveTail),
+		[rows, transcriptDetail, liveTail],
+	);
+	const foldedWork = useMemo(
+		() => new Set([...mailFolds.values()].filter(index => rows[index]?.kind === "process")),
+		[mailFolds, rows],
+	);
 
 	const parentRef = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
@@ -548,6 +558,8 @@ function SessionTranscript() {
 	estimatesRef.current ??= new FrozenEstimates();
 	const estimate = (index: number) => {
 		const row = rows[index];
+		// A work card drawn inside the mail above it takes no room of its own.
+		if (foldedWork.has(index)) return 0;
 		const guess = () => estimateRowSize(row, columnRef.current, key => rowSizesRef.current.mean(key));
 		const key = rowKeys[index];
 		return key === undefined ? guess() : (estimatesRef.current?.get(key, guess) ?? guess());
@@ -591,8 +603,10 @@ function SessionTranscript() {
 		measureElement: (element, entry, instance) => {
 			if (entry) {
 				const size = Math.ceil(entry.borderBoxSize[0]?.blockSize ?? element.getBoundingClientRect().height);
-				const row = rows[instance.indexFromElement(element)];
-				if (row && columnRef.current !== null) rowSizesRef.current.add(rowSizeKey(row), size);
+				const index = instance.indexFromElement(element);
+				const row = rows[index];
+				if (row && columnRef.current !== null && !foldedWork.has(index))
+					rowSizesRef.current.add(rowSizeKey(row), size);
 				return size;
 			}
 			const size = instance.measurementsCache[instance.indexFromElement(element)]?.size;
@@ -1220,6 +1234,61 @@ function SessionTranscript() {
 		return () => window.removeEventListener(REVEAL_STEP_EVENT, onReveal);
 	}, [tabId, updateProcessExpanded, jumpToConversation]);
 
+	// The work folded into the mail row at `index` (`mailFolds`): its card, drawn inside the opened mail, and its state.
+	const mailWorkOf = (index: number): MailWork | null => {
+		const workIndex = mailFolds.get(index);
+		const work = workIndex === undefined ? undefined : rows[workIndex];
+		const workKey = workIndex === undefined ? undefined : rowKeys[workIndex];
+		if (workIndex === undefined || !work || workKey === undefined) return null;
+		if (work.kind === "streaming")
+			return {
+				card: (
+					<ProcessGroup
+						embedded
+						expanded={expandedProcessKeys.has(workKey)}
+						live
+						onExpandedChange={updateProcessExpanded}
+						reveal={stepReveal?.rowKey === workKey ? stepReveal : null}
+						row={STREAMING_WORK_ROW}
+						rowKey={workKey}
+					/>
+				),
+				live: true,
+				tools: 0,
+				failed: 0,
+				reveal: stepReveal?.rowKey === workKey,
+			};
+		if (work.kind !== "process") return null;
+		const live = workIndex === tailRowIndex;
+		return {
+			card: (
+				<ProcessGroup
+					embedded
+					expanded={expandedProcessKeys.has(workKey)}
+					live={live}
+					onExpandedChange={updateProcessExpanded}
+					reveal={stepReveal?.rowKey === workKey ? stepReveal : null}
+					row={work}
+					rowKey={workKey}
+					superseded={workIndex < currentWorkRow}
+					turn={turnOfRow.get(work)?.turn}
+					endsTurn={turnOfRow.get(work)?.last ?? true}
+					turnGoal={goalOfRow.get(work)}
+				/>
+			),
+			live,
+			tools: work.toolCallIds.length,
+			failed: work.failedEvents,
+			reveal: stepReveal?.rowKey === workKey,
+		};
+	};
+	// A folded run's bot cards stay in the chat, under its mail row, as they do under a work card of its own.
+	const mailBotCards = (index: number) => {
+		const workIndex = mailFolds.get(index);
+		const work = workIndex === undefined ? undefined : rows[workIndex];
+		return work?.kind === "process" && work.messages.length > 0 ? <RunBotCards messages={work.messages} /> : null;
+	};
+
 	// Messages hydrate via hydrateSession (use-rpc-events) on sidecar ready —
 	// no separate fetch here (that would double-download the transcript).
 
@@ -1362,19 +1431,26 @@ function SessionTranscript() {
 											)}
 											{row.kind === "message" ? (
 												<>
-													<MessageBubble
-														clockRepeats={repeatedClocks.has(row)}
-														actionsFollowed={item.index < rows.length - 1}
-														latestResponse={row === latestResponse}
-														message={row.message}
-														reaction={row.reaction}
-														runningIndicator="dot"
-														turnUsage={turnUsage.get(row)}
-													/>
+													<MailWorkProvider value={mailWorkOf(item.index)}>
+														<MessageBubble
+															clockRepeats={repeatedClocks.has(row)}
+															actionsFollowed={item.index < rows.length - 1}
+															latestResponse={row === latestResponse}
+															message={row.message}
+															reaction={row.reaction}
+															runningIndicator="dot"
+															turnUsage={turnUsage.get(row)}
+														/>
+													</MailWorkProvider>
+													{mailBotCards(item.index)}
 													{row.repeats && <FoldedReminders repeats={row.repeats} />}
 												</>
 											) : row.kind === "readGroup" ? (
 												<ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
+											) : foldedWork.has(item.index) ? null : row.kind === "streaming" &&
+												mailFolds.get(item.index - 1) === item.index ? (
+												// The run's first step draws inside the mail above; only its words stream here.
+												<StreamingRows />
 											) : row.kind === "process" ? (
 												<ProcessGroup
 													expanded={expandedProcessKeys.has(rowKey)}
@@ -1538,6 +1614,7 @@ function StreamingReply() {
  */
 export const ProcessGroup = memo(function ProcessGroup({
 	answerFirst = false,
+	embedded = false,
 	expanded,
 	live = false,
 	onExpandedChange,
@@ -1552,6 +1629,8 @@ export const ProcessGroup = memo(function ProcessGroup({
 }: {
 	/** The in-flight reply answers a steer (`endsOnSteer`): its text streams above its card, where it finalizes. */
 	answerFirst?: boolean;
+	/** Drawn inside the mail row that woke the run (`mail-work.ts`): no turn frame, its bot cards go under the mail. */
+	embedded?: boolean;
 	expanded: boolean;
 	/**
 	 * The running turn's latest work row: it keeps the spinner between steps
@@ -1592,7 +1671,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 		<>
 			{streaming && answerFirst && hasText ? <StreamingReply /> : null}
 			{hasWork ? (
-				<div className={WORK_TURN_CLASS}>
+				<div className={embedded ? "omp-process-turn omp-mail-work" : WORK_TURN_CLASS}>
 					<StageCallContext.Provider value={stageCall}>
 						<BotCardsInRun.Provider value>
 							<ExecutionGroup
@@ -1628,7 +1707,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 					</StageCallContext.Provider>
 				</div>
 			) : null}
-			{row.messages.length > 0 ? <RunBotCards messages={row.messages} /> : null}
+			{!embedded && row.messages.length > 0 ? <RunBotCards messages={row.messages} /> : null}
 			{streaming && !answerFirst && hasText ? <StreamingReply /> : null}
 		</>
 	);
