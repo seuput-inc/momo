@@ -89,6 +89,9 @@ describe("a bot chat's prompt section", () => {
 		expect(text).toContain(
 			"Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
 		);
+		expect(text).toContain(
+			"put each recipient's draft in its own plain ```text code block with no Markdown formatting",
+		);
 	});
 
 	it("matches the Rust sidecar/bot_rules_cases.json fixture byte for byte", () => {
