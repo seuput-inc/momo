@@ -824,7 +824,7 @@ export type RuntimeErrorSource =
 	| "goal-time-limit"
 	/**
 	 * A model call that waited long for its first output, or ended aborted or errored with none (the bridge's
-	 * turn-stages.ts through src/main/turn-stages-log.ts): `message` says where the wait went, `details` is each stage's
+	 * turn-stages.ts through src/main/sidecar-factory.ts): `message` says where the wait went, `details` is each stage's
 	 * ms since the prompt (`at.<stage>`), the last stage reached and whether a provider request was sent.
 	 */
 	| "turn-stages"
