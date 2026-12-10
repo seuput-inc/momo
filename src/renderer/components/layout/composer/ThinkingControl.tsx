@@ -1,7 +1,7 @@
 /**
  * Thinking level field for the model picker (its one home: the Run settings popover has none): an
- * explicit choice among every selector the ACTIVE MODEL supports — off, auto, and the model's own
- * effort ladder from get_state — never a blind cycler.
+ * explicit choice among every selector the ACTIVE MODEL supports — auto and the model's own effort ladder from
+ * get_state, never Off (#244) — never a blind cycler.
  *
  * Data comes from the model store (`thinkingConfigured`, `availableThinkingLevels`,
  * hydrated from get_state and thinking_level_changed events); selection goes
@@ -22,7 +22,7 @@ import { useId, useState } from "react";
 import type { RpcThinkingLevelState, ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { effortLabel, modelEffortOptions } from "../../../lib/thinking-label";
+import { effortLabel, heldEffort, modelEffortOptions } from "../../../lib/thinking-label";
 import { type ModelStore, type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -56,8 +56,9 @@ export function ThinkingLevelField() {
 	const picked = usePickedThinkingLevel();
 	const nativeBackend = useModelStore(s => s.nativeBackend);
 	const labelId = useId();
+	const options = modelEffortOptions(available, nativeBackend);
 
-	if (available.length === 0) {
+	if (options.length === 0) {
 		return (
 			<div className="flex flex-col gap-1.5">
 				<span className="text-sc-sm font-medium text-(--sc-text)">{t("input.runSettings.thinking")}</span>
@@ -99,9 +100,8 @@ export function ThinkingLevelField() {
 			});
 	};
 
-	const options = modelEffortOptions(available, nativeBackend);
 	const selected = nativeBackend && available.length < 2 ? picked : current;
-	const held = selected && options.includes(selected) ? selected : null;
+	const held = heldEffort(options, selected) as ThinkingSelector | null;
 	return (
 		<div className="flex flex-col gap-1.5" data-thinking-level>
 			<span data-thinking-label className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
@@ -113,6 +113,7 @@ export function ThinkingLevelField() {
 				fit="equal"
 				onChange={select}
 				optionAttr="data-thinking-option"
+				reselect={held !== null && held !== selected}
 				options={options.map(option => ({ value: option, label: effortLabel(t, option) }))}
 				value={held}
 			/>
