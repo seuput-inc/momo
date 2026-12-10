@@ -61,11 +61,61 @@ impl Cleanup {
     }
 }
 
+/// Resolves the verified native resume handle for `tab` and `path`, falling back to synthesizing one
+/// from `tab.backend` when `tab` belongs to a Provider CLI or Direct API backend whose `native_handle`
+/// was not echoed on the tab snapshot yet.
+pub(in crate::agentctl::service) fn effective_native_handle(
+    tab: &ControlTab,
+    path: &str,
+) -> Option<crate::agent::types::ResumeHandle> {
+    if let Some(handle) = tab.native_handle.as_ref()
+        && handle.backend != crate::agent::BackendId::Omp
+        && handle.native_id == path
+    {
+        return Some(handle.clone());
+    }
+    let backend = tab
+        .backend
+        .filter(|backend| *backend != crate::agent::BackendId::Omp)?;
+    if path.is_empty()
+        || path.ends_with(".jsonl")
+        || path.starts_with("momo-journal:")
+        || path.starts_with("momo-live:")
+    {
+        return None;
+    }
+    let mut handle = crate::agent::types::ResumeHandle::new(backend, path.to_owned());
+    if !tab.cwd.is_empty() {
+        handle.cwd = Some(std::path::PathBuf::from(&tab.cwd));
+    }
+    Some(handle)
+}
+
+/// Converts a tab's `path` to the stored reference accepted by `stored_messages` and catalog deletion:
+/// `momo-journal:<backend>:<journal_id>` for native-journal sessions, else `path` as given.
+pub(in crate::agentctl::service) fn stored_session_ref(
+    tab: &ControlTab,
+    path: &str,
+) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    if path.starts_with("momo-journal:") {
+        return Some(path.to_owned());
+    }
+    if let Some(handle) = effective_native_handle(tab, path)
+        && let Some(id) = handle.journal_id()
+    {
+        return Some(crate::sessions::journal_ref(handle.backend, &id));
+    }
+    Some(path.to_owned())
+}
+
 impl AgentControl {
     /// `#tabRow`: a tab's saved session as a stored row, read on the computer the tab runs on.
     pub fn tab_row(&self, tab: &ControlTab, path: &str) -> StoredSession {
         StoredSession {
-            native_handle: tab.native_handle.clone(),
+            native_handle: effective_native_handle(tab, path),
             id: tab.tab_id.clone(),
             path: path.to_owned(),
             title: tab.title.clone(),
@@ -82,12 +132,16 @@ impl AgentControl {
     /// else its live omp.
     pub async fn transcript(&self, tab: &ControlTab, asleep: bool) -> Vec<AgentMessage> {
         if asleep {
-            let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
+            let Some(path) = tab
+                .session_path
+                .as_deref()
+                .and_then(|path| stored_session_ref(tab, path))
+            else {
                 return Vec::new();
             };
             return self
                 .host
-                .stored_messages(&self.tab_row(tab, path))
+                .stored_messages(&self.tab_row(tab, &path))
                 .await
                 .unwrap_or_default();
         }
@@ -264,7 +318,7 @@ impl AgentControl {
             {
                 continue;
             }
-            let (facts, answer) = self
+            let (facts, answer, restored_landed_clean) = self
                 .auto_close_facts(caller, tab, opener_idle, cleanup.is_some(), down)
                 .await;
             if matches!(cleanup, Some(Cleanup::Throwaway))
@@ -332,10 +386,12 @@ impl AgentControl {
                 } => {
                     // A worker whose landed, clean worktree goes with its tab retires whole: its saved session
                     // goes too once git removed the worktree (`auto_close_tab_closing`). Not a problem verdict: that
-                    // session holds the only trace of the failure. Not a tab a relaunch restored either: only a
-                    // disposable one has its whole saved history read for the person's typing before the relaunch.
+                    // session holds the only trace of the failure. Restored worktree tabs delete their saved session
+                    // only when their full saved history was verified untouched (`restored_landed_clean`).
                     let cleanup = cleanup.filter(|_| delete_session).or_else(|| {
-                        (remove_worktree && facts.result == Verdict::Ok && !tab.restored)
+                        (remove_worktree
+                            && facts.result == Verdict::Ok
+                            && (!tab.restored || restored_landed_clean))
                             .then_some(Cleanup::Landed)
                     });
                     self.auto_close_tab(caller, tab, remove_worktree, cleanup)
@@ -560,7 +616,7 @@ impl AgentControl {
         opener_idle: bool,
         disposable: bool,
         down: bool,
-    ) -> (AutoCloseFacts, String) {
+    ) -> (AutoCloseFacts, String, bool) {
         let asleep = tab.status == TabStatus::Asleep;
         let session = if asleep || down {
             None
@@ -577,17 +633,14 @@ impl AgentControl {
                 None
             };
         // The live transcript page only covers the most recent messages. Before disposing of
-        // a restored session, read the saved history for a prompt the person typed before relaunch.
-        let restored_touched = if disposable && tab.restored {
+        // a restored session (or deleting the saved session of a restored worktree worker whose
+        // landed worktree will be removed), read the saved history for a prompt the person typed
+        // before relaunch.
+        let restored_history_touched = if tab.restored && (disposable || tab.worktree.is_some()) {
             let path = tab
-                .native_handle
-                .as_ref()
-                .and_then(|handle| {
-                    handle
-                        .journal_id()
-                        .map(|id| crate::sessions::journal_ref(handle.backend, &id))
-                })
-                .or_else(|| tab.session_path.clone());
+                .session_path
+                .as_deref()
+                .and_then(|path| stored_session_ref(tab, path));
             match path {
                 Some(path) => self
                     .host
@@ -601,6 +654,9 @@ impl AgentControl {
         } else {
             false
         };
+        let restored_touched = disposable && restored_history_touched;
+        let restored_landed_clean =
+            tab.restored && tab.worktree.is_some() && !restored_history_touched;
         // A turn that ended with no word or call after the message it was handed never took it (its backend ended the
         // turn before the reply, #185): the last answer is an earlier message's, never told as this one's.
         let unreplied = ending.as_ref().is_some_and(|e| !e.replied);
@@ -700,6 +756,7 @@ impl AgentControl {
                 throwaway: disposable,
             },
             answer,
+            restored_landed_clean,
         )
     }
 
@@ -746,13 +803,31 @@ impl AgentControl {
         if held {
             return false;
         }
-        if self
-            .host
-            .delete_stored(&self.tab_row(tab, path), true)
-            .await
-            .is_err()
-        {
-            return false;
+        let primary = self.tab_row(tab, path);
+        if let Err(err) = self.host.delete_stored(&primary, true).await {
+            if err.has_code("session_open_in_tab") || err.has_code("session_running") {
+                return false;
+            }
+            let Some(journal_ref) = stored_session_ref(tab, path)
+                .filter(|r| r.starts_with("momo-journal:") && r != path)
+            else {
+                eprintln!(
+                    "[auto-close] could not delete retired session {path}: {}",
+                    err.message()
+                );
+                return false;
+            };
+            let fallback_row = StoredSession {
+                native_handle: None,
+                ..self.tab_row(tab, &journal_ref)
+            };
+            if let Err(fallback_err) = self.host.delete_stored(&fallback_row, true).await {
+                eprintln!(
+                    "[auto-close] could not delete retired session {path} ({journal_ref}): {}",
+                    fallback_err.message()
+                );
+                return false;
+            }
         }
         self.fates().deleted(
             self.fated(tab, caller.saved_identity()),

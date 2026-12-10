@@ -12,6 +12,7 @@
 
 mod activity;
 mod catalog;
+pub(crate) use catalog::delete_journal_id_with_aliases;
 pub use catalog::journal_ref;
 pub mod deleted;
 mod enrich;
