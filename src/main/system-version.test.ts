@@ -20,8 +20,8 @@ describe("systemVersion", () => {
 });
 
 describe("shellEngine", () => {
-	it("names the shell and CEF, with ? for what the shell did not report", () => {
-		expect(shellEngine({ shell: "0.1.0", cef: "156.0.26" })).toBe("momo-shell 0.1.0, CEF 156.0.26");
-		expect(shellEngine({})).toBe("momo-shell ?, CEF ?");
+	it("names the shell, with ? when the shell did not report its version", () => {
+		expect(shellEngine({ shell: "0.1.0" })).toBe("momo-shell 0.1.0");
+		expect(shellEngine({})).toBe("momo-shell ?");
 	});
 });
