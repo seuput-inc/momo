@@ -2555,6 +2555,8 @@ export interface ResourceProcess {
 /** One live session of a workspace read: its processes' total, the largest of them, and its last readings. */
 export interface ResourceSession {
 	rootOnly?: boolean;
+	/** Its tab runs no turn now (`SidecarPool.memoryTabs`): only then can its agent be given back. */
+	quiet?: boolean;
 	cpuPercent?: number | null;
 	backend?: IpcAgentBackendId | null;
 	botId?: string | null;
@@ -2616,8 +2618,13 @@ export interface ResourcePty {
 export interface ResourceUsage {
 	/** This computer's physical RAM; null when the OS reading failed. */
 	systemBytes: number | null;
-	/** What the OS can still hand out without paging (the summary bar's free part); null when unknown. */
+	/**
+	 * The machine's memory not in use (the summary bar's free part): its total less what its own monitor counts in use,
+	 * never more than the total less `totalBytes`. Null when unknown.
+	 */
 	availableBytes?: number | null;
+	/** The machine's logical processors: a `cpuPercent` is of one; absent from an older host. */
+	cpuCores?: number | null;
 	agentBytes: number;
 	terminalBytes: number;
 	ptys: ResourcePty[];
@@ -2680,8 +2687,10 @@ export interface MachineResources {
 	momoBytes: number;
 	/** The computer's physical RAM; null when its OS reading failed. */
 	systemBytes: number | null;
-	/** What its OS can still hand out without paging; null when unknown. */
+	/** Its memory not in use; null when unknown. */
 	availableBytes: number | null;
+	/** Its logical processors; null from an older host. */
+	cpuCores: number | null;
 	/** Its live sessions. */
 	sessions: number;
 	/** The whole reading, when asked with `detail`. */

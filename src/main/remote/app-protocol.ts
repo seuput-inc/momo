@@ -260,10 +260,11 @@ export type TabEventName = (typeof TAB_EVENT_NAMES)[number];
 export const AGENT_REVIEW_EVENT = "agentReview" satisfies TabEventName;
 
 export const TAB_EVENT = "tab.event";
+/** The host's session list changed (a `DeltaEvent` or null from an older host); a device's core passes it on (`devices/notices.rs`). */
 export const SESSIONS_CHANGED_EVENT = "sessions.changed";
 export const DEVICE_ORDER_EXCHANGE = "sidebar.deviceOrder.exchange";
 export const DEVICE_ORDER_CHANGED = "sidebar.deviceOrder.changed";
-/** The host's omp update changed (data: OmpUpdateState); sent to every connected device. */
+/** The host's omp update changed (data: OmpUpdateState); sent to every connected device. A device's core checks it (`devices/notices.rs`). */
 export const OMP_UPDATE_EVENT = "host.ompUpdate.changed";
 /**
  * The sessions waiting on each provider on the host changed (data: `{ counts: { [provider]: number } }`); sent to every
@@ -271,7 +272,10 @@ export const OMP_UPDATE_EVENT = "host.ompUpdate.changed";
  * host never sends it and an older device drops the name. A device's core checks it (`devices/notices.rs`).
  */
 export const MODEL_WAIT_EVENT = "host.modelWait.changed";
-/** The host's scheduled runs changed (data: SchedulesState); sent to every connected device. */
+/**
+ * The host's scheduled runs changed (data: SchedulesState); sent to every connected device. A device's core passes it
+ * on (`devices/notices.rs`) and its main checks it with `SchedulesStateSchema`.
+ */
 export const SCHEDULES_EVENT = "host.schedules.changed";
 /**
  * The host's models.yml was changed by the host itself (a local inference engine came or went; no data); sent to every
@@ -319,11 +323,8 @@ export const PREVIEW_RELAY_EVENT = "host.previewRelay";
 const PreviewRelayRtab = z.string().min(1).max(128);
 export const PreviewRelayOpenParams = z.object({ rtab: PreviewRelayRtab }).strict();
 export const PreviewRelaySendParams = z.object({ rtab: PreviewRelayRtab, data: z.string() }).strict();
-export const PreviewRelayEvent = z.discriminatedUnion("kind", [
-	z.object({ kind: z.literal("message"), rtab: PreviewRelayRtab, data: z.string() }),
-	z.object({ kind: z.literal("close"), rtab: PreviewRelayRtab }),
-]);
-export type PreviewRelayEvent = z.infer<typeof PreviewRelayEvent>;
+/** Checked on the device's link by the core (`devices/notices.rs`). */
+export type PreviewRelayEvent = { kind: "message"; rtab: string; data: string } | { kind: "close"; rtab: string };
 /**
  * A device's browser came back with a host tab's sign-in callback (`host.signIn.callback` above). The params are strict:
  * the host replays only to the callback its own tab's sign-in named. The reply is the page stock's server answered.
@@ -353,11 +354,8 @@ export const PortTunnelConnectParams = z
 	.strict();
 export const PortTunnelSendParams = z.object({ rtab: PreviewRelayRtab, conn: TunnelConn, data: z.string() }).strict();
 export const PortTunnelCloseParams = z.object({ rtab: PreviewRelayRtab, conn: TunnelConn }).strict();
-export const PortTunnelEvent = z.discriminatedUnion("kind", [
-	z.object({ kind: z.literal("data"), conn: TunnelConn, data: z.string() }),
-	z.object({ kind: z.literal("close"), conn: TunnelConn }),
-]);
-export type PortTunnelEvent = z.infer<typeof PortTunnelEvent>;
+/** Checked on the device's link by the core (`devices/notices.rs`). */
+export type PortTunnelEvent = { kind: "data"; conn: number; data: string } | { kind: "close"; conn: number };
 /**
  * This computer's session summaries changed (data: a `SummaryDelta`), sent to every connected device; `sessions.summaries
  * {}` answers the whole set (a device reads it as its link comes up and whenever a change does not apply on its copy).
@@ -911,7 +909,7 @@ export const HostDesktopStateSchema: z.ZodType<HostDesktopState> = z.object({
 	appearance: z.object({ themeName: z.string().nullable(), language: z.string().nullable() }),
 });
 
-/** `host.ompUpdate.*` reply and `host.ompUpdate.changed` event: the host's own OmpUpdater state. */
+/** `host.ompUpdate.*` reply (the `host.ompUpdate.changed` event is checked by the core's `devices/notices.rs`). */
 export const OmpUpdateStateSchema: z.ZodType<OmpUpdateState> = z.object({
 	enabled: z.boolean(),
 	scheduled: z.boolean(),
@@ -1127,6 +1125,7 @@ const ResourceProcessSchema = z.object({
 const ResourceHistory = z.array(z.number()).catch([]);
 const ResourceSessionSchema = z.object({
 	rootOnly: z.boolean().optional(),
+	quiet: z.boolean().optional(),
 	cpuPercent: z.number().nullable().optional(),
 	// A backend this release does not know draws no mark.
 	backend: z
@@ -1167,6 +1166,7 @@ const ResourceSessionSchema = z.object({
 const ResourceUsageSchema: z.ZodType<ResourceUsage> = z.object({
 	systemBytes: z.number().nullable(),
 	availableBytes: z.number().nullable().optional(),
+	cpuCores: z.number().nullable().optional(),
 	agentBytes: z.number(),
 	terminalBytes: z.number(),
 	ptys: z.array(
@@ -1256,6 +1256,8 @@ export const MachineResourcesSchema: z.ZodType<MachineResources | null> = z
 		momoBytes: z.number(),
 		systemBytes: z.number().nullable(),
 		availableBytes: z.number().nullable(),
+		// An older host names no core count: its CPU reads as one core's.
+		cpuCores: z.number().nullable().catch(null),
 		sessions: z.number().int().nonnegative(),
 		usage: ResourceUsageSchema.optional(),
 	})
