@@ -9,6 +9,7 @@
 //! list stays in memory and is saved when there is room.
 
 pub mod layout;
+pub mod relay;
 
 use momo_base::relock::Relock;
 use std::path::{Path, PathBuf};

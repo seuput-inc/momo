@@ -23,6 +23,7 @@ pub fn kinds() -> &'static [Kind] {
         desktop_slot::KIND,
         preview_memory::KIND,
         crate::browsing::layout::KIND,
+        crate::browsing::relay::KIND,
         crate::visuals::KIND,
         crate::pool::KIND,
         crate::pool::layout::KIND,
