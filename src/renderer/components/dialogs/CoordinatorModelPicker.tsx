@@ -176,8 +176,9 @@ export function CoordinatorModelPicker() {
 
 	return (
 		<ModelPickerModal ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle} onClose={close} open={open}>
-			<div className="h-full min-h-0" data-coordinator-model-picker="true">
+			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
 				<ProviderModelList
+					onClose={close}
 					actions={
 						<>
 							{device && (
