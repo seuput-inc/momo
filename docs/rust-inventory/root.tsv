@@ -513,7 +513,7 @@ src/main/turn-resume-test-rig.ts	tooling	-	TurnResumeWorld drives discrete netwo
 src/main/turn-resume.test.ts	tooling	-	Vitest suite: deriveMarkers.
 src/main/turn-resume.ts	mixed	3	The resume hub owns retry policy; main owns in-flight moves, marker mirrors, listeners, commands and timer delivery. A timer callback cannot run during a synchronous Stop or prompt; a nested hub ask can read pre-Stop facts within that same call. Move the readers with the scheduler (§1.3a,c).
 src/main/turn-stop-log.test.ts	tooling	-	Vitest suite: dispatchedCommand.
-src/main/turn-stop-log.ts	port	1	dispatchedCommand/recordTurnStop log the origin of stop commands without message text.
+src/main/turn-stop-log.ts	port	1	dispatchedCommand/recordTurnStop log the origin of stop commands without message text. remote/host-services.ts, remote/hosted-view.ts, agent-control/host.ts and ipc.ts call it synchronously (STOP_COMMANDS, origin stripping) and remote/host-services.test.ts reads the derived line synchronously; move the who-stopped rule and the write to a logs.turnStop core method together with those callers, leaving STOP_COMMANDS and origin stripping in main.
 src/main/turn-wait-watch.test.ts	tooling	-	Vitest suite: turn wait watch.
 src/main/turn-wait-watch.ts	mixed	3	sessions.journalWait reads the bounded journal tail and extracts pending calls. The watch timestamps synchronous pool activity, retries and resume transitions before its next sweep; main logs those facts with the native evidence.
 src/main/update-auth.test.ts	tooling	-	Vitest suite: a stored update token when the keychain would ask.
