@@ -127,7 +127,7 @@ src/main/formal/tlc-parse.test.ts	exception	Test coverage for TLC output statist
 src/main/formal/toolchain.test.ts	exception	Test coverage for toolchain asset pins and installation.
 src/main/formal/verify-all.test.ts	exception	Test coverage for verification manifest and example handling.
 src/main/github-auth/cli.ts	native-client	Forwards account checks, Git identity, logout, switching and repository star operations to gh.authCheck, gh.authIdentity, gh.authLogout, gh.authSwitch and gh.star.
-src/main/github-auth/ipc.ts	mixed	setup.appleDeveloperDir checks Apple's git stub without opening its install dialog. All 8 github-auth:* channels route directly tauri-shell -> momo-core via H(c) (crates/base/src/gh/auth.rs over gh.authPort); main wires loginEnv (the whole login environment from the core's tools.spawnEnvOver over ownEnv) to the stock PTY with noninteractive GH_BROWSER.
+src/main/github-auth/ipc.ts	mixed	Binds the native GitHub sign-in service to the eight direct GitHub IPC channels. Supplies the stock PTY login environment and checks Apple's git stub without opening its install dialog.
 src/main/github-auth/pty.test.ts	tooling	Exercises login handles through the real core and stock terminal worker with a recording PtySession.
 src/main/github-auth/pty.ts	native-client	Forwards login handle operations to gh.loginPtyCreate/Read/Write/Kill in the creating core generation. The core owns the scrollback cursor and retirement; stock owns the PTY.
 src/main/github-auth/service.test.ts	exception	Exercises signed-out, unavailable and authenticated gh states and login flows against a fake executable.

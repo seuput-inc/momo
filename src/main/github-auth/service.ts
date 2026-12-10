@@ -36,6 +36,7 @@ export class GithubAuthService {
 	readonly #deps: GithubAuthDeps;
 	readonly #terminals = new Map<number, PtyHandle>();
 	readonly #offExit: () => void;
+	#offReady?: () => void;
 	#nextTerminal = 0;
 	#state = EMPTY_GITHUB_AUTH_STATE;
 	#disposed = false;
@@ -91,17 +92,29 @@ export class GithubAuthService {
 		return this.#state;
 	}
 
+	#config() {
+		return {
+			port: this.#port.id,
+			repo: PRODUCT_REPO,
+			install: !!this.#deps.installGh,
+			loginTimeoutMs: this.#deps.loginTimeoutMs,
+		};
+	}
+
+	bindIpc(): void {
+		const bind = () => {
+			void core()
+				.call("gh.authPort", this.#config())
+				.catch(() => {});
+		};
+		this.#offReady ??= core().on("ready", bind);
+		bind();
+	}
+
 	async #call<T = GithubAuthState>(method: string, args: object = {}): Promise<T> {
 		const { result } = await core().call<T>(
 			"gh.authService",
-			{
-				port: this.#port.id,
-				repo: PRODUCT_REPO,
-				install: !!this.#deps.installGh,
-				loginTimeoutMs: this.#deps.loginTimeoutMs,
-				method,
-				args,
-			},
+			{ ...this.#config(), method, args },
 			{ timeoutMs: Infinity },
 		);
 		return result;
@@ -141,6 +154,7 @@ export class GithubAuthService {
 	async dispose(): Promise<void> {
 		if (this.#disposed) return;
 		this.#disposed = true;
+		this.#offReady?.();
 		try {
 			if (core().generation) await this.cancelLogin();
 		} finally {
