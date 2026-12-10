@@ -71,6 +71,8 @@ import {
 	sentTexts,
 	suggestionStateKey,
 	userRegister,
+	WorkInHand,
+	workInHandTexts,
 } from "./next-prompt-core";
 
 /** What the engine needs of the bridge's env (modes/next-prompt.ts hands it the real one). */
@@ -670,10 +672,12 @@ async function generate(trigger: NextPromptTrigger, signal: AbortSignal): Promis
 		}
 		remember(key, keptKey);
 		lastModel = resolved.used;
+		const decisionPending = awaitsDecision(messages, judged);
 		const candidates = cleanCandidates(text, {
 			register,
 			sent: new SentMessages(sent),
-			decisionPending: awaitsDecision(messages, judged),
+			work: new WorkInHand(workInHandTexts(messages, sessionExtras(session), decisionPending), sent),
+			decisionPending,
 			style: sent,
 		});
 		const ms = Math.round(performance.now() - started);
