@@ -195,8 +195,7 @@ impl DeletePlan {
                 .journal_store(),
             id,
         ) {
-            store
-                .delete(id, Some(backend))
+            crate::sessions::delete_journal_id_with_aliases(store, id, backend)
                 .map_err(|e| Fail::Tool(e.to_string()))?;
         }
         Ok(())
