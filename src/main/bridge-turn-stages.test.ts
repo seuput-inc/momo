@@ -11,7 +11,6 @@ import {
 	TurnStageRecorder,
 	wrapStreamFn,
 } from "../../resources/gui-bridge/turn-stages-core";
-import { turnStagesReport } from "./turn-stages-log";
 
 /** The recorder on a hand-set clock, so a six-minute stall takes no time. */
 function world(lateMs = 30_000) {
@@ -582,27 +581,6 @@ describe("TurnStageRecorder: a prompt whose setup ended before its run", () => {
 		expect(keys).toContain("at.agent_end");
 		expect(lastCore).toBeLessThan(firstOptional);
 		expect(keys.length).toBeLessThanOrEqual(TURN_STAGES_MAX_DETAILS);
-	});
-});
-
-describe("turnStagesReport", () => {
-	it("is a turn-stages line with the frame's message and primitive details", () => {
-		expect(
-			turnStagesReport({
-				type: TURN_STAGES_EVENT,
-				message: "m",
-				details: { level: "warn", "at.agent_end": 5, ok: true, nested: { a: 1 } },
-			}),
-		).toEqual({
-			source: "turn-stages",
-			message: "m",
-			details: { level: "warn", "at.agent_end": 5, ok: true },
-		});
-	});
-
-	it("ignores every other frame", () => {
-		expect(turnStagesReport({ type: "agent_end" })).toBeUndefined();
-		expect(turnStagesReport({ type: TURN_STAGES_EVENT })).toBeUndefined();
 	});
 });
 

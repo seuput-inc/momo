@@ -230,7 +230,7 @@ import { KeepAwakePolicy } from "./remote/keep-awake";
 import { readoptHostTabs } from "./remote/readopt";
 import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
-import { writeRuntimeLog } from "./runtime-log";
+import { runtimeLogContext, runtimeLogPath, writeRuntimeLog } from "./runtime-log";
 import { layoutsToSave } from "./saved-layouts";
 import { ScheduleService, scheduleRunLauncher } from "./schedules";
 import type { SecretBox } from "./secret-files";
@@ -1614,9 +1614,12 @@ const appStartup = app.whenReady().then(async () => {
 	const prefs = prefsStore();
 	// One runtime-log line per stored-session delete, here or asked by a paired device (session-mutations.ts).
 	setSessionDeleteLog((outcome, details) => writeRuntimeLog({ source: "session-delete", message: outcome, details }));
-	// One runtime-log line per Stop that reaches an omp, naming who asked (turn-stop-log.ts).
+	// One runtime-log line per Stop that reaches an omp; the core decides who asked and writes it (turn-stop-log.ts).
 	setTurnStopLog({
-		write: details => writeRuntimeLog({ source: "turn-stop", message: String(details.by), details }),
+		write: stop =>
+			void core()
+				.call("logs.turnStop", { file: runtimeLogPath(), context: runtimeLogContext(), stop })
+				.catch(() => {}),
 		sessionOf: tab =>
 			sidecarPool.sessionFileOf(tab) ?? hostServices.resumeFacts().find(fact => fact.tabId === tab)?.sessionFile,
 	});

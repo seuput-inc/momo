@@ -378,7 +378,7 @@ src/main/retired-prefs.test.ts	tooling	-	Vitest suite: the prefs migration of cr
 src/main/rpc-client.ts	mixed	3	SidecarManager owns one RpcClient per spawn. It assigns the ID and selects a local handler before yielding, refuses stock sends on retire, and cancels the actual handler on timeout. The core lane already transports and correlates stock requests. A retired client refuses a turn before dispatch.
 src/main/runtime-log-core.test.ts	tooling	-	Vitest suite: runtime crash log.
 src/main/runtime-log-core.ts	mixed	1	Tauri owns runtime:log-tail and the bounded previous-run read. logs/runtime.rs writes native reports. Main still normalizes, folds and appends its own synchronous crash reports, including while the core is unavailable.
-src/main/runtime-log.ts	port	2	runtimeLogPath resolves the app userData log location and writeRuntimeLog attaches caller context before passing the report to the TS log writer.
+src/main/runtime-log.ts	port	2	runtimeLogPath resolves the app userData log location and writeRuntimeLog attaches caller context before passing the report to the TS log writer; runtimeLogContext gives the same context to the core's logs.turnStop.
 src/main/save-copy.test.ts	tooling	-	Vitest suite: fileNameOf.
 src/main/save-copy.ts	mixed	3	fs.saveCopy copies local files after the destination dialog. Remote downloads still hold one exclusive temporary file across the peer's readRange callbacks; move the writer with that peer transport.
 src/main/saved-layouts.test.ts	tooling	-	Vitest suite: layoutsToSave.
@@ -509,9 +509,8 @@ src/main/turn-resume-limit.test.ts	tooling	-	Vitest suite: a turn stock gave up 
 src/main/turn-resume-test-rig.ts	tooling	-	TurnResumeWorld drives discrete network, tab, retry and move events against formal resume invariants.
 src/main/turn-resume.test.ts	tooling	-	Vitest suite: deriveMarkers.
 src/main/turn-resume.ts	mixed	3	The resume hub owns retry policy; main owns in-flight moves, marker mirrors, listeners, commands and timer delivery. A timer callback cannot run during a synchronous Stop or prompt; a nested hub ask can read pre-Stop facts within that same call. Move the readers with the scheduler (§1.3a,c).
-src/main/turn-stages-log.ts	port	1	turnStagesReport validates a bridge turn_stages frame and builds a runtime-log record.
-src/main/turn-stop-log.test.ts	tooling	-	Vitest suite: dispatchedCommand.
-src/main/turn-stop-log.ts	port	1	dispatchedCommand/recordTurnStop log the origin of stop commands without message text.
+src/main/turn-stop-log.test.ts	tooling	-	Vitest suite: what dispatchedCommand and recordTurnStop hand the core, and the origin taken off before omp.
+src/main/turn-stop-log.ts	native-client	1	logs.turnStop (crates/services/src/logs/turn_stop.rs) decides who asked a Stop from the dispatcher's site and the command's origin, keeps the session file's name and writes the turn-stop line. Main keeps STOP_COMMANDS and the origin stripping its synchronous dispatchers need, and hands over the session it looks up by tab.
 src/main/turn-wait-watch.test.ts	tooling	-	Vitest suite: turn wait watch.
 src/main/turn-wait-watch.ts	mixed	3	sessions.journalWait reads the bounded journal tail and extracts pending calls. The watch timestamps synchronous pool activity, retries and resume transitions before its next sweep; main logs those facts with the native evidence.
 src/main/update-auth.test.ts	tooling	-	Vitest suite: a stored update token when the keychain would ask.
