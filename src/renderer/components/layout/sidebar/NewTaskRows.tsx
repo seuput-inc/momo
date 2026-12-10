@@ -1,6 +1,7 @@
 /**
- * The rows of new tasks being made (`stores/new-tasks.ts`): in the sidebar group of the project they are cut from, or
- * at the top of the list when no group shows that project yet; a task on a paired computer in that computer's section.
+ * The rows of new tasks being made (`stores/new-tasks.ts`): at the bottom of the sidebar group of the project they are
+ * cut from, below its rows, as the session they make lands there (#257), or at the top of the list when no group shows
+ * that project yet; a task on a paired computer in that computer's section.
  * A running task says the step it is on and how long the task has taken; a failed one says why, with Retry and Close.
  * Orca FB17 (`rows/PendingWorktreeRow.tsx:40-113`, MIT).
  */

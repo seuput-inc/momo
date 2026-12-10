@@ -118,7 +118,7 @@ export function questionRows(
 						sameSessionPath(b.folder, session.cwd, pathOptions)),
 			);
 		const title = sameSessionPath(bot?.home, session.sessionPath, pathOptions)
-			? t("bots.chats.home")
+			? t("bots.chats.homeOf", { name: bot?.name ?? "" })
 			: session.title || session.autoTitle || t("sidebar.untitled");
 		const project = worktreeFolderSlug(session.cwd);
 		function add(

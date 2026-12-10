@@ -74,7 +74,33 @@ fn layout_handles(profile: &Path, bot: &BotRecord) -> Vec<ResumeHandle> {
         .collect()
 }
 
+/// How agents' lists name a bot's Home: after its bot, whatever the chat's first title was,
+/// following a rename (the owner's request, #251).
+pub fn home_chat_title(bot: &str) -> String {
+    format!("{bot} home chat")
+}
+
 impl AgentControl {
+    /// This computer's open Homes read as their bot's home chat in every tool's view of the tabs.
+    pub fn title_bot_homes(&self, tabs: &mut [crate::agentctl::service::types::ControlTab]) {
+        let bots = self.bots();
+        for tab in tabs
+            .iter_mut()
+            .filter(|tab| tab.device.as_deref().is_none_or(str::is_empty) && !tab.hidden)
+        {
+            let Some(path) = tab.session_path.as_deref() else {
+                continue;
+            };
+            if let Some(bot) = bots
+                .all()
+                .iter()
+                .find(|bot| bot.home.as_deref() == Some(path))
+            {
+                tab.title = home_chat_title(&bot.name);
+            }
+        }
+    }
+
     /// A history or notification click names a specific native chat, including a former Home.
     pub fn saved_native_bot_chat(&self, id: &str, session: &str) -> R<Value> {
         let bots = self.bots();
@@ -95,6 +121,66 @@ impl AgentControl {
             .or_else(|| stored_native(bots.profile()?, bot, session))
             .ok_or_else(|| Fail::Tool("Bot conversation unavailable".into()))?;
         Ok(reply(bot, session, Some(&handle)))
+    }
+
+    /// The owner's Set as home chat: one of the bot's own chats becomes its Home, and the
+    /// chat that was Home stays listed among its chats.
+    pub async fn set_home_chat(&self, id: &str, path: &str) -> R<()> {
+        let _lifecycle = self.bot_moves.read().await;
+        let gate = self
+            .bots()
+            .home_gate(id)
+            .ok_or_else(|| Fail::Tool("Bot unavailable".into()))?;
+        let _home = gate.lock().await;
+        let bot = self
+            .bots()
+            .find(id)
+            .filter(|b| b.id == id && b.moving.is_none())
+            .cloned()
+            .ok_or_else(|| Fail::Tool("Bot unavailable".into()))?;
+        if bot.home.as_deref() == Some(path) {
+            return Ok(());
+        }
+        if !bot.has_session(path) && !bot.chat_pins.iter().any(|pin| pin.path == path) {
+            return fail("That chat is not one of this bot's chats.");
+        }
+        {
+            let state = self.host.state();
+            if state.deleted_at_path(path, None).is_some()
+                || crate::sessions::deleted::has(path, None)
+            {
+                return fail("This bot conversation was deleted.");
+            }
+        }
+        let handle = if Path::new(path).is_absolute() {
+            None
+        } else {
+            let profile = self
+                .bots()
+                .profile()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| Fail::Tool("Missing bot registry".into()))?;
+            Some(
+                stored_native(&profile, &bot, path)
+                    .ok_or_else(|| Fail::Tool("Bot conversation unavailable".into()))?,
+            )
+        };
+        self.bots()
+            .change_peer(id, |b| {
+                if let Some(old) = b.home.clone()
+                    && !b.sessions.contains(&old)
+                {
+                    b.sessions.push(old);
+                }
+                b.home = Some(path.to_owned());
+                b.home_handle = handle;
+                if !b.sessions.iter().any(|known| known == path) {
+                    b.sessions.push(path.to_owned());
+                }
+            })
+            .map_err(Fail::Tool)?;
+        self.bots_changed();
+        Ok(())
     }
 
     pub async fn open_home_chat(&self, id: &str, rotate: bool) -> R<Value> {
@@ -342,7 +428,27 @@ impl AgentControl {
                 }
             }
         };
-        if bot.home.as_ref() != Some(&path) || bot.home_handle != handle {
+        // New chat adds a chat beside a live Home and never takes its place; only a bot without
+        // one (first run, its Home deleted) gets the new chat as its Home.
+        let state = self.host.state();
+        let live_home = bot.home.as_ref().is_some_and(|home| {
+            state.deleted_at_path(home, None).is_none()
+                && !crate::sessions::deleted::has(home, None)
+        });
+        drop(state);
+        if rotate && live_home {
+            self.bots()
+                .change_peer(id, |b| {
+                    if !b.sessions.contains(&path) {
+                        b.sessions.push(path.clone());
+                    }
+                    if let Some(pin) = pin {
+                        b.chat_pins.push(pin);
+                    }
+                })
+                .map_err(Fail::Tool)?;
+            self.bots_changed();
+        } else if bot.home.as_ref() != Some(&path) || bot.home_handle != handle {
             self.bots()
                 .change_peer(id, |b| {
                     b.home = Some(path.clone());

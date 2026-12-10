@@ -52,6 +52,7 @@ import { useClosedChildrenStore } from "../../../stores/closed-children";
 import { useComposerStore } from "../../../stores/composer";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { useMessagesStore } from "../../../stores/messages";
+import { useNewTasksStore } from "../../../stores/new-tasks";
 import { useProjectOrigins } from "../../../stores/project-origins";
 import { useQueueStore } from "../../../stores/queue";
 import { useRemoteStateSync, useRemoteStore } from "../../../stores/remote";
@@ -1057,6 +1058,44 @@ describe("Sidebar menus and pinned ordering", () => {
 			.filter(text => text.includes("Session /work/alpha/"));
 		expect(rows[0]).toContain("Session /work/alpha/two");
 		expect(rows[1]).toContain("Session /work/alpha/one");
+	});
+
+	it("draws a task being made below its project's sessions, where its session will land (#257)", async () => {
+		installMockOmp([
+			session("/work/alpha/one.jsonl", "/work/alpha", { created: "2026-01-01T00:00:00Z" }),
+			session("/work/alpha/two.jsonl", "/work/alpha", { created: "2026-01-02T00:00:00Z" }),
+		]);
+		seedStores();
+		useNewTasksStore.setState({
+			tasks: {
+				fresh: {
+					id: "fresh",
+					request: {
+						baseCwd: "/work/alpha",
+						worktree: true,
+						name: "fresh",
+						baseRef: "HEAD",
+						prompt: "",
+						files: [],
+					},
+					steps: [{ id: "create", state: "running" }],
+					status: "running",
+					name: "fresh",
+					startedAt: Date.now(),
+				},
+			},
+		});
+		onTestFinished(() => useNewTasksStore.getState().reset());
+		await mount(<Sidebar />);
+		const group = container.querySelector('[data-session-group="/work/alpha"]');
+		const rows = [...(group?.querySelectorAll(".omp-sidebar-session-row, [data-new-task]") ?? [])].map(element =>
+			element.getAttribute("data-new-task") !== null ? "task" : (element.textContent ?? ""),
+		);
+		// The stored rows oldest first, the open tab's live row after them, the task being made last.
+		expect(rows).toHaveLength(4);
+		expect(rows[0]).toContain("Session /work/alpha/one");
+		expect(rows[1]).toContain("Session /work/alpha/two");
+		expect(rows[3]).toBe("task");
 	});
 
 	it("keeps one header line, its search, the list's options and the project folder button, with chats after the projects in one list", async () => {
@@ -4694,7 +4733,9 @@ describe("Sidebar device sections", () => {
 				if (paired) await act(() => vi.dynamicImportSettled());
 				const rows = container.querySelector('[data-bot-chats="ada"]')!;
 				expect(rows.querySelectorAll('[data-bot-chat="home"]')).toHaveLength(1);
-				expect(rows.querySelector("[data-list-row-title]")?.textContent).toBe(translate("bots.chats.home"));
+				expect(rows.querySelector("[data-list-row-title]")?.textContent).toBe(
+					translate("bots.chats.homeOf", { name: "Ada" }),
+				);
 				expect(rows.textContent).toContain("Ada drifted chat");
 				const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("home");
 				try {
