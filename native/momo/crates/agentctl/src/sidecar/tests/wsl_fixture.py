@@ -40,7 +40,7 @@ if op == 'run':
             if mode in ['ok-slow-reject', 'ok-slow-success']:
                 import time
                 Path('guest-read-r13').touch()
-                for _ in range(300):
+                for _ in range(6000):  # the test always writes it; the cap only ends an abandoned run
                     if Path('guest-continue-r13').exists():
                         break
                     time.sleep(.01)
