@@ -626,30 +626,37 @@ impl AgentControl {
         let session_last = session.as_ref().and_then(|session| session.last.as_deref());
         // The transcript speaks where this launch saw nothing (restored, asleep) and for an answer without a
         // verdict line, whose final `done` report may stand for it.
-        let ending: Option<TranscriptEnding> =
+        let transcript =
             if !down && (asleep || tab.restored || parse_worker_result(session_last).is_none()) {
-                Some(transcript_ending(&self.transcript(tab, asleep).await))
+                Some(self.transcript(tab, asleep).await)
             } else {
                 None
             };
+        let ending: Option<TranscriptEnding> = transcript.as_deref().map(transcript_ending);
         // The live transcript page only covers the most recent messages. Before disposing of
         // a restored session (or deleting the saved session of a restored worktree worker whose
         // landed worktree will be removed), read the saved history for a prompt the person typed
-        // before relaunch.
+        // before relaunch. An asleep tab's transcript above already is that saved history (an
+        // unreadable one comes back empty): it is read once, not twice.
+        let saved_history = transcript.filter(|_| asleep);
         let restored_history_touched = if tab.restored && (disposable || tab.worktree.is_some()) {
-            let path = tab
-                .session_path
-                .as_deref()
-                .and_then(|path| stored_session_ref(tab, path));
-            match path {
-                Some(path) => self
-                    .host
-                    .stored_messages(&self.tab_row(tab, &path))
-                    .await
-                    .map_or(true, |messages| {
-                        messages.is_empty() || transcript_ending(&messages).person_prompted
-                    }),
-                None => true,
+            if let Some(messages) = saved_history {
+                messages.is_empty() || transcript_ending(&messages).person_prompted
+            } else {
+                let path = tab
+                    .session_path
+                    .as_deref()
+                    .and_then(|path| stored_session_ref(tab, path));
+                match path {
+                    Some(path) => self
+                        .host
+                        .stored_messages(&self.tab_row(tab, &path))
+                        .await
+                        .map_or(true, |messages| {
+                            messages.is_empty() || transcript_ending(&messages).person_prompted
+                        }),
+                    None => true,
+                }
             }
         } else {
             false
