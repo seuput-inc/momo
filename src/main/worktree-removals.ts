@@ -8,7 +8,6 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isInside } from "./local/git/parse";
 import { LocalCommandError } from "./local/types";
 
 const removing = new Set<string>();
@@ -28,6 +27,12 @@ export function realFolder(folder: string): string {
 	} catch {
 		return path.resolve(folder);
 	}
+}
+
+/** True when `child` is strictly inside `root` (both already real paths). */
+export function isInside(root: string, child: string): boolean {
+	const relative = path.relative(root, child);
+	return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 const covers = (worktree: string, folder: string) => folder === worktree || isInside(worktree, folder);

@@ -57,6 +57,7 @@ import {
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
 import { BOTS_STATE } from "../shared/bots";
+import type { CliToolsState } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
@@ -198,7 +199,7 @@ import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
 import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
-import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchProcesses } from "./memory-sampler";
+import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
 import { botStorage } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
@@ -1556,6 +1557,12 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		schedules: () => scheduleService,
 		sidebarProjects: () => sidebarProjects,
+		// A paired computer reads and drives this computer's CLIs (Settings › Updates & about there).
+		cliTools: {
+			state: async () => (await core().call<CliToolsState>("cliTools.state")).result,
+			run: async (action, cli) =>
+				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
+		},
 		// With the omp update this computer holds back, for `momo_app` `omp.bridge_health`.
 		bridgeHealth: () => {
 			const state = tools?.state().omp;
@@ -3161,8 +3168,7 @@ const appStartup = app.whenReady().then(async () => {
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
 			giveBack: async tabId => {
 				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				const servers = tab?.backend?.kind === "provider_cli" && tab.pid !== undefined ? [tab.pid] : [];
-				if (!canGiveBack(tab, await watchProcesses(servers))) return "busy";
+				if (!(await canGiveBack(tab))) return "busy";
 				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
 			},
 			workspaces: () => resourceUsage.workspaces(),

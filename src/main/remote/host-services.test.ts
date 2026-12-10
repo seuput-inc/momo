@@ -36,6 +36,7 @@ import {
 	wrapAgentMessage,
 } from "../../shared/agent-control";
 import type { BotHomeChat, SharedBots } from "../../shared/bots";
+import type { CliToolAction, CliToolKind, CliToolsState } from "../../shared/cli-tools";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
 	CustomProviderInput,
@@ -363,6 +364,7 @@ function fakeLocalTabs() {
 	return { tab, owned, closed, running, stopped, views, viewed, touched, prompted, moveLog, named, localTabs };
 }
 
+const CLI_TOOLS: CliToolsState = { autoUpdate: true, tools: [] };
 const DESKTOP: HostDesktopState = {
 	version: "1.2.3",
 	update: { state: "downloaded", version: "1.3.0", mode: "relaunch" },
@@ -441,6 +443,8 @@ function fakeMachine() {
 			}),
 		),
 		bridgeHealth: vi.fn(async () => ({ results: [] })),
+		cliTools: vi.fn(async (): Promise<CliToolsState> => CLI_TOOLS),
+		runCliTools: vi.fn(async (_action: CliToolAction, _cli?: CliToolKind): Promise<CliToolsState> => CLI_TOOLS),
 	} satisfies MachineServices;
 }
 
@@ -6579,6 +6583,25 @@ describe("LocalHostServices host.* calls", () => {
 		}
 	});
 
+	it("serves the host's CLI tools and passes only known actions on known CLIs to its manager", async () => {
+		const { services, machine } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await expect(services.call(x.peer, "host.cliTools.get", {}, x)).resolves.toEqual(CLI_TOOLS);
+		await services.call(x.peer, "host.cliTools.run", { action: "install", cli: "codex" }, x);
+		expect(machine.runCliTools).toHaveBeenLastCalledWith("install", "codex");
+		await services.call(x.peer, "host.cliTools.run", { action: "check" }, x);
+		expect(machine.runCliTools).toHaveBeenLastCalledWith("check", undefined);
+		for (const bad of [
+			{},
+			{ action: "remove", cli: "codex" },
+			{ action: "update" },
+			{ action: "install", cli: "sh" },
+		]) {
+			await expect(services.call(x.peer, "host.cliTools.run", bad, x)).rejects.toThrow(/Invalid host.cliTools.run/);
+		}
+		expect(machine.runCliTools).toHaveBeenCalledTimes(2);
+	});
+
 	it("reads the host's local engine detection and validates writes", async () => {
 		const { services, machine } = setup();
 		const x = new FakeConnection(peer("device-x"));
@@ -6733,26 +6756,11 @@ describe("LocalHostServices host.* calls", () => {
 		});
 		// Made for the device: its runs count against that device's daily model limit here.
 		expect(machine.createSchedule).toHaveBeenCalledWith(draft, "device-x");
-		await expect(
-			services.call(x.peer, "host.schedules.create", { draft: { ...draft, enabled: "yes" } }, x),
-		).rejects.toThrow(/Invalid host.schedules.create/);
-		expect(machine.createSchedule).toHaveBeenCalledTimes(1);
-
-		// Only Settings › Schedules' own actions with a whole draft reach the service.
-		for (const bad of [
-			{},
-			{ request: { action: "wipe" } },
-			{ request: { action: "save", draft: { ...draft, autoApprove: "yes" } } },
-			{ request: { action: "save", draft: { ...draft, frequency: { kind: "cron", spec: "* * * * *" } } } },
-			{ request: { action: "delete" } },
-		]) {
-			await expect(services.call(x.peer, "host.schedules.command", bad, x)).rejects.toThrow(
-				/Invalid host.schedules.command/,
-			);
+		// The native link passes null for a refused wire payload.
+		for (const method of ["host.schedules.command", "host.schedules.create", "host.schedules.log"]) {
+			await expect(services.call(x.peer, method, null, x)).rejects.toThrow(`Invalid ${method} parameters`);
 		}
-		await expect(services.call(x.peer, "host.schedules.log", { runId: 3 }, x)).rejects.toThrow(
-			/Invalid host.schedules.log/,
-		);
+		expect(machine.createSchedule).toHaveBeenCalledTimes(1);
 		expect(machine.schedules).toHaveBeenCalledTimes(3);
 
 		const changed = { ...SCHEDULES_EMPTY, paused: true };

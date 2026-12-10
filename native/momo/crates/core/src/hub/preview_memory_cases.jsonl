@@ -1,0 +1,39 @@
+{"scenario":"A shown page stays. Showing a hidden page restarts its age. Repeated suspend and resume are idempotent.","input":{"wall":0,"enabled":true,"idleMs":14400000,"changes":[{"wall":0,"kind":"shown","id":"page","visible":false},{"wall":0,"kind":"shown","id":"visible","visible":true}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":3600000,"enabled":true,"idleMs":14400000,"changes":[{"wall":3600000,"kind":"shown","id":"page","visible":true},{"wall":3600000,"kind":"shown","id":"page","visible":false}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":7200000,"enabled":true,"idleMs":14400000,"changes":[{"wall":7200000,"kind":"suspend"}]},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":10800000,"enabled":true,"idleMs":14400000,"changes":[{"wall":10800000,"kind":"suspend"}]},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":43200000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":43200000,"enabled":true,"idleMs":14400000,"changes":[{"wall":43200000,"kind":"resume"}]},"expected":{"frees":[],"delay":10800000}}
+{"input":{"wall":46800000,"enabled":true,"idleMs":14400000,"changes":[{"wall":46800000,"kind":"resume"}]},"expected":{"frees":[],"delay":7200000}}
+{"input":{"wall":50400000,"enabled":true,"idleMs":14400000,"changes":[{"wall":50400000,"kind":"shown","id":"page","visible":false}]},"expected":{"frees":[],"delay":3600000}}
+{"input":{"wall":53999999,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[],"delay":1}}
+{"input":{"wall":54000000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[{"id":"page","ticket":1,"urgent":false}],"delay":null}}
+{"input":{"wall":54000000,"enabled":true,"idleMs":14400000,"changes":[{"wall":54000000,"kind":"settled","ticket":1,"freed":false}]},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":432000000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[],"delay":null}}
+{"scenario":"Four simultaneous frees. Closing a pending page keeps its slot occupied until settlement.","input":{"wall":0,"enabled":true,"idleMs":14400000,"changes":[{"wall":0,"kind":"shown","id":"a","visible":false},{"wall":0,"kind":"shown","id":"b","visible":false},{"wall":0,"kind":"shown","id":"c","visible":false},{"wall":0,"kind":"shown","id":"d","visible":false},{"wall":0,"kind":"shown","id":"e","visible":false},{"wall":0,"kind":"shown","id":"f","visible":false},{"wall":0,"kind":"shown","id":"closed","visible":false}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":1,"enabled":true,"idleMs":14400000,"changes":[{"wall":1,"kind":"closed","id":"closed"}]},"expected":{"frees":[],"delay":14399999}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[{"id":"a","ticket":1,"urgent":false},{"id":"b","ticket":2,"urgent":false},{"id":"c","ticket":3,"urgent":false},{"id":"d","ticket":4,"urgent":false}],"delay":null}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[{"wall":14400000,"kind":"closed","id":"a"}],"trigger":"timer"},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[{"wall":14400000,"kind":"settled","ticket":1,"freed":true}],"trigger":"timer"},"expected":{"frees":[{"id":"e","ticket":5,"urgent":false}],"delay":null}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[{"wall":14400000,"kind":"settled","ticket":2,"freed":true}],"trigger":"timer"},"expected":{"frees":[{"id":"f","ticket":6,"urgent":false}],"delay":null}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[],"delay":null}}
+{"scenario":"Critical pressure chooses one oldest page after ten minutes. An urgent refusal keeps its normal deadline.","input":{"wall":0,"enabled":true,"idleMs":14400000,"changes":[{"wall":0,"kind":"shown","id":"old","visible":false}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":1,"enabled":true,"idleMs":14400000,"changes":[{"wall":1,"kind":"shown","id":"new","visible":false}]},"expected":{"frees":[],"delay":14399999}}
+{"input":{"wall":599999,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[],"delay":13800001}}
+{"input":{"wall":600000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"warn"},"expected":{"frees":[],"delay":13800000}}
+{"input":{"wall":600000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[{"id":"old","ticket":1,"urgent":true}],"delay":13800001}}
+{"input":{"wall":600001,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[],"delay":13800000}}
+{"input":{"wall":600001,"enabled":true,"idleMs":14400000,"changes":[{"wall":600001,"kind":"settled","ticket":1,"freed":false}],"trigger":"critical"},"expected":{"frees":[{"id":"new","ticket":2,"urgent":true}],"delay":13799999}}
+{"input":{"wall":600001,"enabled":true,"idleMs":14400000,"changes":[{"wall":600001,"kind":"settled","ticket":2,"freed":true}],"trigger":"critical"},"expected":{"frees":[],"delay":13799999}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[{"id":"old","ticket":3,"urgent":false}],"delay":null}}
+{"input":{"wall":14400000,"enabled":true,"idleMs":14400000,"changes":[{"wall":14400000,"kind":"settled","ticket":3,"freed":true}],"trigger":"timer"},"expected":{"frees":[],"delay":null}}
+{"scenario":"A refusal arriving after a new hidden episode cannot consume it.","input":{"wall":0,"enabled":true,"idleMs":14400000,"changes":[{"wall":0,"kind":"shown","id":"page","visible":false}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":600000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[{"id":"page","ticket":1,"urgent":true}],"delay":null}}
+{"input":{"wall":600000,"enabled":true,"idleMs":14400000,"changes":[{"wall":600000,"kind":"shown","id":"page","visible":true},{"wall":600000,"kind":"shown","id":"page","visible":false}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":600000,"enabled":true,"idleMs":14400000,"changes":[{"wall":600000,"kind":"settled","ticket":1,"freed":false}]},"expected":{"frees":[],"delay":14400000}}
+{"input":{"wall":1200000,"enabled":true,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[{"id":"page","ticket":2,"urgent":true}],"delay":null}}
+{"scenario":"Off suppresses both triggers. Changing the hours applies to pages already hidden.","input":{"wall":0,"enabled":false,"idleMs":14400000,"changes":[{"wall":0,"kind":"shown","id":"page","visible":false}]},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":7200000,"enabled":false,"idleMs":14400000,"changes":[],"trigger":"critical"},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":7200000,"enabled":false,"idleMs":14400000,"changes":[],"trigger":"timer"},"expected":{"frees":[],"delay":null}}
+{"input":{"wall":7200000,"enabled":true,"idleMs":3600000,"changes":[]},"expected":{"frees":[],"delay":0}}
+{"input":{"wall":7200000,"enabled":true,"idleMs":3600000,"changes":[],"trigger":"timer"},"expected":{"frees":[{"id":"page","ticket":1,"urgent":false}],"delay":null}}

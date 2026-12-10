@@ -474,7 +474,15 @@ describe("todo row after a reload", () => {
 						errorMessage: "Request was aborted",
 						timestamp: 4_000,
 					}
-				: reply("브랜치를 분류할게요.", 4_000),
+				: ending === "failed"
+					? {
+							role: "assistant",
+							content: [],
+							stopReason: "error",
+							errorMessage: "Stream failed",
+							timestamp: 4_000,
+						}
+					: reply("브랜치를 분류할게요.", 4_000),
 			user("다음 목록을 정리해 줘", 5_000),
 			call("next", "todo", { op: "list" }, 6_000),
 			result("next", "todo", "", 6_100, plan(6, 6)),
@@ -482,7 +490,7 @@ describe("todo row after a reload", () => {
 		];
 		useToolsStore.getState().hydrateMessages(messages);
 		const rows = buildHistoryRows(messages, "compact");
-		const turns = workTurns(rows, false);
+		const turns = workTurns(rows, false, messages);
 		const groups = rows.filter(row => row.kind === "process");
 		await mount(
 			<>
