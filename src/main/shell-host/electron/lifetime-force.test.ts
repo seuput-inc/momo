@@ -98,10 +98,12 @@ it.each(["socket", "stdin", "both"] as const)(
 					displays: [],
 					primaryDisplayId: 0,
 					system: { onBattery: false, online: true },
-					versions: { chrome: "1", cef: "1", shell: "1" },
+					versions: { shell: "1", engine: "momo-shell 1" },
+					os: { release: "24.5.0", version: "15.5.0" },
 					safeStorage: { unavailable: "test" },
 					nativeIpc: [],
 					coreOwner: ownerPath,
+					ompAgentDir: join(dir, "external profile"),
 				},
 			}));
 			shell.handle("app.init", () => ({}));
@@ -149,6 +151,9 @@ socket.on("data", () => process.exit(0));`;
 				fixture,
 				`import { core } from ${JSON.stringify(join(mainDir, "core", "process.ts"))};
 import ${JSON.stringify(join(__dirname, "index.ts"))};
+import { agentDir } from ${JSON.stringify(join(mainDir, "agent-paths.ts"))};
+import assert from "node:assert/strict";
+assert.equal(agentDir(), ${JSON.stringify(join(dir, "external profile"))});
 const instance = core();
 const params = {
   root: ${JSON.stringify(dir)}, paths: null,

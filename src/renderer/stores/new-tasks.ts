@@ -97,7 +97,7 @@ export function stepsFor(request: NewTaskRequest): NewTaskStepId[] {
 	];
 }
 
-/** The worktree name's slug, as main's `worktreeSlug` makes it (`local/git/parse.ts`). */
+/** The worktree name's slug, as the core's `git.worktreeName` makes it (`crates/base/src/git/parse.rs`). */
 export function worktreeSlug(name: string): string {
 	return name
 		.trim()

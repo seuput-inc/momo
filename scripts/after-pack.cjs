@@ -5,8 +5,7 @@ const plist = require("plist");
 const bundle = require("./mac-bundle-info.cjs");
 
 /**
- * The packaged Tauri shell and retained historical CEF migration fixtures. electron-builder's Windows pack,
- * using a custom `electronDist`, and `scripts/package-mac.ts` both end here, before
+ * The packaged Tauri shell. electron-builder's Windows pack, using a custom `electronDist`, and `scripts/package-mac.ts` both end here, before
  * signing: every check below throws and so fails the package.
  */
 
@@ -18,19 +17,17 @@ function layout(context) {
 		return {
 			contents,
 			resources: path.join(contents, "Resources"),
-			frameworks: path.join(contents, "Frameworks"),
 			executable: path.join(contents, "MacOS", productFilename),
 		};
 	}
 	return {
 		contents: context.appOutDir,
 		resources: path.join(context.appOutDir, "resources"),
-		frameworks: context.appOutDir,
 		executable: path.join(context.appOutDir, `${productFilename}.exe`),
 	};
 }
 
-/** A file's SHA-256, streamed (CEF's libcef is 200 MB and more). */
+/** A file's SHA-256, streamed. */
 async function sha256File(file) {
 	const hash = crypto.createHash("sha256");
 	const handle = await fs.open(file);
@@ -48,98 +45,8 @@ async function requireExecutable(platform, file) {
 		throw new Error(`${file} is not executable`);
 }
 
-/**
- * Locale files kept (both platforms): en-US, Chromium's hard fallback (without `en-US.pak` the renderer aborts at
- * startup, issue #12), and ko, the UI's other language. CEF's macOS framework keeps them as `en.lproj` and `ko.lproj`.
- */
-const KEPT_LOCALES = { darwin: ["en.lproj", "ko.lproj"], win32: ["en-US.pak", "ko.pak"] };
-
-/** Fail the package unless exactly the kept locales survived, in every directory that holds them. */
-async function checkLocales(context) {
-	const platform = context.electronPlatformName;
-	const kept = KEPT_LOCALES[platform];
-	if (!kept) return;
-	const where = layout(context);
-	const dirs =
-		platform === "darwin"
-			? [path.join(bundle.frameworkRoot(path.join(where.frameworks, bundle.FRAMEWORK)), "Resources")]
-			: [path.join(context.appOutDir, "locales")];
-	const ext = path.extname(kept[0]);
-	for (const dir of dirs) {
-		const found = (await fs.readdir(dir)).filter(name => path.extname(name) === ext).sort();
-		if (found.join(",") !== kept.join(",")) {
-			throw new Error(`${dir} holds locales ${found.join(", ") || "none"}; expected exactly ${kept.join(", ")}`);
-		}
-	}
-}
-
-/** The shell's staged folder per packaged platform (`bun run build:shell`) and the record it leaves in it. */
+/** The shell binary the Tauri runtime stages per packaged platform. */
 const SHELL_BINARIES = { darwin: "momo-shell", win32: "momo-shell.exe" };
-const SHELL_RECORD = "momo-shell.build.json";
-
-/**
- * Fail the package unless the shell is in the packed app exactly as `bun run build:shell` staged it: its build record
- * (`momo-shell.build.json`) lists every staged file with its SHA-256 and this holds each packed file to it (this
- * runs before rcedit and signing; the executable is the record's `momo-shell.exe` under the product's name; on macOS
- * the product's name is the launcher and the shell stays `momo-shell` beside it), CEF with it. On macOS the helper apps
- * are copies of the shell.
- */
-async function checkShell(context) {
-	const platform = context.electronPlatformName;
-	const binary = SHELL_BINARIES[platform];
-	if (!binary) return;
-	const where = layout(context);
-	const recordFile = path.join(platform === "darwin" ? where.resources : where.contents, SHELL_RECORD);
-	let record;
-	try {
-		record = JSON.parse(await fs.readFile(recordFile, "utf8"));
-	} catch {
-		throw new Error(`${recordFile} is missing; run \`bun run build:shell\` before packaging`);
-	}
-	if (record.binary !== binary || !record.files?.[binary] || record.platform !== platform) {
-		throw new Error(`${recordFile} describes ${record.binary} for ${record.platform}, not ${binary} for ${platform}`);
-	}
-	// macOS: `Contents/MacOS/<product>` is the launcher and the shell sits beside it.
-	if (platform === "darwin" && (record.launcher !== bundle.LAUNCHER || !record.files?.[bundle.LAUNCHER])) {
-		throw new Error(`${recordFile} stages no ${bundle.LAUNCHER}; run \`bun run build:shell\` before packaging`);
-	}
-	const shellFile = platform === "darwin" ? path.join(path.dirname(where.executable), binary) : where.executable;
-	if (!/^\d+\.\d+\.\d+$/.test(record.cef?.version ?? "") || !/^[0-9a-f]{64}$/.test(record.cef?.archiveSha256 ?? "")) {
-		throw new Error(`${recordFile} names no CEF version and archive hash`);
-	}
-	for (const [name, expected] of Object.entries(record.files)) {
-		const file =
-			name === binary
-				? shellFile
-				: name === record.launcher
-					? where.executable
-					: path.join(platform === "darwin" ? where.frameworks : where.contents, name);
-		let actual;
-		try {
-			actual = await sha256File(file);
-		} catch {
-			throw new Error(`${file} is missing; run \`bun run build:shell\` before packaging`);
-		}
-		if (actual !== expected) throw new Error(`${file} hashes to ${actual}; its build record expects ${expected}`);
-	}
-	await requireExecutable(platform, where.executable);
-	if (platform !== "darwin") return;
-	await requireExecutable(platform, shellFile);
-	for (const prefix of bundle.HELPER_PREFIXES) {
-		for (const helper of bundle.HELPERS) {
-			const name = bundle.helperName(prefix, helper);
-			const file = path.join(where.frameworks, `${name}.app`, "Contents", "MacOS", name);
-			let actual;
-			try {
-				actual = await sha256File(file);
-			} catch {
-				throw new Error(`${file} is missing: CEF starts its ${helper.id || "helper"} process from that name`);
-			}
-			if (actual !== record.files[binary]) throw new Error(`${file} is not a copy of the shell executable`);
-			await requireExecutable(platform, file);
-		}
-	}
-}
 
 async function tauriRecord(context) {
 	const where = layout(context);
@@ -147,16 +54,17 @@ async function tauriRecord(context) {
 		context.electronPlatformName === "darwin" ? where.resources : where.contents,
 		"momo-tauri.build.json",
 	);
+	let record;
 	try {
-		const record = JSON.parse(await fs.readFile(file, "utf8"));
-		if (!record || typeof record !== "object" || Array.isArray(record)) {
-			throw new Error(`${file} is not a Tauri build record`);
-		}
-		return record;
+		record = JSON.parse(await fs.readFile(file, "utf8"));
 	} catch (error) {
-		if (error.code === "ENOENT") return null;
+		if (error.code === "ENOENT") throw new Error(`${file} is missing; stage the Tauri runtime before packaging`);
 		throw error;
 	}
+	if (!record || typeof record !== "object" || Array.isArray(record)) {
+		throw new Error(`${file} is not a Tauri build record`);
+	}
+	return record;
 }
 
 async function checkTauri(context, record) {
@@ -181,15 +89,6 @@ async function checkTauri(context, record) {
 			throw new Error(`${file} is not the recorded Tauri runtime`);
 		}
 		await requireExecutable(platform, file);
-	}
-	for (const file of [path.join(where.frameworks, bundle.FRAMEWORK), path.join(where.contents, "libcef.dll")]) {
-		if (
-			await fs.access(file).then(
-				() => true,
-				() => false,
-			)
-		)
-			throw new Error(`${file} remains in a Tauri package`);
 	}
 }
 
@@ -236,17 +135,12 @@ async function checkNode(context) {
 
 /**
  * The app folder the shell runs the main from: `<resources>/app/out/main/index.js` and the preload it injects into
- * every page (`out/preload/shell.js`), the renderer it serves as `app://momo/`, and the `package.json` the main
+ * every page (`out/preload/tauri.js`), the renderer it serves as `app://momo/`, and the `package.json` the main
  * reads its version from. A plain folder: an `app.asar` would be an app the shell cannot start.
  */
-async function checkApp(context, tauri = false) {
+async function checkApp(context) {
 	const app = path.join(layout(context).resources, "app");
-	for (const name of [
-		"package.json",
-		"out/main/index.js",
-		`out/preload/${tauri ? "tauri" : "shell"}.js`,
-		"out/renderer/index.html",
-	]) {
+	for (const name of ["package.json", "out/main/index.js", "out/preload/tauri.js", "out/renderer/index.html"]) {
 		await fs.access(path.join(app, name)).catch(() => {
 			throw new Error(
 				`${path.join(app, name)} is missing: the shell starts the main from a plain <resources>/app folder`,
@@ -447,15 +341,9 @@ async function afterExtract(context) {
 
 /** electron-builder's `afterPack` hook (Windows) and `scripts/package-mac.ts`'s last step before signing. */
 async function afterPack(context) {
-	const tauri = await tauriRecord(context);
-	if (tauri) {
-		await checkTauri(context, tauri);
-	} else {
-		await checkLocales(context);
-		await checkShell(context);
-	}
+	await checkTauri(context, await tauriRecord(context));
 	await checkNode(context);
-	await checkApp(context, !!tauri);
+	await checkApp(context);
 	await checkLicenses(context);
 	await checkInfoPlist(context);
 	await checkAiMemory(context);
@@ -463,4 +351,4 @@ async function afterPack(context) {
 	await checkNative(context);
 }
 
-module.exports = { afterExtract, afterPack, KEPT_LOCALES, NATIVE_BINARIES, SHELL_BINARIES, SHELL_RECORD };
+module.exports = { afterExtract, afterPack, NATIVE_BINARIES, SHELL_BINARIES };

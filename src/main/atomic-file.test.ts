@@ -1,18 +1,29 @@
 import {
+	chmodSync,
 	closeSync,
 	mkdtempSync,
 	openSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sweepStaleTemps, writeFileAtomic, writeFileAtomicDeferred, writeFileAtomicSync } from "./atomic-file";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	AtomicSaver,
+	sweepStaleTemps,
+	writeFileAtomic,
+	writeFileAtomicDeferred,
+	writeFileAtomicSync,
+} from "./atomic-file";
+import { stopCore } from "./core/process";
 import { holdOpen } from "./test-hold-open";
+
+afterAll(stopCore);
 
 // Windows refuses to rename over a file another handle has open. Elsewhere nothing is refused: the waiting cases hold
 // there too.
@@ -34,8 +45,12 @@ describe("atomic file writes", () => {
 		expect(readdirSync(dir)).toEqual(["state.json"]);
 	});
 
-	it("the blocking variant throws what is not a held file and removes its temp file", () => {
-		expect(() => writeFileAtomicSync(join(dir, "state.json", "inside.json"), "x")).toThrow();
+	it("preserves the filesystem error and the old file when its parent cannot be created", async () => {
+		const target = join(file, "inside.json");
+		const osError = expect.objectContaining({ code: expect.stringMatching(/^E[A-Z]+$/) });
+		expect(() => writeFileAtomicSync(target, "x")).toThrow(osError);
+		await expect(writeFileAtomic(target, "x")).rejects.toThrow(osError);
+		expect(readFileSync(file, "utf8")).toBe("old");
 		expect(readdirSync(dir)).toEqual(["state.json"]);
 	});
 
@@ -49,49 +64,72 @@ describe("atomic file writes", () => {
 		expect(readdirSync(dir)).toEqual(["state.json"]);
 	});
 
+	it("preserves binary data and pins explicit file and directory modes", async () => {
+		const subdir = join(dir, "private");
+		const binary = join(subdir, "blob");
+		const data = Uint8Array.of(0, 0xff, 0xc0, 0x80, 10);
+		await writeFileAtomic(binary, data, { mode: 0o600, dirMode: 0o700 });
+		expect(new Uint8Array(readFileSync(binary))).toEqual(data);
+		if (process.platform !== "win32") {
+			expect(statSync(binary).mode & 0o777).toBe(0o600);
+			expect(statSync(subdir).mode & 0o777).toBe(0o700);
+		}
+	});
+
 	it("the deferred variant writes at once when nothing holds the file", () => {
 		writeFileAtomicDeferred(file, "new");
 		expect(readFileSync(file, "utf8")).toBe("new");
 	});
 
-	it("the deferred variant keeps trying while a reader holds on and writes once it lets go", async () => {
-		vi.useFakeTimers();
-		try {
-			const reader = openSync(file, "r");
-			writeFileAtomicDeferred(file, "new");
-			closeSync(reader);
-			await vi.advanceTimersByTimeAsync(5_000);
-			expect(readFileSync(file, "utf8")).toBe("new");
-			expect(readdirSync(dir)).toEqual(["state.json"]);
-		} finally {
-			vi.useRealTimers();
-		}
+	it("encodes an unpaired UTF-16 surrogate as a replacement character across the wire", () => {
+		writeFileAtomicSync(file, "a\ud800b");
+		expect(readFileSync(file, "utf8")).toBe("a\ufffdb");
+		writeFileAtomicDeferred(file, "c\udfffd");
+		expect(readFileSync(file, "utf8")).toBe("c\ufffdd");
 	});
 
-	it("the deferred variant reports a write that never went through and cleans up; a call-off leaves the file alone", async () => {
-		vi.useFakeTimers();
+	it("writes the latest snapshot once Windows allows replacement again", async () => {
+		// The read-only attribute refuses replacement on Windows even on filesystems where an ordinary reader
+		// shares delete access. POSIX allows the rename immediately.
+		chmodSync(file, 0o444);
 		try {
-			const reader = openSync(file, "r");
-			try {
-				const failures: unknown[] = [];
-				writeFileAtomicDeferred(file, "new", {}, error => failures.push(error));
-				await vi.advanceTimersByTimeAsync(60_000);
-				// A platform that lets the rename through has nothing to retry.
-				if (readFileSync(file, "utf8") === "old") {
-					expect(failures).toHaveLength(1);
-					expect(readdirSync(dir)).toEqual(["state.json"]);
-				}
-				writeFileSync(file, "old");
-				const cancel = writeFileAtomicDeferred(file, "dropped");
-				cancel();
-				await vi.advanceTimersByTimeAsync(60_000);
-				expect(readdirSync(dir)).toEqual(["state.json"]);
-			} finally {
-				closeSync(reader);
-			}
+			const saver = new AtomicSaver(file);
+			saver.save("superseded");
+			saver.save("new");
+			if (process.platform === "win32") expect(readFileSync(file, "utf8")).toBe("old");
 		} finally {
-			vi.useRealTimers();
+			chmodSync(file, 0o600);
 		}
+		await vi.waitFor(() => expect(readFileSync(file, "utf8")).toBe("new"));
+		expect(readdirSync(dir)).toEqual(["state.json"]);
+	});
+
+	it("delivers an unrecoverable deferred failure to its caller", () => {
+		const failure = vi.fn();
+		writeFileAtomicDeferred(join(file, "inside.json"), "new", {}, failure);
+		expect(failure).toHaveBeenCalledTimes(1);
+		expect(readFileSync(file, "utf8")).toBe("old");
+		expect(readdirSync(dir)).toEqual(["state.json"]);
+	});
+
+	it.runIf(process.platform === "win32")("reports an exhausted rename and removes a cancelled retry", async () => {
+		chmodSync(file, 0o444);
+		const failure = vi.fn();
+		try {
+			writeFileAtomicDeferred(file, "new", {}, failure);
+			await vi.waitFor(() => expect(failure).toHaveBeenCalledTimes(1), { timeout: 12_000 });
+			expect(readFileSync(file, "utf8")).toBe("old");
+			expect(readdirSync(dir)).toEqual(["state.json"]);
+
+			const cancel = writeFileAtomicDeferred(file, "cancelled", {}, failure);
+			expect(readdirSync(dir)).toHaveLength(2);
+			cancel();
+			await vi.waitFor(() => expect(readdirSync(dir)).toEqual(["state.json"]));
+		} finally {
+			chmodSync(file, 0o600);
+		}
+		expect(readFileSync(file, "utf8")).toBe("old");
+		expect(failure).toHaveBeenCalledTimes(1);
 	});
 });
 

@@ -168,7 +168,7 @@ export type HibernateMarkParams =
 export const SAMPLE_TIMEOUT_MS = 4_000;
 
 /** The core's answer to `method`, or null when it fails or has not answered within `SAMPLE_TIMEOUT_MS`. */
-async function sample<T>(
+export async function sample<T>(
 	method: string,
 	params: Record<string, unknown> = {},
 	timeoutMs = SAMPLE_TIMEOUT_MS,
