@@ -943,7 +943,9 @@ export class RemoteDevices {
 		for (const deviceId of [...this.#links.keys()]) this.#unlink(deviceId);
 		this.#ports.dispose();
 		this.#deps.services.disposeAll();
-		await this.#host?.stop();
+		// Quitting is not turning sharing off: pref `remote.hostEnabled` stays as the user set it, and the core's
+		// dispose stops the listener.
+		this.#host?.close();
 		this.#host = null;
 		await (await this.#sharing.catch(() => null))?.dispose();
 	}
