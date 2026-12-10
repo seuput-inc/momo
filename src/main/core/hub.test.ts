@@ -69,6 +69,11 @@ async function killCoreAfter(ms: number): Promise<void> {
 }
 
 describe("the hub connection", () => {
+	// The app starts the core and waits for its `ready` off main's thread (`waitReady`) before its first hub call; a
+	// cold spawn on a loaded Windows runner outlasts the synchronous wait's limit (`HUB_WAIT_LIMIT_MS`), which bounds
+	// one call's answer, not the core's start.
+	beforeAll(() => core().waitReady(30_000), 35_000);
+
 	it("answers a call after main handled every item the call made", () => {
 		const hub = new Hub();
 		const instance = probe(hub);
