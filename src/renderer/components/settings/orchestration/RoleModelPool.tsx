@@ -6,6 +6,7 @@ import {
 	type OrchestrationRoleKey,
 	roleModels,
 } from "../../../../shared/orchestration";
+import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { IconButton } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
@@ -20,6 +21,7 @@ export function RoleModelPool({
 	disabled,
 	onChange,
 	showSpeed,
+	align = "end",
 }: {
 	accounts: readonly RegisteredAccount[];
 	config: OrchestrationConfig;
@@ -27,6 +29,8 @@ export function RoleModelPool({
 	device?: string;
 	disabled?: boolean;
 	showSpeed?: boolean;
+	/** Which edge the model lines sit on: the trailing one beside a setting row's label, the leading one in a list. */
+	align?: "start" | "end";
 	onChange: (models: AccountModelRef[]) => void;
 }) {
 	const t = useT();
@@ -55,13 +59,19 @@ export function RoleModelPool({
 	);
 	// One line per model: [model ▾] [effort ▾] [speed] [×], the last one ending in [+]; it wraps only when narrow.
 	return (
-		<div className="flex min-w-0 flex-col items-end gap-1" data-orchestration-role={role}>
+		<div
+			className={cx("flex min-w-0 flex-col gap-1", align === "start" ? "items-start" : "items-end")}
+			data-orchestration-role={role}
+		>
 			{(models.length > 0 ? models : [null]).map((value, index) => {
 				const optionLabel = value && models.length > 1 ? `${label} · ${value.modelId}` : label;
 				const replace = (next: AccountModelRef | null) => update(index, next);
 				return (
 					<div
-						className="flex max-w-full flex-wrap items-center justify-end gap-1"
+						className={cx(
+							"flex max-w-full flex-wrap items-center gap-1",
+							align === "start" ? "justify-start" : "justify-end",
+						)}
 						data-role-model-row={index}
 						key={index === 0 ? "primary" : (keys[index] ?? index)}
 					>

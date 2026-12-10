@@ -134,7 +134,7 @@ export async function deleteSession(
 			undefined,
 			nativeBackend && nativeBackend.kind !== "omp" ? nativeBackend : undefined,
 		);
-		for (const listener of deletedListeners) listener(sessionPath, device);
+		notifySessionDeleted(sessionPath, device);
 		tellDevices?.();
 	} finally {
 		const remaining = (deleting.get(key) ?? 1) - 1;
@@ -145,6 +145,11 @@ export async function deleteSession(
 
 type SessionDeletedListener = (sessionPath: string, device: string | undefined) => void;
 const deletedListeners = new Set<SessionDeletedListener>();
+
+/** Notifies every `onSessionDeleted` listener once a stored session (or catalog journal) has been removed. */
+export function notifySessionDeleted(sessionPath: string, device: string | undefined): void {
+	for (const listener of deletedListeners) listener(sessionPath, device);
+}
 
 /**
  * What else holds a deleted session and must let it go once its file is gone (ipc.ts: the closed-children record that

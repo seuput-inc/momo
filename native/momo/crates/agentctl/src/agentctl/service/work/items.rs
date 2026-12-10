@@ -260,12 +260,8 @@ pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a Con
     })
 }
 
-/// The tab currently executing `item`'s managed `work` assignment (matching `device`, `accepted_tab`/`former_ids`, or
-/// promoted `work.session`), if any.
-pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
-    if work.released {
-        return None;
-    }
+/// The tab matching `work`'s device, `accepted_tab`/`former_ids`, or `work.session`, regardless of `released`.
+fn worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
     state.tabs.iter().find(|tab| {
         tab.device == work.device
             && !tab.viewing
@@ -278,6 +274,12 @@ pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a 
                     .as_ref()
                     .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
     })
+}
+
+/// The tab currently executing `item`'s managed `work` assignment (matching `device`, `accepted_tab`/`former_ids`, or
+/// promoted `work.session`), if any.
+pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
+    (!work.released).then(|| worker_tab(state, work)).flatten()
 }
 
 /// The live busy tab currently working on `item`: prefers the newest running `session` link, and falls back to the
@@ -524,16 +526,41 @@ impl AgentControl {
                 Err(error) => eprintln!("[items] could not settle link for {id}: {error}"),
             }
         }
-        // Heal open items whose session link is still a provisional `momo-pending-*` placeholder (or pre-relaunch tab
-        // id) while their active managed `work` already holds the promoted native session id.
+        // Promote active managed `work.session` from a provisional `momo-pending-*` placeholder to the live tab's
+        // confirmed native session id (including paired workers whose remote lane cannot write this host's items file),
+        // and heal open items whose session link is still pending or a pre-relaunch tab id.
+        let promotions: Vec<(String, ItemWork)> = items
+            .all_open()
+            .filter_map(|item| {
+                let work = item.work.as_ref().filter(|w| !w.released)?;
+                let live_path = work_tab(state, work)
+                    .and_then(|tab| tab.session_path.as_deref())
+                    .filter(|path| {
+                        !path.is_empty() && !crate::agent::journal::is_pending_native_id(path)
+                    })?;
+                if !work
+                    .session
+                    .as_deref()
+                    .is_some_and(crate::agent::journal::is_pending_native_id)
+                {
+                    return None;
+                }
+                let mut updated = work.clone();
+                updated.session = Some(live_path.to_owned());
+                Some((item.id.clone(), updated))
+            })
+            .collect();
+        for (id, work) in promotions {
+            match items.commit_work(&id, work) {
+                Ok(()) => changed = true,
+                Err(error) => eprintln!("[items] could not promote work session for {id}: {error}"),
+            }
+        }
         let heals: Vec<(String, String)> = items
             .all_open()
             .filter_map(|item| {
-                let work = item
-                    .work
-                    .as_ref()
-                    .filter(|w| !w.released && w.device.is_none())?;
-                let live_path = Self::local_worker_tab(state, work)
+                let work = item.work.as_ref().filter(|w| !w.released)?;
+                let live_path = work_tab(state, work)
                     .and_then(|tab| tab.session_path.as_deref())
                     .or(work.session.as_deref())
                     .filter(|path| {
@@ -1047,12 +1074,12 @@ impl AgentControl {
             changed
         };
         self.stop_revoked_worker(&changed);
-        if changed.status == "done"
+        if matches!(changed.status.as_str(), "done" | "canceled")
             && let Some(work) = &changed.work
         {
             let tab_id = {
                 let state = self.host.state();
-                Self::local_worker_tab(&state, work)
+                worker_tab(&state, work)
                     .map(|tab| tab.tab_id.clone())
                     .or_else(|| work.accepted_tab.clone())
             };
@@ -1075,32 +1102,32 @@ impl AgentControl {
     }
 
     pub(in crate::agentctl::service) fn release_revoked_worker(&self, id: &str, generation: u64) {
-        let mut store = self.items();
-        if let Some(mut work) = store.get(id).and_then(|item| item.work.clone())
-            && work.generation == generation
-            && work.revoked
-            && !work.released
-        {
-            work.released = true;
-            if let Err(error) = store.commit_work(id, work) {
-                eprintln!("[items] worker release not saved: {error}");
+        let released = {
+            let mut store = self.items();
+            if let Some(mut work) = store.get(id).and_then(|item| item.work.clone())
+                && work.generation == generation
+                && work.revoked
+                && !work.released
+            {
+                work.released = true;
+                match store.commit_work(id, work) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!("[items] worker release not saved: {error}");
+                        false
+                    }
+                }
+            } else {
+                false
             }
+        };
+        if released {
+            self.items_changed(false);
         }
     }
 
     fn local_worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
-        state.tabs.iter().find(|tab| {
-            tab.device.is_none()
-                && !tab.viewing
-                && (work
-                    .accepted_tab
-                    .as_ref()
-                    .is_some_and(|id| id == &tab.tab_id || tab.former_ids.contains(id))
-                    || work
-                        .session
-                        .as_ref()
-                        .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
-        })
+        worker_tab(state, work).filter(|tab| tab.device.is_none())
     }
 
     pub(in crate::agentctl::service) fn stop_revoked_worker(
