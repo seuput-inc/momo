@@ -4131,10 +4131,12 @@ describe("autoClose: opened sessions whose work landed", () => {
 			await asleep.service.autoClose("main0001");
 			expect(closes(asleep.host), String(device)).toHaveLength(1);
 			expect(asleep.host.removed).toEqual(["omp/agent/w"]);
+			// One read of its saved file answers both how it ended and whether the person typed into it before the relaunch.
 			expect(reads).toEqual([{ path: "/s/kid.jsonl", device }]);
-			expect(asleep.host.closedRecords[0]).toMatchObject({ path: "/s/kid.jsonl", openedBySession: "/s/boss.jsonl" });
-			// The record keeps the computer its saved file is on, where the opener's board reads it later.
-			expect(asleep.host.closedRecords[0]?.device).toBe(device);
+			// Its saved history untouched, it retires whole like a worker this launch saw land (#256): the session named the
+			// worktree that went, so it goes too, on the computer it is saved on, and leaves no closed row behind.
+			expect(asleep.host.deletedStored).toEqual([{ path: "/s/kid.jsonl", device }]);
+			expect(asleep.host.closedRecords).toEqual([]);
 		}
 	});
 
