@@ -31,6 +31,7 @@ mod last_close;
 mod launch_protection;
 #[cfg(any(target_os = "macos", test))]
 mod mac_drag;
+mod mac_permissions;
 mod menu_model;
 mod migrate_watch;
 mod native_chrome;
@@ -40,6 +41,10 @@ mod native_ui;
 mod netmap;
 mod network;
 mod node_host;
+// Share the core's Node-compatible path join and external omp profile without linking the whole core.
+#[allow(dead_code)]
+#[path = "../../base/src/fs/path.rs"]
+mod node_path;
 mod notification_popup;
 mod notify_spec;
 mod notify_triage;
@@ -1974,6 +1979,9 @@ fn main() {
 }
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let argv: Vec<String> = std::env::args().collect();
+    if let Some(code) = shell_core::migrate::safe_storage::cipher_cli(&argv[1..]) {
+        return Ok(code);
+    }
     let relaunched_by = take_relaunch_marker();
     // WebView2's loader reads these for any app: a release host must not open DevTools or another profile on request.
     #[cfg(all(windows, not(feature = "test-automation")))]
@@ -2101,7 +2109,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             .ok_or("no Downloads path")?,
     );
     // The engine is the system WebView's: its own version, never a Chromium one.
-    facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
+    facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"engine":system_info::shell_engine(),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
+    facts["os"] = system_info::os_facts();
     facts["nativeIpc"] = ipc_router::native_facts();
     let system_info = system_info::Fixed::from_facts(&facts, packaged);
     #[cfg(windows)]

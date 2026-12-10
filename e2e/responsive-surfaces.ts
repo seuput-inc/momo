@@ -926,13 +926,17 @@ async function resetSidebarOptions(page: Page): Promise<void> {
 	await pickSidebarOption(page, /^Hide sleeping/, false);
 }
 
-/** Settings › Models & accounts through the sidebar's Settings row and the section's own nav entry, as a person does; the local engine switch under Custom endpoints in view. */
-async function openSettingsModels(page: Page, look: Look): Promise<void> {
+/** Open the registered accounts of the selected device through Settings. */
+async function openSettingsAccounts(page: Page, look: Look): Promise<void> {
 	await openDrawer(page, look);
 	await page.locator('[data-destination="settings"]').first().click();
 	const nav = page.locator('[data-settings-section="accounts"]');
 	await nav.waitFor({ state: "visible", timeout: 15_000 });
 	await nav.click();
+}
+
+async function openSettingsModels(page: Page, look: Look): Promise<void> {
+	await openSettingsAccounts(page, look);
 	const row = page.locator("[data-settings-page] [data-local-engine-detect]");
 	await row.waitFor({ state: "visible", timeout: 30_000 });
 	await row.scrollIntoViewIfNeeded();
@@ -964,6 +968,9 @@ async function openSettingsUpdates(page: Page, look: Look): Promise<void> {
 	await nav.click();
 }
 
+/** A paired computer's omp line in Settings › Updates & about › CLI tools (its group, never this computer's). */
+const HOST_OMP_LINE = "[data-cli-tools-device]:not([data-cli-tools-device='local']) [data-cli-tools-row='omp']";
+
 /**
  * Settings › Updates & about at the omp row naming the omp its release was tested with (the fake omp runs the minimum
  * omp, older than the tested one): This computer's machine-setup row, or, where the shown tab is on a paired host (the
@@ -973,7 +980,7 @@ async function openSettingsOmpTested(page: Page, look: Look): Promise<void> {
 	await openSettingsUpdates(page, look);
 	const own = page.locator("[data-settings-page] [data-setup-item='omp']");
 	await own.waitFor({ state: "visible", timeout: 30_000 });
-	const host = page.locator("[data-settings-page] #setting-host-omp");
+	const host = page.locator(`[data-settings-page] ${HOST_OMP_LINE}`);
 	await ((await host.count()) > 0 ? host : own).scrollIntoViewIfNeeded();
 }
 
@@ -2468,6 +2475,14 @@ export const SURFACES: readonly Surface[] = [
 		}),
 	),
 	{
+		id: "settings-accounts",
+		area: "B",
+		title: "Settings › Accounts, connected accounts by provider",
+		open: openSettingsAccounts,
+		ready: "[data-settings-page] #settings-accounts-list [data-account-connection]",
+		parity: { session: "work" },
+	},
+	{
 		id: "settings-models",
 		area: "B",
 		title: "Settings › Models & accounts, scrolled to the local engine switch under Custom endpoints",
@@ -2665,7 +2680,7 @@ export const SURFACES: readonly Surface[] = [
 		title: "Settings › Updates & about, the omp row (This computer's, or a paired host's) naming the omp its release was tested with",
 		open: openSettingsOmpTested,
 		// DOM order puts a paired host's row first, so the paired computer's view waits for the host's line.
-		ready: "[data-settings-page] #setting-host-omp [data-testid='omp-tested'], [data-settings-page] [data-setup-item='omp'] [data-testid='omp-tested']",
+		ready: `[data-settings-page] ${HOST_OMP_LINE} [data-testid='omp-tested'], [data-settings-page] [data-setup-item='omp'] [data-testid='omp-tested']`,
 		settle: 600,
 		// Parity only, like settings-disk-care: the row reads the computer's machine setup from main.
 		when: () => false,

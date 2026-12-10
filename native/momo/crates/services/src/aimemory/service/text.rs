@@ -60,6 +60,15 @@ pub fn parse_plan(output: &str) -> Option<Plan> {
     })
 }
 
+/// The last line of `output` with text, without color codes: why a command the supervisor could not start failed.
+pub fn last_line(output: &str) -> Option<String> {
+    without_csi(output)
+        .split(['\r', '\n'])
+        .map(crate::fs::order::js_trim)
+        .rfind(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
 /// `text` without its CSI escape sequences (`/\x1b\[[0-9;?]*[ -/]*[@-~]/g`).
 pub fn without_csi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

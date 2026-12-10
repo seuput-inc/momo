@@ -84,8 +84,15 @@ static CORE: LazyLock<Channels> = LazyLock::new(|| {
         .expect("core/src/ipc/channels.json is the core channel table")
 });
 static MAIN: OnceLock<Channels> = OnceLock::new();
-/// Latest validated list of file basenames waiting for disk space, pushed by main via `diskFull.state`.
-static DISK_FULL: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
+/// Latest validated list of file basenames waiting for disk space (the core's `disk/full.rs`, passed on by main as
+/// `diskFull.state`), with the id of the one notice that says so while it is not empty.
+static DISK_FULL: LazyLock<Mutex<DiskFull>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct DiskFull {
+    files: Vec<String>,
+    notice: Option<u64>,
+}
 
 /// What a native handler reads of the running shell.
 pub(crate) struct Context<'a> {
@@ -272,10 +279,78 @@ fn parse_disk_full_files(data: &Value) -> Option<Vec<String>> {
         .collect::<Option<Vec<_>>>()
 }
 
-/// Records the validated file basenames from `diskFull.state` so `disk-full:get` answers directly from the shell.
+/// Records the validated file basenames from `diskFull.state` so `disk-full:get` answers directly from the shell, and
+/// keeps the person's one notice ("Momo couldn't save <what>; it will retry", in the shell's UI language): shown when
+/// the first file waits, never again while any still waits, and closed when the last one is on disk. The writers try
+/// again by themselves; this only tells.
 pub(crate) fn set_disk_full(data: &Value) {
-    if let Some(files) = parse_disk_full_files(data) {
-        *DISK_FULL.lock().unwrap_or_else(PoisonError::into_inner) = files;
+    let Some(files) = parse_disk_full_files(data) else {
+        return;
+    };
+    let mut state = DISK_FULL.lock().unwrap_or_else(PoisonError::into_inner);
+    match notice_step(state.notice, &files) {
+        NoticeStep::Show => {
+            let id = crate::native_sink::native_id();
+            state.notice = Some(id);
+            let lang = tray::language();
+            crate::notification_popup::window::show_native(
+                id,
+                crate::labels::text(lang, "diskFull.title").to_owned(),
+                crate::labels::fill(lang, "diskFull.body", &[("what", &describe_files(&files))]),
+            );
+        }
+        NoticeStep::Close(id) => {
+            state.notice = None;
+            close_notice(id);
+        }
+        NoticeStep::Keep => {}
+    }
+    state.files = files;
+}
+
+#[cfg(not(test))]
+fn close_notice(id: u64) {
+    crate::ui::run(move || crate::native_chrome::notification::close_any(id));
+}
+
+#[cfg(test)]
+thread_local! {
+    static CLOSED_NOTICES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn close_notice(id: u64) {
+    CLOSED_NOTICES.with_borrow_mut(|closed| closed.push(id));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NoticeStep {
+    Show,
+    Close(u64),
+    Keep,
+}
+
+fn notice_step(shown: Option<u64>, files: &[String]) -> NoticeStep {
+    match (shown, files.is_empty()) {
+        (None, false) => NoticeStep::Show,
+        (Some(id), true) => NoticeStep::Close(id),
+        _ => NoticeStep::Keep,
+    }
+}
+
+const NAMES_SHOWN: usize = 3;
+
+/// The files that wait as one phrase: the first few by name, then how many more.
+fn describe_files(files: &[String]) -> String {
+    let first = files
+        .iter()
+        .take(NAMES_SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match files.len().checked_sub(NAMES_SHOWN) {
+        Some(more) if more > 0 => format!("{first} +{more}"),
+        _ => first,
     }
 }
 
@@ -283,6 +358,7 @@ fn disk_full_snapshot() -> Value {
     let files = DISK_FULL
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+        .files
         .clone();
     json!({ "files": files })
 }
@@ -649,13 +725,32 @@ mod tests {
         ] {
             assert_eq!(parse_disk_full_files(&bad), None, "{bad}");
         }
-        set_disk_full(&json!({"files": ["prefs.json"]}));
-        assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
-        // Invalid payload leaves the last valid snapshot untouched.
-        set_disk_full(&json!({"files": ["../escape"]}));
-        assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
-        set_disk_full(&json!({"files": []}));
-        assert_eq!(disk_full_snapshot(), json!({"files": []}));
+        let ((), shown) = crate::notification_popup::window::with_test_capture(None, || {
+            set_disk_full(&json!({"files": ["prefs.json"]}));
+            assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
+            // Invalid payload leaves the last valid snapshot untouched.
+            set_disk_full(&json!({"files": ["../escape"]}));
+            assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
+            set_disk_full(&json!({"files": ["prefs.json", "journal.json"]}));
+            set_disk_full(&json!({"files": []}));
+            assert_eq!(disk_full_snapshot(), json!({"files": []}));
+        });
+        // One notice for the whole stretch, naming the files that waited first, closed once they are all saved.
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].body.contains("prefs.json"), "{}", shown[0].body);
+        assert_eq!(CLOSED_NOTICES.take(), [shown[0].id]);
+    }
+
+    #[test]
+    fn the_disk_full_notice_shows_on_the_first_file_and_closes_on_the_last() {
+        let names = |n: usize| (0..n).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        assert_eq!(notice_step(None, &names(1)), NoticeStep::Show);
+        assert_eq!(notice_step(Some(7), &names(2)), NoticeStep::Keep);
+        assert_eq!(notice_step(Some(7), &[]), NoticeStep::Close(7));
+        assert_eq!(notice_step(None, &[]), NoticeStep::Keep);
+        assert_eq!(describe_files(&names(1)), "f0");
+        assert_eq!(describe_files(&names(3)), "f0, f1, f2");
+        assert_eq!(describe_files(&names(5)), "f0, f1, f2 +2");
     }
 
     #[test]

@@ -4,7 +4,9 @@
  * for the facts before any main code runs, so Electron's synchronous `app.getPath()` and friends work at module top
  * level, as they do there.
  */
+import type { MacPermission } from "../../../shared/mac-permissions";
 import type { UiLanguage } from "../../../shared/ui-language";
+import { bindAgentPaths } from "../../agent-paths";
 import { core } from "../../core/process";
 import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
@@ -15,7 +17,7 @@ import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from ".
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
-import type { PreviewProfileHost, UpdateHost } from "../shell-calls";
+import type { MacPermissionsHost, PreviewProfileHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
 import { createElectron } from "./create";
 
@@ -33,7 +35,12 @@ const hello = await client.call<{ protocol: number; facts: HostFacts }>("hello",
 });
 if (hello.protocol !== 1) throw new Error(`The shell speaks host protocol ${hello.protocol}, this main speaks 1`);
 
+bindAgentPaths(hello.facts);
+
 export const appIconPath = hello.facts.appIcon.path;
+
+/** The shell, as the diagnostics name it (`momo-shell 0.1.0`): where `process.versions.electron` used to answer. */
+export const shellEngine = hello.facts.versions.engine;
 
 export function consumeHangReports(): Promise<RuntimeLogReport[]> {
 	return client.call<RuntimeLogReport[]>("app.consumeHangReports").catch((error: unknown) => {
@@ -135,6 +142,15 @@ export const updateHost: UpdateHost = {
 	saveUpdateTokenCiphertext: bytes => client.call("updateAuth.save", {}, { bin: bytes }),
 	dropUpdateTokenFile: () => client.call("updateAuth.drop"),
 	clearUpdateTokenFiles: () => client.call("updateAuth.clear"),
+};
+
+/** The macOS grants the shell reads and asks for (`macPermissions.*`, tauri-shell mac_permissions.rs). */
+export const macPermissionsHost: MacPermissionsHost = {
+	status: agentDesktop => client.call("macPermissions.status", { agentDesktop }),
+	request: (permission, paneOnly, agentDesktop) =>
+		client.call("macPermissions.request", { permission, paneOnly, agentDesktop }),
+	askMissing: async agentDesktop =>
+		(await client.call<{ asked: MacPermission[] }>("macPermissions.askMissing", { agentDesktop })).asked,
 };
 
 export const previewProfileHost: PreviewProfileHost = {

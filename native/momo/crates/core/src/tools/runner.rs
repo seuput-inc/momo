@@ -1,4 +1,4 @@
-//! The installer runner (was `src/main/setup/runner.ts`): one supervised command at a time (`momo-core
+//! The installer runner: one supervised command at a time (`momo-core
 //! --supervise`, `supervise.rs`, as `schedules/launch.rs` starts it), its output passed on as it comes and its last
 //! [`OUTPUT_TAIL`] kept. Stopping it closes the supervisor's stdin; the supervisor ends the command's whole tree and
 //! exits 130, and the run is `cancelled`.
@@ -22,8 +22,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::queue::Ctx;
 use super::spawn::off_hub;
-use crate::aimemory::service::text::without_csi;
-use crate::fs::order::js_trim;
+use crate::aimemory::service::text::last_line;
 
 /// `SETUP_OUTPUT_TAIL`: the output kept, in UTF-16 units as JavaScript counts a string.
 pub const OUTPUT_TAIL: usize = 64 * 1024;
@@ -47,7 +46,7 @@ pub struct SpawnSpec {
     pub input_file: Option<String>,
 }
 
-/// `RunOutcome` of `runner.ts`.
+/// How one installer run ended.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RunOutcome {
@@ -110,15 +109,6 @@ pub fn push_tail(tail: &mut String, chunk: &str) {
         cut += c.len_utf8();
     }
     tail.drain(..cut);
-}
-
-/// The last line with text, without color codes (`lastLine` of `runner.ts`).
-fn last_line(output: &str) -> Option<String> {
-    without_csi(output)
-        .split(['\r', '\n'])
-        .map(js_trim)
-        .rfind(|line| !line.is_empty())
-        .map(str::to_owned)
 }
 
 impl Runner {

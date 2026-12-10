@@ -2,7 +2,7 @@
  * The stock helper's `extensions` worker (resources/gui-bridge/stock-helper/extensions.ts), spawned the way
  * main spawns it (`host.ts extensions` with OMP_PACKAGE_ROOT). A fake install (stand-in modules at the
  * specifiers the worker imports) checks the shaping and the decisions Momo adds on top of stock: what the
- * inventory leaves out, which plugins and skills count as pinned, what an upgrade refuses, how the activation
+ * inventory leaves out, which plugins count as pinned, the raw facts a skill's pin is read from, what an upgrade refuses, how the activation
  * and a skill that needs approval reach the answer. The real omp, when this machine has one, runs the whole
  * path in a throwaway HOME / agent dir against a local-path marketplace, a fake npm registry and a fake skills
  * registry: nothing of the user's own omp is read or written.
@@ -575,7 +575,7 @@ describe("extensions worker on a fake install", () => {
 		const worker = startWorker(fake.root);
 		const check = (selector: PluginSelector) =>
 			ok(worker.ask<PluginCheckResult>("extensions.plugin.check", selector));
-		const expectNpm = (pinned: boolean) => ({ installed: "1.2.3", latest: "3.0.0", pinned, unversioned: false });
+		const expectNpm = (pinned: boolean) => ({ installed: "1.2.3", latest: "3.0.0", pinned });
 
 		expect(await check(userScope("bare"))).toEqual(expectNpm(false));
 		expect(await check(userScope("exact"))).toEqual(expectNpm(true));
@@ -589,7 +589,7 @@ describe("extensions worker on a fake install", () => {
 			accept: expect.stringContaining("application/json"),
 		});
 		const git = (id: string) => check(userScope(id, "git"));
-		const expectGit = (pinned: boolean) => ({ installed: "1.0.0", latest: null, pinned, unversioned: false });
+		const expectGit = (pinned: boolean) => ({ installed: "1.0.0", latest: null, pinned });
 		expect(await git("git-branch")).toEqual(expectGit(false));
 		expect(await git("git-bare")).toEqual(expectGit(false));
 		expect(await git("git-commit")).toEqual(expectGit(true));
@@ -682,7 +682,7 @@ describe("extensions worker on a fake install", () => {
 		expect(fake.calls().some(call => call[0] === "upgrade")).toBe(false);
 	});
 
-	it("reads a marketplace plugin's latest from the catalog check, and unversioned when the catalog gives none", async () => {
+	it("reads a marketplace plugin's latest from the catalog check, and stock's 0.0.0 when the catalog gives none", async () => {
 		const dir = await tempDir("momo-extensions-home-");
 		const project = path.join(dir, "proj");
 		const fake = await fakeInstall({
@@ -707,25 +707,21 @@ describe("extensions worker on a fake install", () => {
 			installed: "1.0.0",
 			latest: "1.5.0",
 			pinned: false,
-			unversioned: false,
 		});
 		expect(await check("outdated@mk", "project", project)).toEqual({
 			installed: "0.5.0",
 			latest: "1.5.0",
 			pinned: false,
-			unversioned: false,
 		});
 		expect(await check("current@mk")).toEqual({
 			installed: "2.0.0",
 			latest: "2.0.0",
 			pinned: false,
-			unversioned: false,
 		});
 		expect(await check("nover@mk")).toEqual({
 			installed: "0.0.0",
 			latest: "0.0.0",
 			pinned: false,
-			unversioned: true,
 		});
 		expect(
 			(
@@ -869,14 +865,14 @@ describe("extensions worker on a fake install", () => {
 		const worker = startWorker(fake.root);
 		const check = (id: string, scope: "user" | "project" = "user", cwd: string | null = null) =>
 			ok(worker.ask<SkillCheckResult>("extensions.skill.check", { id, scope, cwd }));
-		expect(await check("@me/range")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: "1.4.0", pinned: false });
-		expect(await check("@me/exact")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: "1.4.0", pinned: true });
-		expect(await check("@me/norange")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: null, pinned: false });
+		expect(await check("@me/range")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: "1.4.0", range: "^1.0.0" });
+		expect(await check("@me/exact")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: "1.4.0", range: "1.0.0" });
+		expect(await check("@me/norange")).toEqual({ installed: "1.0.0", latest: "2.0.0", within: null, range: null });
 		expect(await check("@me/inproject", "project", project)).toEqual({
 			installed: "1.0.0",
 			latest: "2.0.0",
 			within: "1.4.0",
-			pinned: false,
+			range: "^1.0.0",
 		});
 		expect((await worker.ask("extensions.skill.check", { id: "@me/ghost", scope: "user", cwd: null })).error).toBe(
 			"@me/ghost is not installed in user scope",
@@ -1129,7 +1125,7 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 
 		const demo = userScope("demo@demo-mkt", "marketplace");
 		const check = () => ok(real.worker.ask<PluginCheckResult>("extensions.plugin.check", demo));
-		expect(await check()).toEqual({ installed: "1.0.0", latest: "1.0.0", pinned: false, unversioned: false });
+		expect(await check()).toEqual({ installed: "1.0.0", latest: "1.0.0", pinned: false });
 		expect(
 			await ok(
 				real.worker.ask<PluginCheckResult>("extensions.plugin.check", userScope("bare@demo-mkt", "marketplace")),
@@ -1138,7 +1134,6 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			installed: "0.0.0",
 			latest: "0.0.0",
 			pinned: false,
-			unversioned: true,
 		});
 
 		await publish("1.1.0");
@@ -1146,7 +1141,7 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			real.worker.ask<{ updatedAt: string }>("extensions.marketplace.refresh", { name: "demo-mkt" }),
 		);
 		expect(Date.parse(refreshed.updatedAt)).not.toBeNaN();
-		expect(await check()).toEqual({ installed: "1.0.0", latest: "1.1.0", pinned: false, unversioned: false });
+		expect(await check()).toEqual({ installed: "1.0.0", latest: "1.1.0", pinned: false });
 		// A Claude-format plugin has no omp manifest: its upgrade adds no extension, tool or hook.
 		expect(await ok(real.worker.ask<PluginPreviewResult>("extensions.plugin.preview", demo))).toEqual({
 			version: "1.1.0",
@@ -1159,7 +1154,7 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			activation: "live",
 		});
 		// The caches were cleared after the upgrade: a later check sees the new install.
-		expect(await check()).toEqual({ installed: "1.1.0", latest: "1.1.0", pinned: false, unversioned: false });
+		expect(await check()).toEqual({ installed: "1.1.0", latest: "1.1.0", pinned: false });
 		// Upgrading what is already current changes nothing.
 		expect(await ok(real.worker.ask<PluginUpgradeResult>("extensions.plugin.upgrade", demo))).toMatchObject({
 			from: "1.1.0",
@@ -1278,13 +1273,11 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			installed: "1.0.0",
 			latest: "1.1.0",
 			pinned: false,
-			unversioned: false,
 		});
 		expect(await check("pin-demo")).toEqual({
 			installed: "1.0.0",
 			latest: "1.1.0",
 			pinned: true,
-			unversioned: false,
 		});
 		expect((await real.worker.ask("extensions.plugin.check", userScope("linked-demo"))).error).toBe(
 			"linked-demo is linked from a local path; nothing to check",
@@ -1313,7 +1306,6 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			installed: "1.1.0",
 			latest: "1.1.0",
 			pinned: false,
-			unversioned: false,
 		});
 		expect(await preview()).toEqual({ version: "1.1.0", added: [] });
 		const after = await ok(real.worker.ask<HelperInventory>("extensions.inventory", { cwds: [] }));
@@ -1345,7 +1337,7 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			installed: "1.0.0",
 			latest: "1.0.0",
 			within: "1.0.0",
-			pinned: false,
+			range: "^1.0.0",
 		});
 		registry.publish("tester", "demo-skill", "1.1.0");
 		registry.publish("tester", "pin-skill", "1.1.0");
@@ -1353,13 +1345,13 @@ describe.skipIf(!REAL)("the extensions worker on the real stock omp", () => {
 			installed: "1.0.0",
 			latest: "1.1.0",
 			within: "1.1.0",
-			pinned: false,
+			range: "^1.0.0",
 		});
 		expect(await check("@tester/pin-skill")).toEqual({
 			installed: "1.0.0",
 			latest: "1.1.0",
 			within: "1.0.0",
-			pinned: true,
+			range: "1.0.0",
 		});
 
 		expect(

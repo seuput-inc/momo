@@ -53,6 +53,9 @@ function featuredCards(providers: readonly ProviderInfo[], showConnected: boolea
 	return cards;
 }
 
+/** Both groups share one column grid, so the featured cards and the other rows line up: 3 across in the add dialog. */
+const COLUMNS_CLS = "grid-cols-1 @xs:grid-cols-2 @lg:grid-cols-3 @4xl:grid-cols-4";
+
 const HEADING_CLS = "px-2 text-sc-xs font-semibold tracking-(--sc-tracking-tight) text-(--sc-text-muted) uppercase";
 
 export function ProviderPicker({
@@ -89,7 +92,7 @@ export function ProviderPicker({
 	const busyId = (id: string) => busyProvider === id || (login.state.running && login.state.providerId === id);
 
 	return (
-		<div className="flex flex-col gap-1">
+		<div className="@container flex flex-col gap-1">
 			<SearchField
 				autoFocus={autoFocusSearch}
 				label={t("providerList.search")}
@@ -131,14 +134,22 @@ export function ProviderPicker({
 							data-featured-providers
 						>
 							<Heading className={HEADING_CLS}>{t("providers.featured.title")}</Heading>
-							<ul className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
+							<ul className={`grid gap-x-2 gap-y-1.5 ${COLUMNS_CLS}`}>
 								{featured.map(card => {
 									const { def, startId, apiKeyId, connected, mark } = card;
 									const subscription = def.kind === "subscription" && startId === def.id;
 									const busy = busyId(startId);
-									const frame = "flex min-h-11 w-full items-center gap-3 px-3 py-2";
+									const frame = "flex min-h-11 w-full items-center gap-2.5 px-2.5 py-2 text-start";
+									const hint =
+										def.id === "anthropic"
+											? t("providers.featured.methodsShort")
+											: t(
+													subscription
+														? "providers.featured.subscriptionShort"
+														: "providers.featured.apiKeyShort",
+												);
 									return (
-										<li className="flex flex-col" data-featured-provider={def.id} key={def.id}>
+										<li className="flex min-w-0 flex-col" data-featured-provider={def.id} key={def.id}>
 											{connected ? (
 												<Card
 													className={frame}
@@ -169,35 +180,17 @@ export function ProviderPicker({
 												>
 													<ProviderMark provider={mark} />
 													<span className="flex min-w-0 flex-1 flex-col">
-														<span className="line-clamp-2 text-sc-md font-medium break-words">
+														<span className="line-clamp-2 text-sc-md leading-tight font-medium break-words">
 															{card.label}
 														</span>
-														<span className="truncate text-sc-sm text-(--sc-text-muted)">
-															{def.id === "anthropic"
-																? t("providers.claude.methods")
-																: t(
-																		subscription
-																			? "providers.featured.subscription"
-																			: "providers.featured.apiKey",
-																	)}
-														</span>
+														<span className="truncate text-sc-xs text-(--sc-text-muted)">{hint}</span>
 													</span>
-													{busy ? (
-														<Spinner size="sm" spin />
-													) : (
-														<span className="shrink-0 text-sc-sm font-medium text-(--sc-accent)">
-															{t(
-																subscription && def.id !== "anthropic"
-																	? "providers.featured.signIn"
-																	: "providers.featured.connect",
-															)}
-														</span>
-													)}
+													{busy && <Spinner size="sm" spin />}
 												</Card>
 											)}
 											{!connected && apiKeyId && (
 												<LinkButton
-													className="flex min-h-11 items-center self-start pl-11 text-sc-sm"
+													className="self-start pt-1 pl-10 text-sc-xs"
 													data-provider-connect={apiKeyId}
 													disabled={!canConnect || busyId(apiKeyId)}
 													onClick={() => void login.start(apiKeyId)}
@@ -218,7 +211,7 @@ export function ProviderPicker({
 					{available.length > 0 && (
 						<ul
 							aria-label={t("providers.add")}
-							className="grid grid-cols-[repeat(auto-fill,minmax(min(11rem,calc(50%_-_0.25rem)),1fr))] gap-x-1 gap-y-0.5"
+							className={`grid gap-x-2 gap-y-0.5 ${COLUMNS_CLS}`}
 							data-provider-picker
 						>
 							{available.map(provider => {

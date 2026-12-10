@@ -1,9 +1,9 @@
 /**
  * The user's rule (29 Oct 2026): Momo repairs every toolchain fault itself and never asks the person to run a
- * command. No locale string (renderer en/ko, main i18n text) may contain a shell command or tell the person to type one.
+ * command. No locale string (renderer en/ko, the native catalog main and the shell read) may contain a shell command or tell the person to type one.
  */
 import { describe, expect, it } from "vitest";
-import { MAIN_TEXT } from "../../main/i18n-text";
+import NATIVE_LABELS from "../../../native/momo/crates/tauri-shell/src/native_labels.json";
 import { en } from "./en";
 import { ko } from "./ko";
 
@@ -42,7 +42,7 @@ describe("no command is ever asked of the person", () => {
 	for (const [name, source] of [
 		["en", en],
 		["ko", ko],
-		["main", MAIN_TEXT],
+		["native", NATIVE_LABELS],
 	] as const) {
 		it(`${name} strings hold no shell command`, () => {
 			const offenders = collect(source as Record<string, unknown>)

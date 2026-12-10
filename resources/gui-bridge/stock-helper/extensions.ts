@@ -2,7 +2,7 @@
  * The `extensions` worker (`host.ts extensions`): everything the extension updater (the core's `tools/ext.rs`)
  * asks of this computer's omp without a session: what is installed (marketplaces, plugins, registry skills,
  * MCP servers), the catalog refresh, the plugin and skill version checks and their upgrades. The contracts
- * are in extensions-contracts.ts; the pure decisions (pins, origins) in extension-specs.ts.
+ * are in extensions-contracts.ts; the pure decisions beside stock's records (linked/pinned plugins, skill origins) in extension-specs.ts.
  *
  * Stock does every mutation (`MarketplaceManager.updateMarketplace` / `upgradePlugin`, `PluginManager.upgrade`,
  * `updateSkillPackages`); this file only reads stock's state, shapes it, and decides what Momo must not
@@ -22,11 +22,9 @@ import {
 import { loadOmpModule } from "../omp-package";
 import {
 	classifySkillOrigin,
-	isExactSkillVersion,
 	isLinkedSpec,
 	isPinnedGitRef,
 	isPinnedNpmSpec,
-	isUnversionedInstall,
 } from "./extension-specs";
 import type {
 	HelperInventory,
@@ -690,12 +688,8 @@ async function pluginCheck(params: unknown): Promise<PluginCheckResult> {
 		const outdated = (await manager.checkForUpdates()).find(
 			update => update.pluginId === selector.id && update.scope === selector.scope,
 		);
-		return {
-			installed,
-			latest: outdated ? outdated.to : installed,
-			pinned: false,
-			unversioned: outdated === undefined && isUnversionedInstall(installed),
-		};
+		// The core reads an install at stock's `0.0.0` stand-in with no newer catalog version as unversioned.
+		return { installed, latest: outdated ? outdated.to : installed, pinned: false };
 	}
 	const { installed, spec } = await recordedPlugin(selector.id, selector.cwd);
 	// A plugin with no `plugins/package.json` record is a linked one (stock keeps it in the lock config only).
@@ -704,7 +698,7 @@ async function pluginCheck(params: unknown): Promise<PluginCheckResult> {
 	const pinned = await pinnedPlugin(selector.channel, spec, installed);
 	// git: stock decides inside `upgrade`, which re-resolves the recorded ref.
 	const latest = selector.channel === "npm" ? await npmLatest(selector.id) : null;
-	return { installed, latest, pinned, unversioned: false };
+	return { installed, latest, pinned };
 }
 
 async function pluginPreview(params: unknown): Promise<PluginPreviewResult> {
@@ -786,7 +780,8 @@ async function skillCheck(params: unknown): Promise<SkillCheckResult> {
 		installed: info.version ?? null,
 		latest: packument.distTags.latest ?? null,
 		within: range === null ? null : installer.resolveSkillVersion(packument, range).version,
-		pinned: isExactSkillVersion(range),
+		// The core decides whether an exact range pins the skill, by the rule its inventory seeds use.
+		range,
 	};
 }
 

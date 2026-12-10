@@ -13,7 +13,7 @@
  * and never outside it.
  */
 
-import type { PreviewProblem, PreviewVisualView } from "../../shared/preview";
+import type { PreviewProblem, PreviewRequest, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import definition from "../../shared/visualize-tool.json";
 import { core } from "../core/process";
@@ -24,7 +24,7 @@ export const VISUALIZE_TOOL = "gui_visualize";
 /** The tool's schema, which the core checks calls against (`crates/base/src/visuals/store/tool.rs`). */
 export const VISUALIZE_DEFINITION: HostToolDefinition = definition;
 
-/** A visual's view at one version, the address its page loads and the preview session it loads in (`visual.show`). */
+/** A visual's view at one version, the address its page loads and the preview session it loads in (`visual.tab`). */
 export interface VisualShown {
 	view: PreviewVisualView;
 	url: string;
@@ -51,26 +51,12 @@ export class VisualStore {
 	}
 
 	#call<T>(method: string, params: Record<string, unknown>) {
-		return core().call<T>(method, { dir: this.#dir, ...params });
+		return core().call<T>(method, { ...params, dir: this.#dir });
 	}
 
-	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add"; id: string }): Promise<T> {
-		return (await this.#call<T>("visual.tab", { tab: tabId, ...action })).result;
-	}
-
-	/** The visuals `tabId` shows, oldest first. */
-	forTab(tabId: string): Promise<string[]> {
-		return this.#tab(tabId, { action: "list" });
-	}
-
-	/** Show a visual from "All visuals" in `tabId` too: false when there is no such visual. */
-	addToTab(tabId: string, id: string): Promise<boolean> {
-		return this.#tab(tabId, { action: "add", id });
-	}
-
-	/** The view of `version` (default, or when not kept, the latest) and the address its page loads; null when unknown. */
-	async show(id: string, version?: number): Promise<VisualShown | null> {
-		return (await this.#call<VisualShown | null>("visual.show", { id, version: version ?? null })).result;
+	/** The pages to show for this tab command, in display order, after the core checks membership. */
+	async forTab(request: Extract<PreviewRequest, { action: "openVisual" | "showVisual" | "restoreVisuals" }>) {
+		return (await this.#call<VisualShown[]>("visual.tab", request)).result;
 	}
 
 	/**
@@ -98,7 +84,7 @@ type VisualizeStep =
 	| (VisualizeText & {
 			reveal?: string;
 			/** The version to run the Preview check on; its hint follows the text. */
-			check?: { visual: string; version: number };
+			check?: { visual: string; version: number; capture: boolean };
 			close?: string;
 	  })
 	| { inspect: string }
@@ -146,7 +132,7 @@ interface VisualizeContext {
 	 * a native judge was there but the page went unjudged, or null (no check, or nothing wrong seen). Never rejects and
 	 * answers within a few seconds. Unset (a test) = no check and no hint.
 	 */
-	check?(visualId: string, version: number): Promise<PreviewCheckOutcome | null>;
+	check?(visualId: string, version: number, capture: boolean): Promise<PreviewCheckOutcome | null>;
 }
 
 /**
@@ -167,7 +153,8 @@ export async function runVisualizeTool(
 		if ("choose" in step) return await looked({ choice: await pages.choose(step.choose, step.timeoutMs) });
 		if (step.reveal) context.reveal(step.reveal);
 		if (step.close) pages.close(step.close);
-		const problem = step.check ? ((await context.check?.(step.check.visual, step.check.version)) ?? null) : null;
+		const check = step.check;
+		const problem = check && (await context.check?.(check.visual, check.version, check.capture));
 		// The core words the check's hint too; it goes under the open's text.
 		const hint = problem ? `\n${(await looked({ check: problem })).text}` : "";
 		return { text: step.text + hint, isError: step.isError };
