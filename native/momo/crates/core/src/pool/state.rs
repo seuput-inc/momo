@@ -401,9 +401,22 @@ pub(super) struct Pool {
     pub stop_wait_ms: u64,
     /// Optional per-pool account registry override (when `accountsDir` was passed to `hub.open`).
     pub accounts_override: Option<std::sync::Arc<crate::accounts::AccountRegistry>>,
+    /// A test's pool numbers the tabs it mints (`t1`, `t2`…; `testTabIds` in `hub.open`) instead of snowflakes.
+    #[cfg(test)]
+    pub test_tab_ids: Option<u64>,
 }
 
 impl Pool {
+    /// A fresh id for a tab the core opens itself (a restored layout's): stock's snowflake.
+    pub(super) fn mint_tab_id(&mut self) -> String {
+        #[cfg(test)]
+        if let Some(minted) = self.test_tab_ids.as_mut() {
+            *minted += 1;
+            return format!("t{minted}");
+        }
+        momo_base::snowflake::next()
+    }
+
     pub(super) fn index(&self, tab_id: &str) -> Option<usize> {
         self.entries.iter().position(|entry| entry.tab_id == tab_id)
     }

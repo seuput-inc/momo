@@ -440,8 +440,8 @@ src/main/sign-in-callback.test.ts	tooling	-	Replays a synthetic loopback callbac
 src/main/sign-in-callback.ts	mixed	1	remotebytes.signInReplay fetches the host callback and bounds the page. Host open_url, the device relay and local cancellation still use loopbackCallback synchronously; move the parser with those callers (§1.3a,d).
 src/main/slow-steps.test.ts	tooling	-	Vitest suite: slow steps.
 src/main/slow-steps.ts	port	2	SlowSteps measures slow IPC and hub calls and rate-limits repeated diagnostics. LineBudget (the hourly line allowance machine-state.ts and console-window-watch.ts share) moves with these probes, not before: each takes it synchronously and needs it while the core is gone or its hub wait is slow, which is what they report.
-src/main/snowflake-stock.test.ts	tooling	-	Vitest suite: mints stock's ids, including clocks before the epoch and past the 42-bit field.
-src/main/snowflake.ts	port	1	nextSnowflake combines timestamp and sequence into a padded hexadecimal ID.
+src/main/snowflake-stock.test.ts	tooling	-	Vitest suite: the core mints stock's ids, including clocks before the epoch and past the 42-bit field.
+src/main/snowflake.ts	native-client	-	nextSnowflake calls the hub's snowflake kind (momo_base::snowflake), whose process-wide sequence also mints the tab ids of a core layout restore.
 src/main/spawn-env.test.ts	tooling	-	Vitest suite: the core's spawn env for main's spawns, SidecarManager spawn env.
 src/main/spawn-env.ts	native-client	2	Client of crates/core/src/tools/env.rs (tools.spawnEnv over momo-shellenv): shellSpawnEnv/spawnPath keep the core's overlay minus what main's process.env defines but PATH. Goes with the last spawn main makes.
 src/main/spawn-hidden.test.ts	tooling	-	Vitest suite: starts without a console window.
@@ -465,8 +465,6 @@ src/main/stock-helper.ts	mixed	2	Stock lanes, worker scheduling, install stamp p
 src/main/supply-chain.test.ts	tooling	-	Vitest suite: supply chain.
 src/main/system-languages.test.ts	tooling	-	Vitest suite: system languages.
 src/main/system-languages.ts	port	4	preview/host.sessionsOf sets the partition's UA, Accept-Language and dictionary before returning it. Startup seeds the default session too; move with session creation and its UA/dictionary snapshot.
-src/main/system-version.test.ts	tooling	-	Vitest suite: systemVersion.
-src/main/system-version.ts	port	1	systemVersion maps OS kernel release to display version; shellEngine derives the shell label from runtime versions.
 src/main/tab-account-selection.test.ts	tooling	-	Vitest suite: serialized tab selection, history snapshot, pool record and rollback.
 src/main/tab-account-selection.ts	mixed	3	Rust core validates the selection and resolves backend and isolated env (tabs.ipcPort.setSelection), and records pool ownership. Main applies it to the live SidecarManager: reads the conversation before the switch, reopens the lane with it as initialHistory, waits for ready and rolls back (§1.3a,c). Move with the live sidecar handles.
 src/main/tab-layout.test.ts	tooling	-	Vitest suite: persisted tab layout.
