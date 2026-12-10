@@ -11,8 +11,9 @@ use tokio::sync::oneshot;
 const PRE_READY_LIMIT: usize = 4096;
 const DISK_FULL: &str = "disk-full:state";
 /// The channels the core pushes to every desktop window (`momo_base::ipc::pages`), each once main's `broadcast`:
-/// `vms:changed` (`crates/services/src/vms/ipc.rs`).
-const CORE_BROADCASTS: &[&str] = &["vms:changed"];
+/// `vms:changed` (`crates/services/src/vms/ipc.rs`), `ssh-tools:state` and `ssh-tools:prompt`
+/// (`crates/services/src/ssh/mod.rs`).
+const CORE_BROADCASTS: &[&str] = &["vms:changed", "ssh-tools:state", "ssh-tools:prompt"];
 type Submitted = oneshot::Sender<Result<(), WireError>>;
 
 #[derive(Serialize)]
@@ -474,6 +475,12 @@ mod tests {
                 .1,
             [Value::Null]
         );
+        for channel in ["ssh-tools:state", "ssh-tools:prompt"] {
+            assert_eq!(
+                core_broadcast_args(&json!({"channel": channel, "data": {"x": 1}})),
+                Some((channel, [json!({"x": 1})]))
+            );
+        }
         for refused in [
             json!({"channel": "disk-full:state", "data": {}}),
             json!({"channel": 3, "data": {}}),

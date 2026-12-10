@@ -1,5 +1,4 @@
-import { app, BrowserWindow } from "electron";
-import { SSH_TOOLS_PROMPT, SSH_TOOLS_STATE } from "../../shared/ssh-tools";
+import { app } from "electron";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
 import { SshTools } from "./service";
@@ -17,13 +16,17 @@ export function sshTerminalCommand(target: unknown): Promise<{ bin: string; args
 	return shared.terminal(target);
 }
 
-/** Settings › SSH tools for every window; saved forwards start again right away (C151 restore). */
+/**
+ * Settings › SSH tools; saved forwards start again right away (C151 restore). Its state and prompt changes reach every
+ * desktop window through the core (`ssh.toolsBroadcast`, `crates/services/src/ssh/mod.rs`).
+ */
 export function registerSshToolsIpc(): void {
 	const tools = new SshTools({
 		userData: app.getPath("userData"),
 		broadcast: (kind, data) => {
-			for (const win of BrowserWindow.getAllWindows())
-				if (!win.isDestroyed()) win.webContents.send(kind === "state" ? SSH_TOOLS_STATE : SSH_TOOLS_PROMPT, data);
+			void core()
+				.call("ssh.toolsBroadcast", { kind, data })
+				.catch(() => {});
 		},
 	});
 	shared = tools;
