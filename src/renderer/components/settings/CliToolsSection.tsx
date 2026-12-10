@@ -1,11 +1,12 @@
 /**
- * Settings › Updates & about › CLI tools: the provider CLIs Momo's CLI accounts run (the core's `agent/cli_manager`,
- * contract `shared/cli-tools.ts`) on this computer and on every paired computer, one group per computer. Each CLI is one
- * line: its version, whose copy runs (Momo's managed one or the person's own), what it is doing now (installing,
- * checking, updating, waiting for its sessions) and one action: Install when missing (the vendor's download page where
- * this computer has no installer), Update now when a newer version is known, else Check for updates. This computer's group carries "Keep tools up to date" (`toolsAutoUpdate`), the one
- * switch the minimal-settings rule allows for tool updates, and follows the core's pushes; a paired computer's group
- * reads that computer over the link (`cli-tools:*` with its device id) and reads again while something runs there. A
+ * Settings › Updates & about › CLI tools: what runs the agents on this computer and on every paired computer, one
+ * group per computer. omp (`OmpUpdateRows.tsx`, the core's `tools/omp`) and the provider CLIs of Momo's CLI accounts
+ * (the core's `agent/cli_manager`, contract `shared/cli-tools.ts`) are each one line (`ToolLine`): version, whose copy
+ * runs, what it is doing now and one action. A CLI's action is Install when missing (the vendor's download page where
+ * this computer has no installer), Update now when a newer version is known, else Check for updates. This computer's
+ * group carries "Keep tools up to date" (`toolsAutoUpdate`), the one switch the minimal-settings rule allows for
+ * tool updates, and follows the core's pushes; a paired computer's group reads that computer over the link
+ * (`cli-tools:*` and `host-omp-update:*` with its device id) and reads its CLIs again while something runs there. A
  * computer that is not connected shows only that.
  */
 import { Download, ExternalLink, RefreshCcw, RefreshCw } from "lucide-react";
@@ -25,12 +26,15 @@ import { inlineFailure } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { useCliToolsStore } from "../../stores/cli-tools";
+import { useOmpUpdateStore } from "../../stores/omp-update";
 import { usePairedHosts } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
 import { Badge, Button, IconButton, InlineNotice } from "../common";
 import { DownloadProgress } from "./accounts/CliToolsBlock";
+import { type HostOmpCheck, HostOmpToolRow, LocalOmpToolRow, OmpStockAutoTakenNote } from "./OmpUpdateRows";
 import { ProviderMark } from "./providers/ProviderMark";
 import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { ToolLine } from "./ToolLine";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 type Run = (action: CliToolAction, cli?: CliToolKind) => void;
@@ -110,59 +114,38 @@ const CLI_TOOL_PROVIDER: Record<CliToolKind, string> = {
 	antigravity: "antigravity-cli",
 };
 
-/**
- * One line per CLI: mark, name, version, whose copy, state, then the action. The state takes what is left and is cut
- * with its tooltip; only a window too narrow for 6rem of it wraps it under the name. A download's bar and a failure's
- * reason are the only things that add a line.
- */
+/** One line per CLI (`ToolLine`): a download's bar and a failure's reason are the only things that add a line. */
 function ToolRow({ tool, run, rowId }: { tool: CliToolStatus; run: Run; rowId: string }) {
 	const t = useT();
 	const name = CLI_TOOL_LABELS[tool.cli];
-	const status = cliToolStatusText(t, tool);
 	const failed = tool.phase === "error" && tool.error;
 	return (
-		<div
-			className="settings-row scroll-mt-4 py-1"
-			data-cli-tools-row={tool.cli}
-			data-phase={tool.phase}
-			data-setting-row="true"
-			id={rowId}
+		<ToolLine
+			action={<ToolAction run={run} tool={tool} />}
+			badge={
+				tool.installed &&
+				tool.source && (
+					<Badge data-testid={`cli-tools-source-${tool.cli}`} size="xs" variant="muted">
+						{t(`cliTools.source.${tool.source}`)}
+					</Badge>
+				)
+			}
+			extra={
+				tool.activeSessions > 0 && (
+					<span className="shrink-0">{t("cliTools.sessions", { count: tool.activeSessions })}</span>
+				)
+			}
+			mark={<ProviderMark className="size-4" provider={{ id: CLI_TOOL_PROVIDER[tool.cli], name }} />}
+			name={name}
+			phase={tool.phase}
+			row={tool.cli}
+			rowId={rowId}
+			status={cliToolStatusText(t, tool)}
+			version={tool.version}
 		>
-			<div className="flex min-h-(--sc-control-md) min-w-0 items-center gap-2">
-				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-					<span className="flex shrink-0 items-center gap-2">
-						<ProviderMark className="size-4" provider={{ id: CLI_TOOL_PROVIDER[tool.cli], name }} />
-						<span className="text-sc-md font-medium text-(--sc-text)">{name}</span>
-					</span>
-					{tool.version && (
-						<span
-							className="shrink-0 text-sc-sm text-(--sc-text-secondary) tabular-nums"
-							data-testid={`cli-tools-version-${tool.cli}`}
-						>
-							{t("cliTools.version", { version: tool.version })}
-						</span>
-					)}
-					{tool.installed && tool.source && (
-						<Badge data-testid={`cli-tools-source-${tool.cli}`} size="xs" variant="muted">
-							{t(`cliTools.source.${tool.source}`)}
-						</Badge>
-					)}
-					<span className="flex min-w-0 flex-1 basis-24 gap-x-2 text-sc-sm text-(--sc-text-muted)">
-						<span className="min-w-0 truncate" data-testid={`cli-tools-status-${tool.cli}`} title={status}>
-							{status}
-						</span>
-						{tool.activeSessions > 0 && (
-							<span className="shrink-0">{t("cliTools.sessions", { count: tool.activeSessions })}</span>
-						)}
-					</span>
-				</div>
-				<div className="flex shrink-0 items-center">
-					<ToolAction run={run} tool={tool} />
-				</div>
-			</div>
 			<DownloadProgress tool={tool} />
 			{failed && <InlineNotice detail={failed} title={t("cliTools.errorTitle", { name })} tone="warning" />}
-		</div>
+		</ToolLine>
 	);
 }
 
@@ -188,26 +171,29 @@ function LocalCliTools() {
 	const state = useCliToolsStore(store => store.state);
 	const runLocal = useCliToolsStore(store => store.run);
 	const setAutoUpdate = useCliToolsStore(store => store.setAutoUpdate);
+	const ompEnabled = useOmpUpdateStore(store => store.state?.enabled);
 	useEffect(() => {
-		void useCliToolsStore.getState().load();
+		if (window.omp?.cliTools) void useCliToolsStore.getState().load();
 	}, []);
-	if (!state) return null;
 	const run: Run = (action, cli) => void runLocal(action, cli);
 	return (
 		<div data-cli-tools-device="local">
 			<SettingsSection
-				actions={<CheckAllButton run={run} state={state} testId="cli-tools-check-all" />}
+				actions={state ? <CheckAllButton run={run} state={state} testId="cli-tools-check-all" /> : undefined}
 				list
 				title={t("remote.sidebar.thisDevice")}
 			>
 				<SettingsSwitchRow
-					checked={state.autoUpdate}
-					id="setting-cli-tools-auto-update"
-					label={t("cliTools.auto")}
+					checked={state?.autoUpdate ?? ompEnabled ?? true}
+					disabled={state === null && ompEnabled === undefined}
+					id="setting-gui-toolsAutoUpdate"
+					label={t("toolsUpdate.auto")}
 					onCheckedChange={next => void saveGuiPreference(TOOLS_AUTO_UPDATE_PREF, next, () => setAutoUpdate(next))}
 					tipOnly
 				/>
-				{state.tools.map(tool => (
+				<OmpStockAutoTakenNote />
+				<LocalOmpToolRow />
+				{state?.tools.map(tool => (
 					<ToolRow key={tool.cli} rowId={`setting-cli-tools-${tool.cli}`} run={run} tool={tool} />
 				))}
 			</SettingsSection>
@@ -274,7 +260,15 @@ function useRemoteCliTools(deviceId: string) {
 	return { state, failed, read, run };
 }
 
-function RemoteCliTools({ host }: { host: HostView }) {
+function RemoteCliTools({
+	host,
+	ompCheck,
+	onOmpSettled,
+}: {
+	host: HostView;
+	ompCheck?: HostOmpCheck;
+	onOmpSettled?: () => void;
+}) {
 	const t = useT();
 	const { state, failed, read, run } = useRemoteCliTools(host.deviceId);
 	return (
@@ -292,6 +286,7 @@ function RemoteCliTools({ host }: { host: HostView }) {
 				list
 				title={host.name}
 			>
+				<HostOmpToolRow check={ompCheck} deviceId={host.deviceId} onSettled={onOmpSettled} />
 				{failed ? (
 					<p className="py-2 text-sc-md text-(--sc-text-muted)" role="alert">
 						{failed}
@@ -324,17 +319,29 @@ function OfflineDevice({ host }: { host: HostView }) {
 	);
 }
 
-export function CliToolsSection() {
+export function CliToolsSection({
+	hostOmp,
+	onHostOmpSettled,
+}: {
+	/** The fresh omp check of the paired computer Settings show; its group's omp line reads it. */
+	hostOmp?: HostOmpCheck | null;
+	onHostOmpSettled?: () => void;
+} = {}) {
 	const t = useT();
 	const hosts = usePairedHosts();
-	if (!window.omp?.cliTools) return null;
+	if (!window.omp?.cliTools && !window.omp?.ompUpdate) return null;
 	return (
 		<SettingsSection groupId="cli-tools" id="settings-cli-tools" title={t("cliTools.title")}>
 			<div className="space-y-4">
 				<LocalCliTools />
 				{hosts.map(host =>
 					host.state === "online" ? (
-						<RemoteCliTools host={host} key={host.deviceId} />
+						<RemoteCliTools
+							host={host}
+							key={host.deviceId}
+							ompCheck={hostOmp?.device === host.deviceId ? hostOmp : undefined}
+							onOmpSettled={hostOmp?.device === host.deviceId ? onHostOmpSettled : undefined}
+						/>
 					) : (
 						<OfflineDevice host={host} key={host.deviceId} />
 					),

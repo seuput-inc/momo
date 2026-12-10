@@ -437,14 +437,13 @@ for (const language of variants(["en", "ko"] as const))
 					await capture(a, `${language}-${theme}-model-roles-host`);
 
 					await openSection("updates");
-					// D6: the host's omp row says whose omp it is.
-					const ompRow = settings
-						.locator("[data-setting-row]")
-						.filter({ hasText: t("updates.core.hostDescription", { device: "Host B" }) });
-					await expect(ompRow.locator(`[data-device-chip="${deviceId}"]`)).toBeVisible();
+					// D6: the host's omp is a line of the host's own group in CLI tools, which names whose it is.
+					const hostTools = settings.locator(`[data-cli-tools-device="${deviceId}"]`);
+					await expect(hostTools).toContainText("Host B");
+					const ompRow = hostTools.locator("[data-cli-tools-row='omp']");
 					await expect(ompRow).toContainText(FIXTURE_MIN_OMP_VERSION, { timeout: 30_000 });
 					await expect(ompRow).toContainText(FIXTURE_NEWER_OMP_VERSION);
-					await expect(ompRow.getByRole("button", { name: t("updates.core.update") })).toBeVisible();
+					await expect(ompRow.getByRole("button", { name: t("cliTools.updateNow") })).toBeVisible();
 					// B26: the host's Momo, with the version the host reports (the app's own, package.json).
 					const desktopRow = settings.locator("#setting-updates-host");
 					await expect(desktopRow).toContainText(t("updates.host.name"));
@@ -454,7 +453,7 @@ for (const language of variants(["en", "ko"] as const))
 					await capture(a, `${language}-${theme}-updates-host`);
 					await closeSettings();
 
-					// A's own tab: A's roles, and no host omp row.
+					// A's own tab: A's roles, and nothing of the host's Momo in the app card.
 					// A's own tab's row: its session file once omp named one, else the live tab.
 					const own = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === localTab.tabId);
 					const ownRow = a.locator(
