@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import type { RpcCommand } from "../../shared/rpc-types";
-import { personsPrompt } from "../turn-resume";
+import { core } from "../core/process";
 import type { LocalHandler } from "./types";
 
 const setCommand = z.object({
@@ -31,23 +31,26 @@ export const handlers: Record<string, LocalHandler> = {
 
 /**
  * Tells the omp that the prompt, steer or follow-up a person sends was typed, and whether it was sent to join the
- * running turn. Only a person's own (`personsPrompt`: an agent's wrapped message is none; the callers keep main's own
- * prompts, Autopilot's and a relaunch's, away). Best effort: an older bridge refuses it.
+ * running turn. The core decides (`tabCommands.typedNote`): only a person's own (an agent's wrapped message is none; the
+ * callers keep main's own prompts, Autopilot's and a relaunch's, away), a steer only when it joins a turn running as
+ * sampled here, before anything is sent. Best effort: an older bridge refuses it.
  */
 export async function noteTypedPrompt(
 	client: { command(command: RpcCommand): Promise<unknown> },
 	command: RpcCommand,
 	isRunning: () => boolean,
 ): Promise<void> {
-	if (!personsPrompt(command) || !("message" in command) || typeof command.message !== "string") return;
-	// streamingBehavior tells stock what to do *if* busy; it does not mean the person interrupted a turn.
-	const steer =
-		command.type === "steer" || (command.type === "prompt" && command.streamingBehavior === "steer" && isRunning());
+	// A command without typed text (a mail, a read) goes on at once, without asking.
+	if (!("message" in command) || typeof command.message !== "string") return;
+	const running = isRunning();
 	// Bounded: the prompt never waits on a busy bridge for more than this (recall and the answer-first companion then
 	// stay off for it, nothing else).
 	const { promise: bound, resolve } = Promise.withResolvers<void>();
 	const timer = setTimeout(resolve, TYPED_NOTE_MAX_MS);
-	const text = command.message;
-	await Promise.race([client.command({ type: "typed_prompt", text, steer }).catch(() => undefined), bound]);
+	const note = core()
+		.call<{ text: string; steer: boolean } | null>("tabCommands.typedNote", { command, running })
+		.then(({ result }) => result && client.command({ type: "typed_prompt", ...result }))
+		.catch(() => undefined);
+	await Promise.race([note, bound]);
 	clearTimeout(timer);
 }

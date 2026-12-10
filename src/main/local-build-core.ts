@@ -1,19 +1,11 @@
-/**
- * The local build switch's rules (Settings › Updates & about, a developer's test of a build they made): what a
- * picked package must be before Momo copies it, what it must hold before it is staged, and the data format record
- * that keeps a build from opening data a newer one already migrated. Electron-free; `local-build.ts` does the file
- * work and hands the switch to the updater's own staging, start check and rollback.
- *
- * Everything here fails closed: a fact that cannot be read refuses the build.
- */
-
+/** Package path and manifest checks for a local build, including compatibility with the profile's data format. */
 import * as path from "node:path";
 import { WIN_DRIVE } from "../shared/session-path-match";
 import { compareVersions } from "../shared/version";
 
 export type LocalBuildPlatform = "mac" | "windows";
 
-/** The refusals this module decides; `local-build.ts` adds `busy` and `unsupported`. */
+/** Reasons the package or its path fails validation. */
 export type LocalBuildCheckRefusal =
 	| "path"
 	| "malformed"
@@ -26,9 +18,6 @@ export type LocalBuildCheckRefusal =
 
 /** The package each platform's updater installs: the DMG the relaunch mode stages, the NSIS setup Windows runs. */
 export const LOCAL_BUILD_EXTENSION: Record<LocalBuildPlatform, string> = { mac: ".dmg", windows: ".exe" };
-
-/** Bigger than any Momo installer will be; a larger file is not one. */
-export const LOCAL_BUILD_MAX_BYTES = 2 * 1024 ** 3;
 
 /**
  * The path a person picked, before anything opens it: absolute, without `.`/`..` steps, on this platform's
@@ -43,13 +32,6 @@ export function checkPickedPath(picked: unknown, platform: LocalBuildPlatform): 
 	const steps = picked.split(platform === "windows" ? /[\\/]/ : "/");
 	if (steps.some(step => step === "." || step === "..")) return "path";
 	if (!picked.toLowerCase().endsWith(LOCAL_BUILD_EXTENSION[platform])) return "path";
-	return undefined;
-}
-
-/** `lstat`/`fstat` facts of the picked file: a plain file (never a link, folder, pipe or device) of a sane size. */
-export function checkPickedFile(stat: { isFile: boolean; isSymbolicLink: boolean; size: number }): "path" | undefined {
-	if (stat.isSymbolicLink || !stat.isFile) return "path";
-	if (stat.size <= 0 || stat.size > LOCAL_BUILD_MAX_BYTES) return "path";
 	return undefined;
 }
 
@@ -176,143 +158,13 @@ export function checkLocalBuild(
  */
 export const WINDOWS_SETUP_PAYLOAD_ARCH = "x64";
 
-const PE_MACHINE: Record<number, string> = { 332: "i386", 34404: "x64", 43620: "arm64" };
-
 /** What the version resource of a Windows executable says. */
 export interface PeFacts {
-	machine: string | undefined;
-	productName: string | undefined;
-	productVersion: string | undefined;
+	machine: string | null;
+	productName: string | null;
+	productVersion: string | null;
 	/** VS_FIXEDFILEINFO's product version, `a.b.c` (the fourth part dropped when it is 0). */
-	fixedVersion: string | undefined;
-}
-
-/**
- * The machine and version resource of a PE file (the first bytes of a setup: headers and `.rsrc` sit near its start
- * in an NSIS stub). Every offset is bounds-checked; anything out of place reads as undefined.
- */
-export function readPeFacts(buf: Uint8Array): PeFacts {
-	const facts: PeFacts = {
-		machine: undefined,
-		productName: undefined,
-		productVersion: undefined,
-		fixedVersion: undefined,
-	};
-	const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-	const u16 = (at: number): number | undefined =>
-		at >= 0 && at + 2 <= buf.length ? view.getUint16(at, true) : undefined;
-	const u32 = (at: number): number | undefined =>
-		at >= 0 && at + 4 <= buf.length ? view.getUint32(at, true) : undefined;
-	if (u16(0) !== 0x5a4d) return facts;
-	const pe = u32(0x3c);
-	if (pe === undefined || u32(pe) !== 0x4550) return facts;
-	const coff = pe + 4;
-	const machine = u16(coff);
-	facts.machine = machine === undefined ? undefined : (PE_MACHINE[machine] ?? `0x${machine.toString(16)}`);
-	const sections = u16(coff + 2);
-	const optionalSize = u16(coff + 16);
-	const optional = coff + 20;
-	const magic = u16(optional);
-	if (sections === undefined || optionalSize === undefined || sections > 96) return facts;
-	const dirs = magic === 0x10b ? optional + 96 : magic === 0x20b ? optional + 112 : undefined;
-	const dirCount = u32(magic === 0x20b ? optional + 108 : optional + 92);
-	if (dirs === undefined || dirCount === undefined || dirCount < 3) return facts;
-	const resourceRva = u32(dirs + 16);
-	if (!resourceRva) return facts;
-	const table = optional + optionalSize;
-	const toOffset = (rva: number): number | undefined => {
-		for (let i = 0; i < sections; i++) {
-			const at = table + i * 40;
-			const virtualSize = u32(at + 8);
-			const virtualAddress = u32(at + 12);
-			const rawSize = u32(at + 16);
-			const rawAt = u32(at + 20);
-			if (virtualSize === undefined || virtualAddress === undefined || rawSize === undefined || rawAt === undefined)
-				return undefined;
-			if (rva >= virtualAddress && rva < virtualAddress + Math.max(virtualSize, rawSize)) {
-				const offset = rva - virtualAddress + rawAt;
-				return offset < buf.length ? offset : undefined;
-			}
-		}
-		return undefined;
-	};
-	const root = toOffset(resourceRva);
-	if (root === undefined) return facts;
-	// The resource tree: type → name → language; RT_VERSION is type 16. A high bit marks a subdirectory.
-	const entry = (dir: number, id: number | null): number | undefined => {
-		const named = u16(dir + 12);
-		const ids = u16(dir + 14);
-		if (named === undefined || ids === undefined) return undefined;
-		for (let i = 0; i < Math.min(named + ids, 256); i++) {
-			const name = u32(dir + 16 + i * 8);
-			const target = u32(dir + 20 + i * 8);
-			if (name === undefined || target === undefined) return undefined;
-			if (id === null || name === id) return target;
-		}
-		return undefined;
-	};
-	const sub = (target: number | undefined): number | undefined =>
-		target !== undefined && target & 0x80000000 ? root + (target & 0x7fffffff) : undefined;
-	const names = sub(entry(root, 16));
-	const languages = names === undefined ? undefined : sub(entry(names, null));
-	const leaf = languages === undefined ? undefined : entry(languages, null);
-	if (leaf === undefined || leaf & 0x80000000) return facts;
-	const dataRva = u32(root + leaf);
-	const dataSize = u32(root + leaf + 4);
-	const start = dataRva === undefined ? undefined : toOffset(dataRva);
-	if (start === undefined || dataSize === undefined) return facts;
-	readVersionInfo(buf, start, Math.min(buf.length, start + dataSize), facts);
-	return facts;
-}
-
-/** One VS_VERSIONINFO-style block: `wLength`, `wValueLength`, `wType`, a UTF-16 key, its value, its children. */
-function readVersionInfo(buf: Uint8Array, start: number, end: number, facts: PeFacts): void {
-	const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-	const align = (at: number): number => start + ((at - start + 3) & ~3);
-	const text = (from: number, to: number): { value: string; next: number } => {
-		let value = "";
-		let at = from;
-		while (at + 2 <= to) {
-			const code = view.getUint16(at, true);
-			at += 2;
-			if (code === 0) break;
-			value += String.fromCharCode(code);
-		}
-		return { value, next: at };
-	};
-	const walk = (at: number, limit: number, depth: number, parent: string): void => {
-		let visited = 0;
-		while (at + 6 <= limit && visited++ < 64 && depth < 4) {
-			const length = view.getUint16(at, true);
-			const valueLength = view.getUint16(at + 2, true);
-			const type = view.getUint16(at + 4, true);
-			if (length < 6 || at + length > limit) return;
-			const blockEnd = at + length;
-			const key = text(at + 6, blockEnd);
-			const valueAt = align(key.next);
-			let childrenAt = valueAt;
-			if (key.value === "VS_VERSION_INFO" && valueLength >= 52 && valueAt + 52 <= blockEnd) {
-				if (view.getUint32(valueAt, true) === 0xfeef04bd) {
-					const ms = view.getUint32(valueAt + 16, true);
-					const ls = view.getUint32(valueAt + 20, true);
-					const parts = [ms >>> 16, ms & 0xffff, ls >>> 16, ls & 0xffff];
-					facts.fixedVersion = (parts[3] === 0 ? parts.slice(0, 3) : parts).join(".");
-				}
-				childrenAt = align(valueAt + valueLength);
-			} else if (type === 1 && parent !== "" && parent !== "VS_VERSION_INFO" && parent !== "StringFileInfo") {
-				// A String: its text value (wValueLength counts characters; read up to the NUL inside the block).
-				const value = text(valueAt, blockEnd).value;
-				if (key.value === "ProductName") facts.productName = value;
-				if (key.value === "ProductVersion") facts.productVersion = value;
-				childrenAt = blockEnd;
-			} else if (type === 0 && valueLength > 0) {
-				childrenAt = align(valueAt + valueLength);
-			}
-			if (childrenAt < blockEnd) walk(childrenAt, blockEnd, depth + 1, key.value);
-			at = align(blockEnd);
-		}
-	};
-	walk(start, end, 0, "");
+	fixedVersion: string | null;
 }
 
 /**
@@ -321,7 +173,7 @@ function readVersionInfo(buf: Uint8Array, start: number, end: number, facts: PeF
  */
 export function windowsManifest(facts: PeFacts): LocalBuildManifest {
 	const named = facts.productVersion?.trim();
-	let version = named || facts.fixedVersion;
+	let version = named || facts.fixedVersion || undefined;
 	if (named && facts.fixedVersion) {
 		const core = /^(\d+\.\d+\.\d+)/.exec(named)?.[1];
 		if (core === undefined || compareVersions(core, facts.fixedVersion) !== 0) version = undefined;

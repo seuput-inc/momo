@@ -51,6 +51,7 @@ mod stop;
 mod stream;
 mod suggest;
 mod suggest_kept;
+mod tab_commands;
 #[cfg(test)]
 pub mod tests;
 mod thinking;
@@ -74,6 +75,7 @@ const OPEN_WAIT: Duration = Duration::from_secs(10);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 pub fn register(registry: &mut Registry) {
+    tab_commands::register(registry);
     registry.add("sidecar.open", open);
     registry.add("sidecar.openBot", open_bot);
     registry.add("sidecar.currentBotChat", |call| bot_query(call, false));
