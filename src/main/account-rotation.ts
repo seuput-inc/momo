@@ -20,14 +20,19 @@ export interface AccountRotationWiring {
 	onModeChange?: (mode: AccountRotationMode) => void;
 }
 
+/** Push the stored mode to every live omp this computer runs: its own tabs and the ones it hosts, never a paired host's. */
+export function pushAccountRotation(wiring: Pick<AccountRotationWiring, "tabs" | "hostedTabsChanged">): void {
+	for (const tab of wiring.tabs()) if (!tab.device) tab.syncAccountRotation();
+	wiring.hostedTabsChanged();
+}
+
 export function accountRotationDeps(wiring: AccountRotationWiring): AccountRotationDeps {
 	return {
 		read: () => wiring.prefs.get(ACCOUNT_ROTATION_PREF),
 		write: mode => {
 			wiring.prefs.set(ACCOUNT_ROTATION_PREF, mode);
 			wiring.onModeChange?.(mode);
-			for (const tab of wiring.tabs()) if (!tab.device) tab.syncAccountRotation();
-			wiring.hostedTabsChanged();
+			pushAccountRotation(wiring);
 		},
 		evenSupported: wiring.evenSupported,
 	};

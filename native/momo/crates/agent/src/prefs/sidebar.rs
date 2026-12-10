@@ -16,6 +16,8 @@ use crate::control::js;
 use crate::json::js_number;
 use crate::server::Fault;
 
+pub mod layout;
+
 const KEY: &str = "sidebar";
 
 /// The footer shortcuts, in their order (`RAIL_PINS`).

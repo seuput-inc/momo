@@ -15,6 +15,17 @@ use tokio::sync::Semaphore;
 
 pub use momo_base::server::*;
 
+/// Check the running item and cancel it in the same turn on setup's queue.
+pub(crate) fn cancel_running_gh(tools: &crate::tools::Tools) -> bool {
+    let running = tools
+        .setup
+        .borrow()
+        .items
+        .iter()
+        .any(|item| item.id == "gh" && item.phase == "running");
+    running && tools.queue.cancel()
+}
+
 /// Every method the core serves.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
@@ -50,6 +61,15 @@ pub fn registry() -> Registry {
     crate::fs::register(&mut registry);
     crate::git::register(&mut registry);
     crate::gh::register(&mut registry);
+    registry.add("gh.authPort", |call| {
+        at_once(crate::gh::auth::bind(call, || {
+            crate::hub::post(|| {
+                if let Some(tools) = crate::tools::active_instance() {
+                    cancel_running_gh(&tools);
+                }
+            })
+        }))
+    });
     crate::glab::register(&mut registry);
     crate::keepawake::register(&mut registry);
     crate::notebook::register(&mut registry);
@@ -137,6 +157,7 @@ where
 async fn close_first(ending: &Events) -> Closing<'_, ()> {
     crate::git::admission::close_all(ending);
     crate::logs::close_all(ending);
+    let lid_closed = crate::keepawake::close_connection(ending);
     let mcp_hub_closed = crate::mcp_hub::close_all(ending);
     crate::control::close_all(ending).await;
     crate::ssh::close_all(ending);
@@ -147,6 +168,7 @@ async fn close_first(ending: &Events) -> Closing<'_, ()> {
     crate::sidecar::close_all(ending).await;
     crate::ports::close_all(ending);
     Box::pin(async move {
+        let _ = lid_closed.await;
         mcp_hub_closed.await;
         crate::web::store::flush_all().await;
     })

@@ -294,6 +294,13 @@ struct OriginParams {
     timeout_ms: u64,
 }
 
+/// A GUI worktree's requested name; `bare` when the caller named the exact branch (an empty branch prefix).
+#[derive(Deserialize)]
+struct NameParams {
+    name: String,
+    bare: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlanParams {
@@ -383,7 +390,7 @@ struct PublishedWork {
 struct EvidenceParams {
     git: Runner,
     worktree: branches::WorktreeRef,
-    diff_chars: usize,
+    diff_chars: f64,
 }
 
 #[derive(Deserialize)]
@@ -398,6 +405,7 @@ struct MergeParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SafeRemoveParams {
+    archive: Option<String>,
     git: Runner,
     worktree: branches::WorktreeRef,
     keep_branch: bool,
@@ -581,6 +589,9 @@ pub fn register(registry: &mut Registry) {
     at!(registry, "git.nestedRepos", nested::nested);
     handle!(registry, "git.setBase", |call| async move {
         let SetBaseParams { git, root, base } = call.params()?;
+        if let Some(base) = &base {
+            parse::checked_ref(base)?;
+        }
         let git = Git::new(git, call.scope);
         compare::set_base(&git, &root, base.as_deref()).await?;
         Reply::json(&())
@@ -612,7 +623,7 @@ pub fn register(registry: &mut Registry) {
     with_git!(registry, "git.remote", RemoteParams { git, root, action, rebase, slow_ms }
         => scm::remote(&git, &root, action, rebase, slow_ms));
     with_git!(registry, "git.rebaseOnto", RebaseParams { git, root, base, slow_ms }
-        => scm::rebase_onto(&git, &root, &base, slow_ms));
+        => scm::rebase_onto(&git, &root, parse::checked_ref(&base)?, slow_ms));
     handle!(registry, "git.resolveConflict", |call| async move {
         let ResolveParams {
             git,
@@ -641,6 +652,13 @@ pub fn register(registry: &mut Registry) {
             force,
             slow_ms,
         } = call.params()?;
+        parse::checked_ref(&name)?;
+        if let Some(base) = &base {
+            parse::checked_ref(base)?;
+        }
+        if matches!(action, scm::BranchAction::Rename) {
+            parse::checked_ref(&new_name)?;
+        }
         let git = Git::new(git, call.scope);
         let input = scm::BranchInput {
             action,
@@ -673,12 +691,30 @@ pub fn register(registry: &mut Registry) {
         => scm::commit_detail(&git, &root, &sha));
     with_git!(registry, "git.commitDiff", CommitDiffParams { git, root, sha, path }
         => scm::commit_diff(&git, &root, &sha, parse::relative_path(&path)?));
-    with_git!(registry, "git.historyAction",
-        HistoryParams { git, root, action, sha, mode, name, slow_ms }
-        => scm::history_action(&git, &root, action, &sha, &mode, &name, slow_ms));
+    handle!(registry, "git.historyAction", |call| async move {
+        let HistoryParams {
+            git,
+            root,
+            action,
+            sha,
+            mode,
+            name,
+            slow_ms,
+        } = call.params()?;
+        use scm::HistoryAction::{Branch, DeleteTag, Tag};
+        if matches!(action, Branch | Tag | DeleteTag) {
+            parse::checked_ref(&name)?;
+        }
+        let git = Git::new(git, call.scope);
+        Reply::json(&scm::history_action(&git, &root, action, &sha, &mode, &name, slow_ms).await?)
+    });
     at!(registry, "git.primaryRoot", read::primary_root);
     at!(registry, "git.unlanded", unlanded::unlanded);
     project::register(registry);
+    handle!(registry, "git.worktreeName", |call| async move {
+        let NameParams { name, bare } = call.params()?;
+        Reply::json(&serde_json::json!({ "slug": parse::worktree_name(&name, bare)? }))
+    });
     with_git!(registry, "git.worktreePlan", PlanParams { git, cwd, checkout_spelling, base_ref }
         => worktree::plan(&git, &cwd, checkout_spelling, base_ref.as_deref()));
     handle!(registry, "git.renameUnpushed", |call| async move {
@@ -751,7 +787,7 @@ pub fn register(registry: &mut Registry) {
     with_git!(registry, "git.branchFacts", WorktreeParams { git, worktree }
         => branches::facts(&git, &worktree));
     with_git!(registry, "git.branchEvidence", EvidenceParams { git, worktree, diff_chars }
-        => branches::evidence(&git, &worktree, diff_chars));
+        => branches::evidence(&git, &worktree, diff_chars as usize));
     with_git!(registry, "git.mergeCheck", WorktreeParams { git, worktree }
         => branches::merge_check(&git, &worktree));
     with_git!(registry, "git.predictMerge", WorktreeParams { git, worktree }
@@ -762,8 +798,8 @@ pub fn register(registry: &mut Registry) {
         => branches::drop_landed_remote(&git, &cwd, &branch, Some(&accepted)));
     with_git!(registry, "git.mergeBranch", MergeParams { git, worktree, base_branch, label }
         => branches::merge(&git, &worktree, &base_branch, &label));
-    with_git!(registry, "git.removeSafeWorktree", SafeRemoveParams { git, worktree, keep_branch }
-        => branches::remove_safe(&git, &worktree, keep_branch, None));
+    with_git!(registry, "git.removeSafeWorktree", SafeRemoveParams { git, worktree, keep_branch, archive }
+        => branches::remove_or_archive(&git, &worktree, keep_branch, archive.as_deref()));
     with_git!(registry, "git.discardCheck", WorktreeParams { git, worktree }
         => branches::discard_check(&git, &worktree));
     with_git!(registry, "git.discardRemove", DiscardRemoveParams { git, worktree, tip }

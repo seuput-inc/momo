@@ -1,7 +1,7 @@
 //! A person's owner-scoped sidebar. The stock helper still owns stock parsing. Journal headers and
 //! live owner lanes add rows even when stock is unavailable. Only the host resolves a journal ref.
 use crate::agent::journal::{
-    JOURNAL_FORMAT_VERSION, JournalHeader, JournalStore,
+    JOURNAL_FORMAT_VERSION, JournalDeleteSource, JournalHeader, JournalStore,
     conversation_messages_to_omp_transcript_with_timestamps, format_direct_resume_id,
     validate_journal_id,
 };
@@ -11,7 +11,7 @@ use crate::agentctl::journal::bots::{BotFolders, BotStorage};
 use crate::profiles::{Profiles, key};
 use crate::relock::Relock;
 use crate::server::{Fault, Registry, Reply};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -220,15 +220,16 @@ fn journal_match(
     Some(line.chars().take(200).collect())
 }
 
-fn pending_alias(header: &JournalHeader) -> Option<(&str, String)> {
+fn pending_alias(header: &JournalHeader) -> Option<(&str, String, String)> {
     let pending = header.metadata.get("previousPendingId")?;
     if !matches!(header.backend, BackendId::ProviderCli(_))
         || !crate::agent::journal::is_pending_native_id(pending)
+        || !crate::schedules::rules::native_session_id(pending)
     {
         return None;
     }
     let old = crate::agent::journal::cli_journal_id(header.backend, pending);
-    (old != header.journal_id).then(|| (pending.as_str(), journal_ref(header.backend, &old)))
+    (old != header.journal_id).then(|| (pending.as_str(), journal_ref(header.backend, &old), old))
 }
 
 fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
@@ -237,7 +238,7 @@ fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool
         key == path
             || previous
                 .as_ref()
-                .is_some_and(|(id, path)| key.as_str() == *id || key == path)
+                .is_some_and(|(id, path, _)| key.as_str() == *id || key == path)
             || AdapterRegistry::journal_id(header.backend, key).as_deref()
                 == Some(&header.journal_id)
     })
@@ -279,7 +280,7 @@ fn native_rows(
                     continue;
                 }
                 let path = journal_ref(header.backend, &id);
-                if let Some((_, old)) = pending_alias(&header) {
+                if let Some((_, old, _)) = pending_alias(&header) {
                     promoted.insert(old, path.clone());
                 }
                 if header.assigned_title().is_some() {
@@ -628,55 +629,146 @@ fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
     Reply::json(&found)
 }
 
-/// Deletes a verified native journal along with any leftover `previousPendingId` journal it promoted from,
-/// and records tombstones for both logical `momo-journal:` refs and backend-scoped native session ids.
-pub(crate) fn delete_journal_and_tombstone(
-    store: &JournalStore,
-    header: &JournalHeader,
-) -> Result<(), crate::agent::AgentError> {
-    let pending = pending_alias(header).map(|(old_native, old_ref)| {
-        (
-            old_native.to_owned(),
-            crate::agent::journal::cli_journal_id(header.backend, old_native),
-            old_ref,
-        )
-    });
-    let native_id = match header.backend {
-        BackendId::DirectApi(_) => Some(format_direct_resume_id(&header.journal_id)),
-        _ => header.metadata.get("catalogNativeId").cloned(),
-    };
-    let reference = journal_ref(header.backend, &header.journal_id);
-    store.delete(&header.journal_id, Some(header.backend))?;
-    if let Some((old_native, old_jid, old_ref)) = pending {
-        let _ = store.delete(&old_jid, Some(header.backend));
-        super::deleted::add_of(&old_ref, None, None);
-        super::deleted::add_of(&old_native, None, Some(header.backend));
-    }
-    super::deleted::add_of(&reference, None, None);
-    if let Some(native_id) = native_id {
-        super::deleted::add_of(&native_id, None, Some(header.backend));
-    }
-    Ok(())
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletedJournal {
+    journal_ref: String,
+    #[serde(skip)]
+    native_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_native_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_journal_ref: Option<String>,
 }
 
-/// Deletes a native journal by journal id and backend, cleaning up any `previousPendingId` alias and
-/// recording logical + native tombstones.
+fn delete_with_aliases(
+    store: &JournalStore,
+    id: &str,
+    backend: BackendId,
+    source: JournalDeleteSource,
+) -> Result<DeletedJournal, crate::agent::AgentError> {
+    let header = store.delete_with_header(id, Some(backend), source)?;
+    let native_id = header.as_ref().and_then(|header| match backend {
+        BackendId::DirectApi(_) => Some(format_direct_resume_id(id)),
+        _ => header.metadata.get("catalogNativeId").cloned(),
+    });
+    let pending = header
+        .as_ref()
+        .and_then(pending_alias)
+        .map(|(native, reference, pending_id)| {
+            // A corrupt secondary journal cannot undo the successful primary deletion.
+            let _ = store.delete_with_header(&pending_id, Some(backend), source);
+            (native.to_owned(), reference)
+        });
+    let (pending_native_id, pending_journal_ref) = pending.unzip();
+    Ok(DeletedJournal {
+        journal_ref: journal_ref(backend, id),
+        native_id,
+        pending_native_id,
+        pending_journal_ref,
+    })
+}
+
 pub(crate) fn delete_journal_id_with_aliases(
     store: &JournalStore,
     id: &str,
     backend: BackendId,
 ) -> Result<(), crate::agent::AgentError> {
-    if let Some(header) = store.header(id)?
-        && header.backend == backend
-    {
-        return delete_journal_and_tombstone(store, &header);
+    let deleted = delete_with_aliases(store, id, backend, JournalDeleteSource::Store)?;
+    super::deleted::add_of(&deleted.journal_ref, None, None);
+    if let Some(native) = deleted.native_id {
+        super::deleted::add_of(&native, None, Some(backend));
     }
-    store.delete(id, Some(backend))?;
-    super::deleted::add_of(&journal_ref(backend, id), None, None);
+    if let Some(reference) = deleted.pending_journal_ref {
+        super::deleted::add_of(&reference, None, None);
+    }
+    if let Some(native) = deleted.pending_native_id {
+        super::deleted::add_of(&native, None, Some(backend));
+    }
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteNative {
+    native_id: String,
+    profile_root: PathBuf,
+    target: DeleteOwner,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteOwner {
+    backend: BackendId,
+    resume_handle: DeleteHandle,
+}
+
+// Extra fields on the live handle are irrelevant to deletion.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteHandle {
+    backend: BackendId,
+    native_id: String,
+}
+
+fn invalid_delete(message: impl ToString) -> Fault {
+    Fault::new("invalid_session_path", message.to_string())
+}
+
+fn delete_native(input: DeleteNative) -> Result<DeletedJournal, Fault> {
+    let owner = input.target;
+    let backend = owner.backend;
+    if !crate::schedules::rules::native_session_id(&input.native_id)
+        || owner.resume_handle.native_id != input.native_id
+        || owner.resume_handle.backend != backend
+    {
+        return Err(invalid_delete("Cannot verify native session owner"));
+    }
+    let id = AdapterRegistry::journal_id(backend, &input.native_id)
+        .filter(|id| validate_journal_id(id).ok() == Some(id))
+        .ok_or_else(|| invalid_delete("Invalid native journal id"))?;
+    if !input.profile_root.is_absolute() {
+        return Err(invalid_delete("Invalid profile root"));
+    }
+    let profile_root = PathBuf::from(momo_base::git::read::native(
+        &input.profile_root.to_string_lossy(),
+    ));
+    match std::fs::symlink_metadata(&profile_root) {
+        Ok(meta) if !meta.is_dir() || meta.is_symlink() => {
+            return Err(invalid_delete("Invalid profile root"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DeletedJournal {
+                journal_ref: journal_ref(backend, &id),
+                ..Default::default()
+            });
+        }
+        Err(error) => return Err(Fault::io(error)),
+    }
+    // Resolve ancestor aliases (e.g. macOS /var), keeping the profile entry itself fixed.
+    let profile = match (profile_root.parent(), profile_root.file_name()) {
+        (Some(parent), Some(name)) => parent.canonicalize().map_err(Fault::io)?.join(name),
+        _ => profile_root.canonicalize().map_err(Fault::io)?,
+    };
+    let store = JournalStore::new(profile.join("agent-journals"));
+    delete_with_aliases(&store, &id, backend, JournalDeleteSource::NativeSession).map_err(|error| {
+        match error {
+            crate::agent::AgentError::InvalidSpec { .. } => invalid_delete(error),
+            _ => Fault::io(error),
+        }
+    })
+}
+
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("sessions.deleteNativeJournal", |call| {
+        Box::pin(super::blocking(move || {
+            let input = call
+                .params()
+                .map_err(|_| invalid_delete("Invalid native session owner or profile"))?;
+            Reply::json(&delete_native(input)?)
+        }))
+    });
     registry.add("sessions.wakeResume", |call| {
         Box::pin(super::blocking(move || wake_resume(call.params()?)))
     });
@@ -705,7 +797,7 @@ pub(super) fn register(registry: &mut Registry) {
                 }
                 EditAction::Rename { .. } => return Err(unavailable("Invalid session title")),
                 EditAction::Delete => {
-                    delete_journal_and_tombstone(&store, &header)
+                    delete_journal_id_with_aliases(&store, &header.journal_id, header.backend)
                         .map_err(|_| unavailable("Journal deletion failed"))?;
                 }
             }
@@ -1125,7 +1217,7 @@ mod tests {
         );
 
         // Deleting the confirmed journal also removes the leftover pending journal so it never reappears.
-        delete_journal_and_tombstone(&store, &confirmed_header).unwrap();
+        delete_journal_id_with_aliases(&store, &confirmed_header.journal_id, backend).unwrap();
         assert!(!store.path_for(&confirmed_jid).unwrap().exists());
         assert!(!store.path_for(&pending_jid).unwrap().exists());
         let after = read(root, json!([]), json!([]));

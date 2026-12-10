@@ -55,6 +55,7 @@ import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
+import { CLI_TOOL_ACTIONS, CLI_TOOL_IDS } from "../../shared/cli-tools";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	HOST_UPDATE_ACTIONS,
@@ -122,14 +123,13 @@ import { CoreError, core } from "../core/process";
 import { deletedSessions } from "../deleted-sessions";
 import { deliverOnce } from "../delivery-ledger";
 import { discardOpenedWorktree, savedWorktreesForSpawn } from "../disk/saved-worktrees";
-import { type ExtensionApplyPlan, extensionApplyDecision, mergeApplyPlans } from "../extension-reload";
+import { type ExtensionApplyPlan, extensionApply } from "../extension-reload";
 import { coreGit } from "../local/git/exec";
 import { createWorktree } from "../local/git/worktree";
 import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
-import type { MacPermissions } from "../mac-permissions";
 import type { MachineServices } from "../machine-services";
 import type { ModelWaitTracker } from "../model-wait-count";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
@@ -158,6 +158,7 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "../session-targets";
+import type { MacPermissions } from "../shell-host/shell-calls";
 import type { SidecarSessionIdentity } from "../sidecar";
 import { type SidecarPool, STOP_SESSION_WAIT_MS } from "../sidecar-pool";
 import {
@@ -259,9 +260,8 @@ import {
 	REMOTE_OPENED_EVENT,
 	REMOTE_OPENED_METHOD,
 	SCHEDULES_EVENT,
-	SchedulesCommandParams,
-	SchedulesCreateParams,
-	SchedulesLogParams,
+	type SchedulesCommandParams,
+	type SchedulesCreateParams,
 	SESSION_LINKS_EVENT,
 	SESSIONS_CHANGED_EVENT,
 	SESSIONS_DELETED_EVENT,
@@ -917,6 +917,10 @@ const TerminalReadParams = z.object({
 	}),
 });
 const DesktopUpdateParams = z.object({ action: z.enum(HOST_UPDATE_ACTIONS) });
+/** Install and update name one CLI; a check without one checks every CLI. */
+const CliToolsRunParams = z
+	.object({ action: z.enum(CLI_TOOL_ACTIONS), cli: z.enum(CLI_TOOL_IDS).optional() })
+	.refine(p => p.action === "check" || p.cli !== undefined, { message: "Unknown CLI" });
 /** A session's worktree binding (`IpcTabWorktree`), as the device's agent names it for `host.git.*`. */
 const GitWorktree = z.object({
 	path: AbsolutePath,
@@ -952,6 +956,12 @@ function parse<T extends z.core.$ZodType>(schema: T, method: string, params: unk
 	const parsed = z.core.safeParse(schema, params ?? {});
 	if (!parsed.success) throw new Error(`Invalid ${method} parameters: ${parsed.error.issues[0]?.message ?? ""}`);
 	return parsed.data;
+}
+
+/** The host link sends projected schedule params, or null when their wire shape is invalid. */
+function scheduleParams<T>(method: string, params: unknown): T {
+	if (params == null) throw new Error(`Invalid ${method} parameters`);
+	return params as T;
 }
 
 async function directory(cwd: string): Promise<string> {
@@ -2424,6 +2434,12 @@ export class LocalHostServices implements HostServices {
 				return this.#deps.machine.desktop();
 			case "host.desktop.update":
 				return this.#deps.machine.desktopUpdate(parse(DesktopUpdateParams, method, params).action);
+			case "host.cliTools.get":
+				return this.#deps.machine.cliTools();
+			case "host.cliTools.run": {
+				const { action, cli } = parse(CliToolsRunParams, method, params);
+				return this.#deps.machine.runCliTools(action, cli);
+			}
 			case "host.ompUpdate.get":
 				return this.#deps.machine.ompUpdate();
 			case "host.ompUpdate.now":
@@ -2432,15 +2448,18 @@ export class LocalHostServices implements HostServices {
 			// (folder, interval, time) and runs the schedule here, while this Momo is open. A schedule the device
 			// saves is the device's: each of its runs, timed or run now, counts against its daily model limit here.
 			case "host.schedules.command": {
-				const { request, requestId: forwarded } = parse(SchedulesCommandParams, method, params);
+				const { request, requestId: forwarded } = scheduleParams<SchedulesCommandParams>(method, params);
 				return request.action === "runNow" || request.action === "sampleCall"
 					? this.#deps.machine.schedules(request, peer.deviceId, undefined, forwarded ?? requestId ?? randomUUID())
 					: this.#deps.machine.schedules(request, peer.deviceId);
 			}
 			case "host.schedules.log":
-				return this.#deps.machine.scheduleLog(parse(SchedulesLogParams, method, params).runId);
+				return this.#deps.machine.scheduleLog(scheduleParams<{ runId: string }>(method, params).runId);
 			case "host.schedules.create":
-				return this.#deps.machine.createSchedule(parse(SchedulesCreateParams, method, params).draft, peer.deviceId);
+				return this.#deps.machine.createSchedule(
+					scheduleParams<SchedulesCreateParams>(method, params).draft,
+					peer.deviceId,
+				);
 			// A device's agent asks one of this computer's bots by name (`bot:<name>@<this computer>`).
 			case "host.bots.home": {
 				const { name, fromBot } = parse(BotsHomeParams, method, params);
@@ -4129,10 +4148,16 @@ export class LocalHostServices implements HostServices {
 	applyExtensionUpdate(plan: ExtensionApplyPlan): number {
 		let waiting = 0;
 		for (const tab of this.#tabs.values()) {
-			const decision = extensionApplyDecision({ status: tab.sidecar.status, busy: runBusy(tab.run) });
-			if (decision === "skip" || tab.viewing) continue;
+			if (tab.viewing) continue;
+			const { decision, pending } = extensionApply({
+				status: tab.sidecar.status,
+				busy: runBusy(tab.run),
+				pending: tab.extensionPending,
+				plan,
+			});
+			if (decision === "skip") continue;
 			if (decision === "wait") {
-				tab.extensionPending = tab.extensionPending ? mergeApplyPlans(tab.extensionPending, plan) : plan;
+				tab.extensionPending = pending ?? plan;
 				waiting++;
 				continue;
 			}

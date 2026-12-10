@@ -1948,6 +1948,14 @@ async fn a_command_with_no_omp_running_is_refused_as_disconnected() {
         .unwrap_err();
     assert_eq!(bridge["code"], "bridge_disconnected");
     assert_eq!(bridge["message"], "gui-bridge not connected");
+    let unjudged = rig
+        .tab_call(
+            "sidecar.guiBridge",
+            json!({"spawnId": 1, "command": "judge_preview_check"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unjudged["result"], json!({"judged":false, "problem":null}));
     finish(rig).await;
 }
 
@@ -3752,4 +3760,57 @@ async fn a_restored_tab_starts_with_the_name_its_layout_kept_without_a_handle() 
         .unwrap();
     assert_eq!(state["response"]["data"]["sessionName"], "내 결제 작업");
     finish(rig).await;
+}
+
+#[test]
+fn judge_assists_use_the_spawn_bridge_and_only_accept_literal_verdicts() {
+    let image = json!({"data":"image", "mimeType":"image/png"});
+    for (command, method, payload) in [
+        (
+            "judge_preview_check",
+            "judge_assist.preview_check",
+            json!({"image":image}),
+        ),
+        ("judge_available", "judge_assist.available", json!({})),
+    ] {
+        let gui = serde_json::from_value::<super::GuiBridgeParams>(json!({
+            "command":command,"tab":"t","seq":4,"spawnId":9,"image":image
+        }))
+        .unwrap();
+        let p = super::BridgeParams::from(gui);
+        assert_eq!(p.method, method);
+        assert_eq!(p.spawn_id, Some(9));
+        assert_eq!(
+            serde_json::from_str::<Value>(p.params.unwrap().get()).unwrap(),
+            payload
+        );
+    }
+    let check = |judge: super::Judge, input: Value| {
+        judge.answer(Some(&serde_json::value::to_raw_value(&input).unwrap()))
+    };
+    for problem in ["blank", "error"] {
+        let answer = json!({"problem":problem, "judged":true});
+        assert_eq!(check(super::Judge::Preview, answer.clone()), answer);
+    }
+    let unjudged = json!({"problem":null,"judged":false});
+    assert_eq!(super::Judge::Preview.answer(None), unjudged);
+    assert_eq!(
+        check(
+            super::Judge::Preview,
+            json!({"problem":"other","judged":"true"})
+        ),
+        unjudged
+    );
+    assert_eq!(
+        check(super::Judge::Available, json!({"available":true})),
+        json!({"available":true})
+    );
+    assert_eq!(
+        check(super::Judge::Available, json!({"available":1})),
+        json!({"available":false})
+    );
+    assert_eq!(
+        super::Judge::Available.answer(None),
+        json!({"available":false})
+    );
 }

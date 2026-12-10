@@ -14,22 +14,10 @@
  * 2026). Plain Node, no Vitest import: the tests drive it in child processes.
  */
 
+import { processAlive } from "../src/main/process-alive.ts";
+
 /** How often a worker looks for its parent. */
 export const ORPHAN_CHECK_MS = 2_000;
-
-/**
- * True while the process `pid` exists (signal 0 tests for it and sends nothing; EPERM is a live process of another
- * user). `src/main/process-alive.ts`'s rule, copied: this file's test runs it in plain Node, which cannot import an
- * extensionless TypeScript module.
- */
-function alive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "EPERM";
-	}
-}
 
 /**
  * Ends this process once its parent is gone: reparented (POSIX: `ppid` changes) or no longer running (Windows keeps
@@ -44,7 +32,7 @@ export function exitWhenParentGone(intervalMs = ORPHAN_CHECK_MS): void {
 		if (typeof process.send === "function") process.exit(1);
 		return;
 	}
-	exitWhen(() => process.ppid !== parent || !alive(parent), intervalMs);
+	exitWhen(() => process.ppid !== parent || !processAlive(parent), intervalMs);
 }
 
 /**
@@ -53,7 +41,7 @@ export function exitWhenParentGone(intervalMs = ORPHAN_CHECK_MS): void {
  * and on Windows its parent is the `omp.cmd` shim's cmd.exe, which outlives the test too.
  */
 export function exitWhenGone(owner: number, intervalMs = ORPHAN_CHECK_MS): void {
-	exitWhen(() => !alive(owner), intervalMs);
+	exitWhen(() => !processAlive(owner), intervalMs);
 }
 
 function exitWhen(gone: () => boolean, intervalMs: number): void {

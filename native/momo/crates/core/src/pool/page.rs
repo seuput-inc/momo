@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 
 use super::drain::{Batch, EventDrain};
 use super::state::Ctx;
-use crate::remote::events::slim::{SharedBatch, Slimmer, main_copy, without_frame_bookkeeping};
+use crate::remote::events::slim::{SharedBatch, Slimmer, main_copy};
 use crate::server::Events;
 
 /// The frame tables (were `sidecar.ts`' `FRAME_EVENTS` and the pool's `FORWARDED_TAB_EVENTS`), handed in by main at
@@ -154,7 +154,6 @@ pub(crate) fn lane_event(
                 .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
                 .filter(Value::is_object);
             if let Some(frame) = frame {
-                let frame = without_frame_bookkeeping(&frame).unwrap_or(frame);
                 if agent {
                     let cmd = data.get("cmd").cloned().unwrap_or(Value::Null);
                     with_stream(lane, |stream| {

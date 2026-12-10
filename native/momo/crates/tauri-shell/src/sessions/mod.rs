@@ -244,6 +244,16 @@ async fn snapshot(partition: &str) -> Result<native::Snapshot, String> {
     }
 }
 
+/// The OS's preferred languages, best first (`["ko-KR", "en-US"]`).
+fn system_languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return shell_core::sys_mac::preferred_languages();
+    #[cfg(windows)]
+    return shell_core::sys::system::preferred_languages();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Vec::new()
+}
+
 async fn native_apply(partition: &str, op: native::Operation) -> Result<(), String> {
     let mut views = with(|r| Ok(r.get(partition)?.app_views.clone()))?;
     if views.is_empty() {
@@ -389,7 +399,22 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
     let storage = with(|r| Ok(r.get(&partition)?.storage.clone()))?;
     if create {
         let snapshot = snapshot(&partition).await?;
-        let policy = policy(&partition)?;
+        let mut policy = policy(&partition)?;
+        // A Preview page sees the person's languages, not the bundled browser's own locale.
+        if storage.is_preview() && policy.accept_languages.is_none() {
+            let languages = policy::accept_languages(&system_languages());
+            if !languages.is_empty() {
+                policy
+                    .user_agent
+                    .get_or_insert_with(|| snapshot.user_agent.clone());
+                policy.accept_languages = Some(languages);
+                with(|r| {
+                    r.get_mut(&partition)?.policy = policy.clone();
+                    Ok(())
+                })?;
+                preview::apply(&partition, &policy, "setUserAgent", &Value::Null).await?;
+            }
+        }
         return Ok(
             json!({"userAgent":policy.user_agent.unwrap_or(snapshot.user_agent),
             "acceptLanguages":policy.accept_languages.unwrap_or(snapshot.accept_languages),

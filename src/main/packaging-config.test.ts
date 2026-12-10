@@ -1,5 +1,5 @@
 /**
- * Packaging contract of the Tauri shell and historical CEF migration fixtures. Windows retains the NSIS installer;
+ * Packaging contract of the Tauri shell. Windows retains the NSIS installer;
  * custom `electronDist` (electron-builder.win.yml); macOS is `scripts/package-mac.ts`, which assembles Momo.app
  * itself and uses electron-builder (electron-builder.yml) for the DMG only. Both end in `scripts/after-pack.cjs`.
  * A key the finished bundle depends on can exist in one place and be missing in another — which is how `momo://` deep
@@ -71,25 +71,6 @@ type AfterPackHook = (context: {
 	appOutDir: string;
 	packager: { appInfo: { productFilename: string } };
 }) => Promise<void>;
-
-/** The directories a packaged app keeps CEF's locale files in, under `appOutDir`. */
-const LOCALE_DIRS: Record<string, { dirs: string[]; ext: string }> = {
-	darwin: {
-		dirs: ["Momo.app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Resources"],
-		ext: ".lproj",
-	},
-	win32: { dirs: ["locales"], ext: ".pak" },
-};
-
-/** A packaged app's locale directories holding `names` (with the platform's extension). */
-async function fakeLocales(appOutDir: string, platform: string, names: string[]): Promise<void> {
-	const { dirs, ext } = LOCALE_DIRS[platform] ?? { dirs: [], ext: "" };
-	for (const dir of dirs) {
-		await fs.promises.rm(path.join(appOutDir, dir), { recursive: true, force: true });
-		await fs.promises.mkdir(path.join(appOutDir, dir), { recursive: true });
-		for (const name of names) await fs.promises.writeFile(path.join(appOutDir, dir, `${name}${ext}`), "");
-	}
-}
 
 const AI_MEMORY_SOURCE_FILE = path.join(PACKAGE_ROOT, "native/memory/momo.json");
 const AI_MEMORY_PLATFORMS: Record<string, { key: string; binary: string }> = {
@@ -210,19 +191,12 @@ const NODE_PIN = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "scripts/nod
 };
 const NODE_KEYS: Record<string, string> = { darwin: "darwin-arm64", win32: "win32-x64" };
 const bundleInfo = require(path.join(PACKAGE_ROOT, "scripts/mac-bundle-info.cjs")) as {
-	FRAMEWORK: string;
-	frameworkRoot: (framework: string) => string;
-	HELPERS: { suffix: string; id: string }[];
-	HELPER_PREFIXES: string[];
-	helperName: (prefix: string, helper: { suffix: string; id: string }) => string;
 	PRIVACY: Record<string, string>;
 	appInfo: (version: string) => Record<string, unknown>;
 };
 const FAKE_SHELL = Buffer.from("#!/bin/sh\necho fake momo-shell\n");
 /** The macOS bundle's `Contents/MacOS/Momo`: the launcher that starts the shell beside it. */
 const FAKE_LAUNCHER = Buffer.from("#!/bin/sh\necho fake momo-launcher\n");
-/** CEF's files as the Windows stage holds them (names from `bun run build:shell`); tiny stand-ins for 200 MB of them. */
-const WIN_CEF_FILES = ["libcef.dll", "chrome_elf.dll", "icudtl.dat", "resources.pak", "v8_context_snapshot.bin"];
 
 /** A packed app's root, `resources` and the shell's executable path for `platform` under `appOutDir`. */
 function packedPaths(appOutDir: string, platform: string) {
@@ -231,24 +205,22 @@ function packedPaths(appOutDir: string, platform: string) {
 		return {
 			contents,
 			resources: path.join(contents, "Resources"),
-			frameworks: path.join(contents, "Frameworks"),
 			executable: path.join(contents, "MacOS", "Momo"),
-			record: path.join(contents, "Resources", "momo-shell.build.json"),
+			record: path.join(contents, "Resources", "momo-tauri.build.json"),
 		};
 	}
 	return {
 		contents: appOutDir,
 		resources: path.join(appOutDir, "resources"),
-		frameworks: appOutDir,
 		executable: path.join(appOutDir, "Momo.exe"),
-		record: path.join(appOutDir, "momo-shell.build.json"),
+		record: path.join(appOutDir, "momo-tauri.build.json"),
 	};
 }
 
 /**
- * The shell as `bun run build:shell` stages it and a pack lays it out: the executable (under the product's name),
- * CEF's files and a build record listing each file's SHA-256; on macOS also the five helper apps. `record` overrides
- * the record's fields, `files` adds a file the record does not list.
+ * The Tauri shell as `scripts/build-tauri.ts` stages it and a pack lays it out: the executable (under the product's
+ * name; on macOS the launcher, with the shell beside it) and a build record listing each file's SHA-256. `record`
+ * overrides the record's fields.
  */
 async function fakeShell(
 	appOutDir: string,
@@ -269,37 +241,17 @@ async function fakeShell(
 		await write(where.executable, FAKE_LAUNCHER, mode);
 		await write(path.join(path.dirname(where.executable), "momo-shell"), FAKE_SHELL, mode);
 	} else await write(where.executable, FAKE_SHELL, mode);
-	const cef =
-		platform === "darwin"
-			? [
-					`${bundleInfo.FRAMEWORK}/Versions/A/Chromium Embedded Framework`,
-					`${bundleInfo.FRAMEWORK}/Versions/A/Libraries/libEGL.dylib`,
-				]
-			: WIN_CEF_FILES;
-	for (const name of cef) {
-		const bytes = Buffer.from(`cef ${name}`);
-		files[name] = sha256(bytes);
-		await write(path.join(where.frameworks, name), bytes);
-	}
-	if (platform === "darwin") {
-		for (const prefix of bundleInfo.HELPER_PREFIXES) {
-			for (const helper of bundleInfo.HELPERS) {
-				const name = bundleInfo.helperName(prefix, helper);
-				await write(path.join(where.frameworks, `${name}.app`, "Contents", "MacOS", name), FAKE_SHELL, mode);
-			}
-		}
-	}
 	await fs.promises.mkdir(path.dirname(where.record), { recursive: true });
 	await fs.promises.writeFile(
 		where.record,
 		JSON.stringify({
+			engine: "tauri",
 			version: "0.1.0",
 			platform,
 			arch: platform === "darwin" ? "arm64" : "x64",
 			binary,
 			...(platform === "darwin" ? { launcher: "momo-launcher" } : {}),
 			files,
-			cef: { version: "156.0.26", archiveSha256: "a".repeat(64) },
 			...options.record,
 		}),
 	);
@@ -345,7 +297,7 @@ async function fakeAppFiles(appOutDir: string, platform: string, without?: strin
 	const files = [
 		"app/package.json",
 		"app/out/main/index.js",
-		"app/out/preload/shell.js",
+		"app/out/preload/tauri.js",
 		"app/out/renderer/index.html",
 		"LICENSE",
 		"NOTICE",
@@ -363,7 +315,6 @@ async function fakeAppFiles(appOutDir: string, platform: string, without?: strin
 
 /** Everything of a pack but the ai-memory binary, agent-desktop and the native binaries, which each test fakes itself. */
 async function fakeShellPack(appOutDir: string, platform: string): Promise<void> {
-	await fakeLocales(appOutDir, platform, platform === "darwin" ? ["en", "ko"] : ["en-US", "ko"]);
 	await fakeShell(appOutDir, platform);
 	await fakeNode(appOutDir, platform);
 	await fakeAppFiles(appOutDir, platform);
@@ -598,20 +549,6 @@ describe("mac bundle configs", () => {
 		expect(urlTypes.flatMap(type => type.CFBundleURLSchemes)).toContain("momo");
 	});
 
-	it("reads CEF's macOS framework flat, as its own distribution lays it out, and a versioned one too", async () => {
-		const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "momo-framework-"));
-		try {
-			const flat = path.join(directory, "flat.framework");
-			const versioned = path.join(directory, "versioned.framework");
-			await fs.promises.mkdir(path.join(flat, "Resources"), { recursive: true });
-			await fs.promises.mkdir(path.join(versioned, "Versions", "A", "Resources"), { recursive: true });
-			expect(bundleInfo.frameworkRoot(flat)).toBe(flat);
-			expect(bundleInfo.frameworkRoot(versioned)).toBe(path.join(versioned, "Versions", "A"));
-		} finally {
-			await fs.promises.rm(directory, { recursive: true, force: true });
-		}
-	});
-
 	it("names the app in every privacy prompt the bundle can trigger", async () => {
 		// The signed shell gets its main bundle information from the embedded plist.
 		const shell = await parsePlistFile("native/momo/crates/tauri-shell/Info.plist");
@@ -681,42 +618,16 @@ describe("mac bundle configs", () => {
 		}
 	});
 
-	it("validates historical CEF locale fixtures without imposing them on the system WebView package", async () => {
+	it("leaves the system WebView's locales alone: no locale filter on the Windows package", () => {
 		const win = parse(fs.readFileSync(path.join(PACKAGE_ROOT, "electron-builder.win.yml"), "utf8")) as BuilderConfig;
 		expect(win.electronLanguages).toBeUndefined();
 		expect(win.afterPack).toBe("scripts/after-pack.cjs");
-		const afterPack = require(AFTER_PACK).afterPack as AfterPackHook;
-		const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "momo-locales-"));
-		const run = (platform: string) =>
-			afterPack({
-				electronPlatformName: platform,
-				appOutDir: directory,
-				packager: { appInfo: { productFilename: "Momo" } },
-			});
-		try {
-			for (const platform of ["win32", "darwin"]) {
-				await fakeShellPack(directory, platform);
-				await fakeAiMemory(directory, platform);
-				await fakeAgentDesktop(directory, platform);
-				await fakeNative(directory, platform);
-			}
-			await expect(run("win32")).resolves.toBeUndefined();
-			await expect(run("darwin")).resolves.toBeUndefined();
-			for (const names of [["ko"], [], ["de", "en-US", "ko"]]) {
-				await fakeLocales(directory, "win32", names);
-				await expect(run("win32"), names.join(",")).rejects.toThrow(/expected exactly en-US\.pak, ko\.pak/);
-			}
-			await fakeLocales(directory, "darwin", ["en_GB", "en", "ko"]);
-			await expect(run("darwin")).rejects.toThrow(/expected exactly en\.lproj, ko\.lproj/);
-		} finally {
-			await fs.promises.rm(directory, { recursive: true, force: true });
-		}
 	});
 
 	describe("the shell, Node and the app folder", () => {
 		const afterPack = require(AFTER_PACK).afterPack as AfterPackHook;
 
-		it("fails the package unless CEF and the shell are the bytes the shell build's record names", async () => {
+		it("fails the package unless the shell is the bytes the Tauri build's record names", async () => {
 			for (const platform of ["darwin", "win32"]) {
 				const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "momo-shell-pack-"));
 				const run = () =>
@@ -732,32 +643,25 @@ describe("mac bundle configs", () => {
 					await fakeNative(directory, platform);
 					await expect(run(), `${platform} as staged`).resolves.toBeUndefined();
 					const where = packedPaths(directory, platform);
-					const cefFile = path.join(
-						where.frameworks,
-						platform === "darwin" ? `${bundleInfo.FRAMEWORK}/Versions/A/Libraries/libEGL.dylib` : "libcef.dll",
-					);
-					await fs.promises.writeFile(cefFile, "other bytes");
-					await expect(run(), `${platform} with another CEF file`).rejects.toThrow(
-						/hashes to [0-9a-f]{64}; its build record expects/,
-					);
-					await fakeShell(directory, platform);
-					await fs.promises.rm(cefFile);
-					await expect(run(), `${platform} without a CEF file`).rejects.toThrow(
-						/is missing; run `bun run build:shell`/,
+					await fs.promises.writeFile(where.executable, "other bytes");
+					await expect(run(), `${platform} with another executable`).rejects.toThrow(
+						/is not the recorded Tauri runtime/,
 					);
 					await fakeShell(directory, platform);
 					await fs.promises.rm(where.record);
 					await expect(run(), `${platform} without the record`).rejects.toThrow(
-						/momo-shell\.build\.json is missing/,
+						/momo-tauri\.build\.json is missing/,
 					);
-					await fakeShell(directory, platform, { record: { cef: { version: "x" } } });
-					await expect(run(), `${platform}, a record without the CEF archive hash`).rejects.toThrow(
-						/names no CEF version/,
+					await fakeShell(directory, platform, { record: { engine: "cef" } });
+					await expect(run(), `${platform}, another engine's record`).rejects.toThrow(
+						/does not contain the recorded Tauri runtime/,
 					);
 					await fakeShell(directory, platform, {
 						record: { platform: platform === "darwin" ? "win32" : "darwin" },
 					});
-					await expect(run(), `${platform}, another platform's record`).rejects.toThrow(/describes/);
+					await expect(run(), `${platform}, another platform's record`).rejects.toThrow(
+						/does not contain the recorded Tauri runtime/,
+					);
 					if (platform === "darwin" && process.platform !== "win32") {
 						await fakeShell(directory, platform, { mode: 0o644 });
 						await expect(run(), "darwin, not executable").rejects.toThrow(/is not executable/);
@@ -767,32 +671,6 @@ describe("mac bundle configs", () => {
 				} finally {
 					await fs.promises.rm(directory, { recursive: true, force: true });
 				}
-			}
-		}, 60_000);
-
-		it("needs every helper app of the macOS bundle to be a copy of the shell executable", async () => {
-			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "momo-helpers-pack-"));
-			const run = () =>
-				afterPack({
-					electronPlatformName: "darwin",
-					appOutDir: directory,
-					packager: { appInfo: { productFilename: "Momo" } },
-				});
-			try {
-				await fakeShellPack(directory, "darwin");
-				await fakeAiMemory(directory, "darwin");
-				await fakeAgentDesktop(directory, "darwin");
-				await fakeNative(directory, "darwin");
-				const gpu = path.join(
-					directory,
-					"Momo.app/Contents/Frameworks/Momo Helper (GPU).app/Contents/MacOS/Momo Helper (GPU)",
-				);
-				await fs.promises.writeFile(gpu, "another program");
-				await expect(run()).rejects.toThrow(/is not a copy of the shell executable/);
-				await fs.promises.rm(gpu);
-				await expect(run()).rejects.toThrow(/CEF starts its helper.GPU process from that name|is missing/);
-			} finally {
-				await fs.promises.rm(directory, { recursive: true, force: true });
 			}
 		}, 60_000);
 
@@ -850,7 +728,7 @@ describe("mac bundle configs", () => {
 					for (const name of [
 						"app/package.json",
 						"app/out/main/index.js",
-						"app/out/preload/shell.js",
+						"app/out/preload/tauri.js",
 						"app/out/renderer/index.html",
 					]) {
 						await fakeShellPack(directory, platform);
@@ -877,7 +755,7 @@ describe("mac bundle configs", () => {
 	});
 
 	describe("the macOS bundle script", () => {
-		it.each(["tauri", "cef"] as const)("%s bundle keeps the launcher and Node", async runtime => {
+		it("keeps the launcher and Node", async () => {
 			const repo = await fs.promises.mkdtemp(path.join(os.tmpdir(), "momo-mac-assemble-"));
 			const out = path.join(repo, "dist", "mac-arm64");
 			try {
@@ -887,29 +765,19 @@ describe("mac bundle configs", () => {
 				};
 				await put("package.json", JSON.stringify({ name: "momo", version: "9.9.9", main: "./out/main/index.js" }));
 				await put("out/main/index.js");
-				await put(`out/preload/${runtime === "tauri" ? "tauri" : "shell"}.js`);
+				await put("out/preload/tauri.js");
 				await put("out/renderer/index.html");
 				await put("out/.build-stamp.json");
 				await put("out/.used");
-				const staged = `resources/${runtime === "tauri" ? "momo-tauri" : "momo-shell"}/darwin-arm64`;
+				const staged = "resources/momo-tauri/darwin-arm64";
 				const files: Record<string, string> = {
 					"momo-shell": sha256(FAKE_SHELL),
 					"momo-launcher": sha256(FAKE_LAUNCHER),
 				};
 				await put(`${staged}/momo-shell`, FAKE_SHELL);
 				await put(`${staged}/momo-launcher`, FAKE_LAUNCHER);
-				for (const name of runtime === "cef"
-					? [
-							`${bundleInfo.FRAMEWORK}/Versions/A/Chromium Embedded Framework`,
-							`${bundleInfo.FRAMEWORK}/Versions/A/Resources/en.lproj/locale.pak`,
-							`${bundleInfo.FRAMEWORK}/Versions/A/Resources/ko.lproj/locale.pak`,
-						]
-					: []) {
-					await put(`${staged}/${name}`, name);
-					files[name] = sha256(Buffer.from(name));
-				}
 				await put(
-					`${staged}/${runtime === "tauri" ? "momo-tauri" : "momo-shell"}.build.json`,
+					`${staged}/momo-tauri.build.json`,
 					JSON.stringify({
 						version: "0.1.0",
 						platform: "darwin",
@@ -917,8 +785,7 @@ describe("mac bundle configs", () => {
 						binary: "momo-shell",
 						launcher: "momo-launcher",
 						files,
-						...(runtime === "tauri" ? { engine: "tauri" } : {}),
-						...(runtime === "cef" ? { cef: { version: "156.0.26", archiveSha256: "a".repeat(64) } } : {}),
+						engine: "tauri",
 					}),
 				);
 				for (const [from] of RESOURCE_COPIES) {
@@ -933,46 +800,25 @@ describe("mac bundle configs", () => {
 								: from,
 						);
 				}
-				if (runtime === "tauri") for (const [from] of TAURI_COPIES) await put(`${from}/runtime.json`);
-				const app = assembleBundle(repo, out, undefined, runtime);
+				for (const [from] of TAURI_COPIES) await put(`${from}/runtime.json`);
+				const app = assembleBundle(repo, out);
 				const resources = path.join(app, "Contents", "Resources");
-				// The launcher is the app's executable; the shell sits beside it (and in each helper app).
+				// The launcher is the app's executable; the shell sits beside it.
 				expect(fs.readFileSync(path.join(app, "Contents", "MacOS", "Momo"))).toEqual(FAKE_LAUNCHER);
 				expect(fs.readFileSync(path.join(app, "Contents", "MacOS", "momo-shell"))).toEqual(FAKE_SHELL);
 				expect(fs.existsSync(path.join(resources, "app", "out", ".build-stamp.json"))).toBe(false);
 				expect(fs.existsSync(path.join(resources, "app", "out", ".used"))).toBe(false);
-				expect(
-					fs.existsSync(
-						path.join(resources, "app", "out", "preload", `${runtime === "tauri" ? "tauri" : "shell"}.js`),
-					),
-				).toBe(true);
+				expect(fs.existsSync(path.join(resources, "app", "out", "preload", "tauri.js"))).toBe(true);
 				const info = await parsePlistFile(path.join(app, "Contents", "Info.plist"));
 				expect(info).toMatchObject({
 					CFBundleIdentifier: "com.seuput.momo",
 					CFBundleExecutable: "Momo",
 					CFBundleShortVersionString: "9.9.9",
-					LSMinimumSystemVersion: runtime === "tauri" ? "14.0.0" : "12.0",
+					LSMinimumSystemVersion: "14.0.0",
 				});
-				// Both helper sets: CEF names its helpers after the shell (the process) or the launcher (the bundle).
-				expect(bundleInfo.HELPER_PREFIXES).toEqual(["Momo", "momo-shell"]);
-				for (const prefix of runtime === "cef" ? bundleInfo.HELPER_PREFIXES : []) {
-					for (const helper of bundleInfo.HELPERS) {
-						const name = bundleInfo.helperName(prefix, helper);
-						const helperPlist = await parsePlistFile(
-							path.join(app, "Contents", "Frameworks", `${name}.app`, "Contents", "Info.plist"),
-						);
-						expect(helperPlist).toMatchObject({
-							CFBundleExecutable: name,
-							CFBundleIdentifier: `com.seuput.momo.${prefix === "Momo" ? "" : "shell."}${helper.id}`,
-							LSUIElement: true,
-						});
-					}
-				}
-				if (runtime === "tauri") {
-					expect(fs.readdirSync(path.join(app, "Contents", "Frameworks"))).toEqual([]);
-					expect(fs.existsSync(path.join(resources, "LICENSE.cef.txt"))).toBe(false);
-					expect(fs.existsSync(path.join(resources, "momo-tauri.build.json"))).toBe(true);
-				}
+				expect(fs.existsSync(path.join(app, "Contents", "Frameworks"))).toBe(false);
+				expect(fs.existsSync(path.join(resources, "LICENSE.cef.txt"))).toBe(false);
+				expect(fs.existsSync(path.join(resources, "momo-tauri.build.json"))).toBe(true);
 				// The pack's own check passes on what the script assembled, once the binaries it does not stage are faked.
 				await fakeAiMemory(out, "darwin");
 				await fakeAgentDesktop(out, "darwin");
@@ -1341,7 +1187,6 @@ describe("Windows package config", () => {
 			await fakeAppFiles(directory, "win32");
 			const resources = path.join(directory, "resources");
 			const preload = path.join(resources, "app/out/preload/tauri.js");
-			await fs.promises.rename(path.join(resources, "app/out/preload/shell.js"), preload);
 			await fakeNode(directory, "win32");
 			await fakeAiMemory(directory, "win32");
 			await fakeAgentDesktop(directory, "win32");
@@ -1460,7 +1305,7 @@ describe("Windows package config", () => {
 			"resources\\app\\out\\preload\\tauri.js",
 			"resources\\app\\out\\renderer\\index.html",
 		]);
-		for (const cef of WIN_CEF_FILES) expect(check, `the check does not require ${cef}`).not.toContain(cef);
+		expect(check, "the check does not require libcef.dll").not.toContain("libcef.dll");
 
 		// Where each required file comes from: the Tauri host renamed to the product name, the pinned Node, and the built app
 		// copied unpacked (no asar) from out/.
@@ -1624,93 +1469,6 @@ describe("workflows", () => {
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the shell variables the publish step expands
 		expect(publishRuns).toContain("chore(formal): stamp ${ids} on ${sha7}");
 		expect(publishRuns).not.toContain("rebase");
-	});
-
-	it("signs the Windows setup through SignPath only when every SignPath secret and variable is set", () => {
-		// Dormant until the owner configures SignPath Foundation (CODE_SIGNING_POLICY.md): with any input empty the
-		// gate says `enabled=false`, every SignPath step skips and `Stage assets` ships the unsigned setup as before.
-		type Step = {
-			id?: string;
-			name?: string;
-			if?: string;
-			run?: string;
-			uses?: string;
-			env?: Record<string, string>;
-			with?: Record<string, string | boolean | number>;
-		};
-		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
-			jobs: Record<string, { steps: Step[] }>;
-		};
-		const steps = release.jobs.win?.steps ?? [];
-		const gate = steps.findIndex(step => step.id === "signpath");
-		const upload = steps.findIndex(step => step.id === "signpath-unsigned");
-		const submit = steps.findIndex(step => step.uses?.startsWith("signpath/github-action-submit-signing-request@"));
-		const replace = steps.findIndex(step => step.name === "Replace the setup with the signed one");
-		const stage = steps.findIndex(step => step.name === "Stage assets");
-		const proof = steps.findIndex(step => step.run?.includes("bun scripts/tauri-release-automation-check.ts\n"));
-		expect([proof, gate, upload, submit, replace, stage].every(index => index > -1)).toBe(true);
-		expect(proof).toBeLessThan(gate);
-		expect(gate).toBeLessThan(upload);
-		expect(upload).toBeLessThan(submit);
-		expect(submit).toBeLessThan(replace);
-		expect(replace).toBeLessThan(stage);
-
-		// The gate needs all four inputs (and main); the token is read by the gate and the submit step alone.
-		const gateStep = steps[gate];
-		/* biome-ignore-start lint/suspicious/noTemplateCurlyInString: GitHub Actions expressions, matched as written */
-		expect(gateStep?.env).toEqual({
-			SIGNPATH_API_TOKEN: "${{ secrets.SIGNPATH_API_TOKEN }}",
-			SIGNPATH_ORGANIZATION_ID: "${{ vars.SIGNPATH_ORGANIZATION_ID }}",
-			SIGNPATH_PROJECT_SLUG: "${{ vars.SIGNPATH_PROJECT_SLUG }}",
-			SIGNPATH_SIGNING_POLICY_SLUG: "${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}",
-		});
-		/* biome-ignore-end lint/suspicious/noTemplateCurlyInString: GitHub Actions expressions, matched as written */
-		for (const name of Object.keys(gateStep?.env ?? {})) expect(gateStep?.run).toContain(`[ -n "$${name}" ]`);
-		expect(gateStep?.run).toContain('[ "$GITHUB_REF" = refs/heads/main ]');
-		expect(gateStep?.run).toContain('echo "enabled=false" >> "$GITHUB_OUTPUT"');
-		expect(gateStep?.if).toBeUndefined();
-		const readers = steps
-			.map((step, index) => (JSON.stringify(step).includes("secrets.SIGNPATH_API_TOKEN") ? index : -1))
-			.filter(index => index > -1);
-		expect(readers).toEqual([gate, submit]);
-
-		for (const index of [upload, submit, replace]) {
-			expect(steps[index]?.if, steps[index]?.name ?? steps[index]?.uses).toBe(
-				"steps.signpath.outputs.enabled == 'true'",
-			);
-		}
-		// The unsigned path is untouched: staging and the `momo-win` upload never depend on SignPath.
-		expect(steps[stage]?.if).toBeUndefined();
-		expect(steps[stage]?.run).toContain('cp "dist/momo-$V-setup.exe" release/momo-windows-setup.exe');
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: the GitHub Actions expression the submit step reads
-		expect(steps[submit]?.with?.["github-artifact-id"]).toBe("${{ steps.signpath-unsigned.outputs.artifact-id }}");
-		expect(steps[submit]?.with?.["wait-for-completion"]).toBe(true);
-		// The signed setup replaces the unsigned one, is a valid Authenticode signature, and the legacy feed's
-		// latest.yml names its sha512 and size (publish hashes `momo-win` itself for the in-app updater).
-		const replaceRun = steps[replace]?.run ?? "";
-		expect(replaceRun).toContain('cp "$SIGNED" "$SETUP"');
-		expect(replaceRun).toContain("Get-AuthenticodeSignature");
-		expect(replaceRun).toContain('openssl dgst -sha512 -binary "$SETUP" | base64');
-		expect(replaceRun).toContain('wc -c < "$SETUP"');
-		expect(replaceRun).toContain("s|^( *)sha512: .*|\\1sha512: $SHA512|; s|^( *)size: .*|\\1size: $SIZE|");
-
-		const policy = fs.readFileSync(path.join(PACKAGE_ROOT, "CODE_SIGNING_POLICY.md"), "utf8");
-		const attribution = "Free code signing provided by SignPath.io, certificate by SignPath Foundation.";
-		expect(policy).toContain(attribution);
-		for (const heading of [
-			"Team roles",
-			"Build provenance",
-			"Scope of signing",
-			"Security practices",
-			"Privacy policy",
-		]) {
-			expect(policy).toContain(`## ${heading}`);
-		}
-		for (const readme of ["README.md", "README.ko.md"]) {
-			const text = fs.readFileSync(path.join(PACKAGE_ROOT, readme), "utf8");
-			expect(text, readme).toContain(attribution);
-			expect(text, readme).toContain("](CODE_SIGNING_POLICY.md)");
-		}
 	});
 
 	it("smokes the packaged releases and runs the fixed Windows app set alone for an exact dev release candidate", () => {

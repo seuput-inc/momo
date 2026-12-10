@@ -114,7 +114,7 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.startUpdateSwap` | Node | `{app, version, relaunch, trigger, local}` | macOS. On the ordered reader the shell starts the swap helper, records the pending install before the following exit, and returns the helper log fields. |
 | `app.updateReceipt` | Node | `{action}` or `{action:"record", mode:"nsis", trigger, version, local}` | `capture` remembers window presence before teardown. `record` writes the Windows install receipt and returns the helper log fields. `presence` reads a recent relaunch's presentation before restore. On the first loaded page `started` writes the start mark, consumes the prior receipt, and returns its log entries, local build outcome and held version. |
 | `app.openUpdateImage` | Node | `{file}` | macOS. Reveals the downloaded manual DMG in Finder and opens it. |
-| `app.quitHook` | shell→Node | `{step, update, code?, asked?: {approved}}` | `asked`: the shell asked for the quit itself since its last step (Tauri: Quit in the app menu `app-menu`, the tray `tray`, the last shown window's close `last-window`, a window's restart dialog answered "Restart now" `restart-prompt`/`crash-recovery`, a termination signal `signal`) and already wrote who asked to `gui-runtime.jsonl` (main's `app-quit` line, through the core's `logs.runtime`); Node takes it before the step's work: on `before` its `before-quit` writes no `shell` asker, and `approved: true` (no `confirm` follows) freezes main's state (`quitApproved`). One step at a time, each committing step (`finalize`, `teardown`) at most once; a stale answer is dropped. `before`/`confirm`/`close`/`will` answer a boolean (false vetoes; a later request resumes at `before`, never re-sending a committed step), `finalize`/`teardown`/`exit` `null`, `settle` 0 or 1 (the `exit` code). Any other answer stops the quit and is logged (`quit.fault`). |
+| `app.quitHook` | shell→Node | `{step, update, code?, asked?: {approved}}` | `asked`: the shell asked for the quit itself since its last step (Tauri: Quit in the app menu `app-menu`, the tray `tray`, the last shown window's close `last-window`, a window's restart dialog answered "Restart now" `restart-prompt`/`crash-recovery`, a termination signal `signal`) and already wrote who asked to `gui-runtime.jsonl` (main's `app-quit` line, through the core's `logs.runtime`); Node takes it before the step's work: on `before` its `before-quit` writes no `shell` asker, and `approved: true` (no `confirm` follows) freezes main's state (`quitApproved`). One step at a time, each committing step (`finalize`, `teardown`) at most once; a stale answer is dropped. `before`/`confirm`/`close`/`will` answer a boolean (false vetoes; a later request resumes at `before`, never re-sending a committed step), `finalize`/`teardown`/`exit` `null`, `settle` 0 or 1 (the `exit` code). `forced` (Tauri, `quit_chain.rs`): a committed quit had not ended 30 s after its first `teardown`; Node runs main's forced-exit hooks and calls `app.exit(0)`, answering `null` (a Node that has not asked `app.exit` 5 s later is ended by the shell). Any other answer stops the quit and is logged (`quit.fault`). |
 | `app.childProcessGone` (event) | shell (native) | `{type, reason, exitCode, name?, serviceName?, launchDecision?}` | Never reaches Node on the Tauri shell: `native_sink.rs` writes main's `child-process` line and the guard's `{log}` through the core's `logs.runtime`, and a `relaunch` relaunches the shell. A WebView2 GPU failure can carry `{log, relaunch?}` after the guard writes the marker/history. Renderer crashes use `wc.event render-process-gone`. |
 
 `Scheme = {scheme, privileges: {standard?, secure?, bypassCSP?, allowServiceWorkers?, supportFetchAPI?, corsEnabled?, stream?, codeCache?}}`
@@ -196,9 +196,10 @@ notice), and otherwise ask the quit chain with asker `last-window`; the window t
 | `wc.navigate` | shell→Node | `{wcId, kind: "will-navigate"\|"will-frame-navigate"\|"will-redirect", url, isMainFrame, isSameDocument, isRedirect}` | `{prevent: boolean}` — emitted only for pages whose Node side registered a listener for that kind (`wc.op watchEvents`, below), so a page nobody watches never blocks. The shell holds the navigation for the answer (an app page in Tauri's `on_navigation`, a Preview page's document request paused at `Fetch.requestPaused`): 2 s, then **prevents**. |
 | `wc.cdp.attach` | Node | `{wcId}` | `{}` — Preview pages only (an app page is no CDP target). Electron `debugger.attach`: a DevTools session of the debugger's own on the page; `wc.cdp.message` carries its events. |
 | `wc.cdp.detach` | Node | `{wcId}` | `{}` — its session ends, and with it what it set on the page (emulation, interception, scripts, auto-attach). |
-| `wc.cdp.send` | Node | `{wcId, method, params?, sessionId?, debugger?: true}` | `{result}`; protocol error → `error.code "cdp"`. Without `debugger` it goes to the page's own session and works with or without `attach`; the shim builds `capturePage`, `printToPDF`, `sendInputEvent`, `insertText` and `executeJavaScriptInIsolatedWorld` on it. With `debugger` (the shim's `debugger.sendCommand`) it goes to the debugger's own session, or to `sessionId`, one under it. |
+| `wc.cdp.send` | Node | `{wcId, method, params?, sessionId?, debugger?: true}` | `{result}`; protocol error → `error.code "cdp"`. Without `debugger` it goes to the page's own session and works with or without `attach`; the shim builds `capturePage`, `printToPDF`, `insertText` and `executeJavaScriptInIsolatedWorld` on it. With `debugger` (the shim's `debugger.sendCommand`) it goes to the debugger's own session, or to `sessionId`, one under it. |
 | `wc.cdp.message` (event) | shell→Node | `{wcId, method, params, sessionId?}` | the debugger's session's events (no `sessionId`) and those of the sessions under it; only while attached. The page's own session's events never come here. |
 | `wc.cdp.detached` (event) | shell→Node | `{wcId, reason}` | the page went away or DevTools took the page. |
+| `wc.input` | Node | `{wcId, event}` | `{result}` — Preview pages only. Electron `sendInputEvent`: the shell turns the mouse, wheel or key `event` into `Input.dispatchMouseEvent`/`Input.dispatchKeyEvent` on the page's own session (`preview/electron_input.rs`): positions divided by the page's zoom, wheel deltas negated and multiplied by its native scale, `char` keeps its text; a zoom or wheel scale that is not a finite number above 0 is `invalid`. |
 | `wc.frame` | Node | `{wcId, format: "jpeg"\|"png", quality?: 0..100, width?: number}` | `{width, height}` + `bin` = the page's **latest painted frame** encoded (offscreen Preview pages only), scaled to `width` DIP-independent pixels when given, never larger than the source. Encode only what is sent. |
 | `wc.paint` (event) | shell→Node | `{wcId, width, height, scale}` | an offscreen Preview page painted (dirty rect dropped; the full frame is `wc.frame`). |
 
@@ -311,7 +312,7 @@ On macOS, `undo`, `redo`, `cut`, `copy`, `paste` and `selectAll` without a custo
 role. AppKit sends the action to the first responder. A native edit does not produce a second Node click.
 
 Tauri: the application menu and the tray are the shell's own (`tauri-shell/src/app_menu.rs`, `tray.rs`; W3), built in
-main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (the text-field context menu); the
+main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (an app page's context menu is the system WebView's own); the
 host answers any other `menu.*` or `tray.*` (the retired `menu.setApplication`, `tray.create`, `tray.op`)
 `unsupported` and sends no `menu.click` or `tray.event`. Under the test
 inspector (`MOMO_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
@@ -384,6 +385,14 @@ The system-permission calls main makes on macOS (`systemPreferences.isTrustedAcc
 `getMediaAccessStatus("screen")`) are `system.accessibilityTrusted {prompt}` → `{trusted}` and
 `system.mediaAccessStatus {mediaType}` → `{status}`; both Node → shell, answered `{trusted: false}` /
 `{status: "not-determined"}` off macOS.
+
+The computer-use and device grants Settings shows are the shell's own (`tauri-shell/src/mac_permissions.rs`; it was
+main's `mac-permissions.ts`): `macPermissions.status {agentDesktop}` → the `MacPermissionStatus` object,
+`macPermissions.request {permission, paneOnly?, agentDesktop}` → the status after the ask and the System Settings pane,
+`macPermissions.askMissing {agentDesktop}` → `{asked}`, the launch's and each window focus's automatic pass (one
+missing, never-asked grant at a time; pref `macPermissionsRequested`, read from `<userData>/prefs.json` and written
+through the core's `prefs.update`). `agentDesktop` is the executable sessions run, or null. Off macOS the status is
+null and nothing is asked.
 
 `system.watchFolderPrompts {}` → `{}` starts reading the system log for the folder dialogs macOS shows on Momo's
 account (Tauri shell, macOS only: `folder_prompts.rs`); each is the event `system.folderPrompt {service, responsible}`,
@@ -538,7 +547,7 @@ What the Rust shell does differently from this table or from Electron. `../tauri
   there); an app page's `did-start-navigation` has no `frameProcessId`/`frameRoutingId` and a Preview page sends none;
   `will-prevent-unload` is not produced (a `beforeunload` dialog is let through).
 - **`input-event`** comes from the host's own input, not from the page: a Preview page reports `mouseUp`/`keyUp` after
-  the host dispatched a mouse release or key up to it (`wc.cdp.send` `Input.*`, or the native surface's input,
+  the host dispatched a mouse release or key up to it (`wc.cdp.send` `Input.*`, `wc.input`, or the native surface's input,
   `preview/mod.rs`); a script's `dispatchEvent` never counts.
 - **`wc.windowOpen`** is sent but not waited for: the popup is always cancelled.
 - **`wc.op`**: `setBackgroundThrottling`, `ignoreBeforeUnload` and `copyImageAt` answer `unsupported`;

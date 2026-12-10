@@ -10,11 +10,11 @@
 //!   sidecar emitted it. Every call carries main's clock (`now`) and whether main's layout hook is installed (`wt`).
 //! - Items the core pushes (their effects need nothing back): `send` (a window send, by `IPC_EVENTS` key), `wireFull`
 //!   and `unwireFull`, `listenClosed`, `command` (a command to a sidecar whose answer nobody reads), `emitView`,
-//!   `settleWatch`, `modelWaitForget`, `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
+//!   `log` (a runtime-log line, `settle_watch.rs`), `modelWaitForget`, `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
 //!   and `settle` (the end of a method that was `async`).
 //! - Questions the core asks (the collaborator answers at once, `ask`): `blocked`, `spawn`, `acquired`,
 //!   `facts`, `window`, `start`, `restart`, `sleep`, `adoptCwd`, `sideChannel`, `endViews`, `dispose`, `disposeSidecars`,
-//!   `announce`, `decide`, `selfDevice`, `snowflake`, the hooks `onRunningChange`,
+//!   `announce`, `restartFacts`, `selfDevice`, the hooks `onRunningChange`,
 //!   `onSessionFilesChanged` and `onWindowTabsChanged`; and, for what main answers with a promise (`ask_later`):
 //!   `rpc`, `sideChannelLater` and `exiting`.
 
@@ -28,7 +28,9 @@ mod omap;
 mod page;
 mod persist;
 mod routes;
+pub mod rules;
 mod run;
+mod settle_watch;
 mod split;
 mod state;
 #[cfg(test)]
@@ -85,7 +87,7 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
 
 /// `pool.quitRisk` on the shell's `client: "shell"` connection (`tauri-shell/src/native_sink.rs`, the resource-change
 /// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
-/// `tabInventory` through `assessQuitRisk` (`quit-guard.ts`). Read on the hub thread, where the pools live.
+/// `tabInventory` through `rules::assess_quit_risk`. Read on the hub thread, where the pools live.
 pub fn register(registry: &mut crate::server::Registry) {
     registry.add("pool.quitRisk", |_| {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -116,19 +118,7 @@ fn quit_risk() -> Value {
             });
         }
     });
-    assess_quit_risk(&facts)
-}
-
-/// `assessQuitRisk` (`src/main/quit-guard.ts`) over `(windowId, inFlight)` facts: the working tabs, every tab, and the
-/// windows holding a working one.
-fn assess_quit_risk(facts: &[(i64, bool)]) -> Value {
-    let working: Vec<i64> = facts
-        .iter()
-        .filter(|(_, in_flight)| *in_flight)
-        .map(|(win, _)| *win)
-        .collect();
-    let windows: std::collections::HashSet<i64> = working.iter().copied().collect();
-    json!({"workingTabs": working.len(), "totalTabs": facts.len(), "workingWindows": windows.len()})
+    json!(rules::assess_quit_risk(facts))
 }
 
 fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
@@ -141,10 +131,15 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
             .and_then(|max| usize::try_from(max).ok())
             .unwrap_or(8),
         stop_wait_ms: opts["stopSessionWaitMs"].as_u64().unwrap_or(60_000),
+        settle_watch_ms: opts["settleDiagnosticMs"]
+            .as_u64()
+            .unwrap_or(settle_watch::SETTLE_DIAGNOSTIC_MS),
         accounts_override: opts["accountsDir"]
             .as_str()
             .map(std::path::Path::new)
             .map(crate::accounts::registry_for_dir),
+        #[cfg(test)]
+        test_tab_ids: (opts["testTabIds"] == true).then_some(0),
         ..Pool::default()
     };
     let ctx = Ctx {
@@ -594,6 +589,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             Outcome::done()
         }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
+        "windowSpawnTarget" => Outcome::Now(windows::spawn_target(&p)),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),
         "tabSeen" => {
