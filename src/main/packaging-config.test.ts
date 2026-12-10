@@ -564,12 +564,13 @@ describe("mac bundle configs", () => {
 		expect(notice).toMatch(/^Momo\nCopyright 2026 SeuPut\n/);
 		expect(notice).toContain("THIRD_PARTY_NOTICES.txt");
 		const notices = fs.readFileSync(path.join(PACKAGE_ROOT, "THIRD_PARTY_NOTICES.txt"), "utf8");
-		// What the shell ships: CEF and Chromium (their notices are LICENSES.chromium.html beside the app), Node, and the
-		// shell's own Rust crates. Electron is not shipped.
-		expect(notices).toContain("Chromium Embedded Framework");
-		expect(notices).toContain("LICENSES.chromium.html");
+		// What the shell ships: Node and the shell's own Rust crates. The engine is the system WebView: neither Electron
+		// nor CEF ships, so no Chromium notices are owed.
+		expect(notices).not.toContain("Chromium Embedded Framework");
+		expect(notices).not.toContain("LICENSES.chromium.html");
 		expect(notices).toContain("Node.js");
-		expect(notices).toContain("Momo's CEF shell");
+		expect(notices).toContain("Momo's shell library and launcher");
+		expect(notices).toContain("Momo's Tauri shell");
 		// The vendored code is credited here, not in NOTICE.
 		expect(notices).toContain("Mixdog (https://github.com/tribgames/mixdog)");
 		expect(notices).toContain("LICENSES/Apache-2.0.txt");

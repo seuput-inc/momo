@@ -31,7 +31,6 @@ cargo test
 | `src/sys/` | the library's raw Win32 (`unsafe` allowed there, each block with `// SAFETY:`): COM on a thread, DPAPI and known folders, the hidden broadcast window, TaskDialog and item dialogs, the system facts |
 | `src/sys_mac/` | the macOS twin: notification observers and hotkeys, NSAlert / open and save panels, the keychain's `safeStorage` key, the system facts |
 | `tests/mac_alert.rs` | the macOS message box's layout (no libtest harness: AppKit builds windows on the main thread) |
-| `cef-pin.json` | left from the CEF shell; only `scripts/generate-third-party-notices.ts` still reads it |
 
 The Windows calls only the host makes (toasts, menus, the taskbar, window styles, the shell's verbs, the clipboard,
 child processes, durable file replace, the named pipes) are `../tauri-shell/src/sys/`; the macOS ones
