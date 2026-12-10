@@ -20,6 +20,7 @@ pub fn kinds() -> &'static [Kind] {
     &[
         probe::KIND,
         desktop_slot::KIND,
+        crate::browsing::layout::KIND,
         crate::pool::KIND,
         crate::pool::layout::KIND,
         crate::prefs::KIND,

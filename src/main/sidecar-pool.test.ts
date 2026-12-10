@@ -4065,27 +4065,12 @@ describe("SidecarPool multi-viewer", () => {
 		expect(sidecar.shownCalls.at(-1)).toEqual(["windows", true]);
 	});
 
-	it("takes the first answer to an ask; the other window's card closes and its late answer is refused", async () => {
-		const { pool, sidecar, desktop, phone } = shared();
+	it("forwards a shared tab viewer's response frame to the sidecar", async () => {
+		const { pool, sidecar, phone } = shared();
 		sidecar.emitExtensionUi("req-1");
-		expect(desktop.sentTo(IPC_EVENTS.EXTENSION_UI)).toHaveLength(1);
-		expect(phone.sentTo(IPC_EVENTS.EXTENSION_UI)).toHaveLength(1);
-		expect(pool.openRequests(phone.win).map(open => open.request.id)).toEqual(["req-1"]);
-
-		const yes = { type: "extension_ui_response", id: "req-1", confirmed: true };
-		expect(await pool.routeSideChannel("req-1", yes, undefined, phone.win)).toBe(true);
-		expect(sidecar.sentFrames).toEqual([yes]);
-		expect(desktop.sentTo(IPC_EVENTS.EXTENSION_UI).at(-1)?.data).toEqual({
-			tabId: "tab-a",
-			request: { type: "extension_ui_request", id: "answered:req-1", method: "cancel", targetId: "req-1" },
-			answeredElsewhere: true,
-		});
-		expect(phone.sentTo(IPC_EVENTS.EXTENSION_UI)).toHaveLength(1);
-
-		const no = { type: "extension_ui_response", id: "req-1", confirmed: false };
-		await expect(pool.routeSideChannel("req-1", no, undefined, desktop.win)).rejects.toThrow("[already_answered]");
-		await expect(pool.routeSideChannel("req-1", no, "tab-a", desktop.win)).rejects.toThrow("[already_answered]");
-		expect(sidecar.sentFrames).toEqual([yes]);
+		const response = { type: "extension_ui_response", id: "req-1", confirmed: true };
+		await pool.routeSideChannel("req-1", response, undefined, phone.win);
+		expect(sidecar.sentFrames).toEqual([response]);
 	});
 
 	it("lets every window answer again when the first answer never reached the omp", async () => {

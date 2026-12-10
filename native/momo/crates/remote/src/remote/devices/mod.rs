@@ -1581,6 +1581,7 @@ pub fn register(registry: &mut Registry) {
         });
     });
     registry.add_push("remote.client.close", client_close);
+    host_call::register(registry);
 }
 
 #[cfg(test)]
