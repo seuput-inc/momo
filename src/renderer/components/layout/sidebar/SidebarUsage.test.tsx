@@ -70,7 +70,12 @@ describe("the phone sidebar's usage block", () => {
 		expect(document.querySelector("[data-usage-panel]")).toBeNull();
 		expect(block!.querySelectorAll("button")).toHaveLength(1);
 		await act(async () => toggle.click());
-		const panel = document.querySelector('[data-action-sheet] [data-usage-panel="popover"]');
+		// The panel is its own chunk (UsageStrip's idleChunk): the first open may wait for it.
+		const panel = await vi.waitFor(() => {
+			const found = document.querySelector('[data-action-sheet] [data-usage-panel="popover"]');
+			if (!found) throw new Error("the usage panel has not drawn yet");
+			return found;
+		});
 		expect(panel?.querySelectorAll("[data-usage-entry]")).toHaveLength(2);
 		expect(panel?.querySelector("[data-usage-refresh]")).not.toBeNull();
 		expect(panel?.querySelector("[data-usage-manage]")).not.toBeNull();
