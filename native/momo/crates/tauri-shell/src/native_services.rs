@@ -20,6 +20,7 @@ pub fn dispatch(call: Call) -> Option<Call> {
             crate::folder_prompts::handle
         }
         Some("clipboard") => clipboard::handle,
+        Some("macPermissions") => crate::mac_permissions::handle,
         Some("power") => power::handle,
         Some("screen") => screen::handle,
         Some("shell") => shellops::handle,

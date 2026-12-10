@@ -8,14 +8,15 @@
  * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the
  * core (`tabs.rs`), keeps what the host tells of itself (`host_view.rs`: its opened tabs and Mobile web address),
  * told here with the state, and checks the host's notices and session summaries (`notices.rs`), told here as `notice`.
- * Main hears the link's other events here.
+ * The host's other events end in the core; main's own checked reads on the link are the core's too (`call`,
+ * `host_call.rs`).
  */
 import { EventEmitter } from "node:events";
 import type { SharedBotsDelta } from "../../shared/bots";
 import type { RemoteOpenedTab } from "../../shared/ipc-types";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
-import { CORE_EXITED, core } from "../core/process";
+import { CORE_EXITED, CoreError, core } from "../core/process";
 import { openAgain } from "../core/reopen";
 import type { AutopilotNoticeEvent, BotsRoomPost, PortTunnelEvent, PreviewRelayEvent } from "./app-protocol";
 import { onCoreAsk } from "./core-asks";
@@ -23,9 +24,9 @@ import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
 import type { PeerItemCheck } from "./item-work";
-import { type TabHolder, tabHolderOf, WireEvent } from "./protocol";
+import { type TabHolder, tabHolderOf } from "./protocol";
 import type { SharingCore } from "./sharing";
-import { Link, type Liveness, type WireMessage } from "./wire";
+import { Link, type Liveness } from "./wire";
 
 export type LinkState = "connecting" | "online" | "offline";
 
@@ -39,6 +40,8 @@ export type LinkLogEvent = "down" | "attempt" | "up" | "gate-probe" | "deleted-r
 export type WakeTrigger = "resume" | "unlock" | "online" | "tailnet" | "focus" | "peer";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** A core read on the link (`call`) waits for the request's own deadline and this much more. */
+const CORE_CALL_SLACK_MS = 5_000;
 
 /**
  * A remote failure with a stable code: the host's refusal (`REFUSAL_CODES` in protocol.ts), this side's
@@ -461,6 +464,30 @@ export class RemoteClient {
 		});
 	}
 
+	/**
+	 * One of the core's checked reads on this client's link (`remote.client.<method>`, `devices/host_call.rs`): what
+	 * the core answered, or its refusal as `RemoteError` with the code and message it gave (`remote_offline` while the
+	 * link is down or the client gone with its core).
+	 */
+	async call<T>(method: string, params: object = {}): Promise<T> {
+		const offline = () => new RemoteError("remote_offline", `${this.#host.name} is offline`);
+		const client = await this.#id.catch(() => null);
+		const generation = this.#generation;
+		if (client === null || this.#closed || core().generation !== generation) throw offline();
+		try {
+			const { result } = await core().call<T>(
+				method,
+				{ client, ...params },
+				{ generation, timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS + CORE_CALL_SLACK_MS },
+			);
+			return result;
+		} catch (error) {
+			if (error instanceof CoreError && error.code !== "core_exited")
+				throw new RemoteError(error.code, error.message);
+			throw offline();
+		}
+	}
+
 	/** The core answered request `call`. */
 	answered({ call, answer }: ClientAnswer): void {
 		const pending = this.#pending.get(call);
@@ -479,21 +506,18 @@ export class RemoteClient {
 	}
 
 	on(event: "state", fn: (state: LinkState) => void): void;
-	on(event: "event", fn: (event: string, data: unknown) => void): void;
 	/** While online, the host told a change of `remoteOpened` or `webUrl`. */
 	on(event: "view", fn: () => void): void;
 	/** A notice of the host's the core checked. */
 	on(event: "notice", fn: (notice: HostNotice) => void): void;
 	on(
-		event: "state" | "event" | "view" | "notice",
-		fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void) | ((notice: HostNotice) => void),
+		event: "state" | "view" | "notice",
+		fn: ((state: LinkState) => void) | (() => void) | ((notice: HostNotice) => void),
 	): void {
 		this.#emitter.on(event, fn);
 	}
 
-	off(event: "state", fn: (state: LinkState) => void): void;
-	off(event: "event", fn: (event: string, data: unknown) => void): void;
-	off(event: "state" | "event", fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void)): void {
+	off(event: "state", fn: (state: LinkState) => void): void {
 		this.#emitter.off(event, fn);
 	}
 
@@ -515,7 +539,6 @@ export class RemoteClient {
 			link.onClose(() => {
 				if (this.#link === link) this.#dropLink(`${this.#host.name} went offline`);
 			});
-			link.listen(message => this.#onMessage(message));
 		}
 		if (told.state !== "online") this.#dropLink(`${this.#host.name} went offline`);
 		const moved = told.state !== this.#state;
@@ -547,10 +570,5 @@ export class RemoteClient {
 		if (this.#state === state) return;
 		this.#state = state;
 		this.#emitter.emit("state", state);
-	}
-
-	#onMessage(message: WireMessage): void {
-		const event = WireEvent.safeParse(message);
-		if (event.success) this.#emitter.emit("event", event.data.event, event.data.data);
 	}
 }

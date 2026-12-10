@@ -725,6 +725,13 @@ pub fn content_sha(bytes: &[u8]) -> String {
     crate::sha256_hex(bytes)
 }
 
+pub(super) fn find_hook(primary: &str, worktree: &str, script: &str) -> Option<PathBuf> {
+    [worktree, primary]
+        .into_iter()
+        .map(|dir| tree::under(&read::native(dir), script))
+        .find(|file| fs::metadata(file).is_ok_and(|meta| meta.is_file()))
+}
+
 /// The repository's script `script` (`.momo/worktree-setup`, relative) for the worktree at `worktree`: its own
 /// file before the main checkout's, none when neither has one. The log `log` goes in the worktree's git dir, in the
 /// worktree itself when git names none.
@@ -735,12 +742,7 @@ pub async fn hook(
     script: &str,
     log: &str,
 ) -> Result<Option<Hook>, Fault> {
-    let candidates = [worktree, primary].map(|dir| tree::under(&read::native(dir), script));
-    let found = candidates
-        .iter()
-        .find(|file| fs::metadata(file).is_ok_and(|meta| meta.is_file()))
-        .cloned();
-    let Some(script) = found else {
+    let Some(script) = find_hook(primary, worktree, script) else {
         return Ok(None);
     };
     let git_dir = git

@@ -109,10 +109,10 @@ describe("ProviderPicker featured group", () => {
 		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "openrouter", "xai-oauth"]);
 		const names = Array.from(document.querySelectorAll("[data-featured-provider] > button:first-child"));
 		expect(names.map(item => item.textContent)).toEqual([
-			`ChatGPT (Plus/Pro)${translate("providers.featured.subscription")}${translate("providers.featured.signIn")}`,
+			`ChatGPT (Plus/Pro)${translate("providers.featured.subscriptionShort")}`,
 			expect.stringContaining("Claude (Pro/Max)"),
-			`OpenRouter${translate("providers.featured.apiKey")}${translate("providers.featured.connect")}`,
-			`Grok (SuperGrok or X Premium+)${translate("providers.featured.subscription")}${translate("providers.featured.signIn")}`,
+			`OpenRouter${translate("providers.featured.apiKeyShort")}`,
+			`Grok (SuperGrok or X Premium+)${translate("providers.featured.subscriptionShort")}`,
 		]);
 		// Each card carries the brand mark.
 		expect(document.querySelectorAll("[data-featured-provider] [data-provider-mark]").length).toBe(4);
@@ -184,7 +184,7 @@ describe("ProviderPicker featured group", () => {
 		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
 		const card = document.querySelector('[data-featured-provider="google-ai-ultra"]');
 		expect(card?.querySelector("button")?.textContent).toBe(
-			`Gemini (AI Ultra)${translate("providers.featured.subscription")}${translate("providers.featured.signIn")}`,
+			`Gemini (AI Ultra)${translate("providers.featured.subscriptionShort")}`,
 		);
 		expect(card?.querySelector('[data-provider-mark="gemini"]')).not.toBeNull();
 		expect(card?.querySelectorAll("button").length).toBe(2);
@@ -203,7 +203,7 @@ describe("ProviderPicker featured group", () => {
 		const card = document.querySelector('[data-featured-provider="google-ai-ultra"]');
 		expect(card?.querySelectorAll("button").length).toBe(1);
 		expect(card?.querySelector("button")?.getAttribute("data-provider-connect")).toBe("google");
-		expect(card?.textContent).toContain(translate("providers.featured.apiKey"));
+		expect(card?.textContent).toContain(translate("providers.featured.apiKeyShort"));
 	});
 
 	it("is a flat search result without the group while searching", async () => {

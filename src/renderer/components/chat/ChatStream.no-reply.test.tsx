@@ -12,6 +12,7 @@ import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from ".
 import { I18nProvider } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
+import { useSettingsStore } from "../../stores/settings";
 import { useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
 import { useToolsStore } from "../../stores/tools";
@@ -147,6 +148,7 @@ afterEach(async () => {
 	deliver = () => {};
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
+	useSettingsStore.setState({ showTokenUsage: false });
 	useToolsStore.getState().reset();
 	useTodoStore.getState().reset();
 	useTabsStore.getState().reset();
@@ -246,6 +248,74 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(cards()).toBe(1);
 		expect(text()).toContain("빌드 지켜봐줘");
 		expect(text()).not.toContain("NO_REPLY");
+	});
+
+	it.each(["NO_REPLY", "I received the error."])(
+		"keeps the failed tool on its step when the turn answered %s",
+		async answer => {
+			useSettingsStore.setState({ showTokenUsage: true });
+			const name = "MCP Tool momo_session_answer";
+			served = [
+				user,
+				...["read-1", "read-2"].flatMap((id, i) => [
+					{
+						...step,
+						timestamp: now + 1 + i * 2,
+						content: [{ ...call, name: "File notes.txt", id, arguments: {} }],
+					},
+					{ ...result, timestamp: now + 2 + i * 2, toolName: "File notes.txt", toolCallId: id },
+				]),
+				{ ...step, timestamp: now + 5, content: [{ ...call, name, arguments: {} }] },
+				{ ...result, timestamp: now + 6, toolName: name, isError: true, content: "Invalid arguments" },
+				{
+					timestamp: now + 7,
+					stopReason: "end_turn",
+					role: "assistant",
+					content: answer,
+					usage: { input: 4800, output: 218, cacheRead: 535300 },
+				},
+			];
+			await open();
+			await act(async () => hydrateSession());
+			expect(host.querySelector(".omp-live-step")?.getAttribute("data-state")).toBe("complete");
+			expect(host.querySelector('[data-work-finding="error"]')).toBeNull();
+			expect(host.querySelector('[data-work-finding="intermediate"]')).toBeTruthy();
+			if (answer === "NO_REPLY") {
+				expect(host.querySelector(".omp-output-meter")?.textContent).toContain("218");
+				await act(async () => host.querySelector(".omp-output-meter")?.closest("button")?.click());
+				expect(host.querySelectorAll(".omp-usage-row")).toHaveLength(1);
+				expect(text()).not.toContain("NO_REPLY");
+			}
+		},
+	);
+
+	it("names the failed check when the model subsequently answered", async () => {
+		served = [
+			user,
+			step,
+			{ ...result, isError: true, details: { exitCode: 1 }, content: "Build failed" },
+			{ role: "assistant", content: "NO_REPLY", stopReason: "end_turn", timestamp: now + 3 },
+		];
+		await open();
+		await act(async () => hydrateSession());
+		expect(host.querySelector(".omp-execution-group")?.getAttribute("data-state")).toBe("complete");
+		expect(host.querySelector('[data-work-finding="error"]')?.textContent).toContain("build failed");
+	});
+
+	it.each([
+		["error", "Provider stream failed", "failed"],
+		["aborted", "Request was aborted", "stopped"],
+	])("preserves a real %s end after a tool error", async (stopReason, errorMessage, expected) => {
+		const name = "MCP Tool momo_session_answer";
+		served = [
+			user,
+			{ ...step, content: [{ ...call, name }] },
+			{ ...result, toolName: name, isError: true, content: "Invalid arguments" },
+			{ role: "assistant", content: [], stopReason, errorMessage, timestamp: now + 5_000 },
+		];
+		await open();
+		await act(async () => hydrateSession());
+		expect(host.querySelector(".omp-live-step")?.getAttribute("data-state")).toBe(expected);
 	});
 
 	it("hides repeated markers as separate live blocks, after message_end and after reload", async () => {
