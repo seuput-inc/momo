@@ -28,10 +28,23 @@ export function readAgentPrompt(text: string) {
 	);
 }
 
+const WORKER_CONTRACT = /^\s*<momo-worker>\r?\n[\s\S]*?\r?\n<\/momo-worker>(?:\r?\n[ \t]*\r?\n|\s*$)/;
+const BOT_NOTE = /(?:^|\r?\n[ \t]*\r?\n)<momo-bot-note>\r?\n[\s\S]*?\r?\n<\/momo-bot-note>\s*$/;
+
+/**
+ * A prompt without what a lane of another backend wrapped around it on its way to the model: the worker contract
+ * ahead of it and the bot note (`<momo-bot-note>`) after it. The backend's stored conversation keeps the message as it
+ * was sent, so a transcript read back from it (a resume, a journal, a paired host's tail) carried both, and the owner's
+ * bubble showed the bot's digest under their words (#252).
+ */
+export function withoutLaneWrappers(text: string): string {
+	return text.replace(WORKER_CONTRACT, "").replace(BOT_NOTE, "");
+}
+
 /** The same reading text appears in transcript previews, copy and quote. */
 export function promptDisplayText(text: string): string {
 	const parts: string[] = [];
-	let rest = text;
+	let rest = withoutLaneWrappers(text);
 	let mail = readMailPrefix(rest);
 	while (mail) {
 		parts.push(mail.body);
