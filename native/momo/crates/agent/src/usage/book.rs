@@ -398,6 +398,7 @@ impl UsageBook {
                     );
                 }
                 if req.account_id == account.id
+                    && req.error.is_some()
                     && own.is_empty()
                     && let Some(provider) = req.provider.as_deref()
                 {

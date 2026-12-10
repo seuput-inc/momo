@@ -946,6 +946,12 @@ export class AccountsCoreBridge {
 		if (!source) return [];
 		const provider = base.subProvider || base.provider;
 		const family = accountProviderKey(source.backend, provider);
+		if (
+			source.backend.kind === "omp" &&
+			source.modelsSource === "fallback" &&
+			!this.#usageOverview?.entries.some(e => e.accountId === source.id && e.provider === provider)
+		)
+			return this.#isUsable(source.id) ? [base] : [];
 		const modelId =
 			source.backend.kind === "omp" && base.modelId.startsWith(`${provider}/`)
 				? base.modelId.slice(provider.length + 1)
@@ -970,7 +976,16 @@ export class AccountsCoreBridge {
 						)),
 			);
 			// Older registries can have no catalog. Preserve that binding within the same runtime.
-			if (!row && !(sameBackend && !other.cachedModels.length)) return [];
+			if (
+				!row &&
+				!(
+					sameBackend &&
+					!other.cachedModels.length &&
+					(other.backend.kind !== "omp" ||
+						this.#usageOverview?.entries.some(e => e.accountId === other.id && e.provider === provider))
+				)
+			)
+				return [];
 			const selection = this.resolveAccountSelection({
 				accountId: other.id,
 				modelId: row?.id ?? modelId,
@@ -1043,12 +1058,10 @@ export class AccountsCoreBridge {
 
 	/**
 	 * Spreads new session and worker assignments across healthy sibling accounts of the same
-	 * backend and endpoint according to the active rotation mode (`quota` or `drain`), automatically
+	 * provider and endpoint according to the active rotation mode (`quota` or `drain`), automatically
 	 * skipping exhausted and cooled-down accounts before hitting 100%.
 	 */
 	#rotateSiblingSelection(base: ResolvedAccountSelection, recordAssignment: boolean): ResolvedAccountSelection {
-		const origAccount = this.getAccount(base.accountId);
-		if (!origAccount) return base;
 		const siblings = this.#siblingsOf(base);
 		const now = Date.now();
 		const available = siblings.filter(
