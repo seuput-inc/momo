@@ -12,12 +12,18 @@ name = "shell-policy-fixture"
 path = "fixture.rs"
 
 [dependencies]
+# The same pure OSCrypt implementation as the shell, with no platform keychain reader in the fixture.
+aes = "0.9"
+aes-gcm = "0.11"
+cbc = { version = "0.2", features = ["alloc"] }
+getrandom = "0.4"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha1 = "0.11"
 base64 = "=0.23.1"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = "2"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 serde = { version = "1", features = ["derive"] }
-sha2 = "=0.11.1"
 tempfile = "3"
 time = { version = "0.3", features = ["large-dates", "parsing"] }
 

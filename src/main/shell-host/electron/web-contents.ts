@@ -10,9 +10,21 @@ import { pathToFileURL } from "node:url";
 import type { WcState } from "../facts";
 import { encodeBin } from "./binary-json";
 import { emitPreventable, type Host, makeEvent, type PageRecord } from "./host";
-import { type InputEvent, inputCommands } from "./input-events";
 import { frameSource, NativeImage } from "./native-image";
 import { DEFAULT_PARTITION, type Session } from "./session";
+
+/** Electron's mouse, wheel and keyboard input events; the shell turns them into DevTools input (`wc.input`). */
+export type InputEvent =
+	| {
+			type: "mouseDown" | "mouseUp" | "mouseMove" | "mouseEnter" | "mouseLeave" | "contextMenu";
+			x: number;
+			y: number;
+			button?: "left" | "middle" | "right";
+			clickCount?: number;
+			modifiers?: string[];
+	  }
+	| { type: "mouseWheel"; x: number; y: number; deltaX?: number; deltaY?: number; modifiers?: string[] }
+	| { type: "rawKeyDown" | "keyDown" | "keyUp" | "char"; keyCode: string; modifiers?: string[] };
 
 /** The events whose first argument is a details object that is also the Electron event (`details.url`). */
 const DETAILED_EVENTS = new Set(["console-message", "did-start-navigation"]);
@@ -124,8 +136,6 @@ export class WebContents extends EventEmitter implements PageRecord {
 			canGoBack: false,
 			canGoForward: false,
 			zoomFactor: 1,
-			nativeScaleFactor: host.facts.displays.find(display => display.id === host.facts.primaryDisplayId)
-				?.scaleFactor,
 			audioMuted: false,
 			devtoolsOpened: false,
 			crashed: false,
@@ -535,14 +545,13 @@ export class WebContents extends EventEmitter implements PageRecord {
 
 	/**
 	 * Browser-process input through the DevTools protocol: it reaches the page as real input does. Positions are the
-	 * window's DIPs, as Electron takes them; a zoom factor that is not a finite number above 0 throws a RangeError.
+	 * window's DIPs, as Electron takes them; the shell divides them by the page's zoom and scales wheel deltas to
+	 * native pixels (`preview/electron_input.rs`).
 	 */
 	sendInputEvent(event: InputEvent): void {
-		for (const command of inputCommands(event, this.#state.zoomFactor, this.#state.nativeScaleFactor)) {
-			this.cdp(command.method, command.params).catch((error: unknown) =>
-				this.#host.warn(`sendInputEvent: ${String(error)}`),
-			);
-		}
+		this.#host.client
+			.call("wc.input", { wcId: this.id, event })
+			.catch((error: unknown) => this.#host.warn(`sendInputEvent: ${String(error)}`));
 	}
 
 	async insertText(text: string): Promise<void> {

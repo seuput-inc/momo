@@ -14,7 +14,6 @@ import {
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "./test-bridge-probe";
 import { removeWhenFree } from "./test-folders";
-import { turnStagesReport } from "./turn-stages-log";
 
 /**
  * Pins the bridge's turn-stage tracing (resources/gui-bridge/turn-stages.ts) to the installed omp: a real stock omp
@@ -377,9 +376,9 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		expect(refused).not.toHaveProperty("at.provider_response");
 		expect(refused).not.toHaveProperty("at.first_output");
 
-		// Each frame is one runtime-log line of the registered source, and the normal turns sent none.
+		// Each frame is one runtime-log line (sidecar-factory.ts writes those with a message), and the normal turns sent none.
 		expect(lines()).toHaveLength(4);
-		for (const frame of lines()) expect(turnStagesReport(frame)?.source).toBe("turn-stages");
+		for (const frame of lines()) expect(typeof frame.message).toBe("string");
 	}, 240_000);
 
 	/**

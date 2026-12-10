@@ -14,8 +14,6 @@ import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, screen } from "electron";
 import { type PreviewHostRequest, registerPreviewHost } from "../../src/main/preview/host";
-import { parseVisualUrl } from "../../src/main/preview/visual-navigation";
-import type { VisualStore } from "../../src/main/preview/visuals";
 import { BlobStore } from "../../src/main/web/blobs";
 import type { WebDevice } from "../../src/main/web/devices-store";
 import { IpcRegistry } from "../../src/main/web/ipc-registry";
@@ -146,14 +144,7 @@ async function main() {
 	const origin = `http://127.0.0.1:${port}`;
 
 	const ipc = new IpcRegistry({ handle: () => {}, on: () => {} });
-	const visuals = {
-		parse: parseVisualUrl,
-		show: async () => null,
-		serve: async () => new Response("", { status: 404 }),
-		list: async () => [],
-		forTab: async () => [],
-		addToTab: async () => false,
-	} as unknown as VisualStore;
+
 	registerPreviewHost(
 		handlers => {
 			ipc.handle(PREVIEW_COMMAND, (caller, request: PreviewHostRequest) => handlers.command(caller, request));
@@ -166,7 +157,13 @@ async function main() {
 			ipc.handle(PREVIEW_STREAM_PDF, caller => handlers.streamPdf(caller));
 		},
 		() => false,
-		visuals,
+		{
+			serve: async () => new Response("", { status: 404 }),
+			forTab: async request => {
+				if (request.action === "restoreVisuals") return [];
+				throw new Error("Unknown visual");
+			},
+		},
 		{
 			isRemote: () => false,
 			hostScale: () => screen.getPrimaryDisplay().scaleFactor,

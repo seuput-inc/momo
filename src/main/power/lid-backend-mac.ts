@@ -5,7 +5,9 @@
  * and no external display is the one fact this route rests on; only this file changes if it needs another.
  *
  * A caffeinate that ends while the hold stands (killed by someone else, a crash) holds nothing any more, so it is
- * started again after `RESPAWN_MS`, doubling up to 16 times that while it keeps ending.
+ * started again after `RESPAWN_MS`, doubling up to 16 times that while it keeps ending. Main keeps the caffeinate
+ * handle: the synchronous quit path kills it (§1.3a,c). Whether this Mac has a lid (`pmset -g batt` names an
+ * InternalBattery) is the core's probe (`keepAwake.macBattery`, crates/base/src/keepawake/battery.rs).
  */
 
 import type { LidAwakeLog, LidBackend, LidHoldOutcome } from "./lid-awake";
@@ -17,8 +19,8 @@ export interface CaffeinateHandle {
 export interface MacLidOptions {
 	/** Start `caffeinate -s -w <pid>`; `onExit` hears it end, by `stop()` or otherwise. */
 	caffeinate: (onExit: () => void) => CaffeinateHandle;
-	/** `pmset -g batt`. */
-	batteryReport: () => Promise<string>;
+	/** Whether this Mac has its own battery (the core's `keepAwake.macBattery`). */
+	hasBattery: () => Promise<boolean>;
 	log?: LidAwakeLog;
 }
 
@@ -36,8 +38,8 @@ export class MacLidBackend implements LidBackend {
 		this.#options = options;
 	}
 
-	async isLaptop(): Promise<boolean> {
-		return (await this.#options.batteryReport()).includes("InternalBattery");
+	isLaptop(): Promise<boolean> {
+		return this.#options.hasBattery();
 	}
 
 	async recover(): Promise<null> {
