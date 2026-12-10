@@ -1,8 +1,9 @@
 //! The bytes a paired device keeps and carries for its hosts (native-rust ledger R8; was the I/O of
-//! `src/main/remote/{transcript-cache,image-blob-cache,sign-in-relay,preview-relay-tunnels}.ts`): the device's copies
+//! `src/main/remote/{transcript-cache,image-blob-cache,sign-in-relay,preview-relay-tunnels}.ts` and
+//! `src/main/preview/relay-socket.ts`): the device's copies
 //! of its hosts' subagent journals and tail pages (`transcripts`), the pictures of those transcripts by content
-//! address (`blobs`), the stand-in on this computer's loopback for a host's browser sign-in (`signin`), on a
-//! host, the socket to a tab's browser relay that a device's Preview page drives (`relay`), and both ends of the byte
+//! address (`blobs`), the stand-in on this computer's loopback for a host's browser sign-in (`signin`), the
+//! socket to a tab's browser relay that a Preview page here or on a paired device drives (`relay`), and both ends of the byte
 //! tunnel to a host tab's dev server (`ports`), and the bytes of a managed worker's result artifact read on its
 //! execution host and staged, hash-checked, on the item owner's computer (`artifact`).
 //!
