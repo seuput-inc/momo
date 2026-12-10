@@ -150,7 +150,7 @@ import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reac
 import { ConnectorAccounts } from "./connector-accounts";
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
-import { takeHubMinute } from "./core/hub";
+import { hub, sharedInstance, takeHubMinute } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
@@ -164,7 +164,6 @@ import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
 import { DraftPictures } from "./draft-pictures";
-import { EMPTY_APPLY_PLAN } from "./extension-reload";
 import { createGithubAuthService, registerGithubAuthIpc } from "./github-auth/ipc";
 import type { GithubAuthService } from "./github-auth/service";
 import { applyLaunchDecision, softwareCompositing } from "./gpu-fallback";
@@ -191,7 +190,6 @@ import { MachineState } from "./machine-state";
 import { MailAccounts } from "./mail-accounts";
 import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
-import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
 import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
@@ -224,7 +222,6 @@ import { readoptHostTabs } from "./remote/readopt";
 import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
 import { runtimeLogContext, runtimeLogPath, writeRuntimeLog } from "./runtime-log";
-import { layoutsToSave } from "./saved-layouts";
 import { ScheduleService, scheduleRunLauncher } from "./schedules";
 import type { SecretBox } from "./secret-files";
 import { whenSessionFree } from "./session-free";
@@ -673,10 +670,14 @@ function closeHostDeletedTabs(host: string, paths: readonly string[], backend?: 
 	});
 }
 
+const savedLayouts = sharedInstance("layout");
+
 /**
  * Rewrite the saved session from the live windows. Runs on every tab change and
  * every window close, so a window the user closed for good never comes back and
- * a secondary window's tabs are no longer dropped on the floor.
+ * a secondary window's tabs are no longer dropped on the floor. The core decides
+ * whether to write (`layout.toSave`, `crates/core/src/pool/layout.rs`): never during an
+ * approved quit or with no window left, and only what changed.
  */
 function persistTabLayouts(): void {
 	const live: PersistedTabLayout[] = [];
@@ -685,7 +686,11 @@ function persistTabLayouts(): void {
 		if (layout) live.push(layout);
 	}
 	const store = prefsStore();
-	const layouts = layoutsToSave({ quitApproved: quitApproved(), live, stored: store.get("tabLayouts") });
+	const layouts = hub().callOnce<PersistedTabLayout[] | null>(savedLayouts, "toSave", {
+		quitApproved: quitApproved(),
+		live,
+		stored: store.get("tabLayouts") ?? null,
+	});
 	if (!layouts) return;
 	store.set("tabLayouts", layouts);
 	if (store.has("tabLayout")) store.delete("tabLayout");
@@ -1844,7 +1849,7 @@ const appStartup = app.whenReady().then(async () => {
 					if (!page.isDestroyed()) page.webContents.send(channel, data);
 		},
 		services: hostServices,
-		modelWait: sidecarPool.modelWait,
+		modelWaitHostCounts: (deviceId, counts) => sidecarPool.modelWaitHostCounts(deviceId, counts),
 		machineInfo: () => ({ platform: process.platform, ompVersion: hostOmpVersion, home: homedir(), sep }),
 		offlineMessage: () => mainT("remote.offline"),
 		unansweredMessage: device => mainT("remote.tabUnanswered", undefined, { device }),
@@ -1900,13 +1905,8 @@ const appStartup = app.whenReady().then(async () => {
 		);
 	hostModelsChanged.current = () => devices.hostModelsChanged();
 	// Devices that use this computer as their host say "n sessions wait together" from its own count (its account).
-	let lastModelWaitLocal = "{}";
-	sidecarPool.modelWait.onChange(({ local }) => {
-		const signature = JSON.stringify(Object.entries(local).sort());
-		if (signature === lastModelWaitLocal) return;
-		lastModelWaitLocal = signature;
-		devices.hostModelWaitChanged(local);
-	});
+	// The core pushes it only when it changed (pool/model_wait.rs).
+	sidecarPool.onModelWaitLocal = counts => devices.hostModelWaitChanged(counts);
 	// A paired web device's window is filed under the device (its window id changes every launch); a quit tears
 	// the tabs down, which must not read as the device closing them.
 	sidecarPool.onWindowTabsChanged = (win, layout) => {
@@ -2247,12 +2247,9 @@ const appStartup = app.whenReady().then(async () => {
 	);
 	app.once("will-quit", () => diagnosticBundleIpc.close());
 	// One session's MCP change (an add, an adopted server, a sign-in, a reload) reaches every live session of this
-	// computer, the tabs it hosts for paired devices included (mcp-live.ts).
-	onMcpChange(change => {
-		const plan = { ...EMPTY_APPLY_PLAN, mcp: change };
-		sidecarPool.applyExtensionUpdate(plan);
-		hostServices.applyExtensionUpdate(plan);
-	});
+	// computer, the tabs it hosts for paired devices included: the core applies it to the pool's tabs and hands the
+	// plan here for the hosted ones (pool/mcp_live.rs).
+	sidecarPool.onHostExtensionPlan = plan => hostServices.applyExtensionUpdate(plan);
 	// ai-memory is Momo's memory (src/main/ai-memory/, always on, no switch): the shipped binary is staged
 	// into the tools dir, its per-user service serves it, and the omp sessions Momo spawns load an app-owned
 	// extension root with `-e` (nothing is written to ~/.omp/agent). A dev build reports only; MOMO_AI_MEMORY_BIN

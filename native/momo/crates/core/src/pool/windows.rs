@@ -664,7 +664,7 @@ impl Ctx {
     }
 
     async fn release_detached(&self, tab: &str, seq: u64) -> R<()> {
-        self.push(&json!({"k": "modelWaitForget", "tab": tab}));
+        self.model_wait_forget(tab);
         self.settle_watch_forget(tab);
         self.on_running_change().await?;
         let session_file = self.with(|pool| {
