@@ -1,123 +1,143 @@
-import type * as Fs from "node:fs";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AtomicSaver, writeFileAtomicDeferred, writeFileAtomicSync } from "./atomic-file";
+import { type HubInstanceHandler, hub } from "./core/hub";
+import { CoreError } from "./core/process";
 import { diskFull } from "./disk-full";
 import { bindDiskFullNotice } from "./disk-full-notice";
-import { disk } from "./test-full-disk";
 
-// vi.mock runs above the imports, so the helper can only be loaded the way the factory loads `node:fs` itself.
-vi.mock("node:fs", async original => (await import("./test-full-disk")).withFullDisk(await original<typeof Fs>()));
-
-describe("a write on a full disk", () => {
-	let dir: string;
-	let file: string;
+// The core exercises real staging, retry, and cancellation in its disk tests. Script its
+// replies here so a full disk can be reported to main without filling the test runner's disk.
+describe("an atomic writer waiting for disk space", () => {
+	const file = "state.json";
+	const other = "other.json";
+	const instances = new Map<number, HubInstanceHandler>();
 	const heard: string[][] = [];
 	let stop: () => void;
+
 	beforeEach(() => {
-		vi.useFakeTimers();
-		dir = mkdtempSync(join(tmpdir(), "momo-full-disk-"));
-		file = join(dir, "state.json");
-		writeFileSync(file, "old");
 		heard.length = 0;
+		vi.spyOn(hub(), "open").mockImplementation((id, _kind, _opts, handler) => {
+			instances.set(id, handler);
+		});
+		vi.spyOn(hub(), "close").mockImplementation(id => {
+			instances.delete(id);
+		});
+		vi.spyOn(hub(), "call").mockImplementation((id, method) => {
+			if (method === "cancel") return;
+			if (method === "defer") {
+				instances.get(id)?.item({ k: "full" });
+				return true;
+			}
+			throw new CoreError("ENOSPC", "ENOSPC: no space left on device");
+		});
 		stop = diskFull.onChange(names => heard.push([...names]));
 	});
+
 	afterEach(() => {
 		stop();
-		disk.full = false;
 		diskFull.clear(file);
-		vi.useRealTimers();
-		rmSync(dir, { recursive: true, force: true });
+		diskFull.clear(other);
+		instances.clear();
+		vi.restoreAllMocks();
 	});
 
-	it("throws nothing into the caller, keeps the old file whole and leaves no temp file", () => {
-		disk.full = true;
-		expect(() => writeFileAtomicDeferred(file, "new")).not.toThrow();
-		expect(readFileSync(file, "utf8")).toBe("old");
-		expect(readdirSync(dir)).toEqual(["state.json"]);
-	});
-
-	it("is written once the space is back, and tells once, then that it is over", async () => {
-		disk.full = true;
-		writeFileAtomicDeferred(file, "new");
-		await vi.advanceTimersByTimeAsync(0);
-		expect(heard).toEqual([["state.json"]]);
-
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(readFileSync(file, "utf8")).toBe("old");
-		expect(readdirSync(dir)).toEqual(["state.json"]);
-		expect(heard).toEqual([["state.json"]]);
-
-		disk.full = false;
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(readFileSync(file, "utf8")).toBe("new");
-		expect(readdirSync(dir)).toEqual(["state.json"]);
-		expect(heard).toEqual([["state.json"], []]);
-	});
-
-	it("never lets an older content land over a newer one that was saved while the disk was full", async () => {
-		const saver = new AtomicSaver(file);
-		disk.full = true;
-		saver.save("first");
-		saver.save("second");
-		await vi.advanceTimersByTimeAsync(10_000);
-		disk.full = false;
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(readFileSync(file, "utf8")).toBe("second");
-		expect(readdirSync(dir)).toEqual(["state.json"]);
-		expect(heard).toEqual([["state.json"], []]);
-	});
-
-	it("is called off with its notice when nothing is left to save", async () => {
-		disk.full = true;
-		const callOff = writeFileAtomicDeferred(file, "new");
-		await vi.advanceTimersByTimeAsync(0);
-		callOff();
-		await vi.advanceTimersByTimeAsync(0);
-		expect(heard).toEqual([["state.json"], []]);
-		disk.full = false;
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(readFileSync(file, "utf8")).toBe("old");
-	});
-
-	it("still throws from the blocking variant, which has a caller to tell, and cleans up the same", () => {
-		disk.full = true;
-		expect(() => writeFileAtomicSync(file, "new")).toThrow(/ENOSPC/);
-		expect(readFileSync(file, "utf8")).toBe("old");
-		expect(readdirSync(dir)).toEqual(["state.json"]);
-	});
-
-	it("keeps one notice for any number of files, and closes it when the last one is saved", async () => {
-		const other = join(dir, "other.json");
-		const shown: string[] = [];
-		let closed = 0;
+	it("reports the names once and closes the notice only after the last file is saved", async () => {
+		const close = vi.fn();
+		const show = vi.fn(() => ({ close }));
 		const unbind = bindDiskFullNotice(diskFull, {
-			show: notice => {
-				shown.push(notice.body);
-				return { close: () => closed++ };
-			},
+			show,
 			text: names => ({ title: "Disk is full", body: names.join(",") }),
 		});
 		try {
-			disk.full = true;
-			writeFileAtomicDeferred(file, "new");
-			writeFileAtomicDeferred(other, "other");
-			await vi.advanceTimersByTimeAsync(0);
-			expect(shown).toEqual(["state.json,other.json"]);
-			expect(readFileSync(file, "utf8")).toBe("old");
-			expect(closed).toBe(0);
+			const failure = vi.fn();
+			writeFileAtomicDeferred(file, "first", {}, failure);
+			writeFileAtomicDeferred(other, "second", {}, failure);
+			const [first, second] = [...instances.values()];
+			await Promise.resolve();
+			expect(show).toHaveBeenCalledExactlyOnceWith({ title: "Disk is full", body: "state.json,other.json" });
+			first?.item({ k: "full" });
+			await Promise.resolve();
+			first?.item({ k: "saved" });
+			await Promise.resolve();
+			expect(close).not.toHaveBeenCalled();
 
-			disk.full = false;
-			await vi.advanceTimersByTimeAsync(60_000);
-			expect(readFileSync(file, "utf8")).toBe("new");
-			expect(readFileSync(other, "utf8")).toBe("other");
-			expect(shown).toHaveLength(1);
-			expect(closed).toBe(1);
+			second?.item({ k: "saved" });
+			await Promise.resolve();
+			expect(heard).toEqual([[file, other], [other], []]);
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(failure).not.toHaveBeenCalled();
+			expect(instances.size).toBe(0);
 		} finally {
 			unbind();
-			diskFull.clear(other);
 		}
+	});
+
+	it("replaces the previous pending write and cancels the last without reporting a failure", async () => {
+		const failure = vi.fn();
+		const saver = new AtomicSaver(file, {}, failure);
+		saver.save("first");
+		const [first] = instances.keys();
+		saver.save("second");
+		expect(instances.size).toBe(1);
+		expect(vi.mocked(hub().call)).toHaveBeenCalledWith(first, "cancel");
+		expect(vi.mocked(hub().close)).toHaveBeenCalledWith(first);
+		expect(vi.mocked(hub().call)).toHaveBeenLastCalledWith(
+			expect.any(Number),
+			"defer",
+			expect.objectContaining({ text: "second" }),
+		);
+		await Promise.resolve();
+		expect(heard).toEqual([[file]]);
+		for (const writer of [...instances.values()]) writer.item({ k: "saved" });
+		await Promise.resolve();
+
+		const cancel = writeFileAtomicDeferred(file, "third", {}, failure);
+		await Promise.resolve();
+		cancel();
+		await Promise.resolve();
+		expect(heard).toEqual([[file], [], [file], []]);
+		expect(instances.size).toBe(0);
+		expect(failure).not.toHaveBeenCalled();
+	});
+
+	it("clears the pending notice and delivers a terminal retry error to the writer", async () => {
+		const failure = vi.fn();
+		writeFileAtomicDeferred(file, "new", {}, failure);
+		await Promise.resolve();
+		for (const writer of [...instances.values()])
+			writer.item({ k: "failure", code: "EACCES", message: "EACCES: permission denied" });
+		await Promise.resolve();
+		expect(heard).toEqual([[file], []]);
+		expect(failure).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ message: expect.stringContaining("EACCES") }),
+		);
+		expect(instances.size).toBe(0);
+	});
+
+	it("resubmits a pending write on the next core and cancels it on that generation", async () => {
+		const failure = vi.fn();
+		const cancel = writeFileAtomicDeferred(file, "new", {}, failure);
+		await Promise.resolve();
+		const lost = new CoreError("hub_lost", "core exited");
+		const old = [...instances.values()];
+		instances.clear();
+		for (const writer of old) writer.lost(lost);
+		await Promise.resolve();
+		expect(vi.mocked(hub().call)).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(hub().call)).toHaveBeenLastCalledWith(
+			expect.any(Number),
+			"defer",
+			expect.objectContaining({ text: "new" }),
+		);
+		cancel();
+		await Promise.resolve();
+		expect(heard).toEqual([[file], []]);
+		expect(instances.size).toBe(0);
+		expect(failure).not.toHaveBeenCalled();
+	});
+
+	it("propagates a blocking write's disk-full error to its caller", () => {
+		expect(() => writeFileAtomicSync(file, "new")).toThrow(/ENOSPC/);
+		expect(diskFull.names()).toEqual([]);
 	});
 });

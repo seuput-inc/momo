@@ -102,6 +102,7 @@ it.each(["socket", "stdin", "both"] as const)(
 					safeStorage: { unavailable: "test" },
 					nativeIpc: [],
 					coreOwner: ownerPath,
+					ompAgentDir: join(dir, "external profile"),
 				},
 			}));
 			shell.handle("app.init", () => ({}));
@@ -149,6 +150,9 @@ socket.on("data", () => process.exit(0));`;
 				fixture,
 				`import { core } from ${JSON.stringify(join(mainDir, "core", "process.ts"))};
 import ${JSON.stringify(join(__dirname, "index.ts"))};
+import { agentDir } from ${JSON.stringify(join(mainDir, "agent-paths.ts"))};
+import assert from "node:assert/strict";
+assert.equal(agentDir(), ${JSON.stringify(join(dir, "external profile"))});
 const instance = core();
 const params = {
   root: ${JSON.stringify(dir)}, paths: null,

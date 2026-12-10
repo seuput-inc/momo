@@ -48,6 +48,7 @@ export const PATH_NAMES = [
 export type PathName = (typeof PATH_NAMES)[number];
 
 export interface HostFacts {
+	ompAgentDir: string;
 	paths: Record<PathName, string>;
 	legacyUserDataMigration?: string;
 	exe: string;
