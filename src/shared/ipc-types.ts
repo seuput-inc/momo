@@ -2350,7 +2350,8 @@ export interface IpcSpawnTabPayload {
 	restoreSaved?: true;
 	/**
 	 * An agent or a rule opens the tab, not the person (`IpcTabInfo.agentOpened`): it stays off the top tab strip until
-	 * the person shows it. Main's own opens set it; a renderer's spawn never does.
+	 * the person shows it. Main's own opens set it; a renderer's spawn only for the session an OMP account's sign-in runs
+	 * in while the add-account dialog is open (`AddAccountModalOmp.tsx`).
 	 */
 	background?: true;
 }
