@@ -1,5 +1,5 @@
 /**
- * What the macOS bundle of the CEF shell is made of, in one place: `scripts/package-mac.ts` writes it and
+ * What the macOS bundle of the shell is made of, in one place: `scripts/package-mac.ts` writes it and
  * `scripts/after-pack.cjs` holds the finished bundle to it (CommonJS so both can read it).
  *
  * `Momo.app` (bundle id `com.seuput.momo`, the identity the updater's `stageBundleFromDmg` checks and the pinned
