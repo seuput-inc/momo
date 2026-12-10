@@ -9,7 +9,8 @@ import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { IconButton, ListRow, ProgressBar } from "../common";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { entryStateText, UsageRefresh } from "./UsagePanel";
+import { entryStateText } from "./UsagePanel";
+import { UsageRefresh } from "./UsageRefresh";
 import { type EntryIdentity, failureText, percentText, resetText, windowLabel } from "./usage-display";
 
 export default function UsageProviderDetail({

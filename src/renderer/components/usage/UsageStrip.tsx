@@ -1,11 +1,19 @@
 import { ChevronRight } from "lucide-react";
 import { useRef, useState } from "react";
 import { useUsageOverviewFeed } from "../../hooks/use-usage-overview";
+import { idleChunk } from "../../lib/chunk-load";
 import { useT } from "../../lib/i18n";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { Button, Popover } from "../common";
-import { UsagePanel, UsageRefresh } from "./UsagePanel";
+import { UsageRefresh } from "./UsageRefresh";
 import { UsageSummary } from "./UsageSummary";
+
+// The popover's panel (and the account-quota, provider-mark and detail code it draws) is off the phone's first
+// screen: it loads at the first idle moment, so an open after that draws at once (scripts/check-main-bundle.ts).
+const UsagePanel = idleChunk(
+	() => import("./UsagePanel").then(module => module.UsagePanel),
+	() => null,
+).Component;
 
 export function UsageStrip({ sidebar = false }: { sidebar?: boolean }) {
 	const t = useT();

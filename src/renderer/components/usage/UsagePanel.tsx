@@ -19,7 +19,6 @@ import {
 	ArrowDownZA,
 	ArrowUpNarrowWide,
 	ChevronRight,
-	RefreshCw,
 } from "lucide-react";
 import { Suspense, useMemo } from "react";
 import type { ProviderInfo } from "../../../shared/rpc-types";
@@ -29,7 +28,6 @@ import {
 	type UsageWindowInfo,
 	usageNeedsAttention,
 } from "../../../shared/usage-overview";
-import { useUsageRead } from "../../hooks/use-usage-reports";
 import { lazyChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -37,9 +35,10 @@ import { useNowTick } from "../../lib/now-tick";
 import { useModelStore } from "../../stores/model";
 import { useUiStore } from "../../stores/ui";
 import { type UsageViewMode, useUsageOverviewStore } from "../../stores/usage-overview";
-import { Button, EmptyState, IconButton, ListRow, ProgressBar, SegmentedChoice } from "../common";
+import { Button, EmptyState, ListRow, ProgressBar, SegmentedChoice } from "../common";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
+import { UsageRefresh } from "./UsageRefresh";
 import {
 	compactWindows,
 	entryDistinction,
@@ -51,7 +50,6 @@ import {
 	resetText,
 	windowLabel,
 } from "./usage-display";
-
 import { useUsageProviderGroups } from "./use-usage-provider-groups";
 
 const UsageProviderDetail = lazyChunk(() => import("./UsageProviderDetail"));
@@ -263,30 +261,6 @@ const SORT_KEY: Record<string, string> = {
 	"name:asc": "usageView.sort.byName",
 	"name:desc": "usageView.sort.byName",
 };
-
-/** Re-reads usage: the focused tab's omp probes its providers again, then the core's overview is read. Spins while it works. */
-export function UsageRefresh() {
-	const t = useT();
-	const refreshing = useUsageOverviewStore(s => s.refreshing);
-	const readTab = useUsageRead();
-	return (
-		<IconButton
-			data-usage-refresh
-			disabled={refreshing}
-			icon={
-				<span
-					className={cx("inline-flex", refreshing && "animate-spin")}
-					data-usage-refreshing={refreshing || undefined}
-				>
-					<RefreshCw className="size-(--sc-icon-sm)" />
-				</span>
-			}
-			label={t("usageView.refresh")}
-			onClick={() => void useUsageOverviewStore.getState().refresh(readTab)}
-			size="sm"
-		/>
-	);
-}
 
 export function UsagePanel({ onNavigate }: { onNavigate?: () => void }) {
 	const t = useT();
