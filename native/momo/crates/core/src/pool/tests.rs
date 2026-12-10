@@ -3934,3 +3934,141 @@ async fn an_automatic_close_can_close_a_restored_sleeping_tab_but_never_reuses_i
     .await;
     assert!(!main.release_turn("t2", &before).await);
 }
+
+/// A tab reading settling: its turn ended (`agent_end`) after a `prompt_result` that named background work.
+async fn settling(main: &mut Main, tab: &str) {
+    main.call(
+        "feed",
+        json!({"tab": tab, "event": "status", "payload": {"status": "ready", "failure": null}}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": tab, "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": tab, "event": "settle", "payload": {"settled": false, "frame": "prompt_result"}}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": tab, "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
+    )
+    .await;
+}
+
+fn settle_lines(main: &Main) -> Vec<Value> {
+    main.items
+        .iter()
+        .filter(|item| item["k"] == "log" && item["source"] == "settle-watch")
+        .cloned()
+        .collect()
+}
+
+/// Lets the core's own timers fire and serves the questions they ask.
+async fn settle_wait(main: &mut Main, ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    for _ in 0..10 {
+        main.call("size", json!({})).await;
+    }
+}
+
+#[tokio::test]
+async fn a_tab_settling_past_the_delay_logs_stock_s_state_the_run_and_its_last_settle_frame_once() {
+    let mut main = Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8,
+                                      "stopSessionWaitMs": 60_000, "settleDiagnosticMs": 50}))
+    .await;
+    main.answer = Box::new(|q, item| {
+        if q == "rpc" {
+            return json!({"success": true, "data": {"isSettled": true, "isStreaming": false,
+                                                    "hasPendingAsyncWork": false, "messageCount": 4,
+                                                    "queuedMessages": {"steering": [], "followUp": ["x"]}}});
+        }
+        default_answer(q, item)
+    });
+    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+    settling(&mut main, "a").await;
+    assert!(settle_lines(&main).is_empty());
+    settle_wait(&mut main, 200).await;
+    let lines = settle_lines(&main);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let details = &lines[0]["details"];
+    assert_eq!(lines[0]["message"], "still settling");
+    assert_eq!(details["tabId"], "a");
+    assert!(details["settlingMs"].as_u64().unwrap() >= 50);
+    assert_eq!(details["lastSettleFrame"]["frame"], "prompt_result");
+    assert_eq!(details["lastSettleFrame"]["settled"], false);
+    assert_eq!(details["lastSettleFrame"]["at"], 1_000);
+    assert_eq!(
+        details["stock"],
+        json!({"isSettled": true, "isStreaming": false, "hasPendingAsyncWork": false, "messageCount": 4,
+               "queued": {"steering": 0, "followUp": 1}})
+    );
+    assert_eq!(details["run"]["running"], true);
+    // Once per stretch: still settling later writes nothing more.
+    settle_wait(&mut main, 200).await;
+    assert_eq!(settle_lines(&main).len(), 1);
+}
+
+#[tokio::test]
+async fn a_tab_that_settles_in_time_or_goes_away_writes_nothing_and_a_new_stretch_is_watched_afresh()
+ {
+    let mut main = Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8,
+                                      "stopSessionWaitMs": 60_000, "settleDiagnosticMs": 100}))
+    .await;
+    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+    main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
+    settling(&mut main, "a").await;
+    settling(&mut main, "b").await;
+    main.call(
+        "feed",
+        json!({"tab": "a", "event": "settle", "payload": {"settled": true, "frame": "session_settled"}}),
+    )
+    .await;
+    assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
+    settle_wait(&mut main, 300).await;
+    assert!(settle_lines(&main).is_empty(), "{:?}", settle_lines(&main));
+    // a settles into background work again: that stretch is watched on its own.
+    settling(&mut main, "a").await;
+    settle_wait(&mut main, 300).await;
+    let lines = settle_lines(&main);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["details"]["tabId"], "a");
+    assert!(
+        main.asked
+            .iter()
+            .filter(|(q, item)| q == "rpc" && item["tab"] == "b")
+            .count()
+            == 0
+    );
+}
+
+#[tokio::test]
+async fn a_window_spawn_target_starts_an_untargeted_window_fresh_in_work_and_keeps_an_asked_one() {
+    let mut main = Main::start(opts()).await;
+    let lookups = json!({"fallback": "/last-project", "work": "/neutral-home"});
+    let mut ask = lookups.clone();
+    assert_eq!(
+        main.call("windowSpawnTarget", ask.clone()).await,
+        json!({"cwd": "/neutral-home", "kind": "agent", "fresh": true, "placeholder": true})
+    );
+    ask["cwd"] = json!("/selected-project");
+    assert_eq!(
+        main.call("windowSpawnTarget", ask).await,
+        json!({"cwd": "/selected-project", "kind": "agent", "fresh": false, "placeholder": false})
+    );
+    let mut ask = lookups.clone();
+    ask["sessionPath"] = json!("/sessions/chat.jsonl");
+    ask["kind"] = json!("chat");
+    assert_eq!(
+        main.call("windowSpawnTarget", ask.clone()).await,
+        json!({"cwd": "/last-project", "kind": "chat", "fresh": false, "placeholder": false})
+    );
+    ask["cwd"] = json!("");
+    assert_eq!(
+        main.call("windowSpawnTarget", ask).await["cwd"],
+        "/last-project"
+    );
+}

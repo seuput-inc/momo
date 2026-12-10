@@ -13,9 +13,11 @@
 import { join } from "node:path";
 import { app } from "electron";
 import { codedError, isIpcErrorCode } from "../shared/ipc-error-codes";
+import type { SessionInfo } from "../shared/ipc-types";
 import type { LaunchProfile } from "../shared/launch-profile";
 import type { SessionLink } from "../shared/session-links";
 import { SIDEBAR_PREFS_KEY, type SidebarChange } from "../shared/sidebar-prefs";
+import type { SidebarLayout, SidebarLayoutChange } from "../shared/sidebar-projects";
 import { hub } from "./core/hub";
 import { CoreError } from "./core/process";
 import type { RuntimeLogReport } from "./runtime-log-core";
@@ -36,6 +38,20 @@ export type SidebarChangeSource = "window" | "web" | "host";
 export interface SidebarApplied {
 	change: SidebarChange | null;
 	log: RuntimeLogReport | null;
+}
+
+/**
+ * What this computer's sidebar lists, for the layout a peer sees (`crates/agent/src/prefs/sidebar/layout.rs`): the
+ * projects, removed folders and worktree map of its project list, and each session with `chat` as the page's
+ * `isChatSession` classes it.
+ */
+export interface SidebarLayoutSight {
+	projects: string[];
+	removed: string[];
+	worktrees: Record<string, string>;
+	sessions: (Pick<SessionInfo, "path" | "id" | "cwd" | "messageCount" | "title" | "firstMessage"> & {
+		chat: boolean;
+	})[];
 }
 
 interface Answers {
@@ -166,6 +182,27 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 	 */
 	updateSidebar(change: unknown, from: SidebarChangeSource): SidebarApplied {
 		return coded(() => this.#write(SIDEBAR_PREFS_KEY, "updateSidebar", { change, from }) as SidebarApplied);
+	}
+
+	/** The stored layout as `sight` shows it: only the projects and sessions listed there (hidden ones not). */
+	sidebarLayout(sight: SidebarLayoutSight): SidebarLayout {
+		return this.#call<SidebarLayout>("sidebarLayout", { sight });
+	}
+
+	/**
+	 * Applies a peer's layout change as `sight` scopes it, to the blob stored now: an order lands on the visible slots
+	 * only. A change naming a row `sight` does not show is refused (`sidebar_row_unavailable`).
+	 */
+	updateSidebarLayout(sight: SidebarLayoutSight, change: SidebarLayoutChange): SidebarApplied {
+		return coded(() => this.#write(SIDEBAR_PREFS_KEY, "updateSidebarLayout", { sight, change }) as SidebarApplied);
+	}
+
+	/**
+	 * `nativeTheme.themeSource` for the stored theme (`crates/agent/src/prefs/theme.rs`): `themeName`'s scheme (a
+	 * retired id through its successor), else the legacy `theme`'s, else the OS's.
+	 */
+	themeSource(): "system" | "light" | "dark" {
+		return this.#call<"system" | "light" | "dark">("themeSource", {});
 	}
 
 	/** A peer moved the session file `from` to `to`: the host's pin moves along. Whether one did. */
