@@ -6,11 +6,12 @@
  * modules as they are.
  *
  * Write the rows again: `MOMO_LINK_EVENTS_CAPTURE=write bunx vitest run --project=node
- * src/main/remote/link-events.test.ts src/main/remote/link-slim.test.ts src/main/frame-bookkeeping.test.ts
+ * src/main/remote/link-events.test.ts src/main/remote/link-slim.test.ts
  * src/main/remote/link-events-stock.test.ts
  * src/main/remote/link-traffic-report.test.ts`. The `sender`, `readEncoder` and `readDecoder` rows and the
  * `encodedReadKey` calls came from TypeScript deleted in R-H (the host's tab events and read chains are
- * `remote/host_tabs.rs`): writing the rows again drops them, so keep the files' earlier rows of those kinds.
+ * `remote/host_tabs.rs`): writing the rows again drops them, so keep the files' earlier rows of those kinds, and
+ * `frame-bookkeeping.json.gz` (its TypeScript is deleted; the rule is the core's).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -95,7 +96,6 @@ export function captureModule<T extends object>(module: T): T {
 		pure("slimMessageUpdate");
 	}
 	if ("slimSubagentFrame" in module) pure("slimSubagentFrame");
-	if ("withoutFrameBookkeeping" in module) pure("withoutFrameBookkeeping");
 	return wrapped as T;
 }
 

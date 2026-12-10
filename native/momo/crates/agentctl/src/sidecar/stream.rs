@@ -55,11 +55,31 @@ impl Stream {
     }
 }
 
+/// omp's line without the request bookkeeping nobody reads (`without_frame_bookkeeping`): main, its listeners and the
+/// link take every frame and answer as the pool does, so main keeps no copy of the rule. The line as omp wrote it when
+/// there is none; only a line naming a bookkeeping key or a `turn_end` is parsed.
+pub fn without_bookkeeping(raw: Vec<u8>) -> Vec<u8> {
+    const MARKS: [&[u8]; 4] = [
+        b"inputTransformations",
+        b"requestControls",
+        b"contextSnapshot",
+        b"turn_end",
+    ];
+    let named = |mark: &[u8]| raw.windows(mark.len()).any(|window| window == mark);
+    if !MARKS.iter().any(|mark| named(mark)) {
+        return raw;
+    }
+    serde_json::from_slice::<Value>(&raw)
+        .ok()
+        .and_then(|frame| without_frame_bookkeeping(&frame))
+        .map_or(raw, |frame| js::stringify(&frame).into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::Stream;
+    use super::{Stream, without_bookkeeping};
 
     fn update(timestamp: u64, kind: &str, text: &str) -> Value {
         let message = json!({
@@ -144,5 +164,26 @@ mod tests {
         assert_eq!(stream.frame(raw.clone(), Some("subagent_event")), raw);
         let own = pass(&mut stream, &update(3, "text_delta", "ab"));
         assert!(own["message"].get("content").is_none());
+    }
+
+    #[test]
+    fn a_line_loses_its_bookkeeping_and_a_turn_end_its_copies_else_it_crosses_as_omp_wrote_it() {
+        let end = json!({ "type": "message_end", "message": { "role": "assistant", "requestControls": {} } });
+        let out: Value =
+            serde_json::from_slice(&without_bookkeeping(end.to_string().into_bytes())).unwrap();
+        assert_eq!(
+            out,
+            json!({ "type": "message_end", "message": { "role": "assistant" } })
+        );
+        let turn = json!({ "type": "turn_end", "message": {}, "toolResults": [] });
+        let out: Value =
+            serde_json::from_slice(&without_bookkeeping(turn.to_string().into_bytes())).unwrap();
+        assert_eq!(out, json!({ "type": "turn_end" }));
+        let answer =
+            json!({ "type": "response", "success": true, "data": { "inputTransformations": [] } });
+        let raw = answer.to_string().into_bytes();
+        assert_eq!(without_bookkeeping(raw.clone()), raw);
+        let plain = br#"{ "type": "agent_start" }"#.to_vec();
+        assert_eq!(without_bookkeeping(plain.clone()), plain);
     }
 }
