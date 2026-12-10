@@ -14,6 +14,7 @@ import { MEMORY_ENV } from "../../resources/gui-bridge/modes/memory-recall-contr
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import { normalizeUserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { TURN_STAGES_EVENT } from "../../resources/gui-bridge/turn-stages-contracts";
 import { ipcBackendsEqual } from "../shared/account-channels";
 import { parseAccountRotationPref } from "../shared/account-rotation";
 import { agentControlEnabled } from "../shared/agent-control";
@@ -43,7 +44,6 @@ import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
 import { shellSpawnEnv } from "./spawn-env";
 import { markStartup } from "./startup-timing";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
-import { turnStagesReport } from "./turn-stages-log";
 
 type LaunchSelection = Omit<ResolvedAccountSelection, "modelId" | "provider">;
 
@@ -697,10 +697,14 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		sc.on("frame", (frame: Record<string, unknown>) => {
 			if (frame.type === CHECKOUT_FILES_EVENT) deps.checkoutFiles?.(sc);
 		});
-		// The bridge's `turn_stages` frame (a model call that waited long or ended with no output) is one runtime-log line.
+		// The bridge's `turn_stages` frame (a model call that waited long or ended with no output) is one runtime-log line;
+		// the log's writer keeps only flat, bounded details.
 		sc.on("frame", (frame: Record<string, unknown>) => {
-			const report = turnStagesReport(frame);
-			if (report) writeRuntimeLog(report, { cwd });
+			if (frame.type !== TURN_STAGES_EVENT || typeof frame.message !== "string") return;
+			writeRuntimeLog(
+				{ source: "turn-stages", message: frame.message, details: frame.details as object | undefined },
+				{ cwd },
+			);
 		});
 		// omp has no session kind; remember which sessions chat tabs created.
 		if (kind === "chat") sc.on("session", ({ sessionId }) => sessionId && sessionKinds.markChat(sessionId));
