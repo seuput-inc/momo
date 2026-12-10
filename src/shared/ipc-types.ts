@@ -1084,7 +1084,7 @@ export interface BridgeHealthReport {
 	held?: { version: string; reason: string; since?: string; installed: string | null };
 }
 
-/** What main could not save because the disk is full (src/main/disk-full.ts): file names, never paths. */
+/** What main could not save because the disk is full (the core's crates/base/src/disk/full.rs): file names, never paths. */
 export interface DiskFullState {
 	files: string[];
 }

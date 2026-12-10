@@ -34,11 +34,13 @@ export interface QuitEffects {
 	finalize(): Promise<void>;
 	teardown(update: boolean): void;
 	settle(): Promise<0 | 1>;
+	/** The committed quit outlived the shell's deadline (`quit_chain.rs`): what `will-quit` would have done, before `exit(0)`. */
+	forcedExit(): void;
 }
 
 /** `asked`: the shell asked for the quit itself since its last step (`quit_chain.rs`). */
 type QuitHook = { update: boolean; asked?: { approved: boolean } } & (
-	| { step: "before" | "confirm" | "finalize" | "teardown" | "close" | "will" | "settle" }
+	| { step: "before" | "confirm" | "finalize" | "teardown" | "close" | "will" | "settle" | "forced" }
 	| { step: "exit"; code: number }
 );
 
@@ -369,6 +371,14 @@ export class App extends EventEmitter {
 				return this.#quitEffects?.settle() ?? 0;
 			case "exit":
 				this.exit(hook.code);
+				return null;
+			case "forced":
+				// A wedged teardown must not keep the process (and an update waiting on its exit) alive.
+				try {
+					this.#quitEffects?.forcedExit();
+				} finally {
+					this.exit(0);
+				}
 				return null;
 		}
 	}

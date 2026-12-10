@@ -65,7 +65,6 @@ import {
 } from "../../shared/rpc-types";
 import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../../shared/schedules";
 import { applySummaryChange, type SummaryDelta, type VersionedSummaries } from "../../shared/session-summary";
-import { readSidebarPrefs } from "../../shared/sidebar-prefs";
 import type { SidebarProjectsRequest, SidebarProjectsState } from "../../shared/sidebar-projects";
 import { branchEvidence, branchFacts, landingFacts, type WorktreeRef } from "../agent-control/branches";
 import type { MemoryPageCopy } from "../ai-memory/client";
@@ -6871,9 +6870,9 @@ describe("LocalHostServices host.* calls", () => {
 			projectOf: async path => path,
 			exists: async () => true,
 			layout: {
-				read: () => readSidebarPrefs(prefs.get("sidebar")),
-				write: change => {
-					prefs.updateSidebar(change, "host");
+				read: sight => prefs.sidebarLayout(sight),
+				write: (sight, change) => {
+					prefs.updateSidebarLayout(sight, change);
 				},
 			},
 			onState: state => services.sidebarProjectsChanged(state),
