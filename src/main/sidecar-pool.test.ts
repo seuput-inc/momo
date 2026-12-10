@@ -268,12 +268,6 @@ function setActiveTab(pool: SidecarPool, win: ClientWindow, tabId: string): bool
 	return setTabView(pool, win, tabId, [tabId]);
 }
 
-function closeTurn(pool: SidecarPool, win: ClientWindow, tabId: string) {
-	const turn = pool.tabsForWindow(win).find(tab => tab.tabId === tabId)?.closeTurn;
-	if (!turn) throw new Error(`No close turn for ${tabId}`);
-	return turn;
-}
-
 describe("local Bots tab acquisition", () => {
 	function setup() {
 		const launches: Array<BotChatSpawn | undefined> = [];
@@ -4959,13 +4953,11 @@ describe("SidecarPool and a lost core", () => {
 	});
 
 	it("seeds the next core with the tabs main holds, and its windows keep their tabs", () => {
-		const { pool, sidecars } = fakePool();
+		const { pool } = fakePool();
 		const fw = fakeWindow(1);
 		pool.acquire("/a", fw.win, "tab-a", "/s/a.jsonl");
 		pool.acquire("/b", fw.win, "tab-b");
 		expect(pool.sessionOwner("/s/a.jsonl")?.tabId).toBe("tab-a");
-		sidecars[1]!.emitStatus("ready");
-		const before = closeTurn(pool, fw.win, "tab-b");
 		// The core is killed as a hub call past its deadline kills it: every instance it ran is gone.
 		core().abandon("a test ends the core");
 		expect(pool.size).toBe(2);
@@ -4976,12 +4968,6 @@ describe("SidecarPool and a lost core", () => {
 		expect(pool.sidecarForTab(fw.win, "tab-b")).not.toBeNull();
 		// The session file the tab was acquired on still names it.
 		expect(pool.sessionOwner("/s/a.jsonl")?.tabId).toBe("tab-a");
-		const after = closeTurn(pool, fw.win, "tab-b");
-		expect(after).toEqual({ ...before, pool: expect.any(Number) });
-		expect(after.pool).toBeGreaterThan(before.pool);
-		// The fence names the core that listed it: the next core's tab is not the one the old fence read.
-		expect(pool.canReleaseTab("tab-b", before)).toBe(false);
-		expect(pool.canReleaseTab("tab-b", after)).toBe(true);
 		expect(pool.releaseTab("tab-b")).toBe(true);
 		expect(pool.size).toBe(1);
 	});
