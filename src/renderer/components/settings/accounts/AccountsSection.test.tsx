@@ -177,8 +177,22 @@ describe("AccountsSection", () => {
 			updatedAtMs: 1,
 			lastVerifiedAtMs: 1,
 		};
+		const model = { id: "gpt-test", name: "GPT", provider: "openai-codex" };
+		omp.cachedModels = [model, { ...model, provider: "omp", subProvider: "google" }];
+		const cli: RegisteredAccount = {
+			...omp,
+			id: "codex",
+			kind: "provider_cli",
+			backend: { kind: "provider_cli", provider: "codex" },
+		};
+		const api: RegisteredAccount = {
+			...omp,
+			id: "api",
+			kind: "direct_api",
+			backend: { kind: "direct_api", provider: "open_ai" },
+		};
 		const target = {
-			accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
+			accounts: { list: vi.fn(async () => ({ accounts: [cli, omp, api], revision: 1 })) },
 			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
 		};
 		const localList = vi.fn(async () => ({ accounts: [], revision: 0 }));
@@ -188,6 +202,13 @@ describe("AccountsSection", () => {
 		expect(target.accounts.list).toHaveBeenCalled();
 		expect(container?.querySelector("#settings-account-rotation [role=radiogroup]")).not.toBeNull();
 		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
+		const badges = (key: string) =>
+			Array.from(
+				container?.querySelectorAll(`[data-settings-group="${key}"] [data-account-connection]`) ?? [],
+				el => el.textContent,
+			);
+		expect(badges("openai")).toEqual(["CLI", "OMP", "API"]);
+		expect(badges("google")).toEqual(["OMP"]);
 		expect(localList).not.toHaveBeenCalled();
 		expect(container?.querySelector("[data-omp-providers-section] [data-providers-stub]")).not.toBeNull();
 		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
@@ -471,12 +492,7 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 
 		expect(container?.querySelectorAll("[data-account-card]")).toHaveLength(8);
-		for (const key of [
-			"provider_cli:claude_code",
-			"provider_cli:antigravity",
-			"provider_cli:codex",
-			"direct_api:google",
-		]) {
+		for (const key of ["anthropic", "antigravity-cli", "openai", "google"]) {
 			const groups = container?.querySelectorAll(`[data-settings-group="${key}"]`);
 			expect(groups).toHaveLength(1);
 			expect(groups?.[0].querySelectorAll("[data-account-card]")).toHaveLength(2);
