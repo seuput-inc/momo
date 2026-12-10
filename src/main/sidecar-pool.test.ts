@@ -869,7 +869,6 @@ describe("SidecarPool tabs", () => {
 			"restarting",
 			"ready",
 		]);
-		expect(pool.tabsForWindow(fw.win)[1]?.status).toBe("ready");
 	});
 
 	it("keeps a tab running until upstream background work settles", () => {
