@@ -4,7 +4,7 @@
  * New chat in its folder (with the bot's model), added beside the home chat, which stays the home chat; each row opens the chat, and its menu renames or deletes it (never the
  * home chat, which always exists). What a chat's agents opened lists under it in the sidebar's family rows.
  */
-import { MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { House, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Bot } from "../../../shared/bots";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
@@ -12,6 +12,7 @@ import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle, sessionHasContent } from "../../lib/session-title";
+import { useBotsStore } from "../../stores/bots";
 import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
@@ -63,7 +64,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 		.filter(
 			session =>
 				!isHome(session.path) &&
-				sameSessionPath(session.cwd, bot.folder, pathOptions) &&
+				// A chat the bot lists (a former Home among them), or one in its folder: the sidebar's rule.
+				(bot.sessions.some(path => sameSessionPath(path, session.path, pathOptions)) ||
+					sameSessionPath(session.cwd, bot.folder, pathOptions)) &&
 				// A New chat still empty lists while its tab is open, under the Home it was added beside.
 				(sessionHasContent(session) || findSessionTab(tabs, session.path, bot.device, pathOptions) !== undefined),
 		)
@@ -98,6 +101,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 				chats.map(session => {
 					const title = sessionDisplayTitle(session, "") || t("bots.chats.untitled");
 					const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
+					// Set as home chat takes a chat the bot lists, by the path its registry holds.
+					const listed = bot.sessions.find(path => sameSessionPath(path, session.path, pathOptions));
 					if (renaming?.path === session.path)
 						return (
 							<Input
@@ -125,6 +130,20 @@ export function BotChats({ bot }: { bot: Bot }) {
 								<MenuButton
 									icon={<MoreHorizontal />}
 									items={[
+										...(listed
+											? [
+													{
+														id: "set-home",
+														label: t("bots.chats.setHome"),
+														icon: House,
+														onSelect: () =>
+															void useBotsStore
+																.getState()
+																.command({ action: "update", id: bot.id, home: listed })
+																.catch(toastFailure(t("bots.chats.setHomeFailed"))),
+													},
+												]
+											: []),
 										{
 											id: "rename",
 											label: t("bots.chats.rename"),

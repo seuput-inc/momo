@@ -93,8 +93,8 @@ afterEach(async () => {
 
 describe("useCurrentSessionTitle", () => {
 	it.each([
-		[null, "Home chat"],
-		["첫 인사", "Home chat"],
+		[null, "Maple Home chat"],
+		["첫 인사", "Maple Home chat"],
 	])("names a bot home with session name %s", async (name, expected) => {
 		vi.spyOn(botHome, "useBotHomeName").mockReturnValue("Maple");
 		expect(await titleFor(name, { firstMessage: "shell output" }, "Generated")).toBe(expected);
