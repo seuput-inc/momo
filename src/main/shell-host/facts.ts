@@ -62,7 +62,7 @@ export interface HostFacts {
 	displays: DisplayFact[];
 	primaryDisplayId: number;
 	system: { onBattery: boolean; online: boolean };
-	versions: { chrome: string; cef: string; shell: string };
+	versions: { shell: string };
 	safeStorage: SafeStorageFact;
 	/** The page channels the shell serves itself (`crates/tauri-shell/src/ipc_router.json`). */
 	nativeIpc: Array<{ channel: string; dir: "invoke" | "send" }>;

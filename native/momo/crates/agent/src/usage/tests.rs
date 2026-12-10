@@ -1022,6 +1022,60 @@ fn registered_rotation_is_always_on_and_handles_missing_omp_sub_provider() {
 }
 
 #[test]
+fn rotation_crosses_runtimes_only_on_the_same_provider_model_and_endpoint() {
+    use super::rotation::{Request, decide};
+    use crate::accounts::{RotationStrategy, curated_models_for, types::ModelsSource};
+    let mut cli = account("cli", CODEX, "CLI");
+    let mut api = account(
+        "api",
+        BackendId::DirectApi(DirectApiProvider::OpenAi),
+        "API",
+    );
+    let mut omp = account("omp", BackendId::Omp, "Profile");
+    let model = curated_models_for(CODEX).remove(0);
+    cli.cached_models = vec![model.clone()];
+    api.cached_models = vec![model.clone()];
+    omp.cached_models = vec![model.clone(), model.clone()];
+    omp.cached_models[0].sub_provider = Some("openrouter".into());
+    omp.cached_models[1].sub_provider = Some("openai-codex".into());
+    omp.catalog.models_source = ModelsSource::Live;
+    let mut other_model = api.clone();
+    other_model.id = "another".into();
+    other_model.cached_models[0].id = "another".into();
+    let mut endpoint = api.clone();
+    endpoint.id = "custom".into();
+    endpoint.custom_base_url = Some("https://example.test/v1".into());
+    for (source, target, skipped) in [(&cli, &omp, &api), (&omp, &api, &cli), (&api, &cli, &omp)] {
+        let (_dir, book) = fresh_book();
+        let accounts = [
+            source.clone(),
+            other_model.clone(),
+            endpoint.clone(),
+            target.clone(),
+            skipped.clone(),
+        ];
+        let req = Request {
+            account_id: source.id.clone(),
+            model: Some(if source.backend == BackendId::Omp {
+                format!("openai-codex/{}", model.id)
+            } else {
+                model.id.clone()
+            }),
+            error: Some(json!({"code":"quota_exhausted"})),
+            exclude_account_ids: vec![skipped.id.clone()],
+            ..Default::default()
+        };
+        let answer = decide(&book, &accounts, &req, RotationStrategy::Drain, NOW);
+        assert_eq!(answer["accountId"], target.id);
+        assert_eq!(answer["modelId"], model.id);
+        assert_eq!(
+            answer["subProvider"],
+            json!((target.backend == BackendId::Omp).then_some("openai-codex"))
+        );
+    }
+}
+
+#[test]
 fn quota_rotation_ranks_by_headroom_imminent_reset_drain_and_hot_demotion() {
     use super::rotation::{Request, RotationPhase, decide};
     use crate::accounts::RotationStrategy;
