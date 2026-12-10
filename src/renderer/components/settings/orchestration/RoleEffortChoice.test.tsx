@@ -91,14 +91,12 @@ describe("RoleEffortChoice", () => {
 		]);
 		expect(roleEffortOptions([agy], { accountId: "acct_agy", modelId: "gemini-4-flash" })).toEqual(["low"]);
 		expect(roleEffortOptions([omp], { accountId: "acct_omp", modelId: "claude-opus-5" })).toEqual([
-			"off",
 			"auto",
 			"low",
 			"high",
 		]);
 		const fixedOmp = { ...omp, cachedModels: [{ ...omp.cachedModels[0], reasoningEfforts: ["high"] }] };
 		expect(roleEffortOptions([fixedOmp], { accountId: omp.id, modelId: fixedOmp.cachedModels[0].id })).toEqual([
-			"off",
 			"high",
 		]);
 		expect(roleEffortOptions([agy], null)).toEqual([]);

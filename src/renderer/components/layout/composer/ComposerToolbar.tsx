@@ -267,7 +267,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 				: t("input.chooseModel");
 	// A phone's chip has no room for a brand word: an OMP account's chip there draws the provider its model runs on,
 	// wearing the OMP mark as its picker tab does, so the word that mark draws goes ("Claude Sonnet 5.5" → "Sonnet 5.5",
-	// not "Claude So…" in the 6 em the name has). A desktop chip keeps Momo's own mark and the whole name.
+	// not "Claude So…" in the 7.25 em the name has). A desktop chip keeps Momo's own mark and the whole name.
 	const ompModel = activeCoordinator?.account.backend.kind === "omp" ? activeCoordinator.model : null;
 	const ompVendorId = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
 	// A numbered Claude API key route (`anthropic-api-key-2`) runs Anthropic's models: it draws that mark and name too.
