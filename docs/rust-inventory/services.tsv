@@ -218,13 +218,8 @@ src/main/local/types.ts	exception	Defines stock, bridge and handler contracts pl
 src/main/local/workspace.ts	mixed	sidecar.guiBridge lists directories on the requesting spawn, without params. fs.stat checks the path stock resolved before /move. The host refuses streaming moves and checks the resulting session cwd. Only stock can resolve its live session paths, change cwd and reload the associated settings (§1.3d).
 src/main/ponytail/pack-drift.test.ts	exception	Test coverage for pinned Ponytail documents and license.
 src/main/ponytail/ponytail-stock.test.ts	exception	Test coverage for Ponytail hook registration in stock omp.
-src/main/power/lid-awake-runtime.ts	mixed	The core probes Windows battery presence. Keep the platform power handles with LidAwake: index.ts disposes them before will-quit returns (§1.3a,c).
-src/main/power/lid-awake.test.ts	exception	Test coverage for lid hold recovery and AC/work transitions.
-src/main/power/lid-awake.ts	port	The host/work wrappers and will-quit share the live backend; dispose calls releaseNow before returning. Move with the shell quit owner (§1.3a,c).
-src/main/power/lid-backend-mac.test.ts	exception	Test coverage for caffeinate restarting after an unexpected exit.
-src/main/power/lid-backend-mac.ts	mixed	Core (base keepAwake.macBattery) runs `pmset -g batt` under a deadline and says whether an InternalBattery is there. Main keeps the caffeinate handle and its restart timer: the synchronous quit path kills it (§1.3a,c).
-src/main/power/lid-backend-windows.test.ts	exception	Test coverage for the Windows lid hold and restoration over the core's powercfg reads.
-src/main/power/lid-backend-windows.ts	mixed	The core reads powercfg's output (keepAwake.lidScheme, keepAwake.lidAction). Node keeps the powercfg runs, the hold and the marker: synchronous quit restoration cannot wait on the core, so it compares the query with the output the core predicted for the held value; each of the three powercfg calls at quit may take 5 s, the synchronous core hub allows 2 s (§1.3a,c).
+src/main/power/lid-awake.test.ts	exception	Tests the desktop power adapter, core restart and quit acknowledgement.
+src/main/power/lid-awake.ts	native-client	Forwards the shell's power source at launch, on change and on core restart; quit awaits the native lid worker's restoration.
 src/main/pstack/pack-drift.test.ts	exception	Test coverage for pstack pack pins and integrity.
 src/main/routines/email.test.ts	exception	Test coverage for mail trigger cursors across relaunch.
 src/main/routines/fake-imap.ts	exception	Fake mailbox server supplies scripted IMAP exchanges to tests.

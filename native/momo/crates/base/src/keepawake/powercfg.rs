@@ -1,27 +1,4 @@
-//! What main's Windows lid backend reads from `powercfg` (was `lid-backend-windows.ts`'s `parseActiveScheme` and
-//! `parseAcValue`). Main still runs powercfg itself: the quit path restores synchronously (§1.3a,c), so it compares
-//! `idle` (the query as it reads while held) instead of parsing.
-//!
-//! Methods: `keepAwake.lidScheme {output}` → the active scheme's GUID, lowercase, from `powercfg /getactivescheme`;
-//! `keepAwake.lidAction {output}` → `{ac, idle}` from `powercfg /query <scheme> SUB_BUTTONS LIDACTION`.
-
-use serde::{Deserialize, Serialize};
-
-use crate::server::{Call, Fault, Reply};
-
-#[derive(Deserialize)]
-struct Output {
-    output: String,
-}
-
-/// The lid close action a query reports.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct LidAction {
-    /// The AC value (0 is "do nothing").
-    pub ac: u64,
-    /// The same output with the AC value read as 0: what the query prints while the hold is in place.
-    pub idle: String,
-}
+//! The active Windows power scheme and its AC lid action. Labels in powercfg's output are localized.
 
 const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
@@ -42,26 +19,27 @@ fn guid_at(bytes: &[u8]) -> bool {
     true
 }
 
+pub(super) fn is_guid(value: &str) -> bool {
+    value.len() == 36 && guid_at(value.as_bytes())
+}
+
 /// The first GUID in `/getactivescheme`'s output, lowercase.
-pub fn active_scheme(output: &str) -> Result<String, Fault> {
+pub(super) fn active_scheme(output: &str) -> Result<String, String> {
     let bytes = output.as_bytes();
     (0..bytes.len())
         .find(|&at| guid_at(&bytes[at..]))
         .map(|at| output[at..at + 36].to_ascii_lowercase())
         .ok_or_else(|| {
             let head: String = output.chars().take(200).collect();
-            Fault::new(
-                "powercfg_output",
-                format!(
-                    "powercfg /getactivescheme: no scheme GUID in {}",
-                    serde_json::Value::String(head)
-                ),
+            format!(
+                "powercfg /getactivescheme: no scheme GUID in {}",
+                serde_json::Value::String(head)
             )
         })
 }
 
-/// A line ending in `: 0x<hex>` (whitespace allowed around): the byte range of its hex digits in the line.
-fn index_value(line: &str) -> Option<std::ops::Range<usize>> {
+/// The hex digits of a line ending in `: 0x<hex>` (whitespace allowed around).
+fn index_value(line: &str) -> Option<&str> {
     let trimmed = line.trim_end();
     let digits = trimmed.trim_end_matches(|c: char| c.is_ascii_hexdigit());
     let start = digits.len();
@@ -74,47 +52,23 @@ fn index_value(line: &str) -> Option<std::ops::Range<usize>> {
     before
         .trim_end()
         .ends_with(':')
-        .then_some(start..trimmed.len())
+        .then_some(&trimmed[start..])
 }
 
 /// The two index values a `/query` of one setting prints, AC first, then DC. The labels are localized ("Current AC
 /// Power Setting Index", "현재 AC 전원 설정 인덱스"), so only the `: 0x…` values are read.
-pub fn lid_action(output: &str) -> Result<LidAction, Fault> {
-    let mut values = Vec::new();
-    let mut start = 0;
-    for line in output.split(['\n', '\r', '\u{2028}', '\u{2029}']) {
-        if let Some(range) = index_value(line) {
-            values.push(start + range.start..start + range.end);
-        }
-        start += line.len() + 1;
-    }
-    if values.len() != 2 {
-        return Err(Fault::new(
-            "powercfg_output",
-            format!(
-                "powercfg /query: expected AC and DC values, found {}",
-                values.len()
-            ),
+pub(super) fn lid_action(output: &str) -> Result<u64, String> {
+    let values: Vec<_> = output
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .filter_map(index_value)
+        .collect();
+    let [ac, _dc] = values.as_slice() else {
+        return Err(format!(
+            "powercfg /query: expected AC and DC values, found {}",
+            values.len()
         ));
-    }
-    let range = values.swap_remove(0);
-    let ac = u64::from_str_radix(&output[range.clone()], 16)
-        .map_err(|e| Fault::new("powercfg_output", format!("powercfg /query: {e}")))?;
-    let mut idle = String::with_capacity(output.len());
-    idle.push_str(&output[..range.start]);
-    idle.extend(std::iter::repeat_n('0', range.len()));
-    idle.push_str(&output[range.end..]);
-    Ok(LidAction { ac, idle })
-}
-
-pub(super) async fn scheme_call(call: Call) -> Result<Reply, Fault> {
-    let params: Output = call.params()?;
-    Reply::json(&active_scheme(&params.output)?)
-}
-
-pub(super) async fn action_call(call: Call) -> Result<Reply, Fault> {
-    let params: Output = call.params()?;
-    Reply::json(&lid_action(&params.output)?)
+    };
+    u64::from_str_radix(ac, 16).map_err(|e| format!("powercfg /query: {e}"))
 }
 
 #[cfg(test)]
@@ -157,35 +111,19 @@ mod tests {
         assert_eq!(active_scheme(&output).unwrap(), BALANCED);
         let fault = active_scheme("no scheme here").unwrap_err();
         assert!(
-            fault
-                .message
-                .contains("no scheme GUID in \"no scheme here\""),
+            fault.contains("no scheme GUID in \"no scheme here\""),
             "{}",
-            fault.message
+            fault
         );
     }
 
     #[test]
     fn reads_the_ac_value_whatever_language_the_labels_are_in() {
-        assert_eq!(lid_action(&query(1, 2, false)).unwrap().ac, 1);
-        assert_eq!(lid_action(&query(3, 0, true)).unwrap().ac, 3);
+        assert_eq!(lid_action(&query(1, 2, false)).unwrap(), 1);
+        assert_eq!(lid_action(&query(3, 0, true)).unwrap(), 3);
         assert_eq!(
-            lid_action("Current AC Power Setting Index:0X1F \n DC : 0x0")
-                .unwrap()
-                .ac,
+            lid_action("Current AC Power Setting Index:0X1F \n DC : 0x0").unwrap(),
             31
-        );
-    }
-
-    #[test]
-    fn idle_is_the_query_as_it_reads_while_held() {
-        assert_eq!(
-            lid_action(&query(2, 1, true)).unwrap().idle,
-            query(0, 1, true)
-        );
-        assert_eq!(
-            lid_action(&query(0, 3, false)).unwrap().idle,
-            query(0, 3, false)
         );
     }
 
@@ -199,7 +137,7 @@ mod tests {
         ] {
             let fault = lid_action(output).unwrap_err();
             assert_eq!(
-                fault.message,
+                fault,
                 format!("powercfg /query: expected AC and DC values, found {found}")
             );
         }
