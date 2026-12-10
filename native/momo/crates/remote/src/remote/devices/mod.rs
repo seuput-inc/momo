@@ -928,7 +928,8 @@ impl Devices {
         }
         self.stop_host().await;
         INSTANCES.relock().remove(&self.id);
-        // The preferences it changed (`remote.hostEnabled` as the host stopped) go to disk on the core's writer
+        // Stopping here is the app quitting or updating, not the user turning sharing off: `remote.hostEnabled` is
+        // left as it is (only `setHost` stores it). The preferences it did change go to disk on the core's writer
         // thread: answered once they are there, nothing of this instance lands in its userData afterwards.
         crate::hooks::flush_prefs().await;
     }
@@ -1587,6 +1588,79 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call(params: Value, events: &Events) -> Call {
+        Call {
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            bin: None,
+            scope: crate::server::Scope::detached(),
+            events: events.clone(),
+        }
+    }
+
+    fn result(reply: Result<Reply, Fault>) -> Value {
+        serde_json::from_str(
+            reply
+                .unwrap_or_else(|fault| panic!("{fault:?}"))
+                .result
+                .get(),
+        )
+        .unwrap()
+    }
+
+    /// `remote.devices.open` on `user_data` with `prefs`, as main's launch opens it: its id and `hostEnabled`.
+    async fn launch(user_data: &std::path::Path, prefs: &str, events: &Events) -> (u64, bool) {
+        let identity =
+            result(super::super::load_identity(call(json!({"userData": user_data}), events)).await);
+        let opened = result(
+            open(call(
+                json!({
+                    "identity": identity["deviceId"],
+                    "userData": user_data,
+                    "appVersion": "1.0.0",
+                    "prefsFile": prefs,
+                }),
+                events,
+            ))
+            .await,
+        );
+        (
+            opened["devices"].as_u64().unwrap(),
+            opened["state"]["hostEnabled"] == json!(true),
+        )
+    }
+
+    /// The app quits or updates with sharing on: its instance is disposed (the host stops), and the next launch still
+    /// reads `remote.hostEnabled` on; only `setHost` off (the user's switch) stores it off.
+    #[tokio::test]
+    async fn sharing_stays_on_across_a_dispose_and_only_set_host_turns_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
+        let (events, _keep, _frames) = Events::capture();
+        crate::hooks::prefs::set(&prefs, HOST_ENABLED_KEY, json!(true));
+
+        let (first, enabled) = launch(dir.path(), &prefs, &events).await;
+        assert!(enabled, "read on at launch");
+        result(dispose(call(json!({"devices": first}), &events)).await);
+        assert_eq!(
+            crate::hooks::pref(&prefs, HOST_ENABLED_KEY),
+            Some(json!(true)),
+            "a dispose never stores sharing off"
+        );
+
+        let (second, enabled) = launch(dir.path(), &prefs, &events).await;
+        assert!(enabled, "still on after the relaunch");
+        result(set_host(call(json!({"devices": second, "enabled": false}), &events)).await);
+        assert_eq!(
+            crate::hooks::pref(&prefs, HOST_ENABLED_KEY),
+            Some(json!(false))
+        );
+        result(dispose(call(json!({"devices": second}), &events)).await);
+
+        let (third, enabled) = launch(dir.path(), &prefs, &events).await;
+        assert!(!enabled, "turned off by the user stays off");
+        result(dispose(call(json!({"devices": third}), &events)).await);
+    }
 
     #[tokio::test]
     async fn a_pass_dropped_midway_lets_the_next_one_run() {

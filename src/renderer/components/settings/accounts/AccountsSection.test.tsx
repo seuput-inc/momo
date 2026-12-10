@@ -380,8 +380,10 @@ describe("AccountsSection", () => {
 
 				await act(async () => document.querySelector<HTMLButtonElement>('[data-wizard-category="omp"]')!.click());
 				await act(async () => {});
-				expect(addOmp).toHaveBeenCalledTimes(1);
-				expect(addOmp).toHaveBeenCalledWith({ label: "OMP", mode: "isolated" });
+				// The OMP row opens the provider list inside the dialog; the account comes with a pick there
+				// (AddAccountModal.test.tsx).
+				expect(document.body.querySelector('[data-add-account-step="omp"]')).not.toBeNull();
+				expect(addOmp).not.toHaveBeenCalled();
 			} finally {
 				await act(async () => setLanguageOverride(null));
 			}
