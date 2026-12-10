@@ -2,8 +2,7 @@
 //! the status check (`gh.authCheck`: gh's version, `gh auth status` with the active account and the other signed-in
 //! ones, git's global identity), the commit identity filled from the account (`gh.authIdentity`), the sign-out
 //! (`gh.authLogout`), the switch to another signed-in account (`gh.authSwitch`) and the star on a repository
-//! (`gh.star`). Main keeps the sign-in itself (`service.ts`): its state, `gh auth login` in stock's PTY, the reading of
-//! that transcript and the check's reuse, all rules over state its commands change within one tick.
+//! (`gh.star`). The connection card and its live device login are owned by `service`.
 //!
 //! Main hands over gh's and git's runners (`ghRunner`: gh's non-interactive environment for both, as `ghText` ran
 //! them), `null` for a tool it did not find; every run here is `ghText`'s (30 s, every exit code answered). gh quirks:
@@ -14,6 +13,10 @@
 //!
 //! A fault carries no token: the values of gh's token variables in either runner's environment read `***` in it,
 //! whether gh printed them on stderr or stdout.
+
+mod account;
+mod service;
+mod transcript;
 
 use crate::handle;
 use crate::relock::Relock;
@@ -466,58 +469,49 @@ impl Runs {
         self.tool(&self.gh)
             .ok_or_else(|| Fault::new("gh_missing", NO_GH))
     }
+}
 
-    /// The answer with every token of either environment cut out of its fault.
-    fn answer<T: Serialize>(&self, outcome: Result<T, Fault>) -> Result<Reply, Fault> {
-        self.gh.answer(
-            self.git
-                .answer(outcome.and_then(|value| Reply::json(&value))),
-        )
-    }
+#[derive(Deserialize)]
+struct ServiceCall {
+    #[serde(flatten)]
+    config: service::Config,
+    method: String,
+    #[serde(default)]
+    args: Value,
 }
 
 pub fn register(registry: &mut Registry) {
+    handle!(registry, "gh.authService", |call| async move {
+        let ServiceCall {
+            config,
+            method,
+            args,
+        } = call.params()?;
+        let service = service::connect(&call.events, config)?;
+        Reply::json(&service.action(&method, args).await?)
+    });
     handle!(registry, "gh.authCheck", |call| async move {
         let runs = Runs::new(call.params()?, call.scope).await;
-        let outcome = check(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
-        runs.answer(outcome)
+        Reply::json(&runs.checked().await?)
     });
     handle!(registry, "gh.authIdentity", |call| async move {
         let runs = Runs::new(call.params()?, call.scope).await;
-        let outcome =
-            fill_identity(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
-        runs.answer(outcome)
+        Reply::json(&runs.filled().await?)
     });
     handle!(registry, "gh.authLogout", |call| async move {
         let LoginParams { tools, login } = call.params()?;
         let runs = Runs::new(tools, call.scope).await;
-        let outcome = match runs.gh() {
-            Ok(gh) => logout(&gh, login.as_deref()).await,
-            Err(fault) => Err(fault),
-        };
-        runs.answer(outcome)
+        Reply::json(&runs.sign_out(login.as_deref()).await?)
     });
     handle!(registry, "gh.authSwitch", |call| async move {
         let LoginParams { tools, login } = call.params()?;
         let runs = Runs::new(tools, call.scope).await;
-        let outcome = match runs.gh() {
-            Ok(gh) => switch(&gh, login.as_deref().unwrap_or_default()).await,
-            Err(fault) => Err(fault),
-        };
-        runs.answer(outcome)
+        Reply::json(&runs.switch_to(login.as_deref().unwrap_or_default()).await?)
     });
     handle!(registry, "gh.star", |call| async move {
-        let StarParams {
-            tools,
-            repo,
-            star: set,
-        } = call.params()?;
+        let StarParams { tools, repo, star } = call.params()?;
         let runs = Runs::new(tools, call.scope).await;
-        let outcome = match runs.gh() {
-            Ok(gh) => star(&gh, &repo, set).await,
-            Err(fault) => Err(fault),
-        };
-        runs.answer(outcome)
+        Reply::json(&runs.repository_star(&repo, star).await?)
     });
     handle!(registry, "gh.authPort", |call| async move {
         let PortParams { port } = call.params()?;
@@ -820,10 +814,7 @@ mod tests {
                 stdout: format!("token {TOKEN}"),
                 stderr: String::new(),
             };
-            let fault = runs
-                .answer::<()>(Err(said("gh_exit", &stdout, "gh auth logout failed")))
-                .err()
-                .unwrap();
+            let fault = runs.scrub(said("gh_exit", &stdout, "gh auth logout failed"));
             assert_eq!(fault.message, "token ***");
         }
     }
