@@ -3262,66 +3262,32 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
     let plan = |win: i64, tab: &str, expected: Option<Value>| {
         crate::pool::ipc_close_plan(Some(instance), win, tab.to_string(), expected)
     };
-    use crate::pool::TabClose;
+    let release = |guard: Value, idle: bool| {
+        crate::pool::ipc_release_tab(Some(instance), "a".into(), None, Some(guard), idle)
+    };
+    use crate::pool::TabClose::{Left, Refused, Release};
 
     // Another window's tab, an unknown tab, or an automatic close's turn from a viewer or unreadable: refused.
-    assert_eq!(main.serve(plan(2, "b", None)).await, TabClose::Refused);
-    assert_eq!(main.serve(plan(1, "nope", None)).await, TabClose::Refused);
+    assert_eq!(main.serve(plan(2, "b", None)).await, Refused);
+    assert_eq!(main.serve(plan(1, "nope", None)).await, Refused);
     let turn = json!({"pool": 0, "entry": 0, "turn": 0});
-    assert_eq!(
-        main.serve(plan(2, "a", Some(turn.clone()))).await,
-        TabClose::Refused
-    );
-    assert_eq!(
-        main.serve(plan(1, "a", Some(json!("x")))).await,
-        TabClose::Refused
-    );
+    assert_eq!(main.serve(plan(2, "a", Some(turn.clone()))).await, Refused);
+    assert_eq!(main.serve(plan(1, "a", Some(json!("x")))).await, Refused);
     // The owner's automatic close goes on to the release, which then checks the turn itself.
-    assert_eq!(
-        main.serve(plan(1, "a", Some(turn.clone()))).await,
-        TabClose::Release
-    );
-    assert!(
-        !main
-            .serve(crate::pool::ipc_release_tab(
-                Some(instance),
-                "a".into(),
-                Some(turn),
-                None,
-                false
-            ))
-            .await
-    );
+    assert_eq!(main.serve(plan(1, "a", Some(turn.clone()))).await, Release);
+    assert!(!main.release_turn("a", &turn).await);
     // A viewer's close only leaves the tab there; the owner's releases it.
-    assert_eq!(main.serve(plan(2, "a", None)).await, TabClose::Left);
+    assert_eq!(main.serve(plan(2, "a", None)).await, Left);
     assert_eq!(
         main.call("windowsShowingTab", json!({"tab": "a"})).await,
         json!([1])
     );
-    assert_eq!(main.serve(plan(1, "a", None)).await, TabClose::Release);
+    assert_eq!(main.serve(plan(1, "a", None)).await, Release);
     // An agent's close: a page guard the core cannot read keeps the tab; a page no router hosts has reported nothing.
-    assert!(
-        !main
-            .serve(crate::pool::ipc_release_tab(
-                Some(instance),
-                "a".into(),
-                None,
-                Some(json!({"host": "x"})),
-                false
-            ))
-            .await
-    );
-    assert!(
-        main.serve(crate::pool::ipc_release_tab(
-            Some(instance),
-            "a".into(),
-            None,
-            Some(json!({"host": u64::MAX, "device": "phone"})),
-            true
-        ))
-        .await
-    );
-    assert_eq!(main.serve(plan(1, "a", None)).await, TabClose::Refused);
+    assert!(!main.serve(release(json!({"host": "x"}), false)).await);
+    let unhosted = json!({"host": u64::MAX, "device": "phone"});
+    assert!(main.serve(release(unhosted, true)).await);
+    assert_eq!(main.serve(plan(1, "a", None)).await, Refused);
 
     // A backend switch: refused for a tab the window does not show, a no-op on the backend it runs, else main's.
     let omp = crate::agent::BackendId::Omp;
@@ -3338,12 +3304,8 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         "a plan never switches"
     );
     // The window hears an agent's close; a pool main never opened has no window to tell.
-    main.serve(crate::pool::ipc_announce_closed(
-        Some(instance),
-        1,
-        "a".into(),
-    ))
-    .await;
+    let announce = crate::pool::ipc_announce_closed(Some(instance), 1, "a".into());
+    main.serve(announce).await;
     crate::pool::ipc_announce_closed(Some(u64::MAX), 1, "a".into())
         .await
         .unwrap();
@@ -3352,7 +3314,7 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         crate::pool::ipc_close_plan(Some(u64::MAX), 1, "b".into(), None)
             .await
             .unwrap(),
-        TabClose::Refused
+        Refused
     );
     assert_eq!(
         crate::pool::ipc_backend_plan(Some(u64::MAX), 1, "b".into(), codex)
