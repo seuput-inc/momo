@@ -73,10 +73,12 @@ impl ContextUsageTracker {
 
     /// Records one [`TokenUsage`] event from `backend`.
     pub(super) fn observe(&mut self, backend: BackendId, usage: &TokenUsage) {
+        // Session stats read `input` beside `cacheRead` as stock does (uncached input): a backend whose input counts
+        // its cached tokens has them taken out, so they are not counted twice.
         self.cumulative.input_tokens = self
             .cumulative
             .input_tokens
-            .saturating_add(usage.input_tokens);
+            .saturating_add(uncached_input_tokens(backend, usage));
         self.cumulative.output_tokens = self
             .cumulative
             .output_tokens
@@ -136,11 +138,7 @@ impl ContextUsageTracker {
     /// expected by `UsageRow.tsx` (`readUsage`) and `ContextUsageDetails.tsx`.
     pub(super) fn last_message_usage_json(&self, backend: BackendId) -> Option<Value> {
         let usage = self.last_request_usage.as_ref()?;
-        let uncached_input = if input_includes_cache(backend) {
-            usage.input_tokens.saturating_sub(usage.cache_read_tokens)
-        } else {
-            usage.input_tokens
-        };
+        let uncached_input = uncached_input_tokens(backend, usage);
         let total = uncached_input
             .saturating_add(usage.output_tokens)
             .saturating_add(usage.cache_read_tokens)
@@ -180,6 +178,44 @@ pub(super) fn input_includes_cache(backend: BackendId) -> bool {
                     | DirectApiProvider::Google
             )
     )
+}
+
+/// `usage.input_tokens` without the cached tokens it may include ([`input_includes_cache`]).
+pub(super) fn uncached_input_tokens(backend: BackendId, usage: &TokenUsage) -> u64 {
+    if input_includes_cache(backend) {
+        usage.input_tokens.saturating_sub(usage.cache_read_tokens)
+    } else {
+        usage.input_tokens
+    }
+}
+
+/// Whether `usage.output_tokens` already includes `usage.reasoning_tokens` for `backend`: OpenAI's and Codex's
+/// reasoning is a part of their output (`output_tokens_details.reasoning_tokens`, `reasoning_output_tokens`), and so
+/// is OpenRouter's and an OpenAI-compatible gateway's (`completion_tokens_details`). Gemini (`thoughtsTokenCount`
+/// beside `candidatesTokenCount`) and agy count it apart.
+pub(super) fn output_includes_reasoning(backend: BackendId) -> bool {
+    matches!(
+        backend,
+        BackendId::ProviderCli(ProviderCliKind::Codex)
+            | BackendId::DirectApi(
+                DirectApiProvider::OpenAi
+                    | DirectApiProvider::OpenAiCompatible
+                    | DirectApiProvider::OpenRouter
+            )
+    )
+}
+
+/// The tokens one usage reading spent, each counted once: the prompt (cached tokens once, whichever way the backend
+/// reports them), the output, and reasoning where the output does not already hold it.
+pub(super) fn total_tokens(backend: BackendId, usage: &TokenUsage) -> u64 {
+    let reasoning = if output_includes_reasoning(backend) {
+        0
+    } else {
+        usage.reasoning_tokens
+    };
+    prompt_tokens_of(backend, usage)
+        .saturating_add(usage.output_tokens)
+        .saturating_add(reasoning)
 }
 
 pub(super) fn prompt_tokens_of(backend: BackendId, usage: &TokenUsage) -> u64 {
@@ -745,6 +781,96 @@ mod tests {
     use super::*;
 
     const AGY: BackendId = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+
+    fn usage(input: u64, cached: u64, output: u64, reasoning: u64, ctx: Option<u64>) -> TokenUsage {
+        TokenUsage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cached,
+            reasoning_tokens: reasoning,
+            context_tokens: ctx,
+            ..TokenUsage::default()
+        }
+    }
+
+    #[test]
+    fn every_backend_counts_cached_and_reasoning_tokens_once() {
+        // #250: the session's and an autopilot run's token totals added `cacheRead` to an `input` that already held
+        // it (Codex, OpenAI, OpenRouter, Gemini), and the reasoning to an output that already held it.
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let anthropic = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let openai = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let openrouter = BackendId::DirectApi(DirectApiProvider::OpenRouter);
+        let compatible = BackendId::DirectApi(DirectApiProvider::OpenAiCompatible);
+        let google = BackendId::DirectApi(DirectApiProvider::Google);
+
+        // Uncached input apart from the cache (Anthropic's shape, Claude Code's and agy's).
+        for backend in [claude, anthropic, AGY] {
+            assert_eq!(total_tokens(backend, &usage(100, 900, 50, 0, None)), 1_050);
+        }
+        assert_eq!(total_tokens(AGY, &usage(100, 900, 50, 30, None)), 1_080);
+        // Input holding the cache, output holding the reasoning.
+        for backend in [codex, openai, openrouter, compatible] {
+            assert_eq!(
+                total_tokens(backend, &usage(1_000, 900, 50, 30, None)),
+                1_050,
+                "{backend:?}"
+            );
+        }
+        // Gemini: the prompt holds the cache, the thoughts are counted beside the candidates.
+        assert_eq!(
+            total_tokens(google, &usage(1_000, 900, 50, 30, None)),
+            1_080
+        );
+
+        // Session stats say the uncached input beside `cacheRead`, as stock does.
+        for backend in [codex, openai, openrouter, compatible, google] {
+            let mut tracker = ContextUsageTracker::default();
+            tracker.observe(backend, &usage(1_000, 900, 50, 0, Some(1_050)));
+            assert_eq!(tracker.cumulative().input_tokens, 100, "{backend:?}");
+            assert_eq!(tracker.cumulative().cache_read_tokens, 900);
+        }
+        let mut tracker = ContextUsageTracker::default();
+        tracker.observe(claude, &usage(100, 900, 50, 0, Some(1_050)));
+        assert_eq!(tracker.cumulative().input_tokens, 100);
+    }
+
+    #[test]
+    fn a_tool_loops_context_is_its_latest_call_never_the_sum() {
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            AGY,
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            BackendId::DirectApi(DirectApiProvider::OpenRouter),
+            BackendId::DirectApi(DirectApiProvider::Google),
+        ] {
+            let mut tracker = ContextUsageTracker::default();
+            tracker.observe(backend, &usage(40_000, 0, 100, 0, Some(40_100)));
+            tracker.observe(backend, &usage(41_000, 0, 120, 0, Some(41_120)));
+            // A turn's sum names no occupancy and moves nothing.
+            tracker.observe(backend, &usage(81_000, 0, 220, 0, None));
+            let snapshot = build_context_snapshot(backend, "m".into(), 200_000, &tracker, &[], &[]);
+            assert_eq!(snapshot.used_tokens, 41_120, "{backend:?}");
+            assert!(snapshot.anchored);
+
+            // A backend switch drops the other backend's reading and window.
+            tracker.observe(
+                backend,
+                &TokenUsage {
+                    context_window: Some(1_000_000),
+                    ..TokenUsage::default()
+                },
+            );
+            tracker.on_backend_switched();
+            assert_eq!(tracker.runtime_context_window(), None);
+            let snapshot = build_context_snapshot(backend, "m".into(), 200_000, &tracker, &[], &[]);
+            assert!(!snapshot.anchored);
+            assert!(snapshot.context_usage_json().is_none());
+        }
+    }
 
     fn text_message(role: &str, text: &str, timestamp: u64) -> Value {
         json!({"role": role, "content": [{"type": "text", "text": text}], "timestamp": timestamp})

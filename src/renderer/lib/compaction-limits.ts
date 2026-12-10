@@ -104,5 +104,6 @@ export function useCompactionPoints(active = true, selector?: string | null): Co
 		};
 	}, [active, sidecarReady, selector, tabRpc]);
 
-	return points;
+	// Points read while active belong to stock's own compaction: a tab on another backend (or none) names none.
+	return active ? points : null;
 }

@@ -129,6 +129,10 @@ pub struct DirectSseParser {
     turn_finished: bool,
     stop_reason: Option<TurnFinishReason>,
     pending_usage: TokenUsage,
+    /// The response's usage as far as Gemini (`usageMetadata` on every chunk) or a Chat Completions gateway (`usage`
+    /// on every chunk, or once at the end) has reported it: each report is the response's running total, so only
+    /// the last is passed on, once, when the response ends ([`Self::flush_held_usage`]).
+    held_usage: Option<TokenUsage>,
     anthropic_tools: HashMap<u32, String>,
     openai_item_calls: HashMap<String, String>,
     chat_tool_calls: HashMap<u32, String>,
@@ -147,6 +151,7 @@ impl DirectSseParser {
             turn_finished: false,
             stop_reason: None,
             pending_usage: TokenUsage::default(),
+            held_usage: None,
             anthropic_tools: HashMap::new(),
             openai_item_calls: HashMap::new(),
             chat_tool_calls: HashMap::new(),
@@ -196,7 +201,16 @@ impl DirectSseParser {
 
     pub fn finish(&mut self) -> Result<Vec<AgentEvent>, AgentError> {
         let frames = self.decoder.finish()?;
-        self.parse_frames(&frames)
+        let mut events = self.parse_frames(&frames)?;
+        self.flush_held_usage(&mut events);
+        Ok(events)
+    }
+
+    /// Passes on the response's held usage once (see [`Self::held_usage`]).
+    fn flush_held_usage(&mut self, events: &mut Vec<AgentEvent>) {
+        if let Some(usage) = self.held_usage.take().filter(|usage| !usage.is_empty()) {
+            events.push(AgentEvent::Usage { usage });
+        }
     }
 
     pub fn feed_frame(&mut self, frame: &SseFrame) -> Result<Vec<AgentEvent>, AgentError> {
@@ -206,6 +220,7 @@ impl DirectSseParser {
         }
         if data == "[DONE]" {
             let mut events = Vec::new();
+            self.flush_held_usage(&mut events);
             if !self.turn_finished && self.turn_started {
                 self.turn_finished = true;
                 events.push(AgentEvent::TurnFinished {
@@ -334,7 +349,7 @@ impl DirectSseParser {
                 context_window: None,
             };
             if !usage.is_empty() {
-                events.push(AgentEvent::Usage { usage });
+                self.held_usage = Some(usage);
             }
         }
     }
@@ -789,7 +804,7 @@ impl DirectSseParser {
         if let Some(usage_obj) = obj.get("usage").and_then(Value::as_object) {
             let usage = parse_openai_usage(usage_obj);
             if !usage.is_empty() {
-                events.push(AgentEvent::Usage { usage });
+                self.held_usage = Some(usage);
             }
         }
     }
@@ -839,6 +854,90 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn usages_of(provider: DirectApiProvider, stream: &str) -> Vec<TokenUsage> {
+        let mut parser = DirectSseParser::new(provider);
+        let mut events = parser.feed_str(stream).unwrap();
+        events.extend(parser.finish().unwrap());
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::Usage { usage } => Some(usage),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_provider_reports_one_usage_per_request_with_cached_tokens_counted_once() {
+        // #250: Gemini puts its running `usageMetadata` on every chunk; each was passed on, so the request's prompt
+        // was counted once per chunk in the session's tokens.
+        let gemini = usages_of(
+            DirectApiProvider::Google,
+            concat!(
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"He\"}]}}],\"usageMetadata\":{\"promptTokenCount\":9000,\"cachedContentTokenCount\":8000,\"totalTokenCount\":9000}}\n\n",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"llo\"}]}}],\"usageMetadata\":{\"promptTokenCount\":9000,\"cachedContentTokenCount\":8000,\"candidatesTokenCount\":3}}\n\n",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9000,\"cachedContentTokenCount\":8000,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":40}}\n\n",
+            ),
+        );
+        assert_eq!(gemini.len(), 1, "{gemini:?}");
+        assert_eq!(gemini[0].input_tokens, 9_000);
+        assert_eq!(gemini[0].cache_read_tokens, 8_000);
+        assert_eq!(gemini[0].reasoning_tokens, 40);
+        // `promptTokenCount` already holds the cached tokens.
+        assert_eq!(gemini[0].context_tokens, Some(9_005));
+
+        // A Chat Completions gateway that repeats its running usage on every chunk (OpenRouter, OpenAI-compatible).
+        let chat = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}],\"usage\":{\"prompt_tokens\":7000,\"completion_tokens\":1,\"prompt_tokens_details\":{\"cached_tokens\":6000}}}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7000,\"completion_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":6000}}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        for provider in [
+            DirectApiProvider::OpenRouter,
+            DirectApiProvider::OpenAiCompatible,
+            DirectApiProvider::OpenAi,
+        ] {
+            let usages = usages_of(provider, chat);
+            assert_eq!(usages.len(), 1, "{provider:?}: {usages:?}");
+            assert_eq!(usages[0].output_tokens, 12);
+            // `prompt_tokens` already holds the cached tokens: never 7000 + 6000.
+            assert_eq!(usages[0].context_tokens, Some(7_012), "{provider:?}");
+        }
+        // The usage comes before the turn ends, so a round's collector has it.
+        let mut parser = DirectSseParser::new(DirectApiProvider::OpenRouter);
+        let events = parser.feed_str(chat).unwrap();
+        let usage_at = events
+            .iter()
+            .position(|e| matches!(e, AgentEvent::Usage { .. }))
+            .unwrap();
+        let finish_at = events
+            .iter()
+            .position(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .unwrap();
+        assert!(usage_at < finish_at);
+
+        // OpenAI Responses: `input_tokens` holds `cached_tokens`, `output_tokens` holds the reasoning.
+        let responses = usages_of(
+            DirectApiProvider::OpenAi,
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"usage\":{\"input_tokens\":5000,\"input_tokens_details\":{\"cached_tokens\":4000},\"output_tokens\":300,\"output_tokens_details\":{\"reasoning_tokens\":200}}}}\n\n",
+        );
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].context_tokens, Some(5_300));
+
+        // Anthropic: the prompt is `input + cache_creation + cache_read`, said once at `message_delta`.
+        let anthropic = usages_of(
+            DirectApiProvider::Anthropic,
+            concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":20,\"cache_creation_input_tokens\":1000,\"cache_read_input_tokens\":9000,\"output_tokens\":1}}}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":20,\"cache_creation_input_tokens\":1000,\"cache_read_input_tokens\":9000,\"output_tokens\":70}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ),
+        );
+        assert_eq!(anthropic.len(), 1);
+        assert_eq!(anthropic[0].input_tokens, 20);
+        assert_eq!(anthropic[0].context_tokens, Some(10_090));
+    }
 
     #[test]
     fn parses_anthropic_messages_sse_across_arbitrary_chunk_splits() {
