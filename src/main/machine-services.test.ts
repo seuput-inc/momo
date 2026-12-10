@@ -3,6 +3,7 @@ import type { AccountRotationMode } from "../shared/account-rotation";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { CustomProviderInput, IpcBenchmarkRunOptions, UpdateStatus } from "../shared/ipc-types";
 import type { OmpUpdateState } from "../shared/omp-update";
+import { MODEL_NOT_STARTED } from "../shared/rpc-types";
 import type { ScheduleDraft, SchedulesState } from "../shared/schedules";
 import { BENCHMARK_TIMEOUT_MS } from "./benchmark-runner";
 import {
@@ -480,6 +481,20 @@ describe("LocalMachine", () => {
 			error: "omp missing",
 		});
 		await expect(machine.abortBenchmark("window:1")).resolves.toBe(false);
+	});
+
+	it("reserves the caller before resolving omp and refunds a run withdrawn during preparation", async () => {
+		const machine = localMachine(0);
+		const first = machine.runBenchmark("peer", OPTIONS, "/tmp");
+		const busy = machine.runBenchmark("peer", OPTIONS, "/tmp");
+		const stopped = machine.abortBenchmark("peer");
+		const replacement = machine.runBenchmark("peer", OPTIONS, "/tmp");
+		await expect(busy).resolves.toMatchObject({ code: "benchmark_running" });
+		await expect(stopped).resolves.toBe(true);
+		const cancelled = await first;
+		expect(cancelled).toEqual({ success: false, error: "Benchmark cancelled" });
+		expect(MODEL_NOT_STARTED in cancelled).toBe(true);
+		await expect(replacement).resolves.toEqual({ success: false, error: "omp missing" });
 	});
 
 	it("reads the account-rotation pref as quota unless it is a known mode, and stores and pushes a change", async () => {
