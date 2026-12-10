@@ -224,21 +224,33 @@ pub async fn close_listeners(host: u64) {
     }
 }
 
-/// Stops listening and ends every connection of the host, in its handshake or linked.
+/// How long [`stop`] waits for the links it ended to finish; a destroyed link ends at its next turn.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Stops listening and ends every connection of the host, in its handshake or linked, and returns once the links have
+/// ended: what a link's end writes (the device's `lastSeenAt`, `devices::link_closed`) is on disk by then, so whoever
+/// stopped the host can remove its userData without a write landing in it.
 pub async fn stop(host: u64) {
     close_listeners(host).await;
-    let mut state = super::state();
-    let Some(mut entry) = state.hosts.remove(&host) else {
-        return;
-    };
-    for (_, handshake) in entry.aborts.drain() {
-        handshake.abort();
-    }
-    for link in entry.links.drain() {
-        if let Some(link) = state.links.get(&link) {
-            link.command(Command::Destroy(Reason::Local));
+    let ending: Vec<super::link::Link> = {
+        let mut state = super::state();
+        let Some(mut entry) = state.hosts.remove(&host) else {
+            return;
+        };
+        for (_, handshake) in entry.aborts.drain() {
+            handshake.abort();
         }
+        entry
+            .links
+            .drain()
+            .filter_map(|link| state.links.get(&link).cloned())
+            .collect()
+    };
+    for link in &ending {
+        link.command(Command::Destroy(Reason::Local));
     }
+    let ended = futures_util::future::join_all(ending.iter().map(super::link::Link::ended));
+    let _ = tokio::time::timeout(STOP_WAIT, ended).await;
 }
 
 /// What every connection of one listening pass shares.
