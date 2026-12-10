@@ -809,11 +809,21 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             ))
         }),
         "canReleaseTab" => now(Value::Bool(ctx.with(|pool| {
-            let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry(tab)) else {
+            let Some(tab) = p.0["tab"].as_str() else {
                 return false;
             };
-            AutoCloseTurn::parse(&p.0["expectedTurn"])
-                .is_some_and(|expected| pool.can_release(entry, &expected))
+            let (Some(entry), Some(turn)) =
+                (pool.entry(tab), AutoCloseTurn::parse(&p.0["expectedTurn"]))
+            else {
+                return false;
+            };
+            pool.can_release(entry, &turn)
+                && p.0.get("unlessDirty").is_none_or(|value| {
+                    FileEditGuard::parse(value).is_some_and(|guard| {
+                        crate::web::router::file_edits(guard.host, &guard.device, tab)
+                            != crate::web::file_edits::FileEdits::Dirty
+                    })
+                })
         }))),
         // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {

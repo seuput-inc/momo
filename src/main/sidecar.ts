@@ -21,6 +21,7 @@ import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-c
 import type { AccountRotationMode } from "../shared/account-rotation";
 import type { AgentBrowser } from "../shared/default-browser";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
+import { stripDenylistedFlags } from "../shared/launch-profile";
 import { parseModelRestoreFailure } from "../shared/model-restore";
 import { resumeOwnerOf } from "../shared/native-session";
 import type { OrchestrationRoleKey, SpeedMode } from "../shared/orchestration";
@@ -52,8 +53,6 @@ import { parseNativeSessionOwner } from "./native-session-delete";
 import {
 	type BuiltinLaunch,
 	type OmpLaunch,
-	ompArgs,
-	type SessionOpen,
 	type SessionSettings,
 	sessionEnv,
 	sessionPath,
@@ -67,7 +66,6 @@ import { RpcClient, RpcTimeoutError } from "./rpc-client";
 import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
 import type { BotLaunch, DesktopSlotProcess } from "./sidecar-types";
 import { tookStep } from "./slow-steps";
-import { launchSpec } from "./spawn";
 import { stockHelperRequest } from "./stock-helper";
 
 /** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
@@ -622,8 +620,6 @@ interface ResolveAsk extends LaneAsk {
 	sessionPath: string | null;
 }
 interface LaunchAsk extends LaneAsk {
-	open: SessionOpen;
-	model?: string;
 	bridgeAddress?: string | null;
 }
 interface ExitAsk extends LaneAsk {
@@ -2607,7 +2603,7 @@ export class SidecarManager extends EventEmitter {
 		};
 	}
 
-	/** How the next omp starts: what `ompArgs`/`sessionEnv` and the spawn's environment make of the settings read now. */
+	/** The machine's inputs for the lane's next spawn, read at the launch ask. */
 	#onLaunch(ask: LaunchAsk): void {
 		if (this.#staleAsk(ask.cmd)) return;
 		const runtime = this.#runtime;
@@ -2615,14 +2611,9 @@ export class SidecarManager extends EventEmitter {
 			if (!runtime) throw new Error("omp is not resolved");
 			const { bridgeDir, cwd, extraFlags } = this.#options;
 			this.#openProcesses();
-			const launchModel = ask.model ?? this.#options.model;
 			const launch: OmpLaunch = {
-				open: ask.open,
-				effort: this.#options.effort,
 				...(bridgeDir && ask.bridgeAddress ? { bridge: { dir: bridgeDir, address: ask.bridgeAddress } } : {}),
-				...(launchModel ? { model: launchModel } : {}),
 				builtin: this.#builtinMcp,
-				userFlags: [...(extraFlags ?? []), ...loadLaunchProfileFlags(this.#options.launchFlags, cwd)],
 				settings: this.#settings(),
 				...(this.#options.promptOrigin ? { origin: this.#options.promptOrigin } : {}),
 				...(this.#processes ? { processTag: this.#processes.tag } : {}),
@@ -2630,9 +2621,9 @@ export class SidecarManager extends EventEmitter {
 				...(this.#processes ? { keepCli: nativeBinPath("momo") } : {}),
 				...(this.#accountId ? { accountId: this.#accountId } : {}),
 			};
-			const args = ompArgs(launch);
+			const userFlags = [...(extraFlags ?? []), ...loadLaunchProfileFlags(this.#options.launchFlags, cwd)];
 			const bin = runtime.bin;
-			console.log(`[sidecar] spawning omp ${runtime.version} (${args.length} args, cwd: ${cwd})`);
+			console.log(`[sidecar] spawning omp ${runtime.version} (cwd: ${cwd})`);
 			const owned = sessionEnv(launch);
 			const inheritedEnv = withoutControlEnv(withoutSessionEnv({ ...process.env, ...this.#shellEnvVars }));
 			const env = childEnv({
@@ -2662,9 +2653,16 @@ export class SidecarManager extends EventEmitter {
 				PI_NOTIFICATIONS: "off",
 				...OMP_TELEMETRY_OFF,
 			});
-			const start = launchSpec(bin, args);
 			this.#answer("sidecar.launched", ask, {
-				start: { bin: start.file, args: start.args, env, cwd, shell: start.shell },
+				start: {
+					bin,
+					env,
+					cwd,
+					bridgeDir: launch.bridge?.dir,
+					model: this.#options.model,
+					effort: this.#options.effort,
+					flags: [...launch.builtin.args, ...stripDenylistedFlags(userFlags)],
+				},
 				hostTools: this.#hostTools(),
 			});
 			this.#recovered("launch", { ok: true });
