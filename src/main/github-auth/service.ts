@@ -1,25 +1,11 @@
-/**
- * In-app GitHub sign-in: `gh auth login --web` in a PTY (gh insists on a TTY),
- * its device code handed to the renderer, gh's "Press Enter to open" pause held
- * until the user asked for the GitHub page (so a browser never covers a code
- * nobody has seen), then the commit identity filled from the account where git
- * has none. One sign-in at a time; a new start ends the old one. Re-derived
- * from mixdog's github-cli.ts (Apache-2.0) facts, not its code.
- */
-
-import {
-	EMPTY_GITHUB_AUTH_STATE,
-	type GithubAuthAction,
-	type GithubAuthState,
-	type GithubLoginFailure,
-	type GithubStarState,
-	githubLoginLive,
-} from "../../shared/github-auth";
+/** Transport for the GitHub connection card owned by momo-core (gh/auth/service.rs). */
+import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState, type GithubStarState } from "../../shared/github-auth";
 import { PRODUCT_REPO } from "../../shared/product-repo";
 import type { SetupItemState } from "../../shared/setup";
+import { CorePort } from "../core/ports";
+import { CORE_EXITED, core } from "../core/process";
 import type { CoreRunner } from "../local/git/exec";
-import { type AuthTools, authCheck, authFillIdentity, authLogout, authSwitch, repoStar } from "./cli";
-import type { PtyChunk, PtyHandle, PtyLauncher } from "./pty";
+import type { PtyHandle, PtyLauncher } from "./pty";
 
 export interface GithubAuthDeps {
 	/** Absolute gh path, or null when not installed. */
@@ -45,317 +31,136 @@ export interface GithubAuthDeps {
 	loginTimeoutMs?: number;
 }
 
-export const LOGIN_ARGS = ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"];
-export const PROJECT_SCOPE_ARGS = ["auth", "refresh", "--hostname", "github.com", "--scopes", "read:project,project"];
-const DEFAULT_DEVICE_URL = "https://github.com/login/device";
-const LOGIN_TIMEOUT_MS = 10 * 60_000;
-const OUTPUT_LIMIT = 20_000;
-/** A completed status check is reused this long unless a caller forces a new one. */
-const CHECK_TTL_MS = 10_000;
-// CSI, OSC and charset escapes; gh colours and moves the cursor even in a PTY.
-const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()][A-Za-z0-9]/g;
-// "First copy your one-time code: XXXX-XXXX", or, with gh's clipboard option,
-// "One-time code (XXXX-XXXX) copied to clipboard".
-const CODE = /one-time code(?::\s*|\s*\()([A-Z0-9-]{6,})/i;
-const DEVICE_URL = /(https:\/\/github\.com\/login\/device\S*)/;
-
-interface ActiveLogin {
-	/** gh's arguments: a sign-in, or a scope added to the one there is. */
-	args: readonly string[];
-	pty: PtyHandle | null;
-	output: string;
-	answeredGitPrompt: boolean;
-	pressedEnter: boolean;
-	opened: boolean;
-	timer: NodeJS.Timeout | undefined;
-}
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 export class GithubAuthService {
+	readonly #port: CorePort;
 	readonly #deps: GithubAuthDeps;
-	#state: GithubAuthState = EMPTY_GITHUB_AUTH_STATE;
-	#login: ActiveLogin | null = null;
-	#check: Promise<void> | null = null;
-	#checkedAt = 0;
+	readonly #terminals = new Map<number, PtyHandle>();
+	readonly #offExit: () => void;
+	#offReady?: () => void;
+	#nextTerminal = 0;
+	#state = EMPTY_GITHUB_AUTH_STATE;
+	#disposed = false;
+	#epoch = 0;
 
 	constructor(deps: GithubAuthDeps) {
 		this.#deps = deps;
+		this.#port = new CorePort({
+			tools: async ({ git }: { git: boolean }) => {
+				const bins = await Promise.all([deps.resolveGh(), git ? deps.resolveGit() : null]);
+				const [gh, gitRunner] = await Promise.all(bins.map(bin => (bin ? deps.runner(bin) : null)));
+				return { gh, git: gitRunner, cwd: deps.home };
+			},
+			resolveGh: () => deps.resolveGh(),
+			installGh: async () => (await deps.installGh?.())?.phase,
+			cancelGhInstall: () => deps.cancelGhInstall?.(),
+			changed: (state: GithubAuthState) => {
+				this.#state = state;
+				deps.onState(state);
+			},
+			spawn: async ({ gh, args }: { gh: string; args: string[] }) => {
+				const epoch = this.#epoch;
+				const pty = await deps.pty({ application: gh, args, cwd: deps.home, env: await deps.loginEnv() });
+				if (this.#disposed || epoch !== this.#epoch) {
+					pty.kill();
+					throw new Error("GitHub sign-in service closed");
+				}
+				const id = ++this.#nextTerminal;
+				this.#terminals.set(id, pty);
+				return id;
+			},
+			read: async (id: number) => {
+				const pty = this.#terminals.get(id);
+				if (!pty) return { data: "", exited: true };
+				const chunk = await pty.read();
+				if (chunk.exited) this.#terminals.delete(id);
+				return chunk;
+			},
+			enter: (id: number) => this.#terminals.get(id)?.write("\r"),
+			kill: (id: number) => {
+				this.#terminals.get(id)?.kill();
+				this.#terminals.delete(id);
+			},
+		});
+		this.#offExit = core().on(CORE_EXITED, () => {
+			this.#releaseTerminals();
+			this.#state = EMPTY_GITHUB_AUTH_STATE;
+			deps.onState(this.#state);
+		});
 	}
 
 	state(): GithubAuthState {
 		return this.#state;
 	}
 
-	#set(patch: Partial<GithubAuthState>): void {
-		this.#state = { ...this.#state, ...patch };
-		this.#deps.onState(this.#state);
-	}
-
-	/** Re-read gh and git; a recent check is reused unless `force`, a running one is shared. */
-	async refresh(force = false): Promise<GithubAuthState> {
-		if (!force && this.#check) await this.#check;
-		else if (force || Date.now() - this.#checkedAt >= CHECK_TTL_MS || this.#state.status === null) {
-			const previous = this.#check ?? Promise.resolve();
-			const check = previous.then(() => this.#runCheck());
-			this.#check = check;
-			try {
-				await check;
-			} finally {
-				if (this.#check === check) this.#check = null;
-			}
-		}
-		return this.#state;
-	}
-
-	async #runCheck(): Promise<void> {
-		this.#set({ checking: true });
-		try {
-			const [gh, git] = await Promise.all([this.#deps.resolveGh(), this.#deps.resolveGit()]);
-			const { identity, status } = await authCheck(await this.#tools(gh, git));
-			this.#checkedAt = Date.now();
-			this.#set({
-				checking: false,
-				identity,
-				status,
-				error: this.#state.error?.action === "check" ? null : this.#state.error,
-			});
-		} catch (error) {
-			this.#set({ checking: false, error: { action: "check", message: message(error) } });
-		}
-	}
-
-	/** The request's gh and git (null for one not found), run in the home folder. */
-	async #tools(gh: string | null, git: string | null): Promise<AuthTools> {
-		const [ghRunner, gitRunner] = await Promise.all([gh, git].map(bin => (bin ? this.#deps.runner(bin) : null)));
-		return { gh: ghRunner, git: gitRunner, cwd: this.#deps.home };
-	}
-
-	/**
-	 * A device-code sign-in; with `scopes: "project"` gh's sign-in gains the project scope Agents › GitHub › Projects
-	 * needs (`gh auth refresh`, the same code and page; Orca `GhAuthErrorHelp.tsx`).
-	 */
-	async startLogin(scopes?: "project"): Promise<GithubAuthState> {
-		// A second click while gh installs for the first one keeps that install: it continues on its own.
-		if (this.#login && this.#state.flow?.state === "installing") return this.#state;
-		this.cancelLogin();
-		const login: ActiveLogin = {
-			args: scopes === "project" ? PROJECT_SCOPE_ARGS : LOGIN_ARGS,
-			pty: null,
-			output: "",
-			answeredGitPrompt: false,
-			pressedEnter: false,
-			opened: false,
-			timer: undefined,
+	#config() {
+		return {
+			port: this.#port.id,
+			repo: PRODUCT_REPO,
+			install: !!this.#deps.installGh,
+			loginTimeoutMs: this.#deps.loginTimeoutMs,
 		};
-		this.#login = login;
-		this.#set({ flow: { state: "starting" }, identityFilled: [], error: null });
-		const gh = await this.#deps.resolveGh();
-		if (this.#login !== login) return this.#state;
-		if (gh) return this.#launch(login, gh);
-		if (!this.#deps.installGh) {
-			this.#fail(login, "gh_missing");
-			return this.#state;
-		}
-		// The connect click installs gh right now and then carries on; the install's progress is setup's gh item.
-		this.#set({ flow: { state: "installing" } });
-		void this.#installThenLaunch(login, this.#deps.installGh);
-		return this.#state;
 	}
 
-	async #installThenLaunch(login: ActiveLogin, installGh: () => Promise<SetupItemState>): Promise<void> {
-		let item: SetupItemState | null = null;
-		let detail: string | undefined;
+	bindIpc(): void {
+		const bind = () => {
+			void core()
+				.call("gh.authPort", this.#config())
+				.catch(() => {});
+		};
+		this.#offReady ??= core().on("ready", bind);
+		bind();
+	}
+
+	async #call<T = GithubAuthState>(method: string, args: object = {}): Promise<T> {
+		const { result } = await core().call<T>(
+			"gh.authService",
+			{ ...this.#config(), method, args },
+			{ timeoutMs: Infinity },
+		);
+		return result;
+	}
+
+	refresh(force = false) {
+		return this.#call("refresh", { force });
+	}
+	startLogin(scopes?: "project") {
+		return this.#call("startLogin", { scopes });
+	}
+	openLogin() {
+		return this.#call("openLogin");
+	}
+	cancelLogin() {
+		return this.#call("cancelLogin");
+	}
+	logout() {
+		return this.#call("logout");
+	}
+	switchAccount(login: unknown) {
+		return this.#call("switchAccount", { login });
+	}
+	fillIdentity() {
+		return this.#call("fillIdentity");
+	}
+	productStar(star: boolean) {
+		return this.#call<GithubStarState>("productStar", { star });
+	}
+
+	#releaseTerminals() {
+		this.#epoch++;
+		for (const pty of this.#terminals.values()) pty.kill();
+		this.#terminals.clear();
+	}
+
+	async dispose(): Promise<void> {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		this.#offReady?.();
 		try {
-			item = await installGh();
-		} catch (error) {
-			detail = message(error);
+			if (core().generation) await this.cancelLogin();
+		} finally {
+			this.#offExit();
+			this.#releaseTerminals();
+			this.#port.close();
 		}
-		if (this.#login !== login) return;
-		const gh = await this.#deps.resolveGh();
-		if (this.#login !== login) return;
-		if (!gh) {
-			// An install that ran and failed (or was cancelled) has a reason in setup's gh item; otherwise
-			// nothing could install gh here (no automatic setup in this launch, no install method).
-			const attempted = item?.phase === "failed" || item?.phase === "cancelled" || detail !== undefined;
-			this.#fail(login, attempted ? "gh_install_failed" : "gh_missing", detail);
-			return;
-		}
-		// The card shows the new gh's version while the sign-in goes on.
-		void this.refresh(true);
-		this.#set({ flow: { state: "starting" } });
-		await this.#launch(login, gh);
-	}
-
-	async #launch(login: ActiveLogin, gh: string): Promise<GithubAuthState> {
-		let pty: PtyHandle;
-		try {
-			pty = await this.#deps.pty({
-				application: gh,
-				args: [...login.args],
-				cwd: this.#deps.home,
-				env: await this.#deps.loginEnv(),
-			});
-		} catch (error) {
-			if (this.#login === login) this.#fail(login, "spawn_failed", message(error));
-			return this.#state;
-		}
-		if (this.#login !== login) {
-			pty.kill();
-			return this.#state;
-		}
-		login.pty = pty;
-		login.timer = setTimeout(() => this.#fail(login, "timeout"), this.#deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS);
-		void this.#pump(login, pty);
-		return this.#state;
-	}
-
-	async #pump(login: ActiveLogin, pty: PtyHandle): Promise<void> {
-		for (;;) {
-			let chunk: PtyChunk;
-			try {
-				chunk = await pty.read();
-			} catch (error) {
-				chunk = { data: "", exited: true, error: message(error) };
-			}
-			if (this.#login !== login) return;
-			if (chunk.data) this.#output(login, chunk.data);
-			if (chunk.exited) {
-				await this.#exited(login, chunk);
-				return;
-			}
-		}
-	}
-
-	#output(login: ActiveLogin, data: string): void {
-		login.output = (login.output + data.replace(ANSI, "").replace(/\r/g, "")).slice(-OUTPUT_LIMIT);
-		// Accept gh's default: Git operations use the GitHub credentials.
-		if (!login.answeredGitPrompt && /Authenticate Git with your GitHub credentials/i.test(login.output)) {
-			login.answeredGitPrompt = true;
-			login.pty?.write("\r");
-		}
-		const code = CODE.exec(login.output)?.[1];
-		if (code && this.#state.flow?.state === "starting") {
-			const url = DEVICE_URL.exec(login.output)?.[1] ?? DEFAULT_DEVICE_URL;
-			this.#set({ flow: { state: "code", code, url, opened: login.opened } });
-		}
-		this.#pressEnterToOpen(login);
-	}
-
-	#pressEnterToOpen(login: ActiveLogin): void {
-		if (login.pressedEnter || !login.opened || !/Press Enter to open/i.test(login.output)) return;
-		login.pressedEnter = true;
-		login.pty?.write("\r");
-	}
-
-	/**
-	 * The user asked for the GitHub page (the renderer opens it): release gh's
-	 * "Press Enter to open" pause, after which gh polls for the approval. gh's own
-	 * browser launcher is a no-op (`loginEnv`), so nothing opens twice.
-	 */
-	openLogin(): GithubAuthState {
-		const login = this.#login;
-		const flow = this.#state.flow;
-		if (!login || flow?.state !== "code") return this.#state;
-		login.opened = true;
-		this.#set({ flow: { ...flow, opened: true } });
-		this.#pressEnterToOpen(login);
-		return this.#state;
-	}
-
-	async #exited(login: ActiveLogin, chunk: PtyChunk): Promise<void> {
-		clearTimeout(login.timer);
-		login.pty = null;
-		if (chunk.exitCode !== 0) {
-			const tail = login.output.trim().split("\n").filter(Boolean).slice(-3).join("\n");
-			this.#fail(login, "exited", chunk.error || tail || `gh exited with code ${chunk.exitCode ?? "?"}`);
-			return;
-		}
-		const state = await this.refresh(true);
-		if (this.#login !== login) return;
-		if (!state.status?.authenticated) {
-			this.#fail(login, "not_signed_in");
-			return;
-		}
-		this.#login = null;
-		this.#set({ flow: { state: "success", login: state.status.login } });
-		await this.fillIdentity();
-	}
-
-	#fail(login: ActiveLogin, reason: GithubLoginFailure, detail?: string): void {
-		if (this.#login !== login) return;
-		clearTimeout(login.timer);
-		login.pty?.kill();
-		this.#login = null;
-		this.#set({ flow: { state: "failed", reason, ...(detail ? { detail } : {}) } });
-	}
-
-	/** End the live sign-in (if any) and forget it; one that waits on gh's install stops that install too. */
-	cancelLogin(): GithubAuthState {
-		const login = this.#login;
-		if (!login) return this.#state;
-		if (this.#state.flow?.state === "installing") this.#deps.cancelGhInstall?.();
-		clearTimeout(login.timer);
-		login.pty?.kill();
-		this.#login = null;
-		if (githubLoginLive(this.#state.flow)) this.#set({ flow: null });
-		return this.#state;
-	}
-
-	async #act(action: GithubAuthAction, work: () => Promise<void>): Promise<GithubAuthState> {
-		this.#set({ busy: action, error: null });
-		try {
-			await work();
-			this.#set({ busy: null });
-		} catch (error) {
-			this.#set({ busy: null, error: { action, message: message(error) } });
-		}
-		return this.#state;
-	}
-
-	/** Set git's `user.name` / `user.email` from the signed-in account, each only while empty. */
-	fillIdentity(): Promise<GithubAuthState> {
-		return this.#act("identity", async () => {
-			const [gh, git] = await Promise.all([this.#deps.resolveGh(), this.#deps.resolveGit()]);
-			this.#set(await authFillIdentity(await this.#tools(gh, git)));
-		});
-	}
-
-	logout(): Promise<GithubAuthState> {
-		this.cancelLogin();
-		return this.#act("logout", async () => {
-			await authLogout(await this.#tools(await this.#deps.resolveGh(), null), this.#state.status?.login ?? null);
-			this.#set({ flow: null, identityFilled: [] });
-			await this.refresh(true);
-		});
-	}
-
-	/** Make another already signed-in account active (`gh auth switch`). */
-	switchAccount(login: unknown): Promise<GithubAuthState> {
-		return this.#act("switch", async () => {
-			if (typeof login !== "string" || !this.#state.status?.otherAccounts.includes(login))
-				throw new Error(`Not a signed-in GitHub account: ${String(login)}`);
-			this.cancelLogin();
-			await authSwitch(await this.#tools(await this.#deps.resolveGh(), null), login);
-			this.#set({ flow: null, identityFilled: [] });
-			await this.refresh(true);
-		});
-	}
-
-	/** Read (`star` false) or set (`star` true) the account's star on Momo's repository. */
-	async productStar(star: boolean): Promise<GithubStarState> {
-		const gh = await this.#deps.resolveGh();
-		if (!gh) return { starred: null, error: "gh_missing" };
-		if (!this.#state.status?.authenticated) await this.refresh(false);
-		if (!this.#state.status?.authenticated) return { starred: null, error: "not_signed_in" };
-		try {
-			return { starred: await repoStar(await this.#tools(gh, null), PRODUCT_REPO, star), error: null };
-		} catch (cause) {
-			return { starred: null, error: "failed", message: message(cause) };
-		}
-	}
-
-	dispose(): void {
-		this.cancelLogin();
 	}
 }

@@ -6,7 +6,9 @@
  * replaces files under a running session: a managed copy gets a new version folder, and a CLI's own updater on the
  * person's copy waits until its sessions end.
  *
- * The page shows this state and asks for actions by CLI id; it never names a command or a path. Kept dependency-free.
+ * The page shows this state and asks for actions by CLI id; it never names a command or a path. A paired computer's
+ * CLIs are read and driven the same way with its device id after the CLI (Settings › Updates & about lists every
+ * computer). Kept dependency-free.
  */
 
 /** Display order (the core's `MANAGED`). */
@@ -30,16 +32,18 @@ export const CLI_TOOL_LABELS: Record<CliToolKind, string> = {
  * - `update_available`: a newer version exists and nothing updates it on its own.
  * - `deferred_in_use`: a newer version waits until no session of this CLI runs.
  */
-export type CliToolPhase =
-	| "idle"
-	| "missing"
-	| "checking"
-	| "installing"
-	| "updating"
-	| "up_to_date"
-	| "update_available"
-	| "deferred_in_use"
-	| "error";
+export const CLI_TOOL_PHASES = [
+	"idle",
+	"missing",
+	"checking",
+	"installing",
+	"updating",
+	"up_to_date",
+	"update_available",
+	"deferred_in_use",
+	"error",
+] as const;
+export type CliToolPhase = (typeof CLI_TOOL_PHASES)[number];
 
 /** `managed`: Momo's copy in its data folder. `system`: the person's own (PATH, Homebrew, npm…). */
 export type CliToolSource = "managed" | "system";
@@ -69,6 +73,10 @@ export interface CliToolsState {
 	autoUpdate: boolean;
 	tools: CliToolStatus[];
 }
+
+/** What a page asks of a computer's CLIs (`cli-tools:install|check|update`, `host.cliTools.run`). */
+export const CLI_TOOL_ACTIONS = ["install", "check", "update"] as const;
+export type CliToolAction = (typeof CLI_TOOL_ACTIONS)[number];
 
 export function cliToolBusy(phase: CliToolPhase): boolean {
 	return phase === "checking" || phase === "installing" || phase === "updating";

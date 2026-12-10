@@ -8,13 +8,13 @@
  * one per call with `machineFor(device)`, `device` being the paired host the
  * caller's focused tab runs on (absent = this computer).
  */
-import { z } from "zod";
 import {
 	type AccountRotationMode,
 	type AccountRotationState,
 	isAccountRotationMode,
 	parseAccountRotationPref,
 } from "../shared/account-rotation";
+import type { CliToolAction, CliToolKind, CliToolsState } from "../shared/cli-tools";
 import { type CreditSpendState, creditSpendEnabled } from "../shared/credit-spend";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
@@ -49,6 +49,7 @@ import type { OmpResolution } from "./omp-runtime";
 import {
 	AccountRotationStateSchema,
 	BridgeHealthReportSchema,
+	CliToolsStateSchema,
 	CreditSpendStateSchema,
 	HOST_STATS_TIMEOUT_MS,
 	HostDesktopStateSchema,
@@ -56,8 +57,6 @@ import {
 	LocalEngineDetectStateSchema,
 	ModelSetupStatusSchema,
 	OmpUpdateStateSchema,
-	ScheduleCreatedSchema,
-	SchedulesStateSchema,
 	SidebarProjectsStateSchema,
 } from "./remote/app-protocol";
 import type { ScheduleService } from "./schedules";
@@ -127,6 +126,10 @@ export interface MachineServices {
 	sidebarProjects(request: SidebarProjectsRequest): Promise<SidebarProjectsState>;
 	/** The bridge self-check's latest result per omp version that machine ran in its launch (bridge-health.ts). */
 	bridgeHealth(): Promise<BridgeHealthReport>;
+	/** That machine's provider CLIs (the core's `agent/cli_manager`). */
+	cliTools(): Promise<CliToolsState>;
+	/** Install, check or update them there; answers at once, the work goes on in the background. */
+	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
 }
 
 /** The stats server's down-state texts, in this computer's UI language. */
@@ -203,6 +206,11 @@ export interface LocalMachineDeps {
 	sidebarProjects: () => Pick<SidebarProjects, "command"> | null;
 	/** This computer's bridge self-check results (`BridgeHealth.report`). */
 	bridgeHealth: () => BridgeHealthReport;
+	/** This computer's provider CLIs (the core's `cliTools.state` and `cliTools.install|check|update`). */
+	cliTools: {
+		state(): Promise<CliToolsState>;
+		run(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
+	};
 }
 
 export interface AccountRotationDeps {
@@ -453,6 +461,14 @@ export class LocalMachine implements MachineServices {
 		return this.#deps.bridgeHealth();
 	}
 
+	cliTools(): Promise<CliToolsState> {
+		return this.#deps.cliTools.state();
+	}
+
+	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
+		return this.#deps.cliTools.run(action, cli);
+	}
+
 	#scheduleService(): Pick<ScheduleService, "command" | "create" | "readLog"> {
 		const service = this.#deps.schedules();
 		if (!service) throw new Error("Scheduled runs are not available yet");
@@ -598,17 +614,15 @@ export class RemoteMachine implements MachineServices {
 		_hostWindow?: boolean,
 		requestId?: string,
 	): Promise<SchedulesState> {
-		return SchedulesStateSchema.parse(
-			await this.#request<unknown>("host.schedules.command", { request, ...(requestId ? { requestId } : {}) }),
-		);
+		return this.#request<SchedulesState>("host.schedules.command", { request, ...(requestId ? { requestId } : {}) });
 	}
 
 	async scheduleLog(runId: string): Promise<string> {
-		return z.string().parse(await this.#request<unknown>("host.schedules.log", { runId }));
+		return this.#request<string>("host.schedules.log", { runId });
 	}
 
 	async createSchedule(draft: ScheduleDraft): Promise<ScheduleCreated> {
-		return ScheduleCreatedSchema.parse(await this.#request<unknown>("host.schedules.create", { draft }));
+		return this.#request<ScheduleCreated>("host.schedules.create", { draft });
 	}
 
 	async sidebarProjects(request: SidebarProjectsRequest): Promise<SidebarProjectsState> {
@@ -617,6 +631,16 @@ export class RemoteMachine implements MachineServices {
 
 	async bridgeHealth(): Promise<BridgeHealthReport> {
 		return BridgeHealthReportSchema.parse(await this.#request<unknown>("host.bridgeHealth.get", {}));
+	}
+
+	async cliTools(): Promise<CliToolsState> {
+		return CliToolsStateSchema.parse(await this.#request<unknown>("host.cliTools.get", {}));
+	}
+
+	async runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
+		return CliToolsStateSchema.parse(
+			await this.#request<unknown>("host.cliTools.run", cli === undefined ? { action } : { action, cli }),
+		);
 	}
 }
 

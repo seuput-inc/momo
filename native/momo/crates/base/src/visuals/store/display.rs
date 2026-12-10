@@ -57,7 +57,7 @@ impl Serialize for Summaries<'_> {
     }
 }
 
-/// `VisualStore.show`: the `PreviewVisualView` of `version` (latest when absent or not kept), the address its page
+/// `VisualStore.forTab`: the `PreviewVisualView` of `version` (latest when absent or not kept), the address its page
 /// loads (a web visual's own address, else `omp-visual://v<N>-<id>/<entry>` with every entry segment encoded) and the
 /// preview session that page belongs in: `web` for a web visual, else `visual`.
 pub(super) fn shown(r: &Record, version: Option<u64>) -> serde_json::Value {

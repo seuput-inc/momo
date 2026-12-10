@@ -71,6 +71,7 @@ export async function downloadInstaller(options: {
 	file: string;
 	size: number;
 	sha512: string;
+	cache?: { current: string; target: string };
 	onProgress: (received: number) => void;
 }): Promise<void> {
 	subscribeProgress();
@@ -87,6 +88,7 @@ export async function downloadInstaller(options: {
 				file: options.file,
 				size: options.size,
 				sha512: options.sha512,
+				cache: options.cache,
 			},
 			// The core bounds the transfer itself: 30 s without a byte fails it.
 			{ timeoutMs: 2 ** 31 - 1 },

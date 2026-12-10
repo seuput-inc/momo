@@ -19,7 +19,7 @@ describe("caffeinate that ends while the lid is held", () => {
 					},
 				};
 			},
-			batteryReport: async () => "",
+			hasBattery: async () => true,
 		});
 	});
 	afterEach(() => vi.useRealTimers());

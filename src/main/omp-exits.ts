@@ -4,8 +4,7 @@
  * (`LocalHostServices`) note theirs; `discardOpenedWorktree` waits on the folder's. This is the one signal that holds
  * on Windows, where no process's working folder can be read.
  */
-import { isInside } from "./local/git/parse";
-import { realFolder } from "./worktree-removals";
+import { isInside, realFolder } from "./worktree-removals";
 
 const pending = new Map<string, Set<Promise<void>>>();
 

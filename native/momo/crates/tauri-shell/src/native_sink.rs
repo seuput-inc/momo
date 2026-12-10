@@ -528,7 +528,7 @@ fn flat_details(details: Option<&Value>) -> Option<serde_json::Map<String, Value
 /// `{create: true}`), revealed in the file manager when no editor association opens it. A paired host's file is out of
 /// this editor's reach (its providers are edited in-app): a device argument is refused as main refused it.
 pub(crate) fn models_config_open(args: &Value) -> Result<Value, Value> {
-    open_models_config(args, &agent_dir(), open_or_reveal)
+    open_models_config(args, &crate::node_path::omp_agent_dir(), open_or_reveal)
 }
 
 fn open_models_config(
@@ -552,20 +552,6 @@ fn open_models_config(
     };
     let opened = open(file.clone());
     Ok(json!({"path": file, "opened": opened}))
-}
-
-/// omp's agent folder as main's `agentDir()` reads it: `PI_CODING_AGENT_DIR` when set and not empty (Node inherits the
-/// shell's environment), else `~/.omp/agent`.
-fn agent_dir() -> PathBuf {
-    std::env::var_os("PI_CODING_AGENT_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::home_dir()
-                .unwrap_or_default()
-                .join(".omp")
-                .join("agent")
-        })
 }
 
 /// `file` in the system's editor on the UI thread (the shell's `shell.openPath`); the file manager shows it instead when
