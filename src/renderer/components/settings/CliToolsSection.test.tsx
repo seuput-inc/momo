@@ -127,6 +127,15 @@ describe("CliToolsSection", () => {
 		expect(statusOf("antigravity")).toBe(translate("cliTools.phase.update_available", { latest: "1.2.0" }));
 		expect(byId("cli-tools-source-antigravity")?.textContent).toBe(translate("cliTools.source.managed"));
 
+		// One line per CLI: name, version, source, state and the action share the row's single line.
+		for (const cli of ["claude_code", "codex", "antigravity"] as const) {
+			const row = document.body.querySelector(`[data-cli-tools-row='${cli}']`) as HTMLElement;
+			expect(row.children.length).toBe(1);
+			expect(row.querySelector("[data-provider-mark]")?.getAttribute("data-provider-mark")).not.toBe("fallback");
+			expect(row.querySelector("button")?.parentElement?.className).toContain("shrink-0");
+		}
+		expect(byId("cli-tools-version-claude_code")?.className).toContain("tabular-nums");
+
 		await act(async () => byId("cli-tools-install-codex")?.click());
 		expect(install).toHaveBeenCalledWith("codex");
 		await act(async () => byId("cli-tools-update-antigravity")?.click());
@@ -166,9 +175,9 @@ describe("CliToolsSection", () => {
 			tools: [tool("antigravity", { phase: "missing", installed: false, installable: false, version: null })],
 		};
 		await mount(<CliToolsSection />);
-		expect(statusOf("antigravity")).toBe(translate("cliTools.phase.missingManual"));
+		expect(statusOf("antigravity")).toBe(translate("cliTools.phase.missing"));
 		expect(byId("cli-tools-install-antigravity")).toBeNull();
-		expect(document.body.textContent).toContain(translate("cliTools.downloadPage"));
+		expect(byId("cli-tools-download-antigravity")?.textContent).toBe(translate("cliTools.downloadPage"));
 	});
 
 	it("the switch writes toolsAutoUpdate", async () => {
