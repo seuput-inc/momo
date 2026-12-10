@@ -56,6 +56,9 @@ import {
 	type Timers,
 	userRegister,
 	userVoice,
+	WORK_MIN_UNITS,
+	WorkInHand,
+	workInHandTexts,
 } from "../../resources/gui-bridge/modes/next-prompt-core";
 
 /** A virtual clock: timers fire only when the test advances it. */
@@ -697,7 +700,7 @@ describe("facts from the session", () => {
 			goal: { objective: "Ship it", status: "active" },
 			compacted: true,
 		});
-		expect(open.todos).toEqual({ done: 1, total: 3, inProgress: "two", next: "three" });
+		expect(open.todos).toEqual({ done: 1, total: 3, inProgress: "two", next: "three", finished: ["one"] });
 		expect(open.goal).toEqual({ objective: "Ship it", status: "active" });
 		expect(open.compacted).toBe(true);
 		const done = extractFacts([], {
@@ -869,6 +872,127 @@ describe("work already underway (reported: a suggestion asking for work just del
 		expect(SUGGEST_INSTRUCTIONS).toContain("nothing the latest reply says it did, will do or is doing");
 		expect(SUGGEST_INSTRUCTIONS).toMatch(/running-now .* Never ask for it again/);
 		expect(SUGGEST_INSTRUCTIONS).toContain("Follow up on the latest assistant reply");
+	});
+});
+
+/**
+ * Reported (#263): the suggestions offered work already asked for or under way ("엔딩 로고는 정중앙에 깔끔하게
+ * 배치해줘", "모바일 화면 미리보기도 같이 뽑아줘") while the reply said it was doing just that, or the user had asked
+ * for it among other requests of one message.
+ */
+describe("work already in hand (reported #263: suggestions repeating work asked for or under way)", () => {
+	const doing = "엔딩 로고를 정중앙에 깔끔하게 배치하는 중이에요. 모바일 화면 미리보기도 같이 뽑고 있어요.";
+	const moment = (reply: string) => [
+		{ role: "user", content: "엔딩 화면 손봐줘" },
+		{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: reply }] },
+	];
+
+	it("drops a candidate asking for what the latest reply says it is doing", () => {
+		const work = new WorkInHand(workInHandTexts(moment(doing), {}, false), ["엔딩 화면 손봐줘"]);
+		const reply = [
+			"엔딩 로고 정중앙에 깔끔하게 배치해줘",
+			"모바일 화면 미리보기도 같이 뽑아줘",
+			"데스크톱 해상도에서도 로고 위치 확인해줘",
+		].join("\n");
+		expect(cleanCandidates(reply, { register: "casual", work })).toEqual([
+			"데스크톱 해상도에서도 로고 위치 확인해줘",
+		]);
+	});
+
+	it("reads a reply's comma-joined work as separate pieces", () => {
+		const reply = "엔딩 로고는 정중앙에 깔끔하게 배치했고, 모바일 화면 미리보기도 같이 뽑았어요.";
+		const work = new WorkInHand(workInHandTexts(moment(reply), {}, false));
+		expect(work.has("모바일 화면 미리보기도 같이 뽑아줘")).toBe(true);
+		expect(work.has("엔딩 로고 정중앙에 배치해줘")).toBe(true);
+	});
+
+	it("keeps what the reply has not done, only offers, or puts to the user as a choice", () => {
+		const notYet = new WorkInHand(
+			workInHandTexts(moment("로고는 옮겼어요. 아직 모바일 화면 미리보기는 만들지 않았어요."), {}, false),
+		);
+		expect(notYet.has("모바일 화면 미리보기도 만들어줘")).toBe(false);
+		const offer = new WorkInHand(
+			workInHandTexts(moment("로고는 옮겼어요. 다음으로 릴리스 노트를 정리할 수 있어요."), {}, false),
+		);
+		expect(offer.has("릴리스 노트 정리해줘")).toBe(false);
+		const choice = "- A: 로고를 정중앙에 배치\n- B: 로고를 좌측 하단에 배치\n\n어느 쪽으로 할까요?";
+		expect(workInHandTexts(moment(choice), {}, true)).toEqual([]);
+		const decided = new WorkInHand(workInHandTexts(moment(choice), {}, true));
+		expect(decided.has("로고를 정중앙에 배치해줘")).toBe(false);
+	});
+
+	it("keeps short generic steps after work that named them", () => {
+		const work = new WorkInHand(workInHandTexts(moment("테스트를 돌렸어요. 모두 통과했어요."), {}, false));
+		expect(WORK_MIN_UNITS).toBe(6);
+		expect(work.has("테스트 돌려줘")).toBe(false);
+		expect(work.has("배포 노트 초안 써줘")).toBe(false);
+	});
+
+	it("drops a candidate repeating a todo item (open or finished), a running subagent's work or an opened session", () => {
+		const messages = [
+			...moment("작업을 나눠 맡겼어요."),
+			call("t", "task", { i: "엔딩 크레딧 자막 다듬기", tasks: [{ name: "Credits", task: "…" }] }),
+		];
+		const extras = {
+			todoPhases: [
+				{
+					tasks: [
+						{ content: "README 설치 안내 업데이트", status: "completed" },
+						{ content: "다크 모드 대비 점검", status: "pending" },
+					],
+				},
+			],
+			runningJobs: [{ type: "task", label: "Credits" }],
+			openedSessions: [{ title: "인트로 음악 교체" }],
+		};
+		const work = new WorkInHand(workInHandTexts(messages, extras, false));
+		for (const text of [
+			"README 설치 안내도 업데이트해줘",
+			"다크 모드 대비도 점검해줘",
+			"엔딩 크레딧 자막도 다듬어줘",
+			"인트로 음악도 교체해줘",
+		])
+			expect(work.has(text), text).toBe(true);
+		expect(work.has("라이트 모드 스크린샷도 찍어줘")).toBe(false);
+	});
+
+	it("catches a restatement of one request out of a message that made several", () => {
+		const several = [
+			"엔딩 화면 이렇게 고쳐줘",
+			"1. 엔딩 로고는 정중앙에 깔끔하게 배치해줘",
+			"2. 모바일 화면 미리보기도 같이 뽑아줘",
+			"3. 배경음 볼륨은 조금 줄여줘",
+		].join("\n");
+		const latest = new SentMessages(["인트로 고쳐줘", several]);
+		expect(latest.similarity("모바일 화면 미리보기도 뽑아줘", several)).toBeLessThan(COPY_SIMILARITY);
+		expect(latest.isCopy("모바일 화면 미리보기도 뽑아줘")).toBe(true);
+		const older = new SentMessages([several, "좋아"]);
+		expect(older.isCopy("엔딩 로고를 정중앙에 깔끔하게 배치해줘")).toBe(true);
+		expect(older.isCopy("엔딩 화면 전환 효과도 넣어줘")).toBe(false);
+	});
+
+	it("shows the model the whole todo list, finished items included", () => {
+		const facts = extractFacts(moment("진행 중이에요."), {
+			todoPhases: [
+				{
+					tasks: [
+						{ content: "로고 배치", status: "completed" },
+						{ content: "모바일 미리보기", status: "in_progress" },
+						{ content: "배경음 조절", status: "pending" },
+						{ content: "자막 정리", status: "pending" },
+						{ content: "릴리스 노트", status: "pending" },
+					],
+				},
+			],
+		});
+		expect(buildAppState(facts)).toContain(
+			"todos: 1 of 5 done; in progress: 모바일 미리보기; next: 배경음 조절; also open: 자막 정리 | 릴리스 노트; finished: 로고 배치",
+		);
+	});
+
+	it("puts never repeating work in hand above every other rule", () => {
+		expect(SUGGEST_INSTRUCTIONS.split("\n")[1]).toMatch(/^First rule, above every other/);
+		expect(SUGGEST_INSTRUCTIONS).toContain("a repeated step is worse than a missing line");
 	});
 });
 

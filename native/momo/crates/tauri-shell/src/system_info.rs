@@ -33,8 +33,8 @@ impl Fixed {
     }
 }
 
-/// The `SystemInfo` answer. `electron` keeps main's `shellEngine()` words and `chrome` its `?`: no CEF or Chromium
-/// runs under the Tauri shell.
+/// The `SystemInfo` answer. `electron` keeps main's `shellEngine()` words and `chrome` its `?`: the Tauri shell runs
+/// on the system WebView, not a bundled Chromium.
 pub(crate) fn answer(app_package: &Path, fixed: &Fixed) -> Value {
     json!({
         "appVersion": app_version(app_package),
@@ -42,7 +42,7 @@ pub(crate) fn answer(app_package: &Path, fixed: &Fixed) -> Value {
         "arch": node_arch(),
         "deviceLanguage": fixed.device_language,
         "osRelease": os_release(),
-        "electron": format!("momo-shell {}, CEF ?", env!("CARGO_PKG_VERSION")),
+        "electron": format!("momo-shell {}", env!("CARGO_PKG_VERSION")),
         "chrome": "?",
         "node": fixed.node,
     })
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(info["chrome"], "?");
         assert_eq!(
             info["electron"],
-            format!("momo-shell {}, CEF ?", env!("CARGO_PKG_VERSION"))
+            format!("momo-shell {}", env!("CARGO_PKG_VERSION"))
         );
         assert!(["darwin", "win32", "linux"].contains(&info["platform"].as_str().unwrap()));
         assert!(["arm64", "x64"].contains(&info["arch"].as_str().unwrap()));

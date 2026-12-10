@@ -190,7 +190,7 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-use voice::{Register, SentMessages, hangul};
+use voice::{Register, SentMessages, WorkInHand, hangul, request_parts};
 
 /// Korean, Chinese or Japanese script: a word is one or two characters there.
 fn cjk(c: char) -> bool {
@@ -311,6 +311,14 @@ pub(super) fn request(history: &[HistoryMessage], children: &[Child]) -> Option<
     } else {
         "3 to 8 words".to_owned()
     };
+    out.push_str(
+        "First rule, above every other: a line is only a step nobody has asked for, started or finished yet. Never \
+         write what the user already asked for (in any wording), what the assistant did, is doing, said it will do or \
+         handed to another session (sessions-working-now), or anything its replies list as done or under way. Write \
+         instead what is still untouched: checking the result, an edge case, a test, a PR or release step, another \
+         area, or an answer to an open choice. When fewer new steps exist, write only those: a repeated step is worse \
+         than a missing line.\n\n",
+    );
     out.push_str(&format!(
         "Write exactly {MAX_CANDIDATES} different next messages the user would send to the assistant after the last \
          reply, one per line, best first. Each is in the user's own voice, addressed to the assistant, {limit}, a \
@@ -320,6 +328,163 @@ pub(super) fn request(history: &[HistoryMessage], children: &[Child]) -> Option<
          quotes, labels or explanation."
     ));
     Some(out)
+}
+
+/// `ASKS_USER`'s endings: a question or a choice put to the user.
+const ASKS_KO: [&str; 15] = [
+    "할까요",
+    "될까요",
+    "좋을까요",
+    "드릴까요",
+    "볼까요",
+    "갈까요",
+    "할래요",
+    "괜찮을까요",
+    "원하세요",
+    "어떠세요",
+    "어떨까요",
+    "정해 주세요",
+    "정해주세요",
+    "골라 주세요",
+    "골라주세요",
+];
+/// `ASKS_USER`'s and `OFFERS_USER`'s English phrases.
+const ASKS_EN: [&str; 13] = [
+    "which one",
+    "which option",
+    "which do you",
+    "do you want",
+    "would you like",
+    "would you prefer",
+    "should i",
+    "shall i",
+    "let me know",
+    "if you like",
+    "if you want",
+    "if you prefer",
+    "want me to",
+];
+/// `OFFERS_USER`'s Korean phrases: a next step offered once the user says so.
+const OFFERS_KO: [&str; 11] = [
+    "원하시면",
+    "필요하시면",
+    "괜찮으시면",
+    "말씀해 주",
+    "말씀해주",
+    "알려 주시면",
+    "알려주시면",
+    "정해 주시면",
+    "정해주시면",
+    "골라 주시면",
+    "골라주시면",
+];
+
+/// A question, a choice or an offer put to the user in `text`.
+fn asks_or_offers(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let trimmed = text.trim_end_matches(['.', '!', ' ']);
+    text.contains(['?', '？'])
+        || ASKS_KO.iter().any(|end| trimmed.ends_with(end))
+        || OFFERS_KO.iter().any(|word| text.contains(word))
+        || ASKS_EN.iter().any(|phrase| lower.contains(phrase))
+}
+
+/// `awaitsDecision` by its patterns, a little wider: the reply's last two paragraphs put a question or a choice to the
+/// user or offer a next step. Wider only keeps more candidates.
+fn awaits_decision(reply: &str) -> bool {
+    let paragraphs: Vec<&str> = reply
+        .split("\n\n")
+        .filter(|part| !part.trim().is_empty())
+        .collect();
+    paragraphs
+        .iter()
+        .rev()
+        .take(2)
+        .any(|part| asks_or_offers(part))
+}
+
+/// `NOT_CLAIMED`'s Korean words: something not done, left, or only possible.
+const NOT_CLAIMED_KO: [&str; 22] = [
+    "아직",
+    "않",
+    "못",
+    "없",
+    "안 ",
+    "남은",
+    "남았",
+    "남아",
+    "전에",
+    "대신",
+    "수 있",
+    "수있",
+    "제안",
+    "추천",
+    "권장",
+    "고려",
+    "필요하",
+    "다음 단계",
+    "다음단계",
+    "다음으로",
+    "나중에",
+    "할까",
+];
+/// `NOT_CLAIMED`'s English words.
+const NOT_CLAIMED_EN: [&str; 20] = [
+    "not",
+    "no",
+    "never",
+    "yet",
+    "pending",
+    "todo",
+    "remaining",
+    "left",
+    "before",
+    "instead",
+    "could",
+    "can",
+    "might",
+    "may",
+    "should",
+    "would",
+    "suggest",
+    "recommend",
+    "consider",
+    "later",
+];
+
+/// A part of the reply that claims no work (`NOT_CLAIMED`): asking for it is a new request.
+fn not_claimed(part: &str) -> bool {
+    let lower = part.to_lowercase();
+    asks_or_offers(part)
+        || part.contains("원하")
+        || NOT_CLAIMED_KO.iter().any(|word| part.contains(word))
+        || lower.contains("n't")
+        || lower.contains("next step")
+        || lower
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| NOT_CLAIMED_EN.contains(&word))
+}
+
+/// `workInHandTexts` in small: what the latest reply says it did, is doing or will do (nothing while it waits for the
+/// user's decision, whose listed options are theirs to pick) and the sessions the main agent opened.
+pub(super) fn work_in_hand(history: &[HistoryMessage], children: &[Child]) -> Vec<String> {
+    let mut work = Vec::new();
+    let last = history
+        .iter()
+        .rev()
+        .find(|message| !message.content.trim().is_empty());
+    if let Some(reply) = last.filter(|message| message.role == "assistant") {
+        let reply = reply.content.trim();
+        if !awaits_decision(reply) {
+            work.extend(
+                request_parts(reply, true)
+                    .into_iter()
+                    .filter(|part| !not_claimed(part)),
+            );
+        }
+    }
+    work.extend(children.iter().map(|child| child.title.clone()));
+    work
 }
 
 /// Windows-1252's byte for `c`, when it has one: what a UTF-8 text read as Windows-1252 shows.
@@ -423,10 +588,16 @@ fn fit(line: &str) -> Option<String> {
 /// The model's reply → up to [`MAX_CANDIDATES`] one-line candidates, best first, deduplicated (`cleanCandidates` in
 /// small). A line in the assistant's voice, naming the request's own tags or over the limit is dropped; a Korean line
 /// is held to the user's register (`matchRegister`: a casual user's polite end becomes 반말 or the line goes), and a
-/// line restating a message the user already sent (`SentMessages.isCopy`) is dropped.
-pub(super) fn candidates(reply: &str, history: &[HistoryMessage]) -> Vec<String> {
+/// line restating a message the user already sent (`SentMessages.isCopy`) or asking for work in hand
+/// ([`work_in_hand`], `WorkInHand`) is dropped.
+pub(super) fn candidates(
+    reply: &str,
+    history: &[HistoryMessage],
+    children: &[Child],
+) -> Vec<String> {
     let typed = typed(history);
     let sent = SentMessages::new(typed.iter().copied());
+    let work = WorkInHand::new(&work_in_hand(history, children), typed.iter().copied());
     let register = register(history);
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -460,7 +631,7 @@ pub(super) fn candidates(reply: &str, history: &[HistoryMessage]) -> Vec<String>
             continue;
         };
         let key = folded(&line);
-        if key.is_empty() || seen.contains(&key) || sent.is_copy(&line) {
+        if key.is_empty() || seen.contains(&key) || sent.is_copy(&line) || work.has(&line) {
             continue;
         }
         seen.push(key);
@@ -550,7 +721,7 @@ mod tests {
         let reply = "1. Run the tests\n- \"Open a PR for this\"\n2) I'll deploy it now\n\n* Check the CI logs\n\
                      Check the CI logs\nWhat about the docs?\nOne more extra line";
         assert_eq!(
-            candidates(reply, &history),
+            candidates(reply, &history, &[]),
             vec![
                 "Open a PR for this",
                 "Check the CI logs",
@@ -563,13 +734,13 @@ mod tests {
     fn an_overlong_candidate_keeps_its_first_sentence_or_goes() {
         let history = said(&[("assistant", "ok")]);
         let long = format!("Ship it. {}", "word ".repeat(20));
-        assert_eq!(candidates(&long, &history), vec!["Ship it."]);
+        assert_eq!(candidates(&long, &history, &[]), vec!["Ship it."]);
         let no_stop = "word ".repeat(20);
-        assert!(candidates(&no_stop, &history).is_empty());
+        assert!(candidates(&no_stop, &history, &[]).is_empty());
         let korean = "가".repeat(MAX_CANDIDATE_CHARS_CJK + 1);
-        assert!(candidates(&korean, &history).is_empty());
+        assert!(candidates(&korean, &history, &[]).is_empty());
         let fits = "가".repeat(MAX_CANDIDATE_CHARS_CJK);
-        assert_eq!(candidates(&fits, &history), vec![fits.clone()]);
+        assert_eq!(candidates(&fits, &history, &[]), vec![fits.clone()]);
     }
 
     #[test]
@@ -577,7 +748,7 @@ mod tests {
         let history = said(&[("assistant", "ok")]);
         let reply = "테스트 결과 알려드릴게요\nWould you like me to continue?\nLet me know the result\n로그 보여줘";
         assert_eq!(
-            candidates(reply, &history),
+            candidates(reply, &history, &[]),
             vec!["Let me know the result", "로그 보여줘"]
         );
     }
@@ -593,10 +764,74 @@ mod tests {
             candidates(
                 "ì•Œê² ì–´ í™•ì¸
 로그 보여줘",
-                &history
+                &history,
+                &[]
             ),
             vec!["로그 보여줘"]
         );
+    }
+
+    /// #263: suggestions offered work the reply said it was doing, or a session the main agent opened was doing.
+    #[test]
+    fn work_in_hand_is_never_suggested_again() {
+        let doing = "엔딩 로고를 정중앙에 깔끔하게 배치하는 중이에요. 모바일 화면 미리보기도 같이 뽑고 있어요.";
+        let history = said(&[("user", "엔딩 화면 손봐줘"), ("assistant", doing)]);
+        let reply = "엔딩 로고 정중앙에 깔끔하게 배치해줘\n모바일 화면 미리보기도 같이 뽑아줘\n데스크톱 해상도에서도 로고 위치 확인해줘";
+        assert_eq!(
+            candidates(reply, &history, &[]),
+            vec!["데스크톱 해상도에서도 로고 위치 확인해줘"]
+        );
+        let commas = said(&[
+            ("user", "엔딩 화면 손봐줘"),
+            (
+                "assistant",
+                "엔딩 로고는 정중앙에 깔끔하게 배치했고, 모바일 화면 미리보기도 같이 뽑았어요.",
+            ),
+        ]);
+        assert!(candidates("모바일 화면 미리보기도 같이 뽑아줘", &commas, &[]).is_empty());
+        let opened = [Child {
+            title: "인트로 음악 교체".into(),
+            waiting: false,
+        }];
+        let quiet = said(&[
+            ("user", "엔딩 화면 손봐줘"),
+            ("assistant", "나눠 맡겼어요."),
+        ]);
+        assert!(candidates("인트로 음악도 교체해줘", &quiet, &opened).is_empty());
+        assert_eq!(
+            candidates("라이트 모드 스크린샷도 찍어줘", &quiet, &opened),
+            vec!["라이트 모드 스크린샷도 찍어줘"]
+        );
+        let request = request(&history, &[]).unwrap();
+        assert!(
+            request.contains("First rule, above every other"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn work_not_claimed_offered_or_put_as_a_choice_stays_suggestable() {
+        let keeps = |reply: &str, candidate: &str| {
+            let history = said(&[("user", "엔딩 화면 손봐줘"), ("assistant", reply)]);
+            candidates(candidate, &history, &[]) == vec![candidate.to_owned()]
+        };
+        assert!(keeps(
+            "로고는 옮겼어요. 아직 모바일 화면 미리보기는 만들지 않았어요.",
+            "모바일 화면 미리보기도 만들어줘"
+        ));
+        assert!(keeps(
+            "로고는 옮겼어요. 다음으로 릴리스 노트를 정리할 수 있어요.",
+            "릴리스 노트 정리해줘"
+        ));
+        assert!(keeps(
+            "- A: 로고를 정중앙에 배치\n- B: 로고를 좌측 하단에 배치\n\n어느 쪽으로 할까요?",
+            "로고를 정중앙에 배치해줘"
+        ));
+        // Short generic steps stay worth suggesting after work that named them.
+        assert!(keeps(
+            "테스트를 돌렸어요. 모두 통과했어요.",
+            "테스트 돌려줘"
+        ));
     }
 
     #[test]

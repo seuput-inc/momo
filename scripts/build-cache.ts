@@ -45,8 +45,8 @@ const RENDERER_DIR = `src${path.sep}renderer${path.sep}`;
 /**
  * Binaries packaged as extraResources (or, the shell and its licences, as the app's own files) and never read by the
  * build: the memory binary built from native/memory (bun run build:memory), agent-desktop's pinned release (bun run
- * build:agent-desktop), the Node runtime (bun run build:node), the CEF shell (bun run build:shell, about 450 MB) and
- * CEF's licence files (bun run stage:cef-licenses).
+ * build:agent-desktop), the Node runtime (bun run build:node), and the legacy shell and
+ * licence staging directories older checkouts may still hold.
  */
 const PACKAGED_BINS = [
 	path.join("resources", "ai-memory-bin"),

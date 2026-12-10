@@ -6037,6 +6037,7 @@ export const ko: Record<string, string> = {
 	"statusBar.resources.tooltip": "이 컴퓨터의 작업이 쓰는 메모리와 디스크",
 	"resources.ram.other": "기타",
 	"resources.ram.free": "여유",
+	"resources.cpu.cores": "코어 {cores}개 전체 대비 · 코어 1개 기준 {percent}%",
 	"resources.ram.breakdown": "앱 {app} · 에이전트 {agents} · 터미널 {terminals}",
 	"resources.goToTab": "탭으로 이동",
 	"resources.goToTerminal": "터미널로 이동",

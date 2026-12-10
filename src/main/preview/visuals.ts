@@ -17,7 +17,7 @@ import type { PreviewProblem, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import definition from "../../shared/visualize-tool.json";
 import { core } from "../core/process";
-import { type PreviewCheckOutcome, type PreviewImage, type PreviewVerdict, previewHint } from "./preview-check";
+import type { PreviewCheckOutcome, PreviewImage, PreviewVerdict } from "./preview-check";
 
 export const VISUALIZE_TOOL = "gui_visualize";
 
@@ -104,8 +104,11 @@ type VisualizeStep =
 	| { inspect: string }
 	| { choose: string; timeoutMs: number };
 
-/** What main saw where a step asked it to look. */
-type VisualSeen = { page: ReturnType<VisualPages["inspect"]> } | { choice: VisualChoice };
+/** What main saw where a step asked it to look, or what the Preview check found on the page an `open` showed. */
+type VisualSeen =
+	| { page: ReturnType<VisualPages["inspect"]> }
+	| { choice: VisualChoice }
+	| { check: PreviewCheckOutcome };
 
 /** The user's `data-choice` pick, or why there is none. */
 export type VisualChoice = { value: string; text: string } | "none" | "timeout" | "closed" | "agent";
@@ -131,7 +134,7 @@ export interface VisualPages {
 	flag(visualId: string, version: number, problem: PreviewVerdict): void;
 }
 
-export interface VisualizeContext {
+interface VisualizeContext {
 	tabId: string;
 	cwd: string;
 	store: VisualStore;
@@ -149,7 +152,8 @@ export interface VisualizeContext {
 /**
  * Run one `gui_visualize` call: the text the agent reads, and whether it failed. The core checks the arguments, opens
  * and closes visuals and words every answer; main does what needs a window. A step that asks main to look (`inspect`,
- * `choose`) is answered once more with what main saw, and that answer is the agent's text alone.
+ * `choose`) is answered once more with what main saw, and that answer is the agent's text alone; an open the Preview
+ * check found a problem on asks the core once more for that hint, which follows the open's text.
  */
 export async function runVisualizeTool(
 	context: VisualizeContext,
@@ -164,7 +168,9 @@ export async function runVisualizeTool(
 		if (step.reveal) context.reveal(step.reveal);
 		if (step.close) pages.close(step.close);
 		const problem = step.check ? ((await context.check?.(step.check.visual, step.check.version)) ?? null) : null;
-		return { text: problem ? `${step.text}\n${previewHint(problem)}` : step.text, isError: step.isError };
+		// The core words the check's hint too; it goes under the open's text.
+		const hint = problem ? `\n${(await looked({ check: problem })).text}` : "";
+		return { text: step.text + hint, isError: step.isError };
 	} catch (error) {
 		return { text: error instanceof Error ? error.message : String(error), isError: true };
 	}

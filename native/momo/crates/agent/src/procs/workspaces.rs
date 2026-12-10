@@ -133,8 +133,12 @@ pub struct ClosedUse {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceReport {
     pub system_bytes: Option<u64>,
-    /// What the OS can still hand out without paging (`memory::Reading::available_bytes`).
+    /// The machine's memory not in use: its total less what its own monitor counts in use (`memory::in_use`), and
+    /// never more than the total less what Momo holds, so Momo's share is never larger than the machine's use.
     pub available_bytes: Option<u64>,
+    /// The machine's logical processors: a process's `cpu_percent` is of one of them, the machine's whole is this many
+    /// hundred percent.
+    pub cpu_cores: Option<u32>,
     pub ptys: Vec<PtyUse>,
     pub terminal_bytes: u64,
     pub agent_bytes: u64,
@@ -473,6 +477,7 @@ fn attribute(
         ptys,
         system_bytes: None,
         available_bytes: None,
+        cpu_cores: None,
         terminal_bytes,
         agent_bytes: report.total_session_bytes + report.total_orphan_bytes,
         sampled_at_ms,
@@ -881,11 +886,26 @@ async fn footprints(
         .await
         .ok()
         .flatten();
-    report.system_bytes = reading.as_ref().map(|r| r.total_bytes);
-    report.available_bytes = reading.map(|r| r.available_bytes);
+    if let Some(reading) = reading {
+        report.system_bytes = Some(reading.total_bytes);
+        report.available_bytes = Some(not_in_use(&reading, report.total_bytes));
+    }
+    report.cpu_cores = std::thread::available_parallelism()
+        .ok()
+        .and_then(|cores| u32::try_from(cores.get()).ok());
     let mut report = with_history(report);
     report.ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
+}
+
+/// The memory of `reading`'s machine not in use. Momo's processes count by their footprint, which on macOS holds
+/// their compressed and swapped pages at full size, and on Windows and Linux by resident bytes, shared pages once
+/// per process; either may add up to more than the machine counts in use. In use is never less than Momo's.
+fn not_in_use(reading: &crate::memory::Reading, momo_bytes: u64) -> u64 {
+    let used = crate::memory::in_use(reading)
+        .max(momo_bytes)
+        .min(reading.total_bytes);
+    reading.total_bytes - used
 }
 
 // Test processes belong to their fixture, including when the test runner itself is a tagged Momo worker.
@@ -1007,6 +1027,19 @@ mod tests {
             repo: Some(repo.into()),
             repo_name: Some("repo".into()),
         }
+    }
+
+    /// Momo never holds more than the machine has in use: the issue #261 popover read `4.3/16 GB` beside `Momo 7.3 GB`.
+    #[test]
+    fn momo_is_never_more_than_the_machine_uses() {
+        let reading = crate::memory::Reading {
+            total_bytes: 16 << 30,
+            available_bytes: 8 << 30,
+            pressure: crate::memory::Pressure::Normal,
+            machine: crate::memory::Machine::default(),
+        };
+        assert_eq!(not_in_use(&reading, 15 << 30), 1 << 30);
+        assert_eq!(not_in_use(&reading, 20 << 30), 0);
     }
 
     #[test]
