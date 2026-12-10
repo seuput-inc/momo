@@ -142,13 +142,15 @@ export function RunChip() {
 			<Popover
 				anchorRef={triggerRef}
 				ariaLabel={title}
-				className="max-h-[min(40rem,var(--sc-popover-room,calc(100dvh-6rem)))] w-[min(22.5rem,calc(100vw-1rem))] overflow-y-auto"
+				// No title row: the dialog is named by `ariaLabel`, the chip that opened it already says "Run settings", and the
+				// Mode section's own label is the first line. On a phone the drag handle is the sheet's whole head, so the
+				// surface's top padding under it drops to 2 px (#259: the header took a row and a half of the sheet).
+				className="max-h-[min(40rem,var(--sc-popover-room,calc(100dvh-6rem)))] w-[min(22.5rem,calc(100vw-1rem))] overflow-y-auto in-[.omp-action-sheet]:pt-0.5"
 				onClose={close}
 				open={open}
 				placement="top-start"
 			>
 				<div className="flex flex-col gap-3 break-keep" ref={body}>
-					<h2 className="text-sc-sm font-semibold text-(--sc-text)">{title}</h2>
 					<ModesSection
 						active={modes.active}
 						onClose={close}

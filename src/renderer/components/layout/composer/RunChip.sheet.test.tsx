@@ -138,6 +138,16 @@ describe("the Run sheet is one line per row", () => {
 		expect(sheet.querySelectorAll("[data-setting-info]").length).toBeGreaterThanOrEqual(11);
 	});
 
+	it("has no title row: the Mode section is the first line, the dialog named by its label (#259)", async () => {
+		const sheet = await openSheet({ openAdvanced: false });
+		expect(sheet.getAttribute("aria-label")).toBe(translate("input.runSettings.title"));
+		const title = translate("input.runSettings.title");
+		const headings = Array.from(sheet.querySelectorAll("h1, h2, h3, [role=heading]"));
+		expect(headings.filter(heading => heading.textContent?.trim() === title)).toEqual([]);
+		const body = sheet.querySelector("[data-composer-modes-section]")?.parentElement;
+		expect(body?.firstElementChild?.hasAttribute("data-composer-modes-section")).toBe(true);
+	});
+
 	it("lays the switches out as icon tiles, two to a row, each with its (i) glyph", async () => {
 		const sheet = await openSheet();
 		const grids = Array.from(sheet.querySelectorAll("[data-switch-grid]"));
