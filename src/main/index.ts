@@ -1229,7 +1229,7 @@ const appStartup = app.whenReady().then(async () => {
 		sessionFree: async sessionPath => {
 			const started = Date.now();
 			const outcome = await whenSessionFree(sessionPath, {
-				owned: path => sessionIndex.ownedElsewhere(path),
+				poll: (path, started) => sessionIndex.pollOwner(path, started),
 				// Fail-open: a stock helper that does not answer must not hold every start for a minute, so the start goes
 				// on; the line says a second owner was not ruled out.
 				unknown: error =>
