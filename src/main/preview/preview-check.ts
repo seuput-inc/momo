@@ -92,31 +92,6 @@ export async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<
 	}
 }
 
-/** The part of Electron's `NativeImage` the picture for the judge needs. */
-export interface CapturedImage {
-	isEmpty(): boolean;
-	getSize(): { width: number; height: number };
-	resize(options: { width: number; height: number; quality: "good" }): CapturedImage;
-	toPNG(): Buffer;
-}
-
-/** The capture as a PNG whose longer side is at most `PREVIEW_CHECK_IMAGE_MAX`; null for an empty capture. */
-export function judgeImage(image: CapturedImage): PreviewImage | null {
-	// A page that is not painted (hidden, zero-sized) captures as nothing; that is no evidence of a blank page.
-	if (image.isEmpty()) return null;
-	const { width, height } = image.getSize();
-	const longer = Math.max(width, height);
-	const fitted =
-		longer > PREVIEW_CHECK_IMAGE_MAX
-			? image.resize({
-					width: Math.max(1, Math.round((width * PREVIEW_CHECK_IMAGE_MAX) / longer)),
-					height: Math.max(1, Math.round((height * PREVIEW_CHECK_IMAGE_MAX) / longer)),
-					quality: "good",
-				})
-			: image;
-	return { data: fitted.toPNG().toString("base64"), mimeType: "image/png" };
-}
-
 /**
  * What the judge saw on the page of `version` of `visualId`, within `PREVIEW_CHECK_TOTAL_MS`; on a problem the page
  * also gets its notice. Never rejects and never takes longer. `null`: no check was made (switch off, no native judge,
@@ -127,33 +102,35 @@ export async function checkVisualPage(
 	deps: PreviewCheckDeps,
 	visualId: string,
 	version: number,
+	mayCapture = true,
 ): Promise<PreviewCheckOutcome | null> {
 	if (!deps.enabled()) return null;
 	const started = Date.now();
-	let asked = false;
-	// After the deadline nothing more happens: the tool has replied, so no model call and no notice.
+	const remaining = () => PREVIEW_CHECK_TOTAL_MS - (Date.now() - started);
+	let available = false;
 	let open = true;
-	const decide = async (): Promise<{ outcome: PreviewCheckOutcome | null }> => {
-		try {
-			const available = await withDeadline(deps.available(PREVIEW_CHECK_PROBE_MS), PREVIEW_CHECK_PROBE_MS);
-			if (available !== true) return { outcome: null };
-			asked = true;
-			const captureMs = PREVIEW_CHECK_TOTAL_MS - PREVIEW_CHECK_JUDGE_MS - (Date.now() - started);
-			const appearMs = deps.inFront() ? captureMs : PREVIEW_CHECK_BEHIND_MS;
-			const image = await deps.capture(visualId, version, captureMs, appearMs);
-			if (!image || !open) return { outcome: "unchecked" };
-			const result = await deps.judge(image, Math.max(0, PREVIEW_CHECK_TOTAL_MS - (Date.now() - started)));
-			if (!result?.judged) return { outcome: "unchecked" };
-			if (!result.problem || !open) return { outcome: null };
-			deps.flag(visualId, version, result.problem);
-			return { outcome: result.problem };
-		} catch {
-			return { outcome: asked ? "unchecked" : null };
-		}
-	};
 	try {
-		const decided = await withDeadline(decide(), PREVIEW_CHECK_TOTAL_MS);
-		return decided ? decided.outcome : asked ? "unchecked" : null;
+		available = (await withDeadline(deps.available(PREVIEW_CHECK_PROBE_MS), PREVIEW_CHECK_PROBE_MS)) === true;
+		if (!available) return null;
+		// The core identifies URL visuals when they open. Their web session can never be captured.
+		if (!mayCapture) return "unchecked";
+		const captureMs = remaining() - PREVIEW_CHECK_JUDGE_MS;
+		const decide = async () => {
+			const image = await deps.capture(
+				visualId,
+				version,
+				captureMs,
+				deps.inFront() ? captureMs : PREVIEW_CHECK_BEHIND_MS,
+			);
+			if (!image || !open || remaining() <= 0) return null;
+			return deps.judge(image, remaining());
+		};
+		const result = await withDeadline(decide(), Math.max(0, remaining()));
+		if (!result?.judged || remaining() <= 0) return "unchecked";
+		if (result.problem) deps.flag(visualId, version, result.problem);
+		return result.problem;
+	} catch {
+		return available ? "unchecked" : null;
 	} finally {
 		open = false;
 	}
@@ -169,9 +146,9 @@ export function createTabCheck(options: {
 	inFront: () => boolean;
 	pages: Pick<VisualPages, "capture" | "flag">;
 	rpc: Pick<RpcClient, "command"> | null;
-}): (visualId: string, version: number) => Promise<PreviewCheckOutcome | null> {
+}): (visualId: string, version: number, mayCapture?: boolean) => Promise<PreviewCheckOutcome | null> {
 	const { enabled, inFront, pages, rpc } = options;
-	return (visualId, version) =>
+	return (visualId, version, mayCapture) =>
 		checkVisualPage(
 			{
 				enabled,
@@ -195,5 +172,6 @@ export function createTabCheck(options: {
 			},
 			visualId,
 			version,
+			mayCapture,
 		);
 }
