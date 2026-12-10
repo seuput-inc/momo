@@ -7,8 +7,8 @@
 //!   call) is read again before the call, unless a change of the core's own is still on its way to disk.
 //! - **Writes leave the caller's thread.** A change marks the file and hands it to one writer thread, which writes
 //!   the newest whole content (`JSON.stringify(store, undefined, "\t")`, conf's format) through
-//!   `disk::saves::write_kept`: a full disk or quota keeps the content and tries again, and main hears
-//!   `store.saveFailed`/`store.saved` (`core-saves.ts`). A rename Windows holds back never holds main's thread or the
+//!   `disk::saves::write_kept`: a full disk or quota keeps the content and tries again, and the file is held
+//!   in the disk-full list (`base/src/disk/full.rs`). A rename Windows holds back never holds main's thread or the
 //!   hub's. Another failure is logged; the next change writes the whole content again.
 //! - **Exit.** `flush` waits for the writer before the core exits, so a change main made before it closed the core's
 //!   stdin is on disk.
