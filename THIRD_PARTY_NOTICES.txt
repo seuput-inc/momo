@@ -9,7 +9,6 @@ edit it by hand.
 
 The desktop shell uses Tauri 2 and the operating system's WebView. The TypeScript main runs on Node.js;
 its complete license file, with those of the libraries it bundles, ships as node/LICENSE beside this file.
-The historical CEF dependency list remains in section 5 for migration builds, not as a bundled Tauri engine.
 
 321 npm components, in 135 license texts.
 
@@ -6305,59 +6304,11 @@ statically link the Rust crates listed in section 4, each under its own license.
 
 ------------------------------------------------------------------------------
 
-Chromium Embedded Framework 156.0.26 (https://bitbucket.org/chromiumembedded/cef) and Chromium 156.0.8078.88
-The app's browser engine: the release archive `native/momo/crates/shell/cef-pin.json` pins (libcef and its
-runtime files, unmodified) ships beside the app's executable on Windows (libcef.dll, chrome_elf.dll and the
-rest) and as Chromium Embedded Framework.framework on macOS. CEF is licensed under the BSD 3-Clause License
-(full text below, in LICENSES/CEF-LICENSE.txt and shipped as LICENSE.cef.txt). Chromium and the libraries it
-bundles are under their own licenses, listed in LICENSES.chromium.html (CEF's CREDITS.html), which ships
-beside this file.
-
-// Copyright (c) 2008-2020 Marshall A. Greenblatt. Portions Copyright (c)
-// 2006-2009 Google Inc. All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are
-// met:
-//
-//    * Redistributions of source code must retain the above copyright
-// notice, this list of conditions and the following disclaimer.
-//    * Redistributions in binary form must reproduce the above
-// copyright notice, this list of conditions and the following disclaimer
-// in the documentation and/or other materials provided with the
-// distribution.
-//    * Neither the name of Google Inc. nor the name Chromium Embedded
-// Framework nor the names of its contributors may be used to endorse
-// or promote products derived from this software without specific prior
-// written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-------------------------------------------------------------------------------
-
 Node.js 26.13.1 (https://nodejs.org)
 The unmodified release binary (scripts/node-runtime-pin.json: nodejs.org's archive, checked against its
 published SHA-256) ships as node/node (node/node.exe on Windows) and runs the app's TypeScript main. Node.js is
 under the MIT License, with the licenses of the libraries it bundles (V8, OpenSSL, ICU, zlib, undici and
 others); Node's complete LICENSE file ships beside the binary as node/LICENSE.
-
-------------------------------------------------------------------------------
-
-Momo's CEF shell (native/momo/crates/shell)
-Momo's own Rust source is built into the shell that ships as the app's executable (Momo.exe,
-Momo.app/Contents/MacOS/Momo and the helper apps copied from it). It is Momo's, under the Apache
-License, Version 2.0 (LICENSE), and statically links the Rust crates listed in section 5, each under its own
-license.
 
 ------------------------------------------------------------------------------
 
@@ -32956,18 +32907,17 @@ authors as stated in the repository listed above.
 - yaml-edit 0.3.6 (Apache-2.0) https://github.com/jelmer/yaml-edit
 
 ==============================================================================
-5. Rust crates linked into Momo's CEF shell (native/momo/crates/shell)
+5. Rust crates linked into Momo's shell library and launcher (native/momo/crates/shell)
 ==============================================================================
 
-Momo's CEF shell: statically linked Rust crates
+Momo's shell library and launcher: statically linked Rust crates
 
 Cargo.lock SHA-256: 4d635f73e60f66cf01cd1eadcb7c1b9b009ed4569bd736c1ff495707a8d08160
 
-The shell Momo builds from its own Rust source in native/momo/crates/shell (Momo.exe / the app's
-executable and its helper processes) links the crates below, among them the `cef` binding to the Chromium
-Embedded Framework (libcef itself ships unmodified beside it; its notices are LICENSES.chromium.html and
-LICENSE.cef.txt). Set: normal dependencies of every workspace crate for aarch64-apple-darwin and
-x86_64-pc-windows-msvc, per native/momo/crates/shell/Cargo.lock; build-only and proc-macro crates are not
+The library (`shell_core`) and the macOS rollback launcher (`momo-launcher`) Momo builds from its own Rust
+source in native/momo/crates/shell link the crates below; the Tauri shell links the library too.
+No CEF or Chromium is part of them. Set: normal dependencies of every workspace crate for aarch64-apple-darwin
+and x86_64-pc-windows-msvc, per native/momo/crates/shell/Cargo.lock; build-only and proc-macro crates are not
 linked. The workspace's own crates are Momo's, under the Apache License, Version 2.0 (LICENSE). Generated by
 scripts/gen-crate-notices.ts; do not edit by hand.
 
