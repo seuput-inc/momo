@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -5,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexPickerSequence, hasCodexProbe } from "../../../main/test-codex-picker";
 import type { AvailableModelsResult, ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
 import { REMOTE_STATE } from "../../dev-harness/fixture-settings";
+import { PHONE_QUERY } from "../../hooks/shell-queries";
+import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { formatClock } from "../../lib/format";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
@@ -829,5 +832,64 @@ describe("ModelPicker OpenRouter group", () => {
 		useModelStore.setState({ chosenModel: routerModels[2], model: routerModels[2] });
 		await mount(MODELS);
 		expect(groupNames()).not.toContain(translate("modelPicker.current"));
+	});
+});
+
+describe("ModelPicker on a phone", () => {
+	function phone() {
+		document.documentElement.dataset.platform = "web";
+		Reflect.set(window, "matchMedia", (query: string) => ({
+			matches: query === PHONE_QUERY,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		}));
+		// A sheet takes the phone's back gesture (lib/back-layer.ts).
+		Reflect.set(window, "history", {
+			state: null,
+			pushState: () => {},
+			replaceState: () => {},
+			back: () => window.dispatchEvent(new Event("popstate")),
+		});
+		resetShellModeForTests();
+	}
+	afterEach(() => {
+		delete document.documentElement.dataset.platform;
+		Reflect.deleteProperty(window, "matchMedia");
+		resetShellModeForTests();
+	});
+
+	it("ends the search row in a close button that closes the sheet", async () => {
+		phone();
+		await mount();
+		expect(document.querySelector('[role="dialog"]')?.getAttribute("data-presentation")).toBe("sheet");
+		const close = document.querySelector("[data-model-picker-close]");
+		if (!(close instanceof HTMLElement)) throw new Error("Missing the sheet's close button");
+		expect(close.getAttribute("aria-label")).toBe(translate("common.close"));
+		expect(close.previousElementSibling?.hasAttribute("data-model-refresh")).toBe(true);
+		await act(async () => close.click());
+		expect(useUiStore.getState().modelPickerOpen).toBe(false);
+	});
+
+	it("has no close button in a desktop window, where the picker is a popover on the composer", async () => {
+		await mount();
+		expect(document.querySelector("[data-model-option]")).not.toBeNull();
+		expect(document.querySelector("[data-model-picker-close]")).toBeNull();
+	});
+
+	it("is a sheet as tall as its rows, capped under the full screen", async () => {
+		phone();
+		await mount();
+		expect(document.querySelector('[role="dialog"]')?.classList.contains("omp-dialog-size-picker-compact")).toBe(
+			true,
+		);
+		const css = readFileSync(new URL("../../styles/sheets.css", import.meta.url), "utf8");
+		const fullHeight = /html\[data-shell="phone"\] \.omp-dialog-panel--sheet:is\(([^)]*)\) \{\s*height:/.exec(css);
+		expect(fullHeight?.[1]).toContain(".omp-dialog-size-picker,");
+		expect(fullHeight?.[1]).not.toContain("picker-compact");
+		expect(
+			/\.omp-dialog-panel--sheet\.omp-dialog-size-picker-compact \{\s*max-height: min\(72dvh, calc\(100dvh - var\(--kb-inset\)/.exec(
+				css,
+			),
+		).not.toBeNull();
 	});
 });

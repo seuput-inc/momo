@@ -35,6 +35,7 @@ export function ProviderModelList(p: {
 	disabled?: boolean;
 	selectOption: (option: CoordinatorOption) => Promise<boolean>;
 	actions?: ReactNode;
+	onClose?: () => void;
 	notice?: ReactNode;
 	emptyState?: ReactNode;
 	footer?: ReactNode;
@@ -202,8 +203,8 @@ export function ProviderModelList(p: {
 	const retiredSelection = currentSelection && selectedAccount?.modelsSource === "live" && !currentModel;
 
 	return (
-		<div className="flex h-full min-h-0 flex-col" data-provider-model-picker>
-			<ModelSearchBar actions={p.actions} nav={nav} onQueryChange={setQuery} query={query} />
+		<div className="flex h-full min-h-0 flex-1 flex-col" data-provider-model-picker>
+			<ModelSearchBar actions={p.actions} nav={nav} onClose={p.onClose} onQueryChange={setQuery} query={query} />
 			{showTabs && activeTab && (
 				<Tabs
 					activeId={searching ? "" : activeTab}
