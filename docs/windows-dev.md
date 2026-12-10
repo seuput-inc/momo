@@ -36,7 +36,7 @@ Both entries should show `SymbolicLink` and point to the corresponding directori
 
 | Script | Windows behaviour |
 |---|---|
-| `bun run gate`, `bun run check:changed` | Lock root is `%TEMP%\momo-locks`, log `%TEMP%\momo-build.log`. Commands run through cmd.exe where needed (so `bunx`/`npx` shims start) with arguments quoted by `spawnArgs` (`src/main/spawn.ts`); interrupting kills the tree with `taskkill /T /F`. |
+| `bun run gate`, `bun run check:changed` | Lock root is `%TEMP%\momo-locks`, log `%TEMP%\momo-build.log`. Commands run through cmd.exe where needed (so `bunx`/`npx` shims start) with arguments quoted as the core's launch rules quote them (`resolveLaunch`, `scripts/build-lock.ts`); interrupting kills the tree with `taskkill /T /F`. |
 | `bun run build` | The `.cache/out-snapshots/out-<hash>/` snapshot is a plain copy (no APFS clone), about 17 MB per build; old ones are deleted 30 min after last use. |
 | `bun run gen:icons` | Skips `icon.icns` and `dmg-background.tiff` (`iconutil`/`tiffutil` are macOS only). Commit only the files it changed. |
 | `bun run package:win` | Builds the NSIS setup locally. `package:mac` cannot run. |
