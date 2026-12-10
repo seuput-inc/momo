@@ -524,7 +524,7 @@ src/main/update-log-core.test.ts	tooling	-	Vitest suite: scrubUpdateText.
 src/main/update-lookup.test.ts	tooling	-	Vitest suite: the release lookup through the core.
 src/main/update-redaction.ts	mixed	1	Shared app-update and PR diagnostics adapter: removes explicit tokens and signed URLs before the common diagnostics redactor, truncating at 300 UTF-16 code units.
 src/main/update-release.test.ts	tooling	-	Vitest suite: update metadata comment.
-src/main/update-release.ts	mixed	4	U1/U4: typed clients for core release validation, HTTP, resume and SHA-512. The host supplies the running OS, proxy and localized release failures to appUpdate.
+src/main/update-release.ts	mixed	4	U1/U4: typed clients for core release validation, HTTP and verified downloads. The core locks and prepares the Windows setup cache for the full transfer. The host supplies the running OS, proxy and localized release failures to appUpdate.
 src/main/updater-check.test.ts	tooling	-	Vitest suite: Check for Updates while the background check runs.
 src/main/updater-held-quit.test.ts	tooling	-	Vitest suite: a quit with a staged version that failed to start before.
 src/main/updater-install.test.ts	tooling	-	Vitest suite: Restart & install with background work running.
@@ -563,8 +563,7 @@ src/main/cli-tools.ts	native-client	-	The core owns provider CLI install, update
 src/main/native-session-delete.test.ts	tooling	-	Vitest suite: native journal delete ownership, root containment and refusals.
 src/main/native-session-delete.ts	mixed	3	sessions.deleteNativeJournal verifies the owner and removes the primary and previousPendingId journals in catalog.rs and JournalStore. Main compares live holder snapshots synchronously before closing tabs.
 src/main/stock-helper-folder.test.ts	tooling	-	Vitest suite: stock helper folder reads for a tab on another backend.
-src/main/update-installer-cache.test.ts	tooling	-	Vitest suite: setup cache cleanup, live holder lock and link refusals.
-src/main/update-installer-cache.ts	port	4	Windows setup cache operations and bounded retries use a cross-process lock shared by installed profiles. The appUpdate download adapter holds the lock until verification finishes.
+src/main/update-installer-cache.test.ts	tooling	-	Vitest parity against the real appUpdate startup pass and verified Windows download.
 src/main/builtin-packs.test.ts	tooling	-	Exercises all five launch roots through the real core, including managed updates, bundled commit changes and linked folders.
 src/main/rpc-client.test.ts	tooling	-	Vitest suite: a cancellable GUI-side handler called off when its caller's signal aborts, a settled one left alone.
 src/main/gui-tools.ts	mixed	3	The GUI tool definitions (gui_terminal_read, gui_visualize) main hands omp through set_host_tools and the core through agentControl.open guiTools for non-OMP tabs. Move the list with the terminal and visuals tools that answer them; the core already lists and routes them for non-OMP backends.
