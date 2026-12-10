@@ -7,14 +7,21 @@ import { Collapse } from "../../common";
 // Drawn only while a take runs or after one failed: off the phone's first screen, loaded at the first idle moment
 // so the first take draws its bar at once (scripts/check-main-bundle.ts).
 const loadOverlay = () => import("./DictationOverlay");
-const DictationOverlay = idleChunk(
+const overlay = idleChunk(
 	() => loadOverlay().then(module => module.DictationOverlay),
 	() => null,
-).Component;
-const DictationFailureNotice = idleChunk(
+);
+const failureNotice = idleChunk(
 	() => loadOverlay().then(module => module.DictationFailureNotice),
 	() => null,
-).Component;
+);
+const DictationOverlay = overlay.Component;
+const DictationFailureNotice = failureNotice.Component;
+
+/** Loads the bar and the failure notice now, as the first idle moment would: the state a take normally starts in. */
+export function preloadDictationViews(): Promise<unknown> {
+	return Promise.all([overlay.preload(), failureNotice.preload()]);
+}
 
 export function ComposerUnderField({
 	dictation,
