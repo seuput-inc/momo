@@ -95,10 +95,6 @@ bun run dev
 - [오토파일럿](docs/autopilot.ko.md) · [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
 - 아키텍처 및 설계: [AGENTS.md](AGENTS.md) · [작업 보드 설계](docs/work-board-design.md) · [작업 카드 설계](docs/work-card-design.md) · [CHANGELOG.md](CHANGELOG.md)
 
-## 코드 서명
-
-Free code signing provided by SignPath.io, certificate by SignPath Foundation. Windows 릴리스는 이 저장소의 릴리스 워크플로에서만 빌드·서명됩니다. 서명 승인자, 서명 대상, 개인정보 정책은 [코드 서명 정책](CODE_SIGNING_POLICY.md)을 참고하세요.
-
 ## 기여 · 보안 · 라이선스
 
 [기여하기](CONTRIBUTING.md) · [보안](SECURITY.md) · [Apache License 2.0](LICENSE) · [고지(NOTICE)](NOTICE) · [서드파티 고지](THIRD_PARTY_NOTICES.txt) · [`momobot` MIT 라이선스](LICENSES/MIT-momobot.txt)
