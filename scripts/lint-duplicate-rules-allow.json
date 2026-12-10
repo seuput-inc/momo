@@ -25,14 +25,6 @@
 		"reason": "Known duplicate: momo_schedule's daily_at check in agent-control/tools.ts restates src/shared/schedules.ts TIME; merge by importing it."
 	},
 	{
-		"rule": "/^[a-z0-9][a-z0-9-]{0,40}$/",
-		"files": [
-			"src/main/local/git/parse.ts",
-			"src/renderer/components/dialogs/WorktreeDialog.tsx"
-		],
-		"reason": "Known duplicate: the worktree slug rule main/local/git/parse.ts WORKTREE_NAME_PATTERN enforces, restated by WorktreeDialog.tsx (the renderer cannot import main); merge into src/shared/worktree-branch.ts."
-	},
-	{
 		"rule": "/key|token|secret|password/i",
 		"files": [
 			"src/renderer/components/panels/inventory/plugin-settings.ts",
