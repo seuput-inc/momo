@@ -218,12 +218,27 @@ pub fn register(registry: &mut Registry) {
     });
     handle!(registry, "remote.ipcPort", |call| async move {
         let IpcPortParams { port } = call.params()?;
-        let opened = Port::open(&call.events, port, Value::Null)?;
-        if let Some(prev) = IPC_PORT.relock().replace(opened) {
-            prev.close();
-        }
+        bind_ipc_port(&call.events, port)?;
         Reply::json(&Value::Null)
     });
+}
+
+/// `remote.ipcPort {port}`: main binds again on every `ready` of the core, so the port it already holds here stays
+/// (and so do its asks); another id, or the same id after main lost track of it, takes the slot.
+fn bind_ipc_port(events: &Events, port: u64) -> Result<(), Fault> {
+    if IPC_PORT
+        .relock()
+        .as_ref()
+        .is_some_and(|open| open.id() == port && open.serves(events))
+    {
+        return Ok(());
+    }
+    let opened = Port::open(events, port, Value::Null)?;
+    let prev = IPC_PORT.relock().replace(opened);
+    if let Some(prev) = prev {
+        prev.close();
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -677,6 +692,47 @@ mod ipc_tests {
         assert_eq!(parsed["data"]["args"]["arg"], true);
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
         assert_eq!(watch.await.unwrap().unwrap(), Some(json!([])));
+
+        if let Some(prev) = IPC_PORT.lock().unwrap().take() {
+            prev.close();
+        }
+    }
+
+    /// #254: main binds `remote.ipcPort` again with the same id (every `ready`, or after it lost track of the first
+    /// bind): that never fails with "port N is already open", keeps the live port and its asks, and a stale port of the
+    /// id (its connection gone) gives way.
+    #[tokio::test]
+    async fn binding_the_same_port_again_never_fails_and_keeps_what_waits() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        if let Some(prev) = IPC_PORT.lock().unwrap().take() {
+            prev.close();
+        }
+        let (events, _tx, mut frames) = Events::capture();
+        bind_ipc_port(&events, 91_254).unwrap();
+        let first = IPC_PORT.lock().unwrap().clone().unwrap();
+        let get_state = tokio::spawn(ipc_get_state(ctx(Some(1)), vec![]));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+
+        bind_ipc_port(&events, 91_254).unwrap();
+        let kept = IPC_PORT.lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&first, &kept));
+        assert!(!first.is_closed());
+        apply_answer(
+            &first,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"ok":1}"#),
+        );
+        assert_eq!(get_state.await.unwrap().unwrap(), Some(json!({"ok": 1})));
+
+        // The old connection ended without closing it: the next main's bind of the same number takes its place.
+        drop(_tx);
+        let (next, _next_tx, _next_frames) = Events::capture();
+        bind_ipc_port(&next, 91_254).unwrap();
+        let replaced = IPC_PORT.lock().unwrap().clone().unwrap();
+        assert!(!Arc::ptr_eq(&first, &replaced));
+        assert!(first.is_closed());
+        assert!(!replaced.is_closed());
 
         if let Some(prev) = IPC_PORT.lock().unwrap().take() {
             prev.close();

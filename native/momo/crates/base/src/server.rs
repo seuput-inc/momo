@@ -173,6 +173,14 @@ impl Events {
         )
     }
 
+    /// Whether this and `other` send to the same live output (one connection).
+    pub fn same_output(&self, other: &Events) -> bool {
+        match (self.frames.upgrade(), other.frames.upgrade()) {
+            (Some(mine), Some(theirs)) => mine.same_channel(&theirs),
+            _ => false,
+        }
+    }
+
     /// Whether this sends to a live output that is not `other`'s: what one `serve` left running is none of another's.
     pub fn reaches_another(&self, other: &Events) -> bool {
         match (self.frames.upgrade(), other.frames.upgrade()) {
