@@ -18,6 +18,7 @@ pub mod naming;
 pub mod notices;
 mod order;
 pub mod routes;
+mod schedules;
 pub mod section_order;
 pub mod tab;
 pub mod tabs;

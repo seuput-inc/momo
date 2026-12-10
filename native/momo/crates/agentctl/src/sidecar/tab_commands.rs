@@ -1,12 +1,15 @@
 //! What main's GUI-side commands for a tab (`src/main/local/`) decide before they send anything: whether a slash
 //! command is one of the spawn's stock builtins (`slash.ts`), whether a prompt was a person's own and joins the running
 //! turn (`prompt-origin.ts`), and how a `set_goal` reads and a stock goal result shows (`modes.ts`). Pure: main keeps
-//! the spawn's bridge, the sends and their order (§1.3c), and asks these with what it read.
+//! the spawn's bridge, the sends and their order (§1.3c), and asks these with what it read. Main's own door into the
+//! bridge's desktop slot module (`desktop_slot_bridge`, `desktop-slot.ts`) asks which methods pass it.
 //!
 //! Methods: `tabCommands.slash {line, commands, version}` → `{message}`, refusing `unsupported` when the spawn's
 //! `get_available_commands` lists no such builtin; `tabCommands.typedNote {command, running}` → `{text, steer}` or
 //! null; `tabCommands.goalPlan {command}` → what a `set_goal` asks; `tabCommands.goalState {result}` →
-//! `{state, timed}`, the GUI's flat goal state and whether the bridge's time limit belongs on it.
+//! `{state, timed}`, the GUI's flat goal state and whether the bridge's time limit belongs on it;
+//! `tabCommands.desktopSlotBridge {method}` → `{method}`, refusing `invalid_method` for anything but the slot's grant
+//! and revoke (`resources/gui-bridge/desktop-slot.ts`), before the bridge is contacted.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -32,6 +35,42 @@ pub(super) fn register(registry: &mut Registry) {
         let params: ResultParams = call.params()?;
         Reply::json(&goal_state(&params.result))
     });
+    momo_base::handle!(
+        registry,
+        "tabCommands.desktopSlotBridge",
+        |call| async move {
+            let params: MethodParams = call.params()?;
+            Reply::json(&json!({ "method": desktop_slot_method(params.method.as_ref())? }))
+        }
+    );
+}
+
+#[derive(Deserialize)]
+struct MethodParams {
+    #[serde(default)]
+    method: Option<Value>,
+}
+
+/// The bridge methods main calls on a tab's desktop slot module; a renderer or device never reaches any other.
+const DESKTOP_SLOT_METHODS: [&str; 2] = ["desktop_slot.grant", "desktop_slot.revoke"];
+
+fn desktop_slot_method(method: Option<&Value>) -> Result<&str, Fault> {
+    match method {
+        Some(Value::String(name)) if DESKTOP_SLOT_METHODS.contains(&name.as_str()) => Ok(name),
+        other => {
+            // JS `String(method)`, as the refusal always read.
+            let shown = match other {
+                None => "undefined".to_owned(),
+                Some(Value::String(name)) => name.clone(),
+                Some(Value::Object(_)) => "[object Object]".to_owned(),
+                Some(value) => value.to_string(),
+            };
+            Err(Fault::new(
+                "invalid_method",
+                format!("{shown} is not a desktop slot method."),
+            ))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -200,6 +239,27 @@ fn goal_state(result: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_slot_grant_and_revoke_pass_main_s_desktop_slot_door() {
+        for method in DESKTOP_SLOT_METHODS {
+            assert_eq!(desktop_slot_method(Some(&json!(method))).unwrap(), method);
+        }
+        for (method, shown) in [
+            (Some(json!("modes.autopilot_arm")), "modes.autopilot_arm"),
+            (Some(json!("desktop_slot.grant ")), "desktop_slot.grant "),
+            (Some(json!(7)), "7"),
+            (Some(Value::Null), "null"),
+            (None, "undefined"),
+        ] {
+            let fault = desktop_slot_method(method.as_ref()).unwrap_err();
+            assert_eq!(fault.code, "invalid_method");
+            assert_eq!(
+                fault.message,
+                format!("{shown} is not a desktop slot method.")
+            );
+        }
+    }
 
     fn slash_of(line: &str) -> Result<String, Fault> {
         slash(&SlashParams {

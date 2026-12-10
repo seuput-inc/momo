@@ -6756,26 +6756,11 @@ describe("LocalHostServices host.* calls", () => {
 		});
 		// Made for the device: its runs count against that device's daily model limit here.
 		expect(machine.createSchedule).toHaveBeenCalledWith(draft, "device-x");
-		await expect(
-			services.call(x.peer, "host.schedules.create", { draft: { ...draft, enabled: "yes" } }, x),
-		).rejects.toThrow(/Invalid host.schedules.create/);
-		expect(machine.createSchedule).toHaveBeenCalledTimes(1);
-
-		// Only Settings › Schedules' own actions with a whole draft reach the service.
-		for (const bad of [
-			{},
-			{ request: { action: "wipe" } },
-			{ request: { action: "save", draft: { ...draft, autoApprove: "yes" } } },
-			{ request: { action: "save", draft: { ...draft, frequency: { kind: "cron", spec: "* * * * *" } } } },
-			{ request: { action: "delete" } },
-		]) {
-			await expect(services.call(x.peer, "host.schedules.command", bad, x)).rejects.toThrow(
-				/Invalid host.schedules.command/,
-			);
+		// The native link passes null for a refused wire payload.
+		for (const method of ["host.schedules.command", "host.schedules.create", "host.schedules.log"]) {
+			await expect(services.call(x.peer, method, null, x)).rejects.toThrow(`Invalid ${method} parameters`);
 		}
-		await expect(services.call(x.peer, "host.schedules.log", { runId: 3 }, x)).rejects.toThrow(
-			/Invalid host.schedules.log/,
-		);
+		expect(machine.createSchedule).toHaveBeenCalledTimes(1);
 		expect(machine.schedules).toHaveBeenCalledTimes(3);
 
 		const changed = { ...SCHEDULES_EMPTY, paused: true };

@@ -203,6 +203,9 @@ pub fn register(registry: &mut Registry) {
     registry.add("keepAwake.windowsBattery", |call| {
         Box::pin(battery::query(call))
     });
+    registry.add("keepAwake.macBattery", |call| {
+        Box::pin(battery::mac_query(call))
+    });
     registry.add("keepAwake.lidScheme", |call| {
         Box::pin(powercfg::scheme_call(call))
     });
