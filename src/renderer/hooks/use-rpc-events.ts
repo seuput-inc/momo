@@ -882,6 +882,12 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 			}
 		};
 
+		// The probe also re-asks a read a tab's seeded rows still wait for ("Updating…"), so it runs from the start, not
+		// from the first full-channel `ready`: a window whose tabs were all ready before it subscribed (the boot list,
+		// tab switches, a paired host's light-channel re-attach) never hears one, and a lost read there kept the hint
+		// and the old rows for good (#252). It skips every tab that is not ready, so an idle window sends nothing.
+		startHeartbeat();
+
 		/** Tabs whose `starting` was a paired host's re-attach (`reconnecting`): the page was kept, and the next `ready` catches up. */
 		const reattaching = new Set<string>();
 		const handleStatus = (payload: IpcSidecarStatusPayload, statusTabId: string, boot = false) => {
