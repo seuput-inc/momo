@@ -1,6 +1,6 @@
 /**
- * The disk is full (src/main/disk-full.ts): main pushes the files it could not save, to every window and to the paired
- * phone's page. One warning toast names them, stays until they are saved, is replaced when the list changes and goes
+ * The disk is full (the core's crates/base/src/disk/full.rs): main pushes the files that could not be saved, to every
+ * window and to the paired phone's page. One warning toast names them, stays until they are saved, is replaced when the list changes and goes
  * when it is empty. A window that mounts later asks main for the list once.
  */
 import type { DiskFullState } from "../../shared/ipc-types";

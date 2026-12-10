@@ -57,6 +57,7 @@ import {
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
 import { BOTS_STATE } from "../shared/bots";
+import type { CliToolsState } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
@@ -153,8 +154,7 @@ import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./conso
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
 import { takeHubMinute } from "./core/hub";
 import { CorePort } from "./core/ports";
-import { core, isCoreShutdown, shutdownCore } from "./core/process";
-import { routeCoreSaves } from "./core-saves";
+import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 import { initDeletedSessions } from "./deleted-sessions";
 import type { DesktopSlotHost } from "./desktop-slot-host";
@@ -165,8 +165,6 @@ import { DiskCare, registerDiskCareIpc, volumeFreeBytes } from "./disk/care";
 import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
-import { diskFull } from "./disk-full";
-import { bindDiskFullNotice, describeFiles } from "./disk-full-notice";
 import { DraftPictures } from "./draft-pictures";
 import { EMPTY_APPLY_PLAN } from "./extension-reload";
 import { createGithubAuthService, registerGithubAuthIpc } from "./github-auth/ipc";
@@ -198,7 +196,7 @@ import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
 import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
-import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchProcesses } from "./memory-sampler";
+import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
 import { botStorage } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
@@ -229,7 +227,7 @@ import { KeepAwakePolicy } from "./remote/keep-awake";
 import { readoptHostTabs } from "./remote/readopt";
 import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
-import { writeRuntimeLog } from "./runtime-log";
+import { runtimeLogContext, runtimeLogPath, writeRuntimeLog } from "./runtime-log";
 import { layoutsToSave } from "./saved-layouts";
 import { ScheduleService, scheduleRunLauncher } from "./schedules";
 import type { SecretBox } from "./secret-files";
@@ -240,7 +238,6 @@ import { onSessionDeleted, setSessionDeleteLog } from "./session-mutations";
 import { listTaggedProcesses, SESSION_PROCESSES_FILE, SessionProcesses } from "./session-processes";
 import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./session-scratch";
 import { SessionSummaries, type SummarySource } from "./session-summaries";
-import { SettleWatch } from "./settle-watch";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
 import { findBun } from "./setup/supervisor";
 import {
@@ -259,6 +256,7 @@ import {
 	readPreviousRunEnd,
 	serveSessions,
 	app as shellApp,
+	shellEngine,
 	shellIpc,
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
@@ -293,7 +291,6 @@ import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
-import { shellEngine, systemVersion } from "./system-version";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -321,8 +318,6 @@ import { WebClientWindow } from "./web/web-client-window";
 import { WebHost } from "./web/web-host";
 import { WebTabLayouts } from "./web/web-tab-layouts";
 import { WindowManager } from "./window";
-import { nativeThemeSource } from "./window-chrome";
-import { resolveWindowSpawnTarget } from "./window-spawn-target";
 import {
 	isWorktreeStartCandidate,
 	readLiveLifecycleSettings,
@@ -764,7 +759,7 @@ async function spawnWindow(
 	}
 	const [fallback, work] = await Promise.all([resolveInitialCwd(), defaultWorkspace()]);
 	if (quitApproved()) return null;
-	const target = resolveWindowSpawnTarget(cwd, pendingSessionPath, kind, fallback, work);
+	const target = sidecarPool.windowSpawnTarget({ cwd, sessionPath: pendingSessionPath, kind }, fallback, work);
 	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
 	// used to wait for never ran in a window whose tab list had not named its tab yet.
 	const win = windowManager.createWindow({ cwd: target.cwd, ...(page ? { page } : {}) });
@@ -796,32 +791,24 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	core().leftBehindFile = join(app.getPath("userData"), "left-behind-worktrees.json");
 	core().userDataDir = app.getPath("userData");
+	// The files the core could not save for a full disk (crates/base/src/disk/full.rs): the shell's one notice and the
+	// toast in every window, and the paired phone's page. A core that ends takes its retries with it.
+	const publishFull = (files: readonly string[]) => {
+		publishDiskFull(files);
+		webHost?.router.publishDiskFull(files);
+	};
+	core().on("diskFull.state", data => {
+		const files = (data as { files?: unknown } | null)?.files;
+		if (Array.isArray(files) && files.every(file => typeof file === "string")) publishFull(files);
+	});
+	core().on(CORE_EXITED, () => publishFull([]));
 	// Boot momo-core asynchronously in parallel with launch protection so a slow cold start (e.g., Windows Defender
 	// scanning a freshly updated unsigned binary) completes before the first synchronous hub call (prefsStore) instead
 	// of hitting HUB_WAIT_LIMIT_MS (4 s).
 	const coreReady = core().waitReady();
 	coreReady.catch(() => undefined);
 	const { guard, safeMode, stableAfterMs } = await launch;
-	// A full disk is told once, by one notification that goes when the files are saved; the writers retry on their own.
-	bindDiskFullNotice(diskFull, {
-		show: notice => {
-			const shown = new Notification(notice);
-			shown.show();
-			return { close: () => shown.close() };
-		},
-		text: names => ({
-			title: mainT("diskFull.title"),
-			body: mainT("diskFull.body", undefined, { what: describeFiles(names) }),
-		}),
-	});
-	// The same notice as a toast in every window and on the paired phone's page, closed when the files are saved.
-	diskFull.onChange(files => {
-		publishDiskFull(files);
-		webHost?.router.publishDiskFull(files);
-	});
 	onPairedPagePush(({ connId, channel, payload }) => webHost?.router.deliverToConnection(connId, channel, payload));
-	// The core's stores (web devices, paired computers, schedules, journals) join it.
-	routeCoreSaves(core(), diskFull);
 	await coreReady;
 	// A preference file that no longer parsed was moved aside and put back from its backup (the core's prefs): said once.
 	prefsStore();
@@ -918,8 +905,8 @@ const appStartup = app.whenReady().then(async () => {
 		if (guard) shellApp.stabilizeOnCleanQuit();
 	}
 	windowManager = new WindowManager();
-	// Before any window exists: each one is created under the app's theme, not the OS's (window-chrome.ts).
-	nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+	// Before any window exists: each one is created under the app's theme, not the OS's (crates/agent/src/prefs/theme.rs).
+	nativeTheme.themeSource = prefsStore().themeSource();
 	// The windows' spellchecker follows the system language, not the en-US the trimmed locales leave (system-languages.ts).
 	seedSpellchecker(session.defaultSession, app.getPreferredSystemLanguages(), process.platform);
 
@@ -1339,9 +1326,9 @@ const appStartup = app.whenReady().then(async () => {
 		sessions: () => sessionIndex.listKnown(),
 		pinned: () => sidebarViewOf(prefsStore().get(AGENT_HIDDEN_PREFS_KEY)).pinnedProjects,
 		layout: {
-			read: () => readSidebarPrefs(prefsStore().get(SIDEBAR_PREFS_KEY)),
-			write: change => {
-				const { change: applied, log } = prefsStore().updateSidebar(change, "host");
+			read: sight => prefsStore().sidebarLayout(sight),
+			write: (sight, change) => {
+				const { change: applied, log } = prefsStore().updateSidebarLayout(sight, change);
 				if (log) writeRuntimeLog(log);
 				if (applied) sidebarPrefsChanged();
 			},
@@ -1556,6 +1543,12 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		schedules: () => scheduleService,
 		sidebarProjects: () => sidebarProjects,
+		// A paired computer reads and drives this computer's CLIs (Settings › Updates & about there).
+		cliTools: {
+			state: async () => (await core().call<CliToolsState>("cliTools.state")).result,
+			run: async (action, cli) =>
+				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
+		},
 		// With the omp update this computer holds back, for `momo_app` `omp.bridge_health`.
 		bridgeHealth: () => {
 			const state = tools?.state().omp;
@@ -1607,9 +1600,12 @@ const appStartup = app.whenReady().then(async () => {
 	const prefs = prefsStore();
 	// One runtime-log line per stored-session delete, here or asked by a paired device (session-mutations.ts).
 	setSessionDeleteLog((outcome, details) => writeRuntimeLog({ source: "session-delete", message: outcome, details }));
-	// One runtime-log line per Stop that reaches an omp, naming who asked (turn-stop-log.ts).
+	// One runtime-log line per Stop that reaches an omp; the core decides who asked and writes it (turn-stop-log.ts).
 	setTurnStopLog({
-		write: details => writeRuntimeLog({ source: "turn-stop", message: String(details.by), details }),
+		write: stop =>
+			void core()
+				.call("logs.turnStop", { file: runtimeLogPath(), context: runtimeLogContext(), stop })
+				.catch(() => {}),
 		sessionOf: tab =>
 			sidecarPool.sessionFileOf(tab) ?? hostServices.resumeFacts().find(fact => fact.tabId === tab)?.sessionFile,
 	});
@@ -2212,13 +2208,13 @@ const appStartup = app.whenReady().then(async () => {
 		system: () => ({
 			appVersion: appVersion(),
 			packaged: app.isPackaged,
-			electron: shellEngine(),
+			electron: shellEngine,
 			chrome: process.versions.chrome ?? "?",
 			node: process.versions.node ?? "?",
 			platform: process.platform,
 			arch: process.arch,
 			osRelease: release(),
-			osVersion: systemVersion(),
+			osVersion: process.getSystemVersion(),
 			language: deviceLanguage() ?? null,
 		}),
 		setupState: () => toolsClient.state().setup,
@@ -2474,11 +2470,6 @@ const appStartup = app.whenReady().then(async () => {
 		{
 			// A sign-in that finds gh missing installs it right then through setup's gh item (no back-off).
 			installGh: () => toolsClient.installForConnection("gh"),
-			cancelGhInstall: () => {
-				if (toolsClient.state().setup.items.find(item => item.id === "gh")?.phase === "running") {
-					toolsClient.setupCancel();
-				}
-			},
 		},
 	);
 	registerGithubAuthIpc(githubAuthService);
@@ -2897,10 +2888,6 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	// An ask opening or answered, a title, a step: what the rows show of the session may have changed.
 	sidecarPool.observeTabs(() => hostServices.workChanged());
-	sidecarPool.settleWatch = new SettleWatch({
-		facts: tabId => sidecarPool.settleFacts(tabId),
-		log: details => writeRuntimeLog({ source: "settle-watch", message: "still settling", details }),
-	});
 	sidecarPool.observeTabs(activity => turnWait.activity(activity));
 	setInterval(() => {
 		if (!quitApproved()) turnWait.sweep();
@@ -3161,8 +3148,7 @@ const appStartup = app.whenReady().then(async () => {
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
 			giveBack: async tabId => {
 				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				const servers = tab?.backend?.kind === "provider_cli" && tab.pid !== undefined ? [tab.pid] : [];
-				if (!canGiveBack(tab, await watchProcesses(servers))) return "busy";
+				if (!(await canGiveBack(tab))) return "busy";
 				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
 			},
 			workspaces: () => resourceUsage.workspaces(),
@@ -3196,7 +3182,7 @@ const appStartup = app.whenReady().then(async () => {
 				toolsClient.extPrefChanged();
 			}
 			if (key === "themeName" || key === "theme") {
-				nativeTheme.themeSource = nativeThemeSource(prefsStore().get("themeName"), prefsStore().get("theme"));
+				nativeTheme.themeSource = prefsStore().themeSource();
 			}
 		},
 	});

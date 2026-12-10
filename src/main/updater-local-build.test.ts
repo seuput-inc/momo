@@ -84,7 +84,8 @@ vi.mock("./app-quit", () => ({
 vi.mock("./hang-watchdog", () => ({ markMainStep: () => {} }));
 vi.mock("./i18n", () => ({ mainT: (key: MainTextKey) => MAIN_TEXT[key].en }));
 vi.mock("./runtime-log", () => ({ writeRuntimeLog: () => {} }));
-vi.mock("./system-version", () => ({ systemVersion: () => "15.1.0" }));
+// The shim defines Electron's `process.getSystemVersion()` from the shell's facts (`facts.os.version`); Node has none.
+Object.defineProperty(process, "getSystemVersion", { value: () => "15.1.0", configurable: true });
 vi.mock("./shell-host/shell-calls", async () => {
 	const electron = (await import("electron")) as unknown as { updateHost: unknown };
 	return {
