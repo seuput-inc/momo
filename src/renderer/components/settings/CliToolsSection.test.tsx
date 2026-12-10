@@ -328,7 +328,10 @@ describe("CliToolsSection omp", () => {
 		const row = ompRow() as HTMLElement;
 		expect(row.id).toBe("setting-cli-tools-omp");
 		expect(row.children.length).toBe(1);
-		expect(row.querySelector("[data-backend-mark='omp']")).not.toBeNull();
+		const mark = row.querySelector("[data-backend-mark='omp']");
+		expect(mark?.hasAttribute("data-omp-mark")).toBe(true);
+		expect(mark?.querySelector("svg path")?.getAttribute("d")).toBe("M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z");
+		expect(mark?.querySelectorAll("svg").length).toBe(1);
 		expect(row.textContent).toContain("OMP");
 		expect(byId("cli-tools-version-omp")?.textContent).toBe("v19.2.0");
 		expect(byId("cli-tools-version-omp")?.className).toContain("tabular-nums");
