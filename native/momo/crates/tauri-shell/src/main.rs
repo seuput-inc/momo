@@ -2108,7 +2108,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             .ok_or("no Downloads path")?,
     );
     // The engine is the system WebView's: its own version, never a Chromium one.
-    facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
+    facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"engine":system_info::shell_engine(),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
+    facts["os"] = system_info::os_facts();
     facts["nativeIpc"] = ipc_router::native_facts();
     let system_info = system_info::Fixed::from_facts(&facts, packaged);
     #[cfg(windows)]

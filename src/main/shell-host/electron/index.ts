@@ -38,6 +38,9 @@ bindAgentPaths(hello.facts);
 
 export const appIconPath = hello.facts.appIcon.path;
 
+/** The shell, as the diagnostics name it (`momo-shell 0.1.0`): where `process.versions.electron` used to answer. */
+export const shellEngine = hello.facts.versions.engine;
+
 export function consumeHangReports(): Promise<RuntimeLogReport[]> {
 	return client.call<RuntimeLogReport[]>("app.consumeHangReports").catch((error: unknown) => {
 		console.warn("[hang-watchdog]", error);

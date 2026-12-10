@@ -55,6 +55,8 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 			writable: true,
 		});
 		Object.defineProperty(process.versions, "shell", { value: facts.versions.shell, configurable: true });
+		// Electron's own call, answered from the shell's facts (Node has none).
+		Object.defineProperty(process, "getSystemVersion", { value: () => facts.os.version, configurable: true });
 	}
 
 	const initState: InitState = { schemes: [] };

@@ -1,22 +1,12 @@
 /**
- * Snowflake id generator — stock @oh-my-pi/pi-utils/src/snowflake.ts
- * (Snowflake.Source + Snowflake.next). IDs are minted before omp starts. The GUI may not runtime-import
- * @oh-my-pi/* packages, so the algorithm is copied: 16-char lowercase hex,
- * (timestamp - EPOCH) << 22 | seq, time-ordered and collision-resistant
- * within the process. Used to mint opaque tab ids.
+ * Tab ids: stock pi-utils' snowflake, minted before omp starts. The rule and its process-wide sequence are the core's
+ * (`momo_base::snowflake`, the hub's `snowflake` kind), which also mints the ids of the tabs a layout restore opens.
  */
+import { hub, sharedInstance } from "./core/hub";
 
-const EPOCH = 1420070400000;
-const MAX_SEQ = 0x3fffff;
-const MAX_DT = 2 ** 42 - 1;
+const snowflakes = sharedInstance("snowflake");
 
-/** Process-local sequence, seeded randomly (same scheme as the source util). */
-let seq = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) & MAX_SEQ;
-
-/** Mint the next snowflake id as a 16-char hex string. */
-export function nextSnowflake(timestamp = Date.now()): string {
-	seq = (seq + 1) & MAX_SEQ;
-	// Saturated as stock's `formatParts`: a clock before EPOCH or past ~2154 still yields 16 hex chars.
-	const dt = Math.min(Math.max(timestamp - EPOCH, 0), MAX_DT);
-	return ((BigInt(dt) << 22n) | BigInt(seq)).toString(16).padStart(16, "0");
+/** The next 16-character hex id; `timestamp` (ms) replaces the clock, for the stock parity check. */
+export function nextSnowflake(timestamp?: number): string {
+	return hub().callOnce<string>(snowflakes, "next", timestamp === undefined ? {} : { at: timestamp });
 }
