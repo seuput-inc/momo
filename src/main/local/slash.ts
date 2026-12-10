@@ -5,42 +5,25 @@
  * `prompt` handler and acks with `agentInvoked: false`; its text reply rides
  * `command_output` frames straight to the renderer. A name stock does not know
  * as a builtin would instead reach the model as a user prompt, so every call
- * first checks the name against the spawn's advertised builtins.
+ * first has the core check the name against the spawn's advertised commands
+ * (`tabCommands.slash`, `crates/agentctl/src/sidecar/tab_commands.rs`).
  */
+import { CoreError, core } from "../core/process";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError } from "./types";
 
-interface AvailableCommand {
-	name: string;
-	aliases?: string[];
-	source?: string;
-}
+/** The commands each omp spawn advertises (keyed by its bridge client, which lives exactly as long). */
+const spawnCommands = new WeakMap<BridgeClient, Promise<unknown>>();
 
-/** Builtin names + aliases per omp spawn (keyed by its bridge client, which lives exactly as long). */
-const builtinNames = new WeakMap<BridgeClient, Promise<Set<string>>>();
-
-function loadBuiltinNames(ctx: LocalCommandContext): Promise<Set<string>> {
-	const cached = builtinNames.get(ctx.bridge);
+function loadCommands(ctx: LocalCommandContext): Promise<unknown> {
+	const cached = spawnCommands.get(ctx.bridge);
 	if (cached) return cached;
-	const loading = ctx.send<{ commands?: AvailableCommand[] }>({ type: "get_available_commands" }).then(data => {
-		const names = new Set<string>();
-		for (const command of data?.commands ?? []) {
-			if (command.source !== "builtin") continue;
-			names.add(command.name);
-			for (const alias of command.aliases ?? []) names.add(alias);
-		}
-		return names;
-	});
-	builtinNames.set(ctx.bridge, loading);
+	const loading = ctx
+		.send<{ commands?: unknown }>({ type: "get_available_commands" })
+		.then(data => data?.commands ?? []);
+	spawnCommands.set(ctx.bridge, loading);
 	// A failed lookup must not poison the cache for the rest of the spawn.
-	loading.catch(() => builtinNames.delete(ctx.bridge));
+	loading.catch(() => spawnCommands.delete(ctx.bridge));
 	return loading;
-}
-
-/** `/name args` → `name` (stock's parser also splits on `:`). */
-function slashName(line: string): string {
-	const match = /^\/([^\s:]+)/.exec(line.trim());
-	if (!match) throw new Error(`Not a slash command: ${line}`);
-	return match[1];
 }
 
 /**
@@ -49,10 +32,14 @@ function slashName(line: string): string {
  * has no such builtin.
  */
 export async function runSlashCommand(ctx: LocalCommandContext, line: string): Promise<{ agentInvoked: boolean }> {
-	const name = slashName(line);
-	if (!(await loadBuiltinNames(ctx)).has(name)) {
-		throw new LocalCommandError(`omp ${ctx.omp.version} has no /${name} command`, "unsupported");
-	}
-	const data = await ctx.send<{ agentInvoked?: boolean } | undefined>({ type: "prompt", message: line.trim() });
+	const commands = await loadCommands(ctx);
+	const { result } = await core()
+		.call<{ message: string }>("tabCommands.slash", { line, commands, version: ctx.omp.version })
+		.catch((error: unknown) => {
+			if (error instanceof CoreError && error.code === "unsupported")
+				throw new LocalCommandError(error.message, error.code);
+			throw error;
+		});
+	const data = await ctx.send<{ agentInvoked?: boolean } | undefined>({ type: "prompt", message: result.message });
 	return { agentInvoked: data?.agentInvoked === true };
 }

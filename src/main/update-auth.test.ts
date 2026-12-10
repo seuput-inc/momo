@@ -11,9 +11,10 @@ import type { UpdateTokenSource } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
 import { updateOwner } from "./app-update-test-rig";
 import { createSafeStorage, type KeyFetcher } from "./shell-host/electron/safe-storage";
-import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "./shell-policy-test-rig";
+import { type ShellPolicyFixture, shellPolicyBinary, shellPolicyFixture } from "./shell-policy-test-rig";
 
 const holder = vi.hoisted(() => ({ userData: "", safeStorage: null as unknown, gh: "" }));
+let exe: string;
 let fixture: ShellPolicyFixture;
 
 async function authFileCall<T>(method: string, bytes?: Buffer): Promise<T> {
@@ -53,6 +54,7 @@ let fetches: number;
 function keychain(answer: ReturnType<KeyFetcher>): void {
 	fetches = 0;
 	holder.safeStorage = createSafeStorage(
+		exe,
 		{ kind: "mac-v10-lazy" },
 		{
 			warn: () => undefined,
@@ -89,7 +91,9 @@ async function authModule() {
 	};
 }
 
-beforeAll(prepareShellPolicyFixture, 120_000);
+beforeAll(async () => {
+	exe = await shellPolicyBinary();
+}, 120_000);
 beforeEach(async () => {
 	fixture = await shellPolicyFixture();
 	holder.gh = "";
@@ -203,7 +207,7 @@ describe("a stored update token when the keychain would ask", () => {
 		"distinguishes a %s failure without deleting the token or exposing it in diagnostics",
 		async phase => {
 			const token = "private-diagnostic-fixture-token";
-			const sealed = createSafeStorage(WORKING_KEY).encryptString(token);
+			const sealed = createSafeStorage(exe, WORKING_KEY).encryptString(token);
 			if (phase === "decrypt") sealed.write("v11", 0, "ascii");
 			writeFileSync(tokenFile(), sealed);
 			keychain(phase === "key" ? { unavailable: "reader failed (status=7)" } : WORKING_KEY);

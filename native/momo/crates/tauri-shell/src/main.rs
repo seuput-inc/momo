@@ -40,6 +40,10 @@ mod native_ui;
 mod netmap;
 mod network;
 mod node_host;
+// Share the core's Node-compatible path join and external omp profile without linking the whole core.
+#[allow(dead_code)]
+#[path = "../../base/src/fs/path.rs"]
+mod node_path;
 mod notification_popup;
 mod notify_spec;
 mod notify_triage;
@@ -1974,6 +1978,9 @@ fn main() {
 }
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let argv: Vec<String> = std::env::args().collect();
+    if let Some(code) = shell_core::migrate::safe_storage::cipher_cli(&argv[1..]) {
+        return Ok(code);
+    }
     let relaunched_by = take_relaunch_marker();
     // WebView2's loader reads these for any app: a release host must not open DevTools or another profile on request.
     #[cfg(all(windows, not(feature = "test-automation")))]

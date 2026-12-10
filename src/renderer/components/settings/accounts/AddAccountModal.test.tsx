@@ -1,0 +1,284 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RegisteredAccount } from "../../../../shared/accounts";
+import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
+import { createAccountsStore } from "../../../stores/accounts";
+import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
+import { type SessionTab, useTabsStore } from "../../../stores/tabs";
+import type { ProviderLogin } from "../providers/ProviderLogin";
+import { AddAccountModal } from "./AddAccountModal";
+
+// The sign-in itself (stock's `login` and its prompts) is ProviderLogin's; the dialog only has to start it in the
+// account's session and act on its end.
+const signIn = vi.hoisted(() => ({
+	start: null as unknown as ReturnType<typeof import("vitest").vi.fn<(id: string) => Promise<boolean>>>,
+	connected: null as null | ((id: string) => Promise<void>),
+}));
+vi.mock("../providers/ClaudeConnection", () => ({
+	useProviderConnection: (onConnected: (id: string) => Promise<void>) => {
+		signIn.connected = onConnected;
+		const login: ProviderLogin = {
+			state: {
+				providerId: null,
+				running: false,
+				since: 0,
+				link: null,
+				prompt: null,
+				progress: null,
+				error: null,
+				resumed: false,
+			},
+			busy: false,
+			start: signIn.start,
+			submit: () => {},
+			cancel: () => {},
+		};
+		return { login, claudePanel: null, retryLogin: () => {} };
+	},
+}));
+vi.mock("../providers/ProviderList", async original => ({
+	...(await original<typeof import("../providers/ProviderList")>()),
+	useProviderCatalog: () => ({
+		providers: [],
+		customConfigs: [],
+		options: null,
+		loading: false,
+		error: null,
+		configError: null,
+		refreshPending: false,
+		sidecarReady: true,
+		loginReady: true,
+		load: async () => undefined,
+	}),
+}));
+const runtimeCommand = vi.hoisted(() => ({ fn: null as unknown as ReturnType<typeof import("vitest").vi.fn> }));
+vi.mock("../../../stores/tab-runtime", () => ({
+	ensureTabRuntime: (tabId: string) => ({ tabId, command: runtimeCommand.fn, stores: new Map() }),
+}));
+
+const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis as Record<string, unknown>, {
+	document,
+	window,
+	Event,
+	HTMLElement,
+	Node,
+	Element,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+const initialTabs = useTabsStore.getState();
+let root: Root | null = null;
+
+const ompAccount: RegisteredAccount = {
+	id: "acct_omp_new",
+	kind: "omp",
+	backend: { kind: "omp" },
+	label: "OMP",
+	enabled: true,
+	identity: null,
+	storage: { kind: "omp_profile", isolated: true },
+	customBaseUrl: null,
+	cachedModels: [
+		{
+			id: "claude-sonnet-5-5",
+			name: "Claude Sonnet 5.5",
+			provider: "omp",
+			subProvider: "anthropic",
+			reasoning: true,
+		},
+	],
+	status: { state: "ready" },
+	createdAtMs: 1,
+	updatedAtMs: 1,
+	lastVerifiedAtMs: 1,
+};
+
+function fakeHost() {
+	const accounts = {
+		list: vi.fn(async () => ({ accounts: [ompAccount], revision: 2 })),
+		probeHost: vi.fn(async () => ({ clis: [], ompInstalled: true })),
+		addOmp: vi.fn(async () => ({ ok: true, account: ompAccount, error: null })),
+		remove: vi.fn(async () => ({ ok: true, error: null })),
+	};
+	const tabs = {
+		spawn: vi.fn(async () => ({ tabId: "tab-sign-in" })),
+		setSelection: vi.fn(async (): Promise<{ ok: boolean; error: string | null }> => ({ ok: true, error: null })),
+		close: vi.fn(async () => true),
+	};
+	Reflect.set(window, "omp", { accounts, tabs });
+	return { accounts, tabs, store: createAccountsStore(() => accounts as never) };
+}
+
+async function mount(host: ReturnType<typeof fakeHost>, props: { deviceName?: string } = {}) {
+	const onAdded = vi.fn();
+	const onClose = vi.fn();
+	const container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container);
+	await act(async () => {
+		root?.render(
+			<I18nProvider>
+				<AddAccountModal accountsStore={host.store} onAdded={onAdded} onClose={onClose} open {...props} />
+			</I18nProvider>,
+		);
+	});
+	await act(async () => {});
+	return { onAdded, onClose };
+}
+
+const click = async (selector: string) => {
+	const target = document.querySelector<HTMLButtonElement>(selector);
+	if (!target) throw new Error(`no ${selector}`);
+	await act(async () => target.click());
+	await act(async () => {});
+};
+const dialogText = () => document.body.querySelector('[role="dialog"]')?.textContent ?? "";
+
+beforeEach(() => {
+	signIn.start = vi.fn(async () => true);
+	signIn.connected = null;
+	runtimeCommand.fn = vi.fn(async () => ({ type: "response", command: "set_model", success: true }));
+});
+
+afterEach(async () => {
+	if (root) {
+		await act(async () => root?.unmount());
+		root = null;
+	}
+	document.body.innerHTML = "";
+	Reflect.deleteProperty(window, "omp");
+	setLanguageOverride(null);
+	setFocusedSessionRuntime(null);
+	useTabsStore.setState(initialTabs);
+});
+
+describe("AddAccountModal › OMP", () => {
+	it.each([
+		["ko", "주요 프로바이더", "로그인 없이 추가"],
+		["en", "Popular providers", "Add without signing in"],
+	] as const)(
+		"lists the sign-in providers inside the dialog in %s, adding nothing yet",
+		async (lang, heading, skip) => {
+			await loadLocale(lang);
+			setLanguageOverride(lang);
+			const host = fakeHost();
+			await mount(host);
+			await click('[data-wizard-category="omp"]');
+
+			expect(document.querySelector('[data-add-account-step="omp"]')).not.toBeNull();
+			expect(dialogText()).toContain(heading);
+			expect(dialogText()).toContain(skip);
+			// Stock's roster: the popular ones as cards, the rest as rows, each with its own connect action.
+			for (const id of ["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth", "github-copilot"])
+				expect(document.querySelector(`[data-provider-connect="${id}"]`), id).not.toBeNull();
+			expect(document.querySelector('input[type="search"], [role="searchbox"], input')).not.toBeNull();
+			for (const gone of ["분리", "isolat", "Isolat", "가져오기", "Import", "existing", "비-OMP", "non-OMP"])
+				expect(dialogText()).not.toContain(gone);
+			expect(host.accounts.addOmp).not.toHaveBeenCalled();
+			expect(host.tabs.spawn).not.toHaveBeenCalled();
+
+			// Back out: nothing was added, so nothing is removed.
+			await click("[data-wizard-omp-back]");
+			expect(document.querySelector('[data-add-account-step="category"]')).not.toBeNull();
+			expect(host.accounts.remove).not.toHaveBeenCalled();
+		},
+	);
+
+	it("adds the account on a pick, signs the provider in on the account's own hidden session and closes it", async () => {
+		const host = fakeHost();
+		const { onAdded, onClose } = await mount(host);
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="openai-codex"]');
+
+		expect(host.accounts.addOmp).toHaveBeenCalledTimes(1);
+		expect(host.accounts.addOmp).toHaveBeenCalledWith({ label: "OMP", mode: "isolated" });
+		expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true });
+		expect(host.tabs.setSelection).toHaveBeenCalledWith({
+			tabId: "tab-sign-in",
+			accountId: "acct_omp_new",
+			modelId: "claude-sonnet-5-5",
+			subProvider: "anthropic",
+		});
+		expect(signIn.start).toHaveBeenCalledTimes(1);
+		expect(signIn.start).toHaveBeenCalledWith("openai-codex");
+		expect(onAdded).not.toHaveBeenCalled();
+
+		// Another pick stays in the same account and session.
+		await click('[data-provider-connect="openrouter"]');
+		expect(host.accounts.addOmp).toHaveBeenCalledTimes(1);
+		expect(host.tabs.spawn).toHaveBeenCalledTimes(1);
+		expect(signIn.start).toHaveBeenLastCalledWith("openrouter");
+
+		await act(async () => signIn.connected?.("openrouter"));
+		await act(async () => {});
+		expect(host.tabs.close).toHaveBeenCalledWith("tab-sign-in");
+		expect(host.accounts.remove).not.toHaveBeenCalled();
+		expect(onAdded).toHaveBeenCalledWith("acct_omp_new");
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it("takes the account back out when the dialog is left before a provider is connected", async () => {
+		const host = fakeHost();
+		await mount(host);
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="anthropic"]');
+		expect(host.accounts.addOmp).toHaveBeenCalledTimes(1);
+
+		await act(async () => root?.unmount());
+		root = null;
+		await act(async () => {});
+		expect(host.tabs.close).toHaveBeenCalledWith("tab-sign-in");
+		expect(host.accounts.remove).toHaveBeenCalledWith({ id: "acct_omp_new" });
+	});
+
+	it("says why and keeps the list when the account's session cannot start", async () => {
+		const host = fakeHost();
+		host.tabs.setSelection.mockResolvedValueOnce({ ok: false, error: "omp is not installed" });
+		await mount(host);
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="anthropic"]');
+
+		expect(dialogText()).toContain("omp is not installed");
+		expect(host.tabs.close).toHaveBeenCalledWith("tab-sign-in");
+		expect(signIn.start).not.toHaveBeenCalled();
+		expect(document.querySelector('[data-provider-connect="anthropic"]')).not.toBeNull();
+	});
+
+	it("adds the account alone when asked to, opening no session", async () => {
+		const host = fakeHost();
+		const { onAdded } = await mount(host);
+		await click('[data-wizard-category="omp"]');
+		await click("[data-wizard-omp-without-sign-in]");
+
+		expect(host.accounts.addOmp).toHaveBeenCalledWith({ label: "OMP", mode: "isolated" });
+		expect(host.tabs.spawn).not.toHaveBeenCalled();
+		expect(host.accounts.remove).not.toHaveBeenCalled();
+		expect(onAdded).toHaveBeenCalledWith("acct_omp_new");
+	});
+
+	it("runs a paired computer's sign-in in a session on that computer", async () => {
+		const host = fakeHost();
+		useTabsStore.setState({
+			tabs: [{ id: "tab-mini", cwd: "/", status: "ready", kind: "chat", device: "mini" } as SessionTab],
+			activeTabId: "tab-mini",
+		});
+		setFocusedSessionRuntime("tab-mini");
+		await mount(host, { deviceName: "Mac mini" });
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="openai-codex"]');
+
+		expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true, device: "mini" });
+		expect(host.tabs.setSelection).not.toHaveBeenCalled();
+		expect(runtimeCommand.fn.mock.calls[0]?.[0]).toEqual({
+			type: "set_model",
+			provider: "anthropic",
+			accountId: "acct_omp_new",
+			modelId: "claude-sonnet-5-5",
+			subProvider: "anthropic",
+		});
+		expect(signIn.start).toHaveBeenCalledWith("openai-codex");
+	});
+});

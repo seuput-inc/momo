@@ -143,13 +143,19 @@ fn write(call: &Call) -> Result<(), Fault> {
         context,
         report,
     } = call.params()?;
+    checked(&file)?;
+    append(&file, &report, &context);
+    Ok(())
+}
+
+/// Refuses any path but an absolute one to `gui-runtime.jsonl`.
+pub(super) fn checked(file: &Path) -> Result<(), Fault> {
     if !file.is_absolute() || file.file_name().is_none_or(|name| name != FILE_NAME) {
         return Err(Fault::new(
             "invalid_params",
             format!("The runtime log must be an absolute path to {FILE_NAME}"),
         ));
     }
-    append(&file, &report, &context);
     Ok(())
 }
 

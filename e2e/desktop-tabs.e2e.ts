@@ -8,8 +8,8 @@
  *   go back and forward, ⇧⌘A searches, reorders (⌘1 follows) and closes tabs.
  * A background tab's finished-turn banner is background-tabs.e2e.ts's; split-pane focus
  * keys are split-drop's and keymap.test.ts's.
- * Close-to-tray is Windows-only and headless runs have no tray; Copy Image is
- * covered by editable-context-menu.test.ts.
+ * Close-to-tray is Windows-only and headless runs have no tray; a page's
+ * context menu (Copy Image, spelling) is the system WebView's own.
  * Captures: en-light and ko-dark (test output directory).
  */
 import * as fs from "node:fs/promises";
