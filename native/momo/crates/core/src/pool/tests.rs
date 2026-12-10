@@ -615,17 +615,12 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
         .await;
     let request =
         json!({"type": "extension_ui_request", "id": "r1", "method": "confirm", "title": "Go?"});
-    main.call(
-        "feed",
-        json!({"tab": "a", "event": "extensionUi",
-               "payload": {"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}}}),
-    )
-    .await;
+    main.call("feed", ask_feed("a", &request)).await;
     // The owner and the viewer both hear it; it is open for a page that loads later, in either window.
     assert_eq!(main.sends("EXTENSION_UI").last().unwrap().0, vec![1, 2]);
     assert_eq!(
-        main.call("openRequests", json!({"win": 2})).await[0]["tabId"],
-        "a"
+        main.call("openRequests", json!({"win": 2})).await,
+        json!([{"tabId": "a", "request": request}])
     );
     main.call("attachViewer", json!({"win": -1, "tab": "b"}))
         .await;
@@ -665,22 +660,28 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     }
     assert_eq!(settled(&main, 1).unwrap()["value"], true);
     // The owner and the first viewer close the card. The answering window gets no cancel.
-    let cancel = main.sends("EXTENSION_UI").pop().unwrap();
-    assert_eq!(cancel.0, vec![1, 2]);
-    assert_eq!(cancel.1["answeredElsewhere"], true);
-    assert_eq!(cancel.1["request"]["targetId"], "r1");
-    // A later answer from the other window is refused, as a second answer of the same window is not.
-    main.call(
-        "routeSideChannel",
-        json!({"token": 2, "id": "r1", "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
-    )
-    .await;
-    for _ in 0..10 {
+    let sent = main.sends("EXTENSION_UI");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[2],
+        (
+            vec![1, 2],
+            json!({"tabId": "a", "request": {"type": "extension_ui_request", "id": "answered:r1", "method": "cancel", "targetId": "r1"}, "answeredElsewhere": true})
+        )
+    );
+    // The other window's late answer is refused with or without a tab id.
+    for (token, tab) in [(2, None), (3, Some("a"))] {
+        main.call(
+            "routeSideChannel",
+            json!({"token": token, "id": "r1", "tab": tab, "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
+        )
+        .await;
         main.call("size", json!({})).await;
+        let refused = settled(&main, token).unwrap();
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["code"], "already_answered");
     }
-    let refused = settled(&main, 2).unwrap();
-    assert_eq!(refused["ok"], false);
-    assert_eq!(refused["code"], "already_answered");
+    assert_eq!(main.asks("sideChannelLater"), 1);
     assert_eq!(
         main.call("openRequests", json!({"win": 1})).await,
         json!([])
