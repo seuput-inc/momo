@@ -185,12 +185,15 @@ mod tests {
         (BufReader::new(client_read).lines(), client_write, served)
     }
 
+    /// The next frame, past the disk-full list a main connection hears first.
     async fn next(lines: &mut Lines) -> Option<Value> {
-        lines
-            .next_line()
-            .await
-            .unwrap()
-            .map(|line| serde_json::from_str(&line).unwrap())
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let frame = serde_json::from_str(&line).unwrap();
+            if !crate::disk::full::is_state(&frame) {
+                return Some(frame);
+            }
+        }
+        None
     }
 
     /// What the client reads until its request is answered or the core hangs up.

@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { codexPickerSequence, hasCodexProbe } from "../../main/test-codex-picker";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../main/test-codex-picker";
 import type { ModelInfo } from "../../shared/rpc-types";
 import { createModelStore } from "../stores/model";
 import { seedModelStore, writeModelSnapshot } from "./model-snapshot";
@@ -36,6 +36,9 @@ afterEach(() => {
 });
 
 describe("model snapshot", () => {
+	// Stock's discovery runs in a Bun process of its own: once, here, not inside a test's own timeout.
+	beforeAll(() => void (hasCodexProbe && codexPickerSequence()), CODEX_PROBE_TIMEOUT);
+
 	it("seeds an empty store with the last catalog and the session's last selection, never the catalog generation", () => {
 		const live = createModelStore();
 		live.setState({ availableModels: [model("a"), model("b")], model: model("a"), catalogGeneration: 7 });

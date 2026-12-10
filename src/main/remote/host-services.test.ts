@@ -2302,7 +2302,9 @@ describe("LocalHostServices", () => {
 		expect(hostViewSidecar.disposed).toBe(true);
 	});
 
-	it("preserves sibling preparing tokens across promptResult/agent_start and clears HostedTabView pending marker on agentInvoked:false", async () => {
+	// Four cases of one guard (`expectHostStart`). Each prompt waits on a core round trip (`noteTypedPrompt`, up to
+	// 500 ms) and each tab open on another (`fs.directory`), so each case has a test and a time budget of its own.
+	it("clears a HostedTabView pending marker on a delayed prompt_result(agentInvoked:false) for its outer id", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("owner"));
 		const sessionFile = join(workDir, "hosted-view-pending.jsonl");
@@ -2331,11 +2333,14 @@ describe("LocalHostServices", () => {
 		tab.emit("promptResult", { type: "prompt_result", id: "gui-m-outer-777", agentInvoked: false });
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h" }, x)).toBe(true);
 		expect(tab.disposed).toBe(true);
+	});
 
-		// Also verify immediate agentInvoked: false on HostedTabView response clears its pending marker.
+	it("clears a HostedTabView pending marker when its prompt answers agentInvoked:false at once", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("owner"));
 		const sessionFileImmediate = join(workDir, "hosted-view-immediate.jsonl");
 		await services.call(x.peer, "tab.open", { rtab: "h-imm", cwd: workDir, sessionPath: sessionFileImmediate }, x);
-		const tabImm = sidecars[1];
+		const tabImm = sidecars[0];
 		if (!tabImm) throw new Error("expected immediate sidecar");
 		tabImm.setStatus("ready");
 		tabImm.emit("session", { sessionId: "s-hv-imm", sessionFile: sessionFileImmediate });
@@ -2350,10 +2355,14 @@ describe("LocalHostServices", () => {
 		await viewImm.rpcClient.command({ type: "prompt", message: "/help" });
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h-imm" }, x)).toBe(true);
 		expect(tabImm.disposed).toBe(true);
+	});
 
+	it("preserves a sibling's preparing token across another prompt's promptResult/agent_start", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("owner"));
 		// P1-1: A sibling prompt still in async preparation (noteTypedPrompt) survives another prompt's promptResult/agent_start.
 		await services.call(x.peer, "tab.open", { rtab: "h2", cwd: workDir }, x);
-		const tab2 = sidecars[2];
+		const tab2 = sidecars[0];
 		if (!tab2) throw new Error("expected second sidecar");
 		tab2.setStatus("ready");
 		const origCommand2 = tab2.rpcClient.command.bind(tab2.rpcClient);
@@ -2390,11 +2399,15 @@ describe("LocalHostServices", () => {
 		await submitB;
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(true);
 		expect(tab2.disposed).toBe(true);
+	});
 
+	it("keeps the first of two dispatched prompts pending past the second's early prompt_result", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("owner"));
 		// Two dispatched prompts on a hosted tab bound at send time: delivering B's early prompt_result(agentInvoked=false)
 		// BEFORE either response settles plus an id-less and an unmatched prompt_result preserves A's token until A settles.
 		await services.call(x.peer, "tab.open", { rtab: "h3", cwd: workDir }, x);
-		const tab3 = sidecars[3];
+		const tab3 = sidecars[0];
 		if (!tab3) throw new Error("expected third sidecar");
 		tab3.setStatus("ready");
 		const origCommand3 = tab3.rpcClient.command.bind(tab3.rpcClient);

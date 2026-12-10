@@ -493,13 +493,19 @@ mod tests {
         (lines, client_write)
     }
 
+    /// The next frame, past the disk-full list main hears first.
     async fn next(lines: &mut Lines) -> Value {
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(60), lines.read_line(&mut line))
-            .await
-            .expect("the core sent nothing for 60 s")
-            .unwrap();
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(60), lines.read_line(&mut line))
+                .await
+                .expect("the core sent nothing for 60 s")
+                .unwrap();
+            let frame = serde_json::from_str(&line).unwrap();
+            if !crate::disk::full::is_state(&frame) {
+                return frame;
+            }
+        }
     }
 
     async fn send(write: &mut WriteHalf<DuplexStream>, id: u64, method: &str, params: Value) {
