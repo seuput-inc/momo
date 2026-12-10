@@ -399,6 +399,9 @@ pub(super) struct Pool {
     pub max_former_tab_ids: usize,
     /// How long `stopSession` waits for the run to end (`STOP_SESSION_WAIT_MS`, main's one definition).
     pub stop_wait_ms: u64,
+    /// How long a tab reads settling before the settle diagnostic writes its line (`settle_watch.rs`).
+    pub settle_watch_ms: u64,
+    pub settle_watch: super::settle_watch::SettleWatch,
     /// Optional per-pool account registry override (when `accountsDir` was passed to `hub.open`).
     pub accounts_override: Option<std::sync::Arc<crate::accounts::AccountRegistry>>,
 }
