@@ -287,8 +287,8 @@ src/main/ipc.ts	mixed	4	registerIpcHandlers now serves 0 page IPC channels direc
 src/main/launch-guard.test.ts	tooling	-	Vitest suite: crash-loop guard.
 src/main/launch-profile-stock.test.ts	tooling	-	Vitest suite: treats the token after each flag as stock's argv parser reads it.
 src/main/line-budget.ts	port	1	LineBudget.take enforces an hourly allowance and counts suppressed lines for the next admitted report.
-src/main/local-build-core.test.ts	tooling	-	Vitest suite: the local build switch's rules (the picked path, the data format record, checkLocalBuild, a Windows setup's headers).
-src/main/local-build-core.ts	port	4	U21: validates package paths, architecture, OS, identity and data-format compatibility for local-build.ts. The core owns the high-water record and the checked/staged selection.
+src/main/local-build-core.test.ts	tooling	-	Vitest suite: the local build switch's rules (the picked path, the version-to-format table, checkLocalBuild, a Windows setup's headers).
+src/main/local-build-core.ts	mixed	4	app_update/local.rs reads and advances the profile’s data-format record. U21 still validates picked paths, package identity, CPU, OS and version compatibility in main, including the version-to-format table and Windows PE inspection.
 src/main/local-build.test.ts	tooling	-	Vitest suite: copying a picked build, removing a staged folder and reading a Windows setup's headers.
 src/main/local-build.ts	port	4	U21: filesystem adapter for a developer’s local package. Copies without following links, reads PE headers or asks the shell to inspect the image. The appUpdate hub admits switches and publishes the result.
 src/main/local-engines.test.ts	tooling	-	Vitest suite: localEngineSettings and the core's models.probeLocalEngine.
@@ -380,7 +380,7 @@ src/main/resource-usage.ts	mixed	3	procs.workspaceFootprints, disk.spaceScan, pr
 src/main/retired-prefs.test.ts	tooling	-	Vitest suite: the prefs migration of crates/agent/src/prefs/retired.rs, run through the real core (native parity).
 src/main/rpc-client.ts	mixed	3	SidecarManager owns one RpcClient per spawn. It assigns the ID and selects a local handler before yielding, refuses stock sends on retire, and cancels the actual handler on timeout. The core lane already transports and correlates stock requests. A retired client refuses a turn before dispatch.
 src/main/runtime-log-core.test.ts	tooling	-	Vitest suite: runtime crash log.
-src/main/runtime-log-core.ts	port	1	normalizeRuntimeErrorReport validates renderer reports, appendRuntimeLogAtPath appends structured records, and tailLogLines bounds reads by count and bytes.
+src/main/runtime-log-core.ts	mixed	1	Tauri owns runtime:log-tail and the bounded previous-run read. logs/runtime.rs writes native reports. Main still normalizes, folds and appends its own synchronous crash reports, including while the core is unavailable.
 src/main/runtime-log.ts	port	2	runtimeLogPath resolves the app userData log location and writeRuntimeLog attaches caller context before passing the report to the TS log writer.
 src/main/save-copy.test.ts	tooling	-	Vitest suite: fileNameOf.
 src/main/save-copy.ts	mixed	3	fs.saveCopy copies local files after the destination dialog. Remote downloads still hold one exclusive temporary file across the peer's readRange callbacks; move the writer with that peer transport.
