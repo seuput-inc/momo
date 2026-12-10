@@ -91,10 +91,16 @@ impl Session {
             .unwrap();
     }
 
+    /// The next frame, past the disk-full list every main connection hears first.
     async fn next(&mut self) -> Value {
-        let mut line = String::new();
-        self.lines.read_line(&mut line).await.unwrap();
-        parse(&line)
+        loop {
+            let mut line = String::new();
+            self.lines.read_line(&mut line).await.unwrap();
+            let frame = parse(&line);
+            if !crate::disk::full::is_state(&frame) {
+                return frame;
+            }
+        }
     }
 
     async fn finish(mut self) {

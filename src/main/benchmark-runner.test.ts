@@ -116,10 +116,12 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 	});
 
 	it("waits for a wrapper's omp to finish writing after the wrapper exits", async () => {
+		// On Windows libuv puts every child it starts in a kill-on-close job of the starting process, so the omp of a
+		// wrapper that exits first must be started detached to outlive it at all.
 		await withLauncher(
 			`import { spawn } from "node:child_process";
 			 const script = 'process.stdin.resume(); process.stdin.on("end", () => console.log(JSON.stringify({runs:1,models:[],failures:0})))';
-			 spawn(process.execPath, ["-e", script], {stdio:["pipe","inherit","inherit"]});
+			 spawn(process.execPath, ["-e", script], {stdio:["pipe","inherit","inherit"], detached: process.platform === "win32"});
 			 process.exit(7);`,
 			async (runner, bin, cwd, env) => {
 				await expect(runner.run(bin, cwd, OPTIONS, env)).resolves.toMatchObject({ success: true, exitCode: 7 });
@@ -153,7 +155,9 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 							throw new Error(`launcher ended before connecting: ${JSON.stringify(result)}`);
 						}),
 					]);
-					const closed = once((socket as Socket).resume(), "close");
+					// Windows resets the connection of a process it ended (ECONNRESET), POSIX closes it: either way it ends.
+					const ended = (socket as Socket).resume().on("error", () => {});
+					const closed = once(ended, "close");
 					expect(runner.abort()).toBe(true);
 					expect(runner.running).toBe(true);
 					await expect(run).resolves.toMatchObject({ success: false, error: "Benchmark cancelled" });
