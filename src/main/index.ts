@@ -199,7 +199,7 @@ import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
 import { onMcpChange } from "./mcp-live";
 import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
-import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchProcesses } from "./memory-sampler";
+import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
 import { botStorage } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
@@ -3168,8 +3168,7 @@ const appStartup = app.whenReady().then(async () => {
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
 			giveBack: async tabId => {
 				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				const servers = tab?.backend?.kind === "provider_cli" && tab.pid !== undefined ? [tab.pid] : [];
-				if (!canGiveBack(tab, await watchProcesses(servers))) return "busy";
+				if (!(await canGiveBack(tab))) return "busy";
 				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
 			},
 			workspaces: () => resourceUsage.workspaces(),
