@@ -121,6 +121,25 @@ export function workFilePathKey(path: string, cwd = ""): string {
 	return root + parts.join("/");
 }
 
+/** A path as the project sees it: relative inside the session's cwd, absolute elsewhere. */
+export function projectPath(path: string, cwd: string): string {
+	const key = workFilePathKey(path, cwd);
+	if (!cwd) return key;
+	// macOS reports temp dirs both with and without the /private firmlink.
+	const strip = (value: string) => value.replace(/^\/private(?=\/(?:var|tmp|etc)\/)/, "");
+	const base = strip(workFilePathKey(cwd));
+	const target = strip(key);
+	const prefix = base.endsWith("/") ? base : `${base}/`;
+	return target === base ? "." : target.startsWith(prefix) ? target.slice(prefix.length) : key;
+}
+
+/** Antigravity ACP can put the file path in a tool's title even when it supplies no rawInput. */
+export function acpFileTitlePath(name: string, cwd: string): string | undefined {
+	if (!cwd || !name.startsWith("File ")) return undefined;
+	const path = name.slice(5);
+	return path && !hasUriScheme(path) ? projectPath(path, cwd) : undefined;
+}
+
 /** Resolve every file named by structured or freeform edit arguments. */
 export function editArgumentPaths(args: Record<string, unknown>): string[] {
 	const paths: string[] = [];
