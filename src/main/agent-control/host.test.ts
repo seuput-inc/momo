@@ -32,8 +32,8 @@ import { core } from "../core/process";
 import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
-import { cliJournalId, deleteNativeSessionJournal } from "../native-session-delete";
-import { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
+import { deleteNativeSessionJournal } from "../native-session-delete";
+import type { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
 import type { ScheduleService } from "../schedules";
 import { SidecarManager } from "../sidecar";
 import * as stock from "../stock-helper";
@@ -668,6 +668,11 @@ describe("AgentControlRuntime", () => {
 			const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-worker-delete-"));
 			const dir = path.join(root, "agent-journals");
 			const nativeId = "worker-conversation";
+			const journalIds = {
+				codex: "cli-codex-c7601dd41135972e2e41d855751dee28",
+				antigravity: "cli-antigravity-e331ef7f568a90e928cb356a7aad0c01",
+				claude_code: "cli-claude_code-f1572c97d036e7024f8de71a7f220266",
+			};
 			const backend = { kind: "provider_cli", provider } as const;
 			const sibling = { ...backend, provider: provider === "codex" ? "antigravity" : "codex" } as const;
 			const { runtime, win, deps } = setup({
@@ -685,7 +690,7 @@ describe("AgentControlRuntime", () => {
 			try {
 				await fs.mkdir(dir);
 				for (const owner of [backend, sibling]) {
-					const journalId = cliJournalId(owner.provider, nativeId);
+					const journalId = journalIds[owner.provider];
 					await fs.writeFile(
 						path.join(dir, `${journalId}.jsonl`),
 						`${JSON.stringify({
@@ -706,7 +711,7 @@ describe("AgentControlRuntime", () => {
 					delete: true,
 				});
 				expect(result.isError, result.text).toBe(false);
-				expect(await fs.readdir(dir)).toEqual([`${cliJournalId(sibling.provider, nativeId)}.jsonl`]);
+				expect(await fs.readdir(dir)).toEqual([`${journalIds[sibling.provider]}.jsonl`]);
 			} finally {
 				await fs.rm(root, { recursive: true, force: true });
 			}
@@ -731,7 +736,7 @@ describe("AgentControlRuntime", () => {
 		});
 		try {
 			await fs.mkdir(dir);
-			const journalId = cliJournalId("claude_code", nativeId);
+			const journalId = "cli-claude_code-9c7496f77da4e0f84602171c325a018a";
 			await fs.writeFile(
 				path.join(dir, `${journalId}.jsonl`),
 				`${JSON.stringify({
@@ -760,7 +765,7 @@ describe("AgentControlRuntime", () => {
 	it("cleanupBotSession deletes momo-journal refs and live native worker sessions with verified owner metadata", async () => {
 		const backend = { kind: "provider_cli", provider: "claude_code" } as const;
 		const nativeId = "claude-bot-worker-256";
-		const journalRef = `momo-journal:claude_code:${cliJournalId("claude_code", nativeId)}`;
+		const journalRef = "momo-journal:claude_code:cli-claude_code-5680e7b5303a5b2135b92920d8b6d5bf";
 		const { runtime, deps } = setup({
 			tabs: [{ tabId: "worker01", backend, sessionPath: nativeId }],
 		});
@@ -1571,8 +1576,8 @@ describe("AgentControlRuntime", () => {
 	function pairedHost(service: Pick<ScheduleService, "command" | "create">) {
 		const request = vi.fn(async (_device: string, method: string, params: unknown) =>
 			method === "host.schedules.create"
-				? service.create(SchedulesCreateParams.parse(params).draft)
-				: service.command(SchedulesCommandParams.parse(params).request),
+				? service.create((params as SchedulesCreateParams).draft)
+				: service.command((params as SchedulesCommandParams).request),
 		);
 		return { hosts: () => [{ deviceId: "dev-1", name: "Studio", state: "online" as const }], request };
 	}

@@ -2910,12 +2910,7 @@ impl Ctx {
                     tab_id = Some(owner.tab_id.clone());
                 }
             } else {
-                let fresh = self
-                    .ask("snowflake", json!({}))
-                    .await?
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
+                let fresh = self.with(Pool::mint_tab_id);
                 let (created, _) = self
                     .acquire(
                         super::windows::Acquire {

@@ -1,20 +1,20 @@
 /**
- * Settings › Updates on a paired host's tab: the host's omp is updated by that host's own OmpUpdater
- * (`hostOmpUpdate.now`), and its state — checking, updating, a failure — follows the host's pushes like
- * the computer's own row, instead of a bare `omp update` run through the tab's RPC.
+ * Settings › Updates & about › CLI tools, a paired computer's omp line: that computer's omp is updated by its own
+ * OmpUpdater (`hostOmpUpdate.now`), and its state (checking, updating, a failure) follows its pushes like this
+ * computer's line, instead of a bare `omp update` run through the tab's RPC. The fresh check of the computer
+ * Settings show (`check`) wins over what the updater last saw.
  */
 
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IpcHostOmpUpdate, RemoteState } from "../../../shared/ipc-types";
+import type { IpcHostOmpUpdate } from "../../../shared/ipc-types";
 import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcOmpUpdateResult } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
-import { useRemoteStore } from "../../stores/remote";
 import { useToastStore } from "../../stores/toast";
-import { HostOmpUpdateRow } from "./UpdatesSection";
+import { HostOmpToolRow } from "./OmpUpdateRows";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -66,10 +66,13 @@ async function mount(
 	await act(async () => {
 		root?.render(
 			<I18nProvider>
-				<HostOmpUpdateRow
-					checking={props.checking ?? false}
-					core={props.core}
-					coreError={props.coreError}
+				<HostOmpToolRow
+					check={{
+						device: "dev-studio",
+						checking: props.checking ?? false,
+						core: props.core,
+						error: props.coreError,
+					}}
 					deviceId="dev-studio"
 					onSettled={onSettled}
 				/>
@@ -87,13 +90,12 @@ async function push(device: string, state: OmpUpdateState): Promise<void> {
 	});
 }
 
+const statusText = () => document.body.querySelector("[data-testid='cli-tools-status-omp']")?.textContent;
+const version = () => document.body.querySelector("[data-testid='cli-tools-version-omp']")?.textContent ?? "";
+const updateButton = () =>
+	document.body.querySelector("[data-testid='cli-tools-update-omp']") as HTMLButtonElement | null;
+const nowIcon = () => document.body.querySelector("[data-testid='cli-tools-now-omp']") as HTMLButtonElement | null;
 const heldNote = () => document.body.querySelector("[data-testid='omp-update-held']")?.textContent ?? undefined;
-
-function button(label: string): HTMLButtonElement | undefined {
-	return (Array.from(document.body.querySelectorAll("button")) as HTMLButtonElement[]).find(
-		candidate => (candidate.textContent ?? "").trim() === label,
-	);
-}
 
 afterEach(async () => {
 	await act(async () => {
@@ -108,28 +110,26 @@ afterEach(async () => {
 	current = hostState();
 });
 
-describe("HostOmpUpdateRow", () => {
+describe("HostOmpToolRow", () => {
 	it("says a host that runs only provider CLIs has no omp, with no update and no versions", async () => {
 		current = hostState({ installed: null, latest: null });
 		await mount({
 			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
 		});
-		expect(document.body.textContent).toContain(translate("updates.core.notInstalled"));
-		expect(document.body.textContent).not.toContain(translate("updates.upToDate"));
-		expect(button(translate("updates.core.update"))).toBeUndefined();
-		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("—");
+		expect(statusText()).toBe(translate("cliTools.phase.missing"));
+		expect(document.body.querySelector("button")).toBeNull();
+		expect(version()).toBe("");
 	});
 
-	it("shows no versions the host's updater saw before its omp went, beside the not-installed badge", async () => {
+	it("shows no versions the host's updater saw before its omp went, beside Not installed", async () => {
 		// The updater's cached state still names the omp the host ran before it was removed.
 		current = hostState({ installed: "18.8.7", latest: "18.9.0" });
 		await mount({
 			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
 		});
-		expect(document.body.textContent).toContain(translate("updates.core.notInstalled"));
-		const versions = document.body.querySelector("[data-host-omp-versions]")?.textContent ?? "";
-		expect(versions).not.toContain("18.8.7");
-		expect(versions).not.toContain("18.9.0");
+		expect(statusText()).toBe(translate("cliTools.phase.missing"));
+		expect(document.body.textContent).not.toContain("18.8.7");
+		expect(document.body.textContent).not.toContain("18.9.0");
 		expect(heldNote()).toBeUndefined();
 	});
 
@@ -137,20 +137,27 @@ describe("HostOmpUpdateRow", () => {
 		await mount();
 		expect(hostOmpUpdate.get).toHaveBeenCalledWith("dev-studio");
 
+		// One line: the mark, OMP, the version, the state and the one action.
+		const row = document.body.querySelector("[data-cli-tools-row='omp']") as HTMLElement;
+		expect(row.id).toBe("setting-cli-tools-omp-dev-studio");
+		expect(row.children.length).toBe(1);
+		expect(row.textContent).toContain("OMP");
+		expect(version()).toBe("v18.8.7");
+		expect(document.body.querySelector("[data-testid='cli-tools-version-omp']")?.className).toContain("tabular-nums");
+		expect(statusText()).toBe(translate("cliTools.phase.update_available", { latest: "18.9.0" }));
+		expect(updateButton()?.textContent).toBe(translate("cliTools.updateNow"));
+
 		await act(async () => {
-			button(translate("updates.core.update"))?.click();
+			updateButton()?.click();
 		});
 		expect(hostOmpUpdate.now).toHaveBeenCalledWith("dev-studio");
-		// Checking: the button is gone and a progress bar stands in for it.
-		expect(button(translate("updates.core.update"))).toBeUndefined();
-		expect(document.body.querySelector('[role="progressbar"]')?.getAttribute("aria-label")).toBe(
-			translate("ompUpdate.status.checking"),
-		);
+		// Checking: the button is gone and the busy icon stands in for it.
+		expect(updateButton()).toBeNull();
+		expect(nowIcon()?.disabled).toBe(true);
+		expect(statusText()).toBe(translate("cliTools.phase.checking"));
 
 		await push("dev-studio", hostState({ phase: "updating" }));
-		expect(document.body.querySelector('[role="progressbar"]')?.getAttribute("aria-label")).toBe(
-			translate("updates.core.updating"),
-		);
+		expect(statusText()).toBe(translate("cliTools.phase.updating"));
 		expect(onSettled).not.toHaveBeenCalled();
 
 		// The host finished: the row re-reads `omp update --check` there and says what was installed.
@@ -169,6 +176,8 @@ describe("HostOmpUpdateRow", () => {
 		expect(document.body.querySelector("[data-testid='omp-tested']")?.textContent).toBe(
 			translate("ompUpdate.tested", { version: "18.22.0" }),
 		);
+		// A plain fact stays on the line; it adds none.
+		expect(document.body.querySelector("[data-cli-tools-row='omp']")?.children.length).toBe(1);
 	});
 
 	it("says which omp the host holds back and why, in place of the tested line", async () => {
@@ -182,7 +191,7 @@ describe("HostOmpUpdateRow", () => {
 		expect(heldNote()).toBe(
 			`${translate("ompUpdate.held.untested-major", { latest: "19.0.0", tested: "18.22.2" })} ${translate("ompUpdate.held.hintAnyway")}`,
 		);
-		expect(button(translate("updates.core.update"))).toBeDefined();
+		expect(updateButton()).not.toBeNull();
 		expect(document.body.querySelector("[data-testid='omp-tested']")).toBeNull();
 	});
 
@@ -198,7 +207,7 @@ describe("HostOmpUpdateRow", () => {
 			`${translate("ompUpdate.held.untested", { latest: "19.4.1", tested: "19.2.0" })} ${translate("ompUpdate.held.hintAnyway")}`,
 		);
 		expect(heldNote()).not.toContain("major");
-		expect(button(translate("updates.core.update"))).toBeDefined();
+		expect(updateButton()).not.toBeNull();
 	});
 
 	it("never says a new omp is out once the host's omp is the latest, even from a host that still reports a hold", async () => {
@@ -212,8 +221,8 @@ describe("HostOmpUpdateRow", () => {
 		});
 		await mount({ core: { ...CORE, currentVersion: "19.4.1", latestVersion: "19.4.1", updateAvailable: false } });
 		expect(heldNote()).toBeUndefined();
-		expect(button(translate("updates.core.update"))).toBeUndefined();
-		expect(document.body.textContent).toContain(translate("updates.upToDate"));
+		expect(updateButton()).toBeNull();
+		expect(statusText()).toBe(translate("cliTools.phase.up_to_date"));
 		expect(document.body.textContent).not.toContain(translate("updates.checkFailed"));
 		expect(document.body.textContent).not.toContain(translate("ompUpdate.held.hintAnyway"));
 	});
@@ -228,9 +237,9 @@ describe("HostOmpUpdateRow", () => {
 		});
 		await mount({ core: undefined });
 		expect(heldNote()).toBeUndefined();
-		expect(button(translate("updates.core.update"))).toBeUndefined();
-		expect(document.body.textContent).toContain(translate("updates.upToDate"));
-		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("19.4.1");
+		expect(updateButton()).toBeNull();
+		expect(statusText()).toBe(translate("cliTools.phase.up_to_date"));
+		expect(version()).toBe("v19.4.1");
 	});
 
 	it("says a Momo 0.3.0 host's same-major hold as untested, not another major", async () => {
@@ -256,8 +265,8 @@ describe("HostOmpUpdateRow", () => {
 			held: { version: "20.0.0", reason: "untested-major" },
 		});
 		await mount({ core: undefined, coreError: { message: "omp update --check exited 1" } });
-		expect(document.body.textContent).toContain(translate("updates.checkFailed"));
-		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(statusText()).toBe(translate("updates.checkFailed"));
+		expect(document.body.querySelector("button")).toBeNull();
 		expect(heldNote()).toBe(translate("ompUpdate.held.untested-major", { latest: "20.0.0", tested: "19.2.0" }));
 	});
 
@@ -269,19 +278,22 @@ describe("HostOmpUpdateRow", () => {
 			held: { version: "20.0.0", reason: "untested-major" },
 		});
 		await mount({ core: undefined });
-		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("19.2.0");
-		expect(document.body.querySelector("[data-host-omp-versions]")?.textContent).toContain("20.0.0");
+		expect(version()).toBe("v19.2.0");
+		expect(statusText()).toBe(translate("cliTools.phase.update_available", { latest: "20.0.0" }));
 		expect(document.body.querySelector('[role="status"]')).toBeNull();
 		expect(document.body.textContent).not.toContain(translate("updates.checkFailed"));
-		expect(button(translate("updates.core.update"))).toBeDefined();
+		expect(updateButton()).not.toBeNull();
 		expect(heldNote()).toBe(
 			`${translate("ompUpdate.held.untested-major", { latest: "20.0.0", tested: "19.2.0" })} ${translate("ompUpdate.held.hintAnyway")}`,
 		);
 
 		await push("dev-studio", hostState({ installed: "20.0.0", latest: "20.0.0", tested: "19.2.0", held: null }));
-		expect(button(translate("updates.core.update"))).toBeUndefined();
+		expect(updateButton()).toBeNull();
 		expect(heldNote()).toBeUndefined();
-		expect(document.body.textContent).toContain(translate("updates.upToDate"));
+		expect(statusText()).toBe(translate("cliTools.phase.up_to_date"));
+		// With nothing newer known the icon still asks that computer's updater for a pass.
+		await act(async () => nowIcon()?.click());
+		expect(hostOmpUpdate.now).toHaveBeenCalledWith("dev-studio");
 	});
 
 	it("shows why the host's update failed and does not toast a success", async () => {
@@ -297,11 +309,11 @@ describe("HostOmpUpdateRow", () => {
 	it("picks up an update the host is already running, and ignores another device's pushes", async () => {
 		current = hostState({ phase: "updating" });
 		await mount();
-		expect(button(translate("updates.core.update"))).toBeUndefined();
-		expect(document.body.querySelector('[role="progressbar"]')).not.toBeNull();
+		expect(updateButton()).toBeNull();
+		expect(statusText()).toBe(translate("cliTools.phase.updating"));
 
 		await push("someone-else", hostState());
-		expect(document.body.querySelector('[role="progressbar"]')).not.toBeNull();
+		expect(statusText()).toBe(translate("cliTools.phase.updating"));
 		expect(onSettled).not.toHaveBeenCalled();
 	});
 
@@ -309,7 +321,7 @@ describe("HostOmpUpdateRow", () => {
 		hostOmpUpdate.now.mockRejectedValueOnce(new Error("Error invoking remote method: [remote_offline] offline"));
 		await mount();
 		await act(async () => {
-			button(translate("updates.core.update"))?.click();
+			updateButton()?.click();
 		});
 		await act(async () => {
 			await Promise.resolve();
@@ -319,12 +331,19 @@ describe("HostOmpUpdateRow", () => {
 		expect(JSON.stringify(toast)).toContain(translate("ipcError.remote_offline"));
 	});
 
-	it("says the omp it updates is the host's, by name, not this computer's", async () => {
-		useRemoteStore.setState({
-			state: { hosts: [{ deviceId: "dev-studio", name: "Studio", state: "online" }] } as unknown as RemoteState,
+	it("reads only its own computer's check, and shows nothing for a computer that answers neither way", async () => {
+		hostOmpUpdate.get.mockRejectedValueOnce(new Error("Unknown method host.ompUpdate.get"));
+		root = createRoot(document.body as unknown as globalThis.Element);
+		await act(async () => {
+			root?.render(
+				<I18nProvider>
+					<HostOmpToolRow check={{ device: "someone-else", checking: false, core: CORE }} deviceId="dev-studio" />
+				</I18nProvider>,
+			);
 		});
-		await mount();
-		expect(document.body.textContent).toContain(translate("updates.core.hostDescription", { device: "Studio" }));
-		await act(async () => useRemoteStore.getState().reset());
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(document.body.querySelector("[data-cli-tools-row='omp']")).toBeNull();
 	});
 });

@@ -325,6 +325,8 @@ function timeline() {
 
 const text = () => host.textContent ?? "";
 const cards = () => host.querySelectorAll("section.omp-execution-group").length;
+/** Mail rows that hold the wake they started (#294): its card draws inside the opened mail, not as a row of its own. */
+const foldedWakes = () => host.querySelectorAll("[data-agent-mail][data-mail-work='done']").length;
 const mailRows = () => useMessagesStore.getState().messages.filter(message => message.customType === "momo.mail");
 
 function expectTimeline(): void {
@@ -361,16 +363,19 @@ describe("background mail wakes after NO_REPLY", () => {
 		);
 		expect(useMessagesStore.getState().liveMessages).toEqual([]);
 		expectTimeline();
-		const liveCards = cards();
+		const liveCards = foldedWakes();
 		// The first wake's two tools and the report's six are each their own card, never one card under 00:26 (a bot
-		// chat folds the quiet wake's lone lookup with its NO_REPLY; a plain chat keeps its card).
+		// chat folds the quiet wake's lone lookup with its NO_REPLY; a plain chat keeps its card). Each card is its
+		// mail's (#294): folded into that mail's row, none draws a "Worked for" row of its own.
 		expect(liveCards).toBe(botChat ? 2 : 3);
+		expect(cards()).toBe(0);
 		const liveText = text();
 
 		served = transcript;
 		await act(async () => hydrateSession());
 		expectTimeline();
-		expect(cards()).toBe(liveCards);
+		expect(foldedWakes()).toBe(liveCards);
+		expect(cards()).toBe(0);
 		expect(text()).toBe(liveText);
 	});
 });

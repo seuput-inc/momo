@@ -1,9 +1,10 @@
 //! Agents › GitHub over gh (was the operations of `src/main/local/git/github.ts`): issues, Actions, releases,
 //! notifications and repositories, on a GitHub Enterprise host (`GH_HOST`, `--hostname`) and on another repository than
-//! the tab's checkout. Main validates the request first (`parseGithubRequest`, zod) and resolves a clone's destination
-//! and its folder with node's `path`; this side runs it. A gh failure is `github_failed` with gh's own words, or
-//! `gh_unauthenticated` when those words say gh is signed out; the checkout's repository refuses as `requireGithubRepo`
-//! does (`pr.rs`).
+//! the tab's checkout. Main checks the request's shape (`parseGithubRequest`, zod); this side checks the host, the
+//! repository and a new repository's name against the shared patterns of `src/shared/github.ts`, and spells a clone's
+//! destination and its folder as main's node `path` did, before gh is looked up (`admit`), then runs it. A gh failure
+//! is `github_failed` with gh's own words, or `gh_unauthenticated` when those words say gh is signed out; the
+//! checkout's repository refuses as `requireGithubRepo` does (`pr.rs`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +12,7 @@ use serde_json::Value;
 use super::json::{self, get, or};
 use super::{BodyFile, Tools, pr, projects, review};
 use crate::fs::order::{is_js_space, js_trim};
+use crate::fs::path;
 use crate::run::Opts;
 use crate::server::{Fault, Reply};
 
@@ -73,9 +75,10 @@ enum Op {
         visibility: String,
         description: String,
     },
-    /// `destination` resolved and `parent` its folder, by main.
+    /// `destination`: absolute; `admit` resolves it and names its folder (`parent`).
     RepoClone {
         destination: String,
+        #[serde(skip)]
         parent: String,
     },
     RepoFork,
@@ -641,16 +644,100 @@ fn repository_path(after: &str) -> Option<(&str, &str)> {
     Some((&after[..name_end], tail))
 }
 
+/// `GITHUB_HOST_PATTERN`: `^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?$`, any case.
+fn github_host(host: &str) -> bool {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    let bytes = name.as_bytes();
+    (1..=253).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        && port.is_none_or(|port| {
+            (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// `GITHUB_REPO_NAME_PATTERN`: `^[A-Za-z0-9._-]{1,100}$`.
+fn github_repo_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// `GITHUB_REPO_PATTERN`: `OWNER/NAME`, the owner a login (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})`).
+fn github_repo(repo: &str) -> bool {
+    repo.split_once('/').is_some_and(|(owner, name)| {
+        (1..=39).contains(&owner.len())
+            && owner.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && owner
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && github_repo_name(name)
+    })
+}
+
+fn refused(what: &str) -> Fault {
+    Fault::new("github_failed", format!("Invalid GitHub request: {what}"))
+}
+
+/// What main's zod checked with the shared patterns and node's `path`, before gh is looked up: the host, the
+/// repository, a new repository's name and a clone's destination (absolute, resolved as `path.resolve` against this
+/// process's folder, its folder as `path.dirname`: a Windows verbatim UNC share root's is the server path).
+fn admit(op: &mut Op, target: &Target) -> Result<(), Fault> {
+    if target
+        .host
+        .as_deref()
+        .is_some_and(|host| !github_host(host))
+    {
+        return Err(refused("host is not a host name gh can sign in to"));
+    }
+    if target
+        .repo
+        .as_deref()
+        .is_some_and(|repo| !github_repo(repo))
+    {
+        return Err(refused("repo is not OWNER/NAME"));
+    }
+    match op {
+        Op::RepoCreate { name, .. } if !github_repo_name(name) && !github_repo(name) => {
+            Err(refused("name is not a repository name"))
+        }
+        Op::RepoClone {
+            destination,
+            parent,
+        } => {
+            let win = cfg!(windows);
+            if !path::is_absolute(win, destination) {
+                return Err(refused("destination is not an absolute path"));
+            }
+            let cwd = std::env::current_dir()
+                .map(|cwd| cwd.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            *destination = path::resolve(win, destination, &cwd);
+            *parent = path::dirname(win, destination);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub async fn command(
     tools: &Tools,
     cwd: &str,
     request: &Value,
     timeouts: Timeouts,
 ) -> Result<Reply, Fault> {
-    tools.gh.require()?;
     let invalid = |error: serde_json::Error| Fault::invalid_params(error);
-    let op = Op::deserialize(request).map_err(invalid)?;
+    let mut op = Op::deserialize(request).map_err(invalid)?;
     let target = Target::deserialize(request).map_err(invalid)?;
+    admit(&mut op, &target)?;
+    tools.gh.require()?;
     let center = Center {
         tools,
         cwd,
@@ -1259,6 +1346,81 @@ mod clones {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn admitted(request: Value) -> Result<Op, Fault> {
+        let mut op = Op::deserialize(&request).map_err(Fault::invalid_params)?;
+        let target = Target::deserialize(&request).map_err(Fault::invalid_params)?;
+        admit(&mut op, &target).map(|()| op)
+    }
+
+    /// Main's former zod check (`parseGithubRequest`) of the shared patterns, with its rows.
+    #[test]
+    fn admits_a_host_and_repository_by_the_shared_patterns() {
+        for request in [
+            json!({ "op": "issue_list", "state": "open", "repo": "octo-org/app.js", "host": "ghe.example.com" }),
+            json!({ "op": "issue_list", "state": "open", "host": "GHE.Example.com:8443" }),
+            json!({ "op": "issue_list", "state": "open", "repo": "a/b", "host": "a" }),
+            json!({ "op": "repo_create", "name": "ok", "visibility": "public", "description": "" }),
+            json!({ "op": "repo_create", "name": "org/ok.js", "visibility": "public", "description": "" }),
+        ] {
+            assert!(admitted(request.clone()).is_ok(), "{request}");
+        }
+        let owner = "a".repeat(39);
+        let name = "n".repeat(100);
+        assert!(github_repo(&format!("{owner}/{name}")));
+        assert!(!github_repo(&format!("a{owner}/{name}")));
+        assert!(!github_repo(&format!("{owner}/{name}n")));
+        assert!(github_host(&format!("a{}a", "b".repeat(251))));
+        assert!(!github_host(&format!("a{}a", "b".repeat(252))));
+        for bad in [
+            json!({ "op": "issue_list", "state": "open", "repo": "github.com/o/r" }),
+            json!({ "op": "issue_list", "state": "open", "repo": "-o/r" }),
+            json!({ "op": "issue_list", "state": "open", "repo": "o/r\n" }),
+            json!({ "op": "issue_list", "state": "open", "host": "evil.com/x" }),
+            json!({ "op": "issue_list", "state": "open", "host": "-a.com" }),
+            json!({ "op": "issue_list", "state": "open", "host": "a.com." }),
+            json!({ "op": "issue_list", "state": "open", "host": "a.com:123456" }),
+            json!({ "op": "issue_list", "state": "open", "host": "a.com:" }),
+            json!({ "op": "issue_list", "state": "open", "host": "" }),
+            json!({ "op": "issue_list", "state": "open", "host": "ex\u{e4}mple.com" }),
+            json!({ "op": "repo_create", "name": "a b", "visibility": "public", "description": "" }),
+            json!({ "op": "repo_create", "name": "", "visibility": "public", "description": "" }),
+            json!({ "op": "repo_clone", "repo": "o/r", "destination": "relative/dir" }),
+            json!({ "op": "repo_clone", "repo": "o/r", "destination": "" }),
+        ] {
+            let fault = admitted(bad.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{bad}"));
+            assert_eq!(fault.code, "github_failed", "{bad}");
+            assert!(
+                fault.message.starts_with("Invalid GitHub request: "),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn spells_a_clone_s_destination_and_folder_as_node_s_path() {
+        let destination = if cfg!(windows) {
+            r"C:\tmp\.\r\"
+        } else {
+            "/tmp/./r/"
+        };
+        let Ok(Op::RepoClone {
+            destination,
+            parent,
+        }) = admitted(json!({ "op": "repo_clone", "repo": "o/r", "destination": destination }))
+        else {
+            panic!("a clone is admitted");
+        };
+        let (want, folder) = if cfg!(windows) {
+            (r"C:\tmp\r", r"C:\tmp")
+        } else {
+            ("/tmp/r", "/tmp")
+        };
+        assert_eq!((destination.as_str(), parent.as_str()), (want, folder));
+    }
 
     /// Rows captured from `notificationWebUrl` (`src/shared/github.ts`, 12 Nov 2026).
     #[test]

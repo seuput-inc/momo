@@ -42,10 +42,41 @@ pub(crate) fn answer(app_package: &Path, fixed: &Fixed) -> Value {
         "arch": node_arch(),
         "deviceLanguage": fixed.device_language,
         "osRelease": os_release(),
-        "electron": format!("momo-shell {}", env!("CARGO_PKG_VERSION")),
+        "electron": shell_engine(),
         "chrome": "?",
         "node": fixed.node,
     })
+}
+
+/// The shell, as the diagnostics, the feedback form and `system:info` name it (`momo-shell 0.1.0`).
+pub(crate) fn shell_engine() -> String {
+    format!("momo-shell {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// `facts.os`, what main's diagnostics and local-build check read: the kernel release (`osRelease`) and the OS
+/// marketing version (`process.getSystemVersion()` under Electron).
+pub(crate) fn os_facts() -> Value {
+    let release = os_release();
+    json!({"release": release, "version": os_version(node_platform(), &release)})
+}
+
+/// The OS marketing version (macOS 15.5.0, Windows 10.0.22631): the kernel release on Windows, and on macOS the
+/// Darwin kernel's version mapped back (Darwin 24.5.0 is macOS 15.5.0; the minor and patch carry over). A release it
+/// cannot map stays as it is.
+fn os_version(platform: &str, kernel: &str) -> String {
+    if platform != "darwin" {
+        return kernel.to_owned();
+    }
+    let mut parts = kernel.split('.');
+    let major = parts.next().and_then(|major| major.parse::<u32>().ok());
+    let minor = parts.next().unwrap_or("0");
+    let patch = parts.next().unwrap_or("0");
+    match major {
+        // Darwin 25 is macOS 26, the first year-numbered; before it Darwin 20 was macOS 11.
+        Some(darwin @ 25..) => format!("{}.{minor}.{patch}", darwin + 1),
+        Some(darwin @ 20..) => format!("{}.{minor}.{patch}", darwin - 9),
+        _ => kernel.to_owned(),
+    }
 }
 
 /// Node's `process.platform` for this build.
@@ -320,6 +351,31 @@ fn device_language_tag(preferred: &[&str], fallback: Option<&str>) -> Option<Str
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn the_os_version_is_the_kernel_on_windows_and_the_mapped_darwin_on_macos() {
+        assert_eq!(os_version("win32", "10.0.22631"), "10.0.22631");
+        assert_eq!(os_version("darwin", "24.5.0"), "15.5.0");
+        assert_eq!(os_version("darwin", "23.6.0"), "14.6.0");
+        assert_eq!(os_version("darwin", "20.6.0"), "11.6.0");
+        assert_eq!(os_version("darwin", "25.0.1"), "26.0.1");
+        assert_eq!(os_version("darwin", "25"), "26.0.0");
+        // A kernel it cannot map stays as it is.
+        assert_eq!(os_version("darwin", "19.6.0"), "19.6.0");
+        assert_eq!(os_version("darwin", ""), "");
+        assert_eq!(os_version("linux", "6.8.0"), "6.8.0");
+    }
+
+    #[test]
+    fn the_os_facts_carry_the_release_and_its_version() {
+        let os = os_facts();
+        let release = os["release"].as_str().unwrap();
+        assert_eq!(os["version"], os_version(node_platform(), release));
+        assert_eq!(
+            shell_engine(),
+            format!("momo-shell {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
 
     /// `replyLanguageTag` under Node 24's ICU, case by case.
     #[test]

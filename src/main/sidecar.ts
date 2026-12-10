@@ -49,7 +49,6 @@ import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
 import { parseNativeSessionOwner } from "./native-session-delete";
-import { ompAvailability } from "./omp-availability";
 import {
 	type BuiltinLaunch,
 	type OmpLaunch,
@@ -74,6 +73,8 @@ import { stockHelperRequest } from "./stock-helper";
 /** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
 const LOCAL_SEND_TIMEOUT_MS = 120_000;
 const GUI_BRIDGE_COMMANDS: Record<string, true> = {
+	judge_available: true,
+	judge_preview_check: true,
 	get_advisor_stats: true,
 	get_checkout_peers: true,
 	get_autopilot: true,
@@ -775,8 +776,15 @@ class BridgeRelay implements BridgeClient {
 		return this.#request("sidecar.bridge", { method, params }, options);
 	}
 
-	guiCommand(command: RpcCommand["type"]): Promise<unknown> {
-		return this.#request("sidecar.guiBridge", { command });
+	guiCommand(command: RpcCommand): Promise<unknown> {
+		const result = this.#request("sidecar.guiBridge", {
+			command: command.type,
+			...(command.type === "judge_preview_check" ? { image: command.image } : {}),
+		});
+		// The core may itself have gone away before this optional assist reached the bridge.
+		if (command.type === "judge_preview_check") return result.catch(() => ({ problem: null, judged: false }));
+		if (command.type === "judge_available") return result.catch(() => ({ available: false }));
+		return result;
 	}
 
 	async turnEdits(signal: AbortSignal): Promise<RpcTurnEdits> {
@@ -918,6 +926,7 @@ export class SidecarManager extends EventEmitter {
 	#keptSessionFile: string | null = null;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
+	#rotationAlreadySelected = false;
 	#openingPolicy?: Promise<unknown>;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
 	#botLane = false;
@@ -1604,6 +1613,8 @@ export class SidecarManager extends EventEmitter {
 		this.#laneTelling = false;
 		this.#sectionsTold = null;
 		if (options.backend && options.backend.kind !== "omp") this.#openProcesses();
+		const spawnRotation = this.#rotationAlreadySelected ? "already_selected" : "reopen_on_backend_change";
+		this.#rotationAlreadySelected = false;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		this.#postOpen(
 			bot ? "sidecar.openBot" : "sidecar.open",
@@ -1614,6 +1625,7 @@ export class SidecarManager extends EventEmitter {
 				cwd: options.cwd,
 				kind: this.kind,
 				fresh: options.fresh === true,
+				spawnRotation,
 				isNew: this.#isNew,
 				sessionPath: this.#sessionPath,
 				eventFilter: Object.keys(AGENT_EVENT_TYPES),
@@ -1927,6 +1939,7 @@ export class SidecarManager extends EventEmitter {
 				// disabling or removing the new account invalidates this tab immediately!
 				const info = data as LaneEvent & {
 					quotaSwitchLabel?: string;
+					reopenForRotation?: boolean;
 					speed?: SpeedMode;
 					backend?: IpcAgentBackendId;
 					accountId?: string | null;
@@ -1934,6 +1947,15 @@ export class SidecarManager extends EventEmitter {
 					subProvider?: string | null;
 				};
 				if (info.speed) this.#options.speed = info.speed;
+				if (info.reopenForRotation && info.accountId && info.backend) {
+					this.#rotationAlreadySelected = true;
+					this.applyAccountSelection({
+						accountId: info.accountId,
+						backend: info.backend,
+						model: info.model,
+						subProvider: info.subProvider,
+					});
+				}
 				if (typeof info.accountId === "string" && info.accountId) {
 					this.#accountId = info.accountId;
 					this.#options = { ...this.#options, accountId: info.accountId };
@@ -2096,14 +2118,7 @@ export class SidecarManager extends EventEmitter {
 				? null
 				: new BridgeRelay(this.#tab, () => ++this.#seq, generation, event.spawnId, event.wrapped);
 		this.#bridge = relay;
-		// Another backend's tab gets the person's MCP servers with their stored tokens, which no omp refreshes for it.
-		// Without omp there is no sign-in to keep, and nothing may reach the stock helper.
-		if (event.executionHost === "agent")
-			this.#mcpSignIns = keepMcpSignInsFresh(this.cwd, cwd =>
-				ompAvailability() === "missing"
-					? Promise.resolve()
-					: stockHelperRequest("mcp.refresh", { cwd }, { timeoutMs: 60_000 }),
-			);
+		if (event.executionHost === "agent") this.#mcpSignIns = keepMcpSignInsFresh(this.cwd);
 		const client: RpcClient = new RpcClient({
 			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
@@ -2139,7 +2154,7 @@ export class SidecarManager extends EventEmitter {
 				const handler = titleRequest
 					? () => relay.request("regenerate_title", { requestId: titleRequest })
 					: GUI_BRIDGE_COMMANDS[type] === true
-						? () => relay.guiCommand(type)
+						? () => relay.guiCommand(command)
 						: read
 							? () => relay.turnEdits(read.signal)
 							: QUEUE_COMMANDS[type] === true

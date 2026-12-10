@@ -1015,8 +1015,6 @@ export class SidecarPool {
 			}
 			case "selfDevice":
 				return this.selfDeviceId?.() ?? null;
-			case "snowflake":
-				return nextSnowflake();
 			case "onRunningChange":
 				this.onRunningChange?.();
 				return null;

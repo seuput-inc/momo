@@ -4,11 +4,12 @@ mod store;
 
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::json;
+use serde_json::{Value, json};
 pub use store::{ipc_visuals, register, saved_after_retry};
 use tokio::io::AsyncReadExt;
 
 use crate::fs::{disk, error::NodeError};
+use crate::hub::{Kind, Outcome, params};
 use crate::server::{Fault, Reply};
 
 const MAX_FILE: u64 = 5 * 1024 * 1024;
@@ -36,11 +37,42 @@ const CSP: &str = concat!(
     "form-action 'none'",
 );
 
-/// What an `omp-visual://v<N>-<id>/<path>` address names: the visual, its version (none past `u64`) and the path,
-/// percent-decoded without its leading slashes (WHATWG parsing, as main's `new URL` and `decodeURIComponent` did). None
-/// for another scheme, a host of another shape or a path that does not decode to UTF-8.
-fn named(address: &str) -> Option<(String, Option<u64>, String)> {
-    let url = url::Url::parse(address).ok()?;
+/// Synchronous page navigation and committed version tracking in the Preview host.
+pub const KIND: Kind = Kind {
+    name: "visualNavigation",
+    open: |_, _, _| Ok(()),
+    close: |_| {},
+    call: |_, method, raw| match method {
+        "destination" => {
+            Outcome::Now(params::<Navigation>(raw).map(|p| destination(p.shown.as_deref(), &p.url)))
+        }
+        _ => Outcome::fault(
+            "unknown_method",
+            format!("Unknown visual navigation method: {method}"),
+        ),
+    },
+};
+
+#[derive(serde::Deserialize)]
+struct Navigation {
+    shown: Option<String>,
+    url: String,
+}
+
+fn destination(shown: Option<&str>, address: &str) -> Value {
+    let Ok(url) = url::Url::parse(address) else {
+        return Value::Null;
+    };
+    if url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc") {
+        return json!({});
+    }
+    match identity(&url) {
+        Some((id, version)) if Some(id) == shown => json!({ "version": version }),
+        _ => Value::Null,
+    }
+}
+
+fn identity(url: &url::Url) -> Option<(&str, &str)> {
     if url.scheme() != "omp-visual" {
         return None;
     }
@@ -48,6 +80,15 @@ fn named(address: &str) -> Option<(String, Option<u64>, String)> {
     if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) || !store::valid_id(id) {
         return None;
     }
+    Some((id, version))
+}
+
+/// What an `omp-visual://v<N>-<id>/<path>` address names: the visual, its version (none past `u64`) and the path,
+/// percent-decoded without its leading slashes (WHATWG parsing, as main's `new URL` and `decodeURIComponent` did). None
+/// for another scheme, a host of another shape or a path that does not decode to UTF-8.
+fn named(address: &str) -> Option<(String, Option<u64>, String)> {
+    let url = url::Url::parse(address).ok()?;
+    let (id, version) = identity(&url)?;
     let path = percent_encoding::percent_decode_str(url.path())
         .decode_utf8()
         .ok()?;
@@ -273,6 +314,52 @@ mod tests {
             "not a url".into(),
         ] {
             assert_eq!(named(&refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn navigation_allows_only_empty_documents_and_versions_of_the_shown_visual() {
+        let shown = Some("0123456789abcdef");
+        for (url, version) in [
+            ("omp-visual://v3-0123456789abcdef", "3"),
+            ("omp-visual://v1-0123456789abcdef/site/index.html", "1"),
+            (
+                "omp-visual://v9-0123456789abcdef/other/page.html?x=1#y",
+                "9",
+            ),
+            (
+                "omp-visual://v99999999999999999999-0123456789abcdef/%FF",
+                "99999999999999999999",
+            ),
+        ] {
+            assert_eq!(destination(shown, url), json!({"version": version}));
+            assert_eq!(destination(None, url), Value::Null);
+        }
+        for url in ["about:blank", "about:blank#top", "about:srcdoc"] {
+            assert_eq!(destination(shown, url), json!({}));
+            assert_eq!(destination(None, url), json!({}));
+        }
+        for url in [
+            "https://v3-0123456789abcdef/",
+            "omp-visual://v3-0123456789ABCDEF/",
+            "omp-visual://x3-0123456789abcdef/",
+            "omp-visual://v3-0123456789abcdef0/",
+            "omp-visual://v1-fedcba9876543210/index.html",
+            "blob:omp-visual://v1-0123456789abcdef/uuid",
+            "https://evil.example/?d=secret",
+            "http://127.0.0.1:9/",
+            "http://localhost/",
+            "ws://evil.example/",
+            "file:///etc/passwd",
+            "data:text/html,<script>1</script>",
+            "javascript:alert(1)",
+            "about:version",
+            "chrome://gpu",
+            "mailto:a@example.com",
+            "",
+            "not a url",
+        ] {
+            assert_eq!(destination(shown, url), Value::Null, "{url}");
         }
     }
 

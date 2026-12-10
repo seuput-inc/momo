@@ -5,6 +5,7 @@
  * level, as they do there.
  */
 import type { UiLanguage } from "../../../shared/ui-language";
+import { bindAgentPaths } from "../../agent-paths";
 import { core } from "../../core/process";
 import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
@@ -33,7 +34,12 @@ const hello = await client.call<{ protocol: number; facts: HostFacts }>("hello",
 });
 if (hello.protocol !== 1) throw new Error(`The shell speaks host protocol ${hello.protocol}, this main speaks 1`);
 
+bindAgentPaths(hello.facts);
+
 export const appIconPath = hello.facts.appIcon.path;
+
+/** The shell, as the diagnostics name it (`momo-shell 0.1.0`): where `process.versions.electron` used to answer. */
+export const shellEngine = hello.facts.versions.engine;
 
 export function consumeHangReports(): Promise<RuntimeLogReport[]> {
 	return client.call<RuntimeLogReport[]>("app.consumeHangReports").catch((error: unknown) => {

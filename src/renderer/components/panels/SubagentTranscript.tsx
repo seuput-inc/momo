@@ -184,9 +184,9 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 	const currentWork = liveTail ? lastWorkRow : rows.findLastIndex(row => row.kind === "process");
 	const turnsRef = useRef<ReadonlyMap<HistoryRow, WorkTurnRow>>(new Map());
 	const turnOfRow = useMemo(() => {
-		turnsRef.current = workTurns(rows, live, turnsRef.current);
+		turnsRef.current = workTurns(rows, live, messages, turnsRef.current);
 		return turnsRef.current;
-	}, [rows, live]);
+	}, [rows, live, messages]);
 
 	const setProcessExpanded = useCallback(
 		(key: string, open: boolean) =>
