@@ -15,8 +15,8 @@ import {
 	registerPreviewHost,
 } from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
-import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
-import type { VisualPages } from "./visuals";
+import { PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
+import type { VisualPages, VisualShown, VisualStore } from "./visuals";
 
 type VisualHandler = (request: { url: string }) => Promise<Response>;
 type OpenHandler = (details: { url: string }) => { action: string };
@@ -188,12 +188,12 @@ class FakeWindow extends EventEmitter {
 }
 
 /** A capture as Electron's `NativeImage` gives it: `PNG` bytes, empty when nothing was painted. */
-function pngCapture(empty = false): CapturedImage {
+function pngCapture(width = 800, height = 600) {
 	return {
-		isEmpty: () => empty,
-		getSize: () => ({ width: 800, height: 600 }),
-		resize: () => pngCapture(),
-		toPNG: () => Buffer.from("png"),
+		isEmpty: () => !width || !height,
+		getSize: () => ({ width, height }),
+		resize: (size: { width: number; height: number }) => pngCapture(size.width, size.height),
+		toPNG: () => Buffer.from(`${width}x${height}`),
 	};
 }
 
@@ -249,24 +249,27 @@ function register(serve = vi.fn(async () => new Response("served")), remote?: { 
 	// Only the slice of the store the host reads: two file visuals, `VISUAL` and `OTHER`, with versions 1 and 2, and
 	// one web visual.
 	const file = (id: string) => id === VISUAL || id === OTHER;
+	const shown = (id: string, version = 2): VisualShown =>
+		file(id)
+			? {
+					view: { id, version, label: id, versions: [] },
+					url: `${VISUAL_SCHEME}://v${version}-${id}/index.html`,
+					session: "visual",
+				}
+			: { view: { id, version: 1, label: id, versions: [] }, url: WEB_URL, session: "web" };
 	const visuals = {
-		show: async (id: string, version = 2) =>
-			file(id)
-				? { view: { id, version }, url: `${VISUAL_SCHEME}://v${version}-${id}/index.html`, session: "visual" }
-				: id === WEB_VISUAL
-					? { view: { id, version: 1 }, url: WEB_URL, session: "web" }
-					: null,
 		serve,
-		list: async () => [],
-		forTab: async () => [VISUAL, OTHER, WEB_VISUAL],
-		addToTab: async () => true,
+		forTab: async (request: Parameters<VisualStore["forTab"]>[0]) =>
+			request.action === "restoreVisuals"
+				? [shown(VISUAL), shown(OTHER), shown(WEB_VISUAL)]
+				: [shown(request.visualId, request.action === "showVisual" ? request.version : undefined)],
 	};
 	visualPages = registerPreviewHost(
 		handlers => {
 			electron.preview = handlers;
 		},
 		() => Boolean(remote),
-		visuals as never,
+		visuals,
 		undefined,
 		remote?.tunnel,
 	);
@@ -621,15 +624,15 @@ describe("preview host", () => {
 		}
 	});
 
-	it("keeps each web page a tab committed in this computer's history, never a visual's", async () => {
+	it("hands each stopped web navigation to the core for history filtering", async () => {
 		const add = vi.fn(async () => true);
-		const visuals = { show: async () => null, list: async () => [] };
+		const visuals = { serve: async () => new Response(null, { status: 404 }), forTab: async () => [] };
 		registerPreviewHost(
 			handlers => {
 				electron.preview = handlers;
 			},
 			() => false,
-			visuals as never,
+			visuals,
 			undefined,
 			undefined,
 			{ add },
@@ -644,7 +647,10 @@ describe("preview host", () => {
 		page.emit("did-stop-loading");
 		page.emit("did-navigate", {}, "chrome-error://chromewebdata/");
 		page.emit("did-stop-loading");
-		expect(add.mock.calls).toEqual([["http://localhost:5173/", ""]]);
+		expect(add.mock.calls).toEqual([
+			["http://localhost:5173/", ""],
+			["chrome-error://chromewebdata/", ""],
+		]);
 	});
 
 	describe("Preview check", () => {
@@ -658,10 +664,15 @@ describe("preview host", () => {
 			return shown;
 		}
 
-		it("captures only the visual's own page once it is on screen and loaded, as a PNG", async () => {
+		it.each([
+			[800, 600, "800x600"],
+			[2560, 1440, "1280x720"],
+			[1000, 4000, "320x1280"],
+		] as const)("captures the shown visual's %sx%s page as a %s PNG", async (width, height, size) => {
 			const { page } = await loadedVisual();
+			page.capturePage.mockResolvedValueOnce(pngCapture(width, height));
 			const image = await visualPages?.capture(VISUAL, 2, 2000, BEHIND);
-			expect(image).toEqual({ data: Buffer.from("png").toString("base64"), mimeType: "image/png" });
+			expect(image).toEqual({ data: Buffer.from(size).toString("base64"), mimeType: "image/png" });
 			expect(page.capturePage).toHaveBeenCalledTimes(1);
 		});
 
@@ -712,7 +723,7 @@ describe("preview host", () => {
 				await ask({ action: "layout", bounds: BOUNDS, visible: true });
 				page.emit("did-stop-loading");
 				await vi.advanceTimersByTimeAsync(400);
-				expect(answer).toEqual({ data: Buffer.from("png").toString("base64"), mimeType: "image/png" });
+				expect(answer).toEqual({ data: Buffer.from("800x600").toString("base64"), mimeType: "image/png" });
 			} finally {
 				vi.useRealTimers();
 			}
@@ -749,7 +760,7 @@ describe("preview host", () => {
 				await ask({ action: "layout", bounds: BOUNDS, visible: true });
 				page.emit("did-stop-loading");
 				await vi.advanceTimersByTimeAsync(400);
-				expect(answer).toEqual({ data: Buffer.from("png").toString("base64"), mimeType: "image/png" });
+				expect(answer).toEqual({ data: Buffer.from("800x600").toString("base64"), mimeType: "image/png" });
 			} finally {
 				vi.useRealTimers();
 			}
@@ -786,7 +797,7 @@ describe("preview host", () => {
 
 		it("treats a capture with no pixels as no capture", async () => {
 			const { page } = await loadedVisual();
-			page.capturePage.mockResolvedValueOnce(pngCapture(true));
+			page.capturePage.mockResolvedValueOnce(pngCapture(0, 0));
 			expect(await visualPages?.capture(VISUAL, 2, 2000, BEHIND)).toBeNull();
 		});
 
@@ -1400,17 +1411,17 @@ describe("persistent Preview profiles", () => {
 
 	function registerWith(host: PreviewProfileHost) {
 		const visuals = {
-			show: async (id: string) =>
-				id === WEB_VISUAL ? { view: { id, version: 1 }, url: WEB_URL, session: "web" } : null,
-			forTab: async () => [WEB_VISUAL],
-			addToTab: async () => true,
+			serve: async () => new Response(null, { status: 404 }),
+			forTab: async (): Promise<VisualShown[]> => [
+				{ view: { id: WEB_VISUAL, version: 1, label: WEB_VISUAL, versions: [] }, url: WEB_URL, session: "web" },
+			],
 		};
 		registerPreviewHost(
 			handlers => {
 				electron.preview = handlers;
 			},
 			() => false,
-			visuals as never,
+			visuals,
 			undefined,
 			undefined,
 			undefined,
