@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { acceptLanguages } from "../src/main/system-languages";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
 import { selectInspectorView } from "./select-inspector-view";
@@ -53,7 +52,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		// `--lang=de` stands for a system language whose locale file the package trims: Chromium alone would send
-		// German first; the Preview sends the system's own languages (src/main/system-languages.ts).
+		// German first; the Preview sends the system's own languages (tauri-shell sessions/policy.rs accept_languages).
 		args: [
 			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			project,
@@ -224,3 +223,20 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		await fs.rm(profile, { recursive: true, force: true });
 	}
 });
+
+/** The shell's Accept-Language for `preferred` (tauri-shell sessions/policy.rs `accept_languages`). */
+function acceptLanguages(preferred: readonly string[]): string {
+	const list: string[] = [];
+	const add = (tag: string) => {
+		if (tag && !list.some(entry => entry.toLowerCase() === tag.toLowerCase())) list.push(tag);
+	};
+	for (const raw of preferred) {
+		const tag = raw.trim().replaceAll("_", "-");
+		add(tag);
+		add(tag.split("-")[0] ?? "");
+	}
+	if (list.length === 0) return "";
+	add("en-US");
+	add("en");
+	return list.join(",");
+}
