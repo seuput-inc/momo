@@ -692,27 +692,17 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
 async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, None, false).await;
-    let feed =
-        |event: &str, payload: Value| json!({"tab": "a", "event": event, "payload": payload});
-    main.call(
-        "feed",
-        feed("status", json!({"status": "ready", "failure": null})),
-    )
-    .await;
-    main.call("feed", feed("events", json!([{"type": "agent_start"}])))
+    main.feed_status("a", "ready", Value::Null).await;
+    main.feed_events("a", json!([{"type": "agent_start"}]))
         .await;
-    let request = json!({"type": "extension_ui_request", "id": "r1", "method": "confirm"});
-    main.call(
-        "feed",
-        feed("extensionUi", json!({"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}})),
-    )
-    .await;
-    main.call(
-        "feed",
-        feed(
-            "status",
-            json!({"status": "restarting", "failure": {"message": "died"}}),
-        ),
+    main.feed_question("a", "r1").await;
+    let facts = main.call("resumeFacts", json!({})).await;
+    assert_eq!(facts[0]["running"], true);
+    assert_eq!(facts[0]["awaitingUi"], true);
+    main.feed(
+        "a",
+        "status",
+        json!({"status": "restarting", "failure": {"message": "died"}}),
     )
     .await;
     let facts = main.call("resumeFacts", json!({})).await;
@@ -722,6 +712,20 @@ async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
     let status = main.sends("TAB_STATUS").pop().unwrap().1;
     assert_eq!(status["status"], "restarting");
     assert_eq!(status["message"], "died");
+    main.feed_status("a", "ready", Value::Null).await;
+    assert_eq!(
+        main.call("resumeFacts", json!({})).await[0]["awaitingUi"],
+        false
+    );
+    main.call(
+        "routeSideChannel",
+        json!({"token": 1, "id": "r1", "frame": {"type": "extension_ui_response", "id": "r1"}}),
+    )
+    .await;
+    assert!(
+        main.items
+            .contains(&json!({"k": "settle", "token": 1, "ok": true, "value": false}))
+    );
 }
 
 #[tokio::test]
