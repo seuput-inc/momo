@@ -264,16 +264,12 @@ async function checkApp(context, tauri = false) {
 	}
 }
 
-/** The notices that must travel with the binary: Chromium's and CEF's (bun run stage:cef-licenses) and Node's. */
-async function checkLicenses(context, tauri = false) {
+/** The notices that must travel with the binary: the app's own and its dependencies' (committed at the repo root). */
+async function checkLicenses(context) {
 	const resources = layout(context).resources;
-	const required = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"];
-	if (!tauri) required.push("LICENSES.chromium.html", "LICENSE.cef.txt");
-	for (const name of required) {
+	for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]) {
 		await fs.access(path.join(resources, name)).catch(() => {
-			throw new Error(
-				`${path.join(resources, name)} is missing; run \`bun run stage:cef-licenses\` before packaging`,
-			);
+			throw new Error(`${path.join(resources, name)} is missing: the notices must travel with the binary`);
 		});
 	}
 }
@@ -460,7 +456,7 @@ async function afterPack(context) {
 	}
 	await checkNode(context);
 	await checkApp(context, !!tauri);
-	await checkLicenses(context, !!tauri);
+	await checkLicenses(context);
 	await checkInfoPlist(context);
 	await checkAiMemory(context);
 	await checkAgentDesktop(context);
