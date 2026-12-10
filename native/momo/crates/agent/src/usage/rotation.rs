@@ -13,13 +13,14 @@
 //! independently per model so exhaustion in one pool never blocks models in the other pool.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::book::window_duration_ms;
 use super::{UsageBook, UsageEntry, UsageState, UsageWindow, WindowKind, WindowStatus};
-use crate::accounts::{AccountStatus, RegisteredAccount, RotationStrategy};
+use crate::accounts::{AccountModelDescriptor, AccountStatus, RegisteredAccount, RotationStrategy};
 use crate::agent::types::{BackendId, ProviderCliKind};
 use crate::server::{Answer, Call, Fault, Reply};
 
@@ -209,27 +210,86 @@ fn available_at_for(
     reset
 }
 
-fn scope_matches(a: &UsageEntry, b: &UsageEntry, accounts: &[RegisteredAccount]) -> bool {
-    if a.backend != b.backend {
-        return false;
+fn provider_key(provider: &str) -> &str {
+    static ALIASES: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../accounts/provider-aliases.json"))
+            .expect("registered account provider aliases")
+    });
+    ALIASES.get(provider).copied().unwrap_or(provider)
+}
+
+pub(super) fn model_provider(model: &AccountModelDescriptor) -> &str {
+    model.sub_provider.as_deref().unwrap_or(&model.provider)
+}
+
+fn provider_of(entry: &UsageEntry) -> &str {
+    if entry.backend == BackendId::Omp {
+        &entry.provider
+    } else {
+        entry.backend.canonical_name()
     }
-    let provider_matches = a.provider == b.provider
-        || (a.backend == BackendId::Omp
-            && (matches!(a.state, UsageState::NoData) || matches!(b.state, UsageState::NoData)));
-    if !provider_matches {
-        return false;
-    }
-    accounts
+}
+
+fn scoped_models<'a>(
+    account: &'a RegisteredAccount,
+    entry: &'a UsageEntry,
+) -> impl Iterator<Item = &'a AccountModelDescriptor> {
+    account
+        .cached_models
         .iter()
-        .find(|r| r.id == b.account_id)
-        .is_some_and(|r| {
-            r.enabled
-                && r.status == AccountStatus::Ready
-                && accounts
-                    .iter()
-                    .find(|s| s.id == a.account_id)
-                    .is_some_and(|s| s.custom_base_url == r.custom_base_url)
-        })
+        .filter(move |m| entry.backend != BackendId::Omp || model_provider(m) == entry.provider)
+}
+
+fn destination_model<'a>(
+    source: &RegisteredAccount,
+    current: &UsageEntry,
+    dest: &'a RegisteredAccount,
+    next: &'a UsageEntry,
+    model: &str,
+) -> Option<&'a AccountModelDescriptor> {
+    let raw = if current.backend == BackendId::Omp {
+        model
+            .strip_prefix(&current.provider)
+            .and_then(|s| s.strip_prefix('/'))
+            .unwrap_or(model)
+    } else {
+        model
+    };
+    let id = scoped_models(source, current)
+        .find(|m| m.answers_to(raw))
+        .map_or(raw, |m| m.id.as_str());
+    scoped_models(dest, next).find(|m| m.answers_to(id))
+}
+
+fn scope_matches(
+    a: &UsageEntry,
+    b: &UsageEntry,
+    accounts: &[RegisteredAccount],
+    model: Option<&str>,
+) -> bool {
+    if provider_key(provider_of(a)) != provider_key(provider_of(b)) {
+        return false;
+    }
+    let Some(source) = accounts.iter().find(|r| r.id == a.account_id) else {
+        return false;
+    };
+    let Some(dest) = accounts.iter().find(|r| r.id == b.account_id) else {
+        return false;
+    };
+    if !dest.enabled
+        || dest.status != AccountStatus::Ready
+        || source.custom_base_url != dest.custom_base_url
+    {
+        return false;
+    }
+    let same_route = a.backend == b.backend && provider_of(a) == provider_of(b);
+    match model {
+        Some(id) => {
+            destination_model(source, a, dest, b, id).is_some()
+                || (same_route && (dest.cached_models.is_empty() || id == "@default"))
+        }
+        None => same_route,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -337,7 +397,7 @@ fn pick_best<'a>(
         .filter(|e| {
             (include_current || e.account_id != current.account_id)
                 && !exclude_account_ids.iter().any(|id| id == &e.account_id)
-                && scope_matches(current, e, accounts)
+                && scope_matches(current, e, accounts, model)
                 && eligible_state(&e.state)
                 && !is_exhausted(e, model, cooldowns, now)
                 && deduplicated_omp(e, entries)
@@ -362,27 +422,28 @@ fn pick_best<'a>(
     candidates.into_iter().next()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn next_account_with_context<'a>(
+pub(super) fn next_account<'a>(
     current: &UsageEntry,
     entries: &'a [UsageEntry],
     accounts: &[RegisteredAccount],
-    model: Option<&str>,
-    strategy: RotationStrategy,
     assignments: &BTreeMap<String, u64>,
     cooldowns: &BTreeMap<String, BTreeMap<String, u64>>,
-    exclude_account_ids: &[String],
     now: u64,
 ) -> Option<&'a UsageEntry> {
+    // The overview has no tab selection. Show the next account for this provider's first model.
+    let model = accounts
+        .iter()
+        .find(|a| a.id == current.account_id)
+        .and_then(|a| scoped_models(a, current).next());
     pick_best(
         current,
         entries,
         accounts,
-        model,
-        strategy,
+        model.map(|m| m.id.as_str()),
+        RotationStrategy::Quota,
         assignments,
         cooldowns,
-        exclude_account_ids,
+        &[],
         false,
         now,
     )
@@ -550,7 +611,8 @@ fn find_current_index(
         e.account_id == req.account_id
             && (e.backend != BackendId::Omp
                 || target_provider.as_deref() == Some(e.provider.as_str())
-                || (e.state == UsageState::NoData
+                || (e.provider == "omp"
+                    && e.state == UsageState::NoData
                     && target_provider.is_some()
                     && !entries.iter().any(|other| {
                         other.account_id == req.account_id
@@ -606,7 +668,9 @@ pub(super) fn decide(
     strategy: RotationStrategy,
     now: u64,
 ) -> Value {
-    let mut entries = book.overview(accounts, Default::default(), now).entries;
+    let mut entries = book
+        .account_overview(accounts, Default::default(), now, Some(req))
+        .entries;
     let Some(index) = find_current_index(&entries, accounts, req) else {
         return json!({"action":"stay"});
     };
@@ -642,6 +706,24 @@ pub(super) fn decide(
     }
 
     let current = &entries[index];
+    let switch = |next: &UsageEntry| {
+        book.record_assignment(&next.account_id, now);
+        let mut result =
+            json!({"action":"switch","accountId":next.account_id,"label":next.account_label});
+        if let Some(id) = model
+            && let Some(source) = accounts.iter().find(|a| a.id == current.account_id)
+            && let Some(dest) = accounts.iter().find(|a| a.id == next.account_id)
+            && let Some(row) = destination_model(source, current, dest, next, id)
+        {
+            result["modelId"] = json!(row.id);
+            result["subProvider"] = json!(if dest.backend == BackendId::Omp {
+                Some(model_provider(row))
+            } else {
+                row.sub_provider.as_deref()
+            });
+        }
+        result
+    };
     let current_exhausted = is_exhausted(current, model, &cooldowns, now);
     let current_excluded = req
         .exclude_account_ids
@@ -661,16 +743,11 @@ pub(super) fn decide(
             false,
             now,
         ) {
-            book.record_assignment(&next.account_id, now);
-            return json!({
-                "action": "switch",
-                "accountId": next.account_id,
-                "label": next.account_label,
-            });
+            return switch(next);
         }
         let reset = entries
             .iter()
-            .filter(|e| scope_matches(current, e, accounts))
+            .filter(|e| scope_matches(current, e, accounts, model))
             .filter_map(|e| available_at_for(e, model, &cooldowns, now))
             .min();
         return json!({"action":"stop","resetAtMs":reset});
@@ -693,14 +770,10 @@ pub(super) fn decide(
                 true,
                 now,
             ) {
-                book.record_assignment(&best.account_id, now);
                 if best.account_id != current.account_id {
-                    return json!({
-                        "action": "switch",
-                        "accountId": best.account_id,
-                        "label": best.account_label,
-                    });
+                    return switch(best);
                 }
+                book.record_assignment(&best.account_id, now);
             }
             json!({"action":"stay"})
         }
@@ -731,12 +804,7 @@ pub(super) fn decide(
                         || (cur_rank.score > 0.0
                             && best_rank.score >= cur_rank.score * TURN_START_DRAIN_MARGIN)));
             if proactive_switch {
-                book.record_assignment(&best.account_id, now);
-                return json!({
-                    "action": "switch",
-                    "accountId": best.account_id,
-                    "label": best.account_label,
-                });
+                return switch(best);
             }
             json!({"action":"stay"})
         }

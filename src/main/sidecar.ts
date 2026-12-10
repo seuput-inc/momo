@@ -919,6 +919,7 @@ export class SidecarManager extends EventEmitter {
 	#keptSessionFile: string | null = null;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
+	#rotationAlreadySelected = false;
 	#openingPolicy?: Promise<unknown>;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
 	#botLane = false;
@@ -1605,6 +1606,8 @@ export class SidecarManager extends EventEmitter {
 		this.#laneTelling = false;
 		this.#sectionsTold = null;
 		if (options.backend && options.backend.kind !== "omp") this.#openProcesses();
+		const spawnRotation = this.#rotationAlreadySelected ? "already_selected" : "reopen_on_backend_change";
+		this.#rotationAlreadySelected = false;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		this.#postOpen(
 			bot ? "sidecar.openBot" : "sidecar.open",
@@ -1615,6 +1618,7 @@ export class SidecarManager extends EventEmitter {
 				cwd: options.cwd,
 				kind: this.kind,
 				fresh: options.fresh === true,
+				spawnRotation,
 				isNew: this.#isNew,
 				sessionPath: this.#sessionPath,
 				eventFilter: Object.keys(AGENT_EVENT_TYPES),
@@ -1928,6 +1932,7 @@ export class SidecarManager extends EventEmitter {
 				// disabling or removing the new account invalidates this tab immediately!
 				const info = data as LaneEvent & {
 					quotaSwitchLabel?: string;
+					reopenForRotation?: boolean;
 					speed?: SpeedMode;
 					backend?: IpcAgentBackendId;
 					accountId?: string | null;
@@ -1935,6 +1940,15 @@ export class SidecarManager extends EventEmitter {
 					subProvider?: string | null;
 				};
 				if (info.speed) this.#options.speed = info.speed;
+				if (info.reopenForRotation && info.accountId && info.backend) {
+					this.#rotationAlreadySelected = true;
+					this.applyAccountSelection({
+						accountId: info.accountId,
+						backend: info.backend,
+						model: info.model,
+						subProvider: info.subProvider,
+					});
+				}
 				if (typeof info.accountId === "string" && info.accountId) {
 					this.#accountId = info.accountId;
 					this.#options = { ...this.#options, accountId: info.accountId };

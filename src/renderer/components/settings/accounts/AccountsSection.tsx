@@ -4,16 +4,20 @@
  * Hard invariants:
  * - Fresh install with 0 accounts renders a clean empty state with `+ 계정 추가` CTA
  *   (NEVER fabricates a `"System default"` row).
- * - Accounts are grouped by provider backend.
+ * - Accounts are grouped by provider.
  * - When an OMP account is registered (or in legacy OMP-only test harnesses without
  *   the accounts API), OMP's provider/quota/rotation/custom-endpoint tools stay accessible.
  */
 
 import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { ipcBackendDisplayName } from "../../../../shared/account-channels";
 import { parseAccountRotationPref } from "../../../../shared/account-rotation";
-import { accountDisplayIdentity, groupAccountsByProvider, type RegisteredAccount } from "../../../../shared/accounts";
+import {
+	accountDisplayIdentity,
+	accountProviderKey,
+	groupAccountsByProvider,
+	type RegisteredAccount,
+} from "../../../../shared/accounts";
 import { ROTATION_STRATEGIES } from "../../../../shared/orchestration";
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { useUsageOverviewFeed } from "../../../hooks/use-usage-overview";
@@ -26,17 +30,27 @@ import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
-import { BackendMark } from "../../agent-backends/BackendMark";
 import { Banner, Button, EmptyState, IconButton, SegmentedChoice, SkeletonRows } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
+import { ProviderMark } from "../providers/ProviderMark";
 import { ProvidersSection } from "../providers/ProvidersSection";
+import { providerBrand } from "../providers/provider-marks";
 import { SettingsRow, SettingsSection } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
 
 registerAccountOps(accountOps);
 registerOrchestrationOps(accountOps);
+
+function providerName(id: string): string {
+	if (id === "google-vertex") return "Vertex AI";
+	if (id === "antigravity-cli") return "Antigravity";
+	if (id === "openai_compatible") return "OpenAI-Compatible";
+	if (id === "generic_pty") return "PTY";
+	const brand = providerBrand({ id, name: id });
+	return brand.mark === id || ["google", "openai", "anthropic"].includes(id) ? brand.company : id;
+}
 
 export function AccountsSection({ sub, device, deviceName }: AccountTargetProps) {
 	const {
@@ -165,7 +179,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		}
 	};
 
-	const grouped = groupAccountsByProvider(accounts);
+	const grouped = groupAccountsByProvider(accounts, entries);
 	const hasOmpAccount = accounts.some(account => account.kind === "omp");
 	// In legacy OMP-only test harnesses where `window.omp.accounts` is absent, show the OMP ProvidersSection directly.
 	const showOmpProviders = hasOmpAccount || (!device && !accountsApiAvailable);
@@ -273,37 +287,52 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 						</div>
 					) : (
 						<div className="settings-group-stack flex flex-col gap-3 py-2">
-							{Array.from(grouped, ([key, members]) => (
-								<SettingsSection
-									list
-									groupId={key}
-									title={
-										<span className="flex items-center gap-2 font-medium text-(--sc-text-secondary)">
-											<BackendMark backend={members[0].backend} className="size-4" />
-											{ipcBackendDisplayName(members[0].backend)}
-										</span>
-									}
-									key={key}
-								>
-									<div className="divide-y divide-(--sc-line)">
-										{members.map(account => (
-											<AccountCard
-												account={account}
-												usage={{ entries, accounts, device, rotate: true }}
-												busy={busyId === account.id}
-												key={account.id}
-												onRemove={handleRemove}
-												onToggleEnabled={handleToggleEnabled}
-												onReauthenticate={account => {
-													setRenew(account);
-													setWizardOpen(true);
-												}}
-												onVerify={handleVerify}
-											/>
-										))}
-									</div>
-								</SettingsSection>
-							))}
+							{Array.from(grouped, ([key, members]) => {
+								const provider = {
+									id: key,
+									name: key === "omp" ? t("providers.other.title") : providerName(key),
+								};
+								const scopedEntries = entries?.filter(
+									entry => accountProviderKey(entry.backend, entry.provider) === key,
+								);
+								return (
+									<SettingsSection
+										list
+										groupId={key}
+										title={
+											<span className="flex items-center gap-2 font-medium text-(--sc-text-secondary)">
+												<ProviderMark provider={provider} className="size-4" />
+												{provider.name}
+											</span>
+										}
+										key={key}
+									>
+										<div className="divide-y divide-(--sc-line)">
+											{members.map(account => (
+												<AccountCard
+													account={account}
+													provider={key}
+													usage={{
+														entries: scopedEntries,
+														accounts,
+														device,
+														rotate: true,
+													}}
+													busy={busyId === account.id}
+													key={account.id}
+													onRemove={handleRemove}
+													onToggleEnabled={handleToggleEnabled}
+													onReauthenticate={account => {
+														setRenew(account);
+														setWizardOpen(true);
+													}}
+													onVerify={handleVerify}
+												/>
+											))}
+										</div>
+									</SettingsSection>
+								);
+							})}
 						</div>
 					)}
 				</SettingsSection>
