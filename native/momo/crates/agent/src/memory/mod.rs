@@ -1,7 +1,7 @@
 //! This computer's memory, for idle release (was the OS reads and their rules in `src/main/memory-sampler.ts` and, on
 //! Windows, the stock helper's `process-memory.ts`): the OS's reading (`memory.reading`) and every process with its
 //! parent, resident bytes and processor time (`memory.processes`). `memory.watchProcesses` adds the release facts
-//! from that same listing. Main keeps the watch's timer, the sessions' quiet time and the choice of what to release.
+//! from that same listing. Main drives the watch timer; the hibernation engine tracks quiet time and selects releases.
 //! When something stalls, `machine-state.ts` reads Windows' commit charge, processor and disk queues (`sys.rs`
 //! `queues`, PDH), or macOS' swap (`vm.swapusage`, on the same `sysctl`).
 //!
