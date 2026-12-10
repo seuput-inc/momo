@@ -54,7 +54,6 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 			configurable: true,
 			writable: true,
 		});
-		Object.defineProperty(process.versions, "chrome", { value: facts.versions.chrome, configurable: true });
 		Object.defineProperty(process.versions, "shell", { value: facts.versions.shell, configurable: true });
 	}
 

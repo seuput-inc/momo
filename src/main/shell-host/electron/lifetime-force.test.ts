@@ -98,7 +98,7 @@ it.each(["socket", "stdin", "both"] as const)(
 					displays: [],
 					primaryDisplayId: 0,
 					system: { onBattery: false, online: true },
-					versions: { chrome: "1", shell: "1" },
+					versions: { shell: "1" },
 					safeStorage: { unavailable: "test" },
 					nativeIpc: [],
 					coreOwner: ownerPath,
