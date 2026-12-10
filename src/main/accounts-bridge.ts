@@ -41,8 +41,8 @@ import {
 	type WorkerRoute,
 } from "../shared/orchestration";
 import type { UsageEntry, UsageOverview, UsageWindowInfo } from "../shared/usage-overview";
+import { hub, sharedInstance } from "./core/hub";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
-import { type CandidateFacts, candidateScore, modelTier, routeNature } from "./worker-distribution";
 
 export type UsageRotationDecision =
 	| { action: "stay" }
@@ -110,8 +110,25 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 const PENDING_WORKER_MS = 2 * 60 * 1000;
 /** How long one open's route keeps its pick (the core's pre-flight, then the launch). */
 const ROUTE_PICK_MS = 2 * 60 * 1000;
-/** Scores closer than this are a tie, which the slot's turn breaks. */
-const SCORE_EPSILON = 1e-6;
+
+/**
+ * What `workerSelection` weighs for one pool model, measured here: the core scores (`crates/agent/src/usage/distribution.rs`,
+ * hub kind `distribution`).
+ */
+interface CandidateFacts {
+	/** The best normalized room left among the model's available accounts (0..1), null when none is measured. */
+	headroom: number | null;
+	/** Whether every measured account of the model is hot (5h ≥ 85%). */
+	hot: boolean;
+	/** Workers running or just assigned on the model's accounts. */
+	load: number;
+	/** The model's accounts that can take a worker now (at least 1). */
+	capacity: number;
+	modelId: string;
+	effort?: string;
+}
+
+const distribution = sharedInstance("distribution");
 
 const TRANSIENT_ERROR_PATTERN =
 	/rate[_ -]?limit|\b429\b|too many requests|\b50[0234]\b|service unavailable|temporarily unavailable|bad gateway|gateway timeout|timed?\s*out|econnreset|econnrefused|etimedout|enotfound|connection reset|connection refused|network is unreachable|keychain/;
@@ -995,11 +1012,12 @@ export class AccountsCoreBridge {
 			if (rank.band === 0) hot = false;
 		}
 		return {
-			headroom,
+			headroom: headroom ?? null,
 			hot: headroom !== undefined && hot,
 			load: account ? (loads.get(this.#groupKey(account)) ?? 0) : 0,
 			capacity: Math.max(1, available.length),
-			tier: modelTier(candidate.modelId, candidate.effort),
+			modelId: candidate.modelId,
+			effort: candidate.effort,
 		};
 	}
 
@@ -1203,7 +1221,7 @@ export class AccountsCoreBridge {
 
 	/**
 	 * The account and model a fresh worker of `route` runs on. A role pool is scored model by model
-	 * (`worker-distribution.ts`): normalized quota headroom of the model's accounts, minus the workers already running or
+	 * (the core's `usage/distribution.rs`): normalized quota headroom of the model's accounts, minus the workers already running or
 	 * just assigned there, with the task's nature as a soft preference; exhausted and cooled-down models are out, and
 	 * a tie goes round robin by slot. The chosen model's sibling accounts then rotate by the rotation mode. The core's
 	 * pre-flight and the launch of one open ask with the same route and get the same model.
@@ -1241,14 +1259,14 @@ export class AccountsCoreBridge {
 				const again = remembered && healthy.find(c => keyOf(c) === remembered.key);
 				if (again) return this.#rotateSiblingSelection(again, false);
 				const loads = this.#groupLoads(now);
-				const wanted = routeNature(role, nature);
-				const scored = healthy.map((candidate, index) => ({
-					candidate,
-					score: candidateScore(this.#candidateFacts(candidate, loads, now), wanted),
-					turn: (index - (slot % healthy.length) + healthy.length) % healthy.length,
-				}));
-				scored.sort((a, b) => (Math.abs(b.score - a.score) > SCORE_EPSILON ? b.score - a.score : a.turn - b.turn));
-				const chosen = scored[0].candidate;
+				const candidates = healthy.map(candidate => this.#candidateFacts(candidate, loads, now));
+				let index: number | null = null;
+				try {
+					index = hub().callOnce<number | null>(distribution, "pick", { role, nature, slot, candidates });
+				} catch (err) {
+					console.warn(`[accounts] worker pick by turn: ${err instanceof Error ? err.message : String(err)}`);
+				}
+				const chosen = healthy[index ?? slot % healthy.length] ?? healthy[slot % healthy.length];
 				if (record) {
 					this.#routePicks.set(routeKey, { at: now, key: keyOf(chosen) });
 					const account = this.getAccount(chosen.accountId);

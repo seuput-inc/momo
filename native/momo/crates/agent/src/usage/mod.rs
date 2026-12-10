@@ -13,6 +13,7 @@
 
 pub mod active;
 pub mod book;
+pub mod distribution;
 pub mod ipc;
 pub mod model;
 pub mod normalize;
