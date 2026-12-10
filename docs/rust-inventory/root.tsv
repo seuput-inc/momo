@@ -561,7 +561,7 @@ src/main/builtin-packs.ts	native-client	3	Each builtinMcp launch requests ext.bu
 src/main/cli-tools.test.ts	tooling	-	Vitest suite: cli-tools subscription and state forwarding.
 src/main/cli-tools.ts	native-client	-	The core owns provider CLI install, update and checks (agent/cli_manager); main only subscribes at launch and after a core restart and forwards cliTools.state to the windows as cli-tools:state.
 src/main/native-session-delete.test.ts	tooling	-	Vitest suite: native journal delete ownership, root containment and refusals.
-src/main/native-session-delete.ts	port	3	Deletes one verified Provider CLI / Direct API journal under <profileRoot>/agent-journals for sessions:delete, checking the (backend, resumeHandle) owner the core journal names. Move beside the core journal store (agent/journal.rs) with the delete channel.
+src/main/native-session-delete.ts	mixed	3	sessions.deleteNativeJournal verifies the owner and removes the primary and previousPendingId journals in catalog.rs and JournalStore. Main compares live holder snapshots synchronously before closing tabs.
 src/main/stock-helper-folder.test.ts	tooling	-	Vitest suite: stock helper folder reads for a tab on another backend.
 src/main/update-installer-cache.test.ts	tooling	-	Vitest suite: setup cache cleanup, live holder lock and link refusals.
 src/main/update-installer-cache.ts	port	4	Windows setup cache operations and bounded retries use a cross-process lock shared by installed profiles. The appUpdate download adapter holds the lock until verification finishes.
