@@ -2927,10 +2927,11 @@ export function Sidebar({
 						    install with hundreds of sessions must not build the full DOM per debounced refresh just to hide it. */}
 						<Collapse open={!groupCollapsed}>
 							<div className="space-y-px" data-session-group={group.cwd} data-state="expanded">
-								<NewTaskRows cwd={group.cwd} />
 								{group.sessions
 									.filter(session => !group.sleeping.includes(session.path))
 									.map(session => renderSessionRow(session, true))}
+								{/* A task being made joins the bottom, where its session will list (#257). */}
+								<NewTaskRows cwd={group.cwd} />
 								<SidebarSleeping
 									count={group.sleeping.length}
 									onToggle={() =>

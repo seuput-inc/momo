@@ -108,11 +108,29 @@ describe("the Bots section's order", () => {
 			]),
 		);
 
-	it("keeps the person's order with a bot it does not name on top, and drops paused ones on request", () => {
-		const bots = [bot("a"), bot("b"), bot("c", { paused: true }), bot("new", { createdAt: "2026-11-25T00:00:00Z" })];
+	it("keeps the person's order with a bot it does not name at the bottom, and drops paused ones on request", () => {
+		const bots = [bot("new", { createdAt: "2026-11-25T00:00:00Z" }), bot("a"), bot("b"), bot("c", { paused: true })];
 		const order = sortBots(bots, "manual", ["c", "a", "b"], facts([]), false).map(b => b.id);
-		expect(order).toEqual(["new", "c", "a", "b"]);
-		expect(sortBots(bots, "manual", ["c", "a", "b"], facts([]), true).map(b => b.id)).toEqual(["new", "a", "b"]);
+		expect(order).toEqual(["c", "a", "b", "new"]);
+		expect(sortBots(bots, "manual", ["c", "a", "b"], facts([]), true).map(b => b.id)).toEqual(["a", "b", "new"]);
+	});
+
+	it("adds a new bot at the bottom, oldest first, with or without the person's order (#257)", () => {
+		const first = bot("first", { createdAt: "2026-11-01T00:00:00Z" });
+		const second = bot("second", { createdAt: "2026-11-10T00:00:00Z" });
+		const newer = bot("newer", { createdAt: "2026-12-01T00:00:00Z" });
+		const newest = bot("newest", { createdAt: "2026-12-09T00:00:00Z" });
+		// Nobody ordered them: by creation, the newest last, whatever order the list came in.
+		expect(sortBots([newest, second, newer, first], "manual", [], facts([]), false).map(b => b.id)).toEqual([
+			"first",
+			"second",
+			"newer",
+			"newest",
+		]);
+		// A dragged order keeps its places; the bots made since follow it, oldest first.
+		expect(
+			sortBots([newest, first, newer, second], "manual", ["second", "first"], facts([]), false).map(b => b.id),
+		).toEqual(["second", "first", "newer", "newest"]);
 	});
 
 	it("keys a paired host's bot by its host, so one with a local bot's id keeps its own place", () => {
@@ -299,15 +317,20 @@ describe("a paired host's bot's chats", () => {
 		const home = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\home.jsonl", ada.folder, {
 			modified: "2026-11-19T00:00:00.000Z",
 		});
-		const drift = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\drift.jsonl", "C:\\code\\app");
+		const drift = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\drift.jsonl", "C:\\code\\app", {
+			created: "2026-11-18T00:00:00.000Z",
+		});
 		const loose = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\loose.jsonl", "c:/users/kim/.omp/bots/ada", {
 			kind: "chat",
+			created: "2026-11-21T00:00:00.000Z",
+			modified: "2026-11-22T00:00:00.000Z",
 		});
 		const other = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\work.jsonl", "C:\\code\\app");
 		const options = { windows: true };
 		const { chats } = botTree(ada, [other, loose, drift, home], botTreeFacts(projects), options);
-		// The home chat first, then the newest.
-		expect(chats.map(chat => chat.path)).toEqual([home.path, loose.path, drift.path]);
+		// The home chat first, then the rest oldest first: a newer chat lands at the bottom, however recently an older
+		// one was active (#257).
+		expect(chats.map(chat => chat.path)).toEqual([home.path, drift.path, loose.path]);
 		const owners = botRowOwners([ada], options);
 		expect(withoutBotFolders([{ cwd: "c:/Users/kim/.omp/bots/ada/" }, { cwd: "C:\\code\\app" }], owners)).toEqual([
 			{ cwd: "C:\\code\\app" },
