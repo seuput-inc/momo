@@ -62,6 +62,7 @@ import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { railSaysWorkers, usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../../lib/bots-source";
+import { idleChunk } from "../../../lib/chunk-load";
 import { handToTab } from "../../../lib/composer-handoff";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -79,15 +80,21 @@ import { isClosed } from "../../bots/items/item-model";
 import { showBotItemInPanel } from "../../bots/items/item-place";
 import { PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
 import { type Repository, repositoryDiff, useRepository } from "../../panels/use-repository";
+import { useBoardReveal } from "../work-board/board-reveal";
+import { useBoardStatus } from "../work-board/board-status";
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
-import { useBoardReveal, WorkBoardHost } from "../work-board/WorkBoard";
-import { useBoardStatus } from "../work-board/WorkBoardChip";
 import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
 
 // The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel) and the board: loaded on the first tap, never
 // on the phone's first screen.
 const WorkRailSheet = lazy(() => import("./WorkRailSheet"));
+// The desktop rail's board disclosure (a phone's rail mounts none): off the phone's first screen, loaded at the first
+// idle moment so a desktop pane draws it without waiting (scripts/check-main-bundle.ts).
+const WorkBoardHost = idleChunk(
+	() => import("../work-board/WorkBoard").then(module => module.WorkBoardHost),
+	() => null,
+).Component;
 
 /** Subagent statuses at work or waiting for a follow-up: the agents the island counted. */
 const LIVE_AGENT: Record<string, true> = { started: true, running: true, pending: true, idle: true, parked: true };
