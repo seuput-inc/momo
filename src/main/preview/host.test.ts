@@ -16,6 +16,7 @@ import {
 } from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
+import { CoreRelaySocket } from "./relay-socket";
 import type { VisualPages } from "./visuals";
 
 type VisualHandler = (request: { url: string }) => Promise<Response>;
@@ -198,6 +199,9 @@ function pngCapture(empty = false): CapturedImage {
 }
 
 let visualPages: VisualPages | undefined;
+
+// A local tab's relay socket is the core's: a paired host's tab must never dial it.
+vi.mock("./relay-socket", () => ({ CoreRelaySocket: vi.fn() }));
 
 // The factory only builds lookups; the fakes above are used when the host calls them.
 vi.mock("electron", () => ({
@@ -864,8 +868,8 @@ describe("agent browsing on a paired host's tab", () => {
 	function remoteWindow(socket: FakeRelaySocket | null | (() => FakeRelaySocket | null)) {
 		register(undefined, { tunnel: typeof socket === "function" ? socket : () => socket });
 		const window = openWindow();
-		const dialed = vi.fn();
-		vi.stubGlobal("WebSocket", dialed);
+		const dialed = vi.mocked(CoreRelaySocket);
+		dialed.mockClear();
 		return { ...window, dialed };
 	}
 	const open = () => {
