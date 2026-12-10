@@ -732,14 +732,17 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
             snowflake += 1;
             return json!(format!("t{snowflake}"));
         }
+        if q == "spawn" {
+            return json!({"status": "asleep"});
+        }
         default_answer(q, item)
     });
     let layout = json!({
         "version": 1, "activeIndex": 1,
         "tabs": [
             {"cwd": "/work", "kind": "agent", "sessionPath": "/s/a.jsonl"},
-            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/b.jsonl"},
-            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/c.jsonl"},
+            {"cwd": "/work", "kind": "chat", "title": "Audit report"},
+            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/c.jsonl", "title": "Fix races"},
         ],
         "split": {"axis": "columns", "ratio": 0.4, "first": {"tabId": "0"}, "second": {"tabId": "1"}},
     });
@@ -750,15 +753,51 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
     );
     let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
     assert_eq!(tabs[0]["tabId"], "t1");
+    assert_ne!(tabs[0]["active"], true);
     assert_eq!(tabs[1]["active"], true);
-    assert_eq!(tabs[0]["split"]["ratio"], 0.4);
+    for tab in [&tabs[0], &tabs[1]] {
+        assert_eq!(
+            tab["split"],
+            json!({"axis":"columns","ratio":0.4,"first":{"tabId":"t1"},"second":{"tabId":"t2"}})
+        );
+    }
+    assert_eq!(tabs[1]["title"], "Audit report");
+    assert_eq!(tabs[2]["title"], "Fix races");
+    assert_eq!(tabs[2]["status"], "asleep");
     assert!(tabs[2].get("visible").is_none());
     // Only the panes the view shows get a process.
     assert_eq!(main.asks("start"), 2);
     let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
-    assert_eq!(saved["activeIndex"], 1);
-    assert_eq!(saved["split"], layout["split"]);
-    assert_eq!(saved["tabs"][2]["formerIds"], json!(["t3"]));
+    let mut expected = layout;
+    expected["tabs"][0]["formerIds"] = json!(["t1"]);
+    expected["tabs"][2]["formerIds"] = json!(["t3"]);
+    assert_eq!(saved, expected);
+
+    let show = |instance, tab: &str| {
+        crate::pool::ipc_set_tab_view(
+            Some(instance),
+            1,
+            tab.into(),
+            vec![tab.into()],
+            Value::Null,
+            None,
+        )
+    };
+    assert!(main.serve(show(main.instance, "t3")).await);
+    let before = main.sends("TAB_STATUS").len();
+    main.feed_status("t3", "starting", Value::Null).await;
+    let statuses = main.sends("TAB_STATUS");
+    assert_eq!(statuses.len(), before + 1);
+    assert_eq!(statuses[before].0, vec![1]);
+    assert_eq!(statuses[before].1["status"], "starting");
+
+    for tab in ["t1", "t3"] {
+        assert!(main.serve(show(main.instance, tab)).await);
+    }
+    assert_eq!(main.asks("start"), 3);
+    let (_, start) = main.asked.iter().rfind(|(q, _)| q == "start").unwrap();
+    assert_eq!(start["tab"], "t3");
+    assert_eq!(start["sessionFile"], "/s/c.jsonl");
 }
 
 #[tokio::test]
@@ -3225,6 +3264,10 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
             .await,
         true
+    );
+    assert_eq!(
+        main.call("tabFacts", json!({"tab":"t-submit"})).await["busy"],
+        false
     );
     // Stale cancel for token1 must not clear sibling_prep.
     assert_eq!(
