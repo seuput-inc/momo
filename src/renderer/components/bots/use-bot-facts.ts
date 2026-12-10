@@ -53,7 +53,7 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 						return {
 							path: session.path,
 							title: sameSessionPath(session.path, home)
-								? t("bots.chats.home")
+								? t("bots.chats.homeOf", { name: bot.name })
 								: sessionDisplayTitle(session, ""),
 							modified: session.modified,
 							waiting: run.ask ? t(ATTENTION_LABEL_KEY[run.ask]) : null,

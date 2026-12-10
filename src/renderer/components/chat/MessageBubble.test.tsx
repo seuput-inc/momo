@@ -273,6 +273,28 @@ describe("MessageBubble user executions", () => {
 });
 
 describe("MessageBubble user content", () => {
+	it("shows the owner's words alone when a read-back transcript holds the lane's bot note (#252)", () => {
+		const html = renderToStaticMarkup(
+			<I18nProvider>
+				<MessageBubble
+					message={{
+						role: "user",
+						content: [
+							{
+								type: "text",
+								text: "미리보기 좀 보여줄래 앞으로?\n\n<momo-bot-note>\nOpen items:\n- #16 Phase 4\n</momo-bot-note>",
+							},
+						],
+						timestamp: "2026-08-06T00:00:00.000Z",
+					}}
+				/>
+			</I18nProvider>,
+		);
+		expect(html).toContain("미리보기 좀 보여줄래 앞으로?");
+		expect(html).not.toContain("momo-bot-note");
+		expect(html).not.toContain("Open items");
+	});
+
 	it("shows an assistant reaction on the user bubble", () => {
 		const html = renderToStaticMarkup(
 			<I18nProvider>

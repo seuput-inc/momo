@@ -173,11 +173,11 @@ const STATES: Row[] = [
 	},
 ];
 
-describe("orchestration shortcut", () => {
+describe("orchestration in the Run chip", () => {
 	it.each([
 		["en", "Orchestration"],
 		["ko", "오케스트레이션"],
-	] as const)("opens host-scoped role settings in %s", async (lang, label) => {
+	] as const)("holds host-scoped role settings in %s, with no Workflow button of its own", async (lang, label) => {
 		const { useRemoteStore } = await import("../../../stores/remote");
 		const { setFocusedSessionRuntime } = await import("../../../stores/session-runtime-context");
 		const device = lang === "ko" ? "host-id" : undefined;
@@ -206,13 +206,16 @@ describe("orchestration shortcut", () => {
 		Reflect.set(window, "omp", { ...previous, ...(device ? {} : api), accountTarget: target });
 		try {
 			await render();
-			const trigger = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+			// One trigger: the Workflow button was folded into the Run chip (#253).
+			expect(container.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+			expect(container.querySelector("[data-orchestration-trigger]")).toBeNull();
+			const trigger = container.querySelector<HTMLButtonElement>("[data-run-settings-trigger]");
 			expect(trigger).toBeTruthy();
 			await act(async () => {
 				trigger?.click();
 				await vi.dynamicImportSettled();
 			});
-			const panel = document.querySelector(`[role="dialog"][aria-label="${label}"]`);
+			const panel = document.querySelector(`[role="dialog"] [data-orchestration-section][aria-label="${label}"]`);
 			expect(panel?.querySelectorAll("[data-role-model]")).toHaveLength(4);
 			if (device) {
 				expect(target).toHaveBeenCalledWith(device);
@@ -237,9 +240,10 @@ describe("orchestration shortcut", () => {
 					}),
 				);
 			}
-			const footer = Array.from(panel?.querySelectorAll("button") ?? []).find(
-				el => el.textContent === translate("orchestration.allSettings"),
+			const footer = panel?.querySelector<HTMLButtonElement>(
+				`[data-orchestration-settings][aria-label="${translate("orchestration.allSettings")}"]`,
 			);
+			expect(footer).toBeTruthy();
 			await act(async () => footer?.click());
 			expect(useUiStore.getState().settingsTab).toBe("orchestration");
 			expect(useTabsStore.getState().activeTabId).toBe("pane");

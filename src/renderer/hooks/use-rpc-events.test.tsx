@@ -858,6 +858,24 @@ describe("useRpcEvents context usage sync", () => {
 			expect(messages.getState().restoredAt).toBeNull();
 		});
 
+		it("re-reads rows left on a guess in a window that never heard a full-channel ready (#252)", async () => {
+			const { commandForTab } = installTabRoutedMockOmp();
+			// The boot status read answers before the tab is ready: no `ready` push ever starts the probe here.
+			vi.spyOn(window.omp.sidecar, "getStatus").mockResolvedValue({ status: "starting", cwd: "/alpha" });
+			const session = seedReadyTab("t-no-ready-push");
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			await flush();
+			// Ready before this window subscribed (the boot list, a tab switch, a paired host's light-channel re-attach):
+			// no `ready` reaches the full status channel, so nothing but the probe can ask for the lost read again.
+			session.getState().setStatus("ready", "/alpha");
+			const messages = seedSnapshotRows("t-no-ready-push");
+			await elapse(30);
+			await flush();
+			await flush();
+			expect(commandForTab.mock.calls.some(([, c]) => c.type === "get_transcript_page")).toBe(true);
+			expect(messages.getState().restoredAt).toBeNull();
+		});
+
 		it("does not let a late failed boot check override a newer live frame", async () => {
 			const { emitTabStatus, emitTabBatch, commandForTab } = installTabRoutedMockOmp();
 			const session = seedReadyTab("t-boot-frame");
