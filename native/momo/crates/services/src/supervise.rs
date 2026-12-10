@@ -28,6 +28,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod benchmark;
 mod hook;
 
 use serde::Deserialize;
@@ -50,6 +51,9 @@ const EMPTY_WITHIN: Duration = Duration::from_secs(15);
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Request {
+    Benchmark {
+        benchmark: benchmark::Benchmark,
+    },
     Command(Spec),
     Hook {
         #[serde(rename = "worktreeHook")]
@@ -84,6 +88,7 @@ enum Event {
     /// stdin closed, or (POSIX) SIGTERM or SIGINT arrived.
     Stop,
     Exited(io::Result<ExitStatus>),
+    StreamClosed,
 }
 
 /// Runs the mode to its end; the exit status this process ends with.
@@ -108,6 +113,7 @@ pub fn run() -> i32 {
         signals,
     );
     let spec = match spec {
+        Request::Benchmark { benchmark } => return benchmark.run(events, received),
         Request::Hook { hook } => return hook.run(events, received),
         Request::Command(spec) => spec,
     };
@@ -119,14 +125,14 @@ pub fn run() -> i32 {
             return NOT_STARTED;
         }
     };
-    let (code, _) = wait(held, events, received, None);
+    let end = wait(held, events, received, None, 0);
     if let Some(log) = &spec.log {
         let text = std::fs::read(&log.path).unwrap_or_default();
         drop_log(&spec);
         let mut stdout = io::stdout().lock();
         let _ = stdout.write_all(&text).and_then(|()| stdout.flush());
     }
-    code
+    end.supervisor_code()
 }
 
 fn watch_stop(
@@ -155,12 +161,29 @@ fn watch_stop(
     }
 }
 
+struct End {
+    status: Option<ExitStatus>,
+    stopped: bool,
+    timed_out: bool,
+}
+
+impl End {
+    fn supervisor_code(&self) -> i32 {
+        if self.stopped || self.timed_out {
+            STOPPED
+        } else {
+            self.status.and_then(|status| status.code()).unwrap_or(1)
+        }
+    }
+}
+
 fn wait(
     held: Held,
     events: mpsc::Sender<Event>,
     received: mpsc::Receiver<Event>,
-    hook_deadline: Option<Instant>,
-) -> (i32, bool) {
+    deadline_at: Option<Instant>,
+    mut open_streams: usize,
+) -> End {
     let Held {
         mut child,
         #[cfg(windows)]
@@ -168,13 +191,18 @@ fn wait(
     } = held;
     #[cfg(unix)]
     let pid = child.id();
+    // A wrapper can exit before the omp writing to its pipes. Leave the leader unreaped until
+    // close (or stop), so its process-group ID cannot be reused while the deadline is armed.
+    let (hold, drained) = mpsc::channel::<()>();
+    let mut hold = (open_streams > 0).then_some(hold);
     thread::spawn(move || {
+        let _ = drained.recv();
         let _ = events.send(Event::Exited(child.wait()));
     });
 
     let mut stopping = false;
     let mut timed_out = false;
-    let mut deadline = hook_deadline;
+    let mut deadline = deadline_at;
     let status = loop {
         let event = if let Some(at) = deadline {
             match received.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -199,6 +227,7 @@ fn wait(
         match event {
             Event::Stop if !stopping => {
                 stopping = true;
+                hold.take();
                 #[cfg(unix)]
                 {
                     crate::sys::signal_group(pid, false);
@@ -211,8 +240,14 @@ fn wait(
                 }
             }
             Event::Stop => {}
+            Event::StreamClosed => {
+                open_streams -= 1;
+                if open_streams == 0 {
+                    hold.take();
+                }
+            }
             Event::Exited(status) => {
-                if !stopping && hook_deadline.is_some_and(|at| Instant::now() >= at) {
+                if !stopping && deadline_at.is_some_and(|at| Instant::now() >= at) {
                     timed_out = true;
                 }
                 break status.ok();
@@ -224,19 +259,18 @@ fn wait(
     crate::sys::signal_group(pid, true);
     // The command ending is not its tree ending: report the stop only once nothing of it runs.
     #[cfg(windows)]
-    if stopping || hook_deadline.is_some() {
+    if stopping || deadline_at.is_some() {
         let since = std::time::Instant::now();
         while tree.alive() && since.elapsed() < EMPTY_WITHIN {
             tree.end();
             thread::sleep(Duration::from_millis(50));
         }
     }
-    let code = if stopping || timed_out {
-        STOPPED
-    } else {
-        status.and_then(|status| status.code()).unwrap_or(1)
-    };
-    (code, timed_out)
+    End {
+        status,
+        stopped: stopping,
+        timed_out,
+    }
 }
 
 /// The started command; on Windows with its job.
@@ -366,4 +400,13 @@ fn drop_log(spec: &Spec) {
     if let Some(log) = &spec.log {
         let _ = std::fs::remove_file(&log.path);
     }
+}
+
+/// Main starts the clock before spawning the supervisor. Use a monotonic deadline from the handoff.
+fn deadline(epoch_ms: u64) -> Instant {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let remaining = Duration::from_millis(epoch_ms).saturating_sub(now);
+    Instant::now() + remaining.min(Duration::from_millis(i32::MAX as u64))
 }
