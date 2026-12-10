@@ -433,7 +433,7 @@ describe("channel policy and grants", () => {
 		expect(r.send).not.toHaveBeenCalled();
 	});
 
-	it("allows a workspace viewer to open Home and requires bot administration to rotate it", async () => {
+	it("allows a workspace viewer to open Home and requires bot administration to start a new bot chat", async () => {
 		const reader = await rig({ grants: ["workspace"] });
 		for (const rotate of [false, true]) {
 			await reader.frame({

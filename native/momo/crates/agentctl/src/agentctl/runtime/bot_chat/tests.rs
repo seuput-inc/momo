@@ -570,7 +570,7 @@ async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_
 }
 
 #[tokio::test]
-async fn one_home_survives_concurrent_opens_close_restart_promotion_and_rotation() {
+async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat() {
     use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
     use std::sync::atomic::{AtomicUsize, Ordering};
     for (n, backend) in [
@@ -639,11 +639,117 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_rotation
         }
         let reopened = start(port + 100);
         assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), home);
-        let rotated = reopened.open_home_chat(ADA, true).await.unwrap();
-        assert_ne!(rotated["path"], home["path"]);
-        assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), rotated);
-        assert_eq!(reopened.bots().find(ADA).unwrap().sessions.len(), 2);
+        // New chat on a bot with a Home adds a chat beside it: the Home stays the Home.
+        let side = reopened.open_home_chat(ADA, true).await.unwrap();
+        assert_ne!(side["path"], home["path"]);
+        assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), home);
+        let bot = reopened.bots().find(ADA).unwrap().clone();
+        assert_eq!(bot.home.as_deref(), home["path"].as_str());
+        assert!(bot.has_session(side["path"].as_str().unwrap()));
+        assert_eq!(bot.sessions.len(), 2);
     }
+}
+
+#[tokio::test]
+async fn new_chat_on_a_bot_without_a_home_becomes_its_home() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("bots.json");
+    let seq = AtomicUsize::new(0);
+    let host = rig(
+        98410,
+        json!({}),
+        Files {
+            bots: Some(file),
+            ..Files::default()
+        },
+        move |method, args| {
+            if method != "bots.createHome" {
+                return Ok(json!([]));
+            }
+            let id = format!("first-{}", seq.fetch_add(1, Ordering::Relaxed));
+            let cwd = args["cwd"].as_str().unwrap();
+            let path = Path::new(cwd).join(format!("{id}.jsonl"));
+            header(path.to_str().unwrap(), cwd, &id);
+            Ok(json!({"path":path,"id":id}))
+        },
+    )
+    .0;
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: root.path().to_str().unwrap().into(),
+        backend: Some(crate::agent::BackendId::Omp),
+        ..Default::default()
+    });
+    let first = host.open_home_chat(ADA, true).await.unwrap();
+    assert_eq!(
+        host.bots().find(ADA).unwrap().home.as_deref(),
+        first["path"].as_str()
+    );
+    let side = host.open_home_chat(ADA, true).await.unwrap();
+    assert_ne!(side["path"], first["path"]);
+    assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), first);
+
+    // Set as home chat: the side chat becomes Home, the former Home stays one of its chats.
+    let side_path = side["path"].as_str().unwrap();
+    let first_path = first["path"].as_str().unwrap();
+    host.set_home_chat(ADA, side_path).await.unwrap();
+    let bot = host.bots().find(ADA).unwrap().clone();
+    assert_eq!(bot.home.as_deref(), Some(side_path));
+    assert!(bot.sessions.iter().any(|s| s == first_path));
+    assert_eq!(
+        host.open_home_chat(ADA, false).await.unwrap()["path"],
+        side["path"]
+    );
+    assert!(
+        host.set_home_chat(ADA, "/elsewhere/other.jsonl")
+            .await
+            .is_err()
+    );
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn agents_see_a_bots_home_titled_after_the_bot_whatever_it_was_first_named() {
+    let root = tempfile::tempdir().unwrap();
+    let host = rig(
+        98411,
+        json!({}),
+        Files {
+            bots: Some(root.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Ok(Value::Null),
+    )
+    .0;
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Yuyu".into(),
+        folder: "/bots/yuyu".into(),
+        home: Some("/bots/yuyu/home.jsonl".into()),
+        sessions: vec![
+            "/bots/yuyu/home.jsonl".into(),
+            "/bots/yuyu/side.jsonl".into(),
+        ],
+        ..Default::default()
+    });
+    let tab = |path: &str, title: &str, device: Option<&str>| {
+        serde_json::from_value::<crate::agentctl::service::types::ControlTab>(json!({
+            "tabId": path, "status": "ready", "cwd": "/bots/yuyu", "title": title,
+            "sessionPath": path, "device": device,
+        }))
+        .unwrap()
+    };
+    let mut tabs = vec![
+        tab("/bots/yuyu/home.jsonl", "First greeting", None),
+        tab("/bots/yuyu/side.jsonl", "Side chat", None),
+        tab("/bots/yuyu/home.jsonl", "Theirs", Some("mac-1")),
+    ];
+    host.title_bot_homes(&mut tabs);
+    let titles: Vec<&str> = tabs.iter().map(|tab| tab.title.as_str()).collect();
+    assert_eq!(titles, ["Yuyu home chat", "Side chat", "Theirs"]);
+    host.host.port().close();
 }
 
 #[tokio::test]

@@ -72,7 +72,11 @@ export function SessionPickerDialog() {
 				.filter(row => !orphanBotRow(owners, row, root))
 				.map(row =>
 					!row.device && owners.isHome(row.path)
-						? { ...row, title: t("bots.chats.home"), autoTitle: undefined }
+						? {
+								...row,
+								title: t("bots.chats.homeOf", { name: owners.homeName(row.path) ?? "" }),
+								autoTitle: undefined,
+							}
 						: row,
 				),
 		[candidates, owners, root, t],

@@ -158,10 +158,38 @@ const RETRY_TURN_PROMPT: &str = "The previous turn failed before it finished.\n\
 Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
 Say nothing about the retry or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
 
+/// A user row's text without what this lane wrapped around it on its way to the backend (the worker contract ahead
+/// of it, the bot note after it): the rows a resume or a journal reads back hold the message as it was sent.
+fn without_lane_wrappers(mut msg: Value) -> Value {
+    fn clean(text: &mut Value) {
+        if let Some(raw) = text.as_str() {
+            let kept = super::bot_rules::owner_words(raw);
+            if kept.len() != raw.len() {
+                *text = Value::String(kept.to_owned());
+            }
+        }
+    }
+    match msg.get_mut("content") {
+        Some(Value::Array(blocks)) => {
+            if let Some(text) = blocks
+                .iter_mut()
+                .find(|block| block["type"] == "text")
+                .and_then(|block| block.get_mut("text"))
+            {
+                clean(text);
+            }
+        }
+        Some(text @ Value::String(_)) => clean(text),
+        _ => {}
+    }
+    msg
+}
+
 pub(super) fn normalize_continuation_entry(msg: Value) -> Value {
     if msg["role"] != "user" {
         return msg;
     }
+    let msg = without_lane_wrappers(msg);
     let text = msg
         .pointer("/content/0/text")
         .or_else(|| msg.get("content"))
@@ -7185,6 +7213,42 @@ mod tests {
             rules.contains("green and fast") && rules.contains("This chat runs on Antigravity CLI")
         );
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// #252: a resume reads the provider's stored conversation, which holds the message as the lane sent it. The
+    /// owner's row shows their words, not the bot note after them or the worker contract ahead of them.
+    #[test]
+    fn read_back_user_rows_lose_the_lane_wrappers() {
+        let note = super::super::bot_rules::note("Open items:\n- #16 Phase 4");
+        let contract = super::super::bot_rules::worker_contract();
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.hydrate_history(
+            "s-252",
+            vec![
+                json!({ "role": "user", "content": [{ "type": "text", "text": format!("미리보기 좀 보여줄래 앞으로?\n\n{note}") }] }),
+                json!({ "role": "assistant", "content": [{ "type": "text", "text": "네" }] }),
+                json!({ "role": "user", "content": format!("{contract}\n\nDo the task\n\n{note}") }),
+                json!({ "role": "user", "content": [{ "type": "text", "text": "Why is <momo-bot-note> here?" }] }),
+                json!({ "role": "user", "content": [{ "type": "text", "text": format!("{RESTART_TURN_MARKER}Carry on.\n\n{note}") }] }),
+            ],
+        );
+        let rows = bridge.all_messages();
+        assert_eq!(
+            rows[0]["content"][0]["text"],
+            "미리보기 좀 보여줄래 앞으로?"
+        );
+        assert_eq!(rows[1]["content"][0]["text"], "네");
+        assert_eq!(rows[2]["content"], "Do the task");
+        assert_eq!(
+            rows[3]["content"][0]["text"],
+            "Why is <momo-bot-note> here?"
+        );
+        assert_eq!(rows[4]["customType"], "momo-restart-turn");
+        assert_eq!(rows[4]["content"], "Carry on.");
+        assert!(
+            rows.iter()
+                .all(|row| !row.to_string().contains("</momo-bot-note>"))
+        );
     }
 
     const TOKEN: &str = "0123456789abcdef0123";
