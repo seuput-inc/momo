@@ -10,7 +10,7 @@ directories:
   output: dist
 
 # macOS is packaged by scripts/package-mac.ts (`bun run package:mac`), not by electron-builder's Electron pack: it
-# assembles Momo.app from the CEF shell (native/momo/crates/shell), Node and the app's resources, checks it with
+# assembles Momo.app from the Tauri shell (native/momo/crates/tauri-shell), Node and the app's resources, checks it with
 # scripts/after-pack.cjs, signs it with scripts/mac-sign.cjs and calls `electron-builder --prepackaged` for the DMG
 # only. In that mode electron-builder neither packs nor signs nor runs `afterPack`: this file supplies the DMG's layout
 # (`dmg`), the legacy ZIP's name (`mac.artifactName`) and the identity (`appId`, `productName`). The bundle's Info.plist
