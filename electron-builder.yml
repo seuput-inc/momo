@@ -15,8 +15,8 @@ directories:
 # only. In that mode electron-builder neither packs nor signs nor runs `afterPack`: this file supplies the DMG's layout
 # (`dmg`), the legacy ZIP's name (`mac.artifactName`) and the identity (`appId`, `productName`). The bundle's Info.plist
 # (the `momo://` scheme, the privacy prompts that name the app, the ATS policy) is scripts/mac-bundle-info.cjs.
-# electron-builder wants an engine version for its logs; the engine is the CEF release
-# native/momo/crates/shell/cef-pin.json pins.
+# electron-builder wants an engine version for its logs only; no Electron or CEF ships (the shell is Tauri on the
+# system WebView), so this number names no engine in the app.
 electronVersion: 156.0.26
 mac:
   category: public.app-category.developer-tools

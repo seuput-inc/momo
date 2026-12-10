@@ -1,7 +1,7 @@
 /**
  * Contract tests for the model picker's thinking-level field: it must offer
- * exactly the selectors the active model supports — off, auto, and the
- * model's own ladder — with the current selector chosen, and a change must
+ * exactly the selectors the active model supports — auto and the model's
+ * own ladder, never off (#244) — with the current selector chosen, and a change must
  * send that explicit value (never an unspecified "next" one). The receipt is
  * authoritative, but only for the tab that asked. Unsupported models get an
  * honest note instead of a dead control.
@@ -118,7 +118,7 @@ afterEach(async () => {
 });
 
 describe("ThinkingLevelField", () => {
-	it("offers off, auto, and exactly the model-supported ladder with the current selector chosen", async () => {
+	it("offers auto and exactly the model-supported ladder, never off, with the current selector chosen", async () => {
 		installMockOmp();
 		useModelStore.setState({
 			thinkingLevel: "medium",
@@ -127,7 +127,7 @@ describe("ThinkingLevelField", () => {
 		});
 		await mount(<ThinkingLevelField />);
 
-		expect(options()).toEqual(["off", "auto", "low", "medium", "high", "xhigh", "max"]);
+		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
 		expect(held()).toBe("medium");
 		expect(container.textContent).toContain(translate("input.thinking.name.xhigh"));
 		// No caption under the row: the label and the level names are the whole field.
@@ -139,15 +139,17 @@ describe("ThinkingLevelField", () => {
 		);
 	});
 
-	it("holds every level it is given", async () => {
+	it("holds every level it offers and shows a lane saved at off as auto", async () => {
 		installMockOmp();
-		const levels = ["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+		const levels = ["auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 		useModelStore.setState({
 			thinkingLevel: "off",
 			thinkingConfigured: "off",
 			availableThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
 		});
 		await mount(<ThinkingLevelField />);
+		expect(options()).not.toContain("off");
+		expect(held()).toBe("auto");
 		for (const level of levels) {
 			await act(async () => useModelStore.setState({ thinkingConfigured: level }));
 			expect(held()).toBe(level);
@@ -186,8 +188,9 @@ describe("ThinkingLevelField", () => {
 			availableThinkingLevels: ["low"],
 		});
 		await mount(<ThinkingLevelField />);
-		expect(options()).toEqual(nativeBackend ? ["low"] : ["off", "low"]);
-		expect(held()).toBe(nativeBackend ? undefined : "off");
+		expect(options()).toEqual(["low"]);
+		// A lane read as off holds its one level; an unset provider CLI lane holds none.
+		expect(held()).toBe(nativeBackend ? undefined : "low");
 	});
 
 	it("keeps xhigh, max and ultra apart on a Codex model that reports all three and sends each as itself", async () => {
@@ -215,7 +218,7 @@ describe("ThinkingLevelField", () => {
 		expect(setThinkingLevelMock.mock.calls.map(([level]) => level)).toEqual(["xhigh", "max", "ultra"]);
 	});
 
-	it("keeps an unset level apart from off on a provider CLI model that lists off", async () => {
+	it("never offers off on a provider CLI model that lists it, and shows a lane held at off as auto", async () => {
 		installMockOmp();
 		useModelStore.setState({
 			nativeBackend: true,
@@ -231,15 +234,21 @@ describe("ThinkingLevelField", () => {
 		);
 		const name = () => document.querySelector("[data-thinking-name]")?.textContent;
 
-		expect(options()).toEqual(["auto", "off", "low", "high"]);
+		expect(options()).toEqual(["auto", "low", "high"]);
 		expect(held()).toBe("auto");
 		expect(name()).toBe(translate("input.thinking.name.auto"));
 
-		await choose("off");
+		await act(async () => useModelStore.setState({ thinkingLevel: "off", thinkingConfigured: "off" }));
+		expect(options()).toEqual(["auto", "low", "high"]);
+		expect(held()).toBe("auto");
+		expect(document.querySelector("[data-thinking-level]")?.textContent).not.toContain(
+			translate("input.thinking.name.off"),
+		);
+		// The stand-in still picks: a tap on the held Auto moves the lane off Off.
+		await choose("auto");
 		await flush();
-		expect(setThinkingLevelMock).toHaveBeenCalledWith("off");
-		expect(held()).toBe("off");
-		expect(name()).toBe(translate("input.thinking.name.off"));
+		expect(setThinkingLevelMock).toHaveBeenLastCalledWith("auto");
+		expect(useModelStore.getState().thinkingConfigured).toBe("auto");
 	});
 
 	it("sends the explicitly picked value and applies the authoritative receipt", async () => {
@@ -269,9 +278,8 @@ describe("ThinkingLevelField", () => {
 		await mount(<ThinkingLevelField />);
 
 		const radios = Array.from(document.querySelectorAll("[role=radio]")) as unknown as TestElement[];
-		expect(radios.map(radio => radio.textContent)).toEqual(["Off", "Auto", "Low", "Medium", "High"]);
+		expect(radios.map(radio => radio.textContent)).toEqual(["Auto", "Low", "Medium", "High"]);
 		expect(radios.map(radio => (radio as unknown as Element).getAttribute("aria-checked"))).toEqual([
-			"false",
 			"false",
 			"false",
 			"true",
@@ -279,7 +287,7 @@ describe("ThinkingLevelField", () => {
 		]);
 
 		// One tab stop: the chosen one. A click sends the explicit value; ArrowRight moves to the next.
-		await act(async () => (radios[4] as unknown as { click(): void }).click());
+		await act(async () => (radios[3] as unknown as { click(): void }).click());
 		await flush();
 		expect(setThinkingLevelMock).toHaveBeenCalledWith("high");
 		expect(useModelStore.getState().thinkingConfigured).toBe("high");

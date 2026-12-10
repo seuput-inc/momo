@@ -9,11 +9,13 @@
  * dials: the test hung until a 5 s connect or 10 s handshake deadline, past its own 5 s. An address nobody answers
  * is a listener held open that drops every connection, never a closed port another process can pick up.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { codedError } from "../../shared/ipc-error-codes";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
@@ -363,16 +365,29 @@ async function heldRun(count: number): Promise<{ base: number; release: (index: 
 	throw new Error("no run of free ports");
 }
 
-beforeEach(() => {
-	dirs.length = 0;
-});
+/**
+ * Removes a side's directory. Nothing of the core writes there any more: the host's stop answers once its links ended
+ * (each one's `lastSeenAt` saved) and the devices instance's dispose once the core's preference writer is done (the
+ * `remote.hostEnabled` the stop wrote). What can still hold a file a moment on Windows is no writer of ours (an
+ * antivirus scan of the file just written): ENOTEMPTY, EBUSY or EPERM are waited out without blocking the event loop.
+ */
+async function removeSide(dir: string): Promise<void> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await rm(dir, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (attempt >= 50 || !(code === "ENOTEMPTY" || code === "EBUSY" || code === "EPERM")) throw error;
+			await sleep(100);
+		}
+	}
+}
 
 afterEach(async () => {
 	await realCoreTimers();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-	// A store write the test did not await can still be landing in a side's directory (ENOTEMPTY on Linux and Windows
-	// in release run 48432968876): retry until it settles rather than fail the test that just passed.
-	for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	for (const dir of dirs.splice(0)) await removeSide(dir);
 });
 
 describe("first contact, gated by Tailscale", () => {

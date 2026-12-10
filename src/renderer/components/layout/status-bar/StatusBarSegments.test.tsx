@@ -213,6 +213,8 @@ describe("the desktop status bar", () => {
 		expect(usage?.getAttribute("aria-label")).toBeTruthy();
 		expect(usage?.textContent).not.toContain("%");
 		await act(async () => usage?.click());
+		// The panel is its own chunk (UsageStrip's idleChunk): the first open may wait for it.
+		await vi.waitFor(() => expect(document.body.querySelector('[data-usage-panel="popover"]')).not.toBeNull());
 		expect(document.body.querySelector('[data-usage-panel="popover"] [data-account-credits]')?.textContent).toContain(
 			"17",
 		);
@@ -226,6 +228,7 @@ describe("the desktop status bar", () => {
 		const usage = container.querySelector("[data-status-usage]") as unknown as { click: () => void } | null;
 		expect(document.body.querySelector('[data-usage-panel="popover"]')).toBeNull();
 		await act(async () => usage?.click());
+		await vi.waitFor(() => expect(document.body.querySelector('[data-usage-panel="popover"]')).not.toBeNull());
 		const panel = document.body.querySelector('[data-usage-panel="popover"]');
 		expect(panel?.querySelectorAll("[data-usage-entry]")).toHaveLength(2);
 		// The popover is the panel's fold: no fold toggle of its own, the footer still opens accounts.

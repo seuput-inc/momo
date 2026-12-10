@@ -31,6 +31,8 @@ pub struct Hooks {
     pub pref: fn(file: &str, key: &str) -> Option<Value>,
     /// Writes `value` at `key` in `file`, main's copy told (`prefs::update`).
     pub set_pref: fn(file: &str, key: &str, value: Value) -> Result<(), Fault>,
+    /// Blocks until every preference write handed to the core's writer is on disk, at most a moment (`prefs::flush`).
+    pub flush_prefs: fn(),
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -82,6 +84,14 @@ pub fn set_pref(file: &str, key: &str, value: Value) -> Result<(), Fault> {
     match HOOKS.get() {
         Some(hooks) => (hooks.set_pref)(file, key, value),
         None => Ok(()),
+    }
+}
+
+/// [`Hooks::flush_prefs`], off the async threads; this crate's own tests keep [`prefs`] in memory, nothing to wait for.
+pub async fn flush_prefs() {
+    if let Some(hooks) = HOOKS.get() {
+        let flush = hooks.flush_prefs;
+        let _ = tokio::task::spawn_blocking(flush).await;
     }
 }
 

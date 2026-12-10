@@ -18,7 +18,7 @@ import { Banner, PageLayout, SkeletonRows, Tabs } from "../common";
 import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AllSessionsStats } from "../stats/AllSessionsStats";
-import { UsageRefresh } from "../usage/UsagePanel";
+import { UsageRefresh } from "../usage/UsageRefresh";
 import { SessionInsights } from "./SessionInsights";
 
 const UsageDetails = lazyChunk(() => import("../usage/UsageDetails"));
