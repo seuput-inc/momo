@@ -1,8 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { BridgeHealth, unavailableFeatures } from "./bridge-health";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { BridgeHealth } from "./bridge-health";
+import { stopCore } from "./core/process";
 import { appendRuntimeLogAtPath } from "./runtime-log-core";
 
 function fakeBridge(result: () => Promise<unknown>) {
@@ -14,26 +15,8 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-describe("unavailableFeatures", () => {
-	it("reads distinct feature ids, whether any is core, and ignores malformed entries", () => {
-		expect(
-			unavailableFeatures({
-				ompVersion: "19.0.0",
-				unavailable: [
-					{ feature: "goalBudget", missing: ["x"] },
-					{ feature: "goalBudget" },
-					{ feature: 3 },
-					null,
-					"btw",
-				],
-			}),
-		).toEqual({ features: ["goalBudget"], core: false });
-		expect(
-			unavailableFeatures({ unavailable: [{ feature: "jobs" }, { feature: "relaunchResume", core: true }] }),
-		).toEqual({ features: ["jobs", "relaunchResume"], core: true });
-		expect(unavailableFeatures({ unavailable: [] })).toEqual({ features: [], core: false });
-		expect(unavailableFeatures(null)).toEqual({ features: [], core: false });
-	});
+afterAll(async () => {
+	await stopCore();
 });
 
 describe("BridgeHealth", () => {
@@ -136,6 +119,41 @@ describe("BridgeHealth", () => {
 		expect(health.take()).toEqual([
 			{ kind: "unavailable", ompVersion: "19.0.0", reason: "did not accept a connection within 3000ms" },
 		]);
+	});
+
+	it("settles a pending probe across core replacement and remembers which window took its warning", async () => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const notify = vi.fn();
+		const repair = vi.fn();
+		const log = vi.fn();
+		const health = new BridgeHealth(notify, repair, { log, now: () => 100 });
+		const answer = Promise.withResolvers<unknown>();
+		const { bridge, request } = fakeBridge(() => answer.promise);
+		const local = { processAlive: true };
+		const result = { connected: true, ompVersion: "19.0.0", bridge } as const;
+		const observing = health.observe(result, local);
+		expect(request).toHaveBeenCalledTimes(1);
+
+		await stopCore();
+		await health.observe(result, local);
+		expect(request).toHaveBeenCalledTimes(1);
+		answer.resolve({ unavailable: [{ feature: "accountRotation", core: true }] });
+		await observing;
+
+		await stopCore();
+		expect(health.supports(result.ompVersion, "accountRotation")).toBe(false);
+		expect(health.report().results).toMatchObject([{ at: 100, running: 1, ok: false }]);
+		expect(health.take()).toEqual([
+			{ kind: "unsupported", ompVersion: result.ompVersion, features: ["accountRotation"] },
+		]);
+
+		await stopCore();
+		await health.observe(result, local);
+		expect(health.take()).toEqual([]);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledTimes(1);
+		expect(repair).toHaveBeenCalledExactlyOnceWith(result.ompVersion);
+		expect(notify).toHaveBeenCalledTimes(1);
 	});
 });
 
