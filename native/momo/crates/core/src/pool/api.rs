@@ -2360,6 +2360,24 @@ impl Ctx {
         Ok(json!(asleep))
     }
 
+    /// The tab of this computer that shows a paired host's run (`host.autopilotNotice`): the first tab, in
+    /// `resumeFacts` order, on that host's session file. Null when none does (main shows a plain banner).
+    pub(super) fn host_notice_tab(&self, host: &str, session_file: &str) -> Value {
+        if session_file.is_empty() {
+            return Value::Null;
+        }
+        self.with(|pool| {
+            pool.entries
+                .iter()
+                .find(|entry| {
+                    !entry.hosted_view
+                        && entry.device.as_deref() == Some(host)
+                        && entry.session_file.as_deref() == Some(session_file)
+                })
+                .map_or(Value::Null, |entry| Value::from(entry.tab_id.clone()))
+        })
+    }
+
     pub(super) fn device_session_files(&self, device: &str) -> Value {
         self.with(|pool| {
             let mut files: Vec<String> = Vec::new();
