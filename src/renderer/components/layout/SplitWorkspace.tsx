@@ -271,6 +271,7 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 				data-tab-id={tabId}
 				data-pane-key={tabId}
 				data-active={active ? "true" : "false"}
+				data-tab-status={tab.status}
 				onPointerDownCapture={() => {
 					if (!active) void useTabsStore.getState().focusPane(tabId);
 				}}
