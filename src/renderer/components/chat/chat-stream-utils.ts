@@ -14,7 +14,7 @@ import type { ReadGroupEntry, ReadGroupUsage } from "../../lib/read-group";
 import type { TodoSnapshot } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey } from "../../stores/tools";
 import type { TranscriptDetail } from "../../stores/ui";
-import { withoutNoReply, withoutNoReplyTail } from "./bots/quiet-turns";
+import { isSettledAnswer, withoutNoReply, withoutNoReplyTail } from "./bots/quiet-turns";
 import { isCustomMessageCardType } from "./CustomMessageCard";
 import { completionFailureCount, deliveredJobCalls, isCompletionMessage, isRestartNotice } from "./completion-events";
 import { repeatsAnswer } from "./repeated-answer";
@@ -971,6 +971,8 @@ export function liveWorkTail(
 
 /** One turn of the transcript as its work cards share it (`useTurnScope`): every call its cards hold and their stops. */
 export interface WorkTurn {
+	/** The final answer after the tools, even when its NO_REPLY is hidden. */
+	answer?: AgentMessage;
 	ids: readonly string[];
 	stops: ReadonlyMap<string, number>;
 	/** The session still runs this turn: none of its failures is a verdict yet. */
@@ -988,6 +990,7 @@ export interface WorkTurnRow {
 const sameTurn = (a: WorkTurn, b: WorkTurn) =>
 	a.running === b.running &&
 	a.failedEnd === b.failedEnd &&
+	a.answer === b.answer &&
 	a.ids.length === b.ids.length &&
 	a.ids.every((id, index) => b.ids[index] === id) &&
 	a.stops.size === b.stops.size &&
@@ -1002,8 +1005,25 @@ const sameTurn = (a: WorkTurn, b: WorkTurn) =>
 export function workTurns(
 	rows: readonly HistoryRow[],
 	running: boolean,
+	messages: readonly AgentMessage[],
 	previous?: ReadonlyMap<HistoryRow, WorkTurnRow>,
 ): Map<HistoryRow, WorkTurnRow> {
+	// Match by call occurrence, since restored journals may omit timestamps and compact rows omit quiet answers.
+	const answers = new Map<string, AgentMessage>();
+	let answer: AgentMessage | null | undefined;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (!message) continue;
+		if (message.role === "user" && !message.steering) answer = undefined;
+		if (message.role !== "assistant") continue;
+		// Only the last assistant message decides. An earlier answer may have been followed by a failed retry.
+		if (answer === undefined) {
+			// An old journal omits stopReason even on tool requests. Such a call alone proves no successful end.
+			const toolRequest = !message.stopReason && messageToolIds(message).length > 0;
+			answer = !toolRequest && isSettledAnswer(message) ? message : null;
+		}
+		if (answer) for (const id of messageToolIds(message)) answers.set(id, answer);
+	}
 	const groups: { rows: Extract<HistoryRow, { kind: "process" }>[]; failedEnd: boolean; open: boolean }[] = [];
 	let current: (typeof groups)[number] | undefined;
 	let currentStart: number | undefined;
@@ -1035,11 +1055,15 @@ export function workTurns(
 		const stops = new Map<string, number>();
 		for (const row of group.rows)
 			if (row.stoppedAt !== undefined) for (const id of row.toolCallIds) stops.set(id, row.stoppedAt);
+		const ids = group.rows.flatMap(row => row.toolCallIds);
+		const lastId = ids.at(-1);
+		const answer = lastId === undefined ? undefined : answers.get(lastId);
 		const built: WorkTurn = {
-			ids: group.rows.flatMap(row => row.toolCallIds),
+			ids,
+			answer,
 			stops,
 			running: running && group.open,
-			failedEnd: group.failedEnd,
+			failedEnd: group.failedEnd && !answer,
 		};
 		const before = previous?.get(first)?.turn;
 		const turn = before && sameTurn(before, built) ? before : built;

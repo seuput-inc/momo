@@ -42,6 +42,8 @@ let activeHost: typeof MINI | undefined = MINI;
 
 vi.mock("../../stores/remote", () => ({
 	useFocusedHost: () => activeHost,
+	usePairedHosts: () =>
+		activeHost ? [{ deviceId: activeHost.deviceId, name: activeHost.name, state: "online" }] : [],
 	useHostView: (deviceId: string | undefined) =>
 		activeHost && activeHost.deviceId === deviceId ? { deviceId, name: activeHost.name, state: "online" } : undefined,
 }));
@@ -172,6 +174,7 @@ beforeEach(() => {
 				now: vi.fn(),
 				onState: vi.fn(() => () => {}),
 			},
+			cliTools: { getState: vi.fn(async () => ({ autoUpdate: true, tools: [] })), onState: vi.fn(() => () => {}) },
 			ompUpdate: {
 				getState: vi.fn(
 					async (): Promise<OmpUpdateState> => ({
@@ -296,15 +299,22 @@ describe("UpdatesSection redesigned card layout", () => {
 		await mount();
 
 		expect(document.body.querySelector("[data-settings-group='app']")).not.toBeNull();
-		expect(document.body.querySelector("[data-settings-group='runtime']")).not.toBeNull();
+		expect(document.body.querySelector("[data-settings-group='runtime']")).toBeNull();
+		expect(document.body.querySelector("[data-settings-group='cli-tools']")).not.toBeNull();
 		expect(document.body.querySelector("[data-settings-group='storage']")).not.toBeNull();
 		expect(document.body.querySelector("[data-settings-group='diagnostics']")).not.toBeNull();
 
-		// Runtime card: host omp inline metadata + keep tools updated toggle.
-		const runtimeCard = document.body.querySelector("[data-settings-group='runtime']");
-		expect(runtimeCard?.querySelector("[data-host-omp-versions]")?.textContent).toContain("v19.4.1");
-		expect(runtimeCard?.querySelector("[data-testid='omp-tested']")?.textContent).toContain("19.2.0");
-		const toolsToggle = runtimeCard?.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
+		// CLI tools: omp is one line in each computer's group, and this computer's group has the one tools switch.
+		const toolsCard = document.body.querySelector("[data-settings-group='cli-tools']");
+		for (const device of ["local", MINI.deviceId]) {
+			const ompRow = toolsCard?.querySelector(`[data-cli-tools-device='${device}'] [data-cli-tools-row='omp']`);
+			expect(ompRow?.querySelector("[data-testid='cli-tools-version-omp']")?.textContent).toBe("v19.4.1");
+			expect(ompRow?.querySelector("[data-testid='omp-tested']")?.textContent).toContain("19.2.0");
+		}
+		expect(document.body.querySelectorAll("[id='setting-gui-toolsAutoUpdate']").length).toBe(1);
+		const toolsToggle = toolsCard?.querySelector(
+			"[data-cli-tools-device='local'] #setting-gui-toolsAutoUpdate [role='switch']",
+		) as HTMLElement;
 		expect(toolsToggle).not.toBeNull();
 		await act(async () => toolsToggle.click());
 		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false);

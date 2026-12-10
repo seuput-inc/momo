@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { stopCore } from "../core/process";
 import { localHandlerFor } from "./index";
 import { handlers, noteTypedPrompt } from "./prompt-origin";
 import type { LocalCommandContext } from "./types";
+
+afterAll(() => stopCore());
 
 function fakeCtx() {
 	const request = vi.fn(async (_method: string, _params?: unknown) => ({ pending: 1 }));
@@ -86,7 +89,8 @@ describe("noteTypedPrompt", () => {
 	});
 
 	it("waits for a slow bridge no longer than its bound and swallows a refusal", async () => {
-		vi.useFakeTimers();
+		// The core's answer is real I/O: only the bound's timer is faked.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		try {
 			const never = vi.fn(() => new Promise<never>(() => {}));
 			const slow = noteTypedPrompt({ command: never }, { type: "steer", message: "x" }, running);

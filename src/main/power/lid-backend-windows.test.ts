@@ -5,7 +5,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { stopCore } from "../core/process";
 import { LidAwake } from "./lid-awake";
 import { windowsHasBattery } from "./lid-awake-runtime";
-import { type PowercfgRunner, parseActiveScheme, parseAcValue, WindowsLidBackend } from "./lid-backend-windows";
+import { type PowercfgRunner, WindowsLidBackend } from "./lid-backend-windows";
 
 const BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e";
 const SUB = "4f971e89-eebd-4455-a8de-9e59040e7347";
@@ -71,13 +71,13 @@ function backend(powercfg: { runner: PowercfgRunner }, hasBattery = async () => 
 	});
 }
 
+afterAll(() => stopCore());
+
 afterEach(() => {
 	if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 describe("Windows battery detection through the core", () => {
-	afterAll(() => stopCore());
-
 	const args = [
 		"-NoProfile",
 		"-NonInteractive",
@@ -120,15 +120,6 @@ describe("Windows battery detection through the core", () => {
 				`${pipe} maxBuffer length exceeded`,
 			);
 		}
-	});
-});
-
-describe("powercfg parsing", () => {
-	it("reads the active scheme and the AC value whatever language the labels are in", () => {
-		expect(parseActiveScheme(`Power Scheme GUID: ${BALANCED.toUpperCase()}  (Balanced)`)).toBe(BALANCED);
-		expect(parseAcValue(queryOutput(1, 2))).toBe(1);
-		expect(parseAcValue(queryOutput(3, 0, true))).toBe(3);
-		expect(() => parseAcValue("nothing here")).toThrow();
 	});
 });
 
@@ -177,6 +168,24 @@ describe("WindowsLidBackend", () => {
 		lid.releaseNow();
 		expect(powercfg.state.ac).toBe(1);
 		expect(existsSync(join(dir, "lid-awake.json"))).toBe(false);
+	});
+
+	it("at quit, a lid value the user changed meanwhile is left for the next launch to decide", async () => {
+		const powercfg = fakePowercfg({ ac: 2, dc: 1 });
+		const lid = backend(powercfg);
+		await lid.hold();
+		powercfg.state.dc = 0;
+		lid.releaseNow();
+		expect(powercfg.state).toMatchObject({ ac: 0, dc: 0 });
+		expect(existsSync(join(dir, "lid-awake.json"))).toBe(true);
+		expect(await lid.recover()).toEqual({ scheme: BALANCED, ac: 2, restored: true });
+		expect(powercfg.state).toMatchObject({ ac: 2, dc: 0 });
+		expect(existsSync(join(dir, "lid-awake.json"))).toBe(false);
+	});
+
+	it("rejects powercfg output it cannot read", async () => {
+		const lid = backend({ runner: { run: async () => "nothing here", runSync: () => "" } });
+		await expect(lid.hold()).rejects.toThrow('no scheme GUID in "nothing here"');
 	});
 
 	it("after a crash, the next launch puts the user's value back from the marker", async () => {

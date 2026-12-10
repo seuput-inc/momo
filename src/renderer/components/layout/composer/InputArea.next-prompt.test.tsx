@@ -645,11 +645,23 @@ describe("InputArea suggestion footer hint", () => {
 
 		await setBuiltin();
 		await flush();
+		expect(document.querySelector("[data-next-prompt-unavailable]")).toBeNull();
+		await act(async () => useSessionStore.setState({ nextPromptUnavailable: { reason: "no_model" } }));
 		expect(document.querySelector("[data-next-prompt-unavailable]")).not.toBeNull();
 		await typeInto("draft");
 		await press({ key: "Escape" });
 		expect(document.querySelector("[data-esc-hint]")).not.toBeNull();
 		expect(document.querySelector("[data-next-prompt-unavailable]")).toBeNull();
+	});
+
+	it("stays silent while suggestions are only paused offline (they retry on their own)", async () => {
+		await mount();
+		await setBuiltin();
+		await act(async () =>
+			useSessionStore.setState({ nextPromptUnavailable: { reason: "offline", detail: "ECONNREFUSED" } }),
+		);
+		expect(document.querySelector("[data-next-prompt-unavailable]")).toBeNull();
+		expect(document.body.textContent).not.toContain("ECONNREFUSED");
 	});
 
 	it("stays off while the first-run setup is open, then shows once it ends", async () => {

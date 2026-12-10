@@ -10,8 +10,8 @@
  * what programs that are not Momo's used.
  */
 import { cpus, freemem, loadavg, totalmem } from "node:os";
-import { LineBudget } from "./line-budget";
 import type { MemoryReading, ProcessRow } from "./memory-sampler";
+import { LineBudget } from "./slow-steps";
 
 type Details = Record<string, string | number | boolean>;
 
