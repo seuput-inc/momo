@@ -415,7 +415,7 @@ describe("the usage popover", () => {
 		await openPopover();
 		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("first");
 		const detail = await openDetail(rows()[0]);
-		await click(detail?.querySelector('[data-usage-account="first"] [data-usage-toggle] button'));
+		await click(detail?.querySelector('[data-usage-account="first"] [data-usage-toggle]'));
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("second");
 		expect(strip()?.querySelector('[data-usage-chip="second"]')).not.toBeNull();
@@ -518,7 +518,7 @@ describe("Antigravity's quota pools", () => {
 		await openPopover();
 		const row = () => rows().find(item => item.getAttribute("data-usage-entry") === "acct_agy");
 		const detail = await openDetail(row());
-		await click(detail?.querySelector('[data-usage-toggle="off"] button'));
+		await click(detail?.querySelector('[data-usage-toggle="off"]'));
 		expect(useUsageOverviewStore.getState().hidden).toEqual(["acct_agy"]);
 		expect(prefsSet).toHaveBeenLastCalledWith("usagePopover", expect.objectContaining({ hidden: ["acct_agy"] }));
 		expect(container.querySelector('[data-usage-chip="acct_agy"]')).toBeNull();
@@ -526,7 +526,7 @@ describe("Antigravity's quota pools", () => {
 		expect(row()?.querySelector("[data-usage-window]")).toBeNull();
 		await click(panel()?.querySelector("[data-usage-refresh]"));
 		expect(refreshCall).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: ["acct_agy"] }));
-		await click(detailPanel()?.querySelector('[data-usage-toggle="on"] button'));
+		await click(detailPanel()?.querySelector('[data-usage-toggle="on"]'));
 		expect(useUsageOverviewStore.getState().hidden).toEqual([]);
 	});
 });
