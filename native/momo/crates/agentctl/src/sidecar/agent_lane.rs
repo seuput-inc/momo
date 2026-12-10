@@ -3056,6 +3056,12 @@ impl AgentBackend {
         } else {
             None
         };
+        if matches!(
+            compaction,
+            Some(CompactionChange::Completed | CompactionChange::Ended { confirmed: true })
+        ) {
+            self.context_usage.on_compacted(now_ms);
+        }
         frames.extend(compaction_frames(compaction));
         frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
         frames
@@ -13445,7 +13451,9 @@ the task"
             cache_write_tokens: 0,
             reasoning_tokens: 100,
             cost_usd: None,
-            context_tokens: None,
+            // One model call's reading, as `parse_codex_usage` gives it (`max(input, cached) + output`); a usage
+            // without it is a thread's sum and anchors nothing (#248).
+            context_tokens: Some(12_300),
             context_window: Some(258_400),
         });
         let codex_state = dispatch(&mut codex, json!({"type": "get_state", "id": "xs1"}));

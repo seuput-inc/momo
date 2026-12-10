@@ -1519,11 +1519,7 @@ impl AntigravityStreamParser {
                         }
                     }
                     Some("usage_update") => {
-                        let target = update
-                            .get("usage")
-                            .and_then(Value::as_object)
-                            .unwrap_or(update);
-                        let usage = parse_antigravity_usage(target);
+                        let usage = parse_acp_usage_update(update);
                         if !usage.is_empty() {
                             events.push(AgentEvent::Usage { usage });
                         }
@@ -1660,21 +1656,26 @@ fn classify_approval_kind(kind_hint: Option<&str>, tool_name: Option<&str>) -> A
     }
 }
 
+/// Token counts of an agy `usage` object: one `agent_response` step's (stream-json), or a whole turn's (agy's
+/// `result.usage`, the ACP `session/prompt` answer's `usage`; on a resumed conversation agy's `result.usage` even
+/// adds up every earlier turn). It names no context occupancy: a turn's sum counts the prompt once per model call,
+/// so a long tool loop read as the window's fill once showed `~1.1M / 1.0M`. The window's fill comes from one
+/// step's own usage ([`AntigravityStreamParser::count_step_usage`]) or ACP's `usage_update` (`used`/`size`,
+/// [`parse_acp_usage_update`]).
 fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
     let input_tokens = value_as_u64(obj.get("input_tokens").or_else(|| obj.get("inputTokens")));
     let output_tokens = value_as_u64(obj.get("output_tokens").or_else(|| obj.get("outputTokens")));
+    // ACP spells the cached counts `cachedReadTokens`/`cachedWriteTokens` and reasoning `thoughtTokens`.
     let cache_read_tokens = value_as_u64(
         obj.get("cache_read_tokens")
-            .or_else(|| obj.get("cacheReadTokens")),
+            .or_else(|| obj.get("cacheReadTokens"))
+            .or_else(|| obj.get("cachedReadTokens")),
     );
     let cache_write_tokens = value_as_u64(
         obj.get("cache_write_tokens")
-            .or_else(|| obj.get("cacheWriteTokens")),
+            .or_else(|| obj.get("cacheWriteTokens"))
+            .or_else(|| obj.get("cachedWriteTokens")),
     );
-    let ctx = input_tokens
-        .saturating_add(cache_read_tokens)
-        .saturating_add(cache_write_tokens)
-        .saturating_add(output_tokens);
     TokenUsage {
         input_tokens,
         output_tokens,
@@ -1684,13 +1685,14 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens: value_as_u64(
             obj.get("reasoning_tokens")
                 .or_else(|| obj.get("reasoningTokens"))
-                .or_else(|| obj.get("thinking_tokens")),
+                .or_else(|| obj.get("thinking_tokens"))
+                .or_else(|| obj.get("thoughtTokens")),
         ),
         cost_usd: obj
             .get("cost_usd")
             .or_else(|| obj.get("costUsd"))
             .and_then(Value::as_f64),
-        context_tokens: (ctx > 0).then_some(ctx),
+        context_tokens: None,
         context_window: obj
             .get("context_window")
             .or_else(|| obj.get("contextWindow"))
@@ -1698,6 +1700,29 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             .and_then(Value::as_u64)
             .filter(|&cw| cw > 0),
     }
+}
+
+/// ACP's `usage_update` (`{"sessionUpdate": "usage_update", "used": …, "size": …, "cost": …}`): `used` is the tokens
+/// the context holds now (cached ones included), `size` the window. Its `cost` is the session's running total, never
+/// one request's, so it is left to the turn's own usage. An update in the token-count shape is read as one.
+fn parse_acp_usage_update(update: &Map<String, Value>) -> TokenUsage {
+    let used = update.get("used").and_then(Value::as_u64);
+    let size = update
+        .get("size")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0);
+    if used.is_some() || size.is_some() {
+        return TokenUsage {
+            context_tokens: used.filter(|&n| n > 0),
+            context_window: size,
+            ..TokenUsage::default()
+        };
+    }
+    let target = update
+        .get("usage")
+        .and_then(Value::as_object)
+        .unwrap_or(update);
+    parse_antigravity_usage(target)
 }
 
 fn add_usage(total: &mut TokenUsage, step: &TokenUsage) {
@@ -4989,6 +5014,40 @@ mod tests {
                     if call_id == "conv-strict:2" && output.contains("user denied permission")
             )),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn acp_usage_update_is_the_context_the_window_holds_and_a_turns_sum_is_not() {
+        // #248: a Gemini 4 Neon tab read `~1.1M / 1.0M` (107 % messages) after agy compacted. ACP's
+        // `usage_update` says what the context holds now (`used`) and the window (`size`); it was read for
+        // `input_tokens` and dropped, and a turn's summed usage stood in for the window's fill.
+        let mut parser = AntigravityStreamParser::new();
+        let events = parser
+            .parse_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"usage_update","used":53000,"size":1048576,"cost":{"amount":4.5,"currency":"USD"}}}}"#)
+            .unwrap();
+        assert_eq!(
+            usages(&events),
+            [&TokenUsage {
+                context_tokens: Some(53_000),
+                context_window: Some(1_048_576),
+                ..TokenUsage::default()
+            }]
+        );
+
+        // A turn's (or a resumed conversation's) summed usage counts its tokens, never the window's fill.
+        let summed = parser
+            .parse_line(r#"{"type":"result","usage":{"inputTokens":1050000,"outputTokens":9000,"cachedReadTokens":700000,"thoughtTokens":300}}"#)
+            .unwrap();
+        assert_eq!(
+            usages(&summed),
+            [&TokenUsage {
+                input_tokens: 1_050_000,
+                output_tokens: 9_000,
+                cache_read_tokens: 700_000,
+                reasoning_tokens: 300,
+                ..TokenUsage::default()
+            }]
         );
     }
 
