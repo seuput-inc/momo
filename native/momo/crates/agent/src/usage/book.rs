@@ -344,6 +344,16 @@ impl UsageBook {
         sort: UsageSort,
         now_ms: u64,
     ) -> UsageOverview {
+        self.account_overview(accounts, sort, now_ms, None)
+    }
+
+    pub(super) fn account_overview(
+        &self,
+        accounts: &[RegisteredAccount],
+        sort: UsageSort,
+        now_ms: u64,
+        request: Option<&super::rotation::Request>,
+    ) -> UsageOverview {
         let mut guard = self.lock();
         let doc = guard.get_or_insert_with(BookDoc::default);
         let registered: HashMap<&str, &RegisteredAccount> = accounts
@@ -373,8 +383,47 @@ impl UsageBook {
                 .filter(|(_, stored)| stored.account_id == account.id)
                 .collect();
             own.sort_by(|a, b| a.0.cmp(b.0));
-            if own.is_empty() {
+            // A profile may have a live catalog for several providers but usage from only one.
+            // Keep the public overview's original rows. A decision also needs the unmeasured routes.
+            let mut unmeasured = std::collections::BTreeSet::new();
+            if account.backend == crate::agent::types::BackendId::Omp
+                && let Some(req) = request
+            {
+                if account.catalog.models_source == crate::accounts::types::ModelsSource::Live {
+                    unmeasured.extend(
+                        account
+                            .cached_models
+                            .iter()
+                            .map(super::rotation::model_provider),
+                    );
+                }
+                if req.account_id == account.id
+                    && req.error.is_some()
+                    && own.is_empty()
+                    && let Some(provider) = req.provider.as_deref()
+                {
+                    unmeasured.insert(provider);
+                }
+                unmeasured.retain(|p| {
+                    !p.is_empty()
+                        && *p != "omp"
+                        && !own.iter().any(|(_, s)| s.reading.provider == *p)
+                });
+            }
+            if own.is_empty() && unmeasured.is_empty() {
                 entries.push(entry(account, label, &account.id, None, failure, now_ms));
+            }
+            for provider in unmeasured {
+                let mut route = entry(
+                    account,
+                    label,
+                    &omp_key(&account.id, provider, None),
+                    None,
+                    failure,
+                    now_ms,
+                );
+                route.provider = provider.to_owned();
+                entries.push(route);
             }
             for (key, stored) in own {
                 entries.push(entry(
@@ -400,27 +449,26 @@ impl UsageBook {
                 .and_then(|p| p.get(&entry.provider))
                 .copied();
         }
-        let next: Vec<_> = entries
-            .iter()
-            .map(|e| {
-                super::rotation::next_account_with_context(
-                    e,
-                    &entries,
-                    accounts,
-                    None,
-                    crate::accounts::RotationStrategy::Quota,
-                    &doc.assignments,
-                    &doc.cooldowns,
-                    &[],
-                    now_ms,
-                )
-                .map(|c| c.account_id.clone())
-            })
-            .collect();
-        for (entry, next) in entries.iter_mut().zip(next) {
-            entry.next_account_id = next;
+        if request.is_none() {
+            let next: Vec<_> = entries
+                .iter()
+                .map(|e| {
+                    super::rotation::next_account(
+                        e,
+                        &entries,
+                        accounts,
+                        &doc.assignments,
+                        &doc.cooldowns,
+                        now_ms,
+                    )
+                    .map(|c| c.account_id.clone())
+                })
+                .collect();
+            for (entry, next) in entries.iter_mut().zip(next) {
+                entry.next_account_id = next;
+            }
+            sort_entries(&mut entries, sort);
         }
-        sort_entries(&mut entries, sort);
         UsageOverview {
             entries,
             account_count: enabled.len(),
