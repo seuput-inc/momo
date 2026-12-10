@@ -292,10 +292,12 @@ export function formatTokens(n: number | null | undefined, options?: { trimZero?
 	return String(Math.round(n));
 }
 
+/** Bytes in the largest unit that keeps the figure under 1000 (`1001.6 MB` reads `1.0 GB`): at most five characters. */
 export function formatBytes(n: number): string {
-	if (n >= 1_073_741_824) return `${(n / 1_073_741_824).toFixed(1)} GB`;
-	if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
-	if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+	// 999.95 of a unit already rounds to 1000.0 of it.
+	if (n >= 999.95 * 1_048_576) return `${(n / 1_073_741_824).toFixed(1)} GB`;
+	if (n >= 999.95 * 1024) return `${(n / 1_048_576).toFixed(1)} MB`;
+	if (n >= 1000) return `${(n / 1024).toFixed(1)} KB`;
 	return `${n} B`;
 }
 

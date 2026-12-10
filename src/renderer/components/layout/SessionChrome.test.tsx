@@ -166,17 +166,17 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 	});
 	useSessionStore.setState({ status: "ready", sessionId: "home", sessionName: "첫 인사", autoTitle: "Generated" });
 	await mount(undefined, view === "web" ? <WebSessionBar /> : <DesktopSessionTabs />);
-	// The desktop tab strip names a home chat by its bot, so two bots' home chats stay told apart.
-	expect(container.textContent).toContain(view === "web" ? translate("bots.chats.home") : bots[0]!.name);
-	if (view === "desktop") expect(container.textContent).not.toContain(translate("bots.chats.home"));
-	else {
+	// A home chat reads `<bot> Home chat` (#251), so two bots' home chats stay told apart.
+	const homeOf = translate("bots.chats.homeOf", { name: bots[0]!.name });
+	expect(container.textContent).toContain(homeOf);
+	if (view === "web") {
 		// The web bar says the home chat once (#72): the bot's face and name as its title, at every width, with no
 		// "Home chat" title beside a "Name · Home" pill. The heading keeps the words for a screen reader.
 		const pill = document.querySelector('[data-bot-banner="home"]');
 		expect(pill?.textContent).toBe(bots[0]!.name);
 		expect(pill?.className).not.toMatch(/\bhidden\b/);
 		expect(document.querySelector("[data-titlebar-session-name]")).toBeNull();
-		expect(document.querySelector("[data-titlebar-heading]")?.textContent).toBe(translate("bots.chats.home"));
+		expect(document.querySelector("[data-titlebar-heading]")?.textContent).toBe(homeOf);
 		expect(container.textContent).not.toContain(translate("bots.banner.home", { name: bots[0]!.name }));
 	}
 	expect(container.textContent).not.toMatch(/첫 인사|Generated/);

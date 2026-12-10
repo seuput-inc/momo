@@ -601,6 +601,7 @@ mod tests {
             "Stalled worker notice",
             "read it with momo_session_read",
             "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
+            "put each recipient's draft in its own plain ```text code block with no Markdown formatting",
         ] {
             assert!(text.contains(required), "missing rule: {required}");
         }

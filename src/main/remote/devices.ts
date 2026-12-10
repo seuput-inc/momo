@@ -73,15 +73,7 @@ import {
 	KEPT_TABS_METHOD,
 	KeptTab,
 	KeptTabsReply,
-	OMP_UPDATE_EVENT,
-	OmpUpdateStateSchema,
-	PORT_TUNNEL_EVENT,
-	PortTunnelEvent,
-	PREVIEW_RELAY_EVENT,
-	PreviewRelayEvent,
-	SCHEDULES_EVENT,
 	SchedulesStateSchema,
-	SESSIONS_CHANGED_EVENT,
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
 } from "./app-protocol";
@@ -1156,38 +1148,28 @@ export class RemoteDevices {
 						.catch(() => {});
 					return;
 				}
-			}
-		});
-		client.on("event", (event, data) => {
-			if (event === SESSIONS_CHANGED_EVENT) {
-				if (this.#links.get(deviceId) === link && client.state === "online") link.sessions.hostChanged(data);
-				return;
-			}
-			if (event === OMP_UPDATE_EVENT) {
-				const state = OmpUpdateStateSchema.safeParse(data);
-				if (state.success) {
-					const update: IpcHostOmpUpdate = { device: deviceId, state: state.data };
+				case "sessionsChanged":
+					if (client.state === "online") link.sessions.hostChanged(notice.data);
+					return;
+				case "ompUpdate": {
+					const update: IpcHostOmpUpdate = { device: deviceId, state: notice.data };
 					this.#deps.broadcast(IPC_EVENTS.HOST_OMP_UPDATE_STATE, update);
+					return;
 				}
-				return;
-			}
-			if (event === SCHEDULES_EVENT) {
-				const state = SchedulesStateSchema.safeParse(data);
-				if (state.success) {
+				case "schedules": {
+					// Checked here with the schema main's own reads of `host.schedules.command` share.
+					const state = SchedulesStateSchema.safeParse(notice.data);
+					if (!state.success) return;
 					const update: IpcHostSchedules = { device: deviceId, state: state.data };
 					this.#deps.broadcast(IPC_EVENTS.HOST_SCHEDULES_STATE, update);
+					return;
 				}
-				return;
-			}
-			if (event === PREVIEW_RELAY_EVENT) {
-				const relay = PreviewRelayEvent.safeParse(data);
-				if (relay.success) link.relays.get(relay.data.rtab)?.receive(relay.data);
-				return;
-			}
-			if (event === PORT_TUNNEL_EVENT) {
-				const port = PortTunnelEvent.safeParse(data);
-				if (port.success) this.#ports.receive(port.data);
-				return;
+				case "previewRelay":
+					link.relays.get(notice.data.rtab)?.receive(notice.data);
+					return;
+				case "portTunnel":
+					this.#ports.receive(notice.data);
+					return;
 			}
 		});
 		this.#links.set(deviceId, link);

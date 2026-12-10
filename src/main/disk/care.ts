@@ -4,7 +4,8 @@
  *
  * 1. Build output and dependencies of idle worktrees: a linked worktree (no open tab on any device) that no one
  *    changed for `DISK_CARE_ARTIFACT_IDLE_DAYS` and no running process works in loses every ignored entry its project
- *    makes again (the core's rule table, `crates/base/src/disk/regenerable.rs`). This is most of `~/.omp/wt`, and of
+ *    makes again (the core's rule table, `crates/base/src/disk/regenerable.rs`: a Rust `target/` by its
+ *    `CACHEDIR.TAG`). Only those entries go; tracked, uncommitted and hand-made files never do. This is most of `~/.omp/wt`, and of
  *    the worktrees agents make with a plain `git worktree add` anywhere else: every linked worktree git lists for a
  *    repository this computer knows (the sidebar's projects, the repositories of the `gui-` folders) is read, wherever
  *    its folder is. The main checkout is never touched.
@@ -19,6 +20,11 @@
  * 8. What Momo left in the system's temp folder (`disk/temp_sweep.rs`: a session dump folder an hour old, an isolated
  *    setup command's log a day old), by the exact names Momo makes.
  *
+ * Disk pressure: while free space on Momo's volume is under `DISK_CARE_PRESSURE_FREE_BYTES` (checked every
+ * `PRESSURE_CHECK_MS`), a `pressure` run starts at once (at most one per `PRESSURE_RERUN_MS`), and any run that starts
+ * under it treats a worktree idle `DISK_CARE_PRESSURE_IDLE_MS` as idle. Parallel builds' `target/` folders otherwise
+ * filled a small disk for days and held every heavy command under its free-space floor.
+ *
  * Whole workspaces go only by the automatic cleanup rules (`cleanup-runner.ts`, the core's `disk/rules.rs`) or the
  * person's Delete, both a real deletion (`removeWorkspace`): nothing is saved or archived on the way (the owner's
  * rule, 1 Dec 2026). Worktrees an earlier Momo saved stay restorable from the Work tree view.
@@ -29,9 +35,12 @@
  * line in gui-runtime.jsonl.
  */
 
+import { statfs } from "node:fs/promises";
 import * as path from "node:path";
 import {
 	DISK_CARE_ARTIFACT_IDLE_DAYS,
+	DISK_CARE_PRESSURE_FREE_BYTES,
+	DISK_CARE_PRESSURE_IDLE_MS,
 	type DiskCareActionKind,
 	type DiskCareRunSummary,
 	type DiskCareState,
@@ -44,6 +53,7 @@ import { CorePort } from "../core/ports";
 import { CoreError, core } from "../core/process";
 import { primaryRoot } from "../local/git/changes";
 import { coreGit, coreHeld, withRepoLock } from "../local/git/exec";
+import { LocalCommandError } from "../local/types";
 import {
 	linkedWorktreePaths,
 	linkedWorktrees,
@@ -71,6 +81,10 @@ export const DISK_CARE_INTERVAL_MS = DAY_MS;
 /** A launch within this long of the last run's end does not run again; the daily timer comes due instead. */
 const LAUNCH_THROTTLE_MS = 20 * 60 * 60_000;
 export const HTTP_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+/** How often free space is read for a `pressure` run. */
+export const PRESSURE_CHECK_MS = 5 * 60_000;
+/** A `pressure` run waits this long after the end of the last run of any kind. */
+export const PRESSURE_RERUN_MS = 30 * 60_000;
 /** A removal's whole move-aside, unregister and delete (a big `node_modules` takes a while to delete). */
 const SLOW_REMOVAL_MS = 10 * 60_000;
 
@@ -125,8 +139,22 @@ export interface DiskCareDeps extends OrphanDeps {
 	tempSweep?: boolean;
 	/** Steps 7 and 8 run only once the person has seen the automatic cleanup's first preview (nothing on upgrade). */
 	sweepsAllowed?: () => Promise<boolean>;
+	/** Free bytes on the volume of Momo's worktrees and data; null when it cannot be read. Absent: no pressure runs. */
+	freeBytes?: () => Promise<number | null>;
 	/** Test seams. */
 	processFolders?: () => Promise<string[] | null>;
+}
+
+/** The least free space (bytes an unprivileged process may write) of the volumes holding `folders`; null if none reads. */
+export async function volumeFreeBytes(folders: readonly string[]): Promise<number | null> {
+	let least: number | null = null;
+	for (const folder of folders) {
+		const stats = await statfs(folder).catch(() => null);
+		if (!stats) continue;
+		const free = Number(stats.bavail) * Number(stats.bsize);
+		if (least === null || free < least) least = free;
+	}
+	return least;
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -148,6 +176,7 @@ export class DiskCare {
 	readonly #deps: DiskCareDeps;
 	readonly #now: () => number;
 	#timer: NodeJS.Timeout | undefined;
+	#pressureTimer: NodeJS.Timeout | undefined;
 	#running: Promise<DiskCareState> | null = null;
 	#stopped = false;
 	#usage: DiskUsage | null = null;
@@ -255,6 +284,11 @@ export class DiskCare {
 		this.#usage = kept.usage;
 		this.#lastRun = kept.lastRun;
 		if (!this.#deps.automatic) return;
+		if (this.#deps.freeBytes) {
+			clearInterval(this.#pressureTimer);
+			this.#pressureTimer = setInterval(() => void this.checkPressure(), PRESSURE_CHECK_MS);
+			this.#pressureTimer.unref?.();
+		}
 		const since = this.#lastRun ? this.#now() - this.#lastRun.endedAt : Number.POSITIVE_INFINITY;
 		const recent = since < LAUNCH_THROTTLE_MS;
 		this.#schedule(
@@ -267,6 +301,21 @@ export class DiskCare {
 		this.#stopped = true;
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
+		clearInterval(this.#pressureTimer);
+		this.#pressureTimer = undefined;
+	}
+
+	/**
+	 * Starts a `pressure` run when free space is under `DISK_CARE_PRESSURE_FREE_BYTES`, no run is going and the last
+	 * ended over `PRESSURE_RERUN_MS` ago. Resolves with that run's state, or null when none started.
+	 */
+	async checkPressure(): Promise<DiskCareState | null> {
+		if (this.#stopped || this.#running || !this.#deps.freeBytes) return null;
+		if (this.#lastRun && this.#now() - this.#lastRun.endedAt < PRESSURE_RERUN_MS) return null;
+		const free = await this.#deps.freeBytes().catch(() => null);
+		if (free === null || free >= DISK_CARE_PRESSURE_FREE_BYTES || this.#running) return null;
+		this.#deps.log("pressure", { freeBytes: free });
+		return this.run("pressure");
 	}
 
 	/** One run now; joins one already going. Resolves with the state once it ended. */
@@ -304,12 +353,17 @@ export class DiskCare {
 			}
 		};
 		const folders = await (this.#deps.processFolders ?? processWorkingFolders)();
+		const free = (await this.#deps.freeBytes?.().catch(() => null)) ?? null;
+		const idleMs =
+			free !== null && free < DISK_CARE_PRESSURE_FREE_BYTES
+				? DISK_CARE_PRESSURE_IDLE_MS
+				: DISK_CARE_ARTIFACT_IDLE_DAYS * DAY_MS;
 		let worktreeRoot: string | null = null;
 		await step("worktrees", async () => {
 			const { root, known } = await orphanRepositories(this.#deps);
 			worktreeRoot = root;
 			if (!this.#deps.worktrees) return;
-			await this.#artifacts(known, folders, tally);
+			await this.#artifacts(known, folders, idleMs, tally);
 		});
 		await step("worktree-left-behind", async () => {
 			if (!this.#deps.worktrees) return;
@@ -409,13 +463,18 @@ export class DiskCare {
 		this.#deps.log("kept", { path: target, reason });
 	}
 
-	/** Days since anyone changed anything in the worktree. */
-	async #idleDays(worktree: string, files: WorktreeFiles): Promise<number> {
-		return (this.#now() - (await lastActivity(worktree, files))) / DAY_MS;
+	/** Milliseconds since anyone changed anything in the worktree (its regenerable output aside). */
+	async #idleMs(worktree: string, files: WorktreeFiles): Promise<number> {
+		return this.#now() - (await lastActivity(worktree, files));
 	}
 
-	/** Drops the regenerable output of idle linked worktrees of `repos`, Momo's or not. */
-	async #artifacts(repos: readonly string[], folders: string[] | null, tally: RunTally): Promise<void> {
+	/** Drops the regenerable output of linked worktrees of `repos` idle `idleMs`, Momo's or not. */
+	async #artifacts(
+		repos: readonly string[],
+		folders: string[] | null,
+		idleMs: number,
+		tally: RunTally,
+	): Promise<void> {
 		const paths: string[] = [];
 		for (const repo of repos) paths.push(...((await linkedWorktreePaths(repo, this.#deps).catch(() => null)) ?? []));
 		for (const worktree of paths) {
@@ -424,7 +483,7 @@ export class DiskCare {
 			if (!files) continue;
 			try {
 				if (![...files.ignored, ...files.untracked].some(entry => entry.regenerable)) continue;
-				if ((await this.#idleDays(worktree, files)) < DISK_CARE_ARTIFACT_IDLE_DAYS) continue;
+				if ((await this.#idleMs(worktree, files)) < idleMs) continue;
 				if (processInside(worktree, folders)) {
 					this.#kept(tally, worktree, folders === null ? "process check unavailable" : "a process works in it");
 					continue;
@@ -434,7 +493,7 @@ export class DiskCare {
 					const operation = await inProgressOperation(worktree);
 					if (operation) throw new KeepWorktree(`a git operation is half done (${operation})`);
 					const fresh = await readWorktreeFiles(worktree);
-					if ((await this.#idleDays(worktree, fresh)) < DISK_CARE_ARTIFACT_IDLE_DAYS) return [];
+					if ((await this.#idleMs(worktree, fresh)) < idleMs) return [];
 					return dropArtifacts(worktree, fresh);
 				});
 				if (dropped.length === 0) continue;
@@ -446,7 +505,8 @@ export class DiskCare {
 					entries: dropped.map(entry => `${entry.path} (${entry.reason})`).join(", "),
 				});
 			} catch (error) {
-				if (error instanceof KeepWorktree) {
+				// An open tab (or a session not yet confirmed gone) keeps it: kept, not failed.
+				if (error instanceof KeepWorktree || (error instanceof LocalCommandError && error.code === "in_use")) {
 					this.#kept(tally, worktree, error.message);
 					continue;
 				}

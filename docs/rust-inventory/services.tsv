@@ -82,6 +82,7 @@ src/main/disk/cleanup-runner.ts	mixed	The core owns the rules, disk.cleanupPlan,
 src/main/disk/disk-care-artifacts.test.ts	exception	Tests removal of regenerable dependencies and build outputs while preserving hand-made directories.
 src/main/disk/disk-care-caches.test.ts	exception	Exercises cache size thresholds, clearing and disabled Bun caches.
 src/main/disk/disk-care-fixture.ts	exception	Builds temporary Git repositories, worktrees and files and installs setup and teardown hooks for disk-care tests.
+src/main/disk/disk-care-pressure.test.ts	exception	Tests low-space cleanup of idle build artifacts, protection of active worktrees and uncommitted edits, and pressure-trigger timing.
 src/main/disk/disk-care-saving.test.ts	exception	Tests reading an earlier Momo's saved.json and restoring a saved worktree's staged and unstaged edits; nothing is saved by a removal.
 src/main/disk/disk-care-scratch.test.ts	exception	Tests deletion and retention of scratch folders for held sessions and files cited in replies.
 src/main/disk/disk-care.test.ts	exception	Exercises usage measurements, the restore of a worktree an earlier Momo saved, idle worktrees kept with nothing saved or removed, and the terminal-history sweep held until the first cleanup preview.
