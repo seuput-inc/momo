@@ -277,8 +277,8 @@ src/main/hang-watchdog.ts	mixed	4	The Tauri watchdog owns marker I/O and report 
 src/main/i18n-text.test.ts	tooling	-	Vitest suite: main's English counts of one.
 src/main/i18n-text.ts	port	1	mainT, notification-batch and web-push-notifier format messages directly from MAIN_TEXT. Move the catalog with its last formatter, not one RPC per label.
 src/main/i18n.ts	port	1	WindowManager.createWindow, the context menu and dialogs consume getMainLanguage, mainT and editLabels synchronously; index.ts and ipc.ts push getMainLanguage to the shell's app menu and tray (app.language). Move with dialog and prefs ownership. Keep shared uiLanguageFromLocale and fillText.
-src/main/idle-release.test.ts	tooling	-	Vitest suite: memoryShort.
-src/main/idle-release.ts	port	3	Rust hibernation engine and RPCs (memory.hibernateConfigure/Evaluate/Status/Mark in crates/agent/src/memory/hibernate.rs) are ready; Phase 2 cuts over memory-watch and removes TS IdleRelease.
+src/main/idle-release.test.ts	tooling	-	Exercises the core's manual release and pressure decisions through the main client.
+src/main/idle-release.ts	native-client	3	memory.canGiveBack checks the pool facts and the backend’s live process tree in Rust without advancing automatic eviction. memory.watchReading classifies the reading with the engine’s reserve.
 src/main/index.ts	mixed	4	Main entry wires ready/quit, windows, IPC, setup and session services, the language the shell's app menu and tray speak and the tray's update item (serveTray); hands IPC_POLICY to tauri-shell for H(c) core routing and calls sidecar.holdStarts during startup and procs.consoles for process diagnostics.
 src/main/initial-cwd.test.ts	tooling	-	Real-core parity for startup cwd selection and default workspace creation.
 src/main/initial-cwd.ts	native-client	1	fs.initialCwd selects the explicit path or an existing directory before falling back to home.
@@ -317,7 +317,7 @@ src/main/memory-record.ts	mixed	1	procs.pressureRecord scans and ranks in core, 
 src/main/memory-sampler.test.ts	tooling	-	Vitest suite: the core's reading of this computer.
 src/main/memory-sampler.ts	mixed	1	Production memory, process rows, idle-tree facts and hibernation RPCs (memory.hibernateConfigure/Evaluate/Status/Mark) come from core. testMemoryReading reads only the fixture override; the memory watch consumes its answer in the same tick (§1.3c).
 src/main/memory-watch.test.ts	tooling	-	Checks that the watch makes release decisions from the live tabs after sampling, delegates hibernation policy to Rust hibernateEvaluate/hibernateMark and ignores failed process snapshots.
-src/main/memory-watch.ts	mixed	3	memory.reading/watchProcesses, memory.hibernate* and procs.pressureRecord run in core. memory-watch delegates eviction policy to memory.hibernateEvaluate/Mark (falling back to TS IdleRelease only when core is unavailable) and moves with the pool (§1.3a,c).
+src/main/memory-watch.ts	mixed	3	Rust owns pressure classification, quiet tracking and eviction (memory.watchReading and memory.hibernateEvaluate). Main drives the timer, supplies current pool facts, writes diagnostics, releases approved candidates and reports confirmed hibernations.
 src/main/menu-actions.test.ts	tooling	-	Vitest suite: menu actions (tauri-shell/src/app_menu.rs against MenuAction and NATIVE_CHORDS).
 src/main/model-role-contracts.test.ts	tooling	-	Vitest suite: role groups.
 src/main/model-roles-stock-coverage.test.ts	tooling	-	Vitest suite: lists each installed role with stock's metadata, or hides it with a reason.
