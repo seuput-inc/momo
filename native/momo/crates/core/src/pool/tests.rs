@@ -290,6 +290,28 @@ impl Main {
         .await
     }
 
+    async fn owner(&mut self, path: &str, device: Option<&str>) -> Value {
+        self.call("sessionOwner", json!({"path": path, "device": device}))
+            .await
+    }
+
+    async fn foreign_owner(&mut self, tab: Option<&str>, path: &str) -> Value {
+        self.call("foreignSessionOwner", json!({"tab": tab, "path": path}))
+            .await
+    }
+
+    async fn owner_is_live(&mut self, path: &str) -> bool {
+        self.call("sessionOwnerIsLive", json!({"path": path}))
+            .await
+            .as_bool()
+            .unwrap()
+    }
+
+    async fn note_session_file(&mut self, tab: &str, file: Option<&str>) {
+        self.call("noteSessionFile", json!({"tab": tab, "file": file}))
+            .await;
+    }
+
     /// The `send` items on `channel` so far, as `(windows, data)`.
     fn sends(&self, channel: &str) -> Vec<(Vec<i64>, Value)> {
         self.items
@@ -440,9 +462,13 @@ async fn the_status_of_a_ready_tab_with_a_run_reads_running_and_its_end_is_annou
 #[tokio::test]
 async fn a_window_that_closes_releases_its_tabs_in_the_order_they_came_and_a_viewer_leaves() {
     let mut main = Main::start(opts()).await;
-    main.acquire("a", 1, None, false).await;
+    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
     main.acquire("b", 1, None, false).await;
     main.acquire("c", 2, None, false).await;
+    assert_eq!(
+        main.owner("/s/a.jsonl", None).await,
+        json!({"tabId": "a", "winId": 1})
+    );
     assert_eq!(
         main.call("attachViewer", json!({"win": 1, "tab": "c"}))
             .await,
@@ -457,6 +483,7 @@ async fn a_window_that_closes_releases_its_tabs_in_the_order_they_came_and_a_vie
         .collect();
     assert_eq!(listened, vec![1, 2]);
     main.call("windowClosed", json!({"win": 1})).await;
+    assert_eq!(main.owner("/s/a.jsonl", None).await, Value::Null);
     let disposed: Vec<&str> = main
         .asked
         .iter()
@@ -473,6 +500,112 @@ async fn a_window_that_closes_releases_its_tabs_in_the_order_they_came_and_a_vie
 }
 
 #[tokio::test]
+async fn session_file_reports_replace_or_clear_ownership_and_update_tab_status() {
+    let mut main = Main::start(opts()).await;
+    let first = "/s/first.jsonl";
+    let next = "/s/next.jsonl";
+    let owner = json!({"tabId": "a", "winId": 1});
+    main.acquire("a", 1, None, false).await;
+    assert_eq!(main.owner(first, None).await, Value::Null);
+
+    for (file, owners) in [
+        (Some(first), [&owner, &Value::Null]),
+        (Some(next), [&Value::Null, &owner]),
+        (None, [&Value::Null, &Value::Null]),
+    ] {
+        main.note_session_file("a", file).await;
+        let (_, status) = main.sends("TAB_STATUS").pop().unwrap();
+        assert_eq!(status["tabId"], "a");
+        assert_eq!(status.get("sessionPath"), Some(&json!(file)));
+        for (path, expected) in [first, next].into_iter().zip(owners) {
+            assert_eq!(&main.owner(path, None).await, expected);
+        }
+    }
+    main.note_session_file("unknown", Some(first)).await;
+    assert_eq!(main.owner(first, None).await, Value::Null);
+}
+
+#[tokio::test]
+async fn only_a_new_session_id_clears_the_acquired_file_until_hydration_reports_it_again() {
+    let mut main = Main::start(opts()).await;
+    let path = "/s/a.jsonl";
+    let owner = json!({"tabId": "a", "winId": 1});
+    main.acquire("a", 1, Some(path), false).await;
+    for frame in [
+        json!({"sessionId": "first", "title": "Resumed"}),
+        json!({"title": "Renamed"}),
+    ] {
+        main.feed("a", "sessionInfoUpdate", frame).await;
+        assert_eq!(main.owner(path, None).await, owner);
+    }
+    main.feed("a", "sessionInfoUpdate", json!({"sessionId": "second"}))
+        .await;
+    assert_eq!(main.owner(path, None).await, Value::Null);
+    main.note_session_file("a", Some(path)).await;
+    assert_eq!(main.owner(path, None).await, owner);
+}
+
+#[tokio::test]
+async fn session_ownership_blocks_foreign_attaches_until_the_current_owner_releases() {
+    let mut main = Main::start(opts()).await;
+    let path = "/s/a.jsonl";
+    let unowned = "/s/other.jsonl";
+    let first_owner = json!({"tabId": "a", "winId": 1});
+    let next_owner = json!({"tabId": "b", "winId": 1});
+    main.acquire("a", 1, Some(path), false).await;
+    main.acquire("b", 1, None, false).await;
+    assert_eq!(main.owner(path, None).await, first_owner);
+    assert_eq!(main.owner(unowned, None).await, Value::Null);
+    for (tab, file, expected) in [
+        (Some("b"), path, &first_owner),
+        (Some("a"), path, &Value::Null),
+        (Some("b"), unowned, &Value::Null),
+        (None, path, &first_owner),
+    ] {
+        assert_eq!(&main.foreign_owner(tab, file).await, expected);
+    }
+
+    main.note_session_file("b", Some(path)).await;
+    assert_eq!(main.owner(path, None).await, next_owner);
+    assert_eq!(main.call("releaseTab", json!({"tab": "a"})).await, true);
+    assert_eq!(main.owner(path, None).await, next_owner);
+    assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
+    assert_eq!(main.owner(path, None).await, Value::Null);
+    assert_eq!(main.foreign_owner(Some("a"), path).await, Value::Null);
+}
+
+#[tokio::test]
+async fn session_owner_liveness_uses_both_tab_status_and_the_hosts_process_fact() {
+    let mut main = Main::start(opts()).await;
+    let path = "/s/a.jsonl";
+    main.acquire("a", 1, None, false).await;
+    main.acquire("b", 1, Some(path), true).await;
+    main.feed_status("b", "asleep", Value::Null).await;
+    assert!(!main.owner_is_live("/s/other.jsonl").await);
+    assert!(!main.owner_is_live(path).await);
+
+    for (status, live) in [
+        ("starting", true),
+        ("ready", true),
+        ("restarting", true),
+        ("exited", false),
+        ("error", false),
+    ] {
+        main.feed_status("b", status, Value::Null).await;
+        assert_eq!(main.owner_is_live(path).await, live, "{status}");
+    }
+    main.answer = Box::new(|q, item| {
+        if q == "facts" {
+            json!({"b": {"processAlive": true}})
+        } else {
+            default_answer(q, item)
+        }
+    });
+    // A health check may report error while the process still holds the session.
+    assert!(main.owner_is_live(path).await);
+}
+
+#[tokio::test]
 async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of_a_shared_tab_wins()
 {
     let mut main = Main::start(opts()).await;
@@ -482,17 +615,12 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
         .await;
     let request =
         json!({"type": "extension_ui_request", "id": "r1", "method": "confirm", "title": "Go?"});
-    main.call(
-        "feed",
-        json!({"tab": "a", "event": "extensionUi",
-               "payload": {"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}}}),
-    )
-    .await;
+    main.call("feed", ask_feed("a", &request)).await;
     // The owner and the viewer both hear it; it is open for a page that loads later, in either window.
     assert_eq!(main.sends("EXTENSION_UI").last().unwrap().0, vec![1, 2]);
     assert_eq!(
-        main.call("openRequests", json!({"win": 2})).await[0]["tabId"],
-        "a"
+        main.call("openRequests", json!({"win": 2})).await,
+        json!([{"tabId": "a", "request": request}])
     );
     main.call("attachViewer", json!({"win": -1, "tab": "b"}))
         .await;
@@ -532,22 +660,28 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     }
     assert_eq!(settled(&main, 1).unwrap()["value"], true);
     // The owner and the first viewer close the card. The answering window gets no cancel.
-    let cancel = main.sends("EXTENSION_UI").pop().unwrap();
-    assert_eq!(cancel.0, vec![1, 2]);
-    assert_eq!(cancel.1["answeredElsewhere"], true);
-    assert_eq!(cancel.1["request"]["targetId"], "r1");
-    // A later answer from the other window is refused, as a second answer of the same window is not.
-    main.call(
-        "routeSideChannel",
-        json!({"token": 2, "id": "r1", "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
-    )
-    .await;
-    for _ in 0..10 {
+    let sent = main.sends("EXTENSION_UI");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[2],
+        (
+            vec![1, 2],
+            json!({"tabId": "a", "request": {"type": "extension_ui_request", "id": "answered:r1", "method": "cancel", "targetId": "r1"}, "answeredElsewhere": true})
+        )
+    );
+    // The other window's late answer is refused with or without a tab id.
+    for (token, tab) in [(2, None), (3, Some("a"))] {
+        main.call(
+            "routeSideChannel",
+            json!({"token": token, "id": "r1", "tab": tab, "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
+        )
+        .await;
         main.call("size", json!({})).await;
+        let refused = settled(&main, token).unwrap();
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["code"], "already_answered");
     }
-    let refused = settled(&main, 2).unwrap();
-    assert_eq!(refused["ok"], false);
-    assert_eq!(refused["code"], "already_answered");
+    assert_eq!(main.asks("sideChannelLater"), 1);
     assert_eq!(
         main.call("openRequests", json!({"win": 1})).await,
         json!([])
@@ -558,27 +692,17 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
 async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, None, false).await;
-    let feed =
-        |event: &str, payload: Value| json!({"tab": "a", "event": event, "payload": payload});
-    main.call(
-        "feed",
-        feed("status", json!({"status": "ready", "failure": null})),
-    )
-    .await;
-    main.call("feed", feed("events", json!([{"type": "agent_start"}])))
+    main.feed_status("a", "ready", Value::Null).await;
+    main.feed_events("a", json!([{"type": "agent_start"}]))
         .await;
-    let request = json!({"type": "extension_ui_request", "id": "r1", "method": "confirm"});
-    main.call(
-        "feed",
-        feed("extensionUi", json!({"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}})),
-    )
-    .await;
-    main.call(
-        "feed",
-        feed(
-            "status",
-            json!({"status": "restarting", "failure": {"message": "died"}}),
-        ),
+    main.feed_question("a", "r1").await;
+    let facts = main.call("resumeFacts", json!({})).await;
+    assert_eq!(facts[0]["running"], true);
+    assert_eq!(facts[0]["awaitingUi"], true);
+    main.feed(
+        "a",
+        "status",
+        json!({"status": "restarting", "failure": {"message": "died"}}),
     )
     .await;
     let facts = main.call("resumeFacts", json!({})).await;
@@ -588,6 +712,20 @@ async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
     let status = main.sends("TAB_STATUS").pop().unwrap().1;
     assert_eq!(status["status"], "restarting");
     assert_eq!(status["message"], "died");
+    main.feed_status("a", "ready", Value::Null).await;
+    assert_eq!(
+        main.call("resumeFacts", json!({})).await[0]["awaitingUi"],
+        false
+    );
+    main.call(
+        "routeSideChannel",
+        json!({"token": 1, "id": "r1", "frame": {"type": "extension_ui_response", "id": "r1"}}),
+    )
+    .await;
+    assert!(
+        main.items
+            .contains(&json!({"k": "settle", "token": 1, "ok": true, "value": false}))
+    );
 }
 
 #[tokio::test]
@@ -599,14 +737,17 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
             snowflake += 1;
             return json!(format!("t{snowflake}"));
         }
+        if q == "spawn" {
+            return json!({"status": "asleep"});
+        }
         default_answer(q, item)
     });
     let layout = json!({
         "version": 1, "activeIndex": 1,
         "tabs": [
             {"cwd": "/work", "kind": "agent", "sessionPath": "/s/a.jsonl"},
-            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/b.jsonl"},
-            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/c.jsonl"},
+            {"cwd": "/work", "kind": "chat", "title": "Audit report"},
+            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/c.jsonl", "title": "Fix races"},
         ],
         "split": {"axis": "columns", "ratio": 0.4, "first": {"tabId": "0"}, "second": {"tabId": "1"}},
     });
@@ -617,15 +758,51 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
     );
     let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
     assert_eq!(tabs[0]["tabId"], "t1");
+    assert_ne!(tabs[0]["active"], true);
     assert_eq!(tabs[1]["active"], true);
-    assert_eq!(tabs[0]["split"]["ratio"], 0.4);
+    for tab in [&tabs[0], &tabs[1]] {
+        assert_eq!(
+            tab["split"],
+            json!({"axis":"columns","ratio":0.4,"first":{"tabId":"t1"},"second":{"tabId":"t2"}})
+        );
+    }
+    assert_eq!(tabs[1]["title"], "Audit report");
+    assert_eq!(tabs[2]["title"], "Fix races");
+    assert_eq!(tabs[2]["status"], "asleep");
     assert!(tabs[2].get("visible").is_none());
     // Only the panes the view shows get a process.
     assert_eq!(main.asks("start"), 2);
     let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
-    assert_eq!(saved["activeIndex"], 1);
-    assert_eq!(saved["split"], layout["split"]);
-    assert_eq!(saved["tabs"][2]["formerIds"], json!(["t3"]));
+    let mut expected = layout;
+    expected["tabs"][0]["formerIds"] = json!(["t1"]);
+    expected["tabs"][2]["formerIds"] = json!(["t3"]);
+    assert_eq!(saved, expected);
+
+    let show = |instance, tab: &str| {
+        crate::pool::ipc_set_tab_view(
+            Some(instance),
+            1,
+            tab.into(),
+            vec![tab.into()],
+            Value::Null,
+            None,
+        )
+    };
+    assert!(main.serve(show(main.instance, "t3")).await);
+    let before = main.sends("TAB_STATUS").len();
+    main.feed_status("t3", "starting", Value::Null).await;
+    let statuses = main.sends("TAB_STATUS");
+    assert_eq!(statuses.len(), before + 1);
+    assert_eq!(statuses[before].0, vec![1]);
+    assert_eq!(statuses[before].1["status"], "starting");
+
+    for tab in ["t1", "t3"] {
+        assert!(main.serve(show(main.instance, tab)).await);
+    }
+    assert_eq!(main.asks("start"), 3);
+    let (_, start) = main.asked.iter().rfind(|(q, _)| q == "start").unwrap();
+    assert_eq!(start["tab"], "t3");
+    assert_eq!(start["sessionFile"], "/s/c.jsonl");
 }
 
 #[tokio::test]
@@ -1382,6 +1559,43 @@ async fn tab_set_view_and_session_owner_are_answered_by_the_core_pool() {
 }
 
 #[tokio::test]
+async fn a_remote_session_report_moves_only_that_devices_ownership() {
+    let mut main = Main::start(opts()).await;
+    let path = "/s/a.jsonl";
+    let next = "/s/b.jsonl";
+    let host = "host-b";
+    let local = json!({"tabId": "local", "winId": 1});
+    let remote = json!({"tabId": "remote", "winId": 1});
+    main.acquire("local", 1, Some(path), false).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/remote", "win": 1, "tab": "remote", "kind": "agent", "sessionPath": path, "device": host}),
+    )
+    .await;
+    assert_eq!(main.owner(path, None).await, local);
+    assert_eq!(main.owner(path, Some(host)).await, remote);
+    assert_eq!(main.owner(path, Some("host-c")).await, Value::Null);
+    for tab in ["local", "remote"] {
+        assert_eq!(main.foreign_owner(Some(tab), path).await, Value::Null);
+    }
+    main.feed(
+        "remote",
+        "session",
+        json!({"sessionId": "r2", "sessionFile": next}),
+    )
+    .await;
+    assert_eq!(main.owner(path, Some(host)).await, Value::Null);
+    assert_eq!(main.owner(next, None).await, Value::Null);
+    assert_eq!(main.owner(next, Some(host)).await, remote);
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "remote"})).await,
+        true
+    );
+    assert_eq!(main.owner(next, Some(host)).await, Value::Null);
+    assert_eq!(main.owner(path, None).await, local);
+}
+
+#[tokio::test]
 async fn tab_get_all_reads_the_window_tabs_with_their_bot_chat_from_the_core() {
     let mut main = Main::start(opts()).await;
     main.answer = Box::new(|q, item| match q {
@@ -1895,6 +2109,7 @@ async fn an_asleep_tab_of_another_backend_keeps_a_typed_name_on_its_handle() {
 async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_backend_and_journal() {
     let mut main = Main::start(json!({})).await;
     let agy = json!({"kind": "provider_cli", "provider": "antigravity"});
+    main.acquire("t-other", 1, None, false).await;
     main.call(
         "acquire",
         json!({"cwd": "/repo", "win": 1, "tab": "t-agy", "kind": "agent", "fresh": true, "backend": agy}),
@@ -1909,15 +2124,21 @@ async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_bac
     .await;
     // The window's tab list carries the handle, so Reopen Closed Tab can hand it back after the tab is gone.
     let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
-    assert_eq!(tabs[0]["backend"], agy);
-    assert_eq!(tabs[0]["resumeHandle"], pending);
+    let listed = tabs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["tabId"] == "t-agy")
+        .unwrap();
+    assert_eq!(listed["backend"], agy);
+    assert_eq!(listed["resumeHandle"], pending);
     assert_eq!(main.call("releaseTab", json!({"tab": "t-agy"})).await, true);
 
     main.call(
         "acquire",
         json!({
             "cwd": "/repo", "win": 1, "tab": "t-reopened", "kind": "agent", "fresh": false,
-            "sessionPath": "momo-pending-0a1b", "backend": tabs[0]["backend"], "resumeHandle": tabs[0]["resumeHandle"],
+            "sessionPath": pending["nativeId"], "backend": listed["backend"], "resumeHandle": listed["resumeHandle"],
         }),
     )
     .await;
@@ -1929,6 +2150,7 @@ async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_bac
     assert_eq!(spawn.1["backend"], agy);
     assert_eq!(spawn.1["resumeHandle"], pending);
     assert_eq!(spawn.1["fresh"], false);
+    assert_eq!(spawn.1["sessionPath"], pending["nativeId"]);
 }
 
 #[tokio::test]
@@ -3047,6 +3269,10 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
             .await,
         true
+    );
+    assert_eq!(
+        main.call("tabFacts", json!({"tab":"t-submit"})).await["busy"],
+        false
     );
     // Stale cancel for token1 must not clear sibling_prep.
     assert_eq!(

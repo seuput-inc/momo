@@ -8,13 +8,13 @@
  * one per call with `machineFor(device)`, `device` being the paired host the
  * caller's focused tab runs on (absent = this computer).
  */
-import { z } from "zod";
 import {
 	type AccountRotationMode,
 	type AccountRotationState,
 	isAccountRotationMode,
 	parseAccountRotationPref,
 } from "../shared/account-rotation";
+import type { CliToolAction, CliToolKind, CliToolsState } from "../shared/cli-tools";
 import { type CreditSpendState, creditSpendEnabled } from "../shared/credit-spend";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
@@ -42,13 +42,14 @@ import type { OmpUpdateState } from "../shared/omp-update";
 import { modelNotStarted } from "../shared/rpc-types";
 import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../shared/schedules";
 import type { SidebarProjectsRequest, SidebarProjectsState } from "../shared/sidebar-projects";
-import { BENCHMARK_TIMEOUT_MS, BenchmarkRunner } from "./benchmark-runner";
+import { BENCHMARK_TIMEOUT_MS, BenchmarkRunner, benchmarkAlreadyRunning } from "./benchmark-runner";
 import { ModelSetupRunner } from "./model-setup-runner";
 import { deleteModelsProvider, modelsCatalog, setModelOverride, upsertModelsProvider } from "./models-config";
 import type { OmpResolution } from "./omp-runtime";
 import {
 	AccountRotationStateSchema,
 	BridgeHealthReportSchema,
+	CliToolsStateSchema,
 	CreditSpendStateSchema,
 	HOST_STATS_TIMEOUT_MS,
 	HostDesktopStateSchema,
@@ -56,8 +57,6 @@ import {
 	LocalEngineDetectStateSchema,
 	ModelSetupStatusSchema,
 	OmpUpdateStateSchema,
-	ScheduleCreatedSchema,
-	SchedulesStateSchema,
 	SidebarProjectsStateSchema,
 } from "./remote/app-protocol";
 import type { ScheduleService } from "./schedules";
@@ -127,6 +126,10 @@ export interface MachineServices {
 	sidebarProjects(request: SidebarProjectsRequest): Promise<SidebarProjectsState>;
 	/** The bridge self-check's latest result per omp version that machine ran in its launch (bridge-health.ts). */
 	bridgeHealth(): Promise<BridgeHealthReport>;
+	/** That machine's provider CLIs (the core's `agent/cli_manager`). */
+	cliTools(): Promise<CliToolsState>;
+	/** Install, check or update them there; answers at once, the work goes on in the background. */
+	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
 }
 
 /** The stats server's down-state texts, in this computer's UI language. */
@@ -203,6 +206,11 @@ export interface LocalMachineDeps {
 	sidebarProjects: () => Pick<SidebarProjects, "command"> | null;
 	/** This computer's bridge self-check results (`BridgeHealth.report`). */
 	bridgeHealth: () => BridgeHealthReport;
+	/** This computer's provider CLIs (the core's `cliTools.state` and `cliTools.install|check|update`). */
+	cliTools: {
+		state(): Promise<CliToolsState>;
+		run(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
+	};
 }
 
 export interface AccountRotationDeps {
@@ -280,23 +288,30 @@ export class LocalMachine implements MachineServices {
 		cwd: string | null,
 	): Promise<IpcBenchmarkRunResult> {
 		if (!cwd) return modelNotStarted({ success: false, error: "No active workspace", code: "no_workspace" });
-		const resolution = await this.#deps.benchmarkOmp();
-		if (!resolution.ok) return modelNotStarted({ success: false, error: resolution.error });
-		const runner = this.#benchmarks.get(caller) ?? new BenchmarkRunner();
+		if (this.#benchmarks.has(caller)) return benchmarkAlreadyRunning();
+		const runner = new BenchmarkRunner();
 		this.#benchmarks.set(caller, runner);
 		try {
-			return await runner.run(resolution.runtime.bin, cwd, options, await this.#deps.benchmarkEnv());
+			const resolution = await this.#deps.benchmarkOmp();
+			const launch = resolution.ok
+				? { bin: resolution.runtime.bin, env: await this.#deps.benchmarkEnv() }
+				: resolution;
+			// A disconnect can withdraw this reservation while either launch prerequisite is pending.
+			if (this.#benchmarks.get(caller) !== runner)
+				return modelNotStarted({ success: false, error: "Benchmark cancelled" });
+			if ("error" in launch) return modelNotStarted({ success: false, error: launch.error });
+			return await runner.run(launch.bin, cwd, options, launch.env);
 		} finally {
-			if (!runner.running && this.#benchmarks.get(caller) === runner) this.#benchmarks.delete(caller);
+			if (this.#benchmarks.get(caller) === runner) this.#benchmarks.delete(caller);
 		}
 	}
 
 	async abortBenchmark(caller: string): Promise<boolean> {
 		const runner = this.#benchmarks.get(caller);
 		if (!runner) return false;
-		const aborted = runner.abort();
-		if (!runner.running) this.#benchmarks.delete(caller);
-		return aborted;
+		if (runner.running) return runner.abort();
+		this.#benchmarks.delete(caller);
+		return true;
 	}
 
 	async runModelSetup(caller: string, request: ModelSetupRequest): Promise<IpcModelSetupRunResult> {
@@ -453,6 +468,14 @@ export class LocalMachine implements MachineServices {
 		return this.#deps.bridgeHealth();
 	}
 
+	cliTools(): Promise<CliToolsState> {
+		return this.#deps.cliTools.state();
+	}
+
+	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
+		return this.#deps.cliTools.run(action, cli);
+	}
+
 	#scheduleService(): Pick<ScheduleService, "command" | "create" | "readLog"> {
 		const service = this.#deps.schedules();
 		if (!service) throw new Error("Scheduled runs are not available yet");
@@ -598,17 +621,15 @@ export class RemoteMachine implements MachineServices {
 		_hostWindow?: boolean,
 		requestId?: string,
 	): Promise<SchedulesState> {
-		return SchedulesStateSchema.parse(
-			await this.#request<unknown>("host.schedules.command", { request, ...(requestId ? { requestId } : {}) }),
-		);
+		return this.#request<SchedulesState>("host.schedules.command", { request, ...(requestId ? { requestId } : {}) });
 	}
 
 	async scheduleLog(runId: string): Promise<string> {
-		return z.string().parse(await this.#request<unknown>("host.schedules.log", { runId }));
+		return this.#request<string>("host.schedules.log", { runId });
 	}
 
 	async createSchedule(draft: ScheduleDraft): Promise<ScheduleCreated> {
-		return ScheduleCreatedSchema.parse(await this.#request<unknown>("host.schedules.create", { draft }));
+		return this.#request<ScheduleCreated>("host.schedules.create", { draft });
 	}
 
 	async sidebarProjects(request: SidebarProjectsRequest): Promise<SidebarProjectsState> {
@@ -617,6 +638,16 @@ export class RemoteMachine implements MachineServices {
 
 	async bridgeHealth(): Promise<BridgeHealthReport> {
 		return BridgeHealthReportSchema.parse(await this.#request<unknown>("host.bridgeHealth.get", {}));
+	}
+
+	async cliTools(): Promise<CliToolsState> {
+		return CliToolsStateSchema.parse(await this.#request<unknown>("host.cliTools.get", {}));
+	}
+
+	async runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
+		return CliToolsStateSchema.parse(
+			await this.#request<unknown>("host.cliTools.run", cli === undefined ? { action } : { action, cli }),
+		);
 	}
 }
 

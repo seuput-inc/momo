@@ -101,15 +101,6 @@ export const MAIN_TEXT = {
 		en: "A session waits for {device} to come back.",
 		ko: "세션 하나가 {device}의 재연결을 기다리고 있어요.",
 	},
-	"menu.addToDictionary": { en: "Add to dictionary", ko: "사전에 추가" },
-	"menu.copyImage": { en: "Copy Image", ko: "이미지 복사" },
-	// The text-field context menu's edit items have the app menu's words (the shell's, `native_labels.json`).
-	"menu.undo": NATIVE_LABELS["menu.undo"],
-	"menu.redo": NATIVE_LABELS["menu.redo"],
-	"menu.cut": NATIVE_LABELS["menu.cut"],
-	"menu.copy": NATIVE_LABELS["menu.copy"],
-	"menu.paste": NATIVE_LABELS["menu.paste"],
-	"menu.selectAll": NATIVE_LABELS["menu.selectAll"],
 	"agentControl.stopTitle": {
 		en: "An agent wants to stop a session",
 		ko: "에이전트가 세션을 중단하려고 해요",

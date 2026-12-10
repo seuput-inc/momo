@@ -83,14 +83,18 @@ describe("steer inside a running turn", () => {
 	});
 
 	it("keeps the turn one: both cards share its start, its calls and its verdict scope", () => {
-		const rows = buildHistoryRows(
-			[prompt, call("bash", "bash", 200), result("bash", "bash", 250), steer, call("task", "task", 400)],
-			"compact",
-		);
+		const messages = [
+			prompt,
+			call("bash", "bash", 200),
+			result("bash", "bash", 250),
+			steer,
+			call("task", "task", 400),
+		];
+		const rows = buildHistoryRows(messages, "compact");
 		const [before, after] = processes(rows);
 		if (!before || !after) throw new Error("cards missing");
 		expect([before.turnStartedAt, after.turnStartedAt]).toEqual([100, 100]);
-		const turns = workTurns(rows, true);
+		const turns = workTurns(rows, true, messages);
 		expect(turns.get(before)?.turn).toBe(turns.get(after)?.turn);
 		expect(turns.get(after)?.turn).toMatchObject({ ids: ["bash", "task"], running: true });
 		expect([turns.get(before)?.last, turns.get(after)?.last]).toEqual([false, true]);

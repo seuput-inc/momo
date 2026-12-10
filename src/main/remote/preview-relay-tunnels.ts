@@ -7,41 +7,21 @@
  * here, because `RemoteHostServices` reads it in the same tick (`has`, `dropConnection`).
  */
 import { codedError } from "../../shared/ipc-error-codes";
-import { core } from "../core/process";
 import { relayExtensionUrl } from "../preview/agent-relay";
+import { CoreRelaySocket } from "../preview/relay-socket";
 import type { PreviewRelayEvent } from "./app-protocol";
-
-/** What the core says of an open socket: a frame the relay sent, or the socket's end. */
-type SocketEvent = { kind: "message"; data: string } | { kind: "close" };
 
 interface Tunnel {
 	/** The relay's extension endpoint (`ws://127.0.0.1:<port>/ext?token=…`), as the tab's own bridge answered it. */
 	target: string;
 	/** The core's socket to it, while one is open or opening. */
-	socket?: number;
-	/** Whether that socket finished opening (a frame sent before is refused, as on a connecting WebSocket). */
-	open?: boolean;
-	/** Stops the core's open while it dials: the core names no socket before it answers, so a close cannot reach it. */
-	opening?: AbortController;
+	socket?: CoreRelaySocket;
 	/** The link connection the open socket's frames go to. */
 	owner?: object;
 }
 
 /** Sends an event to the connection that opened the tunnel; false when it did not go out (a frame over the cap). */
 export type RelayPush = (event: PreviewRelayEvent) => boolean;
-
-const sockets = new Map<number, (event: SocketEvent) => void>();
-let nextSocket = 0;
-let routed = false;
-
-function route(): void {
-	if (routed) return;
-	routed = true;
-	core().on("remotebytes.relay", data => {
-		const { socket, ...event } = data as { socket: number } & SocketEvent;
-		sockets.get(socket)?.(event);
-	});
-}
 
 export class PreviewRelayTunnels {
 	readonly #tunnels = new Map<string, Tunnel>();
@@ -74,67 +54,40 @@ export class PreviewRelayTunnels {
 		const tunnel = this.#tunnels.get(key);
 		if (!tunnel) throw codedError("relay_unavailable", "This tab has no browser relay running");
 		this.close(key);
-		route();
-		const socket = ++nextSocket;
+		const socket = new CoreRelaySocket(tunnel.target);
 		tunnel.socket = socket;
 		tunnel.owner = owner;
-		// What the core says before this call is answered waits for it, as a WebSocket's events wait for its `open`.
-		const early: SocketEvent[] = [];
-		let waiting = true;
-		const receive = (event: SocketEvent) => {
-			if (waiting) {
-				early.push(event);
-				return;
-			}
+		// A frame the link cannot carry would leave the agent waiting for its answer: end the tunnel instead.
+		socket.onMessage(data => {
+			if (tunnel.socket === socket && !push({ kind: "message", rtab, data })) this.close(key, push, rtab);
+		});
+		socket.onClose(() => {
 			if (tunnel.socket !== socket) return;
-			if (event.kind === "close") {
-				sockets.delete(socket);
-				tunnel.socket = tunnel.owner = tunnel.open = undefined;
-				push({ kind: "close", rtab });
-				// A frame the link cannot carry would leave the agent waiting for its answer: end the tunnel instead.
-			} else if (!push({ kind: "message", rtab, data: event.data })) this.close(key, push, rtab);
-		};
-		sockets.set(socket, receive);
-		const opening = new AbortController();
-		tunnel.opening = opening;
+			tunnel.socket = tunnel.owner = undefined;
+			push({ kind: "close", rtab });
+		});
 		try {
-			await core().call("remotebytes.relayOpen", { socket, target: tunnel.target }, { signal: opening.signal });
+			await socket.ready;
 		} catch {
-			sockets.delete(socket);
-			if (tunnel.socket === socket) tunnel.socket = tunnel.owner = tunnel.opening = undefined;
+			if (tunnel.socket === socket) tunnel.socket = tunnel.owner = undefined;
 			throw codedError("relay_unavailable", "The browser relay did not answer");
 		}
-		waiting = false;
-		if (tunnel.socket !== socket) {
-			// Closed while the core's answer was on its way: the socket it opened ends here, as a WebSocket closed while
-			// connecting fails its open.
-			sockets.delete(socket);
-			core().push("remotebytes.relayClose", { socket });
-			throw codedError("relay_unavailable", "The browser relay did not answer");
-		}
-		tunnel.opening = undefined;
-		tunnel.open = true;
-		for (const event of early.splice(0)) receive(event);
 	}
 
 	/** One text frame from the device's extension to the relay. */
 	send(key: string, data: string): void {
-		const tunnel = this.#tunnels.get(key);
-		if (tunnel?.socket === undefined || !tunnel.open)
-			throw codedError("relay_unavailable", "The browser relay is not open");
-		core().push("remotebytes.relaySend", { socket: tunnel.socket, data });
+		const socket = this.#tunnels.get(key)?.socket;
+		if (!socket?.isOpen) throw codedError("relay_unavailable", "The browser relay is not open");
+		socket.send(data);
 	}
 
 	/** Close the open socket (the endpoint stays remembered while the tab's relay runs); `push` tells the device. */
 	close(key: string, push?: RelayPush, rtab?: string): void {
 		const tunnel = this.#tunnels.get(key);
 		const socket = tunnel?.socket;
-		if (!tunnel || socket === undefined) return;
-		const opening = tunnel.open ? undefined : tunnel.opening;
-		tunnel.socket = tunnel.owner = tunnel.open = tunnel.opening = undefined;
-		sockets.delete(socket);
-		if (opening) opening.abort();
-		else core().push("remotebytes.relayClose", { socket });
+		if (!tunnel || !socket) return;
+		tunnel.socket = tunnel.owner = undefined;
+		socket.close();
 		if (push && rtab) push({ kind: "close", rtab });
 	}
 
@@ -142,7 +95,7 @@ export class PreviewRelayTunnels {
 	dropConnection(owner: object): string[] {
 		const dropped: string[] = [];
 		for (const [key, tunnel] of this.#tunnels) {
-			if (tunnel.owner !== owner || tunnel.socket === undefined) continue;
+			if (tunnel.owner !== owner || !tunnel.socket) continue;
 			this.close(key);
 			dropped.push(key);
 		}

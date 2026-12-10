@@ -1,12 +1,13 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcBenchmarkRunOptions, IpcBenchmarkRunResult, IpcBenchmarkSummary } from "../shared/ipc-types";
 import { modelNotStarted } from "../shared/rpc-types";
+import { nativeBinPath } from "./native-bin";
 import { OMP_TELEMETRY_OFF, ompPathEnv } from "./omp-runtime";
-import { needsShell, spawnArgs, spawnCommand } from "./spawn";
 
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const execute = promisify(execFile);
 export const BENCHMARK_TIMEOUT_MS = 15 * 60 * 1000;
 
 function boundedInteger(name: string, value: number, min: number, max: number): number {
@@ -86,29 +87,23 @@ export function parseBenchmarkSummary(stdout: string): IpcBenchmarkSummary {
 	return parsed.data;
 }
 
-// §1.3: LocalMachine reads running and aborts in the same tick. Keep one child owner until the native
-// launcher runs the exact .cmd and distinguishes a spawn error, a signal, and a numeric exit.
+type SupervisorResult = { exitCode: number | null } | { notStarted: string } | { error: string };
+
+export function benchmarkAlreadyRunning() {
+	return modelNotStarted({ success: false, error: "A benchmark is already running", code: "benchmark_running" });
+}
+
+// LocalMachine admits and stops a caller's run in the same tick. The supervisor owns the launcher.
 export class BenchmarkRunner {
-	#child: ChildProcess | null = null;
-	#terminationReason: string | null = null;
+	#stop: (() => void) | null = null;
 
 	get running(): boolean {
-		return this.#child !== null;
+		return this.#stop !== null;
 	}
 
 	abort(): boolean {
-		return this.#terminate("Benchmark cancelled");
-	}
-
-	#terminate(reason: string): boolean {
-		const child = this.#child;
-		if (!child) return false;
-		this.#terminationReason = reason;
-		child.kill("SIGTERM");
-		const killTimer = setTimeout(() => {
-			if (this.#child === child) child.kill("SIGKILL");
-		}, 2_000);
-		killTimer.unref();
+		if (!this.#stop) return false;
+		this.#stop();
 		return true;
 	}
 
@@ -118,8 +113,7 @@ export class BenchmarkRunner {
 		options: IpcBenchmarkRunOptions,
 		env: NodeJS.ProcessEnv,
 	): Promise<IpcBenchmarkRunResult> {
-		if (this.#child)
-			return modelNotStarted({ success: false, error: "A benchmark is already running", code: "benchmark_running" });
+		if (this.running) return benchmarkAlreadyRunning();
 		let args: string[];
 		try {
 			args = benchmarkArgs(options);
@@ -131,66 +125,53 @@ export class BenchmarkRunner {
 				...(code ? { code } : {}),
 			});
 		}
-		this.#terminationReason = null;
-		const child = spawn(spawnCommand(ompBin), spawnArgs(ompBin, args), {
-			cwd,
-			env: { ...env, PATH: ompPathEnv(ompBin, env.PATH ?? ""), ...OMP_TELEMETRY_OFF },
-			shell: needsShell(ompBin),
-			stdio: ["ignore", "pipe", "pipe"],
-			windowsHide: true,
-		});
-		this.#child = child;
-		let stdout = "";
-		let stderr = "";
-		let outputBytes = 0;
-		let settled = false;
-		const { promise, resolve } = Promise.withResolvers<IpcBenchmarkRunResult>();
-		const finish = (result: IpcBenchmarkRunResult) => {
-			if (settled) return;
-			settled = true;
-			if (timeout) clearTimeout(timeout);
-			this.#child = null;
-			resolve(result);
-		};
-		const append = (target: "stdout" | "stderr", chunk: Buffer) => {
-			outputBytes += chunk.byteLength;
-			if (outputBytes > MAX_OUTPUT_BYTES) {
-				this.#terminate("Benchmark output exceeded 8 MiB");
-				return;
+		const benchmark = { bin: ompBin, cwd, args: args.slice(1), deadlineMs: Date.now() + BENCHMARK_TIMEOUT_MS };
+		let launched = false;
+		let cancelled = false;
+		let stderr: string | undefined;
+		try {
+			const supervisor = execute(nativeBinPath("momo-core"), ["--supervise"], {
+				env: {
+					...env,
+					PATH: ompPathEnv(ompBin, env.PATH ?? ""),
+					...OMP_TELEMETRY_OFF,
+					MOMO_SETUP_SPEC: JSON.stringify({ benchmark }),
+				},
+				windowsHide: true,
+				// 8 MiB of stock output plus the supervisor's private header.
+				encoding: "buffer",
+				maxBuffer: 8 * 1024 * 1024 + 65_536,
+			});
+			launched = supervisor.child.pid !== undefined;
+			this.#stop = () => {
+				cancelled = true;
+				supervisor.child.stdin?.end();
+			};
+			const output = await supervisor;
+			stderr = output.stderr.toString("utf8") || undefined;
+			const newline = output.stdout.indexOf("\n");
+			const header: SupervisorResult = JSON.parse(output.stdout.toString("utf8", 0, newline));
+			if ("notStarted" in header) return modelNotStarted({ success: false, error: header.notStarted, stderr });
+			if (cancelled || "error" in header) {
+				return { success: false, error: "error" in header ? header.error : "Benchmark cancelled", stderr };
 			}
-			if (target === "stdout") stdout += chunk.toString("utf8");
-			else stderr += chunk.toString("utf8");
-		};
-		child.stdout?.on("data", (chunk: Buffer) => append("stdout", chunk));
-		child.stderr?.on("data", (chunk: Buffer) => append("stderr", chunk));
-		child.once("error", error => {
-			const result = { success: false as const, error: error.message, stderr: stderr || undefined };
-			finish(child.pid === undefined ? modelNotStarted(result) : result);
-		});
-		child.once("close", exitCode => {
-			if (this.#terminationReason) {
-				finish({ success: false, error: this.#terminationReason, stderr: stderr || undefined });
-				return;
-			}
-			try {
-				finish({
-					success: true,
-					summary: parseBenchmarkSummary(stdout),
-					exitCode,
-					stderr: stderr.trim() || undefined,
-				});
-			} catch (error) {
-				finish({
-					success: false,
-					error: error instanceof Error ? error.message : String(error),
-					stderr: stderr.trim() || undefined,
-				});
-			}
-		});
-		const timeout = setTimeout(() => {
-			this.#terminate("Benchmark timed out after 15 minutes");
-		}, BENCHMARK_TIMEOUT_MS);
-		timeout.unref();
-		return promise;
+			stderr = stderr?.trim() || undefined;
+			return {
+				success: true,
+				summary: parseBenchmarkSummary(output.stdout.toString("utf8", newline + 1)),
+				exitCode: header.exitCode,
+				stderr,
+			};
+		} catch (error) {
+			const result = {
+				success: false as const,
+				error: error instanceof Error ? error.message : String(error),
+				stderr,
+			};
+			// Only a supervisor that itself could not start, or its explicit notStarted answer, refunds the call.
+			return launched ? result : modelNotStarted(result);
+		} finally {
+			this.#stop = null;
+		}
 	}
 }
