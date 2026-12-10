@@ -1,11 +1,11 @@
 /**
- * The composer's Orchestration popover edits the same role refs as Settings › Orchestration, effort included: a
+ * The Run chip's Orchestration section edits the same role refs as Settings › Orchestration, effort included: a
  * Worker/Review role on a model with several levels shows its effort beside its model and a pick saves the family row
  * with that `effort`.
  */
 
 import { parseHTML } from "linkedom";
-import { act, createRef } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
@@ -14,7 +14,7 @@ import { I18nProvider } from "../../../lib/i18n";
 import * as accountOps from "../../../stores/account-ops";
 import { useAccountsStore } from "../../../stores/accounts";
 import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
-import ComposerOrchestrationPopover from "./ComposerOrchestrationPopover";
+import ComposerOrchestrationSection from "./ComposerOrchestrationSection";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
 Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
@@ -70,7 +70,7 @@ const agy = {
 	lastVerifiedAtMs: 1,
 } as RegisteredAccount;
 
-describe("ComposerOrchestrationPopover", () => {
+describe("ComposerOrchestrationSection", () => {
 	it("reads a role's effort (a legacy effort-row id's level too) and saves a pick on the family row", async () => {
 		let savedConfig: OrchestrationConfig = {
 			...emptyOrchestrationConfig(),
@@ -89,12 +89,10 @@ describe("ComposerOrchestrationPopover", () => {
 		document.body.appendChild(container);
 		root = createRoot(container);
 		const close = vi.fn();
-		const anchorRef = createRef<HTMLButtonElement>();
 		await act(async () => {
 			root?.render(
 				<I18nProvider>
-					<button ref={anchorRef} type="button" />
-					<ComposerOrchestrationPopover anchorRef={anchorRef} onClose={close} />
+					<ComposerOrchestrationSection onClose={close} />
 				</I18nProvider>,
 			);
 		});
