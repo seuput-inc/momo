@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use momo_base::hub::*;
 
+mod bridge_health;
 mod desktop_slot;
 pub(crate) mod listen;
 mod preview_memory;
@@ -23,6 +24,7 @@ pub fn kinds() -> &'static [Kind] {
         momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
         momo_base::snowflake::KIND,
+        bridge_health::KIND,
         desktop_slot::KIND,
         preview_memory::KIND,
         crate::browsing::layout::KIND,
