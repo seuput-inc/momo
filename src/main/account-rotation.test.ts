@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { ACCOUNT_ROTATION_PREF } from "../shared/account-rotation";
-import { accountRotationDeps } from "./account-rotation";
+import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
 
 function tab(device?: string) {
 	return {
@@ -40,5 +40,20 @@ describe("accountRotationDeps", () => {
 		expect(remote.syncs).toBe(0);
 		expect(hosted).toBe(1);
 		await expect(deps.evenSupported()).resolves.toBe(true);
+	});
+});
+
+describe("pushAccountRotation", () => {
+	it("pushes to local and hosted tabs only, without storing anything", () => {
+		const local = tab();
+		const remote = tab("host-b");
+		let hosted = 0;
+		pushAccountRotation({
+			tabs: () => [local, remote],
+			hostedTabsChanged: () => {
+				hosted++;
+			},
+		});
+		expect([local.syncs, remote.syncs, hosted]).toEqual([1, 0, 1]);
 	});
 });

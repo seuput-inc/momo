@@ -1,6 +1,6 @@
 path	status	cutover_wave	implementer_and_remaining_work
-src/main/account-rotation.test.ts	tooling	-	Vitest suite: accountRotationDeps.
-src/main/account-rotation.ts	port	3	Hub batch, §1.3(a,c): index.ts wires one synchronous preference write to the current local pool and the tabs served for peers. Move that transaction with its readers, not a separately scheduled rotation broadcast.
+src/main/account-rotation.test.ts	tooling	-	Vitest suite: accountRotationDeps and pushAccountRotation.
+src/main/account-rotation.ts	port	3	Hub batch, §1.3(a,c): one synchronous transaction for Settings and host.accountRotation.set, and pushAccountRotation for AccountsCoreBridge's rotation-strategy change. Every effect lands on main-owned state: prefsStore's per-key answer cache (a core-side write would leave it stale), AccountsCoreBridge's rotation mirror, each Sidecar's BridgeRelay (account_rotation_set) and LocalHostServices' hosted tabs. Moves with the sidecar bridge relay and the prefs readers, not as a separately scheduled rotation broadcast.
 src/main/accounts-bridge.test.ts	tooling	-	Vitest suite: AccountsBridge mirror, fallback-chain resolution, invalidation fan-out and applyTabAccountSelection.
 src/main/accounts-bridge.ts	mixed	3	Rust core owns accounts.json, orchestration.json, secrets and every accounts:*/orchestration:*/tabs:set-selection channel. Main keeps a read-through mirror for launch choices and failover, fans out accounts.changed/orchestration.changed to windows and paired pages, and invalidates the live local sidecars of a disabled or removed account (§1.3a,c). Move with SidecarManager's account state.
 src/main/agent-browsers.test.ts	tooling	-	Vitest suite: findChromiumBrowsers.
@@ -250,8 +250,8 @@ src/main/diagnostics.ts	mixed	2	app.diagnosticLog selects probes and folds recen
 src/main/draft-pictures.test.ts	tooling	-	Vitest suite: draft picture keep-folder (put, read, remove, device scope and cap) and core IPC dispatch.
 src/main/draft-pictures.ts	native-client	2	Thin client for crates/core/src/draft_pictures.rs (draftPictures.put/read/remove/removeDevice; main calls removeDevice on device revocation). Page IPC (draft-pictures:put/read/remove) routes directly tauri-shell -> momo-core via H(c).
 src/main/emoji-stock.test.ts	tooling	-	Vitest suite: ships stock's shortcode table byte for byte.
-src/main/extension-reload.test.ts	tooling	-	Vitest suite: mergeApplyPlans.
-src/main/extension-reload.ts	port	1	§1.3(a,b,c), hub batch: host-services.ts consumes the decision and changes tab.extensionPending before returning its apply count. sidecar-pool.ts and ext-update/updater.ts use the same merge. No independent I/O; move with hosted tab state.
+src/main/extension-reload.test.ts	tooling	-	Vitest suite: the core's extension apply decision and plan merge asked over the hub.
+src/main/extension-reload.ts	native-client	-	extensionApply asks the hub kind poolRules (crates/core/src/pool/rules.rs extension_apply_decision, crates/core/src/ext/plan.rs merge) for the tabs LocalHostServices runs for paired devices; host-services.ts stores the merged plan in tab.extensionPending before returning its apply count. The core pool decides its own tabs itself, asking main only the sidecar status (restartFacts); the extension updater merges with ext::plan in the core. Keeps the ExtensionApplyPlan type and EMPTY_APPLY_PLAN.
 src/main/extension-specs.test.ts	tooling	-	Vitest suite: isPinnedNpmSpec.
 src/main/external-url.test.ts	tooling	-	Vitest exercises the Rust page-link allow-list before the platform opener.
 src/main/fenced-fs.ts	port	1	Move with the repo-lock callers. scm.discard fences lstat, realpath and recursive rm; worktree-orphans resolves candidate roots under the same lock. Each Node promise is registered synchronously with the current SerialChain step and drains before the next holder (§1.3c).
