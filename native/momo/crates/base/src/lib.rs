@@ -33,6 +33,7 @@ pub mod run;
 pub mod server;
 pub mod sessions;
 pub mod setup;
+pub mod snowflake;
 pub mod sys;
 pub mod tailscale;
 pub mod termhistory;

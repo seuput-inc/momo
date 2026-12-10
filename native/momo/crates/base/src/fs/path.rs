@@ -225,27 +225,232 @@ pub fn host_join(parts: &[&str]) -> String {
     join(cfg!(windows), parts)
 }
 
-/// node's `path.dirname` of `win32` (`win`) or `posix`.
-pub fn dirname(win: bool, path: &str) -> String {
-    let sep = |c: char| c == '/' || (win && c == '\\');
-    // The root a path keeps: `/`, `C:\`, `C:`.
-    let root = if win && path.len() >= 2 && path.as_bytes()[1] == b':' {
-        if path[2..].starts_with(sep) { 3 } else { 2 }
-    } else {
-        usize::from(path.starts_with(sep))
-    };
-    let rest = &path[root..];
-    let trimmed = rest.trim_end_matches(sep);
-    match trimmed.rfind(sep) {
-        Some(at) => {
-            let head = trimmed[..at].trim_end_matches(sep);
-            if head.is_empty() {
-                path[..root.max(1)].to_owned()
+fn win_separator(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// node's `path.isAbsolute` of `win32` (`win`) or `posix`.
+pub fn is_absolute(win: bool, path: &str) -> bool {
+    if !win {
+        return path.starts_with('/');
+    }
+    let chars: Vec<char> = path.chars().collect();
+    match chars.as_slice() {
+        [first, ..] if win_separator(*first) => true,
+        [drive, ':', third, ..] => drive.is_ascii_alphabetic() && win_separator(*third),
+        _ => false,
+    }
+}
+
+/// node's `path.resolve(path)` of `win32` (`win`) or `posix` against `cwd` (main's `process.cwd()`). On `win32` a
+/// drive-relative path reads that drive's own folder from the `=C:` variable, as node does.
+pub fn resolve(win: bool, path: &str, cwd: &str) -> String {
+    if !win {
+        let joined = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("{cwd}/{path}")
+        };
+        let chars: Vec<char> = joined.chars().collect();
+        let tail = normalize_parts(&chars, !joined.starts_with('/'), '/', |c| c == '/');
+        return if joined.starts_with('/') {
+            format!("/{tail}")
+        } else if tail.is_empty() {
+            ".".to_owned()
+        } else {
+            tail
+        };
+    }
+    let mut resolved_device = String::new();
+    let mut resolved_tail = String::new();
+    let mut resolved_absolute = false;
+    for step in 0..2 {
+        let current = if step == 0 {
+            if path.is_empty() {
+                continue;
+            }
+            path.to_owned()
+        } else if resolved_device.is_empty() {
+            cwd.to_owned()
+        } else {
+            let own =
+                std::env::var(format!("={resolved_device}")).unwrap_or_else(|_| cwd.to_owned());
+            let head: String = own.chars().take(2).collect();
+            if !head.eq_ignore_ascii_case(&resolved_device) && own.chars().nth(2) == Some('\\') {
+                format!("{resolved_device}\\")
             } else {
-                format!("{}{head}", &path[..root])
+                own
+            }
+        };
+        let chars: Vec<char> = current.chars().collect();
+        let len = chars.len();
+        let slice = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+        let mut root_end = 0;
+        let mut device = String::new();
+        let mut absolute = false;
+        if len == 1 {
+            if win_separator(chars[0]) {
+                root_end = 1;
+                absolute = true;
+            }
+        } else if len > 1 && win_separator(chars[0]) {
+            absolute = true;
+            root_end = 1;
+            if win_separator(chars[1]) {
+                root_end = 0;
+                let mut j = 2;
+                let mut last = j;
+                while j < len && !win_separator(chars[j]) {
+                    j += 1;
+                }
+                if j < len && j != last {
+                    let first = slice(last, j);
+                    last = j;
+                    while j < len && win_separator(chars[j]) {
+                        j += 1;
+                    }
+                    if j < len && j != last {
+                        last = j;
+                        while j < len && !win_separator(chars[j]) {
+                            j += 1;
+                        }
+                        if j == len || j != last {
+                            device = format!("\\\\{first}\\{}", slice(last, j));
+                            root_end = j;
+                        }
+                    }
+                }
+            }
+        } else if len > 1 && chars[0].is_ascii_alphabetic() && chars[1] == ':' {
+            device = slice(0, 2);
+            root_end = 2;
+            if len > 2 && win_separator(chars[2]) {
+                absolute = true;
+                root_end = 3;
             }
         }
-        None if root > 0 => path[..root].to_owned(),
+        if !device.is_empty() {
+            if resolved_device.is_empty() {
+                resolved_device = device;
+            } else if !device.eq_ignore_ascii_case(&resolved_device) {
+                continue;
+            }
+        }
+        if resolved_absolute {
+            if !resolved_device.is_empty() {
+                break;
+            }
+        } else {
+            resolved_tail = format!("{}\\{resolved_tail}", slice(root_end, len));
+            resolved_absolute = absolute;
+            if absolute && !resolved_device.is_empty() {
+                break;
+            }
+        }
+    }
+    let tail: Vec<char> = resolved_tail.chars().collect();
+    let tail = normalize_parts(&tail, !resolved_absolute, '\\', win_separator);
+    if resolved_absolute {
+        format!("{resolved_device}\\{tail}")
+    } else {
+        let joined = format!("{resolved_device}{tail}");
+        if joined.is_empty() {
+            ".".to_owned()
+        } else {
+            joined
+        }
+    }
+}
+
+/// node's `path.dirname` of `win32` (`win`) or `posix`. A `win32` UNC root keeps its trailing separator and a path
+/// that is only `\\server\share` answers itself, so `\\?\UNC\server\share` answers `\\?\UNC\server` where
+/// `std::path::Path::parent` has none.
+pub fn dirname(win: bool, path: &str) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    let len = chars.len();
+    if len == 0 {
+        return ".".to_owned();
+    }
+    let sep = |c: char| if win { win_separator(c) } else { c == '/' };
+    let slice = |to: usize| chars[..to].iter().collect::<String>();
+    if !win {
+        let has_root = chars[0] == '/';
+        let mut end = None;
+        let mut matched_slash = true;
+        for i in (1..len).rev() {
+            if chars[i] == '/' {
+                if !matched_slash {
+                    end = Some(i);
+                    break;
+                }
+            } else {
+                matched_slash = false;
+            }
+        }
+        return match end {
+            None if has_root => "/".to_owned(),
+            None => ".".to_owned(),
+            Some(1) if has_root => "//".to_owned(),
+            Some(end) => slice(end),
+        };
+    }
+    if len == 1 {
+        return if sep(chars[0]) {
+            path.to_owned()
+        } else {
+            ".".to_owned()
+        };
+    }
+    let mut root_end = None;
+    let mut offset = 0;
+    if sep(chars[0]) {
+        root_end = Some(1);
+        offset = 1;
+        if sep(chars[1]) {
+            let mut j = 2;
+            let mut last = j;
+            while j < len && !sep(chars[j]) {
+                j += 1;
+            }
+            if j < len && j != last {
+                last = j;
+                while j < len && sep(chars[j]) {
+                    j += 1;
+                }
+                if j < len && j != last {
+                    last = j;
+                    while j < len && !sep(chars[j]) {
+                        j += 1;
+                    }
+                    if j == len {
+                        return path.to_owned();
+                    }
+                    if j != last {
+                        root_end = Some(j + 1);
+                        offset = j + 1;
+                    }
+                }
+            }
+        }
+    } else if chars[0].is_ascii_alphabetic() && chars[1] == ':' {
+        let end = if len > 2 && sep(chars[2]) { 3 } else { 2 };
+        root_end = Some(end);
+        offset = end;
+    }
+    let mut end = None;
+    let mut matched_slash = true;
+    for i in (offset..len).rev() {
+        if sep(chars[i]) {
+            if !matched_slash {
+                end = Some(i);
+                break;
+            }
+        } else {
+            matched_slash = false;
+        }
+    }
+    match end.or(root_end) {
+        Some(end) => slice(end),
         None => ".".to_owned(),
     }
 }
@@ -256,6 +461,122 @@ pub const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `(path, resolve(path), dirname(resolve(path)), dirname(path))` as node v24.13.0 answers them.
+    const WIN32: &[(&str, &str, &str, &str)] = &[
+        (
+            "\\\\?\\UNC\\server\\share",
+            "\\\\?\\UNC\\server\\share",
+            "\\\\?\\UNC\\server",
+            "\\\\?\\UNC\\server",
+        ),
+        (
+            "\\\\?\\UNC\\server\\share\\",
+            "\\\\?\\UNC\\server\\share",
+            "\\\\?\\UNC\\server",
+            "\\\\?\\UNC\\server",
+        ),
+        (
+            "\\\\?\\UNC\\server\\share\\repo",
+            "\\\\?\\UNC\\server\\share\\repo",
+            "\\\\?\\UNC\\server\\share",
+            "\\\\?\\UNC\\server\\share",
+        ),
+        (
+            "\\\\server\\share\\x\\..\\y\\",
+            "\\\\server\\share\\y",
+            "\\\\server\\share\\",
+            "\\\\server\\share\\x\\..",
+        ),
+        (
+            "\\\\server\\share",
+            "\\\\server\\share\\",
+            "\\\\server\\share\\",
+            "\\\\server\\share",
+        ),
+        (
+            "\\\\server\\share\\",
+            "\\\\server\\share\\",
+            "\\\\server\\share\\",
+            "\\\\server\\share\\",
+        ),
+        ("C:\\a\\..\\b\\", "C:\\b", "C:\\", "C:\\a\\.."),
+        ("C:/a//b/./c", "C:\\a\\b\\c", "C:\\a\\b", "C:/a//b/."),
+        ("c:\\", "c:\\", "c:\\", "c:\\"),
+        ("C:\\", "C:\\", "C:\\", "C:\\"),
+        (
+            "\\\\?\\C:\\x\\y",
+            "\\\\?\\C:\\x\\y",
+            "\\\\?\\C:\\x",
+            "\\\\?\\C:\\x",
+        ),
+        (
+            "//server/share/a",
+            "\\\\server\\share\\a",
+            "\\\\server\\share\\",
+            "//server/share/",
+        ),
+        (
+            "\\\\.\\pipe\\x",
+            "\\\\.\\pipe\\x",
+            "\\\\.\\pipe\\",
+            "\\\\.\\pipe\\",
+        ),
+    ];
+    const POSIX: &[(&str, &str, &str, &str)] = &[
+        ("/a/b/./", "/a/b", "/a", "/a/b"),
+        ("//a", "/a", "/", "//"),
+        ("/", "/", "/", "/"),
+        ("/a/../..", "/", "/", "/a/.."),
+        ("//", "/", "/", "/"),
+        ("/a//b", "/a/b", "/a", "/a/"),
+        ("/tmp/r", "/tmp/r", "/tmp", "/tmp"),
+        ("/tmp/r/./", "/tmp/r", "/tmp", "/tmp/r"),
+        ("/a/b/c/", "/a/b/c", "/a/b", "/a/b"),
+    ];
+
+    #[test]
+    fn resolve_and_dirname_answer_as_node_does() {
+        for (win, table) in [(true, WIN32), (false, POSIX)] {
+            for &(path, resolved, parent, own) in table {
+                assert_eq!(resolve(win, path, "/unused"), resolved, "resolve {path:?}");
+                assert_eq!(dirname(win, resolved), parent, "dirname {resolved:?}");
+                assert_eq!(dirname(win, path), own, "dirname {path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_verbatim_unc_share_root_has_node_s_parent_and_none_of_rust_s() {
+        let root = r"\\?\UNC\server\share";
+        assert_eq!(dirname(true, root), r"\\?\UNC\server");
+        #[cfg(windows)]
+        assert_eq!(std::path::Path::new(root).parent(), None);
+    }
+
+    #[test]
+    fn a_rooted_path_without_a_drive_takes_the_folder_s_drive() {
+        assert_eq!(resolve(true, r"\x\..\y", r"D:\work"), r"D:\y");
+        assert_eq!(resolve(true, "", r"D:\work\"), r"D:\work");
+        assert_eq!(resolve(false, "a/../b", "/work"), "/work/b");
+    }
+
+    #[test]
+    fn absolute_paths_are_node_s() {
+        for &(path, win32, posix) in &[
+            ("", false, false),
+            ("C:", false, false),
+            ("C:x", false, false),
+            ("\\x", true, false),
+            ("/x", true, true),
+            ("x", false, false),
+            ("\\\\", true, false),
+            ("a:/", true, false),
+        ] {
+            assert_eq!(is_absolute(true, path), win32, "win32 {path:?}");
+            assert_eq!(is_absolute(false, path), posix, "posix {path:?}");
+        }
+    }
 
     #[test]
     fn omp_profile_uses_the_override_verbatim_or_the_home_default() {

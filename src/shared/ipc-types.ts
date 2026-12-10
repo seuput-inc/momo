@@ -786,7 +786,7 @@ export type RuntimeErrorSource =
 	| "remote"
 	/** Memory shared between paired computers (src/main/ai-memory/sync.ts): `message` is conflict, round or failed. */
 	| "memory-sync"
-	/** A turn that ended but still reads running (src/main/settle-watch.ts): `message` is "still settling", `details` stock's state. */
+	/** A turn that ended but still reads running (the core pool's settle_watch.rs): `message` is "still settling", `details` stock's state. */
 	| "settle-watch"
 	/** An omp sidecar that exited and is restarting (src/main/sidecar-factory.ts): `message` is the reason, `details` the attempt and stderr. */
 	| "sidecar-restart"

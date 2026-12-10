@@ -240,7 +240,6 @@ import { onSessionDeleted, setSessionDeleteLog } from "./session-mutations";
 import { listTaggedProcesses, SESSION_PROCESSES_FILE, SessionProcesses } from "./session-processes";
 import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./session-scratch";
 import { SessionSummaries, type SummarySource } from "./session-summaries";
-import { SettleWatch } from "./settle-watch";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
 import { findBun } from "./setup/supervisor";
 import {
@@ -259,6 +258,7 @@ import {
 	readPreviousRunEnd,
 	serveSessions,
 	app as shellApp,
+	shellEngine,
 	shellIpc,
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
@@ -293,7 +293,6 @@ import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
 import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
-import { shellEngine, systemVersion } from "./system-version";
 import {
 	type PersistedTabLayout,
 	sanitizePersistedTabLayout,
@@ -322,7 +321,6 @@ import { WebHost } from "./web/web-host";
 import { WebTabLayouts } from "./web/web-tab-layouts";
 import { WindowManager } from "./window";
 import { nativeThemeSource } from "./window-chrome";
-import { resolveWindowSpawnTarget } from "./window-spawn-target";
 import {
 	isWorktreeStartCandidate,
 	readLiveLifecycleSettings,
@@ -772,7 +770,7 @@ async function spawnWindow(
 	}
 	const [fallback, work] = await Promise.all([resolveInitialCwd(), defaultWorkspace()]);
 	if (quitApproved()) return null;
-	const target = resolveWindowSpawnTarget(cwd, pendingSessionPath, kind, fallback, work);
+	const target = sidecarPool.windowSpawnTarget({ cwd, sessionPath: pendingSessionPath, kind }, fallback, work);
 	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
 	// used to wait for never ran in a window whose tab list had not named its tab yet.
 	const win = windowManager.createWindow({ cwd: target.cwd, ...(page ? { page } : {}) });
@@ -2229,13 +2227,13 @@ const appStartup = app.whenReady().then(async () => {
 		system: () => ({
 			appVersion: appVersion(),
 			packaged: app.isPackaged,
-			electron: shellEngine(),
+			electron: shellEngine,
 			chrome: process.versions.chrome ?? "?",
 			node: process.versions.node ?? "?",
 			platform: process.platform,
 			arch: process.arch,
 			osRelease: release(),
-			osVersion: systemVersion(),
+			osVersion: process.getSystemVersion(),
 			language: deviceLanguage() ?? null,
 		}),
 		setupState: () => toolsClient.state().setup,
@@ -2909,10 +2907,6 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	// An ask opening or answered, a title, a step: what the rows show of the session may have changed.
 	sidecarPool.observeTabs(() => hostServices.workChanged());
-	sidecarPool.settleWatch = new SettleWatch({
-		facts: tabId => sidecarPool.settleFacts(tabId),
-		log: details => writeRuntimeLog({ source: "settle-watch", message: "still settling", details }),
-	});
 	sidecarPool.observeTabs(activity => turnWait.activity(activity));
 	setInterval(() => {
 		if (!quitApproved()) turnWait.sweep();
