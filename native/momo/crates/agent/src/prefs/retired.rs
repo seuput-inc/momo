@@ -130,7 +130,7 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
     ),
     (
         "macPermissionsAsked",
-        "Its ask never reached macOS; `macPermissionsRequested` (mac-permissions.ts) records the asks that did.",
+        "Its ask never reached macOS; `macPermissionsRequested` (tauri-shell `mac_permissions.rs`) records the asks that did.",
     ),
     (
         "sidebar.grouping",
