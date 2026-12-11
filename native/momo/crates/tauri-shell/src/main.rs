@@ -798,9 +798,9 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
     let mut builder = {
         #[cfg(target_os = "macos")]
         {
-            use tauri::utils::config::{LogicalPosition, WindowConfig};
-            // A child WKWebView ignores its own traffic-light inset. The NSWindow keeps this
-            // one across resizes and restores it after fullscreen (12 pt high, 36 pt row).
+            use tauri::utils::config::WindowConfig;
+            // A child WKWebView ignores its own traffic-light inset. The NSWindow keeps this one
+            // across resizes and restores it after fullscreen (centred on the 36 pt title row).
             WebviewWindowBuilder::from_config(
                 &runtime().app,
                 &WindowConfig {
@@ -808,7 +808,7 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
                     url: initial_url,
                     title_bar_style: tauri::TitleBarStyle::Overlay,
                     hidden_title: true,
-                    traffic_light_position: Some(LogicalPosition { x: 16.0, y: 12.0 }),
+                    traffic_light_position: Some(sys_mac::window::traffic_light_position()),
                     ..Default::default()
                 },
             )
