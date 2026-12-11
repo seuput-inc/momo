@@ -104,13 +104,6 @@ const QUEUE_COMMANDS: Record<string, true> = {
 const NO_DEADLINE_MS = 2 ** 31 - 1;
 /** The lane's own deadline of a bridge request, and what main's wait for its answer sits behind it. */
 const CORE_ANSWER_SLACK_MS = 10_000;
-/**
- * How long a started omp may stay silent before its tab says so. Stock omp answers `get_state` within seconds; past this
- * the tab reads `starting` with `slow` and the omp's stderr tail, its place in the start queue goes to the next tab, and
- * the omp is still waited for. A live omp is never stopped or failed for being slow (the owner's rule, 9 Nov 2026: the
- * 45 s stop-and-retry of 0.119.7 killed every omp of a MacBook before it could answer); only Restart stops it.
- */
-const START_SLOW_MS = 20_000;
 /** How long a recovering tab's start may wait on its resolve before the inputs it still waits on are logged. */
 const RECOVERY_SLOW_MS = 30_000;
 /**
@@ -887,8 +880,9 @@ export class SidecarManager extends EventEmitter {
 	#poolEntry?: () => { pool: number; poolTab: string };
 
 	/** Select the native pool entry that owns each successive lane of this mirror. */
-	bindPoolEntry(entry: () => { pool: number; poolTab: string }): void {
+	bindPoolEntry(entry: () => { pool: number; poolTab: string }, savedFile?: string | null): void {
 		this.#poolEntry = entry;
+		if (savedFile) this.#savedSessionFile = savedFile;
 	}
 
 	#tab: string = randomUUID();
@@ -910,10 +904,10 @@ export class SidecarManager extends EventEmitter {
 	#invalidationRead: Promise<void> | undefined;
 	/** R16 B2: The session file a restored tab reopens, known before it ever starts (`rememberSessionFile`, `restart`). */
 	#savedSessionFile: string | null = null;
-	/** R16 B2a: The last saved session file named to the core (`#keepSavedSession`). */
-	#keptSessionFile: string | null = null;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
+	/** Completion of the current open, after every process stopped by that lane has exited. */
+	#closed?: Promise<void>;
 	#rotationAlreadySelected = false;
 	#openingPolicy?: Promise<unknown>;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
@@ -1034,7 +1028,24 @@ export class SidecarManager extends EventEmitter {
 		return this.#options.cwd;
 	}
 
-	/** The tab's lane in the core: the core's pool sends the pages what it carries (`pool/page.rs`). */
+	/** The current stock process whose readiness the pool is sampling. */
+	get stockSpawn(): number | undefined {
+		return this.#bridge?.spawnId;
+	}
+
+	/** A pool sleep may retire only the stock process whose settle state it read. */
+	reserveStockSleep(lane: string, spawn: number): { seq: number; generation: number } | undefined {
+		if (lane !== this.#tab || this.stockSpawn !== spawn || this.#status !== "ready") return;
+		return { seq: ++this.#seq, generation: this.#lifecycleGen };
+	}
+
+	confirmStockSleep(lane: string, spawn: number, seq: number, generation: number): boolean {
+		if (lane !== this.#tab || this.#disposed || (this.stockSpawn !== undefined && this.stockSpawn !== spawn))
+			return false;
+		this.#finishSleep(seq, generation, this.stockSpawn === spawn ? this.#rpcClient : null);
+		return this.#status === "asleep";
+	}
+
 	get laneId(): string {
 		return this.#tab;
 	}
@@ -1275,18 +1286,8 @@ export class SidecarManager extends EventEmitter {
 
 	/** R16 B2: The session file a restored tab reopens when it starts (the pool knows it before anything runs). */
 	rememberSessionFile(path: string): void {
-		if (!path) return;
+		if (!path || path === this.#savedSessionFile) return;
 		this.#savedSessionFile = path;
-		this.#keepSavedSession(path);
-	}
-
-	/**
-	 * R16 B2a: The core keeps what this saved session file holds if its account's isolated profile is removed (deleted
-	 * before this tab hears of it), so `#readSaved` still reads the conversation. Once per file.
-	 */
-	#keepSavedSession(path: string | null): void {
-		if (!path || path === this.#keptSessionFile) return;
-		this.#keptSessionFile = path;
 		void core()
 			.call("agent.keepSavedSession", { sessionPath: path })
 			.catch(() => {});
@@ -1625,7 +1626,7 @@ export class SidecarManager extends EventEmitter {
 			if (first.restart) this.#lifeFence = this.#seq;
 			if (first.cwd !== undefined) this.#cwdFence = this.#seq;
 		}
-		this.#postOpen(
+		this.#closed = this.#postOpen(
 			bot !== undefined,
 			{
 				...(bot ? { botId: bot.id, botChatPort: bot.port } : {}),
@@ -1674,7 +1675,7 @@ export class SidecarManager extends EventEmitter {
 				...(options.suggestFile && options.backend && options.backend.kind !== "omp"
 					? { suggestFile: options.suggestFile }
 					: {}),
-				startSlowMs: options.startSlowMs ?? START_SLOW_MS,
+				startSlowMs: options.startSlowMs,
 				...(options.entryIdTimeoutMs === undefined ? {} : { entryIdTimeoutMs: options.entryIdTimeoutMs }),
 				tuning,
 			},
@@ -1833,11 +1834,16 @@ export class SidecarManager extends EventEmitter {
 	}
 
 	/** One message to the tab's lane, numbered in the order main sends them; the lane applies them in that order. */
-	#send(method: string, params: object = {}, fences: Fences = {}, timeoutMs?: number): Promise<unknown> {
+	#next(fences: Fences): number {
 		const seq = ++this.#seq;
 		if (fences.life) this.#lifeFence = seq;
 		if (fences.status) this.#statusFence = seq;
 		if (fences.cwd) this.#cwdFence = seq;
+		return seq;
+	}
+
+	#send(method: string, params: object = {}, fences: Fences = {}, timeoutMs?: number): Promise<unknown> {
+		const seq = this.#next(fences);
 		return this.#callLane(
 			method,
 			{ tab: this.#tab, seq, ...params },
@@ -2358,7 +2364,6 @@ export class SidecarManager extends EventEmitter {
 		if (this.#disposed) return;
 		this.#sessionPath = event.sessionPath;
 		this.#isNew = event.isNew;
-		this.#keepSavedSession(event.sessionPath);
 	}
 
 	#onBridgeState(event: BridgeStateEvent): void {
@@ -3148,6 +3153,11 @@ export class SidecarManager extends EventEmitter {
 		return this.#desktopProcess;
 	}
 
+	/** A pool close already awaits the native open's exit receipt. WSL additionally proves guest shutdown. */
+	whenPoolClosed(): Promise<void> {
+		return this.#opened && !this.#options.wslProject && this.#closed ? this.#closed : this.whenExited();
+	}
+
 	/** Resolves once the current omp and every one this tab stopped before it have exited (at once when none runs). */
 	async whenExited(): Promise<void> {
 		if (this.#opened) {
@@ -3173,6 +3183,16 @@ export class SidecarManager extends EventEmitter {
 	 * else on `resumeSessionPath` or the session the tab is on.
 	 */
 	restart(cwd?: string, resumeSessionPath?: string): void {
+		this.#restart(cwd, resumeSessionPath);
+	}
+
+	/** The pool captured this inbox before it asked. Only its own mirror can reserve a restart for it. */
+	restartForPool(lane: string, sessionPath?: string): number | undefined {
+		if (lane !== this.#tab || !this.#opened) return;
+		return this.#restart(undefined, sessionPath, true);
+	}
+
+	#restart(cwd?: string, resumeSessionPath?: string, pooled = false): number | undefined {
 		if (
 			!this.#disposed &&
 			!this.#opened &&
@@ -3195,10 +3215,7 @@ export class SidecarManager extends EventEmitter {
 			if (!this.#disposed) this.emit("cwd", cwd);
 		}
 		if (this.#disposed) return;
-		if (resumeSessionPath) {
-			this.#savedSessionFile = resumeSessionPath;
-			this.#keepSavedSession(resumeSessionPath);
-		}
+		if (resumeSessionPath) this.rememberSessionFile(resumeSessionPath);
 		if (this.#deferUntilAccount) {
 			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
 			if (!this.#bindHeldAccount()) this.#setStatus("waiting", { needsAccount: true });
@@ -3210,9 +3227,19 @@ export class SidecarManager extends EventEmitter {
 			this.#resolveBackendToken += 1;
 		}
 		this.#lifecycleGen += 1;
-		this.#startLane(undefined, { cwd, resumeSessionPath });
-		this.#markGone();
-		this.#predict("starting");
+		const lane = this.#tab;
+		const seq = pooled ? this.#next({ life: true, status: true }) : undefined;
+		if (!pooled) this.#startLane(undefined, { cwd, resumeSessionPath });
+		try {
+			this.#markGone();
+			this.#predict("starting");
+		} catch (error) {
+			// A throwing synchronous listener cannot leave a hole in the lane's command order.
+			if (seq !== undefined)
+				void this.#callLane("sidecar.restart", { tab: lane, seq, resumeSessionPath }).catch(() => {});
+			throw error;
+		}
+		return seq;
 	}
 
 	kill(): void {
@@ -3239,6 +3266,10 @@ export class SidecarManager extends EventEmitter {
 		const seq = this.#seq;
 		await pending;
 		if (this.#disposed || this.#openGen !== openGen) return;
+		this.#finishSleep(seq, lifecycleGen, sleepingRpc);
+	}
+
+	#finishSleep(seq: number, lifecycleGen: number, sleepingRpc: RpcClient | null): void {
 		const superseded = this.#lifecycleGen !== lifecycleGen || this.#lifeFence > seq || this.#statusFence > seq;
 		if (superseded) {
 			// A concurrent `wake()` (or other lifecycle transition) bumped `#lifecycleGen`/fences before `sleep()`

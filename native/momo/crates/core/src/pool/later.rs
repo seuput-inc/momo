@@ -500,12 +500,18 @@ impl Ctx {
     /// hibernates through `AgentAdapter::hibernate` and keeps its resume handle; only a backend that can hibernate goes,
     /// and omp's settle predicate is omp's alone. `Err(reason)` names why it stayed.
     pub(super) async fn try_sleep(&self, tab: &str) -> R<Result<(), &'static str>> {
-        let backend = self.with(|pool| pool.entry(tab).and_then(|entry| entry.backend));
-        let omp = backend.is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp);
-        let facts = self.facts(&[tab.to_string()]).await?;
-        let Some(seq) = self.with(|pool| pool.entry(tab).map(|entry| entry.seq)) else {
+        let Some((seq, backend, bound)) = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            let bound = entry.page.lane.clone().zip(entry.local_lane.clone());
+            Some((entry.seq, entry.backend, bound))
+        }) else {
             return Ok(Err("gone"));
         };
+        let omp = backend.is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp);
+        let facts = self.facts(&[tab.to_string()]).await?;
+        if !self.with(|pool| pool.live(seq)) {
+            return Ok(Err("gone"));
+        }
         if backend.is_some_and(|backend| !backend.capabilities().idle_hibernation) {
             return Ok(Err("cannot-sleep"));
         }
@@ -517,7 +523,7 @@ impl Ctx {
         if !ready {
             return Ok(Err("not-running"));
         }
-        if !self.quiet(tab).await? {
+        if !self.with(|pool| pool.is_quiet(tab, &facts[tab])) {
             return Ok(Err("in-use"));
         }
         if omp {
@@ -535,11 +541,34 @@ impl Ctx {
                 return Ok(Err("unsettled"));
             }
         }
-        let same = self.with(|pool| pool.entry(tab).map(|entry| entry.seq)) == Some(seq);
-        if !same || !self.quiet(tab).await? {
+        let final_facts = self.facts(&[tab.to_string()]).await?;
+        let quiet = || {
+            self.with(|pool| {
+                pool.live(seq)
+                    && pool.is_quiet(tab, &final_facts[tab])
+                    && facts[tab]["laneTab"] == final_facts[tab]["laneTab"]
+                    && facts[tab]["stockSpawn"] == final_facts[tab]["stockSpawn"]
+            })
+        };
+        if !quiet() {
             return Ok(Err("in-use"));
         }
-        let slept = self.out.ask_later("sleep", &json!({"tab": tab})).await?;
+        let slept =
+            if let (Some((id, lane)), Some(spawn)) = (bound, facts[tab]["stockSpawn"].as_u64()) {
+                let mut ticket = json!({"tab": tab, "lane": id, "spawn": spawn});
+                let reservation = self.ask("reserveStockSleep", ticket.clone()).await?;
+                let Some(order) = reservation["seq"].as_u64() else {
+                    return Ok(Err("in-use"));
+                };
+                if !lane.sleep_stock(&id, order, quiet().then_some(spawn)).await {
+                    return Ok(Err("in-use"));
+                }
+                ticket["seq"] = json!(order);
+                ticket["generation"] = reservation["generation"].clone();
+                self.ask("confirmStockSleep", ticket).await?
+            } else {
+                self.out.ask_later("sleep", &json!({"tab": tab})).await?
+            };
         Ok(if slept == true { Ok(()) } else { Err("gone") })
     }
 

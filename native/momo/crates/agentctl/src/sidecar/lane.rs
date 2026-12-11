@@ -162,6 +162,10 @@ pub enum Command {
     },
     Kill,
     Sleep(oneshot::Sender<Result<(), Fault>>),
+    SleepStock {
+        spawn: Option<u64>,
+        reply: oneshot::Sender<bool>,
+    },
     Wake(oneshot::Sender<WakeResult>),
     Dispose {
         stdin_grace: Duration,
@@ -1214,6 +1218,9 @@ impl Lane {
         events: Events,
         open_reply: oneshot::Sender<Result<(), Fault>>,
     ) -> mpsc::UnboundedSender<Msg> {
+        if let Some(path) = &params.session_path {
+            crate::agent::ipc::keep_saved_session(path.clone());
+        }
         let (inbox, mut messages) = mpsc::unbounded_channel();
         let tuning = params.tuning.clone().unwrap_or_default();
         if let Some(limit) = tuning.starts_at_once.filter(|limit| *limit > 0) {
@@ -1251,6 +1258,13 @@ impl Lane {
             held_queue_file: params.held_queue_file.map(Into::into),
             start_slow: params
                 .start_slow_ms
+                .or_else(|| {
+                    std::env::var("MOMO_START_SLOW_MS")
+                        .ok()?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|ms| *ms > 0)
+                })
                 .map_or(START_SLOW, Duration::from_millis),
             entry_id_timeout: params
                 .entry_id_timeout_ms
@@ -1613,6 +1627,9 @@ impl Lane {
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
         if self.session_path == path && self.is_new == is_new {
             return;
+        }
+        if let Some(path) = &path {
+            crate::agent::ipc::keep_saved_session(path.clone());
         }
         self.session_path = path;
         self.is_new = is_new;
@@ -2392,6 +2409,23 @@ impl Lane {
                 } else {
                     self.stop_child(None);
                 }
+            }
+            Command::SleepStock { spawn, reply } => {
+                let ready = self.status == "ready"
+                    && !self.quit
+                    && !self.disposed
+                    && !self.is_busy()
+                    && self.agent.is_omp()
+                    && self.wsl_active.is_none()
+                    && self
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| Some(r.spawn_id) == spawn && r.proc.running());
+                if ready {
+                    self.revoke_bot();
+                    self.sleep_omp();
+                }
+                let _ = reply.send(ready);
             }
             Command::Sleep(reply) => {
                 self.revoke_bot();
@@ -6294,6 +6328,11 @@ impl Lane {
             let _ = reply.send(Ok(()));
             return;
         }
+        self.sleep_omp();
+        let _ = reply.send(Ok(()));
+    }
+
+    fn sleep_omp(&mut self) {
         self.stop_child(None);
         self.last_stderr.clear();
         self.last_stderr.shrink_to_fit();
@@ -6303,7 +6342,6 @@ impl Lane {
         self.run_messages.shrink_to_fit();
         self.restart_count = 0;
         self.set_status("asleep", Detail::default());
-        let _ = reply.send(Ok(()));
     }
 
     /// Transparently wake a hibernated (`asleep`) lane on its preserved session handle (`session_path`, `cwd`).

@@ -481,6 +481,16 @@ Both individual and bulk release retire the exact local inbox. The mirror detach
 
 The two page RPC channels can send plain `get_messages`, `get_last_assistant_text`, `get_available_commands`, `get_branch_messages`, `get_btw_history`, `cycle_thinking_level`, `abort_retry`, `abort_bash`, `set_auto_compaction`, `set_auto_retry`, `set_steering_mode`, `set_follow_up_mode` and `set_interrupt_mode` directly to the calling window's ready local stock lane. The lane settles a submitted command once, including when omp applies a change and its reply never arrives. Ordinary `abort`, typed `steer` and `follow_up`, `set_thinking_level` and `cycle_model` still need stop and prompt bookkeeping or combined stock/bridge replies. Window construction, external leases, readoption and hosted-tab ownership still require their live callers.
 
+### Stage 2 B3-26 · Local restart, sleep and restore (#407)
+
+The desktop restart channel resolves the selected or addressed tab in the caller's window and uses the pool's session file when the request omits one. The same pool operation handles a saved-session start, an explicit restart and an extension restart. For a bound local lane, the mirror reserves its next command number and retires the old RPC handle. The pool delivers the restart to the inbox it captured before that callback. Cold starts still assemble worktree gates, account selection and bot policy before opening the lane.
+
+The pool checks a quiet local stock tab's settled state, window use and spawn identity before submitting its ordered sleep. The lane verifies that the same process is still ready and idle. A refused reservation consumes its sequence, and a stale confirmation cannot retire a replacement RPC handle. Individual local close uses the original lane open's exit receipt. WSL keeps its guest exit check, and provider backends keep their checkpoint path.
+
+The pool supplies the factory with the restored account, model, subprovider, role, worker route and saved title with its source. Local acquisition and pool recovery register the saved stock file before the tab starts. The lane registers subsequent session changes for account-profile removal. Ready local page RPC also serves plain `get_subagents`, `set_todos` and `export_html`.
+
+Main still constructs the window for `session.spawnWindow`, attaches the live mirror and resolves settings and account inputs. Project selection and remote or hosted tab lifecycle use their existing owners. Ordinary `abort` still uses the IPC dispatcher to record the person's stop, cancel failover and notify Autopilot children.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

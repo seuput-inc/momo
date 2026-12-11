@@ -2328,8 +2328,11 @@ async fn a_typed_title_without_a_handle_survives_the_launchs_layout_reading() {
         .rev()
         .find(|(q, item)| q == "spawn" && item["win"] == 2)
         .expect("restored spawn asked");
-    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
-    assert_eq!(spawn.1["sessionTitleSource"], "user");
+    assert_eq!(
+        spawn.1["restoredAccount"]["sessionTitle"]["text"],
+        "내 결제 작업"
+    );
+    assert_eq!(spawn.1["restoredAccount"]["sessionTitle"]["source"], "user");
 }
 
 /// A Claude Code tab renamed before its first message has no handle to carry the name: the layout keeps it with its
@@ -2367,8 +2370,11 @@ async fn a_typed_title_without_a_handle_survives_a_restart_and_a_renamed_handle_
         .rev()
         .find(|(q, item)| q == "spawn" && item["win"] == 2)
         .expect("restored spawn asked");
-    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
-    assert_eq!(spawn.1["sessionTitleSource"], "user");
+    assert_eq!(
+        spawn.1["restoredAccount"]["sessionTitle"]["text"],
+        "내 결제 작업"
+    );
+    assert_eq!(spawn.1["restoredAccount"]["sessionTitle"]["source"], "user");
     // The restored tab, asleep until shown, saves the source again.
     let again = main.call("tabLayoutForWindow", json!({"win": 2})).await;
     assert_eq!(again["tabs"][0]["titleSource"], "user", "{again}");

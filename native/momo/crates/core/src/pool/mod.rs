@@ -25,7 +25,7 @@ mod close_tab;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
-pub(crate) use lane::open_local_lane;
+pub(crate) use lane::{ipc_restart, open_local_lane};
 mod later;
 pub mod layout;
 mod listen;

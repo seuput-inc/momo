@@ -347,6 +347,34 @@ impl LocalLane {
     /// Dispose this exact lane in the mirror's numbered order, after its exit waiter and any
     /// earlier command still on the wire. A stale pool entry cannot stop a replacement.
     pub fn dispose(&self, id: &str, seq: u64, stdin_grace_ms: u64) {
+        self.enqueue(
+            id,
+            seq,
+            Command::Dispose {
+                stdin_grace: Duration::from_millis(stdin_grace_ms),
+            },
+        );
+    }
+
+    pub fn restart(&self, id: &str, seq: u64, session: Option<String>) {
+        self.enqueue(
+            id,
+            seq,
+            Command::Restart {
+                cwd: None,
+                resume_session_path: session,
+            },
+        );
+    }
+
+    /// A cancelled reservation must still consume its sequence so later mirror commands drain.
+    pub async fn sleep_stock(&self, id: &str, seq: u64, spawn: Option<u64>) -> bool {
+        let (reply, answer) = oneshot::channel();
+        self.enqueue(id, seq, Command::SleepStock { spawn, reply });
+        answer.await.unwrap_or(false)
+    }
+
+    fn enqueue(&self, id: &str, seq: u64, command: Command) {
         let mut tabs = TABS.relock();
         if let Some(entry) = tabs.live.get_mut(id)
             && entry
@@ -354,12 +382,7 @@ impl LocalLane {
                 .as_ref()
                 .is_some_and(|inbox| inbox.same_channel(&self.inbox))
         {
-            entry.enqueue(
-                seq,
-                Command::Dispose {
-                    stdin_grace: Duration::from_millis(stdin_grace_ms),
-                },
-            );
+            entry.enqueue(seq, command);
         }
     }
 
@@ -387,10 +410,17 @@ impl LocalCommand {
             | "get_last_assistant_text"
             | "get_available_commands"
             | "get_branch_messages"
+            | "get_subagents"
             | "get_btw_history"
             | "cycle_thinking_level"
             | "abort_retry"
             | "abort_bash" => None,
+            "set_todos" if command["phases"].is_array() => Some("phases"),
+            "export_html"
+                if !fields.contains_key("outputPath") || command["outputPath"].is_string() =>
+            {
+                Some("outputPath")
+            }
             "set_auto_compaction" | "set_auto_retry" if command["enabled"].is_boolean() => {
                 Some("enabled")
             }
