@@ -12,10 +12,6 @@ use std::time::Instant;
 
 static NEXT_SESSION_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_session_instance_id() -> u64 {
-    NEXT_SESSION_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 use tokio::sync::mpsc;
 
 use super::types::{
@@ -107,17 +103,12 @@ impl AgentSession {
         capabilities: AgentCapabilities,
         events: mpsc::Receiver<AgentEvent>,
     ) -> Self {
-        Self {
-            instance_id: next_session_instance_id(),
-            runtime_lifetime: None,
-            session_id: session_id.into(),
+        Self::with_events(
+            session_id,
             backend,
             capabilities,
-            state: SessionLifecycleState::Ready,
-            pid: None,
-            resume_handle: None,
-            events: Some(AgentEventStream::untagged(events)),
-        }
+            AgentEventStream::untagged(events),
+        )
     }
 
     /// Creates a new session handle attached to a turn-generation-tagged normalized event stream.
@@ -127,8 +118,22 @@ impl AgentSession {
         capabilities: AgentCapabilities,
         events: mpsc::Receiver<(Option<u64>, AgentEvent)>,
     ) -> Self {
+        Self::with_events(
+            session_id,
+            backend,
+            capabilities,
+            AgentEventStream::tagged(events),
+        )
+    }
+
+    fn with_events(
+        session_id: impl Into<String>,
+        backend: BackendId,
+        capabilities: AgentCapabilities,
+        events: AgentEventStream,
+    ) -> Self {
         Self {
-            instance_id: next_session_instance_id(),
+            instance_id: NEXT_SESSION_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             runtime_lifetime: None,
             session_id: session_id.into(),
             backend,
@@ -136,7 +141,7 @@ impl AgentSession {
             state: SessionLifecycleState::Ready,
             pid: None,
             resume_handle: None,
-            events: Some(AgentEventStream::tagged(events)),
+            events: Some(events),
         }
     }
 
@@ -468,6 +473,78 @@ impl LivenessClock {
             alive,
             quiet_ms: u64::try_from(last.elapsed().as_millis()).unwrap_or(u64::MAX),
             working: self.working.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod testing {
+    use super::*;
+    use std::sync::Arc;
+
+    pub struct StubAdapter {
+        id: BackendId,
+        caps: AgentCapabilities,
+        installed: InstalledBackend,
+    }
+
+    impl StubAdapter {
+        pub fn new(
+            id: BackendId,
+            caps: AgentCapabilities,
+            installed: InstalledBackend,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                id,
+                caps,
+                installed,
+            })
+        }
+    }
+
+    impl AgentAdapter for StubAdapter {
+        fn id(&self) -> BackendId {
+            self.id
+        }
+
+        fn capabilities(&self) -> AgentCapabilities {
+            self.caps.clone()
+        }
+
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            let report = self.installed.clone();
+            Box::pin(async move { report })
+        }
+
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let id = self.id;
+            let caps = self.caps.clone();
+            Box::pin(async move {
+                let (_tx, rx) = mpsc::channel(4);
+                Ok(AgentSession::new(spec.session_id, id, caps, rx))
+            })
+        }
+
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn stop<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
         }
     }
 }
