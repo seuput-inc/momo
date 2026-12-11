@@ -11,6 +11,7 @@
 //! limits and counts are the quota's (`remote/quota.rs`), written through the same store.
 
 pub mod client;
+pub mod commands;
 pub mod gate;
 pub mod host_call;
 pub mod host_view;
@@ -145,6 +146,8 @@ pub struct Devices {
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
     hosts: Arc<Mutex<Store>>,
+    /// Main's `userData`: where Mobile web's blocks are kept too (`commands::block`).
+    user_data: PathBuf,
     /// `<userData>/sidebar-device-order.json`, where the order's ranks are kept (`section_order`).
     order_file: String,
     order: Mutex<order::Order>,
@@ -1158,6 +1161,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
         hosts: store::open(&params.user_data, Kind::Hosts),
+        user_data: params.user_data.clone(),
         order_file,
         order: Mutex::new(order),
         order_write: tokio::sync::Mutex::const_new(()),
@@ -1277,37 +1281,7 @@ struct WatchParams {
 async fn watch_tailnet(call: Call) -> Result<Reply, Fault> {
     let params: WatchParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
-    if params.on {
-        {
-            let mut inner = devices.inner();
-            inner.watchers.insert(params.watcher);
-            if inner.scan_timer.is_none() {
-                let weak = Arc::downgrade(&devices);
-                let timer = tokio::spawn(async move {
-                    loop {
-                        clock::sleep(Duration::from_millis(TAILNET_SCAN_MS)).await;
-                        let Some(devices) = weak.upgrade() else {
-                            return;
-                        };
-                        devices.scan().await;
-                    }
-                });
-                inner.scan_timer = Some(timer.abort_handle());
-            }
-        }
-        return Reply::json(&devices.scan().await);
-    }
-    let computers = {
-        let mut inner = devices.inner();
-        inner.watchers.remove(&params.watcher);
-        if inner.watchers.is_empty()
-            && let Some(timer) = inner.scan_timer.take()
-        {
-            timer.abort();
-        }
-        inner.computers.clone()
-    };
-    Reply::json(&computers)
+    Reply::json(&devices.watch(params.watcher, params.on).await)
 }
 
 #[derive(Deserialize)]
@@ -1315,18 +1289,22 @@ async fn watch_tailnet(call: Call) -> Result<Reply, Fault> {
 struct ConnectParams {
     devices: u64,
     node_id: String,
-    #[serde(default)]
-    capabilities: Map<String, Value>,
+    /// Absent: this build's own (`commands::HELLO_CAPABILITIES`).
+    capabilities: Option<Map<String, Value>>,
 }
 
 /// `{host}`, or `{failed: {code, message}}` with the code main maps to `remote_<code>`.
 async fn connect(call: Call) -> Result<Reply, Fault> {
     let params: ConnectParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
-    match devices.connect(&params.node_id, &params.capabilities).await {
+    let capabilities = params
+        .capabilities
+        .unwrap_or_else(commands::hello_capabilities);
+    match devices.connect(&params.node_id, &capabilities).await {
         Ok(host) => Reply::json(&json!({"host": host})),
         Err(failure) => {
-            Reply::json(&json!({"failed": {"code": failure.code, "message": failure.message}}))
+            let fault = commands::connect_fault(failure);
+            Reply::json(&json!({"failed": {"code": fault.code, "message": fault.message}}))
         }
     }
 }
@@ -1372,18 +1350,18 @@ async fn revoke(call: Call) -> Result<Reply, Fault> {
     Reply::json(&instance_or_fault(params.devices)?.revoke(&params.device_id)?)
 }
 
+/// `remote.devices.block`: [`Devices::block`] (main's `blockPeer` in a test rig; a window's `remote:block-peer` runs it
+/// on the sole instance, `remote/mod.rs`).
+async fn block(call: Call) -> Result<Reply, Fault> {
+    let params: DeviceParams = call.params()?;
+    instance_or_fault(params.devices)?.block(&params.device_id)?;
+    Reply::json(&Value::Null)
+}
+
 /// A known host removed here: its link ends and its record goes.
 async fn remove_host(call: Call) -> Result<Reply, Fault> {
     let params: DeviceParams = call.params()?;
-    let devices = instance_or_fault(params.devices)?;
-    devices.unlink(&params.device_id);
-    devices
-        .hosts
-        .relock()
-        .remove(&params.device_id)
-        .map_err(Fault::io)?;
-    devices.mark_computers();
-    devices.tell();
+    instance_or_fault(params.devices)?.remove_host(&params.device_id)?;
     Reply::json(&Value::Null)
 }
 
@@ -1574,6 +1552,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("remote.devices.watch", |call| Box::pin(watch_tailnet(call)));
     registry.add("remote.devices.connect", |call| Box::pin(connect(call)));
     registry.add("remote.devices.revoke", |call| Box::pin(revoke(call)));
+    registry.add("remote.devices.block", |call| Box::pin(block(call)));
     registry.add("remote.devices.removeHost", |call| {
         Box::pin(remove_host(call))
     });

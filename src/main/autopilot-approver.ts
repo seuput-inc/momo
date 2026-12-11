@@ -1,17 +1,9 @@
-/**
- * Autopilot's approver. An autopilot session runs with the runtime override `tools.approvalMode = yolo`,
- * yet a card still appears when a tool asks for one itself or the user's own `tools.approval.<tool>: prompt`
- * stands. Nobody watches an autopilot run, so main answers: a card whose text breaks a hard limit is Denied
- * (the same pure rules as the bridge guard and the audit), any other Approved. Deterministic, immediate, no
- * model. Questions that remain (extensions, MCP elicitation) get the recommended option or are declined; a
- * child's go to its parent (`momo_session_answer`), not here.
- */
-
+/** The extension-UI event is claimed synchronously from the live run mirror. The core decides each claimed card. */
 import type { AutopilotShipPolicy } from "../../resources/gui-bridge/modes/autopilot-contracts";
-import { findBanViolation } from "../../resources/gui-bridge/modes/autopilot-guard-core";
 import { AGENT_CARD_PREFIX } from "../shared/agent-control";
 import type { ExtensionUIRequest, ExtensionUIResponse } from "../shared/rpc-types";
 import { APPROVE_DENY, approvalChoices } from "../shared/tool-approval";
+import { core } from "./core/process";
 
 /** What the approver needs to know about an autopilot tab. */
 export interface ApproverRun {
@@ -29,47 +21,27 @@ export interface ApprovalDecision {
 	reason?: string;
 }
 
-function shipLevel(ship: AutopilotShipPolicy): "local" | "push" | "release" {
-	if (ship.autoRelease.on) return "release";
-	return ship.autoPush || ship.land === true ? "push" : "local";
-}
-
-/** The card's text: its title (tool and arguments) and the option details. */
-function cardText(request: Extract<ExtensionUIRequest, { method: "select" }>): string {
-	const details = (request.optionDetails ?? []).map(detail => detail.description ?? "").filter(Boolean);
-	return [request.title.replace(/^Allow tool:\s*/, ""), ...details].join("\n");
-}
-
-/**
- * Approve this call only unless the card's text breaks a hard limit under the run's ship level: never a remembering
- * answer, so every later call still meets the guard.
- */
-export function decideApproval(request: ExtensionUIRequest, run: ApproverRun): ApprovalDecision {
-	const choices = approvalChoices(request);
-	if (request.method !== "select" || !choices) return { answer: APPROVE_DENY, reason: "not an approval card" };
-	const reason = findBanViolation(cardText(request), {
-		root: run.root,
-		shipLevel: shipLevel(run.ship),
-		// A child never opens the release scope.
-		oneShotRelease: run.role === "parent" && run.oneShotRelease,
-		role: run.role,
-		remote: run.ship.remote,
-		defaultBranch: run.defaultBranch,
-	});
-	return reason ? { answer: APPROVE_DENY, reason } : { answer: choices.once };
-}
-
-/** A remaining question: the recommended option of every `ask` question, otherwise declined. */
-export function decideQuestion(request: ExtensionUIRequest): ExtensionUIResponse {
-	const declined: ExtensionUIResponse = { type: "extension_ui_response", id: request.id, cancelled: true };
-	if (request.method !== "ask") return declined;
-	const answers: Array<{ id: string; selectedOptions: string[] }> = [];
-	for (const question of request.questions) {
-		const label = question.recommended === undefined ? undefined : question.options[question.recommended]?.label;
-		if (label === undefined) return declined;
-		answers.push({ id: question.id, selectedOptions: [label] });
+/** Stock and the renderer share the recognition of a tool approval and its one-call option. */
+export async function decideApproval(request: ExtensionUIRequest, run: ApproverRun): Promise<ApprovalDecision> {
+	try {
+		return (
+			await core().call<ApprovalDecision>("autopilot.decideApproval", {
+				request,
+				run,
+				once: approvalChoices(request)?.once,
+			})
+		).result;
+	} catch (error) {
+		return { answer: APPROVE_DENY, reason: `Autopilot could not check the approval card: ${String(error)}` };
 	}
-	return answers.length > 0 ? { type: "extension_ui_response", id: request.id, answers } : declined;
+}
+
+export async function decideQuestion(request: ExtensionUIRequest): Promise<ExtensionUIResponse> {
+	try {
+		return (await core().call<ExtensionUIResponse>("autopilot.decideQuestion", { request })).result;
+	} catch {
+		return { type: "extension_ui_response", id: request.id, cancelled: true };
+	}
 }
 
 export interface ApproverDeps {
@@ -84,6 +56,8 @@ export interface ApproverDeps {
 export class AutopilotApprover {
 	readonly #deps: ApproverDeps;
 	readonly #pending = new Set<Promise<void>>();
+	// Core replies can arrive out of order. Start the side-channel sends in event order, even when an earlier send is still pending.
+	#previousDecision: Promise<void> = Promise.resolve();
 
 	constructor(deps: ApproverDeps) {
 		this.#deps = deps;
@@ -93,11 +67,12 @@ export class AutopilotApprover {
 	handle(tabId: string, request: ExtensionUIRequest): boolean {
 		const run = this.#deps.runOf(tabId);
 		if (!run) return false;
-		let response: ExtensionUIResponse;
-		if (request.method === "select" && approvalChoices(request)) {
-			const decision = decideApproval(request, run);
-			if (decision.reason) this.#deps.denied?.(tabId, decision.reason);
-			response = { type: "extension_ui_response", id: request.id, value: decision.answer };
+		let response: Promise<ExtensionUIResponse>;
+		if (approvalChoices(request)) {
+			response = decideApproval(request, run).then(decision => {
+				if (decision.reason) this.#deps.denied?.(tabId, decision.reason);
+				return { type: "extension_ui_response", id: request.id, value: decision.answer };
+			});
 		} else if (run.role === "child") {
 			return false;
 		} else if (
@@ -112,8 +87,13 @@ export class AutopilotApprover {
 		} else {
 			return false;
 		}
-		const sent = this.#deps
-			.answer(tabId, response)
+		const ordered = Promise.all([this.#previousDecision, response]).then(([, answer]) => answer);
+		this.#previousDecision = ordered.then(
+			() => undefined,
+			() => undefined,
+		);
+		const sent = ordered
+			.then(answer => this.#deps.answer(tabId, answer))
 			.catch(() => undefined)
 			.finally(() => this.#pending.delete(sent));
 		this.#pending.add(sent);

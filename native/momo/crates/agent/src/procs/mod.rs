@@ -27,6 +27,7 @@
 //! program without a window, so one that shows is a start that missed that, a tool's own doing, or not Momo's.
 
 mod accounting;
+mod dismissed;
 #[cfg(target_os = "macos")]
 mod hidden;
 pub mod ipc;

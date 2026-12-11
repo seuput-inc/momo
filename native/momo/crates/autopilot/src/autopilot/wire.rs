@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 
 use super::MainPort;
 use super::audit::{self, Scope, Snapshot};
-use super::branches;
 use super::land_check::{self, Input, LandCheck};
 use super::ship::{Fut, Hooks, PrInput, QueueItem, Request, ShipRunner, Target};
+use super::{approval, branches};
 use crate::git::run::Git;
 use crate::ports::Port;
 use crate::run::Runner;
@@ -260,6 +260,15 @@ struct ShipDrain {
 }
 
 pub fn register(registry: &mut Registry) {
+    registry.add("autopilot.decideApproval", |call| {
+        serve(
+            call,
+            |params, _| async move { Ok(approval::decide(params)) },
+        )
+    });
+    registry.add("autopilot.decideQuestion", |call| {
+        sync(call, |params, _| Ok(approval::answer_question(params)))
+    });
     registry.add("autopilot.snapshot", |call| {
         serve(call, |params: SnapshotParams, call| async move {
             let git = Git::new(params.git, call.scope);

@@ -558,6 +558,27 @@ Simple fresh agent tabs in registered desktop windows acquire directly in the po
 - **Profile changes.** The core answers `list`. `create`, `pickExtension`, `addExtension`, `discardExtension` and `revokeExtension` are each one ask on the shell's port. The shell answers them in `tauri-shell/src/preview/profiles.rs` `core_ask`, on the blocking pool (`core_ipc.rs` `port_ask`). Each call waits its turn on the Preview queue like main's `previewProfile.*` calls, now one `ProfileCall` type whether main or the core asks. For `pickExtension {profile, wc}` the shell first shows the folder dialog over the asking page's window (`page_dialogs::extension_folder`, the presenter `system:open-dialog` uses) and then runs `stageExtension`. A cancelled dialog answers null. The other changes answer with the list the shell wrote before it answered (`profiles_list`). Only `delete` goes to main's `preview.hostIpcPort` `profiles`, because its tabs close in main's Preview pages first. `PreviewProfileHost` drops to `list` and `delete`. Without a shell, a change fails with `shell_unavailable`.
 - **Tests.** Core `ipc::preview::tests`: each change's shell ask; create, pick, a refused revoke and a paired caller against a captured shell port; refusals before any open. Base `visuals::store::tests::a_persons_open_is_the_agents_open_and_names_the_visual_to_reveal`. Shell: `preview::profiles::tests::the_core_asks_every_change_but_delete_and_never_a_list` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`. Services: the argument checks and the `delete` forward. Vitest `src/main/preview/host.test.ts`: main answers only a `delete`.
 
+### Stage 2 B3-35 · Remote device commands decided in the core (#419)
+
+The core now decides five of the seven `remote:*` channels that still went to main whole, on its one devices instance (`crates/remote/src/remote/devices/commands.rs`, entered from `remote/mod.rs`). Main is asked only for the step its live objects hold.
+
+- **Block.** `remote:block-peer` reads the peer record in the core, blocks its node (its login when it never bound one; neither: no block) in Mobile web's book through `FileBlocks::add_block`, and forgets the device (`Devices::block` → `Devices::revoke`). Main hears the block as `web.blocks.changed` with `notify` and tells its listeners. It is then asked `peerRevoked`. An unknown device is `remote_unknown_device`. Main's "blocks are not available yet" refusal is gone because the core's book is always open. Tests and main's `RemoteDevices.blockPeer` use the same code through `remote.devices.block`.
+- **Connect.** `remote:connect` connects in the core with this build's hello capabilities (`HELLO_CAPABILITIES`, pinned against `client.ts`) and maps a failure to the window's code (`connect_fault`: `remote_tailscale_off`, `remote_<refusal>` for `REFUSAL_CODES`, pinned against `protocol.ts`, `remote_unreachable`, else `remote_protocol`). `remote.devices.connect` answers that mapped code too; main's `RemoteDevices.connect` still hands it `HELLO_CAPABILITIES` (the link-traffic rig rewrites them to stand in for older devices), and without them it uses the core's. Main is asked `hostConnected {record}`, which moves its `RemoteClient` link and the tabs open on it to the new record and answers the host's view.
+- **Remove a host.** `remote:remove-host` asks main `hostUnlinking` first (main's link and the host's bots go, in the old order), then the core ends its link and drops the record (`Devices::remove_host`), then main is asked `hostRemoved`, which tells the windows `sessions:changed` and answers the state.
+- **Watch the tailnet.** `remote:watch-tailnet` starts or stops the window's watch in the core (`Devices::watch`, the window's routing id, 0 without one) and answers the computers. Main is told `tailnetWatched`, which remembers the watcher so `SharingCore` watches again after a core loss, and hooks the window's close.
+- **Tailscale.** `remote:tailscale-action` checks the action (`install`, `start-app`; anything else is `invalid_params`) in the core, asks main `tailscaleStep`, polls Tailscale in the core and asks `getState`.
+
+`remote.ipcPort` stays, now with only main's steps. It cannot go while main holds these objects:
+
+- `getState`: the RemoteHost's connections and their app versions, `PeerQuota`'s views, the host tabs running turns, the keep-awake hold and each `HostLink`'s client view. They move with `host-server.ts`/`host-services.ts` and the quota.
+- `setHostEnabled`: builds and starts main's RemoteHost, which answers each device's hello and serves `HostServices` on its links.
+- `peerRevoked`, `peerLimitsSet`: what main ran for the device (benchmarks, model setup, host tabs, bot homes).
+- `hostConnected`, `hostUnlinking`, `hostRemoved`: main's `HostLink` (its `RemoteClient`, open tabs, session list, relays, port tunnels, bots mirror) and the windows' `sessions:changed`.
+- `tailnetWatched`: a window's close (main's `BrowserWindow`/web page `closed`) and `SharingCore`'s restore list.
+- `tailscaleStep`: `MobileWebService`'s step chain (`start-app` runs through its queue and schedule; `install` goes on to the services core's `mobileWeb.act`, outside this crate).
+
+Tests: `remote::devices::commands::tests` (capabilities and refusal codes against the TS sources, the window codes, the two actions); the Vitest suites in `src/main/remote/` drive `blockPeer`, `connect`, `removeHost`, `watchTailnet` and `tailscaleAction` through the same core methods.
+
 ### Stage 2 B3-40 · Preview tab commands, profile deletion and host-port forwarding (#424)
 
 The core checks a profile deletion, asks main to close the profile's logical tabs in every window, then asks the shell for `previewProfile.delete`. The shell closes any remaining DevTools and pages on its Preview queue, stops the profile browser and removes the profile directory. A failed tab close stops the deletion. A concurrent profiled `newTab` cannot slip between cleanup and deletion. The core reads the saved profile list for the reply.
@@ -654,6 +675,29 @@ What each port keeps:
 | | `saveCopy`, `uploadToHost` | The native save dialog, the paired link's streamed reads and the window's `closed` hook. |
 
 Tests: core `omp::ipc::tests` (`only_a_relaunch_or_automatic_release_download_restarts_from_a_device`, the port now asked only for bridge health), `ipc::fs::tests::a_landed_write_names_what_it_took_away_as_main_did`.
+
+### Stage 2 B3-38 · Autopilot approval cards (#422)
+
+`autopilot.decideApproval` and `autopilot.decideQuestion` run in `momo-autopilot` through the core's existing Autopilot registry. The approval scanner reads the whole card, its prompt-prefixed lines and embedded JSON commands in bridge order. A compiled Rust `RegexSet` checks the 16 banned phrases in bridge priority order, with ECMAScript whitespace and ASCII word boundaries. The scanner then checks nested shell commands, Git and publish limits, path writes and release scope. The bridge still checks live stock tool calls in omp. The Direct API tool guard has its own backend rules.
+
+Main uses the run mirror and the shared stock select shape to claim each extension-UI event synchronously. It passes the card and its event-time run scope to the core, then starts the replies in event order for their original tabs and request ids. `Autopilot.idle()` waits for those sends. A core failure denies a tool card or cancels a question. A child’s questions and the control tools’ confirmation cards keep their existing recipients.
+
+`approval/captured-cards.json` records 324 cards with their ordinary, release and child verdicts. The Rust unit tests replay them. The approver Vitest suite compares each reason with the live bridge and the real core and exercises card delivery.
+
+### Stage 2 B3-42 · Dashboard reads, paired preferences and resource requests (#426)
+
+Both local and paired `stats:fetch` run in `core/src/stats/ipc.rs` without a Node callback. Main publishes the selected manager's launch facts and whether its account/install check has settled (`stats.configurePage`). The first page read after core replacement can reopen that exact manager. A stop withdraws its launch, and disconnection drops the owner's registration. Both the page and the machine-service client's `stats.fetch` share the listener, retry budget and hung-worker recovery. The page resolves pending and stopped messages from the shell's `native_labels.json` and the profile's current language, with the shell app locale as fallback. The `fetchStats` and `statsDown` callbacks are deleted.
+
+The four remaining registrations serve these boundaries.
+
+| Registration | What still reaches main |
+| --- | --- |
+| `stats.ipcPort` | Five benchmark and model-setup operations. Main owns the per-sender run reservations, the active workspace and paired tab target, proxy environment, local benchmark child, model-setup runner handle and cancellation when a window closes. Local abort/status must address the same runner as launch. Paired status/abort and both research-pick operations already run in Rust. |
+| `prefs.ipcPort` | Local writes validate preference-specific settings, update live sidecars, notify services and fan changes to desktop and paired pages. The inspector also uses main's get/set/launch-profile overrides. Sidebar changes still notify the live project service and pages. Browser reprobe/relay installation updates live sessions and opens the browser UI. Local macOS permission requests need the agent-desktop executable selected by main and the signed shell. The bound profile file replaces the `prefsFile` ask. Production writes of a paired computer's `toolsAutoUpdate` run on the caller's Rust FIFO lane and go directly to the host. Windows answers its local macOS permission queries with null. |
+| `procs.systemIpcPort` | Quit enters the app's quit guard, removal starts its uninstall workflow, and notification delivery needs the caller's mute, triage, batch and inspector state. The core refuses removal from a paired page before contacting main. |
+| `procs.resourcesIpcPort` | Main supplies the live tag ledger, hosted labels, workspace and cleanup catalog, scan state and action owners. A paired machine read goes directly over the Rust link with a 20 s deadline. A missing or failed reading returns null in Rust. A non-null reply still goes to `hostReading` for the existing `MachineResourcesSchema` projection, including compatibility defaults. Rust validates end-process arguments and refuses the session's own PID. Main must still resolve the selected PID to a live owned tag. A typed dismissal with a profile updates `disk-care/dismissed.json` under a lock and replaces the file atomically. Profile-less resource providers retain their own dismissal writer. |
+
+The benchmark and model-setup lifecycle must move with its window-close and paired-disconnect entry points before the stats registration can be removed. Moving only the five IPC names would leave the same Node dependency.
 
 ## 3. Landing order and exit gate
 
