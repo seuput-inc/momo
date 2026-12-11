@@ -488,6 +488,21 @@ Both individual and bulk release retire the exact local inbox. The mirror detach
 
 The two page RPC channels can send plain `get_messages`, `get_last_assistant_text`, `get_available_commands`, `get_branch_messages`, `get_btw_history`, `cycle_thinking_level`, `abort_retry`, `abort_bash`, `set_auto_compaction`, `set_auto_retry`, `set_steering_mode`, `set_follow_up_mode` and `set_interrupt_mode` directly to the calling window's ready local stock lane. The lane settles a submitted command once, including when omp applies a change and its reply never arrives. Ordinary `abort`, typed `steer` and `follow_up`, `set_thinking_level` and `cycle_model` still need stop and prompt bookkeeping or combined stock/bridge replies. Window construction, external leases, readoption and hosted-tab ownership still require their live callers.
 
+### Stage 2 B3-29 · Remote device records (#410)
+
+`remote:revoke-peer` and `remote:set-peer-limits` now change the core's records before main sees them. Revoke checks the device id, removes the peer record and destroys that device's host links on the core's one devices instance (`Devices::revoke`, the same code as `remote.devices.revoke`). Main is then asked `peerRevoked`, which ends the benchmarks, model setup and host tabs it ran for the device (`dropPeer`) and answers the state. Limits are checked as `PeerLimitsPayload` did: a non-empty id and whole numbers from 0 to `Number.MAX_SAFE_INTEGER`, with other keys ignored. The core writes them to the shared peers store through the quota's own record edit (`quota::set_peer_limits`), so the next quota `view` reads them. Main is then asked `peerLimitsSet`, which checks the device's bot homes again and answers the state. A bad payload or an unknown device is still `remote_unknown_device`.
+
+`remote.ipcPort` keeps the following methods because each needs a live object that only main holds:
+
+- `getState` uses the RemoteHost connections and app versions, the host tabs running turns, and the keep-awake hold.
+- `setHostEnabled` builds and starts RemoteHost.
+- `blockPeer` uses Mobile web's synchronous blocks copy and its ordered `web.blocks.add` sequence. It revokes through `remote.devices.revoke`.
+- `watchTailnet` uses the window's close hook and the watcher list that `SharingCore` restores after a core loss.
+- `connect` and `removeHost` swap or drop main's `RemoteClient` link and its tabs, and tell the bots mirror and the session lists.
+- `tailscaleAction` runs `MobileWebService`'s `start-app` step chain.
+
+`peerRevoked` and `peerLimitsSet` replace `revokePeer` and `setPeerLimits`. They do only main's part and change no record.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

@@ -400,7 +400,9 @@ pub fn ipc_revoke_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
             _ => return Err(Fault::new("remote_unknown_device", "Unknown device")),
         };
         devices::naming::sole()?.revoke(&device)?;
-        Ok(Some(ask_ipc("peerRevoked", ctx, vec![Value::String(device)]).await?))
+        Ok(Some(
+            ask_ipc("peerRevoked", ctx, vec![Value::String(device)]).await?,
+        ))
     })
 }
 
@@ -413,7 +415,9 @@ pub fn ipc_block_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub fn ipc_set_peer_limits(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let device = devices::naming::sole()?.set_peer_limits(&first_arg(args))?;
-        Ok(Some(ask_ipc("peerLimitsSet", ctx, vec![Value::String(device)]).await?))
+        Ok(Some(
+            ask_ipc("peerLimitsSet", ctx, vec![Value::String(device)]).await?,
+        ))
     })
 }
 

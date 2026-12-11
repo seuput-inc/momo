@@ -568,10 +568,15 @@ fn a_window_sets_or_clears_a_paired_computers_limits_and_a_bad_payload_or_device
     let limits = |q: &Quota| q.run("laptop", Action::View, DAY).unwrap()["limits"].clone();
 
     assert_eq!(
-        set(json!({"deviceId": "laptop", "limits": {"requestsPerDay": 2, "tokensPerDay": 1_000.0}})),
+        set(
+            json!({"deviceId": "laptop", "limits": {"requestsPerDay": 2, "tokensPerDay": 1_000.0}})
+        ),
         Ok("laptop".into())
     );
-    assert_eq!(limits(&q), json!({"requestsPerDay": 2, "tokensPerDay": 1_000}));
+    assert_eq!(
+        limits(&q),
+        json!({"requestsPerDay": 2, "tokensPerDay": 1_000})
+    );
     for bad in [
         json!({"deviceId": "", "limits": {}}),
         json!({"deviceId": 7, "limits": {}}),
@@ -584,13 +589,20 @@ fn a_window_sets_or_clears_a_paired_computers_limits_and_a_bad_payload_or_device
         json!({"deviceId": "laptop", "limits": {"tokensPerDay": 9_007_199_254_740_992.0}}),
         Value::Null,
     ] {
-        assert_eq!(set(bad.clone()), Err("Invalid device limits".into()), "{bad}");
+        assert_eq!(
+            set(bad.clone()),
+            Err("Invalid device limits".into()),
+            "{bad}"
+        );
     }
     assert_eq!(
         set(json!({"deviceId": "nobody", "limits": {"requestsPerDay": 1}})),
         Err("Unknown device".into())
     );
-    assert_eq!(limits(&q), json!({"requestsPerDay": 2, "tokensPerDay": 1_000}));
+    assert_eq!(
+        limits(&q),
+        json!({"requestsPerDay": 2, "tokensPerDay": 1_000})
+    );
 
     assert_eq!(
         set(json!({"deviceId": "laptop", "limits": {}, "extra": true})),

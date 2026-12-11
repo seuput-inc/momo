@@ -20,7 +20,7 @@
 
 import { hostname } from "node:os";
 import path from "node:path";
-import { z } from "zod";
+import type { z } from "zod";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { botRowOwners, orphanBotRow } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
