@@ -21,7 +21,6 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::disk::saves::{remove_kept, write_kept};
 use crate::ipc::port::IpcPort;
@@ -60,7 +59,7 @@ pub struct Record {
 }
 
 fn session_key(session: &str) -> String {
-    crate::hex(&Sha256::digest(session.as_bytes()))[..16].to_owned()
+    crate::sha256_hex(session.as_bytes())[..16].to_owned()
 }
 
 /// A terminal id is the worker's UUID; anything else could name a path outside the folder.

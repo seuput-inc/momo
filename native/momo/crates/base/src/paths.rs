@@ -18,8 +18,6 @@
 
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 /// The bots folder below the home folder.
 const BOTS: [&str; 2] = [".momo", "bots"];
 /// The bots folder an older Momo made bots in.
@@ -235,13 +233,7 @@ pub fn legacy_worktrees_root(home: &Path) -> PathBuf {
 /// Momo's own 7-hex hash of a main checkout's path, which tells two repositories with one folder name apart
 /// (`<repo>-<hash7>`): the start of the SHA-256 of the path as given, the same on every computer and runtime.
 pub fn repo_hash(primary: &str) -> String {
-    let digest = Sha256::digest(primary.as_bytes());
-    digest
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>()[..7]
-        .to_owned()
+    crate::sha256_hex(primary.as_bytes())[..7].to_owned()
 }
 
 /// The two names a repository's worktrees folder may have below `~/momo/workspaces`: its main checkout's folder name,
