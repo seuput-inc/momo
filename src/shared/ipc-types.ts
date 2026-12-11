@@ -378,7 +378,7 @@ export const IPC_COMMANDS = {
 	SYSTEM_NOTIFY_TEST: "system:notify-test",
 	/** Open the system's notification settings (System Settings › Notifications, Windows Settings › Notifications). */
 	SYSTEM_NOTIFY_SETTINGS: "system:notify-settings",
-	/** A paired page's "Send a test": one push to the calling device's own subscription (`WebHost.testPush`). */
+	/** A paired page's "Send a test": one push to the calling device's own subscription (`web/settings.rs`). */
 	WEB_PUSH_TEST: "web-push:test",
 	/** Get GUI preferences */
 	PREFS_GET: "prefs:get",

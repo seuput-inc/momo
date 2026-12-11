@@ -8,6 +8,7 @@ import { createECDH, randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +23,8 @@ import { core } from "../core/process";
 import { SidecarPool } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import type { ClientWindow } from "./client-window";
-import type { IpcCaller } from "./ipc-registry";
+import { IPC_POLICY } from "./ipc-policy";
+import { IpcRegistry, type IpcShell } from "./ipc-registry";
 import { coreTransport, type PushTransport } from "./push";
 import { WebHost } from "./web-host";
 import { COMPLETION_DEBOUNCE_MS } from "./web-push-notifier";
@@ -97,6 +99,8 @@ let port: number;
 let sockets: WebSocket[];
 let calls: PushCall[];
 let pushStatus: number;
+let beforePushReply: (() => Promise<void>) | undefined;
+let received: { path: string | undefined; ttl: string; urgency: string; body: Buffer }[];
 let pushService: Server;
 const pending: Promise<unknown>[] = [];
 let timers: Map<number, { at: number; fn: () => void }>;
@@ -155,6 +159,8 @@ beforeEach(async () => {
 	sockets = [];
 	calls = [];
 	pushStatus = 201;
+	beforePushReply = undefined;
+	received = [];
 	timers = new Map();
 	clock = 0;
 	await core().call("clock.manual", { nowMs: clock });
@@ -165,9 +171,25 @@ beforeEach(async () => {
 		omps.push(omp);
 		return omp as unknown as SidecarLike;
 	});
-	const handlers = new Map<string, (caller: IpcCaller, ...args: unknown[]) => unknown>();
-	pushService = createServer((request, response) => {
-		request.resume();
+	const ipc = new IpcRegistry({ handle: () => {}, on: () => {} });
+	await ipc.routeShell(
+		{
+			channels: [{ channel: "web-push:test", dir: "invoke" }],
+			routes: () => core().call("ipc.start", { policy: IPC_POLICY, userData }),
+			call: invokeNative,
+		},
+		IPC_POLICY,
+	);
+	pushService = createServer(async (request, response) => {
+		const chunks: Buffer[] = [];
+		for await (const chunk of request) chunks.push(Buffer.from(chunk));
+		received.push({
+			path: request.url,
+			ttl: String(request.headers.ttl),
+			urgency: String(request.headers.urgency),
+			body: Buffer.concat(chunks),
+		});
+		await beforePushReply?.();
 		response.writeHead(pushStatus).end();
 	});
 	pushService.listen(0, "127.0.0.1");
@@ -202,13 +224,7 @@ beforeEach(async () => {
 		removeListener: () => undefined,
 	};
 	host = new WebHost({
-		ipc: {
-			handle: (channel, handler) => {
-				handlers.set(channel, handler as never);
-			},
-			invoke: async () => undefined,
-			send: () => undefined,
-		},
+		ipc,
 		userData,
 		staticRoot: () => staticRoot,
 		desktopWindows: () => [desktop],
@@ -505,31 +521,103 @@ describe("subscription lifecycle", () => {
 	});
 });
 
+async function invokeNative(params: Parameters<IpcShell["call"]>[0]) {
+	const { result } = await core().call<{ value: string }>("ipc.call", params);
+	return result.value;
+}
+
 describe("the test push from Settings", () => {
+	function testPush(deviceId: string | null, ...args: unknown[]) {
+		return invokeNative({
+			caller: { key: deviceId ? "c1" : "w1", window: deviceId ? -1 : 1, connId: deviceId ? "1" : null, deviceId },
+			channel: "web-push:test",
+			dir: "invoke",
+			args,
+		});
+	}
+
+	// Only the trusted fixture puts its loopback service in the store. A real HTTP subscription
+	// still goes through the public edge's https endpoint check.
+	async function routeToLocalService(deviceId: string) {
+		const push = host.devices.get(deviceId)?.push;
+		if (!push?.subscription) throw new Error("missing subscription");
+		const port = (pushService.address() as AddressInfo).port;
+		const browser = createECDH("prime256v1");
+		browser.generateKeys();
+		const auth = randomBytes(16);
+		host.devices.setPush(deviceId, {
+			...push,
+			subscription: {
+				endpoint: `http://127.0.0.1:${port}/${deviceId}`,
+				keys: { p256dh: browser.getPublicKey().toString("base64url"), auth: auth.toString("base64url") },
+			},
+		});
+		await host.devices.flush();
+		const ece = createRequire(import.meta.url)("http_ece") as {
+			decrypt(body: Buffer, options: { version: string; privateKey: typeof browser; authSecret: Buffer }): Buffer;
+		};
+		return (body: Buffer) =>
+			JSON.parse(ece.decrypt(body, { version: "aes128gcm", privateKey: browser, authSecret: auth }).toString());
+	}
 	it("goes to the device's own subscription whatever its categories, even with its page in the foreground", async () => {
 		const quiet = await phone({ visible: true, push: { categories: ["ask"] } });
-		await phone({ visible: false });
-		language.current = "ko";
-		expect(await host.testPush(quiet.deviceId)).toBe("sent");
-		expect(calls).toEqual([
-			{
-				endpoint: quiet.subscription.endpoint,
-				payload: { v: 1, kind: "completion", title: "Momo", body: "테스트 알림", tag: "test" },
-				ttl: 60,
-				urgency: "normal",
-			},
-		]);
+		const other = await phone({ visible: false });
+		const decrypt = await routeToLocalService(quiet.deviceId);
+		await routeToLocalService(other.deviceId);
+		await core().call("prefs.update", { file: join(userData, "prefs.json"), key: "language", value: "ko" });
+		if (!quiet.socket) throw new Error("phone not connected");
+		quiet.socket.send(JSON.stringify({ t: "inv", id: 9010, ch: "web-push:test", a: [other.deviceId] }));
+		await arrived(quiet.socket, quiet.frames, frames => frames.some(isAnswer(9010)));
+		expect(quiet.frames.find(isAnswer(9010))).toMatchObject({ ok: true, v: "sent" });
+		expect(received).toHaveLength(1);
+		expect(received[0]).toMatchObject({ path: `/${quiet.deviceId}`, ttl: "60", urgency: "normal" });
+		expect(decrypt(received[0]!.body)).toEqual({
+			v: 1,
+			kind: "completion",
+			title: "Momo",
+			body: "테스트 알림",
+			tag: "test",
+		});
 	});
 
-	it("answers none for a device with no subscription", async () => {
-		expect(await host.testPush("no-such-device")).toBe("none");
-		expect(calls).toEqual([]);
+	it("answers none for desktop, unknown and unsubscribed callers", async () => {
+		const p = await phone({ visible: false });
+		expect(await testPush(null, p.deviceId)).toBe("none");
+		expect(await testPush("no-such-device", p.deviceId)).toBe("none");
+		const removed = await post("/api/push", { subscription: null }, { cookie: p.cookie });
+		expect(removed.status).toBe(200);
+		expect(await testPush(p.deviceId)).toBe("none");
+		expect(received).toEqual([]);
+	});
+
+	it("keeps a subscription renewed while the test push is in flight", async () => {
+		const p = await phone({ visible: false, connect: false });
+		await routeToLocalService(p.deviceId);
+		pushStatus = 410;
+		const started = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<void>();
+		beforePushReply = () => {
+			started.resolve();
+			return reply.promise;
+		};
+		const send = testPush(p.deviceId);
+		try {
+			await started.promise;
+			const renewed = await post("/api/push", { subscription: p.subscription }, { cookie: p.cookie });
+			expect(renewed.status).toBe(200);
+		} finally {
+			reply.resolve();
+		}
+		expect(await send).toBe("gone");
+		await host.devices.flush();
+		expect(host.devices.get(p.deviceId)?.push?.subscription).toEqual(p.subscription);
 	});
 
 	it("forgets a subscription the push service answers 410 to", async () => {
 		const p = await phone({ visible: false, connect: false });
 		pushStatus = 410;
-		expect(await host.testPush(p.deviceId)).toBe("gone");
+		await routeToLocalService(p.deviceId);
+		expect(await testPush(p.deviceId)).toBe("gone");
 		await flush();
 		const state = (await (
 			await fetch(`http://127.0.0.1:${port}/${SECRET}/api/push`, { headers: { cookie: p.cookie, ...IDENTITY } })
