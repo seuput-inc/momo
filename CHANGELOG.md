@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.13.7] - 2026-12-12
+
+봇 코디네이터의 조회·승인 오류를 고치고, 컨텍스트 사용량에 가장 최근 모델 호출의 실측값을 표시합니다.
+
+- **봇 코디네이터** — Antigravity에서 Momo 도구가 승인 대기에 걸리거나 외부 쓰기를 거절한 뒤 응답이 끊기던 문제를 고쳤습니다. 읽기 전용 명령 조합, 한글 기기 이름 조회, 현재 대화의 아티팩트 저장과 안전한 워크트리 정리도 허용합니다. (#417)
+- **컨텍스트 사용량** — Antigravity의 여러 호출에 걸친 누적 토큰 때문에 사용량이 100%로 고정되던 문제를 고쳤습니다. 컴팩션과 세션 재열기 후에도 현재 사용량을 표시합니다.
+- **원격 기기** — 남은 원격 연결 작업 두 가지를 Rust로 옮기고 기존 IPC 포트를 제거했습니다. (#435)
+
+- **배포 검사** — dev 푸시의 자동 CI를 없애고 필수 Windows 앱 검사를 main 배포에 통합했습니다.
+
+<!-- en -->
+
+Bot coordinators can run their usual queries again, and the context meter shows usage from the most recent model call.
+
+- **Bot coordinators** — Antigravity automatically approves Momo tools and continues responding after it denies an external write. Coordinators can chain read-only queries, look up devices with Korean names, save artifacts for the current conversation, and clean up worktrees safely. (#417)
+- **Context usage** — The meter no longer adds tokens across Antigravity calls and gets stuck at 100%. It refreshes after compaction and restores current usage when a session reopens.
+- **Remote devices** — Moved the last two remote connection operations to Rust and removed the former IPC port. (#435)
+- **Release checks** — Dev pushes no longer start CI. The required Windows app tests now run on the main release commit.
+
 ## [0.13.6] - 2026-12-12
 
 모든 에이전트 백엔드에서 채팅 안의 카드로 응답할 수 있고, 좁은 데스크톱 창에서도 휴대폰과 같은 입력창을 사용할 수 있습니다.
