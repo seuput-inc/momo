@@ -14,7 +14,7 @@
  * from the entry file's folder, symlinks resolved and never outside it.
  */
 
-import type { PreviewProblem, PreviewRequest, PreviewVisualView } from "../../shared/preview";
+import type { PreviewProblem, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import definition from "../../shared/visualize-tool.json";
 import { core } from "../core/process";
@@ -45,18 +45,9 @@ export class VisualStore {
 		this.#dir = dir;
 	}
 
-	#call<T>(method: string, params: Record<string, unknown>) {
-		return core().call<T>(method, { ...params, dir: this.#dir });
-	}
-
-	/** The pages to show for this tab command, in display order, after the core checks membership. */
-	async forTab(request: Extract<PreviewRequest, { action: "openVisual" | "showVisual" | "restoreVisuals" }>) {
-		return (await this.#call<VisualShown[]>("visual.tab", request)).result;
-	}
-
 	/** One step of a `gui_visualize` call (`visual.tool`): the agent's text, or what to look at first. */
 	async tool(tabId: string, cwd: string, args: Record<string, unknown>, seen?: VisualSeen): Promise<VisualizeStep> {
-		return (await this.#call<VisualizeStep>("visual.tool", { tab: tabId, cwd, args, seen })).result;
+		return (await core().call<VisualizeStep>("visual.tool", { dir: this.#dir, tab: tabId, cwd, args, seen })).result;
 	}
 }
 
