@@ -565,73 +565,9 @@ fn strict_error(backend: BackendId, reason: SkipReason) -> AgentError {
 mod tests {
     use std::path::PathBuf;
 
-    use tokio::sync::mpsc;
-
     use super::*;
-    use crate::agent::adapter::{AgentSession, BoxFuture};
-    use crate::agent::types::{AgentCapabilities, SessionSpec, TurnInput};
-
-    struct StubAdapter {
-        id: BackendId,
-        caps: AgentCapabilities,
-        installed: InstalledBackend,
-    }
-
-    impl StubAdapter {
-        fn new(id: BackendId, caps: AgentCapabilities, installed: InstalledBackend) -> Arc<Self> {
-            Arc::new(Self {
-                id,
-                caps,
-                installed,
-            })
-        }
-    }
-
-    impl AgentAdapter for StubAdapter {
-        fn id(&self) -> BackendId {
-            self.id
-        }
-
-        fn capabilities(&self) -> AgentCapabilities {
-            self.caps.clone()
-        }
-
-        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-            let report = self.installed.clone();
-            Box::pin(async move { report })
-        }
-
-        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-            let id = self.id;
-            let caps = self.caps.clone();
-            Box::pin(async move {
-                let (_tx, rx) = mpsc::channel(4);
-                Ok(AgentSession::new(spec.session_id, id, caps, rx))
-            })
-        }
-
-        fn send_turn<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-            _input: TurnInput,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn stop<'a>(
-            &'a self,
-            _session: &'a mut AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
+    use crate::agent::adapter::testing::StubAdapter;
+    use crate::agent::types::AgentCapabilities;
 
     fn sample_registry() -> AdapterRegistry {
         let mut reg = AdapterRegistry::new();

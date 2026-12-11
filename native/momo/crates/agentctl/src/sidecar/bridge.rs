@@ -70,9 +70,6 @@ pub enum Out {
 
 pub type Sink = Arc<dyn Fn(Out) + Send + Sync>;
 
-/// Why a bridge request failed: a `code` and the message.
-pub type BridgeFault = Fault;
-
 fn unavailable(message: impl Into<String>) -> Fault {
     Fault::new("bridge_unavailable", message)
 }

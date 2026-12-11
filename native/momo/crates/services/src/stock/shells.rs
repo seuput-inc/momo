@@ -16,11 +16,16 @@ pub(super) struct Shell {
 
 pub(super) fn register(registry: &mut Registry) {
     handle!(registry, "terminal.shells", |_| async {
-        let shells = tokio::task::spawn_blocking(list)
-            .await
-            .map_err(Fault::internal)?;
-        Reply::json(&shells)
+        Reply::json(&terminal_shells().await?)
     });
+}
+
+/// The local shell list for IPC and the stock helper client.
+pub async fn terminal_shells() -> Result<serde_json::Value, Fault> {
+    let shells = tokio::task::spawn_blocking(list)
+        .await
+        .map_err(Fault::internal)?;
+    serde_json::to_value(shells).map_err(Fault::internal)
 }
 
 pub(super) fn list() -> Vec<Shell> {

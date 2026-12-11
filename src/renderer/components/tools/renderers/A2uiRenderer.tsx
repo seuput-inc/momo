@@ -11,15 +11,16 @@
  * answerable copy.
  */
 
+import type { ActionPayload } from "@a2ui/web_core";
 import { AppWindow, Check } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	A2UI_ANSWER_FIELD,
 	A2UI_ANSWER_MAX_CHARS,
 	type A2uiAction,
 	a2uiMarkerSurfaceId,
 	a2uiMarkerToolCallId,
-	isA2uiToolName,
+	a2uiToolArgs,
 	parseA2uiToolResult,
 } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { useExtensionUiResponder } from "../../../hooks/use-extension-ui";
@@ -54,8 +55,9 @@ function usePendingForm(callId: string, ownedSurfaces: readonly string[]): strin
 function entryKeyForSurface(entries: Iterable<[string, ToolEntry]>, surfaceId: string): string | undefined {
 	let matched: string | undefined;
 	for (const [key, entry] of entries) {
-		if (!isA2uiToolName(entry.toolName) || !Array.isArray(entry.args.messages)) continue;
-		for (const msg of entry.args.messages) {
+		const messages = a2uiToolArgs(entry.toolName, entry.args)?.messages;
+		if (!Array.isArray(messages)) continue;
+		for (const msg of messages) {
 			if (!msg || typeof msg !== "object") continue;
 			for (const kind of ["createSurface", "updateComponents", "updateDataModel"]) {
 				const body = (msg as Record<string, unknown>)[kind];
@@ -81,10 +83,11 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 	const respond = useExtensionUiResponder();
 	const removeRequest = useExtensionUiStore(state => state.removeRequest);
 	const details = parseA2uiToolResult(entry?.result, entry?.status === "error");
+	const [submission, setSubmission] = useState<ActionPayload>();
 	const sending = useRef<string | null>(null);
 
-	const answer = async (data: { [A2UI_ANSWER_FIELD]: string } | null): Promise<void> => {
-		if (!pending || sending.current === pending) return;
+	const answer = async (data: { [A2UI_ANSWER_FIELD]: string } | null): Promise<boolean> => {
+		if (!pending || sending.current === pending) return false;
 		sending.current = pending;
 		const delivered = await respond(
 			data === null
@@ -93,6 +96,7 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 		);
 		if (delivered) removeRequest(pending);
 		else sending.current = null;
+		return delivered;
 	};
 	const answerRef = useRef(answer);
 	answerRef.current = answer;
@@ -100,14 +104,14 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 	// Every surface of the session fires into it; this card answers for the surfaces it draws.
 	useEffect(() => {
 		if (!answering) return;
-		return session.onAction(action => {
+		return session.onAction(async action => {
 			if (session.owner(action.surfaceId) !== toolCallId) return;
 			const text = JSON.stringify(a2uiActionOf(session, action));
 			if (text.length > A2UI_ANSWER_MAX_CHARS) {
 				toast({ variant: "error", message: t("a2ui.tooLarge") });
 				return;
 			}
-			void answerRef.current({ [A2UI_ANSWER_FIELD]: text });
+			if (await answerRef.current({ [A2UI_ANSWER_FIELD]: text })) setSubmission(action);
 		});
 	}, [answering, session, toolCallId, t]);
 
@@ -131,6 +135,7 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 						inert={!answering}
 						key={id}
 						pressedId={sent?.surfaceId === id ? sent.sourceComponentId : undefined}
+						submission={submission}
 						surface={surface}
 					/>
 				) : (

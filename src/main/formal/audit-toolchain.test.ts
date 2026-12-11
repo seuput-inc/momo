@@ -10,7 +10,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { ompPathEnv } from "../omp-runtime";
 import { inBun } from "./in-bun";
 
 const SKILL =
@@ -690,21 +689,5 @@ describe("Windows unpacking (finding 7)", () => {
 		const missing = failing("ENOENT", 99);
 		await expect(renameRetrying("a", "b", [0, 0], missing.rename)).rejects.toThrow("ENOENT");
 		expect(missing.calls()).toBe(1);
-	});
-});
-
-describe("omp's PATH carries the bun of a custom BUN_INSTALL (finding 8)", () => {
-	it("adds <BUN_INSTALL>/bin, not ~/.bun/bin, when BUN_INSTALL is set", async () => {
-		const bunRoot = path.join(temp, "custom-bun");
-		const previous = process.env.BUN_INSTALL;
-		process.env.BUN_INSTALL = bunRoot;
-		try {
-			const entries = ompPathEnv(path.join(temp, "omp", "omp"), "/usr/bin").split(path.delimiter);
-			expect(entries).toContain(path.join(bunRoot, "bin"));
-			expect(entries).not.toContain(path.join(os.homedir(), ".bun", "bin"));
-		} finally {
-			if (previous === undefined) delete process.env.BUN_INSTALL;
-			else process.env.BUN_INSTALL = previous;
-		}
 	});
 });

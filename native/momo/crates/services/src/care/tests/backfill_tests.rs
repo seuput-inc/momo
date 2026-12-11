@@ -966,7 +966,7 @@ async fn walks_the_journals_in_utf16_order_of_their_paths() {
         .iter()
         .map(|name| format!("-dir{sep}{name}.jsonl"))
         .collect();
-    expected.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    expected.sort_by(|left, right| crate::aimemory::value::js_order(left, right));
     assert_eq!(
         order
             .iter()

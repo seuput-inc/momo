@@ -66,7 +66,7 @@ export interface OmpUpdateState {
 	/** This launch schedules checks (packaged app, or a test launch with a fake installer and registry); dev and test launches never do. */
 	scheduled: boolean;
 	phase: "idle" | "checking" | "updating";
-	/** The omp that runs on this computer now; null before detection or while omp is missing. */
+	/** The installed version setup found. Null before detection, when missing or when a passive probe found only a launcher. */
 	installed: string | null;
 	/** npm's latest as of the last successful check. */
 	latest: string | null;

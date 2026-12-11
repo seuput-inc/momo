@@ -2,7 +2,9 @@
 //! lane registers them with stock `set_host_tools`; a non-OMP tab gets them here: its MCP `tools/list` lists them
 //! (`available_host_tools`), a direct API's tool loop offers them (`gui_host`), and each call runs through main
 //! (`guiTool`, the code omp's `host_tool_call` runs) for the calling tab alone. Like omp's registration they do not
-//! follow the control tools' switch. A turn the core scoped (a bot's Look around) runs one only when its scope allows it
+//! follow the control tools' switch. `momo_a2ui` rides with them (the service adds it to `guiTools` at `open`): an
+//! inline card is the chat's own UI, not a control action, so it is offered on every backend with the switch off too,
+//! and runs here through `run_a2ui` instead of main. A turn the core scoped (a bot's Look around) runs one only when its scope allows it
 //! (`permission_scope::tool_refusal`), as omp's bridge guard and a direct API's tool loop decide.
 
 use crate::relock::Relock;
@@ -10,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::fail::{Fail, outcome_of};
 use super::types::ToolOutcome;
-use super::{AgentControl, INSTANCES, TAB_GONE};
+use super::{AgentControl, CallId, INSTANCES, TAB_GONE, a2ui};
 use crate::agent::{BackendId, ToolSchema};
 
 impl AgentControl {
@@ -25,6 +27,19 @@ impl AgentControl {
 
     /// Runs GUI tool `tool` with `args` for tab `tab`, which holds conversation `session` on this computer now.
     pub async fn gui_tool(&self, tab: &str, session: &str, tool: &str, args: Value) -> ToolOutcome {
+        self.gui_tool_call(tab, session, tool, args, None).await
+    }
+
+    /// [`Self::gui_tool`] with the backend's own id of the call when it has one (a direct API's tool loop): `momo_a2ui`
+    /// finds that call in the transcript to tell its earlier calls from itself.
+    pub async fn gui_tool_call(
+        &self,
+        tab: &str,
+        session: &str,
+        tool: &str,
+        args: Value,
+        call_id: Option<&str>,
+    ) -> ToolOutcome {
         if !self.is_gui_tool(tool) {
             return ToolOutcome {
                 text: format!("{tool} failed: no such tool"),
@@ -54,6 +69,17 @@ impl AgentControl {
             };
         }
         let args = if args.is_object() { args } else { json!({}) };
+        if tool == a2ui::A2UI_MCP_TOOL {
+            let Some(tabs) = state.tabs(tab) else {
+                return outcome_of(tool, &Fail::Tool(TAB_GONE.to_owned()));
+            };
+            let call = call_id.map(|id| CallId {
+                id: id.to_owned(),
+                resent: false,
+                local_session: Some(session.to_owned()),
+            });
+            return self.run_a2ui(tab, &tabs, args, call).await;
+        }
         match self
             .host
             .ask::<ToolOutcome>(

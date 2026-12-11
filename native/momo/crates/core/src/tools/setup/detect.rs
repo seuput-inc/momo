@@ -145,7 +145,33 @@ async fn detect_omp(tools: &Rc<Tools>) -> Omp {
         .ask("ompResolution", json!({"fresh": fresh}))
         .await
         .unwrap_or(Value::Null);
-    off_hub(move || omp_of(&resolution)).await
+    read_omp(resolution, tools.opts.cwd.as_deref()).await
+}
+
+async fn read_omp(resolution: Value, cwd: Option<&str>) -> Omp {
+    let mut omp = off_hub(move || omp_of(&resolution)).await;
+    // A CLI-only profile locates omp without executing it. The linked package or its Windows shim
+    // can still supply the installed version to both this machine and its paired clients.
+    if let Presence::Present {
+        version,
+        path: Some(bin),
+        ..
+    } = &mut omp.presence
+        && version.is_none()
+    {
+        let cwd = Path::new(cwd.unwrap_or("."));
+        #[cfg(windows)]
+        let target = {
+            // The shim names its own package even when a different global package sits beside it.
+            let launcher = cwd.join(bin.as_str());
+            off_hub(move || crate::ext::install::shim_target(&launcher.to_string_lossy(), true))
+                .await
+        };
+        #[cfg(windows)]
+        let bin = target.as_deref().unwrap_or(bin);
+        *version = crate::setup::runtime::installed_version(cwd, bin).await;
+    }
+    omp
 }
 
 /// `detectOmp`'s reading of one `OmpResolution`.
@@ -578,5 +604,32 @@ pub async fn machine(tools: &Rc<Tools>) -> Detection {
         winget,
         path_env,
         git_aslr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn path_only_omp_uses_its_package_version_without_running_the_launcher() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dist = tmp.path().join("dist");
+        std::fs::create_dir(&dist).unwrap();
+        let bin = dist.join("cli.js");
+        std::fs::write(&bin, "throw new Error('must not execute')").unwrap();
+        let manifest = tmp.path().join("package.json");
+        std::fs::write(
+            &manifest,
+            r#"{"name":"@oh-my-pi/pi-coding-agent","version":"19.4.1"}"#,
+        )
+        .unwrap();
+        let resolution = json!({"ok": true, "runtime": {"bin": bin}});
+        let found = read_omp(resolution.clone(), None).await;
+        assert_eq!(found.presence.version(), Some("19.4.1"));
+        std::fs::remove_file(manifest).unwrap();
+        let found = read_omp(resolution, None).await;
+        assert!(found.presence.is_present());
+        assert_eq!(found.presence.version(), None);
     }
 }

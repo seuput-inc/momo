@@ -9,6 +9,7 @@ pub(crate) fn install() {
         routed: crate::pool::routed,
         lane_event: crate::pool::lane_event,
         lane_ended: crate::pool::lane_ended,
+        flush_lane: crate::pool::flush_lane,
         record_spawn: |file, pid| Box::pin(crate::omp::record_spawn(file, pid)),
         record_exit: |file, pid| Box::pin(crate::omp::record_exit(file, pid)),
         spawn_env_map: |with_proxy| Box::pin(crate::tools::ipc::spawn_env_map(with_proxy)),

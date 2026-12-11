@@ -8,9 +8,10 @@
  * elements with a real click (main/preview/host.ts gates it).
  *
  * Files load through `omp-visual://v<N>-<id>/<path>` on the window's visual
- * session only (main/preview/host.ts): the visual's entry file comes from its
- * snapshot, every other path from the entry file's folder, symlinks resolved
- * and never outside it.
+ * session only (main/preview/host.ts opts it in): the shell asks the core's
+ * `visual.file` itself (`sessions/protocol_visual.rs`), main never sees the
+ * request. The visual's entry file comes from its snapshot, every other path
+ * from the entry file's folder, symlinks resolved and never outside it.
  */
 
 import type { PreviewProblem, PreviewRequest, PreviewVisualView } from "../../shared/preview";
@@ -29,12 +30,6 @@ export interface VisualShown {
 	view: PreviewVisualView;
 	url: string;
 	session: "web" | "visual";
-}
-
-/** What the core answers an `omp-visual:` request (`visual.file`): the response main passes on, body in `bin`. */
-interface VisualResponse {
-	status: number;
-	headers: Record<string, string>;
 }
 
 /**
@@ -57,17 +52,6 @@ export class VisualStore {
 	/** The pages to show for this tab command, in display order, after the core checks membership. */
 	async forTab(request: Extract<PreviewRequest, { action: "openVisual" | "showVisual" | "restoreVisuals" }>) {
 		return (await this.#call<VisualShown[]>("visual.tab", request)).result;
-	}
-
-	/**
-	 * The response for an `omp-visual:` request as the core makes it (`visual.file`: the visual's snapshot or an asset
-	 * of its folder, else 404, both limited to the page's own origin). Without the core there is no page: an empty 404.
-	 */
-	async serve(url: string): Promise<Response> {
-		const served = await this.#call<VisualResponse>("visual.file", { url }).catch(() => null);
-		if (!served) return new Response(null, { status: 404 });
-		const body = served.bin?.buffer instanceof ArrayBuffer ? served.bin.buffer : null;
-		return new Response(body, { status: served.result.status, headers: served.result.headers });
 	}
 
 	/** One step of a `gui_visualize` call (`visual.tool`): the agent's text, or what to look at first. */

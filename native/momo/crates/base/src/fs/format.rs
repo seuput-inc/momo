@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::disk;
 use crate::run::{Exec, Opts, Runner};
@@ -137,7 +136,7 @@ fn parse(bytes: &[u8]) -> Result<Config, Fault> {
         }
     }
     Ok(Config {
-        digest: crate::hex(&Sha256::digest(bytes)),
+        digest: crate::sha256_hex(bytes),
         entries: parsed.formatters,
     })
 }

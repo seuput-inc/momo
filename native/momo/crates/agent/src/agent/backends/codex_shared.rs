@@ -40,8 +40,8 @@ use super::detect::{
     CliCommandSpec, build_tokio_command, finish_cli_child, spawn_bounded_stderr, spawn_cli_child,
 };
 use super::shared_server::{
-    LeaseQueue, Lifecycle, PooledServer, SharedPool, account_revision, sanitize_shared_env,
-    session_lease_fingerprint,
+    LeaseQueue, Lifecycle, PooledServer, ServerHandshake, SharedPool, account_revision,
+    sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::codex_stream::{CodexServerRequest, codex_request_key};
 use crate::agent::types::{AgentError, AgentEvent, ApprovalDecision, ProviderCliKind, SessionSpec};
@@ -109,13 +109,6 @@ pub enum CodexLeaseEvent {
     ServerExited { exit_event: Option<AgentEvent> },
 }
 
-#[derive(Clone)]
-enum InitState {
-    Pending,
-    Ready,
-    Failed(AgentError),
-}
-
 struct CodexAppServerChild {
     child: tokio::process::Child,
     tree: super::detect::ChildProcessTree,
@@ -148,8 +141,7 @@ pub struct CodexSharedServer {
     rpc_waiters: StdMutex<HashMap<u64, oneshot::Sender<Result<Value, AgentError>>>>,
     routes: StdMutex<CodexRoutes>,
     lifecycle: StdMutex<Lifecycle>,
-    init_tx: watch::Sender<InitState>,
-    init_rx: watch::Receiver<InitState>,
+    handshake: ServerHandshake<()>,
     exited_tx: watch::Sender<bool>,
     exited_rx: watch::Receiver<bool>,
 }
@@ -176,17 +168,16 @@ impl PooledServer for CodexSharedServer {
         &self.exited_rx
     }
     fn initializing(&self) -> bool {
-        matches!(*self.init_rx.borrow(), InitState::Pending)
+        self.handshake.pending()
     }
     fn fail_init(&self, err: AgentError) {
-        let _ = self.init_tx.send(InitState::Failed(err));
+        self.handshake.finish(Err(err));
         let _ = self.exited_tx.send(true);
     }
 }
 
 impl CodexSharedServer {
     fn new(key: CodexServerKey, cli_version: Option<String>) -> Arc<Self> {
-        let (init_tx, init_rx) = watch::channel(InitState::Pending);
         let (exited_tx, exited_rx) = watch::channel(false);
         Arc::new(Self {
             server_id: NEXT_SERVER_ID.fetch_add(1, Ordering::Relaxed),
@@ -198,8 +189,7 @@ impl CodexSharedServer {
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(CodexRoutes::default()),
             lifecycle: Lifecycle::new(),
-            init_tx,
-            init_rx,
+            handshake: ServerHandshake::new(),
             exited_tx,
             exited_rx,
         })
@@ -215,24 +205,6 @@ impl CodexSharedServer {
 
     pub fn next_id(&self) -> u64 {
         self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    async fn wait_initialized(&self) -> Result<(), AgentError> {
-        let mut rx = self.init_rx.clone();
-        loop {
-            let state = rx.borrow().clone();
-            match state {
-                InitState::Ready => return Ok(()),
-                InitState::Failed(err) => return Err(err),
-                InitState::Pending => {
-                    if rx.changed().await.is_err() {
-                        return Err(AgentError::Transport {
-                            message: "codex app-server ended during initialization".to_owned(),
-                        });
-                    }
-                }
-            }
-        }
     }
 
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
@@ -486,14 +458,7 @@ impl CodexSharedServer {
             }
 
             // Wake any init waiter if the server died during initialize.
-            server.init_tx.send_if_modified(|state| {
-                if matches!(state, InitState::Pending) {
-                    *state = InitState::Failed(why.clone());
-                    true
-                } else {
-                    false
-                }
-            });
+            server.handshake.fail_if_pending(&why);
 
             // Fail every pending RPC waiter.
             let waiters: Vec<oneshot::Sender<Result<Value, AgentError>>> = server
@@ -726,11 +691,11 @@ impl CodexSharedServer {
                         "params": { "refreshToken": false }
                     }));
                 }
-                let _ = self.init_tx.send(InitState::Ready);
+                self.handshake.finish(Ok(()));
                 Ok(())
             }
             Err(err) => {
-                let _ = self.init_tx.send(InitState::Failed(err.clone()));
+                self.handshake.finish(Err(err.clone()));
                 Err(err)
             }
         }
@@ -919,7 +884,7 @@ impl SharedPool<CodexSharedServer> {
         // Cancel-safe: if this future is dropped (e.g. via `tokio::select!`) while waiting for
         // `initialize`, `lease`'s `Drop` immediately releases its refcount (shutting down the
         // still-initializing server if no sibling caller is waiting on it).
-        if let Err(err) = server.wait_initialized().await {
+        if let Err(err) = server.handshake.wait("codex app-server").await {
             let _ = lease.release();
             return Err(err);
         }

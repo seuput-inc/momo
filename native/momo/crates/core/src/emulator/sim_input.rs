@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use sha2::Digest as _;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
@@ -379,11 +378,7 @@ fn own_uid() -> u32 {
 /// Compiles the helper into `dir` (`helper_dir`) once per source (named by its hash): a person's later Xcode keeps
 /// the file.
 async fn compile(tools: &Tools, dir: &Path) -> Result<PathBuf, Fault> {
-    let hash: String = sha2::Sha256::digest(SWIFT_SOURCE.as_bytes())
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash = &crate::sha256_hex(SWIFT_SOURCE.as_bytes())[..16];
     let name = format!("sim-keyboard-{hash}");
     let binary = dir.join(&name);
     if built(&binary)? {

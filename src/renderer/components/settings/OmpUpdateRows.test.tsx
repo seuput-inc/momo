@@ -98,8 +98,8 @@ afterEach(async () => {
 });
 
 describe("OmpUpdateRows", () => {
-	it("says nothing while omp is current", async () => {
-		await mount(ompUpdateState());
+	it.each(["18.8.7", "18.9.0"])("offers no older or equal version to the installed omp %s", async installed => {
+		await mount(ompUpdateState({ installed, latest: "18.8.7" }));
 		expect(status()).toBeUndefined();
 	});
 

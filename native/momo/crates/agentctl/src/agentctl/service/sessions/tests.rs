@@ -232,7 +232,7 @@ async fn a_stored_list_refuses_a_status_filter() {
 
 /// Main's index: the caller, the child it opened whose tab closed, and a session nobody opened.
 fn main_with_saved(method: &str, args: &Value) -> Result<Value, String> {
-    let row = |id: &str, path: &str| json!({ "id": id, "path": path, "title": id, "cwd": "/w", "modified": "2026-11-20T00:00:00Z", "messages": 2, "status": "complete" });
+    let row = |id: &str, path: &str| json!({ "id": id, "path": path, "title": id, "cwd": "/w", "modified": "2026-11-20T00:00:00Z", "messageCount": 2, "status": "complete" });
     match method {
         "stored" => Ok(json!([
             row("boss1111", "/s/x_boss1111.jsonl"),
@@ -284,10 +284,11 @@ async fn a_view_joined_only_to_reach_a_session_closes_when_the_call_ends() {
     let (control, asked) = rig(
         7_391,
         vec![tab("boss", "/s/x_boss1111.jsonl"), view],
-        json!({}),
+        // Open here in a tab this computer runs for a paired device: the row says so from this computer's summaries.
+        json!({ "summaries": { "": [{ "sessionPath": "/s/far_far55555.jsonl", "status": "ready", "openFor": "d9" }] } }),
         |method, args| match method {
             "stored" => Ok(
-                json!([{ "id": "far55555", "path": "/s/far_far55555.jsonl", "title": "Far", "cwd": "/w", "elsewhere": { "work": "idle" } }]),
+                json!([{ "id": "far55555", "path": "/s/far_far55555.jsonl", "title": "Far", "cwd": "/w" }]),
             ),
             "spawn" => Ok(json!({ "tabId": "view1" })),
             other => main_of(other, args),
@@ -730,7 +731,7 @@ async fn a_read_of_an_open_session_renders_its_newest_page() {
 
 #[tokio::test]
 async fn a_saved_session_reads_from_its_file_and_restarts_from_a_cursor_past_its_end() {
-    let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 2, "status": "idle" });
+    let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messageCount": 2, "status": "idle" });
     let listed = row.clone();
     let (control, _) = rig(
         7_306,
@@ -863,8 +864,8 @@ async fn a_forward_read_of_an_open_session_walks_back_to_its_cursor_and_never_re
 
 #[tokio::test]
 async fn a_forward_read_of_a_saved_session_says_a_live_cursor_was_released_and_hides_hidden_ones() {
-    let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 2, "status": "idle" });
-    let hidden = json!({ "id": "hid", "path": "/s/h_hid.jsonl", "title": "Secret", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "hidden": true });
+    let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messageCount": 2, "status": "idle" });
+    let hidden = json!({ "id": "hid", "path": "/s/h_hid.jsonl", "title": "Secret", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "hidden": true });
     let listed = json!([row, hidden]);
     let (control, _) = rig(
         7_381,
@@ -947,9 +948,9 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
         |method, args| match method {
             // The host's agents' listing: one row its user hid (emptied), and none for the unlisted tab.
             "stored" if args["device"] == "d1" => Ok(json!([
-                { "id": "1", "path": "/s/s_1.jsonl", "title": "Shown", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" },
-                { "id": "2", "path": "/s/h_2.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true },
-                { "id": "4", "path": "/s/o_4.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1" }
+                { "id": "1", "path": "/s/s_1.jsonl", "title": "Shown", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "device": "d1" },
+                { "id": "2", "path": "/s/h_2.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "device": "d1", "hidden": true },
+                { "id": "4", "path": "/s/o_4.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "device": "d1" }
             ])),
             // The host says which session it checked; an older one (the "old" tab's) ignores the field and says nothing.
             "command" if args["command"]["type"] == "get_transcript_page" => {
@@ -1030,7 +1031,7 @@ async fn the_control_sockets_lookup_reads_only_and_refuses_what_agents_may_not_s
         outside.clone(),
         |method, args| match method {
             "stored" if args["device"] == "d1" => Ok(json!([
-                { "id": "1", "path": "/s/r_1.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "device": "d1", "hidden": true }
+                { "id": "1", "path": "/s/r_1.jsonl", "title": "", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "device": "d1", "hidden": true }
             ])),
             other => main_of(other, args),
         },
@@ -1093,7 +1094,7 @@ async fn a_session_closed_while_shown_and_hidden_since_is_refused_by_the_lookup(
         move |method, args| match method {
             "stored" => match *index.lock().unwrap() {
                 Some(hidden) => Ok(json!([
-                    { "id": "g1", "path": "/s/g_g1.jsonl", "title": "Gone", "cwd": "/w", "modified": "2026-11-01", "messages": 1, "status": "idle", "hidden": hidden }
+                    { "id": "g1", "path": "/s/g_g1.jsonl", "title": "Gone", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "hidden": hidden }
                 ])),
                 None => Err(
                     "This computer has not read its saved sessions yet; try again in a moment."
@@ -1532,10 +1533,16 @@ fn desk_main(
         };
         match method {
             "stored" if args["device"] == "d1" => {
-                let elsewhere =
-                    holder.map_or_else(|| json!({}), |holder| json!({ "holder": holder }));
+                // Desk's summaries name the device its tab runs for (`openFor`), its work not known yet; none at all
+                // (Desk's own window): its list alone says a tab there holds it.
+                if let Some(holder) = holder {
+                    let mut state = desk_state(Vec::new());
+                    state["summaries"] = json!({ "d1": [{ "sessionPath": DESK_PATH, "status": "starting", "openFor": holder }] });
+                    let seq = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    crate::ports::apply_state(port, seq, &state.to_string()).unwrap();
+                }
                 Ok(
-                    json!([{ "id": DESK_ID, "path": DESK_PATH, "title": "Report gap", "cwd": "C:/w", "modified": "2026-11-19", "messages": 4, "status": "idle", "device": "d1", "deviceName": "Desk", "elsewhere": elsewhere }]),
+                    json!([{ "id": DESK_ID, "path": DESK_PATH, "title": "Report gap", "cwd": "C:/w", "modified": "2026-11-19", "messageCount": 4, "status": "idle", "device": "d1", "heldOnHost": true }]),
                 )
             }
             "spawn" => {
@@ -1633,12 +1640,13 @@ async fn closing_a_view_of_a_tab_another_computer_holds_says_that_tab_stays_open
 }
 
 /// This window ("a") and an asleep tab "v" here on Desk's session (restored by a relaunch, not shown since), with what
-/// the tab Desk itself holds on it does now, as main reads it from Desk's summary (`hostOpen`).
-fn asleep_on_desk(work: &str) -> Value {
+/// the tab Desk itself holds on it does now, as the core reads it from Desk's summary (`hostOpen`).
+fn asleep_on_desk(status: &str) -> Value {
     let mut asleep = desk_tab("v", false);
     asleep["status"] = json!("asleep");
-    asleep["hostOpen"] = json!({ "work": work });
-    desk_state(vec![asleep])
+    let mut state = desk_state(vec![asleep]);
+    state["summaries"] = json!({ "d1": [{ "sessionPath": DESK_PATH, "status": status }] });
+    state
 }
 
 #[tokio::test]
@@ -1646,7 +1654,7 @@ async fn an_asleep_tab_on_a_session_its_host_runs_reads_as_the_host_runs_it() {
     // 20 Nov 2026 (C12): after a relaunch the MacBook's list and result read SeuOffice's main tab, which the Mac mini's
     // window ran (its turn resumed there), as "not started (it starts when shown or messaged)" for 26 minutes: the
     // MacBook's own tab on it was restored asleep, and the line read that tab, never the host's summary every row reads.
-    let (control, _) = rig_with(7_316, asleep_on_desk("turn"), |method, args, _| {
+    let (control, _) = rig_with(7_316, asleep_on_desk("running"), |method, args, _| {
         main_of(method, args)
     });
     let list = control
@@ -1679,7 +1687,7 @@ async fn an_asleep_tab_on_a_session_its_host_runs_reads_as_the_host_runs_it() {
 async fn an_asleep_tab_whose_host_finished_answers_from_the_saved_file() {
     let (control, asked) = rig_with(
         7_315,
-        asleep_on_desk("idle"),
+        asleep_on_desk("ready"),
         |method, args, _| match method {
             "storedMessages" => Ok(json!([
                 { "role": "user", "content": "go", "timestamp": 1 },
@@ -1798,10 +1806,10 @@ fn worktree_main(method: &str, args: &Value) -> Result<Value, String> {
     );
     match (method, args["device"].as_str()) {
         ("stored", Some("d1")) => Ok(
-            json!([{ "id": "d1old", "path": "/s/o_d1old.jsonl", "title": "Old", "cwd": "/repo/app", "modified": "2020-01-01T00:00:00Z", "messages": 2, "status": "idle", "device": "d1" }]),
+            json!([{ "id": "d1old", "path": "/s/o_d1old.jsonl", "title": "Old", "cwd": "/repo/app", "modified": "2020-01-01T00:00:00Z", "messageCount": 2, "status": "idle", "device": "d1" }]),
         ),
         ("stored", Some("d2")) => Ok(
-            json!([{ "id": "d2new", "path": "/s/n_d2new.jsonl", "title": "Fix", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d2" }]),
+            json!([{ "id": "d2new", "path": "/s/n_d2new.jsonl", "title": "Fix", "cwd": "/repo/app", "modified": recent, "messageCount": 2, "status": "idle", "device": "d2" }]),
         ),
         ("stored", None) => Ok(json!([])),
         _ => main_of(method, args),
@@ -1978,8 +1986,8 @@ async fn worktrees_never_name_a_session_hidden_from_agents_or_one_nothing_can_vo
     let (control, _) = rig_with(7_404, state, move |method, args, _| {
         match (method, args["device"].as_str()) {
             ("stored", Some("d1")) => Ok(json!([
-                { "id": "hidden1", "path": "/s/h_hidden1.jsonl", "title": "", "firstMessage": "", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d1", "hidden": true },
-                { "id": "shown1", "path": "/s/v_shown1.jsonl", "title": "Shown work", "cwd": "/repo/app", "modified": recent, "messages": 2, "status": "idle", "device": "d1" },
+                { "id": "hidden1", "path": "/s/h_hidden1.jsonl", "title": "", "firstMessage": "", "cwd": "/repo/app", "modified": recent, "messageCount": 2, "status": "idle", "device": "d1", "hidden": true },
+                { "id": "shown1", "path": "/s/v_shown1.jsonl", "title": "Shown work", "cwd": "/repo/app", "modified": recent, "messageCount": 2, "status": "idle", "device": "d1" },
             ])),
             _ => main_of(method, args),
         }
@@ -2080,7 +2088,7 @@ async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_
             };
             json!({ "id": format!("s{at}"), "path": format!("/s/s_{at}.jsonl"), "title": format!("T{at}"), "cwd": cwd,
                     "modified": crate::agentctl::app::text::iso_ms(now - 60_000.0 * (at as f64 + 1.0)),
-                    "messages": 2, "status": "idle" })
+                    "messageCount": 2, "status": "idle" })
         })
         .collect();
     let mut here = tab("a", "/s/x_1.jsonl");
@@ -2138,9 +2146,9 @@ async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_driv
         state_of(vec![open], json!({})),
         move |method, args, _| match method {
             "stored" => Ok(json!([
-                { "id": "s1", "path": "/s/a_s1.jsonl", "title": "Slash", "cwd": "C:/Repo/App", "modified": recent, "messages": 2, "status": "idle" },
-                { "id": "s2", "path": "/s/b_s2.jsonl", "title": "Lower", "cwd": "c:\\repo\\app\\", "modified": recent, "messages": 2, "status": "idle" },
-                { "id": "s3", "path": "/s/c_s3.jsonl", "title": "Root", "cwd": "C:\\", "modified": recent, "messages": 2, "status": "idle" },
+                { "id": "s1", "path": "/s/a_s1.jsonl", "title": "Slash", "cwd": "C:/Repo/App", "modified": recent, "messageCount": 2, "status": "idle" },
+                { "id": "s2", "path": "/s/b_s2.jsonl", "title": "Lower", "cwd": "c:\\repo\\app\\", "modified": recent, "messageCount": 2, "status": "idle" },
+                { "id": "s3", "path": "/s/c_s3.jsonl", "title": "Root", "cwd": "C:\\", "modified": recent, "messageCount": 2, "status": "idle" },
             ])),
             _ => main_of(method, args),
         },

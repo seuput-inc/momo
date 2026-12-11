@@ -2,8 +2,10 @@
 //! stdio and speaks JSON lines to it (`wire`); each subsystem registers its methods (`server`). It is a library over
 //! any `AsyncRead`/`AsyncWrite`, so tests drive it in process; the binary serves stdio.
 
+mod app_update;
 pub mod clients;
 mod diagnostic_bundle;
+mod diagnostics;
 pub mod draft_pictures;
 pub mod emulator;
 pub mod ext;
@@ -22,11 +24,9 @@ pub mod server;
 pub mod setup;
 mod stats;
 pub mod transcription_target;
-// shortcut: the contract the units T2.2-T2.5 fill is unused until they land; drop this allow with the last of them.
-mod app_update;
-#[allow(dead_code)]
 mod tools;
 mod update_feed;
+mod worktree_prompts;
 
 pub use server::{registry, serve, serve_as};
 

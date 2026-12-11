@@ -16,6 +16,7 @@ use serde_json::json;
 use super::archive::{self, AssetArchive};
 use super::assets::Assets;
 use super::auth::Policy;
+use super::now_ms;
 use super::relay::Relay;
 use super::router;
 use super::server::{Deps, Edge, Running, SERVER_HOST};
@@ -56,10 +57,6 @@ struct StartParams {
     router: router::Config,
 }
 
-fn now_ms() -> i64 {
-    momo_base::clock::wall_ms() as i64
-}
-
 /// The PWA plugin's nonempty meta content, not the archive's hash of web.html.
 fn page_build(html: &[u8], meta: &str) -> Option<String> {
     let html = String::from_utf8_lossy(html);
@@ -93,6 +90,7 @@ async fn start(call: Call) -> Result<Reply, Fault> {
         stores.devices.clone(),
         Arc::clone(&blobs),
     );
+    stores.devices.attach_router(&router);
     let assets = Arc::new(Built {
         root: params.static_root,
         archive: archive::open(&user_data),
