@@ -11,7 +11,9 @@
 | `Edits(t)` | `FileEditReports::edits` | pure read |
 | `CloseStep(t)` | `tab_close_step` (`native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs`, the core's one close rule) minus `looked`/`userTouched` | pure |
 | `CloseDecide(t)` | the core's `close_tab` (`native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs`) reads the snapshot's tabs (each tab's `webEdits`, which `host.ts` `#controlTab` reads from the core's store through the pool's `fileEdits`, pushed to the core) and applies `tab_close_step` | synchronous until `await host.release` |
-| `CloseRelease(t)` | `host.release` → `closeWindowTab` (guard `{host, device}`) → exit-policy read and, for a paired owner, the page's word and then host acknowledgement → `SidecarPool.releaseTab {unlessDirty}` → the pool's `release_entry` removes the entry inside `router::unless_dirty` | the check and the removal run under the router's lock in one closure on the hub thread; `receive` takes the same lock, so a report lands before the check or after the removal. Main re-checks nothing after the awaits (its re-checks went in the C3 correction); the page's word before the host request only keeps a dirty tab's host turn open. The host's own removal is a separate decision, outside this model; if a dirty report lands during the host request, the local tab and its editors remain. |
+| `HostRequest(t)` | `close_on_host` verifies the captured entry and turn, then calls `RemoteTab::close_host_turn` inside `router::unless_dirty` | The client submits the request synchronously under the report lock. The reply future is awaited after the lock is released. |
+| `HostRefuses(t)` | The host rejects the close, the link ends, or its reply belongs to a replaced tab | The device keeps the tab. |
+| `CloseRelease(t)` | `tabs.agentClose` → `ipc_close_tab` → `release_entry` inside `router::unless_dirty` | The pool checks the report and removes the entry in one closure. Reports received during the policy read or host acknowledgement still protect the local editor. |
 
 ## Abstractions that could hide a bug
 

@@ -201,13 +201,15 @@ fn the_method_writes_only_a_runtime_log() {
     let call = |file: PathBuf| {
         let params = json!({"file": file, "context": context(), "report": {"source": "hub", "message": "m"}});
         let (events, _sender, _frames) = crate::server::Events::capture();
-        let call = Call {
+        let call = crate::server::Call {
             params: serde_json::value::to_raw_value(&params).unwrap(),
             scope: crate::server::Scope::detached(),
             bin: None,
             events,
         };
-        write(&call).map_err(|fault| fault.code.to_string())
+        call.params::<RuntimeLine>()
+            .and_then(|line| line.write())
+            .map_err(|fault| fault.code.to_string())
     };
     assert_eq!(
         call(dir.path().join("prefs.json")),

@@ -17,7 +17,7 @@
 //!
 //! Calls: `remote.tab.open` → `{tab}`; `remote.tab.start`, `remote.tab.restart`, `remote.tab.adoptCwd`,
 //! `remote.tab.side`, `remote.tab.cancelWait`, `remote.tab.continueCut`, `remote.tab.dismissCut`,
-//! `remote.tab.closeHostTurn`, `remote.tab.closeIfIdle`, `remote.tab.command`; pushes `remote.tab.shown`,
+//! `remote.tab.command`; pushes `remote.tab.shown`,
 //! `remote.tab.syncImageGeneration`, `remote.tab.relink`, `remote.tab.inject`, `remote.tab.dispose`, `remote.tab.listed`. A failure is
 //! answered as `{error: {code, message, holder?}}`, never a fault, so main rebuilds the error the tab threw. And
 //! Push `remote.client.send {client, call, method, params, timeoutMs}`: a request of main's own over the client's
@@ -672,7 +672,7 @@ fn answered(result: Result<Value, LinkError>) -> Result<Reply, Fault> {
     Reply::json(&answer_json(&result))
 }
 
-fn entry_tab(handle: u64) -> Result<Arc<RemoteTab>, Fault> {
+pub fn entry_tab(handle: u64) -> Result<Arc<RemoteTab>, Fault> {
     tabs()
         .entries
         .get(&handle)
@@ -827,8 +827,6 @@ struct TabParams {
     #[serde(default)]
     frame: Option<Value>,
     #[serde(default)]
-    expected: Option<Value>,
-    #[serde(default)]
     command: Option<Value>,
     #[serde(default)]
     timeout_ms: Option<f64>,
@@ -891,17 +889,6 @@ async fn host_step(call: Call, step: &str) -> Result<Reply, Fault> {
         _ => tab.dismiss_host_cut().await,
     };
     answered(done.map(|()| Value::Null))
-}
-
-async fn close_host_turn(call: Call) -> Result<Reply, Fault> {
-    let (params, tab) = tab_params(&call)?;
-    let expected = params.expected.filter(|e| !e.is_null());
-    Reply::json(&tab.close_host_turn(expected).await)
-}
-
-async fn close_if_idle(call: Call) -> Result<Reply, Fault> {
-    let (_, tab) = tab_params(&call)?;
-    Reply::json(&tab.close_host_if_idle().await)
 }
 
 async fn command(call: Call) -> Result<Reply, Fault> {
@@ -1013,12 +1000,6 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add("remote.tab.dismissCut", |call| {
         Box::pin(host_step(call, "dismissCut"))
-    });
-    registry.add("remote.tab.closeHostTurn", |call| {
-        Box::pin(close_host_turn(call))
-    });
-    registry.add("remote.tab.closeIfIdle", |call| {
-        Box::pin(close_if_idle(call))
     });
     registry.add("remote.tab.command", |call| Box::pin(command(call)));
     registry.add_push("remote.client.send", client_send);

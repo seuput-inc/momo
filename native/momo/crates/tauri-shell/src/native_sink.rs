@@ -447,9 +447,8 @@ fn child_process_report(details: &Value) -> Value {
 
 /// Native `window.log {wcId, entry}` (was `serveWindows`' listener and `WindowManager`'s writer, `src/main/window.ts`):
 /// the line about an app window's page (`app_window.rs`), written by the core (`logs.runtime`) with the context main
-/// gave it, the window's id and the cwd Node last told the shell (`window.cwd`, `app_window::cwd`; none before it did,
-/// as main wrote none for a window it had no record of). Sent on the caller's thread; its answer is waited for off it
-/// and only logged.
+/// gave it and the window's id. The core looks up the folder of that page in its pool when it receives the line.
+/// Sent on the caller's thread; its answer is waited for off it and only logged.
 fn native_window_log(data: Value) -> EventRoute {
     let Some(wc) = data["wcId"].as_u64() else {
         log::log("native_sink.window_log_invalid", json!({"data": data}));
@@ -457,9 +456,6 @@ fn native_window_log(data: Value) -> EventRoute {
     };
     let mut context = runtime_log_context();
     context["windowId"] = json!(wc);
-    if let Some(cwd) = crate::app_window::cwd(wc) {
-        context["cwd"] = json!(cwd);
-    }
     let written = write_runtime_log(context, data["entry"].clone());
     std::thread::spawn(move || {
         let _ = wait_core("logs.runtime", written);
@@ -478,8 +474,8 @@ pub(crate) fn write_runtime_line(report: Value) {
 }
 
 /// A page's `runtime:error-report` send (`ipc_router.rs`; was main's `runtime.ipcPort.errorReport`, `src/main/ipc.ts`):
-/// the report written by the core (`logs.runtime`) with main's context plus the caller's window, its id and the cwd
-/// Node last told the shell (`app_window::cwd`, an app window's only). The core bounds the report as main's
+/// the report written by the core (`logs.runtime`) with main's context and the caller's window id. For a desktop
+/// page the core adds its current project from the pool. The core bounds the report as main's
 /// `normalizeRuntimeErrorReport` did; its details are made flat here first (`flat_details`), as main wrote a page's
 /// report (no `bridge-health` list from a page). Sent on the caller's thread; its answer is waited for off it and only
 /// logged.
@@ -492,9 +488,6 @@ pub(crate) fn page_error_report(caller: &crate::ipc_router::Caller, report: &Val
     let mut context = runtime_log_context();
     if let Some(window) = window {
         context["windowId"] = json!(window);
-        if let Some(cwd) = u64::try_from(window).ok().and_then(crate::app_window::cwd) {
-            context["cwd"] = json!(cwd);
-        }
     }
     let mut report = report.clone();
     if let Some(fields) = report.as_object_mut() {
@@ -580,7 +573,7 @@ fn open_or_reveal(file: String) -> bool {
 }
 
 /// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
-/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
+/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id for a line about its page).
 fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
     let Some(file) = runtime_log_path() else {
         return Err(json!({"code": "unavailable", "message": "the runtime log path is not set"}));
@@ -1628,12 +1621,9 @@ mod tests {
     }
 
     #[test]
-    fn window_log_is_written_by_the_core_with_the_windows_id_and_cwd() {
+    fn window_log_addresses_the_pool_by_the_pages_id() {
         let _ = take();
         let log = "/profile/logs/gui-runtime.jsonl";
-        // Ids no other test uses: the cwds are the process's.
-        crate::app_window::set_cwd(90_001, "/work/old".into());
-        crate::app_window::set_cwd(90_001, "/work/project".into());
         let entry = json!({"source": "renderer-unresponsive", "message": "Renderer stopped responding", "url": "app://momo/index.html?slot=1"});
         let ((), calls) = with_test_runtime_log_path(Some(log), || {
             with_test_core(
@@ -1653,31 +1643,25 @@ mod tests {
                 },
             )
         });
-        let context = |wc: u64, cwd: Option<&str>| {
+        let context = |wc: u64| {
             let mut context = runtime_log_context();
             context["windowId"] = json!(wc);
-            if let Some(cwd) = cwd {
-                context["cwd"] = json!(cwd);
-            }
             context
         };
-        // main's `writeRuntimeLog(entry, {windowId, cwd: record?.cwd})`: the last cwd told, none for a window never told.
         assert_eq!(
             calls,
             vec![
                 (
                     "logs.runtime".to_owned(),
-                    json!({"file": log, "context": context(90_001, Some("/work/project")), "report": entry}),
+                    json!({"file": log, "context": context(90_001), "report": entry}),
                 ),
                 (
                     "logs.runtime".to_owned(),
-                    json!({"file": log, "context": context(90_002, None), "report": entry}),
+                    json!({"file": log, "context": context(90_002), "report": entry}),
                 ),
             ]
         );
         assert!(take().is_empty());
-        crate::app_window::closed(90_001);
-        assert_eq!(crate::app_window::cwd(90_001), None);
     }
 
     #[test]
@@ -1735,8 +1719,6 @@ mod tests {
         use crate::registry::Identity;
         let _ = take();
         let log = "/profile/logs/gui-runtime.jsonl";
-        // An id no other test uses: the cwds are the process's.
-        crate::app_window::set_cwd(90_011, "/work/project".into());
         let report = json!({
             "source": "bridge-health",
             "message": "boom",
@@ -1775,7 +1757,6 @@ mod tests {
         });
         let mut page_context = runtime_log_context();
         page_context["windowId"] = json!(90_011);
-        page_context["cwd"] = json!("/work/project");
         let mut paired_context = runtime_log_context();
         paired_context["windowId"] = json!(-3);
         // main's `writeRuntimeLog(normalizeRuntimeErrorReport(report), {windowId, cwd})`: nested details (a page's
@@ -1803,7 +1784,6 @@ mod tests {
             ]
         );
         assert!(take().is_empty());
-        crate::app_window::closed(90_011);
     }
 
     #[test]
@@ -2200,10 +2180,10 @@ mod node_owned {
             "ipc-main.ts: main's ipcMain sendSync listeners",
         ),
         (
-            "protocol.request",
+            "session.restoreWindowCwds",
             Request,
             All,
-            "session.ts: the protocol.handle registry per partition (momo-media only; omp-visual is protocol_visual.rs)",
+            "index.ts: the SidecarPool client reopens the hub after core loss and reads its live windows' folders",
         ),
         (
             "session.spawnWindow",
@@ -2234,18 +2214,6 @@ mod node_owned {
             Event,
             All,
             "ipc-main.ts: main's ipcMain.on listeners",
-        ),
-        (
-            "protocol.ack",
-            Event,
-            All,
-            "session.ts: the momo-media protocol stream controllers by streamId",
-        ),
-        (
-            "protocol.cancel",
-            Event,
-            All,
-            "session.ts: the momo-media protocol stream controllers by streamId",
         ),
         (
             "session.download",
@@ -2417,7 +2385,7 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {

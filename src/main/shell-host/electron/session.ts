@@ -1,8 +1,9 @@
 /**
  * `session` and `protocol`: a partition is a CEF request context in the shell (PROTOCOL.md §6). Main's use of it is
  * small and all declarative: a proxy, languages, "deny every permission", "cancel every download", a preload script
- * for the Preview's dialogs, and custom schemes: `momo-media://` served by main, `omp-visual://` served by the shell
- * from the core (`handleNative`; `sessions/protocol_visual.rs`). The permission
+ * for the Preview's dialogs, and which partitions get the custom schemes the shell serves from the core
+ * (`handleNative`: `momo-media://`, `sessions/protocol_media.rs`; `omp-visual://`, `sessions/protocol_visual.rs`). The
+ * permission
  * handlers Electron takes as functions are probed once (main's are `callback(false)`), because a function cannot
  * cross the socket; a handler that would grant something is refused loudly.
  */
@@ -29,8 +30,6 @@ const PROBED_PERMISSIONS = [
 	"display-capture",
 ] as const;
 
-export type ProtocolHandler = (request: Request) => Response | Promise<Response>;
-
 interface SessionCreated {
 	userAgent: string;
 	acceptLanguages: string;
@@ -43,7 +42,6 @@ interface SessionCreated {
 export class Protocol {
 	readonly #host: Host;
 	readonly #partition: string;
-	readonly #handlers = new Map<string, ProtocolHandler>();
 	readonly #native = new Set<string>();
 
 	constructor(host: Host, partition: string) {
@@ -51,41 +49,25 @@ export class Protocol {
 		this.#partition = partition;
 	}
 
-	handle(scheme: string, handler: ProtocolHandler): void {
-		const name = this.#claim(scheme);
-		this.#handlers.set(name, handler);
-		this.#host.post("session.op", { partition: this.#partition, op: "handleScheme", args: { scheme: name } });
-	}
-
 	/**
-	 * Opts this partition in to a scheme the shell answers itself, never asking main (`omp-visual`: the core's
-	 * `visual.file`). Main keeps no handler for it; only which partitions get it is main's word.
+	 * Opts this partition in to a scheme the shell answers itself from the core, never asking main (`momo-media`:
+	 * `fs.media.open`; `omp-visual`: `visual.file`). Main keeps no handler; only which partitions get it is main's word.
 	 */
 	handleNative(scheme: string): void {
-		const name = this.#claim(scheme);
+		const name = scheme.toLowerCase();
+		if (this.#native.has(name)) throw new Error(`The scheme '${name}' has been registered`);
 		this.#native.add(name);
 		this.#host.post("session.op", { partition: this.#partition, op: "handleScheme", args: { scheme: name } });
 	}
 
-	#claim(scheme: string): string {
-		const name = scheme.toLowerCase();
-		if (this.isProtocolHandled(name)) throw new Error(`The scheme '${name}' has been registered`);
-		return name;
-	}
-
 	unhandle(scheme: string): void {
 		const name = scheme.toLowerCase();
-		if (!this.#handlers.delete(name) && !this.#native.delete(name)) return;
+		if (!this.#native.delete(name)) return;
 		this.#host.post("session.op", { partition: this.#partition, op: "unhandleScheme", args: { scheme: name } });
 	}
 
 	isProtocolHandled(scheme: string): boolean {
-		const name = scheme.toLowerCase();
-		return this.#handlers.has(name) || this.#native.has(name);
-	}
-
-	handlerFor(scheme: string): ProtocolHandler | undefined {
-		return this.#handlers.get(scheme.toLowerCase());
+		return this.#native.has(scheme.toLowerCase());
 	}
 }
 
@@ -263,182 +245,6 @@ export function serveDownloads(host: Host, sessions: (partition: string) => Sess
 		};
 		sessions(download.partition)?.emit("will-download", makeEvent(), item, host.pages.get(download.wcId) ?? null);
 	});
-}
-
-interface ProtocolWindow {
-	bytes: number;
-	chunks: number;
-	chunkBytes: number;
-}
-
-interface ProtocolStream {
-	controller: AbortController;
-	window: ProtocolWindow;
-	sent: number;
-	acked: number;
-	sentChunks: number;
-	ackedChunks: number;
-	wake: (() => void) | null;
-	error?: string;
-}
-
-/** Serves the head first; only bytes the native consumer took release the producer's receive window. */
-export function serveProtocolRequests(host: Host, sessions: (partition: string) => Session): void {
-	const streams = new Map<number, ProtocolStream>();
-	host.client.on("protocol.cancel", ({ streamId }: { streamId: number }) => streams.get(streamId)?.controller.abort());
-	// A cancelled request can outlive its head handler while the native reader has not received the stream ID.
-	host.client.on("host.cancelRequest", ({ requestId }: { requestId: number }) =>
-		streams.get(requestId)?.controller.abort(),
-	);
-	host.client.on(
-		"protocol.ack",
-		({ streamId, bytes, chunks }: { streamId: number; bytes: number; chunks: number }) => {
-			const state = streams.get(streamId);
-			if (!state) return;
-			if (
-				!Number.isSafeInteger(bytes) ||
-				bytes <= 0 ||
-				bytes > state.sent - state.acked ||
-				!Number.isSafeInteger(chunks) ||
-				chunks < 0 ||
-				chunks > state.sentChunks - state.ackedChunks
-			) {
-				state.error = "invalid protocol consumption credit";
-				state.controller.abort();
-				return;
-			}
-			state.acked += bytes;
-			state.ackedChunks += chunks;
-			state.wake?.();
-		},
-	);
-	host.client.onClose(() => {
-		for (const state of streams.values()) state.controller.abort();
-		streams.clear();
-	});
-	host.client.handle(
-		"protocol.request",
-		async (
-			params: {
-				scheme: string;
-				partition: string;
-				url: string;
-				method: string;
-				headers: Array<[string, string]>;
-				hasBody?: boolean;
-				window: ProtocolWindow;
-			},
-			{ requestId, bin, signal },
-		) => {
-			const window = params.window;
-			if (
-				!window ||
-				!Number.isSafeInteger(window.bytes) ||
-				window.bytes <= 0 ||
-				!Number.isSafeInteger(window.chunks) ||
-				window.chunks <= 0 ||
-				!Number.isSafeInteger(window.chunkBytes) ||
-				window.chunkBytes <= 0 ||
-				window.chunkBytes > window.bytes
-			) {
-				throw new Error("invalid protocol receive window");
-			}
-			const handler = sessions(params.partition).protocol.handlerFor(params.scheme);
-			if (!handler) throw new Error(`No handler for ${params.scheme}`);
-			const hasBody = params.hasBody === true && params.method !== "GET" && params.method !== "HEAD";
-			const request = new Request(params.url, {
-				method: params.method,
-				headers: params.headers,
-				...(hasBody ? { body: bin ?? new Uint8Array(), duplex: "half" } : {}),
-				signal,
-			} as RequestInit);
-			const response = await handler(request);
-			if (signal.aborted || host.client.closed) {
-				await response.body?.cancel();
-				throw new Error("protocol request was cancelled");
-			}
-			// Keep the original request's cancellation authority after ShellClient releases the head handler.
-			const streamId = requestId;
-			const controller = new AbortController();
-			const state: ProtocolStream = {
-				controller,
-				window,
-				sent: 0,
-				acked: 0,
-				sentChunks: 0,
-				ackedChunks: 0,
-				wake: null,
-			};
-			controller.signal.addEventListener("abort", () => state.wake?.(), { once: true });
-			streams.set(streamId, state);
-			const abort = () => controller.abort();
-			signal.addEventListener("abort", abort, { once: true });
-			setImmediate(
-				() =>
-					void pump(host, streamId, response, state, streams).finally(() =>
-						signal.removeEventListener("abort", abort),
-					),
-			);
-			return {
-				status: response.status,
-				statusText: response.statusText,
-				headers: [...response.headers.entries()],
-				streamId,
-			};
-		},
-	);
-}
-
-async function pump(
-	host: Host,
-	streamId: number,
-	response: Response,
-	state: ProtocolStream,
-	streams: Map<number, ProtocolStream>,
-): Promise<void> {
-	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-	const { signal } = state.controller;
-	const cancel = () => void reader?.cancel().catch(() => undefined);
-	signal.addEventListener("abort", cancel, { once: true });
-	try {
-		reader = response.body?.getReader();
-		while (reader && !signal.aborted) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			for (let offset = 0; offset < value.byteLength && !signal.aborted; ) {
-				const size = Math.min(state.window.chunkBytes, value.byteLength - offset);
-				while (
-					!signal.aborted &&
-					(state.sent - state.acked + size > state.window.bytes ||
-						state.sentChunks - state.ackedChunks >= state.window.chunks)
-				) {
-					const { promise, resolve } = Promise.withResolvers<void>();
-					state.wake = resolve;
-					await promise;
-					state.wake = null;
-				}
-				if (signal.aborted) break;
-				state.sent += size;
-				state.sentChunks += 1;
-				await host.client.event("protocol.chunk", { streamId }, value.subarray(offset, offset + size));
-				offset += size;
-			}
-		}
-		if (state.error) throw new Error(state.error);
-		if (!signal.aborted) await host.client.event("protocol.end", { streamId });
-	} catch (error) {
-		if (!host.client.closed)
-			await host.client
-				.event("protocol.end", {
-					streamId,
-					error: error instanceof Error ? error.message : String(error),
-				})
-				.catch(() => state.controller.abort());
-	} finally {
-		signal.removeEventListener("abort", cancel);
-		await reader?.cancel().catch(() => undefined);
-		streams.delete(streamId);
-	}
 }
 
 export { Answered };
