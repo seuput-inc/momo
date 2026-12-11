@@ -128,14 +128,6 @@ fn start(handler: &MomoURLSchemeHandler, task: &ProtocolObject<dyn WKURLSchemeTa
         fail(task, "request URL has no scheme");
         return;
     };
-    let body = if let Some(body) = request.HTTPBody() {
-        body.to_vec()
-    } else if request.HTTPBodyStream().is_some() {
-        fail(task, "streamed request bodies are not supported");
-        return;
-    } else {
-        Vec::new()
-    };
     let mut headers = Vec::new();
     if let Some(fields) = request.allHTTPHeaderFields() {
         for key in fields.allKeys().iter() {
@@ -152,7 +144,6 @@ fn start(handler: &MomoURLSchemeHandler, task: &ProtocolObject<dyn WKURLSchemeTa
             .HTTPMethod()
             .map_or_else(|| "GET".to_string(), |v| v.to_string()),
         headers,
-        body,
     };
     let id = next_id();
     let worker = tauri::async_runtime::spawn(async move {
@@ -275,8 +266,8 @@ fn apply(id: u64, frame: Frame) -> bool {
             let data = NSData::with_bytes(bytes.as_slice());
             // SAFETY: The task is active and its response was delivered on this thread.
             unsafe { task.didReceiveData(&data) };
-            // Return relay credit after WebKit accepted the bytes, not while the UI callback is queued.
-            // WebKit exposes no consumption credit; it can buffer after this callback returns.
+            // Free the producer's queue slot after WebKit accepted the bytes, not while the UI callback is queued.
+            // WebKit exposes no consumption signal; it can buffer after this callback returns.
             drop(bytes);
             true
         }

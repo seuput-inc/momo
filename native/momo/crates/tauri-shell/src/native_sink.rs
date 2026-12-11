@@ -2180,12 +2180,6 @@ mod node_owned {
             "ipc-main.ts: main's ipcMain sendSync listeners",
         ),
         (
-            "protocol.request",
-            Request,
-            All,
-            "session.ts: the protocol.handle registry per partition",
-        ),
-        (
             "session.restoreWindowCwds",
             Request,
             All,
@@ -2220,18 +2214,6 @@ mod node_owned {
             Event,
             All,
             "ipc-main.ts: main's ipcMain.on listeners",
-        ),
-        (
-            "protocol.ack",
-            Event,
-            All,
-            "session.ts: the protocol stream controllers by streamId",
-        ),
-        (
-            "protocol.cancel",
-            Event,
-            All,
-            "session.ts: the protocol stream controllers by streamId",
         ),
         (
             "session.download",
@@ -2402,8 +2384,8 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
