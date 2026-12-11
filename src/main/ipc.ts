@@ -3943,11 +3943,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// ========================================================================
 	// Remote devices — this computer as a host, and the hosts it is paired with.
-	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
-	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
-	// (`devices/naming.rs`, answered with `getState` here), the sidebar's device order is the core's alone
-	// (`devices/section_order.rs`), `remote:revoke-peer` and `remote:set-peer-limits` change the core's records and ask
-	// only `peerRevoked`/`peerLimitsSet` here; the rest ask main here.
+	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`), which
+	// decides each one on its devices instance (`devices/naming.rs`, `devices/section_order.rs`,
+	// `devices/commands.rs`: block, connect, remove a host, watch the tailnet, Tailscale's step) and asks here only
+	// what main's live objects hold: the state built from this computer's host connections, quota and links
+	// (`getState`), the host role itself (`setHostEnabled`), what main ran for a device the core forgot or limited
+	// (`peerRevoked`, `peerLimitsSet`), its link to a host and the tabs open on it (`hostConnected`, `hostUnlinking`,
+	// `hostRemoved`), a watching window's close (`tailnetWatched`) and Mobile web's Tailscale step (`tailscaleStep`).
+	// docs/rust-node-removal.md › B3-35 lists why each one stays.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -3960,13 +3963,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		getState: () => remoteDevices.state(),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
 		peerRevoked: (call: RemotePortCall) => remoteDevices.peerRevoked(argOf(call)),
-		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
 		peerLimitsSet: (call: RemotePortCall) => remoteDevices.peerLimitsSet(argOf(call)),
-		watchTailnet: (call: RemotePortCall) => {
+		tailnetWatched: (call: RemotePortCall) => {
 			const id = typeof call.window === "number" ? call.window : 0;
-			const on = argOf(call);
+			const on = argOf(call) === true;
+			remoteDevices.tailnetWatched(id, on);
 			// A window that closes while watching stops counting (one hook per window, however often it asks).
-			if (on === true && !tailnetWatchers.has(id)) {
+			if (on && !tailnetWatchers.has(id)) {
 				const win = [...windowManager.getAllWindows(), ...(deps.webPages?.() ?? [])].find(
 					w => !w.isDestroyed() && w.webContents.id === id,
 				);
@@ -3978,11 +3981,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					});
 				}
 			}
-			return remoteDevices.watchTailnet(id, on);
+			return null;
 		},
-		connect: (call: RemotePortCall) => remoteDevices.connect(argOf(call)),
-		tailscaleAction: (call: RemotePortCall) => remoteDevices.tailscaleAction(argOf(call)),
-		removeHost: (call: RemotePortCall) => remoteDevices.removeHost(argOf(call)),
+		hostConnected: (call: RemotePortCall) => remoteDevices.hostConnected(argOf(call)),
+		hostUnlinking: (call: RemotePortCall) => remoteDevices.hostUnlinking(argOf(call)),
+		hostRemoved: (call: RemotePortCall) => remoteDevices.hostRemoved(argOf(call)),
+		tailscaleStep: (call: RemotePortCall) => remoteDevices.tailscaleStep(argOf(call)),
 	});
 
 	// `editor:open-external` is the shell's (`tauri-shell/src/external_editor.rs`), outside the core's process group.

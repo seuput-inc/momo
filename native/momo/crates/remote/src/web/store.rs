@@ -699,6 +699,24 @@ pub const BLOCKS_KIND: crate::hub::Kind = crate::hub::Kind {
 };
 
 impl FileBlocks {
+    /// A block the core adds on its own (computer sharing's `remote:block-peer`, `remote/devices/commands.rs`): main
+    /// hears it in `web.blocks.changed` with `notify`, which tells its listeners.
+    pub fn add_block(
+        &self,
+        scope: BlockScope,
+        key: &str,
+        name: &str,
+        tailscale_login: Option<String>,
+        now: Number,
+    ) -> Value {
+        self.apply(None, |book| {
+            (
+                book.add(scope, key, name, tailscale_login, now).to_record(),
+                true,
+            )
+        })
+    }
+
     // Main notifies its listeners synchronously. Keep its legacy push sequence on that wire.
     fn add_from_main(&self, seq: u64, block: Block) -> Result<Value, Fault> {
         let scope = match block.scope.as_str() {
