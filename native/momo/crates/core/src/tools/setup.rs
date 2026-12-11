@@ -442,6 +442,26 @@ pub fn state(tools: &Tools) -> Value {
     Value::Object(obj)
 }
 
+pub(super) fn installation(tools: &Tools) -> crate::stock::Installation {
+    use crate::stock::Installation;
+    match presence(tools, "omp") {
+        Some(Presence::Present { path, .. }) => Installation::Present(path),
+        None => Installation::Unknown,
+        _ => Installation::Missing,
+    }
+}
+
+/// The setup push, unlike a snapshot read, advances the desktop stock gate exactly once.
+pub(super) fn push_state(tools: &Tools) -> Value {
+    let mut state = state(tools);
+    if super::active_instance().is_some_and(|active| std::ptr::eq(active.as_ref(), tools))
+        && let Some(refused) = crate::stock::observe_install(installation(tools))
+    {
+        state["ompUsableNow"] = json!({ "refused": refused });
+    }
+    state
+}
+
 /// JSON as `JSON.stringify(value, null, "\t")` writes it.
 pub(crate) fn tabbed(value: &Value) -> String {
     let mut out = Vec::new();

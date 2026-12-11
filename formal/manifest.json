@@ -272,7 +272,7 @@
 			"covers": [
 				"native/momo/crates/services/src/stock/mod.rs"
 			],
-			"syncCommit": "abc106eacae6ff1553decb6db9a74add55ba5ea2",
+			"syncCommit": "6543b14c1b32e5ba6eb136160faaac0c4ae3e31f",
 			"verifySkill": ".momo/skills/stock-lane-verify/SKILL.md"
 		},
 		{
