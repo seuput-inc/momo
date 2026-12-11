@@ -313,8 +313,7 @@ pub trait HostSide {
         init: &Value,
         visitor: &Value,
     ) -> impl Future<Output = Result<Bound, String>> + Send;
-    /// The device's hello arrived: main checks it and answers the host's hello (its fields after `t` and
-    /// `protocol`), or None to drop the connection.
+    /// Check the device's hello, attach its request adapter and read the machine fields for the reply.
     fn open(&self, device_id: &str, hello: &Value) -> impl Future<Output = Option<Opened>> + Send;
 }
 
@@ -329,7 +328,8 @@ pub struct Bound {
 }
 
 pub struct Opened {
-    /// The host's hello after `t` and `protocol`, in main's order.
+    pub name: String,
+    /// The desktop's machine fields, in main's order.
     pub hello: Map<String, Value>,
     pub deflate: bool,
     pub context: bool,
@@ -449,6 +449,8 @@ pub async fn host<H: HostSide>(
     let mut answer = Map::new();
     answer.insert("t".into(), "hello".into());
     answer.insert("protocol".into(), PROTOCOL_VERSION.into());
+    answer.insert("appVersion".into(), app_version.into());
+    answer.insert("name".into(), opened.name.clone().into());
     for (key, value) in &opened.hello {
         answer.insert(key.clone(), value.clone());
     }

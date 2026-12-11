@@ -13,11 +13,10 @@
  */
 import { EventEmitter } from "node:events";
 import type { SharedBotsDelta } from "../../shared/bots";
-import type { RemoteOpenedTab } from "../../shared/ipc-types";
+import type { HostView } from "../../shared/ipc-types";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, CoreError, core } from "../core/process";
-import { openAgain } from "../core/reopen";
 import type { AutopilotNoticeEvent, BotsRoomPost, PortTunnelEvent, PreviewRelayEvent } from "./app-protocol";
 import { onCoreAsk } from "./core-asks";
 import type { HostHello } from "./host-server";
@@ -25,8 +24,7 @@ import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
 import type { PeerItemCheck } from "./item-work";
 import { type TabHolder, tabHolderOf } from "./protocol";
-import type { SharingCore } from "./sharing";
-import { Link, type Liveness } from "./wire";
+import { Link } from "./wire";
 
 export type LinkState = "connecting" | "online" | "offline";
 
@@ -178,20 +176,10 @@ export async function connectFirst(opts: FirstContactOptions): Promise<PairedHos
 }
 
 export interface RemoteClientOptions {
-	identity: Identity;
 	host: PairedHost;
-	appVersion: string;
-	/** This device's name for the hello; a devices instance tells its clients later names itself. */
-	name: () => string;
-	/** The devices instance whose tailnet finds the host and wakes the link; without, the record's stored addresses. */
-	sharing?: SharingCore;
-	/** Where `remote-hosts.json` is: the pinned record is read from it on every attempt and told the working address. */
-	userData?: string;
 	/** The link's transitions for the runtime log (`remote-link`): `down`, each `attempt`, `up`, and a `gate-probe` the
 	 * host's gate still refused. No addresses or keys. */
 	log?: (event: LinkLogEvent, details: Record<string, unknown>) => void;
-	/** The link's ping and dead timers (tests shorten them). */
-	liveness?: Liveness;
 	/**
 	 * The session paths this computer's tabs on the host hold, asked by the core as the link comes up (`remote.ask`
 	 * `held`) so it reads which of them the host deleted meanwhile (`sessions.deleted`, told as `sessionsDeleted`).
@@ -214,9 +202,8 @@ interface ClientTold {
 	hello: HostHello | null;
 	host: PairedHost;
 	link: number | null;
-	/** While online, what the host told of itself (`devices/host_view.rs`); null when it told none. */
-	remoteOpened: RemoteOpenedTab[] | null;
-	webUrl: string | null;
+	/** Public Settings projection of this client, including the online host's optional fields. */
+	view: HostView;
 }
 
 /**
@@ -284,20 +271,17 @@ export class RemoteClient {
 	readonly deviceId: string;
 	readonly #opts: RemoteClientOptions;
 	readonly #emitter = new EventEmitter();
-	#id: Promise<number>;
-	/** Bumped each time the loop is opened again, so an attempt a later one superseded gives up. */
-	#opens = 0;
+	#attachment = this.#awaitClient();
 	#host: PairedHost;
 	#state: LinkState = "offline";
 	#hello: HostHello | null = null;
 	#error: string | null = null;
-	#remoteOpened: RemoteOpenedTab[] | null = null;
-	#webUrl: string | null = null;
+	#view: HostView;
 	#link: Link | null = null;
 	#closed = false;
 	/** `connect` was called: the core is reconnecting this link. */
 	#running = false;
-	/** The core generation `#id` numbers this client in. */
+	/** The generation that announced this client number. */
 	#generation: number | undefined;
 	/** Requests the core has not answered, by call. */
 	readonly #pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
@@ -306,8 +290,8 @@ export class RemoteClient {
 		this.#opts = opts;
 		this.#host = { ...opts.host, addresses: [...opts.host.addresses] };
 		this.deviceId = opts.host.deviceId;
+		this.#view = { deviceId: this.deviceId, name: opts.host.name, state: "offline" };
 		route();
-		this.#id = this.#begin();
 	}
 
 	get state(): LinkState {
@@ -324,14 +308,9 @@ export class RemoteClient {
 		return this.#error;
 	}
 
-	/** The tabs the host's sessions opened on paired devices (one this computer holds marked `here`); null offline. */
-	get remoteOpened(): RemoteOpenedTab[] | null {
-		return this.#state === "online" ? this.#remoteOpened : null;
-	}
-
-	/** The host's Mobile web address; null offline, while it serves no phones, or from an older host. */
-	get webUrl(): string | null {
-		return this.#state === "online" ? this.#webUrl : null;
+	/** The host as the core shows it in Settings, including main's immediate transition on wake or core loss. */
+	get settingsView(): HostView {
+		return { ...this.#view };
 	}
 
 	get host(): PairedHost {
@@ -340,12 +319,16 @@ export class RemoteClient {
 
 	/** The client's number in the core that runs now (the device's tabs there ride its link). */
 	coreId(): Promise<number> {
-		return this.#id;
+		return this.#attachment.promise;
 	}
 
 	#push(method: string, params: object = {}): void {
-		void this.#id.then(
-			client => core().push(method, { client, ...params }),
+		const attachment = this.#attachment;
+		void attachment.promise.then(
+			client => {
+				if (this.#attachment === attachment && !this.#closed)
+					core().push(method, { client, ...params }, undefined, this.#generation);
+			},
 			() => undefined,
 		);
 	}
@@ -375,15 +358,15 @@ export class RemoteClient {
 		if (this.#running && !this.#closed && this.#state === "offline") this.#setState("connecting");
 	}
 
-	/** Stop reconnecting and drop the link; pending requests reject `remote_offline`. */
+	/** Detach the mirror and reject its pending requests. The devices instance closes the native client. */
 	close(): void {
-		this.#push("remote.client.close");
+		this.#attachment.reject(new RemoteError("remote_offline", `${this.#host.name} went offline`));
 		this.#closed = true;
 		this.#setState("offline");
 		this.#dropLink(`${this.#host.name} went offline`);
 		// The core's answers would find this client gone.
 		this.#rejectPending(`${this.#host.name} went offline`);
-		void this.#id.then(
+		void this.#attachment.promise.then(
 			client => {
 				if (clients.get(client) === this) clients.delete(client);
 			},
@@ -401,61 +384,35 @@ export class RemoteClient {
 		this.#setState("offline");
 		// The core that would have answered them ended.
 		this.#rejectPending(`${this.#host.name} went offline`);
-		this.#id = this.#begin();
+		this.#generation = undefined;
+		this.#attachment = this.#awaitClient();
 	}
 
-	/** Opens the loop in the core that runs, or the next one, until it is; the latest call is the one that counts. */
-	#begin(): Promise<number> {
-		const opened = this.#openAgain(++this.#opens);
-		opened.catch(() => undefined);
-		return opened;
+	#awaitClient(): PromiseWithResolvers<number> {
+		const attachment = Promise.withResolvers<number>();
+		attachment.promise.catch(() => undefined);
+		return attachment;
 	}
 
-	async #openAgain(token: number): Promise<number> {
-		// The devices instance this client belongs to opens again in its own listener of the same exit; by the next turn
-		// `opened()` waits for that one.
-		await Promise.resolve();
-		const wanted = () => !this.#closed && token === this.#opens;
-		const opened = await openAgain(() => this.#openInCore(), wanted);
-		if (!opened) throw new RemoteError("remote_offline", `${this.#host.name} went offline`);
-		if (!wanted()) {
-			if (core().generation === opened.generation) core().push("remote.client.close", { client: opened.client });
-			throw new RemoteError("remote_offline", `${this.#host.name} went offline`);
-		}
-		clients.set(opened.client, this);
-		this.#generation = opened.generation;
-		if (this.#running) {
-			core().push("remote.client.connect", { client: opened.client });
-			this.#attemptingNow();
-		}
-		return opened.client;
-	}
-
-	async #openInCore(): Promise<{ client: number; generation: number }> {
-		const opts = this.#opts;
-		const devices = await opts.sharing?.opened();
-		const { result, generation } = await core().call<{ client: number }>("remote.client.open", {
-			identity: opts.identity.deviceId,
-			host: this.#host,
-			appVersion: opts.appVersion,
-			name: opts.name(),
-			capabilities: HELLO_CAPABILITIES,
-			...(devices !== undefined ? { devices } : {}),
-			...(opts.userData ? { userData: opts.userData } : {}),
-			...(opts.liveness ? { liveness: opts.liveness } : {}),
-		});
-		return { client: result.client, generation };
+	/** Bind synchronously before the first event of the newly opened native client. */
+	attach(id: number, generation: number): void {
+		if (this.#closed) return;
+		this.#generation = generation;
+		this.#running = true;
+		clients.set(id, this);
+		this.#attachment.resolve(id);
 	}
 
 	/** Rejects RemoteError `remote_offline` unless online, `timeout` after `timeoutMs` (the core's deadline). */
 	async request<T>(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
 		const offline = () => new RemoteError("remote_offline", `${this.#host.name} is offline`);
 		if (!this.#link || this.#state !== "online") throw offline();
-		const opens = this.#opens;
-		const client = await this.#id.catch(() => null);
+		const attachment = this.#attachment;
+		const client = await attachment.promise.catch(() => null);
 		// A core that ended meanwhile took the link with it (`lost`).
 		const generation = this.#generation;
-		if (client === null || this.#closed || opens !== this.#opens || core().generation !== generation) throw offline();
+		if (client === null || this.#closed || attachment !== this.#attachment || core().generation !== generation)
+			throw offline();
 		const call = ++nextCall;
 		return new Promise<T>((resolve, reject) => {
 			this.#pending.set(call, { resolve: resolve as (value: unknown) => void, reject });
@@ -471,9 +428,11 @@ export class RemoteClient {
 	 */
 	async call<T>(method: string, params: object = {}): Promise<T> {
 		const offline = () => new RemoteError("remote_offline", `${this.#host.name} is offline`);
-		const client = await this.#id.catch(() => null);
+		const attachment = this.#attachment;
+		const client = await attachment.promise.catch(() => null);
 		const generation = this.#generation;
-		if (client === null || this.#closed || core().generation !== generation) throw offline();
+		if (client === null || this.#closed || attachment !== this.#attachment || core().generation !== generation)
+			throw offline();
 		try {
 			const { result } = await core().call<T>(
 				method,
@@ -529,10 +488,9 @@ export class RemoteClient {
 		this.#error = told.error;
 		// Told again with every other change of the client: compared, so a host rename is no view change.
 		const viewed =
-			(told.webUrl ?? null) !== this.#webUrl ||
-			JSON.stringify(told.remoteOpened ?? null) !== JSON.stringify(this.#remoteOpened);
-		this.#remoteOpened = told.remoteOpened ?? null;
-		this.#webUrl = told.webUrl ?? null;
+			told.view.webUrl !== this.#view.webUrl ||
+			JSON.stringify(told.view.remoteOpened) !== JSON.stringify(this.#view.remoteOpened);
+		this.#view = told.view;
 		if (told.state === "online" && told.link !== null && this.#link?.id !== told.link) {
 			const link = new Link(told.link);
 			this.#link = link;
@@ -569,6 +527,12 @@ export class RemoteClient {
 	#setState(state: LinkState): void {
 		if (this.#state === state) return;
 		this.#state = state;
+		this.#view.state = state;
+		if (state !== "online") {
+			delete this.#view.appVersion;
+			delete this.#view.remoteOpened;
+			delete this.#view.webUrl;
+		}
 		this.#emitter.emit("state", state);
 	}
 }

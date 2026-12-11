@@ -1378,6 +1378,7 @@ impl RemoteTab {
     }
 
     /// The host's link was made again (a new client, the old one closed): the tab goes on over the new one.
+    #[cfg(test)]
     pub fn relink(self: &Arc<Self>, link: Arc<dyn TabLink>) {
         let state = {
             let mut st = self.lock();

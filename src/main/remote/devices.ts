@@ -64,6 +64,7 @@ import { CoreError, core } from "../core/process";
 import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
 import type { Visitor, WebBlocks } from "../web/blocks-store";
+import type { ClientWindow } from "../web/client-window";
 import {
 	type AutopilotNoticeEvent,
 	ITEMS_CHANGE_METHOD,
@@ -85,7 +86,7 @@ import { LinkRelaySocket } from "./link-relay-socket";
 import { PeerQuota, type QuotaReservation } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
 import { DevicePortTunnels } from "./port-tunnels";
-import { SharingCore, type SharingSnapshot, type TailnetAccess } from "./sharing";
+import { EMPTY_SHARING, SharingCore, type SharingSnapshot, type TailnetAccess } from "./sharing";
 
 /** What a device keeps of its hosts' subagent pictures: a few hundred captures, a day of heavy browser work. */
 export const IMAGE_BLOB_CACHE_BYTES = 256 * 1024 * 1024;
@@ -248,17 +249,28 @@ export class RemoteDevices {
 			keepAwakeEnabled: this.#keepAwakeEnabled(),
 			...(deps.log ? { log: deps.log } : {}),
 			onState: () => this.#told(),
+			onHostClient: (host, id, generation) => {
+				this.#link(host);
+				this.#links.get(host.deviceId)?.client.attach(id, generation);
+			},
+			onHostRemoved: device => {
+				this.#unlink(device);
+				this.#deps.broadcast(IPC_EVENTS.SESSIONS_CHANGED, { device } satisfies IpcSessionsChanged);
+			},
+			onPeerRevoked: device => deps.services.dropPeer(device),
+			onPeerLimitsSet: device => deps.services.observeBotHomes(device),
 			onComputers: computers => this.#deps.broadcast(IPC_EVENTS.REMOTE_TAILNET, computers),
 			onAdoptLogin: login => this.#deps.adoptLogin(login),
 			onMigrated: migration => this.#migrated(migration),
 		}).then(sharing => {
 			this.#core = sharing;
+			const runningPeers = deps.services.runningPeers();
+			if (runningPeers.length > 0) sharing.configure({ runningPeers });
 			this.#told();
 			return sharing;
 		});
 		this.#unwatchRunning = deps.services.onRunningChange(() => {
-			this.#core?.configure({ running: this.#deps.services.runningPeers().length > 0 });
-			this.#broadcastState();
+			this.#core?.configure({ runningPeers: this.#deps.services.runningPeers() });
 		});
 		// Usage is written per assistant message; the Settings view needs only a settled count.
 		this.#quota = new PeerQuota("peers", deps.userData, () => this.#quotaChanged());
@@ -280,25 +292,38 @@ export class RemoteDevices {
 			return;
 		}
 		if (this.#disposed) return;
-		if (sharing.snapshot.hostEnabled) void this.#startHost();
-		for (const host of sharing.snapshot.hosts) this.#link(host.deviceId);
+		for (const host of sharing.snapshot.hosts) this.#link(host);
 		sharing.start().catch(failed);
 	}
 
 	/**
 	 * The computer or the network may have changed (wake from sleep, unlock, the network back, a window in front):
-	 * every host link checks that it is alive, or retries now when it is not (`RemoteClient.wake`).
+	 * every host link checks that it is alive, or retries now when it is not (`Devices::wake`).
 	 */
 	wake(trigger: WakeTrigger): void {
-		for (const link of this.#links.values()) link.client.wake(trigger);
+		this.#core?.wake(trigger);
 	}
 
 	#keepAwakeEnabled(): boolean {
 		return this.#deps.prefs.get(KEEP_AWAKE_WORKING_PREF) !== false;
 	}
 
-	/** The core told what changed: the windows are told. */
+	/** The core announces the enabled role before accepting devices and the disabled role after closing its links. */
 	#told(): void {
+		if (this.#disposed) return;
+		const sharing = this.#core;
+		if (sharing?.snapshot.hostEnabled && !this.#host) {
+			this.#host = new RemoteHost({
+				sharing,
+				services: this.#deps.services,
+				hello: this.#deps.machineInfo,
+				logLink: this.#deps.logLink,
+			});
+		} else if (!sharing?.snapshot.hostEnabled && this.#host) {
+			this.#host.dispose();
+			this.#host = null;
+			this.#deps.services.disposeAll();
+		}
 		this.#broadcastState();
 	}
 
@@ -327,40 +352,24 @@ export class RemoteDevices {
 	}
 
 	state(): RemoteState {
-		const host = this.#host;
-		const versions = new Map((host?.connections() ?? []).map(peer => [peer.deviceId, peer.appVersion]));
-		const online = new Set(versions.keys());
-		const using = new Set([...online, ...this.#deps.services.runningPeers()]);
-		const peers = this.#peerList();
-		const hosts = this.#snapshot()?.hosts ?? [];
+		const snapshot = this.#snapshot() ?? EMPTY_SHARING;
 		return {
-			tailnet: this.#snapshot()?.phase ?? "not-running",
+			tailnet: snapshot.phase,
 			host: {
-				enabled: this.#hostEnabled(),
+				...snapshot.host,
 				name: this.deviceName(),
-				port: host?.port ?? null,
-				addresses: host?.addresses() ?? [],
-				listenError: host?.listenError ?? null,
-				peers: peers.map(peer => {
-					const quota = this.#quota.view(peer.deviceId);
-					return {
-						deviceId: peer.deviceId,
-						name: peer.name,
-						login: peer.login,
-						online: online.has(peer.deviceId),
-						appVersion: versions.get(peer.deviceId) ?? null,
-						lastSeenAt: peer.lastSeenAt ?? null,
-						limits: quota?.limits ?? {},
-						usage: quota?.usage ?? { requests: 0, tokens: 0 },
-					};
-				}),
-				keepAwake: this.#deps.prefs.get(KEEP_AWAKE_WORKING_PREF) !== false,
+				keepAwake: this.#keepAwakeEnabled(),
 				keepingAwake: this.#keepAwake.held,
-				usedBy: peers.filter(peer => using.has(peer.deviceId)).map(peer => peer.name),
+				peers: snapshot.host.peers.map(peer => ({
+					...peer,
+					...(this.#quota.view(peer.deviceId) ?? { limits: {}, usage: { requests: 0, tokens: 0 } }),
+				})),
 			},
-			...(this.#core ? { deviceSectionOrder: this.#core.snapshot.deviceSectionOrder } : {}),
-			hosts: hosts.map(paired => this.#hostView(paired.deviceId) ?? toHostView(paired.deviceId, paired.name)),
-			forgotten: this.#snapshot()?.forgotten ?? [],
+			...(this.#core ? { deviceSectionOrder: snapshot.deviceSectionOrder } : {}),
+			hosts: snapshot.hosts.map(
+				paired => this.#hostView(paired.deviceId) ?? toHostView(paired.deviceId, paired.name),
+			),
+			forgotten: snapshot.forgotten,
 			appVersion: this.#deps.appVersion,
 		};
 	}
@@ -434,11 +443,10 @@ export class RemoteDevices {
 		return () => this.#hostProjects.delete(listener);
 	}
 
-	/** The core stores pref `remote.hostEnabled` as its host starts or stops (`remote.devices.setHost`). */
+	/** The instance-addressed switch (also used by two-computer rigs); the window runs it directly in the core. */
 	async setHostEnabled(enabled: boolean): Promise<RemoteState> {
-		if (enabled === true) await this.#startHost();
-		else await this.#stopHost();
-		return this.#broadcastState();
+		await (await this.#sharing).setHost(enabled);
+		return this.state();
 	}
 
 	/** General's keep-awake switch changed: the host's blocker follows it at once. */
@@ -447,22 +455,7 @@ export class RemoteDevices {
 		this.#broadcastState();
 	}
 
-	/**
-	 * The core forgot a device and dropped its links (`remote:revoke-peer`, `Devices::revoke` in
-	 * `crates/remote/src/remote/devices/mod.rs`): what this computer ran for it ends. It may come back while its login
-	 * is allowed (a block keeps it out).
-	 */
-	peerRevoked(deviceId: unknown): RemoteState {
-		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		this.#deps.services.dropPeer(deviceId);
-		return this.#broadcastState();
-	}
-
-	/**
-	 * Keep a device out: the core blocks its node (its login when it never bound one) and forgets it
-	 * (`Devices::block`, `crates/remote/src/remote/devices/commands.rs`; a window's `remote:block-peer` runs it there
-	 * and asks only `peerRevoked`).
-	 */
+	/** Block a device in Mobile web's book and forget it on the devices instance. */
 	async blockPeer(deviceId: unknown): Promise<RemoteState> {
 		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
 		try {
@@ -471,17 +464,7 @@ export class RemoteDevices {
 			if (error instanceof CoreError && isIpcErrorCode(error.code)) throw codedError(error.code, error.message);
 			throw error;
 		}
-		return this.peerRevoked(deviceId);
-	}
-
-	/**
-	 * The core stored a device's daily model-use limits (D65; `remote:set-peer-limits`, `quota::set_peer_limits` in
-	 * `crates/remote/src/remote/quota.rs`): its tabs' bot homes are looked at again.
-	 */
-	peerLimitsSet(deviceId: unknown): RemoteState {
-		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		this.#deps.services.observeBotHomes(deviceId);
-		return this.#broadcastState();
+		return this.state();
 	}
 
 	/** Count one of a device's daily model requests on this computer outside a link call: a schedule it saved here starting. */
@@ -498,15 +481,17 @@ export class RemoteDevices {
 		return (await this.#sharing).watch(watcher, on === true);
 	}
 
-	/** A window's watch the core ran itself (`remote:watch-tailnet`): asked again should the core's instance reopen. */
-	tailnetWatched(watcher: number, on: boolean): void {
-		this.#core?.watched(watcher, on);
+	/** The shell owns window destruction, including paired pages with negative routing ids. */
+	trackTailnetWindows(find: (id: number) => ClientWindow | undefined): void {
+		void this.#sharing.then(
+			sharing => sharing.trackTailnetWindows(find),
+			() => {},
+		);
 	}
 
 	/**
 	 * Connect to a computer of the tailnet by its Tailscale node; pins its key (`remote_key_mismatch` for another
-	 * one). The core connects and names the failure's code (`Devices::connect_host`, `devices/commands.rs`); a window's
-	 * `remote:connect` runs it there and asks only `hostConnected`.
+	 * one). The instance pins the record, starts the client and answers its public host view.
 	 */
 	async connect(nodeId: unknown): Promise<HostView> {
 		if (typeof nodeId !== "string" || !nodeId) throw codedError("remote_unreachable", "Missing computer");
@@ -515,29 +500,7 @@ export class RemoteDevices {
 			const { code, message } = answer.failed;
 			throw codedError(isIpcErrorCode(code) ? code : "remote_protocol", message);
 		}
-		return this.hostConnected(answer.host);
-	}
-
-	/** The core paired a host (`paired`: its record as Connect just wrote it): this computer's link to it is made anew. */
-	hostConnected(record: unknown): HostView {
-		const paired = record as PairedHost;
-		if (typeof paired?.deviceId !== "string" || !paired.deviceId)
-			throw codedError("remote_unknown_device", "Unknown device");
-		// Its open tabs go on over the new link: left on the closed one they read "offline" while the host is online.
-		const old = this.#links.get(paired.deviceId)?.tabs;
-		const tabs = old ? [...old] : [];
-		// Taken off the old link first, so its close does not show them offline for the moment of the swap.
-		old?.clear();
-		this.#unlink(paired.deviceId);
-		this.#link(paired.deviceId, paired);
-		const link = this.#links.get(paired.deviceId);
-		if (link)
-			for (const [rtab, tab] of tabs) {
-				link.tabs.set(rtab, tab);
-				tab.relink(link.client);
-			}
-		this.#broadcastState();
-		return this.#hostView(paired.deviceId) ?? toHostView(paired.deviceId, paired.name);
+		return answer.host;
 	}
 
 	/** Install or open Tailscale, then read it again (a window's `remote:tailscale-action` asks `tailscaleStep`). */
@@ -553,25 +516,10 @@ export class RemoteDevices {
 		await this.#deps.tailscaleAction(action);
 	}
 
-	/** A known host forgotten here: its link and bots go, the core ends its own link and drops the record. */
-	async removeHost(deviceId: unknown): Promise<RemoteState> {
-		await this.hostUnlinking(deviceId);
-		await (await this.#sharing).removeHost(deviceId as string);
-		return this.hostRemoved(deviceId);
-	}
-
-	/** Before the core removes a host (`remote:remove-host`): this computer's link to it and its bots go. */
-	async hostUnlinking(deviceId: unknown): Promise<void> {
-		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		this.#unlink(deviceId);
-		await this.#tellBots(deviceId, { forget: true });
-	}
-
-	/** The core removed a host (`Devices::remove_host`): the windows read its sessions and the state again. */
-	hostRemoved(deviceId: unknown): RemoteState {
-		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		this.#deps.broadcast(IPC_EVENTS.SESSIONS_CHANGED, { device: deviceId } satisfies IpcSessionsChanged);
-		return this.#broadcastState();
+	/** Stop reading this host's feeds and wait until the forget follows all earlier mirror writes. */
+	async forgetHostBots(device: string): Promise<void> {
+		this.#unlink(device);
+		await this.#tellBots(device, { forget: true });
 	}
 
 	/**
@@ -714,7 +662,7 @@ export class RemoteDevices {
 			...(relay ? { signIn: relay.port === undefined ? {} : { port: relay.port } } : {}),
 			...(this.#deps.keepHostTabsOnQuit ? { keepOnHost: this.#deps.keepHostTabsOnQuit } : {}),
 			...(this.#deps.logTab ? { log: this.#deps.logTab } : {}),
-			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.
+			// The tab may outlive its host being removed and paired again.
 			onDispose: () => {
 				const current = this.#links.get(deviceId) ?? link;
 				if (current.tabs.get(rtab) === sidecar) current.tabs.delete(rtab);
@@ -963,58 +911,20 @@ export class RemoteDevices {
 		this.#keepAwake.dispose();
 		for (const deviceId of [...this.#links.keys()]) this.#unlink(deviceId);
 		this.#ports.dispose();
-		this.#deps.services.disposeAll();
-		// Quitting is not turning sharing off: pref `remote.hostEnabled` stays as the user set it, and the core's
-		// dispose stops the listener.
-		this.#host?.close();
-		this.#host = null;
+		// The core closes the listener and sends each link's final traffic and close events before it answers.
+		// Keep the host adapter registered until then, including on quit when the sharing switch stays on.
 		await (await this.#sharing.catch(() => null))?.dispose();
-	}
-
-	async #startHost(): Promise<void> {
-		const sharing = await this.#sharing;
-		if (this.#disposed) return;
-		if (!this.#host) {
-			const host = new RemoteHost({
-				sharing,
-				services: this.#deps.services,
-				name: () => this.deviceName(),
-				appVersion: this.#deps.appVersion,
-				hello: this.#deps.machineInfo,
-				logLink: this.#deps.logLink,
-			});
-			for (const event of ["peersChanged", "connectionsChanged"] as const) {
-				host.on(event, () => this.#broadcastState());
-			}
-			this.#host = host;
-		}
-		try {
-			await this.#host.start();
-		} catch (error) {
-			console.warn(`[remote] host failed to start: ${error instanceof Error ? error.message : String(error)}`);
-		}
-		this.#broadcastState();
-	}
-
-	async #stopHost(): Promise<void> {
-		const host = this.#host;
+		this.#host?.dispose();
 		this.#host = null;
 		this.#deps.services.disposeAll();
-		// Stopped through the core either way, which stores that sharing is off.
-		if (host) await host.stop();
-		else await (await this.#sharing).setHost(false);
 	}
 
-	/** A link to a known host (`paired`: its record as Connect just wrote it, else the core's last word). */
-	#link(deviceId: string, paired = this.#snapshot()?.hosts.find(host => host.deviceId === deviceId)): void {
-		const sharing = this.#core;
-		if (!paired || !sharing || this.#links.has(deviceId) || this.#disposed) return;
+	/** The synchronous adapter is available to restored tabs even before the core announces its client number. */
+	#link(paired: PairedHost): void {
+		const deviceId = paired.deviceId;
+		if (this.#links.has(deviceId) || this.#disposed) return;
 		const client = new RemoteClient({
-			identity: this.#identity,
 			host: paired,
-			appVersion: this.#deps.appVersion,
-			name: () => this.deviceName(),
-			sharing,
 			log: this.#deps.logLink,
 			held: () => this.#deps.heldSessions?.(deviceId) ?? [],
 		});
@@ -1187,7 +1097,6 @@ export class RemoteDevices {
 			}
 		});
 		this.#links.set(deviceId, link);
-		client.connect();
 	}
 
 	#unlink(deviceId: string): void {
@@ -1339,20 +1248,7 @@ export class RemoteDevices {
 	}
 
 	#hostView(deviceId: string): HostView | null {
-		const link = this.#links.get(deviceId);
-		const client = link?.client;
-		if (!client) return null;
-		const view = toHostView(deviceId, client.host.name, client.state);
-		if (client.hello) {
-			view.platform = client.hello.platform;
-			view.home = client.hello.home;
-			// Only while connected: the last hello says nothing of a host that may have updated since.
-			if (client.state === "online") view.appVersion = client.hello.appVersion;
-		}
-		// What the host told of itself on the link that is up, as the core's client holds it (`devices/host_view.rs`).
-		if (client.remoteOpened) view.remoteOpened = client.remoteOpened;
-		if (client.webUrl) view.webUrl = client.webUrl;
-		return view;
+		return this.#links.get(deviceId)?.client.settingsView ?? null;
 	}
 
 	#broadcastState(): RemoteState {

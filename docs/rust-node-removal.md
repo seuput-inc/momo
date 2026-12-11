@@ -698,6 +698,15 @@ At B3-42 the four registrations served these boundaries.
 
 The benchmark and model-setup lifecycle must move with its window-close and paired-disconnect entry points before the stats registration can be removed. Moving only the five IPC names would leave the same Node dependency.
 
+### Stage 2 B3-44 · Devices own the host role, paired links and Settings state (#430)
+
+The nine B3-35 methods on `remote.ipcPort` become two. `forgetHostBots` detaches main's feed adapter and waits for the forget to follow the last bot-mirror write. `tailscaleStep` runs Mobile web's install or start action. Both callers wait for completion. The other Settings operations run on the Rust devices instance.
+
+- **Hosting and state.** `Devices::set_host_enabled` serializes the saved switch and the listener transition. The enabled snapshot reaches main before the first hello. The core tracks authenticated links and their app versions, fills its own name and version into the host hello, and ends both handshakes and established links on stop. A pending hello cannot join a new pairing after its original pairing was revoked. Main supplies machine facts and serves live sidecars through `RemoteHost` and `LocalHostServices`. `settings_state` returns the public host, peer and paired-host views. It reads current quota ledger data off the async runtime threads and uses the running peer IDs reported by hosted sessions. Synchronous main callers and broadcasts use the same native peer and host projections.
+- **Paired hosts.** Launch and core restart open the clients from pinned records. On Connect, `link_host` announces a new client's ID before dialing; another Connect to the same host refreshes that client's transport. Tabs keep their client and deferred closes. Main attaches its session-list, relay and bot-feed consumers to the announced generation. Removing a host waits for its mirror writes, ends the native client, removes the record and emits the sessions invalidation through main.
+- **Peer operations and watches.** Revocation and limits changes publish per-instance events for main to stop hosted work or recheck bot homes. The window's reply comes from the core. Watch membership is published as it changes, before a scan can block. Main releases watches on window close and replays only live watches on a core restart.
+- **Coverage.** The direct Settings IPC, repeated Connect with an open tab, loopback transport, host stop and core-restart cases live in `src/main/remote/devices.test.ts`, `transport.test.ts` and the Rust remote tests.
+
 ### Stage 2 B3-46 · Benchmark, model research and machine diagnostics (#432)
 
 The five benchmark and model-setup page calls now enter the Rust runner that holds the caller’s reservation. A window close or paired-host disconnect can cancel a run while it waits for launch facts. The benchmark uses the existing supervisor for its process tree, deadline and combined output cap. Model research runs stock omp with its existing tool filter and reports the start time and latest tool activity. The paired-host TypeScript clients translate a trusted pre-start refusal into the host quota marker.
