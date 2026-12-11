@@ -16,7 +16,9 @@
  *   box, as the panel's Merge does) act from the rail in one click; every other part opens the panel on the bot's Home.
  * - A project session (B2): `branch ↑N | ◌ N/M current todo | +A −D | ✓ N/M | ● :port | Agents N`, each part opening
  *   the panel's view that holds it (Work, Changes, Checks, Preview) or the sidebar's agents.
- * - A phone (C1): one summary line over a full 1 px hairline, its facts parted by middle dots and never left blank (a
+ * - A phone (C1), and any rail narrower than `COMPACT_RAIL_PX` (#415: a desktop window made narrow, a narrow split
+ *   pane, whose split parts read as a cramped row of marks and whose board hung over the transcript): one summary line
+ *   over a full 1 px hairline, its facts parted by middle dots and never left blank (a
  *   bot's `● Needs you N · item · Workers N`, else `◌ Workers N · the item or title of the newest one at work ·
  *   Items M`; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), ending in a
  *   chevron. The whole line is one way in (#121, the owner's phone: the chevron used to open the board as a second
@@ -25,8 +27,8 @@
  *   size. While it names the workers, the transcript draws no line per child at work (#72: `railSaysWorkers`, as
  *   beside the open panel).
  *
- * Parts are type alone, parted by vertical hairlines: no pill, no fill, only the `--sc-*` state dots and marks. Off a
- * phone the rail's last part is the work board's disclosure (`WorkBoardHost`), which opens the board above the
+ * Parts are type alone, parted by vertical hairlines: no pill, no fill, only the `--sc-*` state dots and marks. A rail
+ * that is not compact ends in the work board's disclosure (`WorkBoardHost`), which opens the board above the
  * composer. The
  * rail marks its pane (`data-work-rail`) so the dock's twins of what it says (the todo card's peek, the island) step
  * aside without a `:has()` on the pane.
@@ -47,6 +49,7 @@ import {
 	lazy,
 	type MouseEvent,
 	type ReactNode,
+	type RefObject,
 	Suspense,
 	useEffect,
 	useLayoutEffect,
@@ -115,7 +118,7 @@ function openPanel(tab: InspectorTab): void {
 	useUiStore.getState().setPanelTab(tab);
 }
 
-/** One part of the rail: a button on the desktop, a plain span inside the phone's one summary button. */
+/** One part of the rail: a button among the desktop parts, a plain span inside the summary line's one button. */
 function Part({
 	children,
 	name,
@@ -123,7 +126,7 @@ function Part({
 	act,
 	label,
 	onClick,
-	phone,
+	line,
 }: {
 	children: ReactNode;
 	name: string;
@@ -132,10 +135,11 @@ function Part({
 	act?: boolean;
 	label?: string;
 	onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
-	phone: boolean;
+	/** A fact of the summary line, never a button of its own. */
+	line?: boolean;
 }) {
 	const className = cx("omp-work-rail-part", flex && "omp-work-rail-part--flex", act && "omp-work-rail-part--act");
-	if (phone || !onClick)
+	if (line || !onClick)
 		return (
 			<span className={className} data-rail-part={name}>
 				{children}
@@ -167,11 +171,11 @@ const dot = (
 const SWIPE_UP_PX = 24;
 
 /**
- * A phone's rail: the one line, and the one sheet it opens (#121). The line ends in the chevron that says it opens
+ * The compact rail: the one line, and the one sheet it opens (#121). The line ends in the chevron that says it opens
  * (tinted while something waits on the person, a run's rocket before it); the board's own words are read aloud beside
  * it. A tap or a swipe up opens the sheet, and so does "show the run" (`revealWorkBoard`), on the run's zone.
  */
-function PhoneLine({ children, bot }: { children: ReactNode; bot: Bot | undefined }) {
+function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefined }) {
 	const t = useT();
 	const status = useBoardStatus();
 	const reveal = useBoardReveal();
@@ -241,44 +245,78 @@ function PhoneLine({ children, bot }: { children: ReactNode; bot: Bot | undefine
 }
 
 /**
- * The rail's frame: the line and its pane mark; at its end the board's disclosure, or on a phone nothing of its own
- * (the whole line opens the one sheet that holds the board too).
+ * Under this width the rail is the one summary line and its sheet, as on a phone (#415): a desktop window made
+ * narrow, or a narrow split pane, read the split parts as a cramped row of marks whose board hung over the transcript.
+ */
+export const COMPACT_RAIL_PX = 600;
+
+/** Whether the rail is narrower than `COMPACT_RAIL_PX`, read before the first paint and again on every resize. */
+function useNarrowRail(root: RefObject<HTMLElement | null>): boolean {
+	const [narrow, setNarrow] = useState(false);
+	useLayoutEffect(() => {
+		const element = root.current;
+		if (!element) return;
+		// A width of 0 is no layout yet (a hidden pane, a test document): the rail keeps its parts.
+		const read = (width: number) => setNarrow(width > 0 && width < COMPACT_RAIL_PX);
+		read(element.getBoundingClientRect().width);
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(entries => {
+			const width = entries[0]?.contentRect.width;
+			if (width !== undefined) read(width);
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [root]);
+	return narrow;
+}
+
+/**
+ * The rail's frame: the line and its pane mark. A phone, or a rail narrower than `COMPACT_RAIL_PX`, draws the one
+ * summary line (`line`) whose tap opens the one sheet that holds the board too; a wider one draws the parts (`parts`)
+ * and at their end the board's disclosure.
  */
 function RailFrame({
-	children,
+	line,
+	parts,
 	phone,
 	bot,
 	workersOf,
 }: {
-	children: ReactNode;
+	/** The summary line's facts, parted by middle dots. */
+	line: ReactNode;
+	/** The desktop parts, each its own button. */
+	parts: ReactNode;
 	phone: boolean;
 	bot: Bot | undefined;
-	/** The tab whose workers the phone's line names, while it names any: the transcript's lines step aside. */
+	/** The tab whose workers the summary line names, while it names any: the transcript's lines step aside. */
 	workersOf?: string | null;
 }) {
 	const t = useT();
 	const root = useRef<HTMLDivElement>(null);
+	const narrow = useNarrowRail(root);
+	const compact = phone || narrow;
 	useLayoutEffect(() => {
 		const pane = root.current?.closest(".omp-session-pane");
 		if (!pane) return;
 		pane.setAttribute("data-work-rail", "");
 		return () => pane.removeAttribute("data-work-rail");
 	}, []);
-	useLayoutEffect(() => (phone && workersOf ? railSaysWorkers(workersOf) : undefined), [phone, workersOf]);
+	useLayoutEffect(() => (compact && workersOf ? railSaysWorkers(workersOf) : undefined), [compact, workersOf]);
 	return (
 		<div
 			aria-label={t("workRail.label")}
 			className="omp-work-rail"
+			data-compact={compact || undefined}
 			data-phone={phone || undefined}
 			data-work-rail-line=""
 			ref={root}
 			role="group"
 		>
-			{phone ? (
-				<PhoneLine bot={bot}>{children}</PhoneLine>
+			{compact ? (
+				<SummaryLine bot={bot}>{line}</SummaryLine>
 			) : (
 				<>
-					{children}
+					{parts}
 					<span className="omp-work-rail-end">
 						<WorkBoardHost />
 					</span>
@@ -304,7 +342,7 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 		const working = open.filter(item => item.status === "working").length;
 		return botRailModel({ open, needs, workers: bot.workers ?? [], routines, working });
 	}, [items, bot.workers, routines]);
-	// The workers the rail names: the merges it asks for and, on a phone, the one at work.
+	// The workers the rail names: the merges it asks for and, on the summary line, the one at work.
 	const named = useMemo(() => (model.lead ? [...model.mergeable, model.lead] : model.mergeable), [model]);
 	const itemTitle = useWorkerItemTitles(bot, named);
 	const first = model.needs[0];
@@ -322,116 +360,115 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 			mode: "append",
 		});
 	};
-	if (phone) {
-		const leadTitle = model.lead ? itemTitle(model.lead) || model.lead.title : "";
-		const asks = model.needs.length > 0;
-		return (
-			<RailFrame bot={bot} phone workersOf={model.workers > 0 ? tabId : null}>
-				{asks && (
-					<Part flex name="needs" phone>
-						<StatusDot decorative tone="attention" />
-						<b>{t("workRail.needs", { count: model.needs.length })}</b>
-						{dot}
-						{first && <span className="omp-work-rail-quiet">{first.title}</span>}
-					</Part>
-				)}
-				{model.workers > 0 && (
-					<Part flex={!asks && !!leadTitle} name="workers" phone>
-						{model.running > 0 ? <WorkingArc state="turn" /> : null}
-						{asks ? (
-							<span>{t("workRail.workers", { count: model.workers })}</span>
-						) : (
-							<b>{t("workRail.workers", { count: model.workers })}</b>
-						)}
-						{!asks && leadTitle && (
-							<>
-								{dot}
-								<span className="omp-work-rail-quiet">{leadTitle}</span>
-							</>
-						)}
-					</Part>
-				)}
-				{!asks && !model.lead && model.mergeable.length > 0 && (
-					<Part name="merge-ready" phone>
-						<span>{t("workRail.mergeReady", { count: model.mergeable.length })}</span>
-					</Part>
-				)}
-				{!asks && model.items > 0 && (
-					<Part name="items" phone>
-						<span>{t("workRail.items", { count: model.items })}</span>
-					</Part>
-				)}
-				{!asks && model.workers === 0 && model.routines > 0 && (
-					<Part name="routines" phone>
-						<span>{t("workRail.routines", { count: model.routines })}</span>
-					</Part>
-				)}
-			</RailFrame>
-		);
-	}
-	return (
-		<RailFrame bot={bot} phone={false}>
-			{first && (
-				<>
-					<Part flex label={t("workRail.openPanel")} name="needs" onClick={home} phone={false}>
-						<StatusDot decorative tone="attention" />
-						<b>{t("workRail.needs", { count: model.needs.length })}</b>
-						<span className="omp-work-rail-quiet">{first.title}</span>
-					</Part>
-					<Part act name="reply" onClick={reply} phone={false}>
-						{t("workRail.reply")}
-					</Part>
-				</>
-			)}
-			{model.running > 0 && (
-				<Part
-					flex={!first}
-					label={t("workRail.running", { count: model.running })}
-					name="running"
-					onClick={home}
-					phone={false}
-				>
-					<WorkingArc state="turn" />
-					<span>{model.running}</span>
+	const leadTitle = model.lead ? itemTitle(model.lead) || model.lead.title : "";
+	const asks = model.needs.length > 0;
+	const line = (
+		<>
+			{asks && (
+				<Part flex name="needs" line>
+					<StatusDot decorative tone="attention" />
+					<b>{t("workRail.needs", { count: model.needs.length })}</b>
+					{dot}
+					{first && <span className="omp-work-rail-quiet">{first.title}</span>}
 				</Part>
 			)}
-			{model.mergeable.length > 0 && (
+			{model.workers > 0 && (
+				<Part flex={!asks && !!leadTitle} name="workers" line>
+					{model.running > 0 ? <WorkingArc state="turn" /> : null}
+					{asks ? (
+						<span>{t("workRail.workers", { count: model.workers })}</span>
+					) : (
+						<b>{t("workRail.workers", { count: model.workers })}</b>
+					)}
+					{!asks && leadTitle && (
+						<>
+							{dot}
+							<span className="omp-work-rail-quiet">{leadTitle}</span>
+						</>
+					)}
+				</Part>
+			)}
+			{!asks && !model.lead && model.mergeable.length > 0 && (
+				<Part name="merge-ready" line>
+					<span>{t("workRail.mergeReady", { count: model.mergeable.length })}</span>
+				</Part>
+			)}
+			{!asks && model.items > 0 && (
+				<Part name="items" line>
+					<span>{t("workRail.items", { count: model.items })}</span>
+				</Part>
+			)}
+			{!asks && model.workers === 0 && model.routines > 0 && (
+				<Part name="routines" line>
+					<span>{t("workRail.routines", { count: model.routines })}</span>
+				</Part>
+			)}
+		</>
+	);
+	return (
+		<RailFrame
+			bot={bot}
+			line={line}
+			parts={
 				<>
-					<Part
-						label={t("workRail.mergeReady", { count: model.mergeable.length })}
-						name="merge-ready"
-						onClick={home}
-						phone={false}
-					>
-						<GitMerge aria-hidden className="omp-work-rail-icon text-(--sc-success)" />
-						<span>{model.mergeable.length}</span>
-					</Part>
-					{tabId && (
-						<Part act name="merge" onClick={merge} phone={false}>
-							{t("workRail.merge")}
+					{first && (
+						<>
+							<Part flex label={t("workRail.openPanel")} name="needs" onClick={home}>
+								<StatusDot decorative tone="attention" />
+								<b>{t("workRail.needs", { count: model.needs.length })}</b>
+								<span className="omp-work-rail-quiet">{first.title}</span>
+							</Part>
+							<Part act name="reply" onClick={reply}>
+								{t("workRail.reply")}
+							</Part>
+						</>
+					)}
+					{model.running > 0 && (
+						<Part
+							flex={!first}
+							label={t("workRail.running", { count: model.running })}
+							name="running"
+							onClick={home}
+						>
+							<WorkingArc state="turn" />
+							<span>{model.running}</span>
 						</Part>
 					)}
+					{model.mergeable.length > 0 && (
+						<>
+							<Part
+								label={t("workRail.mergeReady", { count: model.mergeable.length })}
+								name="merge-ready"
+								onClick={home}
+							>
+								<GitMerge aria-hidden className="omp-work-rail-icon text-(--sc-success)" />
+								<span>{model.mergeable.length}</span>
+							</Part>
+							{tabId && (
+								<Part act name="merge" onClick={merge}>
+									{t("workRail.merge")}
+								</Part>
+							)}
+						</>
+					)}
+					{model.items > 0 && (
+						<Part label={t("workRail.items", { count: model.items })} name="items" onClick={home}>
+							<ListTodo aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+							<span>{model.items}</span>
+						</Part>
+					)}
+					{model.routines > 0 && (
+						<Part label={t("workRail.routines", { count: model.routines })} name="routines" onClick={home}>
+							<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+							<span>{model.routines}</span>
+						</Part>
+					)}
+					<span aria-hidden className="omp-work-rail-fill" />
 				</>
-			)}
-			{model.items > 0 && (
-				<Part label={t("workRail.items", { count: model.items })} name="items" onClick={home} phone={false}>
-					<ListTodo aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-					<span>{model.items}</span>
-				</Part>
-			)}
-			{model.routines > 0 && (
-				<Part
-					label={t("workRail.routines", { count: model.routines })}
-					name="routines"
-					onClick={home}
-					phone={false}
-				>
-					<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-					<span>{model.routines}</span>
-				</Part>
-			)}
-			<span aria-hidden className="omp-work-rail-fill" />
-		</RailFrame>
+			}
+			phone={phone}
+			workersOf={model.workers > 0 ? tabId : null}
+		/>
 	);
 }
 
@@ -482,116 +519,135 @@ function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null })
 		phone,
 	});
 	if (!active) return null;
-	if (phone) {
-		return (
-			<RailFrame bot={undefined} phone workersOf={children > 0 ? tabId : null}>
-				{branch && (
-					<Part flex name="branch" phone>
-						<GitBranch aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-						<span className="omp-work-rail-branch font-mono">{branch}</span>
-						{ahead > 0 && <span className="omp-work-rail-faint font-mono">↑{ahead}</span>}
-					</Part>
-				)}
-				{todo && (
-					<Part name="todos" phone>
-						{todo.active ? <WorkingArc state="turn" /> : null}
-						<b>{t("workRail.todos", { done: todo.done, total: todo.total })}</b>
-					</Part>
-				)}
-				{diff.files > 0 && (
-					<Part name="diff" phone>
-						{diffText}
-					</Part>
-				)}
-				{agents > 0 && (
-					<Part name="agents" phone>
-						<span>{t("workRail.agents", { count: agents })}</span>
-					</Part>
-				)}
-			</RailFrame>
-		);
-	}
-	return (
-		<RailFrame bot={undefined} phone={false}>
+	// The summary line names the todos, the changes and the agents. Off a phone a running or failed check or a port alone
+	// raises the rail (`sessionRailActive`): with none of those three to say, the line says them, never nothing.
+	const nothingElse = !phone && !todo && diff.files === 0 && agents === 0;
+	const line = (
+		<>
 			{branch && (
-				<Part
-					label={[branch, ahead > 0 ? t("workRail.ahead", { count: ahead }) : ""].filter(Boolean).join(" · ")}
-					name="branch"
-					onClick={() => openPanel("work")}
-					phone={false}
-				>
+				<Part flex name="branch" line>
 					<GitBranch aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
 					<span className="omp-work-rail-branch font-mono">{branch}</span>
 					{ahead > 0 && <span className="omp-work-rail-faint font-mono">↑{ahead}</span>}
 				</Part>
 			)}
 			{todo && (
-				<Part
-					flex
-					label={`${t("workRail.todos", { done: todo.done, total: todo.total })}${todo.active ? ` · ${todo.active}` : ""}`}
-					name="todos"
-					onClick={() => openPanel("work")}
-					phone={false}
-				>
-					{todo.active ? (
-						<WorkingArc state="turn" />
-					) : (
-						<Check aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-					)}
-					<b className="font-mono">
-						{todo.done}/{todo.total}
-					</b>
-					{(todo.active ?? todo.next) && <span className="omp-work-rail-quiet">{todo.active ?? todo.next}</span>}
+				<Part name="todos" line>
+					{todo.active ? <WorkingArc state="turn" /> : null}
+					<b>{t("workRail.todos", { done: todo.done, total: todo.total })}</b>
 				</Part>
 			)}
 			{diff.files > 0 && (
-				<Part
-					label={t("workRail.changes", { files: diff.files, added: diff.added, removed: diff.removed })}
-					name="diff"
-					onClick={() => openPanel("diff")}
-					phone={false}
-				>
-					<FileDiff aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+				<Part name="diff" line>
 					{diffText}
 				</Part>
 			)}
-			{checks.length > 0 && (
-				<Part
-					label={t("workRail.checks", { passed, total: checks.length })}
-					name="checks"
-					onClick={() => openPanel("checks")}
-					phone={false}
-				>
-					<ChecksMark failed={checksFailed} running={checksRunning} />
-					<span className="font-mono">
-						{passed}/{checks.length}
-					</span>
+			{agents > 0 && (
+				<Part name="agents" line>
+					<span>{t("workRail.agents", { count: agents })}</span>
 				</Part>
 			)}
-			{port && (
-				<Part
-					label={t("workRail.port", { port: new URL(port.url).port })}
-					name="port"
-					onClick={() => useUiStore.getState().openPreview(port.url)}
-					phone={false}
-				>
+			{nothingElse && (checksFailed || checksRunning) && (
+				<Part name="checks" line>
+					<ChecksMark failed={checksFailed} running={checksRunning} />
+					<span>{t("workRail.checks", { passed, total: checks.length })}</span>
+				</Part>
+			)}
+			{nothingElse && port && (
+				<Part name="port" line>
 					<StatusDot decorative tone="success" />
 					<span className="font-mono">:{new URL(port.url).port}</span>
 				</Part>
 			)}
-			{agents > 0 && tabId && (
-				<Part
-					label={t("workRail.agents", { count: agents })}
-					name="agents"
-					onClick={() => revealSidebarSubagents(tabId)}
-					phone={false}
-				>
-					<BotIcon aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-					<span className="font-mono">{agents}</span>
-				</Part>
-			)}
-			{!todo && <span aria-hidden className="omp-work-rail-fill" />}
-		</RailFrame>
+		</>
+	);
+	return (
+		<RailFrame
+			bot={undefined}
+			line={line}
+			parts={
+				<>
+					{branch && (
+						<Part
+							label={[branch, ahead > 0 ? t("workRail.ahead", { count: ahead }) : ""]
+								.filter(Boolean)
+								.join(" · ")}
+							name="branch"
+							onClick={() => openPanel("work")}
+						>
+							<GitBranch aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+							<span className="omp-work-rail-branch font-mono">{branch}</span>
+							{ahead > 0 && <span className="omp-work-rail-faint font-mono">↑{ahead}</span>}
+						</Part>
+					)}
+					{todo && (
+						<Part
+							flex
+							label={`${t("workRail.todos", { done: todo.done, total: todo.total })}${todo.active ? ` · ${todo.active}` : ""}`}
+							name="todos"
+							onClick={() => openPanel("work")}
+						>
+							{todo.active ? (
+								<WorkingArc state="turn" />
+							) : (
+								<Check aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+							)}
+							<b className="font-mono">
+								{todo.done}/{todo.total}
+							</b>
+							{(todo.active ?? todo.next) && (
+								<span className="omp-work-rail-quiet">{todo.active ?? todo.next}</span>
+							)}
+						</Part>
+					)}
+					{diff.files > 0 && (
+						<Part
+							label={t("workRail.changes", { files: diff.files, added: diff.added, removed: diff.removed })}
+							name="diff"
+							onClick={() => openPanel("diff")}
+						>
+							<FileDiff aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+							{diffText}
+						</Part>
+					)}
+					{checks.length > 0 && (
+						<Part
+							label={t("workRail.checks", { passed, total: checks.length })}
+							name="checks"
+							onClick={() => openPanel("checks")}
+						>
+							<ChecksMark failed={checksFailed} running={checksRunning} />
+							<span className="font-mono">
+								{passed}/{checks.length}
+							</span>
+						</Part>
+					)}
+					{port && (
+						<Part
+							label={t("workRail.port", { port: new URL(port.url).port })}
+							name="port"
+							onClick={() => useUiStore.getState().openPreview(port.url)}
+						>
+							<StatusDot decorative tone="success" />
+							<span className="font-mono">:{new URL(port.url).port}</span>
+						</Part>
+					)}
+					{agents > 0 && tabId && (
+						<Part
+							label={t("workRail.agents", { count: agents })}
+							name="agents"
+							onClick={() => revealSidebarSubagents(tabId)}
+						>
+							<BotIcon aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+							<span className="font-mono">{agents}</span>
+						</Part>
+					)}
+					{!todo && <span aria-hidden className="omp-work-rail-fill" />}
+				</>
+			}
+			phone={phone}
+			workersOf={children > 0 ? tabId : null}
+		/>
 	);
 }
 

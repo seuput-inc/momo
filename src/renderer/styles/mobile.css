@@ -228,16 +228,17 @@ html[data-shell] [data-sheet-placement="full"] > [data-sheet-panel] {
 	height: 100%;
 }
 
-html[data-shell] [data-sheet-placement="bottom"] > [data-sheet-panel] {
+[data-sheet-placement="bottom"] > [data-sheet-panel] {
 	/* A column of its own, so the surface shrinks to this cap and its body scrolls: the surface's inherited
 	   `max-height` is this percentage against the panel's own auto height, which is no cap at all, and a sheet taller
-	   than the screen then ran off its bottom edge with nothing to scroll (the work sheet at 393 x 659, #121). */
+	   than the screen then ran off its bottom edge with nothing to scroll (the work sheet at 393 x 659, #121). Every
+	   window, not only the web shell's: a narrow desktop window opens the same work sheet (#415). */
 	display: flex;
 	flex-direction: column;
 	max-height: calc(100% - var(--safe-t) - 1rem);
 }
 
-html[data-shell] [data-sheet-placement="bottom"] > [data-sheet-panel] > .omp-sheet-surface {
+[data-sheet-placement="bottom"] > [data-sheet-panel] > .omp-sheet-surface {
 	min-height: 0;
 }
 
