@@ -495,9 +495,20 @@ pub fn update(
     };
     write_key(&mut state.store, key, next.clone())?;
     prefs.changed(state);
-    let (file, key) = (file.to_string(), key.to_string());
-    post(move || tell_changed(&file, &key));
+    notify_change(file, key);
     Ok(Some(next))
+}
+
+/// Drop every main-side cached answer touched by a native write.
+fn notify_change(file: &str, key: &str) {
+    let (file, key) = (file.to_owned(), key.to_owned());
+    post(move || tell_changed(&file, &key));
+}
+
+pub fn delete_and_notify(file: &str, key: &str) -> Result<(), Fault> {
+    delete(file, key)?;
+    notify_change(file, key);
+    Ok(())
 }
 
 /// The whole store, without conf's bookkeeping.
