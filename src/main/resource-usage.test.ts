@@ -1,11 +1,15 @@
 /**
- * The Resources popover's main side: a memory read names each live session with its tab's title and the workspaces
+ * The Resources popover: a memory read names each live session with its tab's title and the workspaces
  * this computer knows; a disk measurement runs once at a time, the kept one is read from disk once, and a failed one
  * says why while the kept answer stays.
  */
 import { describe, expect, it, vi } from "vitest";
 import type { ResourceUsage, SpaceSnapshot } from "../shared/ipc-types";
 import { machineResources } from "../shared/machine-resources";
+import { hub } from "./core/hub";
+import { CorePort } from "./core/ports";
+import { core } from "./core/process";
+import { IPC_POLICY } from "./web/ipc-policy";
 import { MachineResourcesSchema } from "./remote/app-protocol";
 import { ResourceUsageService, readResources } from "./resource-usage";
 
@@ -101,7 +105,7 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 			{ tag: "a".repeat(32), cwd: "/r/src", ompPid: 41 },
 			{ tag: "b".repeat(32), cwd: "/elsewhere" },
 		],
-		tabs: () => [{ tabId: "t1", pid: 41, label: "Fix the test" }],
+		hostedTabs: () => [{ tabId: "h1", pid: 41, label: "Fix the test (for host)" }],
 		projects: () => ["/projects/plain"],
 		spaceTargets: targets,
 		appPid: () => 7,
@@ -217,8 +221,51 @@ describe("readResources", () => {
 	});
 });
 
+it("uses the pool for session rows and gives back only a quiet local tab", async () => {
+	const id = hub().nextId();
+	const read = vi.fn(() => [{ ompPid: 41 }, { ompPid: 42 }, {}]);
+	const port = new CorePort({ read });
+	const sleep = vi.fn(() => true);
+	await core().call("ipc.start", { policy: IPC_POLICY });
+	await core().call("procs.resourcesIpcPort", { port: port.id });
+	hub().open(id, "pool", {}, {
+		item: () => {},
+		lost: () => {},
+		ask: (method, item) => {
+			if (method === "sleep") return sleep();
+			if (method === "facts") {
+				return Object.fromEntries((item.tabs as string[]).map(tab =>
+					[tab, { sleep: true, processAlive: true, ...(tab === "shown" && { pid: 41 }) }]));
+			}
+			throw new Error(`Unexpected pool request ${method}`);
+		},
+	});
+	try {
+		const direct = { kind: "direct_api", provider: "anthropic" };
+		hub().call(id, "seed", { tabs: [
+			{ win: 1, tab: "shown", status: "ready", sessionFile: "/shown", full: [1] },
+			{ win: 1, tab: "idle", status: "ready", sessionFile: "/idle", backend: direct },
+			{ win: 1, tab: "remote", status: "ready", sessionFile: "/remote", device: "peer" },
+		] });
+		const invoke = async (channel: string, ...args: unknown[]) => (await core().call<{value: unknown}>("ipc.call", {
+			caller: { key: "w1", window: 1 }, dir: "invoke", channel, args,
+		})).result.value;
+		expect(await invoke("resources:read")).toEqual([{ ompPid: 41, tabId: "shown", quiet: false }, { ompPid: 42 }, {}]);
+		for (const tab of ["remote", "missing", "shown", null]) {
+			expect(await invoke("resources:give-back", tab)).toBe("busy");
+		}
+		expect(sleep).not.toHaveBeenCalled();
+		expect(await invoke("resources:give-back", "idle")).toBe("released");
+		expect(sleep).toHaveBeenCalledOnce();
+		expect(read).toHaveBeenCalledOnce();
+	} finally {
+		hub().close(id);
+		port.close();
+	}
+});
+
 describe("ResourceUsageService", () => {
-	it("names live sessions by their tab and passes the known workspaces and the app's pid", async () => {
+	it("passes hosted labels, live tags, workspaces and the app's pid to the pool", async () => {
 		const call = vi.fn(async (method: string) => (method === "disk.spaceSnapshot" ? snapshot(["/r", "/r-wt"]) : {}));
 		const { usage } = service(call);
 		await usage.space(false);
@@ -226,8 +273,9 @@ describe("ResourceUsageService", () => {
 		const [method, params] = call.mock.calls.at(-1) as unknown as [string, Record<string, unknown>];
 		expect(method).toBe("procs.workspaceFootprints");
 		expect(params.appPid).toBe(7);
+		expect(params.tabs).toEqual([{ tabId: "h1", pid: 41, label: "Fix the test (for host)" }]);
 		expect(params.sessions).toEqual([
-			{ tag: "a".repeat(32), cwd: "/r/src", ompPid: 41, tabId: "t1", label: "Fix the test" },
+			{ tag: "a".repeat(32), cwd: "/r/src", ompPid: 41 },
 			{ tag: "b".repeat(32), cwd: "/elsewhere" },
 		]);
 		expect((params.workspaces as Array<{ path: string }>).map(w => w.path)).toEqual([

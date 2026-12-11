@@ -4,9 +4,9 @@
  * workspace and chat holds in memory (`procs.workspaceFootprints`) and what each workspace takes on disk
  * (`disk.spaceScan`, kept in `<userData>/disk-care/space.json`). Actions reuse the existing host-owned removal, sleep and process controls.
  *
- * Memory: main names the live sessions (their tag, folder, omp and the tab's title) and the workspaces it knows
+ * Memory: main supplies live session tags, hosted tab labels and the workspaces it knows
  * (the last space measurement's worktrees and the sidebar's projects); the core attributes the processes in one scan
- * and keeps the short history. Disk: one measurement at a time; a call asking for one while one runs joins it, and
+ * against its local tabs and keeps the short history. Disk: one measurement at a time; a call asking for one while one runs joins it, and
  * the answer is always the kept measurement with whether one runs now, so the page polls instead of waiting.
  */
 
@@ -19,7 +19,6 @@ import type {
 	CleanupBlocker,
 	CleanupCandidate,
 	CleanupScan,
-	IpcAgentBackendId,
 	MachineResources,
 	RemovalIdentity,
 	RemovalWork,
@@ -115,21 +114,8 @@ export interface ResourceUsageDeps {
 	ompSessions(): string;
 	/** Each live session of this computer. */
 	sessions(): SessionFootprintsMeta[];
-	/** This computer's tabs with their omp's pid and title. */
-	tabs(): Array<{
-		tabId: string;
-		pid?: number;
-		label: string;
-		backend?: IpcAgentBackendId;
-		botChatId?: string;
-		cwd?: string;
-		sessionPath?: string;
-		alive?: boolean;
-		/** The lane its sidecar runs now: the core finds a provider CLI's running children by it. */
-		laneTab?: string;
-		/** It runs no turn now: only then does its row offer to give its agent back. */
-		quiet?: boolean;
-	}>;
+	/** Tabs this computer hosts for a paired device. The core reads its own local tabs. */
+	hostedTabs(): Array<{ tabId: string; pid?: number; label: string }>;
 	/** The sidebar's project folders. */
 	projects(): readonly string[];
 	/** The folders to measure. */
@@ -191,18 +177,6 @@ export class ResourceUsageService {
 		return this.#usageRead;
 	}
 	async #readUsage(): Promise<ResourceUsage | null> {
-		const tabs = this.#deps.tabs();
-		const sessions = this.#deps.sessions().map(session => {
-			const tab =
-				tabs.find(entry => session.ompPid !== undefined && entry.pid === session.ompPid) ??
-				tabs.find(entry => session.sessionPath && entry.sessionPath === session.sessionPath);
-			const botId = tab?.botChatId;
-			return {
-				...session,
-				...(tab && { tabId: tab.tabId, label: tab.label, backend: tab.backend }),
-				...(botId && { botId }),
-			};
-		});
 		const workspaces: Array<{ path: string; name?: string; repo?: string; repoName?: string }> = [];
 		// Worktree discovery runs git. Share it across windows and reuse it between adjacent CPU samples.
 		if (!this.#workspaceCatalog || Date.now() - this.#workspaceCatalog.at > 30_000)
@@ -223,35 +197,19 @@ export class ResourceUsageService {
 			if (!workspaces.some(w => w.path === folder)) workspaces.push({ path: folder });
 		}
 		try {
-			const usage = await this.#call<ResourceUsage>(
+			return await this.#call<ResourceUsage>(
 				"procs.workspaceFootprints",
 				{
-					sessions,
+					sessions: this.#deps.sessions(),
 					workspaces,
 					host: this.#deps.terminalHost?.(),
 					controlPort: this.#deps.controlPort?.(),
 					owned: this.#deps.ownedTags?.(),
-					tabs: tabs.map(({ tabId, cwd, sessionPath, label, pid, backend, botChatId, alive, laneTab }) => ({
-						tabId,
-						cwd,
-						sessionPath,
-						label,
-						pid,
-						backend,
-						botId: botChatId,
-						alive,
-						laneTab,
-					})),
+					tabs: this.#deps.hostedTabs(),
 					appPid: this.#deps.appPid(),
 				},
 				READ_TIMEOUT_MS,
 			);
-			// Whether each chat is quiet now, read beside the scan: a busy one (a turn using a core) never offers give back.
-			for (const session of usage.workspaces.flatMap(workspace => workspace.sessions)) {
-				const tab = session.tabId ? tabs.find(entry => entry.tabId === session.tabId) : undefined;
-				if (tab?.quiet) session.quiet = true;
-			}
-			return usage;
 		} catch {
 			return null;
 		}
