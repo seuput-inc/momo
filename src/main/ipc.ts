@@ -119,7 +119,7 @@ import {
 	type RpcSessionState,
 	type SidecarStatus,
 } from "../shared/rpc-types";
-import type { Schedule, SchedulesRequest } from "../shared/schedules";
+import type { Schedule } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY, withoutWorkspaceLastUsed } from "../shared/sidebar-prefs";
 import { inForeignProject, sameProjectPath } from "../shared/sidebar-projects";
@@ -3409,10 +3409,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		desktopBusy: () => deps.machine.desktopBusy(),
 		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
-	// Rust serves the schedules, bot journals and connector picker. Main still owns the opening service lane,
-	// item viewers, the active tab lookup, the package sheet and the sidebar's live projects.
+	// Rust serves the schedules, bot journals, package and connector pickers, waits for main's openings and reads the
+	// active tab from its pool (`crates/agentctl/src/routines/ipc.rs`). Main keeps what lives with its windows and pages
+	// (the item feed subscriptions) and the sidebar's live projects.
 	bindCorePort("routines.ipcPort", {
-		openingBotService: () => agentControl.control.ready(),
 		readItemsFeed: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const [source, raw] = call.args ?? [];
@@ -3430,35 +3430,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const id = caller.sender.id;
 			trackItemWindow(caller);
 			return desktopItemFeeds.read(id, device, notice => win.webContents.send(ITEMS_V2_CHANGED, notice), query);
-		},
-		openingScheduleCommand: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			return deps.machine.schedules(
-				call.args?.[0] as SchedulesRequest,
-				undefined,
-				!!caller.browserWindow,
-				caller.scheduleReservationId,
-			);
-		},
-		pickBotPackage: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const win = caller.browserWindow;
-			if (!win) throw new Error("Choose from this computer's package list.");
-			const label = (call.args?.[0] as { typeLabel?: unknown })?.typeLabel;
-			const picked = await dialog.showOpenDialog(win, {
-				properties: ["openFile"],
-				filters: [{ name: typeof label === "string" ? label : "JSON", extensions: ["json"] }],
-			});
-			const file = picked.filePaths[0];
-			if (picked.canceled || !file) return null;
-			return (await core().call<string>("fs.offerPickedBotPackage", { caller: `w${caller.sender.id}`, file }))
-				.result;
-		},
-		activeBotTab: (call: CoreIpcPortCall) => {
-			const { win } = callerFromPort(call);
-			const tab = win && sidecarPool.activeTabForWindow(win);
-			if (!tab) throw new Error("No session for the model catalog.");
-			return tab;
 		},
 		legacyItemsRead: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);

@@ -804,6 +804,18 @@ The factory asks the pool for the ordered account candidates. Main probes them l
 | Session targets and artwork | `sessions.targets` and `sessions.artwork` share the local Rust repository-image service across the page and the link. Page requests for a different machine go directly to that host. Both Node port callbacks were deleted. |
 | Tab backend changes | A fresh explicit selection goes through pool acquire. A switch on a live tab still joins the selection queue in main for history capture, settlement and rollback. |
 
+### Stage 2 B3-51 · `routines.ipcPort` cut to the window-bound feeds and the live project list (#440)
+
+`routines.ipcPort` had seven methods. Four move into the core; three stay with main because they belong to main's windows, pages and live project service.
+
+- **`openingScheduleCommand` deleted.** `schedules:command` for this computer no longer falls back to main's opening lane. `schedules::local_command` waits up to 35 s for main to open `<userData>/schedules.json` (`OPENED`, woken by every `schedules.open` once its journal is read; main reopens a refused open after 30 s), then applies the command on that engine. Past the wait it answers `routines_unavailable` "Scheduled runs are not available yet", main's own refusal before its service existed.
+- **`openingBotService` deleted.** `bots:command`, `bots:itemsChange` and `bots:itemsV2` wait up to 35 s for the agent control over `<userData>/items.json`, which main opens at launch and after a core restart, instead of asking for main's opening promise. The wait polls the open services every 50 ms (`agentctl/service`'s registry has no open signal; it is outside this unit).
+- **`pickBotPackage` deleted.** `pickPackage` (this computer's own window only, as before) opens the shell's single-file sheet with the JSON filter (`botConnectors.pickFile`, the connector import's sheet) and holds the file for that window (`fs::bot_package_pick::offer` under `w<window>`); only its id leaves. Difference: the sheet's filter is named "JSON", not the page's localized package label, because the shell's sheet takes none.
+- **`activeBotTab` deleted.** `createModels` reads the caller window's active tab from the core's pool (`pool::ipc_active_tab_for_window`, the same `activeTabForWindow` main asked the pool for). The core hands both to agentctl as `routines::ipc::BotsShell` (`crates/core/src/ipc/bot_connectors.rs` `ipc_bots_command`).
+- **Kept on the port, with the Node state each reads.** `readItemsFeed` and `legacyItemsRead` subscribe the exact desktop window (`ItemFeedViewers`, forgotten on `destroyed` and reload) or paired page (`WsRouter`, forgotten on disconnect) and set the legacy items audience from those subscriptions; they move with main's windows and the paired web router. `sidebarProjectsCommand` changes main's live `SidebarProjects` (session-derived layout, foreign profiles, the pushes to windows and paired devices) and checks a paired host's reply with `SidebarProjectsStateSchema`; it moves with that service.
+
+Tests: agentctl `routines::ipc::tests::a_schedule_command_waits_for_mains_opening_of_the_journal` (a command before the open waits and applies once it opens) and `a_bot_package_and_the_model_catalog_come_from_the_shell_and_the_pool` (the JSON sheet over the caller's window, the pick held only for that window, a cancelled sheet, no active tab refused), with the existing refusals for paired pages and delegated callers.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
