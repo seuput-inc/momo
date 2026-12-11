@@ -1,18 +1,65 @@
 //! Direct core IPC handlers for sessions and window-open channels
 //! (15 channels, H(c), routed `tauri-shell -> momo-core`).
 
-use serde_json::Value;
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use momo_base::repo_images;
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
+use crate::server::{Fault, Registry, Reply, Scope};
 
 static PORT: IpcPort = IpcPort::new(
     "sessions_unavailable",
     "Sessions IPC service is not connected",
 );
 
+/// Lookup in the window pool, installed by the core. None means the caller requires main's
+/// window resolution. A JSON null means the active tab has no cwd on this device.
+type PeerCwd = fn(IpcContext, String) -> Handled;
+static PEER_CWD: OnceLock<PeerCwd> = OnceLock::new();
+
+pub fn install_peer_cwd(read: PeerCwd) {
+    let _ = PEER_CWD.set(read);
+}
+
+async fn peer_scope(ctx: IpcContext, device: &str, scope: &str) -> Result<Value, Fault> {
+    let mut params = json!({"scope":scope});
+    if scope == "local" {
+        let reading = match PEER_CWD.get() {
+            Some(read) => read(ctx.clone(), device.to_owned()).await?,
+            None => None,
+        };
+        let cwd = match reading {
+            Some(cwd) => cwd,
+            None => PORT
+                .ask_value("peerCwd", ctx, vec![json!(device)])
+                .await?
+                .unwrap_or(Value::Null),
+        };
+        if cwd.is_string() {
+            params["cwd"] = cwd;
+        }
+    }
+    Ok(params)
+}
+
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("sessions.targets", |call| {
+        Box::pin(async move {
+            let rows = targets(call.params()?, None, call.scope).await?;
+            Reply::json(&rows)
+        })
+    });
+    registry.add("sessions.artwork", |call| {
+        Box::pin(async move {
+            let images = artwork(call.params()?, None, call.scope).await?;
+            Reply::json(&images)
+        })
+    });
     registry.add("sessions.ipcPort", |call| PORT.open_call(call));
 }
 
@@ -24,8 +71,18 @@ pub fn ipc_session_open_new_window(ctx: IpcContext, args: Vec<Value>) -> Handled
     PORT.ask_value("openNewWindow", ctx, args)
 }
 
-pub fn ipc_sessions_artwork(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("artwork", ctx, args)
+pub fn ipc_sessions_artwork(_: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let payload = args.into_iter().next().unwrap_or(Value::Null);
+        Ok(Some(
+            artwork(
+                serde_json::from_value(payload.clone()).map_err(Fault::invalid_params)?,
+                device(&payload),
+                Scope::detached(),
+            )
+            .await?,
+        ))
+    })
 }
 
 fn device(payload: &Value) -> Option<&str> {
@@ -60,7 +117,30 @@ pub fn ipc_sessions_links(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("list", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        // A versioned list and the global copy share the same publication with every window.
+        if payload["versioned"] != true
+            && payload["scope"] == "local"
+            && let Some(device) = device(payload)
+        {
+            let params = peer_scope(ctx, device, "local").await?;
+            let rows =
+                crate::remote::devices::host_call::request(device, "sessions.list", params, None)
+                    .await?;
+            let Value::Array(mut rows) = rows else {
+                return Err(Fault::new("port_error", "Expected a session list"));
+            };
+            for row in &mut rows {
+                let fields = row
+                    .as_object_mut()
+                    .ok_or_else(|| Fault::new("port_error", "Expected a session row"))?;
+                fields.insert("device".into(), json!(device));
+            }
+            return Ok(Some(Value::Array(rows)));
+        }
+        PORT.ask_value("list", ctx, args).await
+    })
 }
 
 pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -107,7 +187,33 @@ pub fn ipc_sessions_rename(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("search", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        let Some(device) = device(payload) else {
+            return PORT.ask_value("search", ctx, args).await;
+        };
+        let scope = if payload["scope"] == "local" {
+            "local"
+        } else {
+            "global"
+        };
+        let mut params = peer_scope(ctx, device, scope).await?;
+        params["query"] = json!(payload["query"].as_str().unwrap_or_default());
+        let hits =
+            crate::remote::devices::host_call::request(device, "sessions.search", params, None)
+                .await?;
+        // Older hosts return bare paths. Keep newer hosts' excerpts.
+        let hits = hits
+            .as_array()
+            .ok_or_else(|| Fault::new("port_error", "Expected session search results"))?
+            .iter()
+            .map(|hit| match hit.as_str() {
+                Some(path) => json!({"path": path}),
+                None => hit.clone(),
+            })
+            .collect();
+        Ok(Some(Value::Array(hits)))
+    })
 }
 
 pub fn ipc_sessions_stop(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -131,8 +237,145 @@ pub fn ipc_sessions_summaries(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("summaries", ctx, args)
 }
 
-pub fn ipc_sessions_targets(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("targets", ctx, args)
+pub fn ipc_sessions_targets(_: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let payload = args.into_iter().next().unwrap_or(Value::Null);
+        Ok(Some(
+            targets(
+                serde_json::from_value(payload.clone()).map_err(Fault::invalid_params)?,
+                device(&payload),
+                Scope::detached(),
+            )
+            .await?,
+        ))
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+struct Targets {
+    sessions: Vec<SessionFolder>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionFolder {
+    session_path: String,
+    cwd: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Artwork {
+    roots: Vec<String>,
+}
+
+// The page and the link use the same limits (shared/session-target.ts, session-targets.ts).
+fn valid_path(path: &str) -> bool {
+    path.encode_utf16().take(4097).count() <= 4096
+}
+
+fn absolute(path: &str) -> bool {
+    momo_base::fs::path::is_absolute(cfg!(windows), path)
+}
+
+async fn git_runner() -> Result<momo_base::run::Runner, Fault> {
+    momo_base::git::project::default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("port_error", "git is not installed or not on PATH"))
+}
+
+async fn artwork(input: Artwork, device: Option<&str>, scope: Scope) -> Result<Value, Fault> {
+    if input.roots.len() > 24 || input.roots.iter().any(|p| p.is_empty() || !valid_path(p)) {
+        return Err(Fault::new(
+            "invalid_params",
+            "Invalid session artwork roots",
+        ));
+    }
+    if let Some(device) = device {
+        return crate::remote::devices::host_call::request(
+            device,
+            "sessions.artwork",
+            json!(input),
+            None,
+        )
+        .await;
+    }
+    let mut result = Map::new();
+    let mut roots = Vec::new();
+    for root in input.roots {
+        result.insert(root.clone(), Value::Null);
+        if absolute(&root) {
+            roots.push(root);
+        }
+    }
+    if !roots.is_empty() {
+        let found = repo_images::shared()
+            .artwork(roots, git_runner().await?, scope)
+            .await?;
+        if let Value::Object(images) = json!(found) {
+            result.extend(images);
+        }
+    }
+    Ok(Value::Object(result))
+}
+
+async fn targets(input: Targets, device: Option<&str>, scope: Scope) -> Result<Value, Fault> {
+    if input.sessions.len() > 24
+        || input.sessions.iter().any(|s| {
+            s.session_path.is_empty() || !valid_path(&s.session_path) || !valid_path(&s.cwd)
+        })
+    {
+        return Err(Fault::new(
+            "invalid_params",
+            "Invalid session target folders",
+        ));
+    }
+    if let Some(device) = device {
+        return crate::remote::devices::host_call::request(
+            device,
+            "sessions.targets",
+            json!(input),
+            None,
+        )
+        .await;
+    }
+    let mut result = Map::new();
+    let mut queries = Vec::new();
+    for row in input.sessions {
+        result.insert(row.session_path.clone(), Value::Null);
+        if absolute(&row.cwd) {
+            let journal = (absolute(&row.session_path) && row.session_path.ends_with(".jsonl"))
+                .then_some(&row.session_path);
+            queries.push(
+                serde_json::from_value(
+                    json!({"key":row.session_path, "path":row.cwd, "session":journal}),
+                )
+                .map_err(Fault::internal)?,
+            );
+        }
+    }
+    if !queries.is_empty() {
+        let found = repo_images::shared()
+            .batch(queries, git_runner().await?, scope)
+            .await?;
+        if let Value::Object(rows) = json!(found) {
+            for (key, row) in rows.into_iter().filter(|(_, row)| !row.is_null()) {
+                let repo = &row["repository"];
+                let mut target =
+                    json!({"path":row["path"], "head":repo["head"], "repository":Value::Null});
+                if !repo.is_null() {
+                    target["repository"] = json!({"root":repo["root"], "name":row["project"]});
+                    if let Some(owner) = repo["owner"].as_str().filter(|s| !s.is_empty()) {
+                        target["repository"]["owner"] = json!(owner);
+                    }
+                }
+                if let Some(image) = row.get("image") {
+                    target["artwork"] = image.clone();
+                }
+                result.insert(key, target);
+            }
+        }
+    }
+    Ok(Value::Object(result))
 }
 
 #[cfg(test)]
@@ -158,6 +401,59 @@ mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn session_row_queries_return_empty_slots_and_admit_before_forwarding() {
+        let rows = json!({"sessions":[{"sessionPath":"tab:a","cwd":"relative"}]});
+        assert_eq!(
+            ipc_sessions_targets(ctx(), vec![rows.clone()])
+                .await
+                .unwrap(),
+            Some(json!({"tab:a":null}))
+        );
+        assert_eq!(
+            ipc_sessions_artwork(ctx(), vec![json!({"roots":["relative"]})])
+                .await
+                .unwrap(),
+            Some(json!({"relative":null}))
+        );
+        let mut remote = rows;
+        remote["device"] = json!("missing");
+        assert_eq!(
+            ipc_sessions_targets(ctx(), vec![remote])
+                .await
+                .unwrap_err()
+                .code,
+            "remote_unknown_device"
+        );
+        assert_eq!(
+            ipc_sessions_artwork(
+                ctx(),
+                vec![json!({"roots":vec!["x";25], "device":"missing"})]
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "invalid_params"
+        );
+        assert_eq!(
+            ipc_sessions_targets(
+                ctx(),
+                vec![json!({"sessions":[{"sessionPath":"","cwd":"x"}], "device":"missing"})]
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "invalid_params"
+        );
+        assert_eq!(
+            ipc_sessions_search(ctx(), vec![json!({"query":"text", "device":"missing"})])
+                .await
+                .unwrap_err()
+                .code,
+            "remote_unknown_device"
+        );
     }
 
     #[tokio::test]

@@ -767,6 +767,19 @@ The last two methods leave main's port, and `remote.ipcPort` is deleted on both 
 - **Not moved here.** A paired device's `host.desktop.get`/`host.desktop.update` is still answered on this computer by `LocalHostServices` through `MachineServices.desktop` and `desktopUpdate`. Those read main's updater wiring and its busy check (working tabs and running peers). They move with the host-side machine services, outside `momo-remote`.
 - **Tests.** `web::ipc::tests` checks the step's frame on Mobile web's port. `remote::ipc_tests::settings_commands_validate_their_own_input` keeps the refusals that come before any port. Vitest `devices.test.ts` removes a host through the core's `remote:remove-host` with no main port, then sees the mirror's `forget` as the last write for that host. The rig's polls call `RemoteDevices.pollTailnet`.
 
+### Stage 2 B3-49 · Pool launches, hosted run transitions and session reads (#437)
+
+The desktop New Tab path admits an explicit Claude Code, Codex, Antigravity or Direct API backend into the same reserved entry as stock omp. Chat and default-workspace tabs resolve the local chat folder before acquire. Reopening an ordinary file already held by a window returns its owner or attaches an eligible viewer directly. Unheld files, catalog references and bot chats still pass through the session, layout and lease checks in main.
+
+The factory asks the pool for the ordered account candidates. Main probes them lazily and supplies the selected account's isolated environment, gates and listeners before the existing `pool.openLane` starts the process. A missing saved CLI/API account or resume owner ends the search. Hosted sessions use the pool's run transitions, outcome and retry rules through `poolRules`. The hosted listener retains synchronous close and resume observations and the last run snapshot. Token deltas do not cross this boundary.
+
+| Page operation | Owner after B3-49 |
+| --- | --- |
+| Sidecar restart and status | The pool routes restarts for desktop and paired pages. A local lane supplies its accepted status, and a bound remote tab supplies its native status payload. Delegated callers, test overrides, mirrors without a native status and project picker effects can still use `sidecar.ipcPort`. |
+| Session list and search | The core queries a peer for scoped lists and search and converts older search replies. It reads the selected peer tab's cwd from the pool, with a mirror lookup during attach or for a delegated caller. Versioned and global lists keep their existing shared publication. Local search still needs the session index's generation. |
+| Session targets and artwork | `sessions.targets` and `sessions.artwork` share the local Rust repository-image service across the page and the link. Page requests for a different machine go directly to that host. Both Node port callbacks were deleted. |
+| Tab backend changes | A fresh explicit selection goes through pool acquire. A switch on a live tab still joins the selection queue in main for history capture, settlement and rollback. |
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
