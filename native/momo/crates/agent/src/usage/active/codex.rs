@@ -196,21 +196,6 @@ fn codex_home(target: &Target) -> Option<PathBuf> {
     codex_oauth::codex_home_dir(explicit)
 }
 
-fn outcome_from_ensure(outcome: CodexEnsureOutcome) -> Result<Tokens, Box<Outcome>> {
-    match outcome {
-        CodexEnsureOutcome::Ready(tokens) => Ok(tokens),
-        // An API-key login, or none: Codex has no plan windows to read for it.
-        CodexEnsureOutcome::Missing | CodexEnsureOutcome::Unknown => {
-            Err(Box::new(Outcome::Skipped))
-        }
-        CodexEnsureOutcome::RateLimited(retry_after_ms) => {
-            Err(Box::new(Outcome::rate_limited_for(retry_after_ms)))
-        }
-        CodexEnsureOutcome::Transient(code) => Err(Box::new(Outcome::failed(code))),
-        CodexEnsureOutcome::AuthExpired(code) => Err(Box::new(Outcome::signed_out(code))),
-    }
-}
-
 /// Core Codex usage read with injectable OAuth refresh and HTTP GET (used by production and tests).
 pub async fn read_with<Ensure, EnsureFut, Get, GetFut>(
     now_ms: impl Fn() -> u64,
@@ -235,7 +220,7 @@ where
         },
         |rejected| {
             let fut = ensure(rejected);
-            async move { outcome_from_ensure(fut.await) }
+            async move { fut.await.into_usage_credentials(false) }
         },
         get,
     )

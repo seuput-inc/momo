@@ -64,7 +64,10 @@ export function providerLabel(provider: { id: string; name: string }): string {
 
 /** A subscription sign-in can hold several accounts (stock lists them for OAuth providers). */
 export function listsAccounts(provider: ProviderInfo): boolean {
-	return provider.authenticated && provider.authKind === "oauth" && provider.loginAvailable;
+	return (
+		provider.authenticated &&
+		(provider.storedCredentials === true || (provider.authKind === "oauth" && provider.loginAvailable))
+	);
 }
 
 /** One connected provider of the Providers & accounts list. */

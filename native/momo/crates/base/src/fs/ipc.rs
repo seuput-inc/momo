@@ -69,12 +69,20 @@ pub fn ipc_reveal_copy(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("revealCopy", ctx, args)
 }
 
+/// `fs:media-stream`: main resolves the file in the tab's folder (`mediaStream`), the registry here (`media.rs`)
+/// turns the path into a page-owned `momo-media://` capability.
 pub fn ipc_media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("mediaStream", ctx, args)
+    let owner = super::media::owner(&ctx);
+    Box::pin(async move {
+        let answer = PORT.ask("mediaStream", ctx, args).await?;
+        Ok(Some(super::media::register(answer, owner)?))
+    })
 }
 
+/// `fs:media-release`: the registry forgets the page's URL at once; main is not asked.
 pub fn ipc_media_release(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("mediaRelease", ctx, args)
+    super::media::release(args.first(), super::media::owner(&ctx));
+    Box::pin(async { Ok(None) })
 }
 
 pub fn ipc_image_to_model(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -150,17 +158,51 @@ mod tests {
             Some(json!({"ok": true, "entries": [], "truncated": false}))
         );
 
-        let release = tokio::spawn(ipc_media_release(
+        // Main resolves the file; the page gets a capability, never the path, and only its owner releases it.
+        let stream = tokio::spawn(ipc_media_stream(
             ctx(Some(-2), Some("conn-fs")),
-            vec![json!("momo-media://token-1")],
+            vec![json!({"path": "clip.webm", "tabId": "t1"})],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "mediaRelease");
+        assert_eq!(parsed["data"]["method"], "mediaStream");
         assert_eq!(parsed["data"]["args"]["caller"]["window"], -2);
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-fs");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(release.await.unwrap().unwrap(), None);
+        let media = tempfile::NamedTempFile::new().unwrap();
+        let resolved =
+            json!({"ok": true, "abs": media.path(), "mime": "video/webm", "size": 0}).to_string();
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(&resolved),
+        );
+        let streamed = stream.await.unwrap().unwrap().unwrap();
+        assert!(streamed.get("abs").is_none());
+        let url = streamed["url"].clone();
+        assert!(
+            url.as_str()
+                .unwrap()
+                .starts_with(crate::fs::media::URL_PREFIX)
+        );
+        let opened = |url: &Value| {
+            let params = serde_json::from_value(json!({"url": url})).unwrap();
+            serde_json::to_value(crate::fs::media::open(&params)).unwrap()["status"].clone()
+        };
+        assert_eq!(opened(&url), 200);
+        assert_eq!(
+            ipc_media_release(ctx(Some(4), None), vec![url.clone()])
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(opened(&url), 200);
+        assert_eq!(
+            ipc_media_release(ctx(Some(-2), Some("conn-fs")), vec![url.clone()])
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(opened(&url), 404);
 
         let img = tokio::spawn(ipc_image_to_model(
             ctx(Some(4), None),

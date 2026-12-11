@@ -531,7 +531,7 @@ async fn bridge_connection(stream: BoxedIo) {
                 .collect();
             json!({ "messages": messages })
         } else if method == "sessions.transcript" {
-            json!({"leafId":"leaf","total":300,"turnStart":0,"messages":[]})
+            json!({"leafId":"leaf","total":300,"turnStart":0,"version":"fixture-300","messages":[]})
         } else if method == "composer.dequeue" {
             json!({"text":"with attachment","images":[{"type":"image","mimeType":"image/png","data":"YWJj"}]})
         } else {
@@ -858,16 +858,17 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
                 "MOMO_FAKE_LOG".into(),
                 json!(behaviour.log.to_string_lossy()),
             );
+            let mut session = serde_json::Map::new();
             if behaviour.mode == "item-tree" {
-                env.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
+                session.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
             }
             if let Some(file) = &behaviour.session_file {
                 env.insert("FAKE_SESSION_FILE".into(), json!(file));
             }
-            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own).
-            env.remove("MOMO_BRIDGE");
+            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own): the
+            // lane drops an inherited one (a session-owned variable).
             if let Some(address) = event.data["bridgeAddress"].as_str() {
-                env.insert("MOMO_BRIDGE".into(), json!(address));
+                session.insert("MOMO_BRIDGE".into(), json!(address));
             }
             let mut args = vec![
                 json!("sidecar::tests::fake_omp_stand_in"),
@@ -882,8 +883,9 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
             Some((
                 "sidecar.launched",
                 json!({ "tab": tab, "ask": ask, "hostTools": [{ "name": "terminal_read" }], "start": {
-                    "bin": exe.to_string_lossy(), "args": args, "env": env,
-                    "cwd": behaviour.dir.to_string_lossy(), "shell": false,
+                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "own": env,
+                    "session": session,
+                    "cwd": behaviour.dir.to_string_lossy(),
                 } }),
             ))
         }
@@ -1303,6 +1305,34 @@ async fn a_host_tool_frame_released_by_teardown_has_no_source_even_if_the_child_
     rig.call("agentControl.close", json!({"port":port}))
         .await
         .unwrap();
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn transcript_metadata_and_cache_hits_read_only_the_admitted_spawn() {
+    let mut rig = Rig::new("transcript-spawn", "ok+bridge").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let spawn = rig.spawn_id();
+    let cmd = json!({"type":"get_transcript_page","fromEnd":true,"limit":17,"imageRefs":true});
+    let cached = json!({"version":"fixture-300","keys":["17:refs"]});
+    let reply = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["result"], json!({"cacheKey":"17:refs"}));
+    let refused = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn + 1,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bridge_disconnected");
     finish(rig).await;
 }
 

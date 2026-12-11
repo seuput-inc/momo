@@ -225,7 +225,6 @@ async fn handle(op: &'static str, call: Call) -> Result<Reply, Fault> {
 }
 
 pub fn register(registry: &mut Registry) {
-    ipc::register(registry);
     service::register(registry);
     macro_rules! operations {
         ($($op:literal),+ $(,)?) => {

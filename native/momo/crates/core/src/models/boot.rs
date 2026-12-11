@@ -1,8 +1,8 @@
-//! One Bun catalog probe per omp install and version. Only the first call asks main for its launch
-//! environment: even a failed lookup is cached, and the installed stock catalog stays Bun's to read.
+//! One Bun catalog probe per omp install and version, including failed probes.
 
 use momo_base::relock::Relock;
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -16,59 +16,69 @@ use tokio::time::timeout;
 
 use crate::fs::error::uv_code;
 use crate::fs::order::{is_js_space, js_trim};
-use crate::ports::Port;
 use crate::run::{KILL_GRACE, Runner, terminate};
 use crate::server::{Answer, Call, Fault, Reply};
 
 const BUDGET: Duration = Duration::from_secs(15);
-type Lookup = Shared<BoxFuture<'static, Arc<str>>>;
+type Lookup = Shared<BoxFuture<'static, Result<Arc<str>, Arc<str>>>>;
 static CACHE: LazyLock<Mutex<HashMap<String, Lookup>>> = LazyLock::new(Default::default);
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Params {
     bin: String,
     version: String,
-    port: u64,
-    fallback: String,
+    bridge_dir: PathBuf,
+    env: BTreeMap<String, String>,
 }
 
-/// What main answers for the probe: the script, its folder and main's own variables (what it set since the core
-/// started, the package root); the core lays them over its spawn environment with omp's folders on `PATH`
-/// (`momo_base::run::omp_run_env`).
-#[derive(Deserialize)]
 struct Launch {
-    script: String,
-    cwd: String,
+    script: PathBuf,
+    #[cfg(windows)]
+    cwd: PathBuf,
     env: BTreeMap<String, String>,
 }
 
 pub(super) fn handle(call: Call) -> Answer {
     // Reserve the first caller's launch inputs in wire order, before either request's task runs.
     let pending = lookup(&call);
-    Box::pin(async move { Reply::json(&pending?.await.as_ref()) })
+    Box::pin(async move {
+        let (probe, first) = pending?;
+        match probe.await {
+            Ok(selector) => Reply::json(&serde_json::json!({"selector": selector.as_ref()})),
+            Err(warning) if first => {
+                Reply::json(&serde_json::json!({"selector": null, "warning": warning.as_ref()}))
+            }
+            Err(_) => Reply::json(&serde_json::json!({"selector": null})),
+        }
+    })
 }
 
-fn lookup(call: &Call) -> Result<Lookup, Fault> {
+fn lookup(call: &Call) -> Result<(Lookup, bool), Fault> {
     let p: Params = call.params()?;
     let mut cache = CACHE.relock();
     match cache.entry(format!("{}@{}", p.bin, p.version)) {
-        Entry::Occupied(entry) => Ok(entry.get().clone()),
+        Entry::Occupied(entry) => Ok((entry.get().clone(), false)),
         Entry::Vacant(entry) => {
-            let port = Port::open(&call.events, p.port, ())?;
             let pending = async move {
-                let result = match port.ask::<Launch, _>("launch", &()).await {
-                    Ok(mut launch) => {
-                        launch.env = crate::run::omp_run_env(&p.bin, &launch.env).await;
-                        probe(launch).await
-                    }
-                    Err(error) => Err(error.message),
-                };
-                result.unwrap_or_else(|detail| {
-                    port.tell("warn", &detail);
-                    Arc::from(p.fallback)
+                let bin = p.bin.clone();
+                let root = tokio::task::spawn_blocking(move || {
+                    crate::tools::setup::paths::omp_package_root(&bin)
                 })
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("cannot locate the omp package behind {}", p.bin))?;
+                let mut env = p.env;
+                env.insert("OMP_PACKAGE_ROOT".into(), root);
+                let launch = Launch {
+                    script: p.bridge_dir.join("boot-model.ts"),
+                    #[cfg(windows)]
+                    cwd: std::env::current_dir().map_err(|e| e.to_string())?,
+                    env: crate::run::omp_run_env(&p.bin, &env).await,
+                };
+                probe(launch).await.map_err(Arc::from)
             };
-            Ok(entry.insert(pending.boxed().shared()).clone())
+            Ok((entry.insert(pending.boxed().shared()).clone(), true))
         }
     }
 }
@@ -81,7 +91,6 @@ async fn probe(launch: Launch) -> Result<Arc<str>, String> {
     let mut command = Command::new(bun);
     command
         .arg(launch.script)
-        .current_dir(launch.cwd)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -247,7 +256,7 @@ mod tests {
         fs::write(tools.join("bun.exe"), "").unwrap();
         let mut launch = Launch {
             cwd: dir.to_str().unwrap().into(),
-            script: String::new(),
+            script: PathBuf::new(),
             env: BTreeMap::from([("PATH".into(), "missing;'tools; installed'".into())]),
         };
         assert_eq!(windows_bun(&launch), Some(tools.join("bun.com")));

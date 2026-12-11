@@ -154,7 +154,7 @@ impl UserMcp {
     pub fn for_session(spec: &SessionSpec) -> Self {
         match &spec.user_mcp {
             Some(source) if spec.hosted && !spec.disable_tools && !spec.ephemeral => {
-                Self::load(source, &spec.cwd, now_ms())
+                Self::load(source, &spec.cwd, crate::clock::wall_ms() as i64)
             }
             _ => Self::default(),
         }
@@ -253,10 +253,6 @@ impl UserMcp {
 /// [`UserMcp::fingerprint`] of what `spec`'s session gets now ([`UserMcp::for_session`]).
 pub fn session_fingerprint(spec: &SessionSpec) -> String {
     UserMcp::for_session(spec).fingerprint()
-}
-
-fn now_ms() -> i64 {
-    crate::clock::wall_ms() as i64
 }
 
 pub(crate) fn load_with_env(

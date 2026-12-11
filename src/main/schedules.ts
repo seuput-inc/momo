@@ -41,7 +41,7 @@ import {
 import { CoreError, core } from "./core/process";
 import type { CoreRunner } from "./local/git/exec";
 import { nativeBinPath } from "./native-bin";
-import { OMP_TELEMETRY_OFF, type OmpResolution, ompPathEnv } from "./omp-runtime";
+import type { OmpResolution } from "./omp-runtime";
 import type { RoutineHost } from "./routines/ports";
 import { launchSpec } from "./spawn";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
@@ -635,6 +635,7 @@ export function scheduleRunLauncher(options: {
 		model: string | null,
 	) => Pick<ResolvedAccountSelection, "accountId" | "backend" | "modelSpec" | "subProvider" | "effort" | "speed">;
 	omp: () => Promise<OmpResolution>;
+	/** An omp run's own variables (main's since the core started, the proxy's): the core lays them over its spawn environment. */
 	env: () => Promise<NodeJS.ProcessEnv>;
 	/** Extension flags every run gets in its folder (ai-memory's root while memory is on). */
 	extensionArgs?: (cwd: string) => Promise<string[]>;
@@ -689,14 +690,10 @@ export function scheduleRunLauncher(options: {
 			...(effort ? ["--thinking", effort] : []),
 			...(schedule.autoApprove ? ["--yolo"] : []),
 		];
+		// Only this run's own variables: the core lays them over its spawn environment, puts omp's and Bun's folders
+		// after its PATH and turns telemetry off (`momo_base::run::omp_run_env`, `schedules/launch.rs`).
 		const ompEnv: Record<string, string> = {};
-		for (const [name, value] of Object.entries({
-			...env,
-			PATH: ompPathEnv(bin, env.PATH ?? ""),
-			PI_NOTIFICATIONS: "off",
-			PI_NO_PTY: "1",
-			...OMP_TELEMETRY_OFF,
-		}))
+		for (const [name, value] of Object.entries({ ...env, PI_NOTIFICATIONS: "off", PI_NO_PTY: "1" }))
 			if (value !== undefined) ompEnv[name] = value;
 		return {
 			worktree,
@@ -708,6 +705,7 @@ export function scheduleRunLauncher(options: {
 				accountId: selection.accountId,
 				supervisor: nativeBinPath("momo-core"),
 				...launchSpec(bin, args),
+				omp: bin,
 				env: ompEnv,
 				header: `$ omp ${args.join(" ")}\n# ${cwd}\n\n`,
 			},

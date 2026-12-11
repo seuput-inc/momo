@@ -35,6 +35,8 @@ use serde_json::{Map, Value, json};
 use super::blobs::BlobStore;
 use super::deps::{BoxFuture, Connection, Outbox, Outgoing, Router};
 use super::file_edits::{self, FileEditReports, FileEdits};
+use super::now_ms;
+use crate::remotebytes::js::is_string;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply};
 
 pub const EVENT_BATCH_MS: u64 = 75;
@@ -114,10 +116,6 @@ impl<'de> Deserialize<'de> for Members {
 
 fn key_text(key: &str) -> String {
     serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_owned())
-}
-
-fn is_string(raw: &RawValue) -> bool {
-    raw.get().starts_with('"')
 }
 
 fn string_of(raw: &RawValue) -> Option<String> {
@@ -806,25 +804,11 @@ fn base64_bytes(data: &str) -> Option<Vec<u8>> {
     engine.decode(clean.trim_end_matches('=')).ok()
 }
 
-fn now_ms() -> i64 {
-    momo_base::clock::wall_ms() as i64
-}
-
 /// `randomUUID()`.
 fn uuid() -> Option<String> {
     let mut bytes = [0u8; 16];
     crate::sys::random(&mut bytes).ok()?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = super::hex(&bytes);
-    Some(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
+    Some(crate::uuid_v4(bytes))
 }
 
 /// The router of `host`, made at its first start; a later start keeps it (resume entries outlive a stop) and takes
@@ -876,6 +860,10 @@ impl Host {
         })
     }
 
+    pub(super) fn count(&self, device_id: &str) -> usize {
+        self.state().devices.get(device_id).map_or(0, Vec::len)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.relock()
     }
@@ -902,6 +890,9 @@ impl Host {
 
     /// Main's copy of a device's connections (`web.conns`): after a connection came or went, or a page's presence.
     fn tell_conns(&self, state: &State, device: &str, change: &str, conn_id: &str) {
+        if change != "presence" {
+            super::settings::connections_changed(self.host);
+        }
         self.tell(
             "web.conns",
             json!({
@@ -1808,7 +1799,7 @@ impl Connection for PageConnection {
 
 impl Router for Host {
     fn connection_count<'a>(&'a self, device_id: &'a str) -> BoxFuture<'a, usize> {
-        let count = self.state().devices.get(device_id).map_or(0, Vec::len);
+        let count = self.count(device_id);
         Box::pin(async move { count })
     }
 
