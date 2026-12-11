@@ -12,20 +12,19 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { WEB_PAIRING_REQUEST, type WebPairingRequest } from "../../shared/mobile-web";
 import { WEB_DEVICE_CHANNELS } from "../../shared/web-host";
 import type { WebPushPayload, WebPushStateResponse } from "../../shared/web-push";
-import { hub } from "../core/hub";
 import { core } from "../core/process";
 import { SidecarPool } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import type { ClientWindow } from "./client-window";
 import { IPC_POLICY } from "./ipc-policy";
 import { IpcRegistry, type IpcShell } from "./ipc-registry";
-import { coreTransport, type PushTransport } from "./push";
+import { coreTransport, PushSender, type PushTransport } from "./push";
+import { captureWebPush, PushTestClock } from "./test-web-devices";
 import { WebHost } from "./web-host";
 import { COMPLETION_DEBOUNCE_MS } from "./web-push-notifier";
 
@@ -103,8 +102,7 @@ let beforePushReply: (() => Promise<void>) | undefined;
 let received: { path: string | undefined; ttl: string; urgency: string; body: Buffer }[];
 let pushService: Server;
 const pending: Promise<unknown>[] = [];
-let timers: Map<number, { at: number; fn: () => void }>;
-let clock: number;
+let clock: PushTestClock;
 
 const origin = () => `http://127.0.0.1:${port}`;
 /** The secret path prefix of serve's target, and the identity headers serve adds to every request it forwards. */
@@ -112,26 +110,14 @@ const SECRET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
 const IDENTITY = { "tailscale-user-login": "me@example.com", "x-forwarded-for": "100.64.0.9" };
 const language = { current: "en" as "en" | "ko" };
 
-async function advance(ms: number) {
-	const advanceBatchClock = async (at: number) => {
-		await core().call("clock.advance", { ms: at - clock });
-		hub().barrier();
-		clock = at;
-	};
-	const target = clock + ms;
-	for (;;) {
-		const due = [...timers].filter(([, timer]) => timer.at <= target).sort(([, a], [, b]) => a.at - b.at)[0];
-		if (!due) break;
-		timers.delete(due[0]);
-		await advanceBatchClock(Math.max(clock, due[1].at));
-		due[1].fn();
-	}
-	await advanceBatchClock(target);
+function advance(ms: number) {
+	return clock.advance(ms, () => host.notifier.flush());
 }
 
 async function flush(): Promise<void> {
+	await host.notifier.flush();
 	await Promise.all(pending.splice(0));
-	await nextTurn(); // Let the notifier apply a gone subscription to the device store.
+	await host.devices.flush();
 }
 
 /** Resolves once `done(frames)` holds: checked now and again on each frame the socket brings, never by a count of turns. */
@@ -150,7 +136,7 @@ function arrived(socket: WebSocket, frames: unknown[], done: (frames: unknown[])
 const isAnswer = (id: number) => (frame: unknown) =>
 	(frame as { t?: string; id?: number }).t === "res" && (frame as { id?: number }).id === id;
 
-beforeEach(async () => {
+async function startHost(captureTransport = true) {
 	userData = mkdtempSync(join(tmpdir(), "web-push-it-"));
 	staticRoot = mkdtempSync(join(tmpdir(), "web-push-static-"));
 	mkdirSync(join(staticRoot, "assets"));
@@ -161,11 +147,9 @@ beforeEach(async () => {
 	pushStatus = 201;
 	beforePushReply = undefined;
 	received = [];
-	timers = new Map();
-	clock = 0;
-	await core().call("clock.manual", { nowMs: clock });
+	clock = new PushTestClock();
+	await core().call("clock.manual", { nowMs: 0 });
 	language.current = "en";
-	let nextTimer = 1;
 	pool = new SidecarPool(cwd => {
 		const omp = new FakeOmp(cwd);
 		omps.push(omp);
@@ -236,22 +220,22 @@ beforeEach(async () => {
 		whois: async () => null,
 		onUnpairedAuth: () => undefined,
 		language: () => language.current,
-		pushTransport: transport,
-		pushTimers: {
-			setTimer: (fn, ms) => {
-				const handle = nextTimer++;
-				timers.set(handle, { at: clock + ms, fn });
-				return handle;
-			},
-			clearTimer: handle => {
-				timers.delete(handle as number);
-			},
-		},
+		...(captureTransport
+			? {
+					pushCapture: captureWebPush({
+						clock,
+						devices: () => host.devices,
+						visible: id => host.router.isDeviceVisible(id),
+						sender: new PushSender(transport),
+					}),
+				}
+			: {}),
+		pushTimers: clock,
 	});
 	({ port } = await host.start({ port: 0 }));
 	host.server.configure({ host: "127.0.0.1", publicPort: port, secure: false, servePrefix: SECRET });
 	pool.observeTabs(activity => host.tabActivity(activity));
-});
+}
 
 afterEach(async () => {
 	for (const socket of sockets) socket.terminate();
@@ -336,7 +320,76 @@ function openTab(tabId: string, title = "Refactor parser"): FakeOmp {
 	return omp;
 }
 
+// Only the trusted fixture puts its loopback service in the store. A real HTTP subscription
+// still goes through the public edge's https endpoint check.
+async function routeToLocalService(deviceId: string) {
+	const push = host.devices.get(deviceId)?.push;
+	if (!push?.subscription) throw new Error("missing subscription");
+	const port = (pushService.address() as AddressInfo).port;
+	const browser = createECDH("prime256v1");
+	browser.generateKeys();
+	const auth = randomBytes(16);
+	host.devices.setPush(deviceId, {
+		...push,
+		subscription: {
+			endpoint: `http://127.0.0.1:${port}/${deviceId}`,
+			keys: { p256dh: browser.getPublicKey().toString("base64url"), auth: auth.toString("base64url") },
+		},
+	});
+	await host.devices.flush();
+	const ece = createRequire(import.meta.url)("http_ece") as {
+		decrypt(body: Buffer, options: { version: string; privateKey: typeof browser; authSecret: Buffer }): Buffer;
+	};
+	return (body: Buffer) =>
+		JSON.parse(ece.decrypt(body, { version: "aes128gcm", privateKey: browser, authSecret: auth }).toString());
+}
+
+describe("native notification delivery", () => {
+	beforeEach(() => startHost(false));
+
+	it("delivers the first ask and the timed summary to the subscribed phone through the core", async () => {
+		const p = await phone({ visible: false });
+		const decrypt = await routeToLocalService(p.deviceId);
+		const delivered = Promise.withResolvers<void>();
+		beforePushReply = async () => delivered.resolve();
+		const omp = openTab("tab-a", "Migration");
+		omp.ask("ask-1", "Apply changes?");
+		await delivered.promise;
+		expect(received).toHaveLength(1);
+		const [request] = received;
+		expect(request).toMatchObject({ path: `/${p.deviceId}`, ttl: "21600", urgency: "high" });
+		expect(decrypt(request!.body)).toEqual({
+			v: 1,
+			kind: "ask",
+			title: "Migration",
+			body: "Apply changes?",
+			tabId: "tab-a",
+			tag: "tab:tab-a",
+			badge: 1,
+		});
+		const summary = Promise.withResolvers<void>();
+		beforePushReply = async () => summary.resolve();
+		openTab("tab-b", "Review").ask("ask-2", "Approve?");
+		await advance(3999);
+		expect(received).toHaveLength(1);
+		await advance(1);
+		await summary.promise;
+		expect(received).toHaveLength(2);
+		expect(decrypt(received[1]!.body)).toEqual({
+			v: 1,
+			kind: "batch",
+			title: "2 need you",
+			body: "Review, Migration",
+			tag: "tab:tab-a",
+			silent: true,
+			badge: 2,
+		});
+	});
+});
+
 describe("a tab completing", () => {
+	beforeEach(() => startHost());
+
 	it("pushes one payload to a paired device whose socket is hidden, with the tab's title and reply", async () => {
 		const p = await phone({ visible: false });
 		const omp = openTab("tab-a");
@@ -436,6 +489,8 @@ describe("a tab completing", () => {
 });
 
 describe("asks", () => {
+	beforeEach(() => startHost());
+
 	it("pushes an ask at once and retracts it with a silent clear when it is answered", async () => {
 		const p = await phone({ visible: false });
 		const omp = openTab("tab-a");
@@ -469,6 +524,8 @@ describe("asks", () => {
 });
 
 describe("subscription lifecycle", () => {
+	beforeEach(() => startHost());
+
 	it("prunes a subscription the push service answers 410 to; /api/push then reports unsubscribed", async () => {
 		const p = await phone({ visible: false });
 		const omp = openTab("tab-a");
@@ -527,6 +584,8 @@ async function invokeNative(params: Parameters<IpcShell["call"]>[0]) {
 }
 
 describe("the test push from Settings", () => {
+	beforeEach(() => startHost());
+
 	function testPush(deviceId: string | null, ...args: unknown[]) {
 		return invokeNative({
 			caller: { key: deviceId ? "c1" : "w1", window: deviceId ? -1 : 1, connId: deviceId ? "1" : null, deviceId },
@@ -536,29 +595,6 @@ describe("the test push from Settings", () => {
 		});
 	}
 
-	// Only the trusted fixture puts its loopback service in the store. A real HTTP subscription
-	// still goes through the public edge's https endpoint check.
-	async function routeToLocalService(deviceId: string) {
-		const push = host.devices.get(deviceId)?.push;
-		if (!push?.subscription) throw new Error("missing subscription");
-		const port = (pushService.address() as AddressInfo).port;
-		const browser = createECDH("prime256v1");
-		browser.generateKeys();
-		const auth = randomBytes(16);
-		host.devices.setPush(deviceId, {
-			...push,
-			subscription: {
-				endpoint: `http://127.0.0.1:${port}/${deviceId}`,
-				keys: { p256dh: browser.getPublicKey().toString("base64url"), auth: auth.toString("base64url") },
-			},
-		});
-		await host.devices.flush();
-		const ece = createRequire(import.meta.url)("http_ece") as {
-			decrypt(body: Buffer, options: { version: string; privateKey: typeof browser; authSecret: Buffer }): Buffer;
-		};
-		return (body: Buffer) =>
-			JSON.parse(ece.decrypt(body, { version: "aes128gcm", privateKey: browser, authSecret: auth }).toString());
-	}
 	it("goes to the device's own subscription whatever its categories, even with its page in the foreground", async () => {
 		const quiet = await phone({ visible: true, push: { categories: ["ask"] } });
 		const other = await phone({ visible: false });

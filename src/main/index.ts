@@ -1370,7 +1370,7 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	sessionIndex.onOwnerCatalog = rows => sidebarProjects.observeOwnerSessions(rows);
 	// Whether the person is at this computer or at a paired one that says so (presence.ts): phones stay quiet then.
-	const presence = new DesktopPresence(desktopAway);
+	const presence = new DesktopPresence(app.getPath("userData"));
 	/**
 	 * A tab of this computer whose session or project the person muted (a row's or a project's menu): no banner, no
 	 * phone push. A paired host's tab is the host's session, muted (or not) there.
@@ -3179,7 +3179,7 @@ const appStartup = app.whenReady().then(async () => {
 		systemLocale: app.getLocale(),
 		// Routine webhooks: `POST /hooks/<schedule id>` (web/server.ts) is answered by the schedule service.
 		hooks: () => scheduleService,
-		desktopAway: () => presence.away(),
+		desktopAway,
 		notifyMuted,
 		log: message => console.warn(`[web-push] ${message}`),
 	});

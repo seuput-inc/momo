@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod assets;
 pub mod auth;
+pub mod batch;
 pub mod blobs;
 pub mod body;
 pub mod bytes;
@@ -12,7 +13,9 @@ pub mod file_edits;
 pub mod host;
 pub mod ipc;
 pub mod limits;
+mod notifier;
 mod pairing;
+mod presence;
 pub mod push;
 pub mod refusal;
 pub mod relay;
