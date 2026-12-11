@@ -969,3 +969,26 @@ fn the_hub_kind_answers_each_method() {
     );
     assert!(call("nope", json!({})).is_err());
 }
+
+#[test]
+fn web_destinations_share_the_relay_url_parser_but_defer_loopback_to_the_live_viewer() {
+    for url in ["https://example.com/", "HTTP://EXAMPLE.COM/a"] {
+        assert_eq!(web_destination(url), "web");
+    }
+    for url in [
+        "http://127.1",
+        "http://[::1]/",
+        "http://dev.localhost.:3000",
+        "https://0.0.0.0",
+    ] {
+        assert_eq!(web_destination(url), "loopback");
+    }
+    for url in [
+        "about:blank",
+        "not a url",
+        "file:///index.html",
+        "https://user:pass@example.com/",
+    ] {
+        assert_eq!(web_destination(url), "refused");
+    }
+}

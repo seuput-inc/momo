@@ -195,6 +195,16 @@ fn loopback(url: &Url) -> bool {
     }
 }
 
+/// A page navigation, popup or download at the shell. Only a loopback address needs the
+/// current tab's device and the viewer's live port-tunnel table in the Preview host.
+pub(super) fn web_destination(address: &str) -> &'static str {
+    match preview_url(address) {
+        Some(url) if loopback(&url) => "loopback",
+        Some(_) => "web",
+        None => "refused",
+    }
+}
+
 /// Why the preview may not show `url`, or None: `about:blank` or an http(s) page (the rule every navigation shares),
 /// and for a paired host's agent never this computer's own addresses.
 fn navigation_refusal(url: &Value, block_loopback: bool) -> Option<&'static str> {
@@ -534,32 +544,35 @@ impl Event {
     /// forward (null: nothing).
     fn run(mut self) -> Value {
         self.track();
-        let post =
-            if self.persistent_profile && PROFILE_COOKIE_EVENTS.contains(&self.method.as_str()) {
-                Value::Null
-            } else {
-                let mut post = Map::new();
-                post.insert("t".into(), "cdpEvent".into());
-                post.insert("tabId".into(), self.tab);
-                if let Some(session) = self.session_id.filter(|session| !session.is_empty()) {
-                    post.insert("sessionId".into(), session.into());
-                }
-                let scrub = self.persistent_profile
-                    && (self.method.starts_with("Network.") || self.method.starts_with("Audits."));
-                if let Some(params) = &self.params {
-                    post.insert(
-                        "params".into(),
-                        if scrub {
-                            without_cookies(params)
-                        } else {
-                            params.clone()
-                        },
-                    );
-                }
-                post.insert("method".into(), self.method.into());
-                Value::Object(post)
-            };
-        json!({ "sessions": self.sessions, "post": post })
+        let sessions = std::mem::take(&mut self.sessions);
+        json!({ "sessions": sessions, "post": self.frame() })
+    }
+
+    fn frame(self) -> Value {
+        if self.persistent_profile && PROFILE_COOKIE_EVENTS.contains(&self.method.as_str()) {
+            Value::Null
+        } else {
+            let mut post = Map::new();
+            post.insert("t".into(), "cdpEvent".into());
+            post.insert("tabId".into(), self.tab);
+            if let Some(session) = self.session_id.filter(|session| !session.is_empty()) {
+                post.insert("sessionId".into(), session.into());
+            }
+            let scrub = self.persistent_profile
+                && (self.method.starts_with("Network.") || self.method.starts_with("Audits."));
+            if let Some(params) = &self.params {
+                post.insert(
+                    "params".into(),
+                    if scrub {
+                        without_cookies(params)
+                    } else {
+                        params.clone()
+                    },
+                );
+            }
+            post.insert("method".into(), self.method.into());
+            Value::Object(post)
+        }
     }
 
     /// Frames and workers of this page announce their session; other pages, tabs and the browser never count.
@@ -583,6 +596,19 @@ impl Event {
             _ => {}
         }
     }
+}
+
+/// Direct shell call for an attached Preview relay. Target membership changes still use
+/// the session checkpoint path. A persistent profile's raw Network data never reaches main.
+pub(super) fn frame(call: crate::server::Call) -> crate::server::Answer {
+    crate::server::at_once(call.params::<Event>().and_then(|event| {
+        if event.method.starts_with("Target.") {
+            return Err(crate::server::Fault::invalid_params(
+                "target event needs the relay checkpoint",
+            ));
+        }
+        crate::server::Reply::json(&event.frame())
+    }))
 }
 
 /// The page's debugger was let go: its announced sessions end with it.
