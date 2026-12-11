@@ -3995,7 +3995,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
 	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
 	// (`devices/naming.rs`, answered with `getState` here), the sidebar's device order is the core's alone
-	// (`devices/section_order.rs`), the rest ask main here.
+	// (`devices/section_order.rs`), `remote:revoke-peer` and `remote:set-peer-limits` change the core's records and ask
+	// only `peerRevoked`/`peerLimitsSet` here; the rest ask main here.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -4007,9 +4008,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	bindCorePort("remote.ipcPort", {
 		getState: () => remoteDevices.state(),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
-		revokePeer: (call: RemotePortCall) => remoteDevices.revokePeer(argOf(call)),
+		peerRevoked: (call: RemotePortCall) => remoteDevices.peerRevoked(argOf(call)),
 		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
-		setPeerLimits: (call: RemotePortCall) => remoteDevices.setPeerLimits(argOf(call)),
+		peerLimitsSet: (call: RemotePortCall) => remoteDevices.peerLimitsSet(argOf(call)),
 		watchTailnet: (call: RemotePortCall) => {
 			const id = typeof call.window === "number" ? call.window : 0;
 			const on = argOf(call);
