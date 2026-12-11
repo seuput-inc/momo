@@ -4,6 +4,7 @@
 
 pub mod clients;
 mod diagnostic_bundle;
+mod diagnostics;
 pub mod draft_pictures;
 pub mod emulator;
 pub mod ext;
@@ -26,6 +27,7 @@ mod app_update;
 #[allow(dead_code)]
 mod tools;
 mod update_feed;
+mod worktree_prompts;
 
 pub use server::{registry, serve, serve_as};
 

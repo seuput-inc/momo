@@ -3,21 +3,14 @@
  * `"open-elsewhere"`): a relaunch right after an update, while the last launch's omp still journals and exits, split
  * the run it continued into two files. A start on a stored session waits for the owner to let go first, polled
  * through stock's own ownership lease (`sessions.owned` in the stock helper). Still owned after
- * `SESSION_FREE_WAIT_MS` (an omp the person runs in a terminal), the start opens nothing and says why
+ * one minute (an omp the person runs in a terminal), the start opens nothing and says why
  * (SidecarManager: `error`, Restart waits again): opening it anyway is the split. A lease is an OS lock, so a dead
  * owner never holds it; when the helper cannot tell, the start goes on.
  */
-export const SESSION_FREE_WAIT_MS = 60_000;
-/**
- * Polled fast while an owner is likely just closing (an update's relaunch: the last launch's omp exits within seconds),
- * then slowly: a tab that keeps waiting for an omp in a terminal asks the stock helper every 2 s, not four times a second.
- */
-const FAST_POLL_MS = 250;
-const FAST_FOR_MS = 5_000;
-const SLOW_POLL_MS = 2_000;
+export type LeasePoll = "free" | "owned" | number;
 
 export interface SessionFreeDeps {
-	owned: (sessionPath: string) => Promise<boolean>;
+	poll: (sessionPath: string, started: number) => Promise<LeasePoll>;
 	/** The ownership check failed (no stock helper answer): the start goes on, and this says so. */
 	unknown?: (error: unknown) => void;
 	sleep?: (ms: number) => Promise<void>;
@@ -29,14 +22,12 @@ export async function whenSessionFree(sessionPath: string, deps: SessionFreeDeps
 	const now = deps.now ?? Date.now;
 	const sleep = deps.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
 	const started = now();
-	const deadline = started + SESSION_FREE_WAIT_MS;
 	for (;;) {
-		const owned = await deps.owned(sessionPath).catch((error: unknown) => {
+		const next = await deps.poll(sessionPath, started).catch((error: unknown) => {
 			deps.unknown?.(error);
-			return false;
+			return "free" as const;
 		});
-		if (!owned) return "free";
-		if (now() >= deadline) return "owned";
-		await sleep(now() - started < FAST_FOR_MS ? FAST_POLL_MS : SLOW_POLL_MS);
+		if (typeof next !== "number") return next;
+		await sleep(next);
 	}
 }

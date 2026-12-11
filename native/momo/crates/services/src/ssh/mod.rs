@@ -1,29 +1,36 @@
-//! Momo's own ssh for Settings › SSH tools (were `src/main/ssh/options.ts`, `askpass.ts` and every process
-//! `service.ts` started): the rules of a saved host and its arguments (`rules`), the config every run reads, the
-//! questions an ssh asks (`askpass`), the port forwards and port watches that stay (`live`), and the short runs of
-//! `ssh -G`, `ssh-keygen` and `ssh-add` through the shared runner (`crate::run`).
+//! Momo's own ssh for Settings › SSH tools (were `src/main/ssh/options.ts`, `askpass.ts`, `client.ts`, `service.ts`
+//! and every process they started): the rules of a saved host and its arguments (`rules`), the config every run reads,
+//! the questions an ssh asks (`askpass`), the port forwards and port watches that stay (`live`), the short runs of
+//! `ssh -G`, `ssh-keygen` and `ssh-add` through the shared runner (`crate::run`), and what the person wants running
+//! (`tools`: the forwards and their retry and grace clocks, the watches, the launch restore and `ssh-forwards.json`
+//! through `store`).
 //!
-//! The core reads and saves `<userData>/ssh-forwards.json` (`store`). Main keeps the live forwards and their retry
-//! and grace clocks (`src/main/ssh/service.ts`); what they change reaches every desktop window through the core
-//! (`ssh.toolsBroadcast`, was main's window loop in `src/main/ssh/ipc.ts`). Each run carries `How`: the three programs, the whole environment,
-//! the home folder, its own ssh folder, and how long a short run may take.
+//! The page's channels are the core's: `ssh-tools:command`, `ssh-tools:agent` and `ssh-tools:prompts` (`ipc_*`), and
+//! the core tells every desktop window `ssh-tools:state` and `ssh-tools:prompt` itself (`pages.broadcast`). Main only
+//! starts the tools (`ssh.tools {userData, env}`, at its start and on every core's `ready`), wakes them
+//! (`ssh.toolsWake`), asks a Terminal panel's command (`ssh.terminal {target}`) and closes them on quit
+//! (`ssh.toolsClose`). Each run carries `How`: the three programs, the whole environment, the home folder, Momo's own
+//! ssh folder, and how long a short run may take.
 //!
-//! A forward or a watch is named by main (`service`, `run`). Its request answers once the ssh started; from then on
-//! it reports by events and is ended by `ssh.stop`, by its service's `ssh.close`, or when the core's input ends
+//! Beside them stay the per-run methods a caller names (`service`, `run`): `ssh.plan`, `ssh.forward`, `ssh.watch`,
+//! `ssh.stop`, `ssh.close`, `ssh.answer`, `ssh.agent`, `ssh.createKey`, `ssh.loadKeys`, `ssh.forgetHostKey`,
+//! `ssh.readStore` and `ssh.saveStore`. A forward or a watch started so answers once the ssh started; from then on it
+//! reports by events and is ended by `ssh.stop`, by its service's `ssh.close`, or when the core's input ends
 //! (`close_all`):
 //! - `ssh.up` `{service, run}`: a forward's local port accepts connections;
 //! - `ssh.ports` `{service, run, ports, opened}`: a watch's listing, when it differs from the one before;
 //! - `ssh.exit` `{service, run, failure: {kind, message}}`: the ssh is gone, and why (`rules::classify_failure`);
 //! - `ssh.prompts` `{service, prompts}`: the questions that wait for the person, after every change.
 //!
-//! A secret never leaves through a message. An answer arrives in `ssh.answer` and goes to the helper that asked; the
-//! core logs no request, this module's refusals of a request are fixed texts that repeat nothing of it, and what an
-//! ssh was answered is cut out of its stderr before that is read (`rules::scrub`).
+//! A secret never leaves through a message. An answer arrives in `ssh.answer` or an `answer` command and goes to the
+//! helper that asked; the core logs no request, this module's refusals of a request are fixed texts that repeat
+//! nothing of it, and what an ssh was answered is cut out of its stderr before that is read (`rules::scrub`).
 
 mod askpass;
 mod live;
 mod rules;
 mod store;
+mod tools;
 
 use momo_base::handle;
 use momo_base::relock::Relock;
@@ -31,7 +38,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -47,14 +54,15 @@ use rules::{Destination, Failure, Target, refused};
 use crate::fs::error::{Codes, NodeError, uv_code};
 use crate::fs::order::js_trim;
 use crate::ipc::{Handled, IpcContext};
-use crate::ports::Port;
-use crate::run::{Exec, Opts, Output, Runner};
+use crate::run::{Exec, Opts, Output, Runner, env_any_case};
 use crate::server::{Call, Events, Fault, Registry, Reply, Scope};
 
 /// What a short run may print.
 const MAX_OUTPUT: usize = 1024 * 1024;
 /// The longest answer to a question, in UTF-16 units.
 const ANSWER_UNITS: usize = 4000;
+/// How long one short run (`ssh -G`, `ssh-keygen`, `ssh-add`) may take (main's `TOOL_TIMEOUT_MS`).
+const TOOL_TIMEOUT_MS: u64 = 30_000;
 
 /// `bytes` bytes from the system's random generator in hex, as node's `randomBytes(n).toString("hex")`: a token, a
 /// question's id, a socket's name.
@@ -82,83 +90,75 @@ pub fn register(registry: &mut Registry) {
     registry.add("ssh.loadKeys", |call| Box::pin(load_keys(call)));
     registry.add("ssh.forgetHostKey", |call| Box::pin(forget_host_key(call)));
     registry.add("ssh.terminal", |call| Box::pin(terminal(call)));
-    handle!(registry, "ssh.toolsPort", |call| async move {
-        let ToolsPortParams { port } = params(&call)?;
-        let opened = Port::open(&call.events, port, serde_json::Value::Null)?;
-        if let Some(prev) = TOOLS_PORT.relock().replace(opened) {
-            prev.close();
+    // Opened in the read loop: a page's command whose line follows finds the tools; the saved forwards load after.
+    registry.add("ssh.tools", |call| {
+        let opened = params(&call)
+            .map(|ToolsParams { user_data, env }| tools::open(user_data, env, &call.events));
+        Box::pin(async move {
+            opened?.ensure_loaded().await?;
+            Reply::json(&Done {})
+        })
+    });
+    registry.add("ssh.toolsWake", |_call| {
+        if let Some(tools) = tools::current() {
+            tools.wake();
         }
+        Box::pin(async { Reply::json(&Done {}) })
+    });
+    registry.add("ssh.toolsClose", |_call| {
+        tools::close();
+        Box::pin(async { Reply::json(&Done {}) })
+    });
+    handle!(registry, "ssh.toolsSettled", |_call| async move {
+        tools::settled().await;
         Reply::json(&Done {})
     });
-    // Pushed in the read loop, as each line comes: main's state and prompt changes reach the windows in its order.
-    registry.add("ssh.toolsBroadcast", |call| {
-        let told = params(&call)
-            .map(tools_broadcast)
-            .and_then(|()| Reply::json(&Done {}));
-        Box::pin(async move { told })
-    });
 }
 
-/// `SSH_TOOLS_STATE` and `SSH_TOOLS_PROMPT` (`src/shared/ssh-tools.ts`).
-const SSH_TOOLS_STATE: &str = "ssh-tools:state";
-const SSH_TOOLS_PROMPT: &str = "ssh-tools:prompt";
-
-/// What main's `SshTools` tells every window: its whole state, or a question that now waits.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
-enum ToolsBroadcast {
-    State(serde_json::Value),
-    Prompt(serde_json::Value),
-}
-
-/// Every desktop window hears it (`pages.broadcast`); with no shell connected, a page reads the state when it asks.
-fn tools_broadcast(told: ToolsBroadcast) {
-    let (channel, data) = match told {
-        ToolsBroadcast::State(data) => (SSH_TOOLS_STATE, data),
-        ToolsBroadcast::Prompt(data) => (SSH_TOOLS_PROMPT, data),
-    };
-    crate::ipc::pages::broadcast(channel, data);
-}
-
+/// `ssh.tools`' params: main's userData folder, and what main's environment holds that the core was not started with
+/// (`envSinceStart`), laid over the core's spawn environment for every run.
 #[derive(Deserialize)]
-struct ToolsPortParams {
-    port: u64,
+#[serde(rename_all = "camelCase")]
+struct ToolsParams {
+    user_data: PathBuf,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
 }
 
-static TOOLS_PORT: LazyLock<Mutex<Option<Arc<Port<serde_json::Value>>>>> =
-    LazyLock::new(Default::default);
-
-async fn ask_tools(
-    method: &str,
-    args: serde_json::Value,
-) -> Result<Option<serde_json::Value>, Fault> {
-    let port = TOOLS_PORT.relock().clone();
-    let Some(port) = port else {
-        return Err(Fault::new(
-            "ssh_tools_unavailable",
-            "SSH tools service is not connected",
-        ));
-    };
-    let val: serde_json::Value = port.ask(method, &args).await?;
-    Ok(Some(val))
+fn not_running() -> Fault {
+    Fault::new("ssh_tools_unavailable", "SSH tools are not running")
 }
 
-/// Direct core IPC `ssh-tools:command`: forwards validated SSH tools requests to the active service port.
+fn running() -> Result<Arc<tools::SshTools>, Fault> {
+    tools::current().ok_or_else(not_running)
+}
+
+/// Direct core IPC `ssh-tools:command`: one request of Settings › SSH tools (`SshToolsRequest`), answered with the
+/// whole state. Taken as the lane makes the call, before anything awaits: requests change the state in their order.
 pub fn ipc_command(_ctx: IpcContext, args: Vec<serde_json::Value>) -> Handled {
+    let request = args.into_iter().next().unwrap_or(serde_json::Value::Null);
+    let command = running().map(|tools| tools.command(request));
+    Box::pin(async move { Ok(Some(command?.await?)) })
+}
+
+/// Direct core IPC `ssh-tools:agent`: the ssh-agent and key state (`SshAgentStatus`).
+pub fn ipc_agent(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
-        let has_request = !args.is_empty();
-        let request = args.into_iter().next().unwrap_or(serde_json::Value::Null);
-        ask_tools(
-            "command",
-            serde_json::json!({ "request": request, "hasRequest": has_request }),
-        )
-        .await
+        let how = running()?.how().await;
+        let status = agent_status(&how, Scope::detached()).await?;
+        Ok(Some(serde_json::to_value(status).map_err(Fault::internal)?))
     })
 }
 
-/// Direct core IPC `ssh-tools:agent`: returns the current ssh-agent and key status via the active service port.
-pub fn ipc_agent(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
-    Box::pin(async move { ask_tools("agent", serde_json::json!({})).await })
+/// Direct core IPC `ssh-tools:prompts`: the questions waiting now, or `[]` when none wait.
+pub fn ipc_prompts(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
+    Box::pin(async move {
+        let prompts = tools::current()
+            .map(|tools| tools.prompts())
+            .unwrap_or_default();
+        let value = serde_json::to_value(prompts).map_err(Fault::internal)?;
+        Ok(Some(value))
+    })
 }
 
 /// A request's params; what does not read as them is refused in fixed words, which repeat nothing of the request (a
@@ -176,8 +176,8 @@ async fn blocking<T: Send + 'static>(
 #[derive(Serialize)]
 struct Done {}
 
-/// How main runs ssh, read when the request was made.
-#[derive(Deserialize)]
+/// How ssh is run, read when the request was made.
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct How {
     /// The three programs: names for the `PATH` of `env`, or the paths a test's stand-ins are at.
@@ -195,6 +195,48 @@ struct How {
 }
 
 impl How {
+    /// How the core's own tools run ssh (was main's `SshCore.#how`): over `env`, the three programs from its `PATH`, or
+    /// beside its `MOMO_SSH` (the tests' stand-ins, whose siblings keep its extension: `ssh.cmd` → `ssh-add.cmd`); the
+    /// home folder from its `HOME` (Windows: `USERPROFILE`), else the system's; `<userData>/ssh`; 30 s a short run.
+    fn of(env: BTreeMap<String, String>, user_data: &Path) -> How {
+        let over = env
+            .get("MOMO_SSH")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let tool = |name: &str| match &over {
+            None => name.to_owned(),
+            Some(over) if name == "ssh" => over.to_string_lossy().into_owned(),
+            Some(over) => {
+                let extension = over
+                    .extension()
+                    .map(|extension| format!(".{}", extension.to_string_lossy()))
+                    .unwrap_or_default();
+                over.with_file_name(format!("{name}{extension}"))
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        let named = if cfg!(windows) {
+            env_any_case(&env, "USERPROFILE")
+        } else {
+            env.get("HOME").map(String::as_str)
+        };
+        let home = named
+            .filter(|home| !home.is_empty())
+            .map(str::to_owned)
+            .or_else(|| std::env::home_dir().map(|home| home.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        How {
+            ssh: tool("ssh"),
+            ssh_add: tool("ssh-add"),
+            ssh_keygen: tool("ssh-keygen"),
+            home,
+            dir: user_data.join("ssh").to_string_lossy().into_owned(),
+            timeout_ms: TOOL_TIMEOUT_MS,
+            env,
+        }
+    }
+
     fn runner(&self, program: &str) -> Runner {
         Runner {
             bin: program.to_owned(),
@@ -260,7 +302,7 @@ async fn config_of(how: &How) -> Result<Config, Fault> {
     blocking(move || write_config(&dir, &home)).await
 }
 
-/// One SSH tools service of main (`SshTools`): the questions its ssh processes ask and the ones that stay.
+/// One service of a caller that names its runs: the questions its ssh processes ask and the ones that stay.
 struct Service {
     /// Where it reports: the output of the connection that opened it.
     events: Events,
@@ -274,10 +316,8 @@ struct Service {
 #[derive(Default)]
 struct Services {
     open: HashMap<String, Arc<Service>>,
-    /// Main names every service once: a request that arrives after its service's close must not open it again.
+    /// The caller names every service once: a request that arrives after its service's close must not open it again.
     closed: HashSet<String>,
-    /// Most recently opened active service name for direct `ssh-tools:prompts` IPC reads.
-    active: Option<String>,
 }
 
 static SERVICES: LazyLock<Mutex<Services>> = LazyLock::new(Default::default);
@@ -300,7 +340,6 @@ fn service(name: &str, events: &Events) -> Result<Arc<Service>, Fault> {
             runs: Mutex::default(),
         })
     }));
-    services.active = Some(name.to_owned());
     Ok(service)
 }
 
@@ -309,11 +348,7 @@ fn end(name: &str) {
     let service = {
         let mut services = SERVICES.relock();
         services.closed.insert(name.to_owned());
-        let removed = services.open.remove(name);
-        if services.active.as_deref() == Some(name) {
-            services.active = services.open.keys().next().cloned();
-        }
-        removed
+        services.open.remove(name)
     };
     let Some(service) = service else { return };
     service.closed.store(true, Ordering::SeqCst);
@@ -325,27 +360,9 @@ fn end(name: &str) {
     }
 }
 
-/// Direct core IPC `ssh-tools:prompts`: current waiting SSH askpass prompts, or `[]` when none wait.
-pub fn ipc_prompts(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
-    Box::pin(async move {
-        let askpass = {
-            let services = SERVICES.relock();
-            services
-                .active
-                .as_deref()
-                .and_then(|name| services.open.get(name))
-                .or_else(|| services.open.values().next())
-                .and_then(|svc| svc.askpass.relock().clone())
-        };
-        let prompts = askpass.map(|a| a.prompts()).unwrap_or_default();
-        let value = serde_json::to_value(prompts).map_err(Fault::internal)?;
-        Ok(Some(value))
-    })
-}
-
-/// Ends every service that reports to `events`' output, or to none any more. `serve` calls it when its input ended:
-/// a main that died never asks for the close, and what stays must not outlive the input (each ssh is asked to end,
-/// the listeners' sockets go).
+/// Ends every service, and the tools, that report to `events`' output, or to none any more. `serve` calls it when its
+/// input ended: a main that died never asks for the close, and what stays must not outlive the input (each ssh is
+/// asked to end, the listeners' sockets go).
 pub fn close_all(events: &Events) {
     let ending: Vec<String> = SERVICES
         .relock()
@@ -357,6 +374,7 @@ pub fn close_all(events: &Events) {
     for name in ending {
         end(&name);
     }
+    tools::close_for(events);
 }
 
 #[derive(Serialize)]
@@ -385,7 +403,7 @@ impl Service {
                 },
             );
         })
-        .map_err(|error| Fault::new("io", format!("listen {}", uv_code(&error))))?;
+        .map_err(listen_fault)?;
         Ok(Arc::clone(slot.insert(Arc::new(askpass))))
     }
 
@@ -399,6 +417,10 @@ impl Service {
         }
         Ok(())
     }
+}
+
+fn listen_fault(error: io::Error) -> Fault {
+    Fault::new("io", format!("listen {}", uv_code(&error)))
 }
 
 #[derive(Deserialize)]
@@ -433,14 +455,27 @@ fn free_port_by(wanted: u16, bound: impl Fn(u16) -> Option<u16>) -> Result<u16, 
         .ok_or_else(|| Fault::new("no_port", "No free local port"))
 }
 
-/// Before a forward connects: is what the page sent a host and two ports (`rules`), and which local port is free.
+/// Before a forward connects: is it a host and two ports (`rules`), and which local port is free (`free`).
+fn plan_by(
+    target: &Target,
+    remote_port: f64,
+    local_port: f64,
+    free: impl Fn(u16) -> Result<u16, Fault>,
+) -> Result<u16, Fault> {
+    target.clone().destination()?;
+    rules::port(remote_port)?;
+    free(rules::port(local_port)?)
+}
+
 fn plan(call: &Call) -> Result<Reply, Fault> {
     let params: PlanParams = params(call)?;
-    params.target.destination()?;
-    rules::port(params.remote_port)?;
-    let wanted = rules::port(params.local_port)?;
     Reply::json(&Plan {
-        local_port: free_port(wanted)?,
+        local_port: plan_by(
+            &params.target,
+            params.remote_port,
+            params.local_port,
+            free_port,
+        )?,
     })
 }
 
@@ -475,6 +510,14 @@ struct WatchPace {
 enum Stays {
     Forward { local_port: u16 },
     Watch,
+}
+
+/// What a run that stays tells while it runs.
+enum Heard<'a> {
+    /// A forward's local port accepts connections.
+    Up,
+    /// A watch's listing differs from the one before; `opened` are the ports the first listing did not have.
+    Ports { ports: &'a [u16], opened: &'a [u16] },
 }
 
 #[derive(Serialize)]
@@ -523,8 +566,50 @@ fn spawn_failure(program: &str, error: &io::Error) -> String {
     format!("spawn {program} {code}")
 }
 
-/// Starts an ssh that stays and answers. Its end is the `ssh.exit` event, also for an ssh that could not start
-/// (the supervisor reported that as its stderr too).
+/// Starts an ssh that stays: `args` behind `-F <config>`, asking through `askpass` on behalf of `destination`. `heard`
+/// hears it while it runs; `ended` hears once why it ended, also for an ssh that could not start (the supervisor
+/// reported that as its stderr too). `stop` asks it to end. Nothing here waits: it can be called under a lock.
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    how: &How,
+    config: Config,
+    askpass: Arc<Askpass>,
+    destination: &Destination,
+    stays: Stays,
+    args: Vec<String>,
+    stop: Arc<Notify>,
+    mut heard: impl FnMut(Heard<'_>) + Send + 'static,
+    ended: impl FnOnce(Failure) + Send + 'static,
+) -> Result<(), Fault> {
+    let display = how.env.get("DISPLAY").map(String::as_str);
+    let (token, env) = askpass
+        .grant(&destination.name, display)
+        .map_err(|error| Fault::new("io", format!("random {}", uv_code(&error))))?;
+    let mut all = vec!["-F".to_owned(), config.file];
+    all.extend(args);
+    let runner = how.runner(&how.ssh);
+    let started = live::start(&runner, &all, &env);
+    tokio::spawn(async move {
+        let stderr = match (started, stays) {
+            (Err(error), _) => spawn_failure(&runner.bin, &error),
+            (Ok(running), Stays::Forward { local_port }) => {
+                running
+                    .forward(&stop, local_port, || heard(Heard::Up))
+                    .await
+            }
+            (Ok(running), Stays::Watch) => {
+                running
+                    .watch(&stop, |ports, opened| heard(Heard::Ports { ports, opened }))
+                    .await
+            }
+        };
+        let secrets = askpass.release(&token);
+        ended(rules::classify_failure(&rules::scrub(stderr, &secrets)));
+    });
+    Ok(())
+}
+
+/// Starts an ssh that stays for a caller's service and answers. Its end is the `ssh.exit` event.
 async fn stay(
     start: Start,
     events: Events,
@@ -544,59 +629,52 @@ async fn stay(
     let askpass = service.askpass(&name, Duration::from_millis(prompt_timeout_ms))?;
     let stop = Arc::new(Notify::new());
     service.add_run(&run, &stop)?;
-    let display = how.env.get("DISPLAY").map(String::as_str);
-    let (token, env) = askpass
-        .grant(&destination.name, display)
-        .inspect_err(|_| {
-            service.runs.relock().remove(&run);
-        })
-        .map_err(|error| Fault::new("io", format!("random {}", uv_code(&error))))?;
-    let mut all = vec!["-F".to_owned(), config.file];
-    all.extend(args(&destination));
-    let runner = how.runner(&how.ssh);
-    let started = live::start(&runner, &all, &env);
-    tokio::spawn(async move {
-        let stderr = match (started, stays) {
-            (Err(error), _) => spawn_failure(&runner.bin, &error),
-            (Ok(running), Stays::Forward { local_port }) => {
-                let up = || {
-                    events.send(
-                        "ssh.up",
-                        &RunEvent {
-                            service: &name,
-                            run: &run,
-                        },
-                    );
-                };
-                running.forward(&stop, local_port, up).await
-            }
-            (Ok(running), Stays::Watch) => {
-                let listed = |ports: &[u16], opened: &[u16]| {
-                    events.send(
-                        "ssh.ports",
-                        &PortsEvent {
-                            service: &name,
-                            run: &run,
-                            ports,
-                            opened,
-                        },
-                    );
-                };
-                running.watch(&stop, listed).await
-            }
-        };
-        let secrets = askpass.release(&token);
-        let failure = rules::classify_failure(&rules::scrub(stderr, &secrets));
-        service.runs.relock().remove(&run);
+    let (heard_events, heard_name, heard_run) = (events.clone(), name.clone(), run.clone());
+    let heard = move |heard: Heard<'_>| match heard {
+        Heard::Up => heard_events.send(
+            "ssh.up",
+            &RunEvent {
+                service: &heard_name,
+                run: &heard_run,
+            },
+        ),
+        Heard::Ports { ports, opened } => heard_events.send(
+            "ssh.ports",
+            &PortsEvent {
+                service: &heard_name,
+                run: &heard_run,
+                ports,
+                opened,
+            },
+        ),
+    };
+    let (ended_service, ended_run) = (Arc::clone(&service), run.clone());
+    let ended = move |failure: Failure| {
+        ended_service.runs.relock().remove(&ended_run);
         events.send(
             "ssh.exit",
             &ExitEvent {
                 service: &name,
-                run: &run,
+                run: &ended_run,
                 failure,
             },
         );
-    });
+    };
+    let args = args(&destination);
+    launch(
+        &how,
+        config,
+        askpass,
+        &destination,
+        stays,
+        args,
+        stop,
+        heard,
+        ended,
+    )
+    .inspect_err(|_| {
+        service.runs.relock().remove(&run);
+    })?;
     Reply::json(&Done {})
 }
 
@@ -623,7 +701,7 @@ struct CloseParams {
     service: String,
 }
 
-/// Main is done with a service (a quit, a test's end).
+/// The caller is done with a service (a quit, a test's end).
 fn close(call: &Call) -> Result<Reply, Fault> {
     let params: CloseParams = params(call)?;
     end(&params.service);
@@ -638,14 +716,15 @@ struct AnswerParams {
     value: Option<String>,
 }
 
+/// Whether an answer is too long to be one: refused before it reaches a helper.
+fn overlong(value: Option<&String>) -> bool {
+    value.is_some_and(|value| value.encode_utf16().count() > ANSWER_UNITS)
+}
+
 /// The person's answer to a waiting question; an unknown or expired id does nothing.
 fn answer(call: &Call) -> Result<Reply, Fault> {
     let params: AnswerParams = params(call)?;
-    if params
-        .value
-        .as_ref()
-        .is_some_and(|value| value.encode_utf16().count() > ANSWER_UNITS)
-    {
+    if overlong(params.value.as_ref()) {
         return Err(refused("Invalid SSH tools request"));
     }
     let service = SERVICES.relock().open.get(&params.service).cloned();
@@ -657,12 +736,12 @@ fn answer(call: &Call) -> Result<Reply, Fault> {
 }
 
 /// The short runs of one request (`ssh -G`, `ssh-keygen`, `ssh-add`), held to its scope.
-struct Tools<'a> {
+struct Short<'a> {
     how: &'a How,
     scope: Scope,
 }
 
-impl Tools<'_> {
+impl Short<'_> {
     /// What the program did, or `None` when it could not start or ran past its time (the TypeScript's `run` never
     /// threw); a cancelled request fails.
     async fn run(&self, program: &str, args: &[&str]) -> Result<Option<Output>, Fault> {
@@ -702,17 +781,18 @@ struct Agent {
     keygen: bool,
 }
 
-/// Does an ssh-agent answer, which keys does it hold, which key files exist, can a key be made (`SshAgentStatus`).
 async fn agent(call: Call) -> Result<Reply, Fault> {
     let HowParams { how } = params(&call)?;
-    let tools = Tools {
-        how: &how,
-        scope: call.scope.clone(),
-    };
+    Reply::json(&agent_status(&how, call.scope.clone()).await?)
+}
+
+/// Does an ssh-agent answer, which keys does it hold, which key files exist, can a key be made (`SshAgentStatus`).
+async fn agent_status(how: &How, scope: Scope) -> Result<Agent, Fault> {
+    let short = Short { how, scope };
     let home = how.home.clone();
     let (listed, keygen, key_files) = tokio::join!(
-        tools.run(&how.ssh_add, &["-l"]),
-        tools.run(&how.ssh_keygen, &["-?"]),
+        short.run(&how.ssh_add, &["-l"]),
+        short.run(&how.ssh_keygen, &["-?"]),
         blocking(move || Ok(public_keys(&home))),
     );
     let (listed, keygen, key_files) = (listed?, keygen?, key_files?);
@@ -734,7 +814,7 @@ async fn agent(call: Call) -> Result<Reply, Fault> {
                 .collect()
         })
         .unwrap_or_default();
-    Reply::json(&Agent {
+    Ok(Agent {
         agent,
         agent_keys,
         key_files,
@@ -742,9 +822,14 @@ async fn agent(call: Call) -> Result<Reply, Fault> {
     })
 }
 
-/// "Create a key": `~/.ssh/id_ed25519` without a passphrase, never over a key that is there.
 async fn create_key(call: Call) -> Result<Reply, Fault> {
     let HowParams { how } = params(&call)?;
+    make_key(&how, call.scope.clone()).await?;
+    Reply::json(&Done {})
+}
+
+/// "Create a key": `~/.ssh/id_ed25519` without a passphrase, never over a key that is there.
+async fn make_key(how: &How, scope: Scope) -> Result<(), Fault> {
     let dir = joined(&how.home, &[".ssh"]);
     let key = joined(&dir, &["id_ed25519"]);
     let there = {
@@ -756,12 +841,9 @@ async fn create_key(call: Call) -> Result<Reply, Fault> {
         .await?
     };
     if there {
-        return Reply::json(&Done {});
+        return Ok(());
     }
-    let tools = Tools {
-        how: &how,
-        scope: call.scope.clone(),
-    };
+    let short = Short { how, scope };
     let args = [
         "-q",
         "-t",
@@ -773,16 +855,21 @@ async fn create_key(call: Call) -> Result<Reply, Fault> {
         "-f",
         key.as_str(),
     ];
-    let made = tools.run(&how.ssh_keygen, &args).await?;
+    let made = short.run(&how.ssh_keygen, &args).await?;
     if made.is_none_or(|output| output.code != 0) {
         return Err(Fault::new("ssh_failed", "ssh-keygen failed"));
     }
+    Ok(())
+}
+
+async fn load_keys(call: Call) -> Result<Reply, Fault> {
+    let HowParams { how } = params(&call)?;
+    add_keys(&how, call.scope.clone()).await?;
     Reply::json(&Done {})
 }
 
 /// "Add keys to the agent": `ssh-add` for every private key in `~/.ssh` that has its `.pub` beside it.
-async fn load_keys(call: Call) -> Result<Reply, Fault> {
-    let HowParams { how } = params(&call)?;
+async fn add_keys(how: &How, scope: Scope) -> Result<(), Fault> {
     let home = how.home.clone();
     let keys = blocking(move || {
         Ok(public_keys(&home)
@@ -792,10 +879,7 @@ async fn load_keys(call: Call) -> Result<Reply, Fault> {
             .collect::<Vec<_>>())
     })
     .await?;
-    let tools = Tools {
-        how: &how,
-        scope: call.scope.clone(),
-    };
+    let short = Short { how, scope };
     for key in keys {
         let keychain = ["--apple-use-keychain", key.as_str()];
         let args = if cfg!(target_os = "macos") {
@@ -803,59 +887,77 @@ async fn load_keys(call: Call) -> Result<Reply, Fault> {
         } else {
             &keychain[1..]
         };
-        tools.run(&how.ssh_add, args).await?;
+        short.run(&how.ssh_add, args).await?;
     }
-    Reply::json(&Done {})
+    Ok(())
 }
 
-/// A saved host, and how to run ssh for it: `ssh.forgetHostKey`'s and `ssh.terminal`'s params.
+/// A saved host, and how to run ssh for it: `ssh.forgetHostKey`'s params.
 #[derive(Deserialize)]
 struct ForgetParams {
     how: How,
     target: Target,
 }
 
+/// A saved host: `ssh.terminal`'s params.
+#[derive(Deserialize)]
+struct TerminalParams {
+    target: serde_json::Value,
+}
+
 /// What a terminal runs to reach a saved host (Orca's plain SSH terminal, `plain-ssh-terminal`).
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 struct TerminalCommand {
     bin: String,
     args: Vec<String>,
 }
 
+/// `ssh.terminal {target}`, with the running tools' `How`.
+async fn terminal(call: Call) -> Result<Reply, Fault> {
+    let TerminalParams { target } = params(&call)?;
+    let target = tools::target(Some(&target))?;
+    let how = running()?.how().await;
+    Reply::json(&terminal_command(&how, target).await?)
+}
+
 /// `ssh -F <config>` and the host's own arguments, for a terminal of the Terminal panel to run in its PTY: the PTY asks
 /// the person whatever ssh asks (password, host key), so no askpass is granted and nothing is started here.
-async fn terminal(call: Call) -> Result<Reply, Fault> {
-    let ForgetParams { how, target } = params(&call)?;
+async fn terminal_command(how: &How, target: Target) -> Result<TerminalCommand, Fault> {
     let destination = target.destination()?;
-    let config = config_of(&how).await?;
+    let config = config_of(how).await?;
     let mut args = vec!["-F".to_owned(), config.file];
     args.extend(destination.args());
-    Reply::json(&TerminalCommand { bin: how.ssh, args })
+    Ok(TerminalCommand {
+        bin: how.ssh.clone(),
+        args,
+    })
+}
+
+async fn forget_host_key(call: Call) -> Result<Reply, Fault> {
+    let ForgetParams { how, target } = params(&call)?;
+    forget(&how, call.scope.clone(), target).await?;
+    Reply::json(&Done {})
 }
 
 /// Drops the saved key of a host and of every ProxyJump hop on the way to it from Momo's known_hosts, so the next
 /// connection asks again.
-async fn forget_host_key(call: Call) -> Result<Reply, Fault> {
-    let ForgetParams { how, target } = params(&call)?;
+async fn forget(how: &How, scope: Scope, target: Target) -> Result<(), Fault> {
     let destination = target.destination()?;
-    let config = config_of(&how).await?;
-    let tools = Tools {
-        how: &how,
-        scope: call.scope.clone(),
-    };
+    let config = config_of(how).await?;
+    let short = Short { how, scope };
     let resolve = destination.resolve_args();
     let mut args = vec!["-F", config.file.as_str()];
     args.extend(resolve.iter().map(String::as_str));
-    let resolved = tools
+    let resolved = short
         .run(&how.ssh, &args)
         .await?
         .map(|output| output.text())
         .unwrap_or_default();
     for name in rules::known_host_names(&resolved, destination.host()) {
         let args = ["-R", name.as_str(), "-f", config.known_hosts.as_str()];
-        tools.run(&how.ssh_keygen, &args).await?;
+        short.run(&how.ssh_keygen, &args).await?;
     }
-    Reply::json(&Done {})
+    Ok(())
 }
 
 #[cfg(test)]
@@ -869,35 +971,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("momo-core-ssh-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.to_string_lossy().into_owned()
-    }
-
-    #[tokio::test]
-    async fn tools_broadcasts_go_to_every_window_on_their_channel_and_refuse_other_kinds() {
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        let (events, _keep, mut frames) = Events::capture();
-        crate::ipc::pages::attach(events);
-        for (told, channel) in [
-            (
-                json!({"kind": "state", "data": {"forwards": []}}),
-                SSH_TOOLS_STATE,
-            ),
-            (
-                json!({"kind": "prompt", "data": {"id": "p1"}}),
-                SSH_TOOLS_PROMPT,
-            ),
-        ] {
-            tools_broadcast(serde_json::from_value(told.clone()).unwrap());
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["event"], "pages.broadcast");
-            assert_eq!(
-                parsed["data"],
-                json!({"channel": channel, "data": told["data"]})
-            );
-        }
-        for refused in [json!({"kind": "agent", "data": {}}), json!({"data": {}})] {
-            assert!(serde_json::from_value::<ToolsBroadcast>(refused).is_err());
-        }
     }
 
     #[test]
@@ -1330,39 +1403,57 @@ esac",
     #[tokio::test]
     async fn a_terminal_s_ssh_reads_the_pinned_config_and_never_takes_a_hostile_host() {
         let root = temp("terminal");
-        let (mut lines, mut write) = core().await;
+        let how: How = serde_json::from_value(how(&root, "ssh")).unwrap();
         let hostile = json!({ "name": "box", "host": "-oProxyCommand=touch pwned" });
-        send(
-            &mut write,
-            1,
-            "ssh.terminal",
-            json!({ "how": how(&root, "ssh"), "target": hostile }),
-        )
-        .await;
-        let (refused, _) = answer_to(&mut lines, 1).await;
-        assert_eq!(refused["error"]["message"], "Invalid host", "{refused}");
+        let refused = terminal_command(&how, serde_json::from_value(hostile).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.message, "Invalid host");
+        assert!(!Path::new(&joined(&root, &["user"])).exists());
         let target = json!({
             "name": "box", "host": "box.example", "username": "me", "port": 2222,
         });
-        send(
-            &mut write,
-            2,
-            "ssh.terminal",
-            json!({ "how": how(&root, "ssh"), "target": target }),
-        )
-        .await;
-        let (answer, events) = answer_to(&mut lines, 2).await;
-        assert!(events.is_empty(), "{events:?}");
+        let command = terminal_command(&how, serde_json::from_value(target).unwrap())
+            .await
+            .unwrap();
         let config = joined(&root, &["user", "ssh", "config"]);
+        assert_eq!(command.bin, "ssh");
         assert_eq!(
-            answer["result"],
-            json!({
-                "bin": "ssh",
-                "args": ["-F", config, "-p", "2222", "-l", "me", "--", "box.example"],
-            })
+            command.args,
+            ["-F", &config, "-p", "2222", "-l", "me", "--", "box.example"]
         );
         assert!(Path::new(&config).exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn runs_the_programs_beside_momo_ssh_and_reads_home_from_the_environment() {
+        let user_data = Path::new("/data/momo");
+        let mut env = BTreeMap::from([("PATH".to_owned(), "/bin".to_owned())]);
+        let home_name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        env.insert(home_name.to_owned(), "/home/me".to_owned());
+        let how = How::of(env.clone(), user_data);
+        assert_eq!(
+            (
+                how.ssh.as_str(),
+                how.ssh_add.as_str(),
+                how.ssh_keygen.as_str()
+            ),
+            ("ssh", "ssh-add", "ssh-keygen")
+        );
+        assert_eq!(how.home, "/home/me");
+        assert_eq!(how.dir, user_data.join("ssh").to_string_lossy());
+        assert_eq!(how.timeout_ms, 30_000);
+        env.insert("MOMO_SSH".to_owned(), "/fake/bin/ssh.cmd".to_owned());
+        let how = How::of(env.clone(), user_data);
+        assert_eq!(how.ssh, "/fake/bin/ssh.cmd");
+        assert_eq!(Path::new(&how.ssh_add), Path::new("/fake/bin/ssh-add.cmd"));
+        assert_eq!(
+            Path::new(&how.ssh_keygen),
+            Path::new("/fake/bin/ssh-keygen.cmd")
+        );
+        // The whole environment reaches every process, `MOMO_SSH` too, as main's `process.env` did.
+        assert_eq!(how.env, env);
     }
 
     #[tokio::test]
@@ -1405,92 +1496,6 @@ esac",
                 "{method}"
             );
             assert!(events.is_empty());
-        }
-    }
-
-    #[tokio::test]
-    async fn ipc_prompts_returns_empty_without_service_and_with_idle_askpass() {
-        let ctx = || IpcContext {
-            caller: crate::ipc::Caller {
-                key: "w1".into(),
-                window: Some(1),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-        let empty = ipc_prompts(ctx(), vec![]).await.unwrap().unwrap();
-        assert_eq!(empty, json!([]));
-
-        let (events, _sender, _frames) = Events::capture();
-        let svc = service("ipc-prompts-test", &events).unwrap();
-        let _askpass = svc
-            .askpass("ipc-prompts-test", Duration::from_secs(30))
-            .unwrap();
-        let active = ipc_prompts(ctx(), vec![]).await.unwrap().unwrap();
-        assert_eq!(active, json!([]));
-        end("ipc-prompts-test");
-    }
-
-    #[tokio::test]
-    async fn ipc_command_and_agent_forward_over_port() {
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = TOOLS_PORT.relock().take() {
-            prev.close();
-        }
-        let ctx = || IpcContext {
-            caller: crate::ipc::Caller {
-                key: "w1".into(),
-                window: Some(1),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-        assert_eq!(
-            ipc_agent(ctx(), vec![]).await.err().unwrap().code,
-            "ssh_tools_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 91_004, serde_json::Value::Null).unwrap();
-        *TOOLS_PORT.relock() = Some(Arc::clone(&port));
-
-        let cmd = tokio::spawn(ipc_command(ctx(), vec![json!({"op": "list"})]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "command");
-        assert_eq!(
-            parsed["data"]["args"],
-            json!({ "request": { "op": "list" }, "hasRequest": true })
-        );
-        crate::ports::apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true}"#),
-        );
-        assert_eq!(cmd.await.unwrap().unwrap(), Some(json!({"ok": true})));
-
-        let agent_call = tokio::spawn(ipc_agent(ctx(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "agent");
-        crate::ports::apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"keys":[]}"#),
-        );
-        assert_eq!(
-            agent_call.await.unwrap().unwrap(),
-            Some(json!({"keys": []}))
-        );
-
-        if let Some(prev) = TOOLS_PORT.relock().take() {
-            prev.close();
         }
     }
 }

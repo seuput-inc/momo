@@ -5,9 +5,10 @@
  * core's concurrent request tasks.
  */
 import { homedir } from "node:os";
-import type { Endpoint } from "../../shared/control-protocol";
 import { CoreError, core } from "../core/process";
 import type { ControlBackend, OutsideCaller } from "./backend";
+import type { ControlEndpoint } from "./endpoint";
+import { forgetControlEnv } from "./env";
 
 export interface ControlTuning {
 	helloTimeoutMs?: number;
@@ -19,22 +20,11 @@ export interface ControlTuning {
 	eventPollMs?: number;
 }
 
-export interface ControlServerOptions {
-	token: string;
+export interface ControlServerOptions extends Pick<ControlTuning, "helloTimeoutMs" | "maxConnections" | "maxInFlight"> {
+	token?: string;
 	backend: ControlBackend;
-	helloTimeoutMs?: number;
-	maxConnections?: number;
-	maxInFlight?: number;
 	tuning?: ControlTuning;
-	publish?: { dir: string; endpoint: Endpoint };
 	log?: (line: string) => void;
-}
-
-export class SocketInUse extends Error {
-	constructor(path: string) {
-		super(`${path} is in use by another process`);
-		this.name = "SocketInUse";
-	}
 }
 
 type Ask = { server: number } & (
@@ -59,19 +49,15 @@ type Push =
 
 let nextServer = 0;
 let nextIncarnation = 0;
-// A request held to notice a dead core. Before node's longest timer expires, it is renewed on the same listener.
-const HOLD_MS = 2 ** 31 - 1;
-
 export class ControlServer {
-	readonly #number = ++nextServer;
+	readonly number = ++nextServer;
 	readonly #options: ControlServerOptions;
 	readonly #callers = new Map<string, OutsideCaller>();
 	#sequence = 0;
-	#epoch = 0;
+	#generation = 0;
 	#detach: (() => void) | undefined;
 	#unwatch: (() => void) | undefined;
 	#closed = false;
-	#serving = false;
 	#hold: AbortController | undefined;
 	#opening: Promise<void> | undefined;
 
@@ -79,71 +65,61 @@ export class ControlServer {
 		this.#options = options;
 	}
 
-	listen(path: string): Promise<void> {
+	listen(path: string | ControlEndpoint): Promise<void> {
 		this.#opening = this.#listen(path);
 		return this.#opening;
 	}
 
-	async #listen(path: string): Promise<void> {
-		this.#detach ??= core().on("control", data => {
+	async #listen(path: string | ControlEndpoint): Promise<void> {
+		this.#detach ??= core().on("control", (data, _bin, generation) => {
 			const ask = data as Ask;
-			if (ask.server === this.#number) this.#answer(ask);
+			if (generation === this.#generation && ask.server === this.number) this.#answer(ask);
 		});
 		this.#sequence = 0;
-		const epoch = ++this.#epoch;
-		const { token, tuning, helloTimeoutMs, maxConnections, maxInFlight, publish } = this.#options;
-		try {
-			await core().call("control.listen", {
-				server: this.#number,
-				path,
-				token,
-				home: homedir(),
-				publish,
-				...tuning,
-				...(helloTimeoutMs === undefined ? {} : { helloTimeoutMs }),
-				...(maxConnections === undefined ? {} : { maxConnections }),
-				...(maxInFlight === undefined ? {} : { maxInFlight }),
-				// Keep connection callers disjoint across core restarts too. A decimal prefix of fixed width, then
-				// the core's fixed-width connection number: it is still `outside:<name>#<digits>` on the CLI wire.
-				callerPrefix: String(++nextIncarnation).padStart(16, "0"),
-			});
-		} catch (error) {
-			if (error instanceof CoreError && error.code === "socket_in_use") throw new SocketInUse(path);
-			throw error;
-		}
-		this.#serving = true;
+		const { tuning, token, helloTimeoutMs, maxConnections, maxInFlight } = this.#options;
+		const binding =
+			typeof path === "string" ? { path, token } : { endpoint: path, pid: process.pid, uid: process.getuid?.() };
+		const listening = core().call("control.listen", {
+			server: this.number,
+			incarnation: ++nextIncarnation,
+			home: homedir(),
+			helloTimeoutMs,
+			maxConnections,
+			maxInFlight,
+			...tuning,
+			...binding,
+		});
+		this.#generation = core().generation;
+		await listening;
 		this.#hold = new AbortController();
-		void this.#untilClosed(path, epoch, this.#hold.signal);
+		void this.#untilClosed(path, this.#generation, this.#hold.signal);
 	}
 
-	async #untilClosed(path: string, epoch: number, signal: AbortSignal): Promise<void> {
-		while (!this.#closed && epoch === this.#epoch) {
+	async #untilClosed(path: string | ControlEndpoint, generation: number, signal: AbortSignal): Promise<void> {
+		try {
+			await core().call("control.closed", { server: this.number }, { generation, timeoutMs: Infinity, signal });
+		} catch (error) {
+			if (this.#closed || (error instanceof CoreError && error.code === "cancelled")) return;
+			this.#generation = 0;
+			this.#release();
 			try {
-				await core().call("control.closed", { server: this.#number }, { timeoutMs: HOLD_MS, signal });
-				// An answer, rather than a failed call: the listener closed in order (also when stdin ended at quit).
-				this.#serving = false;
-				this.#release();
-				return;
-			} catch (error) {
-				if (this.#closed || epoch !== this.#epoch) return;
-				if (error instanceof CoreError && error.code === "timeout") continue;
-				this.#serving = false;
-				this.#release();
-				if (error instanceof CoreError && error.code === "cancelled") return;
-				try {
-					await this.listen(path);
-				} catch (restartError) {
-					this.#options.log?.(
-						`Control socket not restarted: ${restartError instanceof Error ? restartError.message : String(restartError)}`,
-					);
-				}
-				return;
+				await this.listen(path);
+			} catch (restartError) {
+				forgetControlEnv(this.number);
+				this.#options.log?.(
+					`Control socket not restarted: ${restartError instanceof Error ? restartError.message : String(restartError)}`,
+				);
 			}
+			return;
 		}
+		// An orderly close (including stdin EOF on quit) ends this binding.
+		forgetControlEnv(this.number);
+		this.#generation = 0;
+		this.#release();
 	}
 
-	#push(push: Push): void {
-		if (this.#closed) return;
+	#push(push: Push, generation = this.#generation): void {
+		if (this.#closed || !generation || generation !== this.#generation || generation !== core().generation) return;
 		const tabs = this.#unwatch ? this.#options.backend.snapshots() : undefined;
 		if (push.kind === "activity" && push.activity.type === "ask") {
 			const { tabId } = push.activity;
@@ -153,13 +129,13 @@ export class ControlServer {
 		}
 		// The held `control.closed` is the crash signal. A late push to a listener already closed has nobody to tell.
 		void core()
-			.call("control.push", { server: this.#number, seq: ++this.#sequence, ...push, tabs })
+			.call("control.push", { server: this.number, seq: ++this.#sequence, ...push, tabs }, { generation })
 			.catch(() => undefined);
 	}
 
 	#answer(ask: Ask): void {
 		const backend = this.#options.backend;
-		const epoch = this.#epoch;
+		const generation = this.#generation;
 		switch (ask.kind) {
 			case "run":
 			case "resolve":
@@ -175,19 +151,18 @@ export class ControlServer {
 					return backend.terminals(ask.caller, ask.query);
 				};
 				void answer().then(
-					value => {
-						if (epoch === this.#epoch) this.#push({ kind: "reply", call: ask.call, began, ok: true, value });
-					},
-					error => {
-						if (epoch === this.#epoch)
-							this.#push({
+					value => this.#push({ kind: "reply", call: ask.call, began, ok: true, value }, generation),
+					error =>
+						this.#push(
+							{
 								kind: "reply",
 								call: ask.call,
 								began,
 								ok: false,
 								message: error instanceof Error ? error.message : String(error),
-							});
-					},
+							},
+							generation,
+						),
 				);
 				return;
 			}
@@ -242,10 +217,14 @@ export class ControlServer {
 		// A close during a pending bind/restart waits for that listener too.
 		await this.#opening?.catch(() => undefined);
 		this.#hold?.abort();
-		if (this.#serving && core().generation !== 0) await core().call("control.close", { server: this.#number });
-		this.#serving = false;
-		this.#detach?.();
-		this.#detach = undefined;
-		this.#release();
+		try {
+			if (this.#generation && this.#generation === core().generation)
+				await core().call("control.close", { server: this.number }, { generation: this.#generation });
+		} finally {
+			forgetControlEnv(this.number);
+			this.#generation = 0;
+			this.#detach?.();
+			this.#release();
+		}
 	}
 }

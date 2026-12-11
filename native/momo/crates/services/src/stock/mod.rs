@@ -43,6 +43,7 @@ pub mod pty_registry;
 mod scrollback;
 mod search;
 mod shells;
+pub use shells::terminal_shells;
 mod terminal;
 
 use momo_base::handle;
@@ -138,6 +139,8 @@ struct RequestParams {
     host: String,
     method: String,
     timeout_ms: u64,
+    /// Start of a session-open wait. Only a sessions.owned poll requests the next step.
+    poll_started_ms: Option<u64>,
     #[serde(default)]
     tuning: Tuning,
 }
@@ -239,7 +242,7 @@ enum Msg {
 enum Input {
     Line(Vec<u8>),
     Create(Vec<u8>),
-    Viewer(Vec<u8>),
+    Viewer(Vec<u8>, Option<Viewer>),
     Dispose(Option<Vec<u8>>),
 }
 
@@ -247,7 +250,12 @@ impl Input {
     fn new(id: u64, method: &str, params: Option<Vec<u8>>) -> Result<Self, Fault> {
         Ok(match method {
             "terminal.create" => Self::Create(params.unwrap_or_default()),
-            "terminal.viewerRequest" => Self::Viewer(params.unwrap_or_default()),
+            "terminal.viewerRequest" => Self::Viewer(params.unwrap_or_default(), None),
+            "terminal.pageRequest" => {
+                let bytes = params.unwrap_or_default();
+                let viewer = serde_json::from_slice(&bytes).map_err(Fault::internal)?;
+                Self::Viewer(bytes, Some(viewer))
+            }
             "terminal.dispose" => Self::Dispose(params),
             "terminal.peerRequest" | "terminal.peerDispose" => Self::Line(terminal::frame(
                 id,
@@ -263,7 +271,12 @@ impl Input {
         })
     }
 
-    fn prepare(self, id: u64, lane: &mut Lane) -> Result<Option<Vec<u8>>, Fault> {
+    fn prepare(
+        self,
+        id: u64,
+        lane: &mut Lane,
+        receipt: &mut Option<Viewer>,
+    ) -> Result<Option<Vec<u8>>, Fault> {
         let create = match self {
             Self::Line(line) => return Ok(Some(line)),
             Self::Dispose(params) => {
@@ -284,7 +297,8 @@ impl Input {
                     params.as_deref(),
                 )));
             }
-            Self::Viewer(bytes) => {
+            Self::Viewer(bytes, viewer) => {
+                *receipt = viewer;
                 if let Some(line) = terminal::viewer_frame(id, &bytes, &mut lane.leases)? {
                     return Ok(Some(line));
                 }
@@ -325,16 +339,47 @@ struct Placed {
 /// ran before it (main's `stock-helper.test.ts`, "never runs a queued mutation", run 43357570260).
 fn enqueue(mut call: Call) -> crate::server::Answer {
     let placed = place(&mut call);
-    Box::pin(async move { wait(call, placed?).await })
+    Box::pin(async move {
+        let (placed, poll_started_ms) = placed?;
+        let mut reply = wait(call, placed).await?;
+        if let Some(started) = poll_started_ms {
+            let owned = reply
+                .bin
+                .as_deref()
+                .is_some_and(|raw| raw.trim_ascii() == b"true");
+            let elapsed = momo_base::clock::now_ms().saturating_sub(started);
+            reply.bin = Some(lease_poll(owned, elapsed).to_vec());
+        }
+        Ok(reply)
+    })
 }
 
-fn place(call: &mut Call) -> Result<Placed, Fault> {
+/// JSON result of stock's lease probe for a tab waiting to open. Each retry is admitted anew by
+/// main: an omp update may have replaced the helper while the tab was asleep.
+fn lease_poll(owned: bool, elapsed_ms: u64) -> &'static [u8] {
+    const SESSION_FREE_WAIT_MS: u64 = 60_000;
+    match (owned, elapsed_ms) {
+        (false, _) => br#""free""#,
+        (true, SESSION_FREE_WAIT_MS..) => br#""owned""#,
+        (true, 5_000..) => b"2000",
+        (true, _) => b"250",
+    }
+}
+
+fn place(call: &mut Call) -> Result<(Placed, Option<u64>), Fault> {
     let RequestParams {
         host,
         method,
         timeout_ms,
+        poll_started_ms,
         tuning,
     } = call.params()?;
+    if poll_started_ms.is_some() && method != "sessions.owned" {
+        return Err(Fault::new(
+            "invalid_params",
+            "Only sessions.owned can poll a session lease",
+        ));
+    }
     // One line per request: JSON text never holds a raw line break, and a worker must never read one as two.
     if call
         .bin
@@ -346,14 +391,15 @@ fn place(call: &mut Call) -> Result<Placed, Fault> {
             "stock.request's params hold a line break",
         ));
     }
-    place_request(
+    let placed = place_request(
         &call.events,
         host,
         method,
         Duration::from_millis(timeout_ms),
         tuning,
         call.bin.take(),
-    )
+    )?;
+    Ok((placed, poll_started_ms))
 }
 
 fn place_request(
@@ -614,7 +660,39 @@ fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
         .collect()
 }
 
+/// A page receipt samples the size lease on the lane, after earlier claims and disposals.
+#[derive(Deserialize)]
+struct Viewer {
+    owner: String,
+    viewer: i64,
+}
+
+impl Viewer {
+    fn stamp(&self, bytes: Vec<u8>, leases: &mut lease::Leases) -> Result<Vec<u8>, Fault> {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            #[serde(flatten)]
+            fields: BTreeMap<&'a str, &'a RawValue>,
+            lease: &'static str,
+        }
+        // Borrow the raw fields: scrollback can contain a lone UTF-16 surrogate.
+        let snapshots: Vec<BTreeMap<&str, &RawValue>> =
+            serde_json::from_slice(&bytes).map_err(Fault::internal)?;
+        let now = momo_base::clock::now_ms() as i64;
+        let mut rows = Vec::with_capacity(snapshots.len());
+        for fields in snapshots {
+            let id = fields
+                .get("id")
+                .ok_or_else(|| Fault::new("stock_invalid", "Missing terminal id"))?;
+            let lease = leases.seen(&self.owner, id.get(), self.viewer, now);
+            rows.push(Row { fields, lease });
+        }
+        serde_json::to_vec(&rows).map_err(Fault::internal)
+    }
+}
+
 struct Pending {
+    viewer: Option<Viewer>,
     method: String,
     /// Its line, until a worker was sent it.
     line: Option<Vec<u8>>,
@@ -692,7 +770,8 @@ impl Lane {
                         events,
                         reply,
                     } => {
-                        let line = match input.prepare(id, &mut lane) {
+                        let mut viewer = None;
+                        let line = match input.prepare(id, &mut lane, &mut viewer) {
                             Ok(line) => line,
                             Err(fault) => {
                                 let _ = reply.send(Err(fault));
@@ -702,6 +781,7 @@ impl Lane {
                         lane.tuning = tuning;
                         lane.events = events;
                         let pending = Pending {
+                            viewer,
                             method,
                             line,
                             timeout,
@@ -950,6 +1030,10 @@ impl Lane {
         running.unanswered.remove(&id);
         self.arm_idle_exit();
         if let Some(pending) = self.pending.remove(&id) {
+            let answer = match (pending.viewer, answer) {
+                (Some(viewer), Ok(Some(bytes))) => viewer.stamp(bytes, &mut self.leases).map(Some),
+                (_, answer) => answer,
+            };
             let _ = pending.reply.send(answer);
         }
     }
@@ -1190,6 +1274,20 @@ pub async fn request_in_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_lease_poll_waits_only_for_a_held_lease() {
+        for (elapsed, delay) in [
+            (0, "250"),
+            (4_999, "250"),
+            (5_000, "2000"),
+            (59_999, "2000"),
+            (60_000, r#""owned""#),
+        ] {
+            assert_eq!(lease_poll(true, elapsed), delay.as_bytes());
+            assert_eq!(lease_poll(false, elapsed), br#""free""#);
+        }
+    }
 
     /// The cases of `helperWorker` in `stock-helper.test.ts`, as they were before it moved here.
     #[test]

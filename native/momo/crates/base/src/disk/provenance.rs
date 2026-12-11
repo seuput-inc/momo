@@ -79,12 +79,6 @@ fn update(file: &Path, change: impl FnOnce(&mut Vec<Entry>)) -> Result<(), Fault
     write_ledger(file, &entries)
 }
 
-fn token() -> Result<String, Fault> {
-    let mut raw = [0u8; 16];
-    crate::sys::random(&mut raw).map_err(Fault::io)?;
-    Ok(crate::hex(&raw))
-}
-
 /// Writes down that `owner` (of `kind`) made the worktree at `path` just now: its token into its git dir and the
 /// ledger. Refused unless `path` is a registered linked worktree.
 pub async fn mark(
@@ -104,7 +98,7 @@ pub async fn mark(
     let entry = Entry {
         path: identity.path,
         admin: identity.admin,
-        token: token()?,
+        token: super::random_token()?,
         kind: kind.to_owned(),
         owner: owner.to_owned(),
         created_at: crate::clock::now_ms(),
