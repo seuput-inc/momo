@@ -44,3 +44,9 @@ export function getBundledModels(provider: string) {
 export function authProviders(): Array<{ id: string }> {
 	return [{ id: "anthropic" }, { id: "openai-codex" }];
 }
+export function getOAuthProviders() {
+	return [
+		{ id: "anthropic", name: "Claude", available: true },
+		{ id: "openai-codex", name: "ChatGPT", available: true },
+	];
+}

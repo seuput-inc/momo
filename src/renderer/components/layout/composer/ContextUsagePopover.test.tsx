@@ -717,6 +717,39 @@ describe("ContextUsagePopover", () => {
 		expect(buttonNamed(translate("contextUsage.fullReport"))).toBeDefined();
 	});
 
+	it("replaces a pre-compaction estimate in an open popover with the latest single-call occupancy", async () => {
+		const stale = {
+			...report,
+			breakdown: { ...report.breakdown, anchored: false, usedTokens: 1_400_000, messagesTokens: 1_400_000 },
+		};
+		getContextReport.mockResolvedValue({
+			type: "response",
+			command: "get_context_report",
+			success: true,
+			data: stale,
+		});
+		useSessionStore.setState({
+			contextUsage: { tokens: 1_400_000, contextWindow: 1_000_000, percent: 100, anchored: false },
+			sessionId: "agy-compaction",
+			status: "ready",
+		});
+		await mount();
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		await act(async () => trigger.click());
+		await act(() => vi.dynamicImportSettled());
+		const dialog = document.querySelector("#omp-context-usage-popover");
+		expect(dialog?.textContent).toContain("~1.4M / 1.0M");
+		await act(async () =>
+			useSessionStore.setState({
+				contextUsage: { tokens: 338_000, contextWindow: 1_000_000, percent: 33.8, anchored: true },
+			}),
+		);
+		expect(dialog?.querySelector("[data-context-figure]")?.textContent).toBe("338.0k / 1.0M");
+		expect(dialog?.textContent).toContain("Context usage 34%");
+		expect(dialog?.textContent).not.toContain("1.4M");
+		expect(trigger.querySelector("[data-context-arc]")?.getAttribute("data-context-arc")).toBe("34");
+	});
+
 	it("holds each category's share to the window, never past 100% (#248)", async () => {
 		useModelStore.setState({
 			nativeBackend: true,

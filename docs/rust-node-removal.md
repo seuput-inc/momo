@@ -791,6 +791,19 @@ Readers of the table that must move with it or be given a core path: agent brows
 
 Tests: shell `preview::stream::tests` (pacing and acks, one counter per viewer, refresh, hidden and idle pages, release, dialogs with timeout, flood, withdrawal and end, ordered input, failed encode and request checks), `preview::stream::pacer::tests`, `preview::stream::input::tests`, and `preview::dialogs::tests`. Core `ipc::preview::tests::a_viewers_stream_is_asked_of_the_shell_once_main_names_its_page`. Services `browsing::tests` for `stream_page`. `host.test.ts` for `pageTarget`. The real offscreen path is `e2e/preview-stream.e2e.ts`.
 
+### Stage 2 B3-49 · Pool launches, hosted run transitions and session reads (#437)
+
+The desktop New Tab path admits an explicit Claude Code, Codex, Antigravity or Direct API backend into the same reserved entry as stock omp. Chat and default-workspace tabs resolve the local chat folder before acquire. Reopening an ordinary file already held by a window returns its owner or attaches an eligible viewer directly. Unheld files, catalog references and bot chats still pass through the session, layout and lease checks in main.
+
+The factory asks the pool for the ordered account candidates. Main probes them lazily and supplies the selected account's isolated environment, gates and listeners before the existing `pool.openLane` starts the process. A missing saved CLI/API account or resume owner ends the search. Hosted sessions use the pool's run transitions, outcome and retry rules through `poolRules`. The hosted listener retains synchronous close and resume observations and the last run snapshot. Token deltas do not cross this boundary.
+
+| Page operation | Owner after B3-49 |
+| --- | --- |
+| Sidecar restart and status | The pool routes restarts for desktop and paired pages. A local lane supplies its accepted status, and a bound remote tab supplies its native status payload. Delegated callers, test overrides, mirrors without a native status and project picker effects can still use `sidecar.ipcPort`. |
+| Session list and search | The core queries a peer for scoped lists and search and converts older search replies. It reads the selected peer tab's cwd from the pool, with a mirror lookup during attach or for a delegated caller. Versioned and global lists keep their existing shared publication. Local search still needs the session index's generation. |
+| Session targets and artwork | `sessions.targets` and `sessions.artwork` share the local Rust repository-image service across the page and the link. Page requests for a different machine go directly to that host. Both Node port callbacks were deleted. |
+| Tab backend changes | A fresh explicit selection goes through pool acquire. A switch on a live tab still joins the selection queue in main for history capture, settlement and rollback. |
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

@@ -17,6 +17,7 @@ import type {
 	AgentMessage,
 	AgentSessionEvent,
 	CommandOutputFrame,
+	ConfigUpdateFrame,
 	ExtensionErrorFrame,
 	ExtensionUIRequest,
 	ModelCatalogUpdateFrame,
@@ -261,11 +262,13 @@ type TabSidecarStatusHandler = (payload: IpcSidecarStatusPayload, tabId: string)
  */
 function installTabRoutedMockOmp(): {
 	emitTabBatch: TabBatchHandler;
+	emitConfig: (frame: ConfigUpdateFrame, tabId: string) => void;
 	emitTabStatus: TabSidecarStatusHandler;
 	emitSessionInfo: (frame: SessionInfoUpdateFrame, tabId: string) => void;
 	notify: Mock<(title: string, body: string) => void>;
 	commandForTab: Mock<(tabId: string, command: RpcCommand) => Promise<RpcResponse>>;
 } {
+	let configHandler: (frame: ConfigUpdateFrame, tabId: string) => void = () => {};
 	let tabBatchHandler: TabBatchHandler = () => {};
 	let tabStatusHandler: TabSidecarStatusHandler = () => {};
 	let sessionInfoHandler: (frame: SessionInfoUpdateFrame, tabId: string) => void = () => {};
@@ -323,7 +326,10 @@ function installTabRoutedMockOmp(): {
 			onTabSubagentFrame: noopSub,
 			onTabModelCatalogUpdate: noopSub,
 			onModelsConfigChanged: noopSub,
-			onTabConfigUpdate: noopSub,
+			onTabConfigUpdate: (callback: typeof configHandler) => {
+				configHandler = callback;
+				return () => {};
+			},
 			onExtensionUi: noopSub,
 			onSignInEnded: noopSub,
 			onSignInRelay: noopSub,
@@ -342,6 +348,7 @@ function installTabRoutedMockOmp(): {
 	};
 	(window as unknown as { omp: typeof omp }).omp = omp;
 	return {
+		emitConfig: (frame, tabId) => configHandler(frame, tabId),
 		emitTabBatch: (events, tabId) => tabBatchHandler(events, tabId),
 		emitTabStatus: (payload, tabId) => tabStatusHandler(payload, tabId),
 		emitSessionInfo: (frame, tabId) => sessionInfoHandler(frame, tabId),
@@ -669,6 +676,89 @@ describe("useRpcEvents context usage sync", () => {
 		vi.useFakeTimers({
 			toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"],
 		});
+	});
+
+	it("refreshes a native call and its compaction mid-turn without replacing live rows", async () => {
+		const tabId = "t-neon";
+		const { emitTabBatch, emitConfig, commandForTab } = installTabRoutedMockOmp();
+		const session = seedReadyTab(tabId);
+		await mount(<RpcEventsProbe />);
+		await elapse(60);
+		session.setState({
+			isStreaming: true,
+			contextUsage: { tokens: 1_400_000, contextWindow: 1_000_000, percent: 100 },
+		});
+		const first = Promise.withResolvers<RpcResponse>();
+		const current = { tokens: 338_000, contextWindow: 1_000_000, percent: 33.8, anchored: true };
+		commandForTab
+			.mockClear()
+			.mockResolvedValue(settledState({ contextUsage: current }))
+			.mockReturnValueOnce(first.promise);
+		await act(async () => {
+			emitConfig({ type: "config_update", contextUsageChanged: true }, tabId);
+			emitTabBatch(
+				[
+					{
+						type: "auto_compaction_end",
+						action: "compact",
+						result: {},
+						aborted: false,
+						willRetry: false,
+						transcriptRewritten: false,
+					},
+				],
+				tabId,
+			);
+		});
+		expect(commandForTab).toHaveBeenCalledTimes(1);
+		first.resolve(settledState({ contextUsage: { tokens: 1_400_000, contextWindow: 1_000_000, percent: 100 } }));
+		await flush();
+		expect(commandForTab.mock.calls.map(([, command]) => command)).toEqual(
+			Array(2).fill({ type: "get_state", brief: true }),
+		);
+		expect(session.getState()).toMatchObject({ contextUsage: current, isStreaming: true });
+	});
+
+	it("keeps a newer native measurement when an older heartbeat and transcript hydration finally land", async () => {
+		const tabId = "t-delayed-native";
+		const { emitTabStatus, emitConfig, commandForTab } = installTabRoutedMockOmp();
+		const session = seedReadyTab(tabId);
+		await mount(<RpcEventsProbe heartbeatMs={25} />);
+		emitTabStatus({ status: "ready", cwd: "/alpha" }, tabId);
+		await flush();
+
+		const original = commandForTab.getMockImplementation()!;
+		const transcript = Promise.withResolvers<RpcResponse>();
+		const heartbeat = Promise.withResolvers<RpcResponse>();
+		const oldState = settledState({
+			contextUsage: { tokens: 1_400_000, contextWindow: 1_000_000, percent: 100, anchored: false },
+			prewalkArmed: true,
+		});
+		const current = { tokens: 338_000, contextWindow: 1_000_000, percent: 33.8, anchored: true };
+		const reads = vi
+			.fn<() => Promise<RpcResponse>>()
+			.mockResolvedValueOnce(oldState)
+			.mockReturnValueOnce(heartbeat.promise)
+			.mockResolvedValue(settledState({ contextUsage: current }));
+		commandForTab.mockImplementation((id, cmd) => {
+			if (cmd.type === "get_state") return reads();
+			if (cmd.type === "get_transcript_page") return transcript.promise;
+			return original(id, cmd);
+		});
+
+		const hydration = hydrateTabSession(tabId);
+		await elapse(25);
+		expect(reads).toHaveBeenCalledTimes(2);
+		emitConfig({ type: "config_update", contextUsageChanged: true }, tabId);
+		await flush();
+		expect(session.getState().contextUsage).toEqual(current);
+
+		heartbeat.resolve(oldState);
+		await flush();
+		expect(session.getState().contextUsage).toEqual(current);
+		transcript.resolve(success({ messages: [], totalMessages: 0 }));
+		await hydration;
+		expect(session.getState()).toMatchObject({ contextUsage: current, prewalkArmed: true });
 	});
 
 	it("lands the turn's usage reading from a get_state that raced a trailing event", async () => {

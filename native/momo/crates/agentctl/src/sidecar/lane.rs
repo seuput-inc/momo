@@ -3202,7 +3202,7 @@ impl Lane {
                 self.agent
                     .transcript
                     .hydrate_history(&session_scope, hydrate_messages);
-                let _ = self.agent.restore_mail();
+                let _ = self.agent.restore_mail(true);
                 let streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let session_id = started.session.id().to_owned();
                 let session = Arc::new(tokio::sync::Mutex::new(started.session));

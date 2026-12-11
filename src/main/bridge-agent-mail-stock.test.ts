@@ -1,4 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { BOT_HOME_OBSERVATION, BOT_HOME_PERSIST, BOT_METHOD } from "../../resources/gui-bridge/modes/bots-contracts";
 import {
@@ -17,11 +19,45 @@ import {
 	startProvider,
 	WAIT,
 } from "./bridge-agent-mail-stock-harness";
-import { INSTALLED_OMP as omp } from "./test-bridge-probe";
+import { INSTALLED_OMP as omp, runBridgeProbe } from "./test-bridge-probe";
 
 afterAll(runCleanups, CLEANUP_MS);
 
 describe.skipIf(!existsSync(omp))("bot chat run continuity on stock omp", () => {
+	it("allows preview writes and copies only inside this session's artifact directory", () => {
+		const temp = mkdtempSync(join(tmpdir(), "RUNNER~1-bot-preview-"));
+		try {
+			const bot = join(temp, "bot");
+			const active = join(temp, "sessions", "one");
+			const sibling = join(temp, "sessions", "two");
+			for (const dir of [bot, active, sibling]) mkdirSync(dir, { recursive: true });
+			const preview = join(active, "preview.png");
+			const outside = join(sibling, "preview.png");
+			// Use stock's syscall target resolver, as omp does when it serves the bridge's import.
+			const actual = runBridgeProbe(
+				`
+			import { botWriteRefusal } from "./modes/bot-write-guard";
+			export default function(pi) {
+				pi.on("session_start", async () => {
+					const session = { sessionManager: {getArtifactsDir: () => ${JSON.stringify(active)}} };
+					const check = (toolName, input) => botWriteRefusal(${JSON.stringify(bot)}, {toolName, input}, session);
+					const checks = await Promise.all([
+						check("write", {path: ${JSON.stringify(preview)}}),
+						check("write", {path: ${JSON.stringify(outside)}}),
+						check("bash", {command: ${JSON.stringify(`cp source.png "${preview.replaceAll("\\", "/")}"`)}}),
+						check("bash", {command: ${JSON.stringify(`cp source.png "${outside.replaceAll("\\", "/")}"`)}}),
+					]);
+					process.stderr.write("BOT_PREVIEW=" + JSON.stringify({checks}) + "\\n");
+				});
+			}`,
+				"BOT_PREVIEW",
+			);
+			expect(actual.checks).toEqual([null, expect.any(String), null, expect.any(String)]);
+		} finally {
+			rmSync(temp, { force: true, recursive: true });
+		}
+	}, 120_000);
+
 	it("invalidates a run after stock replaces its session without replacing its process", async () => {
 		const provider = await startProvider();
 		atEnd(() => provider.close());

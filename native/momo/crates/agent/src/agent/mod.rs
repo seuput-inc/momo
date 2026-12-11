@@ -24,6 +24,7 @@ pub mod permission_scope;
 pub mod prompt_history;
 pub mod registry;
 pub mod service;
+mod shell_commands;
 pub mod speed;
 pub mod stock_tail;
 pub mod tools;

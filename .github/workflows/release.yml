@@ -1520,8 +1520,15 @@ jobs:
   # `readers` be skipped) or all be skipped under `ci_verified == 'true'`, with `readers` skipped for the exact SHA's
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
+  windows-app-set:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    uses: ./.github/workflows/windows-app-set.yml
+    with:
+      release_set: true
+
   publish:
-    needs: [prepare, build, static, check, readers, mac, mac-smoke, win-platform, native, tauri, mac-native, win, win-smoke, release-update-mac, win-update-real]
+    needs: [prepare, build, static, check, readers, mac, mac-smoke, win-platform, native, tauri, mac-native, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-
       always() &&
       !cancelled() &&
@@ -1533,6 +1540,7 @@ jobs:
       needs.mac-smoke.result == 'success' &&
       needs.win.result == 'success' &&
       needs.win-smoke.result == 'success' &&
+      needs.windows-app-set.result == 'success' &&
       (
         (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
         (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.win-platform.result == 'success' && needs.native.result == 'success' && needs.mac-native.result == 'success')

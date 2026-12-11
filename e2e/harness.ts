@@ -89,6 +89,13 @@ export const SessionManager = { ...Fixture, open: async (...args) => (await impo
 		}),
 	);
 	await writeFile(path.join(catalog, "config.ts"), `export * from ${JSON.stringify(config)};\n`);
+	const ai = path.join(path.dirname(root), "pi-ai");
+	await mkdir(ai, { recursive: true });
+	await writeFile(
+		path.join(ai, "package.json"),
+		JSON.stringify({ name: "@oh-my-pi/pi-ai", type: "module", exports: { "./oauth": "./oauth.ts" } }),
+	);
+	await writeFile(path.join(ai, "oauth.ts"), `export { getOAuthProviders } from ${JSON.stringify(config)};\n`);
 	const location = pathToFileURL(path.resolve("e2e/worktree-location-fixture.ts")).href;
 	await writeFile(path.join(root, "worktree-location.ts"), `export * from ${JSON.stringify(location)};\n`);
 	const utils = path.join(path.dirname(root), "pi-utils");

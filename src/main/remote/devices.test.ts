@@ -16,6 +16,7 @@ import type { HostBotsUpdate } from "../bots";
 import { core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
+import { removeWhenFree } from "../test-folders";
 import { IPC_POLICY } from "../web/ipc-policy";
 import {
 	DEVICE_ORDER_EXCHANGE,
@@ -49,7 +50,7 @@ afterEach(async () => {
 	await rig.dispose();
 	for (const server of servers.splice(0)) server.close();
 	for (const socket of held.splice(0)) socket.destroy();
-	for (const dir of dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true });
+	for (const dir of dirs.splice(0)) await removeWhenFree(dir);
 });
 
 async function rejectionCode(promise: Promise<unknown>): Promise<string | undefined> {

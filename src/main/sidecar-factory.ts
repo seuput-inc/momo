@@ -33,6 +33,7 @@ import { bootModelSelector } from "./boot-model";
 import type { BridgeConnectResult, BridgeHealth } from "./bridge-health";
 import { builtinPackDirs } from "./builtin-packs";
 import { controlEnv } from "./control-socket/env";
+import { hub, sharedInstance } from "./core/hub";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
@@ -45,6 +46,18 @@ import { markStartup } from "./startup-timing";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
 type LaunchSelection = Omit<ResolvedAccountSelection, "modelId" | "provider">;
+
+const poolRules = sharedInstance("poolRules");
+type AccountLookup =
+	| "routedWorker"
+	| "pinnedWorker"
+	| "pinnedCoordinator"
+	| "saved"
+	| "owner"
+	| "role"
+	| "sameBackend"
+	| "worker"
+	| "coordinator";
 
 export interface LocalSidecarDeps {
 	/** Waits until no other live omp owns a stored session a start opens (session-free.ts). */
@@ -352,52 +365,65 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		const peerWorker = Boolean(origin && itemWorkerTab);
 		const pinned =
 			fresh && !handleOwner && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
-		const selectAccount = () => {
-			if (hasRegisteredAccounts === false) return undefined;
-			// A pinned worker asks its role pool for a model of the pinned backend (the pre-flight's pick may have
-			// expired or the loads moved since): only when the pool configures none of that backend does it take the
-			// backend's account default (`defaultSelectionFor`, the account's first cached model).
-			if (workerRoute && deps.workerSelection) {
-				const selected = deps.workerSelection(workerRoute, pinned);
-				if (pinned && (!selected || !ipcBackendsEqual(selected.backend, pinned)))
-					return deps.defaultSelectionFor?.(pinned);
-				return selected;
+		// Look up only the candidates admitted by the pool, in order. Account homes and
+		// credentials stay with the selected mirror; probing a role can advance its distribution.
+		const selectAccount = (): LaunchSelection | undefined => {
+			if (
+				hasRegisteredAccounts === false ||
+				!(
+					deps.workerSelection ||
+					deps.resolveRoleSelection ||
+					deps.defaultCoordinatorSelection ||
+					deps.resolveAccountSelection ||
+					deps.defaultSelectionFor
+				)
+			)
+				return undefined;
+			const order = hub().callOnce<AccountLookup[]>(poolRules, "launchAccounts", {
+				routed: !!workerRoute && !!deps.workerSelection,
+				pinned: !!pinned,
+				worker: isWorkerTab,
+				saved: !!restoredAccount?.accountId,
+				stock: savedBackend.kind === "omp",
+				owner: !!handleOwner,
+				role: !botChat && !!restoredAccount?.role,
+				existing: existingChat,
+			});
+			for (const lookup of order) {
+				let candidate: LaunchSelection | undefined;
+				switch (lookup) {
+					case "routedWorker":
+						candidate = deps.workerSelection?.(workerRoute!, pinned);
+						break;
+					case "pinnedWorker":
+						candidate = deps.resolveRoleSelection?.("worker", pinned) ?? deps.defaultCoordinatorSelection?.();
+						break;
+					case "pinnedCoordinator":
+					case "coordinator":
+						candidate = deps.defaultCoordinatorSelection?.();
+						break;
+					case "saved":
+						candidate = deps.resolveAccountSelection?.({
+							accountId: restoredAccount!.accountId!,
+							modelId: restoredAccount?.model,
+							subProvider: restoredAccount?.subProvider ?? null,
+						});
+						break;
+					case "owner":
+						return ownerSelection(handleOwner!, savedBackend);
+					case "role":
+						candidate = deps.resolveRoleSelection?.(restoredAccount!.role!);
+						break;
+					case "sameBackend":
+						candidate = deps.defaultSelectionFor?.(savedBackend);
+						break;
+					case "worker":
+						candidate = deps.resolveRoleSelection?.("worker");
+						break;
+				}
+				if (candidate && (!pinned || ipcBackendsEqual(candidate.backend, pinned))) return candidate;
 			}
-			if (pinned) {
-				const role = isWorkerTab
-					? (deps.resolveRoleSelection?.("worker", pinned) ?? deps.defaultCoordinatorSelection?.())
-					: deps.defaultCoordinatorSelection?.();
-				return role && ipcBackendsEqual(role.backend, pinned) ? role : deps.defaultSelectionFor?.(pinned);
-			}
-			if (restoredAccount?.accountId) {
-				const saved = deps.resolveAccountSelection?.({
-					accountId: restoredAccount.accountId,
-					modelId: restoredAccount.model,
-					subProvider: restoredAccount.subProvider ?? null,
-				});
-				if (saved) return saved;
-				// A CLI thread may be private to the removed account. Wait for an explicit switch.
-				if (savedBackend.kind !== "omp") return undefined;
-			}
-			// A conversation reopened by its handle (a paired device's closed tab on its host, a closed-tab entry) runs on
-			// the account that owns it (`metadata.accountId`), while that account is enabled here with the handle's
-			// backend. Without it the tab waits for an explicit pick: no other account (a role's, the default) resumes it,
-			// or a Direct API journal would go to that account's server and a CLI thread another home keeps would not open.
-			if (handleOwner) return ownerSelection(handleOwner, savedBackend);
-			if (!botChat && restoredAccount?.role) {
-				const role = deps.resolveRoleSelection?.(restoredAccount.role);
-				if (role) return role;
-			}
-			if (existingChat) {
-				// Keep a stock conversation's own model when OMP is registered. Without OMP,
-				// use the enabled Coordinator and hand it the saved conversation.
-				const sameBackend = deps.defaultSelectionFor?.(savedBackend);
-				if (sameBackend || savedBackend.kind !== "omp") return sameBackend;
-			} else if (isWorkerTab) {
-				const worker = deps.resolveRoleSelection?.("worker");
-				if (worker) return worker;
-			}
-			return deps.defaultCoordinatorSelection?.();
+			return undefined;
 		};
 		const ownerSelection = (owner: string, wanted: IpcAgentBackendId) => {
 			const selection = deps.resolveAccountSelection?.({ accountId: owner });

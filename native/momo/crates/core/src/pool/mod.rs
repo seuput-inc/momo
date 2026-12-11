@@ -44,7 +44,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod windows;
-pub(crate) use windows::spawn_fresh_tab;
+pub(crate) use windows::{FreshTab, reopen_held_file, spawn_fresh_tab};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -380,6 +380,32 @@ pub(crate) async fn ipc_workspace(
     .await?
 }
 
+/// The active tab's cwd only when it belongs to the requested peer. An opening remote tab's
+/// mirror knows its requested cwd before the core has its remote handle.
+pub(crate) async fn ipc_peer_cwd(win: i64, device: String) -> R<Option<Value>> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(None);
+            };
+            ctx.with(|pool| {
+                let target = Ctx::entry_for_window(pool, win, None)
+                    .filter(|entry| entry.device.as_deref() == Some(device.as_str()));
+                let Some(entry) = target else {
+                    return Ok(Some(Value::Null));
+                };
+                Ok(entry
+                    .remote_handle
+                    .as_ref()
+                    .and_then(|tx| *tx.borrow())
+                    .and_then(|id| crate::remote::devices::tabs::entry_tab(id).ok())
+                    .map(|tab| json!(tab.cwd())))
+            })
+        })
+    })
+    .await?
+}
+
 /// The Terminal panel's tab `tab` of window `win` (`ipc/terminal.rs`), with this computer's tab's folder. None: no pool
 /// or no such tab there.
 pub(crate) async fn terminal_target(
@@ -570,12 +596,19 @@ pub(crate) async fn ipc_abort(
     .await?
 }
 
+/// A local lane publishes its full status at acquire and on every transition. For a paired tab,
+/// read the core's remote handle directly; during attach its mirror may still be the only reader.
 pub(crate) async fn ipc_local_status(id: Option<u64>, win: i64) -> R<Option<Value>> {
     on_pool(id, move |ctx| {
         Box::pin(async move {
             let ctx = ctx?;
             ctx.with(|pool| {
                 if let Some(entry) = Ctx::entry_for_window(pool, win, None) {
+                    if let Some(handle) = entry.remote_handle.as_ref().and_then(|tx| *tx.borrow())
+                        && let Ok(tab) = crate::remote::devices::tabs::entry_tab(handle)
+                    {
+                        return Some(tab.status_payload());
+                    }
                     let mut status = entry.local_status.clone()?;
                     status["cwd"] = json!(entry.cwd.as_ref()?);
                     Some(status)

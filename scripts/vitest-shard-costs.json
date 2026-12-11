@@ -266,7 +266,6 @@
 		"src/main/setup/paths.test.ts": 12.3,
 		"src/main/local/git/origin.test.ts": 12.2,
 		"src/main/local/git/worktree-seed.test.ts": 12.2,
-		"scripts/dev-release.test.mjs": 12.1,
 		"src/main/session-index.test.ts": 12,
 		"src/main/disk/disk-care-artifacts.test.ts": 11.9,
 		"src/main/autopilot-ship-merge.test.ts": 11.7,
