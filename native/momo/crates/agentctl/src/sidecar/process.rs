@@ -1,6 +1,6 @@
 //! Starting one omp and the tasks that serve it: the writer of its stdin, the owner of the child (its exit, the
-//! signals asked of it) and the readers of its two pipes. Main hands in how it starts (`sidecar.launched`): the binary,
-//! its arguments, the whole environment and the folder; a `.cmd` shim on Windows runs as node's `shell: true` runs it.
+//! signals asked of it) and the readers of its two pipes. The lane assembles the command from its launch snapshot and the
+//! machine's inputs (`sidecar.launched`); a `.cmd` shim on Windows runs as node's `shell: true` runs it.
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -15,7 +15,7 @@ use super::stop::{Proc, Signal, StdinMsg, Timing};
 use crate::fs::error::uv_code;
 use crate::run::{Runner, terminate};
 
-/// How an omp starts, as main answered the launch ask.
+/// The fully assembled spawn, with any Windows shell quoting already applied.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Start {

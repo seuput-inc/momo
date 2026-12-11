@@ -66,6 +66,13 @@ impl IpcPort {
         }
     }
 
+    pub fn connected(&self) -> Result<Arc<Port<Value>>, Fault> {
+        self.slot
+            .relock()
+            .clone()
+            .ok_or_else(|| Fault::new(self.unavailable_code, self.unavailable_message))
+    }
+
     /// Forwards `(ctx, args)` to `method` on the connected `CorePort`, returning `Some(value)`.
     pub fn ask_value(
         &'static self,
@@ -135,7 +142,8 @@ impl IpcPort {
         })
     }
 
-    async fn ask(
+    /// Forwards `(ctx, args)` to `method` on the connected `CorePort`, returning its answer for the caller to finish.
+    pub async fn ask(
         &self,
         method: &'static str,
         ctx: IpcContext,
@@ -152,10 +160,7 @@ impl IpcPort {
         args: Vec<Value>,
         bin: Option<Vec<u8>>,
     ) -> Result<(Value, Option<Vec<u8>>), Fault> {
-        let port = self.slot.relock().clone();
-        let Some(port) = port else {
-            return Err(Fault::new(self.unavailable_code, self.unavailable_message));
-        };
+        let port = self.connected()?;
         let mut caller = serde_json::Map::new();
         caller.insert("window".into(), json!(ctx.caller.window));
         caller.insert("connId".into(), json!(ctx.caller.conn_id));

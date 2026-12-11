@@ -183,9 +183,22 @@ impl Backend for Live {
         question: Value,
     ) -> (u64, oneshot::Receiver<Option<Value>>) {
         let (send, receive) = oneshot::channel();
+        let desktop_panel = self
+            .0
+            .upgrade()
+            .and_then(|pages| pages.entry(wc).ok())
+            .is_some_and(|entry| {
+                entry.panel.is_some()
+                    && entry
+                        .document
+                        .lock()
+                        .expect("Preview document")
+                        .layout
+                        .is_some()
+            });
         let id = native_sink::request(
             "ipc.sendSync",
-            json!({"wcId":wc,"frameUrl":frame_url,"channel":CHANNEL,"args":[question]}),
+            json!({"wcId":wc,"desktopPanel":desktop_panel,"frameUrl":frame_url,"channel":CHANNEL,"args":[question]}),
             None,
             move |answer| {
                 let _ = send.send(answer.ok().map(|answer| answer["value"].clone()));

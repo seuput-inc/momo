@@ -134,13 +134,6 @@ pub(crate) enum RequestRoute {
     Handled,
     /// Not owned natively for this payload; the router forwards `(params, answer)`, with the `bin` it kept, to the
     /// fallback sink unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "every routed method is fully native today; the next partial port returns it"
-        )
-    )]
     Fallback(Value, Answer),
 }
 
@@ -149,13 +142,6 @@ pub(crate) enum EventRoute {
     /// Consumed in Rust; never reaches the fallback sink.
     Handled,
     /// Not owned natively for this event; the router forwards `data` to the fallback sink unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "every routed event is fully native today; the next partial port returns it"
-        )
-    )]
     Fallback(Value),
 }
 
@@ -447,9 +433,8 @@ fn child_process_report(details: &Value) -> Value {
 
 /// Native `window.log {wcId, entry}` (was `serveWindows`' listener and `WindowManager`'s writer, `src/main/window.ts`):
 /// the line about an app window's page (`app_window.rs`), written by the core (`logs.runtime`) with the context main
-/// gave it, the window's id and the cwd Node last told the shell (`window.cwd`, `app_window::cwd`; none before it did,
-/// as main wrote none for a window it had no record of). Sent on the caller's thread; its answer is waited for off it
-/// and only logged.
+/// gave it and the window's id. The core looks up the folder of that page in its pool when it receives the line.
+/// Sent on the caller's thread; its answer is waited for off it and only logged.
 fn native_window_log(data: Value) -> EventRoute {
     let Some(wc) = data["wcId"].as_u64() else {
         log::log("native_sink.window_log_invalid", json!({"data": data}));
@@ -457,9 +442,6 @@ fn native_window_log(data: Value) -> EventRoute {
     };
     let mut context = runtime_log_context();
     context["windowId"] = json!(wc);
-    if let Some(cwd) = crate::app_window::cwd(wc) {
-        context["cwd"] = json!(cwd);
-    }
     let written = write_runtime_log(context, data["entry"].clone());
     std::thread::spawn(move || {
         let _ = wait_core("logs.runtime", written);
@@ -478,8 +460,8 @@ pub(crate) fn write_runtime_line(report: Value) {
 }
 
 /// A page's `runtime:error-report` send (`ipc_router.rs`; was main's `runtime.ipcPort.errorReport`, `src/main/ipc.ts`):
-/// the report written by the core (`logs.runtime`) with main's context plus the caller's window, its id and the cwd
-/// Node last told the shell (`app_window::cwd`, an app window's only). The core bounds the report as main's
+/// the report written by the core (`logs.runtime`) with main's context and the caller's window id. For a desktop
+/// page the core adds its current project from the pool. The core bounds the report as main's
 /// `normalizeRuntimeErrorReport` did; its details are made flat here first (`flat_details`), as main wrote a page's
 /// report (no `bridge-health` list from a page). Sent on the caller's thread; its answer is waited for off it and only
 /// logged.
@@ -492,9 +474,6 @@ pub(crate) fn page_error_report(caller: &crate::ipc_router::Caller, report: &Val
     let mut context = runtime_log_context();
     if let Some(window) = window {
         context["windowId"] = json!(window);
-        if let Some(cwd) = u64::try_from(window).ok().and_then(crate::app_window::cwd) {
-            context["cwd"] = json!(cwd);
-        }
     }
     let mut report = report.clone();
     if let Some(fields) = report.as_object_mut() {
@@ -580,7 +559,7 @@ fn open_or_reveal(file: String) -> bool {
 }
 
 /// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
-/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
+/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id for a line about its page).
 fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
     let Some(file) = runtime_log_path() else {
         return Err(json!({"code": "unavailable", "message": "the runtime log path is not set"}));
@@ -680,6 +659,10 @@ thread_local! {
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[
+        ("wc.navigate", crate::preview::routing::navigate),
+        ("wc.windowOpen", crate::preview::routing::window_open),
+        ("wc.login", crate::preview::routing::login),
+        ("ipc.sendSync", crate::preview::routing::dialog),
         ("window.notice", native_window_notice),
         ("tray.update", native_tray_update),
     ],
@@ -691,6 +674,9 @@ const ROUTES: Routes = Routes {
         ),
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
+        ("wc.cdp.message", crate::preview::routing::cdp_message),
+        ("wc.event", crate::preview::routing::page_event),
+        ("session.download", crate::preview::routing::download),
         ("window.log", native_window_log),
     ],
 };
@@ -1037,10 +1023,8 @@ mod tests {
 
     #[test]
     fn the_installed_router_routes_the_notices_natively() {
-        assert_eq!(ROUTES.requests.len(), 2);
         assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.request("tray.update").is_some());
-        assert_eq!(ROUTES.events.len(), 5);
         assert!(ROUTES.event("app.childProcessGone").is_some());
         assert!(ROUTES.event("window.log").is_some());
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
@@ -1628,12 +1612,9 @@ mod tests {
     }
 
     #[test]
-    fn window_log_is_written_by_the_core_with_the_windows_id_and_cwd() {
+    fn window_log_addresses_the_pool_by_the_pages_id() {
         let _ = take();
         let log = "/profile/logs/gui-runtime.jsonl";
-        // Ids no other test uses: the cwds are the process's.
-        crate::app_window::set_cwd(90_001, "/work/old".into());
-        crate::app_window::set_cwd(90_001, "/work/project".into());
         let entry = json!({"source": "renderer-unresponsive", "message": "Renderer stopped responding", "url": "app://momo/index.html?slot=1"});
         let ((), calls) = with_test_runtime_log_path(Some(log), || {
             with_test_core(
@@ -1653,31 +1634,25 @@ mod tests {
                 },
             )
         });
-        let context = |wc: u64, cwd: Option<&str>| {
+        let context = |wc: u64| {
             let mut context = runtime_log_context();
             context["windowId"] = json!(wc);
-            if let Some(cwd) = cwd {
-                context["cwd"] = json!(cwd);
-            }
             context
         };
-        // main's `writeRuntimeLog(entry, {windowId, cwd: record?.cwd})`: the last cwd told, none for a window never told.
         assert_eq!(
             calls,
             vec![
                 (
                     "logs.runtime".to_owned(),
-                    json!({"file": log, "context": context(90_001, Some("/work/project")), "report": entry}),
+                    json!({"file": log, "context": context(90_001), "report": entry}),
                 ),
                 (
                     "logs.runtime".to_owned(),
-                    json!({"file": log, "context": context(90_002, None), "report": entry}),
+                    json!({"file": log, "context": context(90_002), "report": entry}),
                 ),
             ]
         );
         assert!(take().is_empty());
-        crate::app_window::closed(90_001);
-        assert_eq!(crate::app_window::cwd(90_001), None);
     }
 
     #[test]
@@ -1735,8 +1710,6 @@ mod tests {
         use crate::registry::Identity;
         let _ = take();
         let log = "/profile/logs/gui-runtime.jsonl";
-        // An id no other test uses: the cwds are the process's.
-        crate::app_window::set_cwd(90_011, "/work/project".into());
         let report = json!({
             "source": "bridge-health",
             "message": "boom",
@@ -1775,7 +1748,6 @@ mod tests {
         });
         let mut page_context = runtime_log_context();
         page_context["windowId"] = json!(90_011);
-        page_context["cwd"] = json!("/work/project");
         let mut paired_context = runtime_log_context();
         paired_context["windowId"] = json!(-3);
         // main's `writeRuntimeLog(normalizeRuntimeErrorReport(report), {windowId, cwd})`: nested details (a page's
@@ -1803,7 +1775,6 @@ mod tests {
             ]
         );
         assert!(take().is_empty());
-        crate::app_window::closed(90_011);
     }
 
     #[test]
@@ -2196,14 +2167,14 @@ mod node_owned {
         (
             "ipc.sendSync",
             Request,
-            All,
-            "ipc-main.ts: main's ipcMain sendSync listeners",
+            Partial,
+            "host.ts: offscreen dialogStreams maps wcId to PageStream, whose poll, pending replies, flood window and abort signal belong to the live viewer.",
         ),
         (
-            "protocol.request",
+            "session.restoreWindowCwds",
             Request,
             All,
-            "session.ts: the protocol.handle registry per partition",
+            "index.ts: the SidecarPool client reopens the hub after core loss and reads its live windows' folders",
         ),
         (
             "session.spawnWindow",
@@ -2214,20 +2185,20 @@ mod node_owned {
         (
             "wc.login",
             Request,
-            All,
-            "web-contents.ts: the WebContents' login listeners",
+            Partial,
+            "host.ts: web pages publish a numbered credentials prompt, supersede the previous callback and wait for the person's answer or timeout.",
         ),
         (
             "wc.navigate",
             Request,
-            All,
-            "web-contents.ts: the WebContents' will-navigate/will-redirect listeners",
+            Partial,
+            "host.ts: a web loopback reads the active tab's device and live stand-in ports; a visual reads the shown visual ID and the last trusted input for a link offer. Other WebContents keep their listeners.",
         ),
         (
             "wc.windowOpen",
             Request,
-            All,
-            "web-contents.ts: the WebContents' window-open handler",
+            Partial,
+            "host.ts: eligible URLs use the opener's profile, current tabs, popup timestamps, agent ownership or a visual's trusted input before creating a tab or link offer.",
         ),
         (
             "ipc.send",
@@ -2236,40 +2207,28 @@ mod node_owned {
             "ipc-main.ts: main's ipcMain.on listeners",
         ),
         (
-            "protocol.ack",
-            Event,
-            All,
-            "session.ts: the protocol stream controllers by streamId",
-        ),
-        (
-            "protocol.cancel",
-            Event,
-            All,
-            "session.ts: the protocol stream controllers by streamId",
-        ),
-        (
             "session.download",
             Event,
-            All,
-            "session.ts: will-download listeners and their DownloadItems",
+            Partial,
+            "host.ts: an eligible web download publishes a notice on the initiating tab (or the active tab), subject to that owner's live loopback policy.",
         ),
         (
             "wc.cdp.detached",
             Event,
             All,
-            "web-contents.ts: the WebContents' debugger",
+            "web-contents.ts clears debugger attachment; agent-relay.ts distinguishes its own detach, unbinds the local socket or resets the paired sessions checkpoint, posts to the active socket and updates the panel.",
         ),
         (
             "wc.cdp.message",
             Event,
-            All,
-            "web-contents.ts: the WebContents' debugger",
+            Partial,
+            "The paired LinkRelaySocket and its announced sessions checkpoint belong to agent-relay.ts; other WebContents debuggers keep their message listeners. Local relay events go directly from the shell to the core socket.",
         ),
         (
             "wc.event",
             Event,
-            All,
-            "web-contents.ts: the WebContents mirror and its listeners",
+            Partial,
+            "web-contents.ts settles load promises and destroys page mirrors; host.ts updates tabs, history, input timestamps, retries, stream frames and DevTools from page events.",
         ),
         (
             "wc.paint",
@@ -2417,8 +2376,8 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
-        assert_eq!(partial, 0);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
+        assert_eq!(partial, 7);
         for (name, kind) in NATIVE {
             let routed = match kind {
                 Request => ROUTES.request(name).is_some(),

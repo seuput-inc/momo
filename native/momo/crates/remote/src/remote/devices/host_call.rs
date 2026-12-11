@@ -76,6 +76,50 @@ pub async fn request(
     on(find(device), method, params, timeout_ms).await
 }
 
+/// The exception a page used to receive from RemoteDevices.request, including its typed error marker.
+pub async fn page_request(
+    device: &str,
+    method: &str,
+    params: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Fault> {
+    request(device, method, params, timeout_ms)
+        .await
+        .map_err(page_fault)
+}
+
+fn page_fault(fault: Fault) -> Fault {
+    if fault.code == UNCODED {
+        fault
+    } else {
+        fault.marked()
+    }
+}
+
+/// Stats resolves a failed request as data, including the same known IPC code RemoteMachine reported.
+pub async fn fetch_stats(device: &str, params: Value) -> Value {
+    let found = find(device);
+    let known = match &found {
+        Found::Client(_, known) => Some(Arc::clone(known)),
+        _ => None,
+    };
+    match on(found, "host.stats.fetch", params, Some(20_000)).await {
+        Ok(data) => data,
+        Err(fault) => {
+            let fault = page_fault(fault);
+            let message = fault.message;
+            let code = marker(&message).filter(|code| {
+                *code == fault.code || known.as_ref().is_some_and(|codes| codes.contains(*code))
+            });
+            let mut reply = json!({"error":message,"unavailable":false});
+            if let Some(code) = code {
+                reply["code"] = json!(code);
+            }
+            reply
+        }
+    }
+}
+
 /// `method` on host `device` of instance `devices`.
 pub async fn request_in(
     devices: &Devices,
