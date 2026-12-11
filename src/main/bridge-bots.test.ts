@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MAIL_CUSTOM_TYPE } from "../../resources/gui-bridge/agent-control-contracts";
 import { readBotFile } from "../../resources/gui-bridge/modes/bot-files";
+import { coordinatorQueries } from "../../resources/gui-bridge/modes/bot-write-commands";
 import { BOT_ENTRY, BOT_NOTE_TYPE, type BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
 import {
 	botNote,
@@ -105,6 +106,34 @@ describe("a bot chat's prompt section", () => {
 		expect(botSection(named, "  # Ada\n\nI build.\n")).toBe(cases.withSoul);
 		expect(botSection(first, null)).toBe(cases.noSoul);
 		expect(botSection(first, "x".repeat(9000))).toBe(cases.firstSoul);
+	});
+});
+
+describe("the coordinator's command boundary", () => {
+	it.each([
+		"momo repo list --on 맥북 --json && momo sessions --scope app",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: literal POSIX command as supplied by the host
+		'"${MOMO_CLI_COMMAND:-momo}" repo list --on "내 데스크탑" | head -5',
+		"git -C ../repo status -sb && git -C ../repo log -n3 --oneline && git diff --stat && git show --name-only && git worktree list",
+		"gh run list --limit 3 && gh release view && gh pr view 417 --json title",
+		"ps aux | grep momo | wc -l && df -h && rg -n hello src | tail -n 5",
+	])("allows %s", command => {
+		expect(coordinatorQueries(command)).toBe(true);
+	});
+
+	it.each([
+		"momo sessions --scope app && git add .",
+		"git log --output=outside.txt",
+		"git status || git diff",
+		"rg --pre something src",
+		"momo repo list --on 맥북; git add .",
+		"git branch -D unfinished",
+		"git branch -d main",
+		"git branch -d dev",
+		"git worktree remove --force ../dirty",
+		"cat list | git worktree remove ../tree",
+	])("refuses %s", command => {
+		expect(coordinatorQueries(command)).toBe(false);
 	});
 });
 

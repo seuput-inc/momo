@@ -66,7 +66,10 @@ impl AgentBackend {
         input.prompt.insert_str(0, &prefix);
     }
 
-    pub(in crate::sidecar) fn restore_mail(&mut self) -> Result<(), Fault> {
+    pub(in crate::sidecar) fn restore_mail(
+        &mut self,
+        restoring_session: bool,
+    ) -> Result<(), Fault> {
         let (store, journal) = self.mail_store()?;
         let saved = store.catalog_history(&journal).map_err(fault)?;
         if self.session_tokens == 0 && !saved.usage_records.is_empty() {
@@ -84,6 +87,9 @@ impl AgentBackend {
             {
                 last["usage"] = msg_usage;
             }
+        }
+        if restoring_session && let Some(reading) = saved.context_reading() {
+            self.context_usage.reading = reading;
         }
         self.mail_notes.clear();
         let mut reports: Vec<_> = saved.mail.values().collect();
@@ -292,7 +298,7 @@ impl AgentBackend {
                 },
             )
             .map_err(fault)?;
-        self.restore_mail()?;
+        self.restore_mail(false)?;
         self.stopped_mail.clear();
         Ok(())
     }

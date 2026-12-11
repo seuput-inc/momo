@@ -895,6 +895,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			"sessionManager.getBranch()",
 			"sessionManager.appendCustomEntry()",
 			"sessionManager.getCwd()",
+			"sessionManager.getArtifactsDir()",
 			"sessionManager.getSessionId()",
 			"sessionManager.getSessionFile()",
 			"sessionManager.ensureOnDisk()",

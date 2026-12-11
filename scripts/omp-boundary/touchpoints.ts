@@ -1914,6 +1914,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: [
+			"SessionManager.getArtifactsDir",
 			"SessionManager.getCwd",
 			"SessionManager.getSessionFile",
 			"SessionManager.ensureOnDisk",

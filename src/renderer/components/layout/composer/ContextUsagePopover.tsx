@@ -92,7 +92,13 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 		if (pinned && mounted) focusBreakdown();
 	}, [focusBreakdown, pinned, mounted]);
 
-	const usageKey = JSON.stringify([sessionId, modelSelector, contextUsage?.tokens, contextUsage?.contextWindow]);
+	const usageKey = JSON.stringify([
+		sessionId,
+		modelSelector,
+		contextUsage?.tokens,
+		contextUsage?.contextWindow,
+		contextUsage?.anchored,
+	]);
 
 	const updateAnchor = useCallback(() => {
 		const rect = buttonRef.current?.getBoundingClientRect();
@@ -236,7 +242,11 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 		};
 	}, [attempt, loadedKey, open, sidecarReady, usageKey, rpc]);
 
-	const breakdown = loadedKey === usageKey ? report?.breakdown : undefined;
+	// A measured state can arrive while a host is still serving its transcript estimate.
+	// Keep the headline and the category bars on the same reading.
+	const loaded = loadedKey === usageKey ? report : null;
+	const currentReport = contextUsage?.anchored && loaded?.breakdown?.anchored === false ? null : loaded;
+	const breakdown = currentReport?.breakdown;
 	const view = contextUsageView(contextUsage, breakdown);
 	const { capacityKnown, contextWindow, percent, usedTokens } = view;
 
@@ -365,7 +375,8 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 								hasReading={hasReading}
 								tone={tone}
 								compactAt={compactAt}
-								report={loadedKey === usageKey ? (report ?? undefined) : undefined}
+								report={currentReport ?? undefined}
+								measured={breakdown?.anchored ?? contextUsage?.anchored ?? false}
 								loading={loading}
 								error={error}
 								dismiss={dismiss}
