@@ -1,8 +1,8 @@
 //! Direct `tauri-shell -> momo-core` IPC client (H(c), docs/rust-node-removal.md §4).
 //!
 //! Each `momo-core` generation started by main exposes its client listener (`MOMO_CLIENTS` /
-//! `MOMO_CLIENTS_TOKEN`). Once `core.start` reports the core is ready and main has handed over `IPC_POLICY` in
-//! `ipc.routes`, the shell opens one `client: "shell"` connection to that core, sends `ipc.start {policy, userData}`,
+//! `MOMO_CLIENTS_TOKEN`). Once `core.start` reports the core is ready and the shell has set its own policy for the
+//! core's channels (`ipc_router::route_core`, at launch, from `channels.json`), the shell opens one `client: "shell"` connection to that core, sends `ipc.start {policy, userData}`,
 //! and routes every core-owned page call (`Route::Core`) directly through that single writer stream: desktop calls from
 //! `omp_ipc` (`w<wcId>`) and main-delegated calls from `ipc.call` (`c<connId>` / `w<id>`).
 //!
@@ -294,7 +294,7 @@ impl CoreIpc {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hands over `IPC_POLICY` and `<userData>` from `ipc.routes`. If a core generation already reported its
+    /// Sets the core channels' policy and `<userData>` (`ipc_router::route_core`). If a core generation already reported its
     /// `MOMO_CLIENTS` endpoint, opens the shell connection right away.
     pub(crate) fn set_policy(self: &Arc<Self>, policy: Value, user_data: &Path) {
         let start = {
@@ -489,7 +489,7 @@ impl CoreIpc {
         })
     }
 
-    /// `<userData>` as `ipc.routes` handed it over, once it has.
+    /// `<userData>` as `route_core` set it, once it has.
     fn user_data(&self) -> Option<PathBuf> {
         self.lock()
             .policy
@@ -659,6 +659,8 @@ impl CoreIpc {
         if !promoted {
             return;
         }
+        // The core answered: its start counts as a good one (`cores::answered`, the restart rule's reset).
+        crate::cores::answered(generation);
 
         // Another connection can ask for a window as soon as ipc.start binds the shell port,
         // even before this connection reads its start acknowledgment.
@@ -1257,12 +1259,12 @@ pub(crate) fn call_method_bin(
     Ok((pending, tail))
 }
 
-/// `<userData>/prefs.json`, which the core's `prefs.update` writes, once `ipc.routes` named `<userData>`.
+/// `<userData>/prefs.json`, which the core's `prefs.update` writes, once `route_core` named `<userData>`.
 pub(crate) fn prefs_file() -> Option<PathBuf> {
     GLOBAL.user_data().map(|dir| dir.join("prefs.json"))
 }
 
-/// `<userData>` once `ipc.routes` named it.
+/// `<userData>` once `route_core` named it.
 pub(crate) fn user_data() -> Option<PathBuf> {
     GLOBAL.user_data()
 }
@@ -1383,6 +1385,7 @@ mod tests {
             "shell.openPath",
             "shell.revealPath",
             "shell.openExternal",
+            "clipboard.writePassword",
         ] {
             assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
         }

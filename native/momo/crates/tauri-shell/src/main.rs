@@ -2224,6 +2224,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             system::init();
             shortcut::register();
             sessions::init(runtime().user_data.clone()).map_err(std::io::Error::other)?;
+            // The core channels' routes are the shell's own (`channels.json`): ready before any core starts.
+            ipc_router::route_core(&runtime().user_data);
             // The partitions' cookies (cleared on a worker, never this UI thread) and `net.resolveHost`'s policy.
             network::session::install_cookie_authority(std::sync::Arc::new(
                 sessions::cookies::Authority::new(std::thread::current().id()),

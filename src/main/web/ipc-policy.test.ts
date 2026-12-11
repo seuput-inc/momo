@@ -103,6 +103,21 @@ function subscribedChannels(): string[] {
 }
 
 describe("IPC channel policy", () => {
+	it("gives each core channel the direction the shell hands the core (channels.json, `ipc_router::route_core`)", () => {
+		// The shell starts a core's routes without main: the policy in `ipc.start` is channels.json by direction.
+		const shellPolicy = Object.fromEntries([
+			...CORE_IPC.invoke.map(channel => [channel, "invoke"]),
+			...CORE_IPC.send.map(channel => [channel, "send"]),
+		]);
+		const fromPolicy = Object.fromEntries(
+			Object.keys(shellPolicy).map(channel => [
+				channel,
+				(IPC_POLICY as Record<string, { dir: string }>)[channel]?.dir,
+			]),
+		);
+		expect(fromPolicy).toEqual(shellPolicy);
+	});
+
 	it("gives every invoke and send channel exactly one owner: main, the shell or the core", () => {
 		const { invoke, send } = registeredChannels();
 		const native = [...NATIVE.invoke, ...NATIVE.send];
