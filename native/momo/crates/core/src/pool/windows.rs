@@ -393,7 +393,12 @@ impl Ctx {
                 let effective_role = args
                     .role
                     .clone()
-                    .or_else(|| args.opener.as_ref().map(|_| "worker".to_owned()));
+                    .or_else(|| args.opener.as_ref().map(|_| "worker".to_owned()))
+                    .filter(|role| {
+                        crate::agentctl::app::orchestration::ROLES
+                            .iter()
+                            .any(|(key, _)| key == role)
+                    });
                 // Reserve the identity before the factory enters main. A reentrant open sees the reservation and a
                 // close can retire it even while the factory is assembling the mirror and launch inputs.
                 let reservation = args.device.is_none().then(|| {
