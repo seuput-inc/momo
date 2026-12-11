@@ -424,13 +424,27 @@ export type PreviewHostRequest =
 	| Exclude<PreviewRequest, { action: "newTab" }>
 	| { action: "newTab"; url?: string; profile?: PreviewProfileRef };
 
+/** What `pageTarget` answers: the shell's contents id of the page and its title, for the PDF's name. */
+export interface PreviewPageTarget {
+	page: number;
+	title: string;
+}
+
 export interface PreviewHostHandlers {
 	command(caller: IpcCaller, request: PreviewHostRequest, views?: VisualShown[]): Promise<PreviewState>;
+	/**
+	 * The page a PDF or a selection is of (B3-45, #431): the caller's shown page (woken if Memory Saver freed it) or
+	 * its paired viewer's streamed page, with main's checks. The core then asks the shell for the page's work
+	 * (`previewPage.*`, `tauri-shell/src/preview/page_asks.rs`).
+	 */
+	pageTarget(caller: IpcCaller, purpose: unknown): PreviewPageTarget;
+	/** The standalone stream fixture's own `preview:save-pdf` (no core or shell there); the app uses `pageTarget`. */
 	savePdf(caller: IpcCaller): Promise<string | null>;
 	page(caller: IpcCaller, raw: unknown): Promise<unknown>;
 	streamPoll(caller: IpcCaller, raw: unknown): Promise<PreviewStreamPoll>;
 	streamInput(caller: IpcCaller, raw: unknown): void;
 	streamDialog(caller: IpcCaller, raw: unknown): void;
+	/** The standalone stream fixture's `preview:stream-copy` and `preview:stream-pdf`; the app uses `pageTarget`. */
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
 	/** Close the profile's tabs across every window before the core asks the shell to delete it. */
@@ -1545,12 +1559,17 @@ export function registerPreviewHost(
 		}
 		return windowState(current);
 	};
-	const savePdf = async (caller: IpcCaller): Promise<string | null> => {
+	/** The caller window's shown page to save, woken if freed. */
+	const pageToSave = (caller: IpcCaller) => {
 		const win = caller.browserWindow;
 		const host = hosts.get(caller.sender.id);
 		if (!win || win.webContents !== caller.sender) throw new Error("Invalid preview owner");
 		const page = host?.active.freed ? wake(host, host.active) : host?.active;
 		if (!page?.state.url || page.state.crashed) throw new Error("No page to save");
+		return { win, page };
+	};
+	const savePdf = async (caller: IpcCaller): Promise<string | null> => {
+		const { win, page } = pageToSave(caller);
 		const { contents } = page;
 		const name = pdfName(contents.getTitle());
 		const choice = await dialog.showSaveDialog(win, {
@@ -1672,14 +1691,42 @@ export function registerPreviewHost(
 		const text = await runOnPage(page, "String(window.getSelection?.() ?? '')");
 		return typeof text === "string" ? text.slice(0, SELECTION_MAX_CHARS) : "";
 	};
-	const streamPdf = async (caller: IpcCaller): Promise<{ name: string; base64: string }> => {
+	/** The paired viewer's streamed page to print. */
+	const streamToPrint = (caller: IpcCaller) => {
 		const { page } = streamOf(caller);
 		if (!page.state.url || page.state.crashed) throw new Error("No page to save");
+		return page;
+	};
+	const streamPdf = async (caller: IpcCaller): Promise<{ name: string; base64: string }> => {
+		const page = streamToPrint(caller);
 		const pdf = await page.contents.printToPDF({ printBackground: true });
 		if (pdf.length > PDF_MAX_BYTES) throw new Error("The page's PDF is too large to send over this link");
 		return { name: `${pdfName(page.contents.getTitle())}.pdf`, base64: pdf.toString("base64") };
 	};
-	bind({ command, savePdf, page, streamPoll, streamInput, streamDialog, streamCopy, streamPdf, closeProfileTabs });
+	const pageTarget = (caller: IpcCaller, purpose: unknown): PreviewPageTarget => {
+		const page =
+			purpose === "savePdf"
+				? pageToSave(caller).page
+				: purpose === "streamCopy"
+					? streamOf(caller).page
+					: purpose === "streamPdf"
+						? streamToPrint(caller)
+						: null;
+		if (!page) throw new Error("Invalid Preview page purpose");
+		return { page: page.contents.id, title: page.contents.getTitle() };
+	};
+	bind({
+		command,
+		pageTarget,
+		savePdf,
+		page,
+		streamPoll,
+		streamInput,
+		streamDialog,
+		streamCopy,
+		streamPdf,
+		closeProfileTabs,
+	});
 	if (viewers) {
 		// A viewer's page opens `alert`, `confirm` and `prompt` in the Preview browser, which blocks the page; its
 		// shell owner asks here (preview-dialog.ts) and answers the dialog with the viewer's answer. A sender that
