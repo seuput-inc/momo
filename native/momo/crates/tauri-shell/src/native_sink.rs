@@ -2214,7 +2214,7 @@ mod node_owned {
             "previewTabs.viewerState",
             Event,
             All,
-            "preview/tabs.ts: without a core (the stream e2e fixture) main sends a paired viewer's Preview state to its window.",
+            "preview/tabs.ts: when no core router names a paired viewer (no core, or the stream e2e fixture's router in main) main sends its Preview state to its window.",
         ),
         (
             "ipc.send",
