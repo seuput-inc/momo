@@ -387,13 +387,7 @@ fn to_fixed1(number: f64) -> String {
 }
 
 fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
+    value.is_some_and(crate::json::truthy)
 }
 
 fn number_of(value: Option<&Value>) -> f64 {

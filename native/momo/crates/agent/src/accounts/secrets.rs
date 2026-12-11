@@ -62,8 +62,15 @@ impl SecretVault {
         Ok(self.vault_dir.join(format!("{secret_ref}.enc")))
     }
 
-    fn key_path(&self) -> PathBuf {
-        self.vault_dir.join(KEY_FILE_NAME)
+    fn verified_key_path(&self) -> Result<PathBuf, String> {
+        self.verify_vault_ancestors()?;
+        let path = self.vault_dir.join(KEY_FILE_NAME);
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to follow symlinked vault master key".to_owned());
+        }
+        Ok(path)
     }
 
     /// Verifies that `<userData>/accounts` and `<userData>/accounts/.vault` contain no symlinks
@@ -110,13 +117,7 @@ impl SecretVault {
     }
 
     fn load_or_create_key(&self) -> Result<[u8; KEY_LEN], String> {
-        self.verify_vault_ancestors()?;
-        let path = self.key_path();
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && meta.file_type().is_symlink()
-        {
-            return Err("refusing to follow symlinked vault master key".to_owned());
-        }
+        let path = self.verified_key_path()?;
         match fs::read(&path) {
             Ok(bytes) => return decode_master_key(&bytes),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -176,12 +177,7 @@ impl SecretVault {
             Ok(()) => Ok(raw_key),
             // Concurrent first-run race: another caller atomically published `master.key` first.
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.verify_vault_ancestors()?;
-                if let Ok(meta) = fs::symlink_metadata(&path)
-                    && meta.file_type().is_symlink()
-                {
-                    return Err("refusing to follow symlinked vault master key".to_owned());
-                }
+                let path = self.verified_key_path()?;
                 let bytes = fs::read(&path).map_err(|read_err| {
                     format!("failed to read concurrently created vault master key: {read_err}")
                 })?;
@@ -192,13 +188,7 @@ impl SecretVault {
     }
 
     fn load_existing_key(&self) -> Result<Option<[u8; KEY_LEN]>, String> {
-        self.verify_vault_ancestors()?;
-        let path = self.key_path();
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && meta.file_type().is_symlink()
-        {
-            return Err("refusing to follow symlinked vault master key".to_owned());
-        }
+        let path = self.verified_key_path()?;
         match fs::read(&path) {
             Ok(bytes) => decode_master_key(&bytes).map(Some),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),

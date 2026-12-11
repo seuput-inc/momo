@@ -288,25 +288,11 @@ mod tests {
 
     use super::*;
     use crate::agent::types::{DirectApiProvider, ProviderCliKind};
-    use crate::ipc::Caller;
-
-    fn test_ctx() -> IpcContext {
-        IpcContext {
-            caller: Caller {
-                key: "w1".to_owned(),
-                window: Some(1),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        }
-    }
+    use crate::test_ipc_context;
 
     #[tokio::test]
     async fn ipc_list_and_detect_return_all_registered_backends() {
-        let listed = ipc_list_backends(test_ctx(), vec![])
+        let listed = ipc_list_backends(test_ipc_context(Some(1), None), vec![])
             .await
             .expect("list_backends succeeds")
             .expect("list_backends returns JSON payload");
@@ -315,7 +301,7 @@ mod tests {
         assert!(listed["defaultPreferenceOrder"].is_array());
 
         let detected = ipc_detect_backends(
-            test_ctx(),
+            test_ipc_context(Some(1), None),
             vec![json!({ "probeVersions": false, "timeoutMs": 500 })],
         )
         .await
@@ -332,7 +318,7 @@ mod tests {
     async fn ipc_resolve_and_health_check_validate_arguments_and_serialize_wire_contract() {
         // Resolve without requiring install succeeds deterministically for Direct API.
         let resolved = ipc_resolve_backend(
-            test_ctx(),
+            test_ipc_context(Some(1), None),
             vec![json!({
                 "preferred": { "kind": "direct_api", "provider": "anthropic" },
                 "requireInstalled": false,
@@ -349,7 +335,7 @@ mod tests {
         // Health check accepts both bare BackendId and { backend: BackendId }.
         let direct_arg = serde_json::to_value(BackendId::DirectApi(DirectApiProvider::OpenAi))
             .expect("serialize backend id");
-        let health = ipc_health_check(test_ctx(), vec![direct_arg])
+        let health = ipc_health_check(test_ipc_context(Some(1), None), vec![direct_arg])
             .await
             .expect("health_check direct succeeds")
             .expect("health_check returns JSON payload");
@@ -357,7 +343,7 @@ mod tests {
         assert!(health["checkedAtMs"].as_u64().unwrap_or(0) > 0);
 
         let wrapped = ipc_health_check(
-            test_ctx(),
+            test_ipc_context(Some(1), None),
             vec![json!({ "backend": { "kind": "provider_cli", "provider": "claude_code" } })],
         )
         .await
@@ -369,7 +355,7 @@ mod tests {
         );
 
         // Missing argument returns invalid_params.
-        let err = ipc_health_check(test_ctx(), vec![])
+        let err = ipc_health_check(test_ipc_context(Some(1), None), vec![])
             .await
             .expect_err("missing backend must fail");
         assert_eq!(err.code, "invalid_params");

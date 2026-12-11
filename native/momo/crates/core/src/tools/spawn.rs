@@ -172,7 +172,7 @@ pub(crate) fn set_base(base: Base) {
     *BASE.rewrite() = Some(base);
 }
 
-fn base() -> Base {
+pub(crate) fn base() -> Base {
     BASE.reread().clone().unwrap_or_else(|| Base {
         cwd: std::env::current_dir()
             .map(|dir| dir.to_string_lossy().into_owned())
@@ -351,6 +351,7 @@ pub(crate) async fn read_install(
         "ctx": {"platform": ctx.platform, "toolsDir": ctx.tools_dir, "brew": ctx.brew},
         "source": source,
     });
+    let _outside = Outside::enter();
     tokio::task::spawn_blocking(move || crate::ext::binary_facts(params))
         .await
         .map_err(|_| Fault::new("internal", "The file read panicked"))?

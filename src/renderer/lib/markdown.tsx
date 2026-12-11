@@ -777,6 +777,12 @@ export function classifyImageSrc(src: string | undefined): MarkdownImageSrc {
 }
 
 const MARKDOWN_IMAGE_CLASS = `my-1 ${PREVIEW_HEIGHT_LG} max-w-full rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`;
+/**
+ * A reply's picture written beside text (`**Title**⏎![shot](a.png)`, or inside a list item) is a row of its own
+ * under that text, at the column's left edge: as an inline box it sat to the right of the words before it, a large
+ * picture hanging off a short title (#380). components.css `.omp-md-image` lays it out.
+ */
+const MARKDOWN_IMAGE_ROW_CLASS = "omp-md-image";
 
 /** What a local picture's read gave: its data URL, false when it failed; absent while it runs. */
 type ImageReads = ReadonlyMap<string, string | false>;
@@ -812,7 +818,7 @@ function MarkdownImageFallback({ alt, path, failed }: { alt: string; path?: stri
 	return (
 		<span
 			title={path}
-			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
+			className="omp-md-image-chip my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
 		>
 			<span className="truncate">{alt || path || t("tools.image.alt")}</span>
 			{/* The path gives way first (it is in the tooltip); the reason stays whole on one line. */}
@@ -868,7 +874,14 @@ function LocalMarkdownImage({ path, alt, title }: { path: string; alt: string; t
 	const read = useImageReads([path]).get(path);
 	if (!read) return <MarkdownImageFallback alt={alt} path={path} failed={read === false} />;
 	return (
-		<LoadedMarkdownImage src={read} path={path} alt={alt} title={title ?? alt} className={MARKDOWN_IMAGE_CLASS} />
+		<LoadedMarkdownImage
+			src={read}
+			path={path}
+			alt={alt}
+			title={title ?? alt}
+			className={MARKDOWN_IMAGE_CLASS}
+			thumbClassName={MARKDOWN_IMAGE_ROW_CLASS}
+		/>
 	);
 }
 
@@ -979,6 +992,7 @@ export function MarkdownImage({ src, alt, title, ...props }: ComponentPropsWitho
 			alt={altText}
 			title={title}
 			className={MARKDOWN_IMAGE_CLASS}
+			thumbClassName={MARKDOWN_IMAGE_ROW_CLASS}
 		/>
 	);
 }

@@ -398,6 +398,16 @@ export const handlers: Record<string, LocalHandler> = {
 		const credentialId = z.number().int().parse(command.credentialId);
 		return ctx.send({ type: "logout", providerId, credentialId });
 	},
+	set_claude_key_enabled: async (command, ctx) =>
+		ctx.bridge.request("claude_key_enabled", {
+			providerId: providerIdParam.refine(isClaudeKeyProvider).parse(command.providerId),
+			enabled: z.boolean().parse(command.enabled),
+		}),
+	pin_provider_account: async (command, ctx) =>
+		ctx.bridge.request("provider_account_pin", {
+			providerId: providerIdParam.parse(command.providerId),
+			credentialId: z.number().int().parse(command.credentialId),
+		}),
 	get_provider_accounts: async (command, ctx) => {
 		const providerId = providerIdParam.parse(command.providerId);
 		const [stock, usage] = await Promise.allSettled([

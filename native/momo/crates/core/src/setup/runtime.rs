@@ -30,9 +30,42 @@ struct Params {
     bin: String,
     minimum: String,
     bun: Option<Bun>,
+    /// The package's `engines.bun`: the core finds the Bun that would run it along the omp's PATH (`bun` absent).
+    #[serde(default)]
+    bun_minimum: Option<String>,
     cwd: String,
     env: BTreeMap<String, String>,
-    omp_env: BTreeMap<String, String>,
+    /// What `omp --version` gets over `env`; absent, the core's: its spawn PATH with omp's and Bun's folders after
+    /// it, telemetry off (`momo_base::run::omp_run_env`), so main reads no PATH to probe an omp.
+    #[serde(default)]
+    omp_env: Option<BTreeMap<String, String>>,
+}
+
+impl Params {
+    /// Fills what main left to the core: the omp's PATH and telemetry switch, and the Bun along that PATH.
+    async fn complete(&mut self) {
+        if self.omp_env.is_none() {
+            let run = crate::run::omp_run_env(&self.bin, &BTreeMap::new()).await;
+            self.omp_env = Some(
+                run.into_iter()
+                    .filter(|(key, _)| key == "PATH" || key == "OTEL_SDK_DISABLED")
+                    .collect(),
+            );
+        }
+        if self.bun.is_none()
+            && let Some(minimum) = self.bun_minimum.take()
+        {
+            let platform = crate::run::host_platform();
+            let path = self
+                .omp_env
+                .as_ref()
+                .and_then(|env| env.get("PATH"))
+                .map_or("", String::as_str);
+            let names = [momo_base::launch::executable_name("bun", platform)];
+            self.bun = crate::run::find_on_path(&names, path, platform, &[])
+                .map(|bin| Bun { bin, minimum });
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -68,7 +101,7 @@ enum Probe {
 }
 
 /// A neighboring Bun/npm layout can supply the engine floor but not this executable's version.
-async fn installed_version(cwd: &Path, bin: &str) -> Option<String> {
+pub(crate) async fn installed_version(cwd: &Path, bin: &str) -> Option<String> {
     let target = tokio::fs::canonicalize(cwd.join(bin)).await.ok()?;
     let dir = target.parent().unwrap_or(&target);
     let file = dir.parent().unwrap_or(dir).join("package.json");
@@ -258,7 +291,8 @@ pub(crate) async fn tool_version_of(
 }
 
 pub(super) async fn probe(call: Call) -> Result<Reply, Fault> {
-    let p: Params = call.params()?;
+    let mut p: Params = call.params()?;
+    p.complete().await;
     Reply::json(&examine(p, &call.scope).await?)
 }
 
@@ -281,7 +315,7 @@ async fn examine(mut p: Params, scope: &Scope) -> Result<Probe, Fault> {
     let version = match installed_version(Path::new(&p.cwd), &p.bin).await {
         Some(version) => version,
         None => {
-            p.env.extend(p.omp_env);
+            p.env.extend(p.omp_env.unwrap_or_default());
             let (ok, out, err) =
                 match version_output(&p.bin, &p.cwd, &p.env, scope, VersionMode::Omp).await {
                     Ok(output) => output,
@@ -321,6 +355,47 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[tokio::test]
+    async fn a_probe_main_names_no_path_for_gets_the_core_s_omp_path_and_finds_its_bun_there() {
+        use crate::fs::path::{DELIMITER, dirname};
+        let root = std::env::temp_dir().join(format!("momo-probe-path-{}", std::process::id()));
+        let bin_dir = root.join("omp-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let bun = bin_dir.join(momo_base::launch::executable_name(
+            "bun",
+            crate::run::host_platform(),
+        ));
+        fs::write(&bun, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bun, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let bin = bin_dir.join("omp").to_string_lossy().into_owned();
+        let mut p: Params = serde_json::from_value(json!({
+            "bin": bin,
+            "minimum": "1.0.0",
+            "bunMinimum": "1.3.0",
+            "cwd": root,
+            "env": {},
+        }))
+        .unwrap();
+        p.complete().await;
+        let omp_env = p.omp_env.as_ref().unwrap();
+        assert_eq!(omp_env["OTEL_SDK_DISABLED"], "true");
+        let dir = dirname(cfg!(windows), &bin);
+        assert!(omp_env["PATH"].split(DELIMITER).any(|entry| entry == dir));
+        // The Bun found is the first along that PATH: a Bun earlier on the spawn PATH wins, as in main.
+        let found = p.bun.as_ref().unwrap();
+        assert_eq!(found.minimum, "1.3.0");
+        assert!(
+            found
+                .bin
+                .ends_with(&*bun.file_name().unwrap().to_string_lossy())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn cmd_must_receive_the_literal_launcher() {
@@ -421,13 +496,14 @@ mod tests {
                 bin: bin.to_owned(),
                 minimum: "18.18.9".into(),
                 bun: None,
+                bun_minimum: None,
                 cwd: cwd.to_owned(),
                 env: std::env::var("SystemRoot")
                     .ok()
                     .map(|v| ("SystemRoot".into(), v))
                     .into_iter()
                     .collect(),
-                omp_env: BTreeMap::new(),
+                omp_env: Some(BTreeMap::new()),
             };
             let probe = examine(p, &Scope::detached()).await.unwrap();
             assert_eq!(serde_json::to_value(probe).unwrap(), expected);
