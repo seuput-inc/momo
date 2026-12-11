@@ -74,6 +74,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"resources/gui-bridge/worker-contract.json",
 		"src/shared/omp-minimum.json",
 		"native/momo/crates/shell/src/idle_time.rs",
+		"native/momo/crates/tauri-shell/src/native_labels.json",
 	];
 	// `confined`: every entry must be a real file or folder inside that folder, as crates/cli/build.rs requires of the
 	// skills it embeds, so neither reads a file elsewhere through a link.
