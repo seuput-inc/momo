@@ -864,11 +864,30 @@ function LoadedMarkdownImage(props: ComponentPropsWithoutRef<typeof ZoomableImag
 	);
 }
 
-function LocalMarkdownImage({ path, alt, title }: { path: string; alt: string; title?: string }) {
+type ThumbnailStyle = Pick<ComponentPropsWithoutRef<typeof ZoomableImage>, "className" | "thumbClassName">;
+
+function LocalMarkdownImage({
+	path,
+	alt,
+	title,
+	thumbnail,
+}: {
+	path: string;
+	alt: string;
+	title?: string;
+	thumbnail?: ThumbnailStyle;
+}) {
 	const read = useImageReads([path]).get(path);
 	if (!read) return <MarkdownImageFallback alt={alt} path={path} failed={read === false} />;
 	return (
-		<LoadedMarkdownImage src={read} path={path} alt={alt} title={title ?? alt} className={MARKDOWN_IMAGE_CLASS} />
+		<LoadedMarkdownImage
+			src={read}
+			path={path}
+			alt={alt}
+			title={title ?? alt}
+			className={MARKDOWN_IMAGE_CLASS}
+			{...thumbnail}
+		/>
 	);
 }
 
@@ -952,7 +971,13 @@ function Paragraph({ node, ...props }: ComponentPropsWithoutRef<"p"> & ExtraProp
 	return node?.children.some(rendersAsBlock) ? <div className="omp-md-p" {...props} /> : <p {...props} />;
 }
 
-export function MarkdownImage({ src, alt, title, ...props }: ComponentPropsWithoutRef<"img">) {
+export function MarkdownImage({
+	src,
+	alt,
+	title,
+	thumbnail,
+	...props
+}: ComponentPropsWithoutRef<"img"> & { thumbnail?: ThumbnailStyle }) {
 	const classified = classifyImageSrc(typeof src === "string" ? src : undefined);
 	const altText = typeof alt === "string" ? alt : "";
 	if (classified.kind === "none") return <MarkdownImageFallback failed alt={altText} />;
@@ -966,6 +991,7 @@ export function MarkdownImage({ src, alt, title, ...props }: ComponentPropsWitho
 		return (
 			<LocalMarkdownImage
 				path={classified.path}
+				thumbnail={thumbnail}
 				alt={altText}
 				title={typeof title === "string" ? title : undefined}
 			/>
@@ -979,6 +1005,7 @@ export function MarkdownImage({ src, alt, title, ...props }: ComponentPropsWitho
 			alt={altText}
 			title={title}
 			className={MARKDOWN_IMAGE_CLASS}
+			{...thumbnail}
 		/>
 	);
 }
