@@ -1,12 +1,62 @@
 //! Resolve a filesystem request against the calling window's shown tab, once.
-//! Main handles the paired link's image cache and binary decoding, and OS/page lifecycle work.
+//! Main handles the paired link's image cache and binary decoding, and OS/page lifecycle work. The core tells every
+//! page what a write took away (`fs:changed`) and reveals the copies a save wrote (`fs:reveal-copy`).
 use super::{Handled, HandledBin, IpcContext, shell};
 use crate::fs::{
     self as files,
     workspace::{self, Read},
 };
 use crate::server::{Fault, Scope};
+use momo_base::relock::Relock;
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
+/// The copies "Save a copy" wrote on this computer: only these are revealed for `fs:reveal-copy` (its toast's "Reveal
+/// in Finder", whatever tab is in front).
+static SAVED_COPIES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// `fs:changed` to every desktop window (the shell's `pages.broadcast`) and every paired page (its router), as main's
+/// `everywhere` sent it.
+fn everywhere(channel: &str, data: Value) {
+    crate::pages::send(&crate::web::router::paired_windows(), channel, &data);
+    momo_base::ipc::pages::broadcast(channel, data);
+}
+
+/// What a write that landed took away from where it was (main's `fsChangeGone`): the entries a move (or its undo, or
+/// the answer `moveResult` found) moved, the renamed or trashed one; none for a new entry. `None` for a write that
+/// changed no entries (a refusal, a lost answer, a file's new contents).
+pub(crate) fn change_gone(mutation: &Value, result: &Value) -> Option<Value> {
+    if result["ok"] != true || result["uncertain"] == true {
+        return None;
+    }
+    match mutation["op"].as_str()? {
+        "write" => None,
+        "rename" | "trash" => Some(json!([mutation["path"]])),
+        "createFile" | "createFolder" => Some(json!([])),
+        _ => Some(Value::Array(
+            result["moves"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| !m["to"].is_null() && m["to"] != m["path"])
+                .map(|m| m["path"].clone())
+                .collect(),
+        )),
+    }
+}
+
+/// Tells every page what a landed write under `cwd` took away.
+fn tell_changed(cwd: &str, mutation: &Value, result: &Value, origin: Option<String>) {
+    let Some(gone) = change_gone(mutation, result) else {
+        return;
+    };
+    let mut event = json!({"cwd": cwd, "gone": gone});
+    if let Some(origin) = origin {
+        event["origin"] = origin.into();
+    }
+    everywhere("fs:changed", event);
+}
 
 pub(crate) enum Workspace {
     Local(Option<String>),
@@ -213,31 +263,20 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
             mutation["op"].as_str(),
             Some("move" | "moveResult" | "trash")
         ) {
-            return files::ipc::PORT
+            let result = files::ipc::PORT
                 .ask_value(
                     "localMoveOrTrash",
                     ctx,
-                    vec![root.into(), mutation, json!(origin)],
+                    vec![root.clone().into(), mutation.clone()],
                 )
-                .await;
-        }
-        let changes = match mutation["op"].as_str() {
-            Some("createFile" | "createFolder") => Some(json!([])),
-            Some("rename") => Some(json!([mutation["path"]])),
-            _ => None,
-        };
-        let result = workspace::edit(root.clone(), mutation).await;
-        if result["ok"] == true
-            && let Some(gone) = changes
-        {
-            let mut event = json!({"cwd": root,"gone":gone});
-            if let Some(origin) = origin {
-                event["origin"] = origin.into()
-            }
-            files::ipc::PORT
-                .ask_void("changed", ctx, vec![event])
                 .await?;
+            if let Some(result) = &result {
+                tell_changed(&root, &mutation, result, origin);
+            }
+            return Ok(result);
         }
+        let result = workspace::edit(root.clone(), mutation.clone()).await;
+        tell_changed(&root, &mutation, &result, origin);
         Ok(Some(result))
     })
 }
@@ -362,9 +401,35 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
             Workspace::Local(root) => json!({"root":root}),
             Workspace::Remote { device, tab_id } => json!({"device":device,"tabId":tab_id}),
         };
-        files::ipc::PORT
+        let (value, bin) = files::ipc::PORT
             .ask_value_bin("saveCopy", ctx, vec![json!(path), target], None)
-            .await
+            .await?;
+        if let Some(saved) = value
+            .as_ref()
+            .filter(|v| v["ok"] == true)
+            .and_then(|v| v["savedTo"].as_str())
+        {
+            SAVED_COPIES.relock().insert(saved.to_owned());
+        }
+        Ok((value, bin))
+    })
+}
+
+/// `fs:reveal-copy`: shows a copy "Save a copy" wrote here in Finder or Explorer; any other path is refused.
+pub(super) fn reveal_copy(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let saved = args
+        .first()
+        .and_then(Value::as_str)
+        .filter(|path| SAVED_COPIES.relock().contains(*path))
+        .map(str::to_owned);
+    Box::pin(async move {
+        let Some(saved) = saved else {
+            return Ok(Some(
+                json!({"ok":false,"error":"Not a copy Momo saved","code":"invalid_path"}),
+            ));
+        };
+        shell::reveal_path(&Scope::detached(), std::path::Path::new(&saved)).await?;
+        Ok(Some(json!({"ok":true})))
     })
 }
 

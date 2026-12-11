@@ -398,6 +398,11 @@ export class LocalMachine implements MachineServices {
 		return this.desktop();
 	}
 
+	/** Work runs here (the core's `host-desktop:update` asks before a device's install restarts this computer). */
+	desktopBusy(): boolean {
+		return this.#deps.desktop.busy();
+	}
+
 	async ompUpdate(): Promise<OmpUpdateState> {
 		return this.#deps.ompUpdater().state();
 	}
