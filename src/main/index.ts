@@ -1469,6 +1469,7 @@ const appStartup = app.whenReady().then(async () => {
 	);
 	worktreePrompts = prompts;
 	worktreeLifecycle = lifecycle;
+	sidecarPool.worktreeLifecycle = lifecycle;
 	sidecarPool.worktreeStartGate = (tabId, winId, facts) =>
 		isWorktreeStartCandidate(facts) ? lifecycle.startGate(tabId, winId) : null;
 	sidecarPool.onTabReleased = (tabId, exited) => lifecycle.released(tabId, exited);
@@ -3104,7 +3105,6 @@ const appStartup = app.whenReady().then(async () => {
 		webPages: () => webHost?.windows.all() ?? [],
 		spawnWindow,
 		initialCwd: resolveInitialCwd,
-		worktreeLifecycle: lifecycle,
 		worktreePrompts: prompts,
 		autopilotRef,
 		desktopSlotRef,

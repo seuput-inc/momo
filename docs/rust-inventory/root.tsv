@@ -448,8 +448,7 @@ src/main/tab-account-selection.test.ts	tooling	-	Vitest suite: serialized tab se
 src/main/tab-account-selection.ts	mixed	3	Rust core validates the selection and resolves backend and isolated env (tabs.ipcPort.setSelection), and records pool ownership. Main applies it to the live SidecarManager: reads the conversation before the switch, reopens the lane with it as initialHistory, waits for ready and rolls back (§1.3a,c). Move with the live sidecar handles.
 src/main/tab-layout.test.ts	tooling	-	Vitest suite: persisted tab layout.
 src/main/tab-layout.ts	native-client	3	sanitizePersistedTabLayout(s) calls layout hub sanitize in core/src/pool/layout.rs; TS supplies deleted-session and optional probe callbacks and reports dropped entries.
-src/main/tab-release.test.ts	tooling	-	Vitest suite: prepareTabClose (the window's close and an agent's).
-src/main/tab-release.ts	mixed	3	ipc/tabs.rs owns planning, guarded release and notification for tab:close and tabs.agentClose. The pool checks the turn and the page's Files edits together before a paired host close, then rechecks at removal. Stage 2: prepareClose still reads worktree.onExit through the live sidecar, calls the agent's stillUnsaved closure and verifies the window's same sidecar after CoreRemoteTab's generation-bound closeHostTurn/closeHostIfIdle returns. The remote transport is already Rust; those handles and checks move with the pool-to-lane binding.
+src/main/tab-release.test.ts	tooling	-	Real-core parity for tab:close and tabs.agentClose, including guarded host replies.
 src/main/tab-spawn-reopen.test.ts	tooling	-	Vitest suite: Reopen Closed Tab of CLI tabs through the real session index.
 src/main/tab-spawn.test.ts	tooling	-	Vitest suite: spawnTabForWindow refusal contracts.
 src/main/tab-spawn.ts	mixed	3	fs.stat checks the recorded folder before and after a disk-care restore. The same-tick sessionOwner/attachViewer pair and hosted view handles stay with the local and paired pool callers.
@@ -515,7 +514,7 @@ src/main/workspace-fs.ts	mixed	2	fs.* owns file I/O, caps and MIME detection. IP
 src/main/workspace-search.test.ts	tooling	-	Vitest suite: Files content search.
 src/main/workspace-search.ts	mixed	2	Validates the panel request before launching stock and returns V8's RegExp syntax error. services/src/stock/search.rs supplies the case flag, file and match limits, ignored/hidden-file policy and grep timeout on that request; installed pi-natives searches.
 src/main/worktree-lifecycle.test.ts	tooling	-	Vitest suite: decideWorktreeStart (interactive-mode.ts 7716-7720).
-src/main/worktree-lifecycle.ts	mixed	3	The pool's start gate and prepareTabClose exit policy use the current sidecar, window prompt and exact spawn exit; finalize removes the owned entry before awaiting cleanup. git.sessionWorktreeSnapshot/Removal/Remove already execute under the caller's repo lock.
+src/main/worktree-lifecycle.ts	mixed	3	The pool's start gate, worktree prompts and exact spawn exit remain in main. The core reads the closing lane's policy and sends it to the owned worktree before disposal; finalize removes the owned entry before awaiting cleanup. git.sessionWorktreeSnapshot/Removal/Remove already execute under the caller's repo lock.
 src/main/worktree-orphans-removal.test.ts	tooling	-	Vitest suite: removeOrphanWorktree.
 src/main/worktree-orphans-sweep.test.ts	tooling	-	Vitest suite: sweepLandedWorktrees.
 src/main/worktree-orphans-test-rig.ts	tooling	-	installOrphansRig/scene build Git repositories, linked worktrees and simulated open-folder state for orphan tests.
