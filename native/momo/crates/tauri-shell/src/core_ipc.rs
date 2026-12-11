@@ -944,6 +944,9 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         "diagnostics.facts" => (AskThread::Blocking, |_, _| {
             Ok(crate::native_services::diagnostic_logs::facts())
         }),
+        "botConnectors.pickFile" => (AskThread::Blocking, |_, params| {
+            crate::page_dialogs::connector_file(params).map(|path| json!(path))
+        }),
         "diagnosticBundle.destination" => (AskThread::Blocking, |_, params| {
             crate::page_dialogs::bundle_destination(params)
         }),
@@ -1392,6 +1395,7 @@ mod tests {
         for method in [
             "diagnostics.facts",
             "diagnosticBundle.destination",
+            "botConnectors.pickFile",
             "previewProfile.create",
             "previewProfile.pickExtension",
             "previewProfile.commitExtension",
