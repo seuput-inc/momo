@@ -168,7 +168,6 @@ import type { GithubAuthService } from "./github-auth/service";
 import { applyLaunchDecision } from "./gpu-fallback";
 import { installHangWatchdog, markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
-import { canGiveBack } from "./idle-release";
 import { startupCwd } from "./initial-cwd";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
 import { primaryRoot } from "./local/git/changes";
@@ -679,19 +678,10 @@ function persistTabLayouts(): void {
 	if (store.has("tabLayout")) store.delete("tabLayout");
 }
 
-/** Register the folder before native creation. Only an acknowledged window can take a tab. */
-async function openSessionWindow(
-	cwd: string,
-	attach: (win: BrowserWindow) => boolean,
-	page?: "board",
-): Promise<BrowserWindow | null> {
+async function openSessionWindow(request: SpawnRequest): Promise<BrowserWindow | null> {
 	if (quitApproved()) return null;
 	try {
-		const win = await windowManager.createWindow(
-			reserved => sidecarPool.registerWindow(reserved, cwd),
-			created => !quitApproved() && attach(created),
-			page,
-		);
+		const win = await windowManager.createWindow(sidecarPool, { ...spawnInputs(), ...request }, quitApproved);
 		// The pool's first layout notification preceded publication of this window.
 		if (win) persistTabLayouts();
 		return win;
@@ -699,16 +689,6 @@ async function openSessionWindow(
 		if (quitApproved()) return null;
 		throw error;
 	}
-}
-
-/** Reopen one saved window: its tabs in order, at the layout's active cwd. */
-async function spawnWindowWithLayout(layout: PersistedTabLayout): Promise<BrowserWindow | null> {
-	if (quitApproved()) return null;
-	const active = layout.tabs[layout.activeIndex] ?? layout.tabs[0];
-	if (!active) return null;
-	// The pool keeps a folder on this machine even when the active restored tab is on a paired host.
-	const cwd = active.device ? await resolveInitialCwd() : active.cwd;
-	return openSessionWindow(cwd, win => sidecarPool.restoreLayout(win, layout) > 0);
 }
 
 /** What the pool's window plan reads of main (`SpawnInputs`): the preference file, the bots registry, the startup folder's inputs. */
@@ -723,59 +703,15 @@ function spawnInputs(): SpawnInputs {
 	};
 }
 
-/** Spawn a window with its own sidecar (the pool's 1:1 owner). Null when the sidecar cannot be created.
- *  What it opens is the core's plan (`SidecarPool.spawnPlan`): with no target the saved session's first window, else a
- *  fresh agent in the Work workspace; explicit workspace/session requests keep their selected/fallback cwd and
- *  requested session kind. `device` runs the window's tab on that paired host, at its `cwd`. */
-async function spawnWindow(
+/** A paired window keeps a folder on this machine while its tab runs on its host. */
+function spawnWindow(
 	cwd?: string,
-	pendingSessionPath?: string,
+	sessionPath?: string,
 	kind?: SessionKind,
 	device?: string,
 	page?: "board",
 ): Promise<BrowserWindow | null> {
-	// An approved quit has torn the services down (or is doing so): a window built now has nothing to run on, and
-	// restoring the layout on it would drop what a disposed `RemoteDevices` cannot open from the saved session.
-	if (quitApproved()) return null;
-	const request: SpawnRequest = {
-		...(cwd === undefined ? {} : { cwd }),
-		...(pendingSessionPath === undefined ? {} : { sessionPath: pendingSessionPath }),
-		...(kind === undefined ? {} : { kind }),
-		...(device && cwd ? { device } : {}),
-		...(page && !(device && cwd) ? { page } : {}),
-	};
-	let plan = await sidecarPool.spawnPlan(request, spawnInputs());
-	if (quitApproved()) return null;
-	if ("layout" in plan) {
-		const { layout } = plan;
-		const restored = await openSessionWindow(plan.window, win => sidecarPool.restoreLayout(win, layout) > 0);
-		if (restored || quitApproved()) return restored;
-		plan = await sidecarPool.spawnPlan({ ...request, skipLayout: true }, spawnInputs());
-		if (quitApproved() || "layout" in plan) return null;
-	}
-	const { tab } = plan;
-	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
-	// used to wait for never ran in a window whose tab list had not named its tab yet.
-	return openSessionWindow(
-		plan.window,
-		win =>
-			Boolean(
-				sidecarPool.acquire(
-					tab.cwd,
-					win,
-					undefined,
-					tab.sessionPath,
-					tab.kind,
-					undefined,
-					tab.fresh,
-					tab.placeholder,
-					false,
-					undefined,
-					tab.device,
-				),
-			),
-		request.page,
-	);
+	return openSessionWindow({ cwd, sessionPath, kind, ...(device && cwd ? { device } : { page }) });
 }
 
 const appStartup = app.whenReady().then(async () => {
@@ -1441,6 +1377,7 @@ const appStartup = app.whenReady().then(async () => {
 			sc.on("bridge", (result: BridgeConnectResult) => void bridgeHealth.observe(result));
 			return sc;
 		},
+		{ file: runtimeLogPath(), context: runtimeLogContext() },
 	);
 	// omp's `worktree.onStart` / `worktree.onExit` (omp 18.8.6+), which stock runs only in its TUI.
 	const worktreeWindows: WorktreeWindows = {
@@ -2946,7 +2883,7 @@ const appStartup = app.whenReady().then(async () => {
 		userData: app.getPath("userData"),
 		ompSessions: () => join(agentDir(), "sessions"),
 		sessions: () => sessionProcesses.liveMeta(),
-		tabs: () => [...sidecarPool.memoryTabs(), ...hostServices.memoryTabs()],
+		hostedTabs: () => hostServices.memoryTabs(),
 		projects: () => sidebarProjects.state().projects.map(project => project.path),
 		spaceTargets: () => care.spaceTargets(),
 		appPid: () => (process.env.MOMO_SHELL_SOCKET ? process.ppid : process.pid),
@@ -3093,21 +3030,8 @@ const appStartup = app.whenReady().then(async () => {
 			goneIn: (text, cwd) => hostUploads().goneIn(text, cwd),
 		},
 		resources: {
-			use: async () => {
-				const use = await sessionProcesses.use();
-				if (!use) return null;
-				const tabs = sidecarPool.memoryTabs();
-				return use.map(entry => {
-					const tab = tabs.find(candidate => candidate.pid !== undefined && candidate.pid === entry.ompPid);
-					return tab ? { ...entry, tabId: tab.tabId, quiet: tab.quiet } : entry;
-				});
-			},
+			use: () => sessionProcesses.use(),
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
-			giveBack: async tabId => {
-				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				if (!(await canGiveBack(tab))) return "busy";
-				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
-			},
 			workspaces: () => resourceUsage.workspaces(),
 			space: scan => resourceUsage.space(scan),
 			cleanup: view => resourceUsage.cleanup(view),
@@ -3299,7 +3223,7 @@ const appStartup = app.whenReady().then(async () => {
 	// layout[0]; these are the secondary windows whose tabs used to be dropped at
 	// relaunch. An argv cwd is an explicit "open this", not a restore.
 	if (!explicitStartupCwd) {
-		for (const layout of savedLayouts.slice(1)) await spawnWindowWithLayout(layout);
+		for (const layout of savedLayouts.slice(1)) await openSessionWindow({ layout });
 	}
 	windowManager.launchPresence = null;
 	// macOS activates the relaunched app; one that comes back in the tray gives the focus straight back.

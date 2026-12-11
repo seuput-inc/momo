@@ -72,6 +72,23 @@ fn write(call: &Call) -> Result<(), Fault> {
     log(&file, &context, stop)
 }
 
+/// The runtime log identity supplied once when main opens the desktop pool.
+#[derive(Clone, Deserialize)]
+pub struct StopLog {
+    file: PathBuf,
+    context: Context,
+}
+
+impl StopLog {
+    pub fn record(&self, stop: Value) -> Result<(), Fault> {
+        log(
+            &self.file,
+            &self.context,
+            serde_json::from_value(stop).map_err(Fault::invalid_params)?,
+        )
+    }
+}
+
 fn log(file: &Path, context: &Context, stop: Stop) -> Result<(), Fault> {
     runtime::checked(file)?;
     let (by, details) = line(stop);
