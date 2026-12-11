@@ -1,6 +1,6 @@
 //! This computer's one device name and the hosts the migration forgot (was `RemoteDevices`' `deviceName`,
 //! `setDeviceName`, `renameHost`, `renamePeer` and `dismissForgotten` in `src/main/remote/devices.ts`, reached through
-//! main's `remote.ipcPort`). The instance keeps prefs `remote.deviceName`, `remote.forgottenHosts`,
+//! main's former `remote.ipcPort`). The instance keeps prefs `remote.deviceName`, `remote.forgottenHosts`,
 //! `remote.tailnetMigratedAt` and `remote.hostEnabled` (main's
 //! `prefs.json`, through `hooks`) and tells both in its state; main shows what it is told.
 //!

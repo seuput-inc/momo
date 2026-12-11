@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry};
 
 static MOBILE_PORT: IpcPort = IpcPort::new(
     "mobile_web_unavailable",
@@ -23,6 +23,13 @@ pub fn ipc_mobile_get_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_mobile_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     MOBILE_PORT.ask_value("command", ctx, args)
+}
+
+/// One Mobile web request from the core on behalf of `ctx`'s window, as `mobile-web:command` sends it: the Settings
+/// device strip's Tailscale step (`remote:tailscale-action`, `{action: "install" | "start-app"}`) runs on Mobile web's
+/// own chain, so it is serialized with its poll.
+pub(crate) async fn mobile_command(ctx: IpcContext, request: Value) -> Result<Value, Fault> {
+    MOBILE_PORT.ask("command", ctx, vec![request]).await
 }
 
 #[cfg(test)]
@@ -88,6 +95,22 @@ mod tests {
             Ok(r#"{"phase":"off"}"#),
         );
         assert_eq!(state.await.unwrap().unwrap(), Some(json!({"phase": "off"})));
+
+        // Settings' Tailscale step is Mobile web's own command, with the window that asked.
+        let step = tokio::spawn(mobile_command(
+            ctx(Some(2), None, None),
+            json!({"action": "install"}),
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "command");
+        assert_eq!(
+            parsed["data"]["args"]["args"],
+            json!([{"action": "install"}])
+        );
+        assert_eq!(parsed["data"]["args"]["caller"]["window"], 2);
+        apply_answer(&mobile, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(step.await.unwrap().unwrap(), Value::Null);
 
         MOBILE_PORT.replace(None);
     }

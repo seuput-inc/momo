@@ -171,7 +171,6 @@ export class DevicesRig {
 				confirm.asked.push(details.name);
 				return confirm.answer;
 			},
-			tailscaleAction: async () => {},
 			loopback: true,
 		});
 		this.#running.push(devices);

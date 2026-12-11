@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import { IPC_EVENTS, type RemoteState } from "../../shared/ipc-types";
 import type { SessionSummary } from "../../shared/session-summary";
-import { CorePort } from "../core/ports";
+import type { HostBotsUpdate } from "../bots";
 import { core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
@@ -180,14 +180,14 @@ describe("computers of the tailnet", () => {
 		]);
 	});
 
-	it("applies peer changes locally and waits for the last bot write before forgetting a host", async () => {
+	it("applies peer changes locally and forgets a removed host's bots after its earlier mirror writes", async () => {
 		const userData = await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-settings-"));
 		dirs.push(userData);
 		const record = { deviceId: "studio", name: "Studio", staticPub: "A".repeat(43), nodeId: "nSTUDIO", pairedAt: 1 };
 		await hostStore(userData).put({ ...record, addresses: [] });
 		await peerStore(userData).put({ ...record, login: LOGIN });
 		const writing = Promise.withResolvers<{ applied: boolean }>();
-		const remote = vi.fn(() => writing.promise);
+		const remote = vi.fn((_update: HostBotsUpdate) => writing.promise);
 		const a = await rig.computer("Laptop", fakeTailnet(), { userData, bots: () => ({ remote, roomPost: vi.fn() }) });
 		const process = core();
 		await process.call("ipc.start", { userData, policy: IPC_POLICY });
@@ -206,21 +206,19 @@ describe("computers of the tailnet", () => {
 		expect((await invoke("remote:revoke-peer", "studio")).host.peers).toEqual([]);
 		expect(a.services.dropPeer).toHaveBeenCalledWith("studio");
 
-		const port = new CorePort({ forgetHostBots: ({ arg }: { arg: string }) => a.devices.forgetHostBots(arg) });
 		try {
-			await process.call("remote.ipcPort", { port: port.id });
-			const removing = invoke("remote:remove-host", "studio");
+			// The core removes the record itself (no main port); main forgets the mirror on its `hostRemoved`.
+			expect((await invoke("remote:remove-host", "studio")).hosts).toEqual([]);
+			expect(await hostStore(userData).get("studio")).toBeUndefined();
 			await vi.waitFor(() =>
 				expect(remote).toHaveBeenCalledWith(expect.objectContaining({ device: "studio", forget: true })),
 			);
-			expect(await hostStore(userData).get("studio")).toBeTruthy();
-			writing.resolve({ applied: true });
-			expect((await removing).hosts).toEqual([]);
-			expect(await hostStore(userData).get("studio")).toBeUndefined();
+			// Nothing about the host reaches the mirror after its forget.
+			const forStudio = remote.mock.calls.map(([update]) => update).filter(update => update.device === "studio");
+			expect(forStudio.at(-1)).toMatchObject({ forget: true });
 			expect(a.broadcasts).toContainEqual({ channel: IPC_EVENTS.SESSIONS_CHANGED, data: { device: "studio" } });
 		} finally {
 			writing.resolve({ applied: true });
-			port.close();
 		}
 	});
 
@@ -598,11 +596,11 @@ describe("a host link after the computer wakes or the network returns", () => {
 		const node = a.fake.peers[0];
 		if (!node) throw new Error("expected the host's node");
 		node.online = false;
-		await a.devices.tailscaleAction("start-app");
+		await a.devices.pollTailnet();
 
 		await b.devices.setHostEnabled(true);
 		node.online = true;
-		await a.devices.tailscaleAction("start-app");
+		await a.devices.pollTailnet();
 
 		// The retry timer is frozen: only the poll's wake can have started this attempt.
 		expect(a.devices.state().hosts[0]?.state).not.toBe("offline");
@@ -613,11 +611,11 @@ describe("a host link after the computer wakes or the network returns", () => {
 		const { a, b } = await rig.connected();
 		// A status read that finds Tailscale stopped, or gets no answer, leaves the host no address to listen on.
 		b.fake.phase = "not-running";
-		await b.devices.tailscaleAction("start-app");
+		await b.devices.pollTailnet();
 		expect(b.devices.state().host.port).toBeNull();
 
 		b.fake.phase = "ready";
-		await b.devices.tailscaleAction("start-app");
+		await b.devices.pollTailnet();
 
 		const port = b.devices.state().host.port;
 		expect(port).not.toBeNull();
