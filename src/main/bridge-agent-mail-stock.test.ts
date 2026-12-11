@@ -25,7 +25,7 @@ afterAll(runCleanups, CLEANUP_MS);
 
 describe.skipIf(!existsSync(omp))("bot chat run continuity on stock omp", () => {
 	it("allows preview writes and copies only inside this session's artifact directory", () => {
-		const temp = mkdtempSync(join(tmpdir(), "momo-bot-preview-"));
+		const temp = mkdtempSync(join(tmpdir(), "RUNNER~1-bot-preview-"));
 		try {
 			const bot = join(temp, "bot");
 			const active = join(temp, "sessions", "one");

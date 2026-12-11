@@ -37,10 +37,15 @@ pub(crate) struct ShellCommand {
 /// The words of a command line, or None when it holds a character a POSIX shell or `cmd.exe` gives a meaning
 /// (`shellMetacharacters`, quoted or not) or an unclosed quote. Quotes only group words.
 pub(crate) fn plain_words(command: &str) -> Option<Vec<String>> {
-    if command
-        .chars()
-        .any(|c| policy().shell_metacharacters.contains(c))
-    {
+    // The tilde in an ordinary DOS short name (RUNNER~1) is literal, including in Git Bash.
+    let bytes = command.as_bytes();
+    if command.char_indices().any(|(i, c)| {
+        let dos_tilde = c == '~'
+            && i > 0
+            && bytes[i - 1].is_ascii_alphanumeric()
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+        !dos_tilde && policy().shell_metacharacters.contains(c)
+    }) {
         return None;
     }
     let mut words = Vec::new();
