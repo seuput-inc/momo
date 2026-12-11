@@ -16,6 +16,7 @@ mod clipboard_password;
 mod conn;
 mod core_ipc;
 mod core_pages;
+mod core_shell;
 mod cores;
 mod diagnostic_bundle_name;
 mod entry;
