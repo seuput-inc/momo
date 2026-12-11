@@ -41,6 +41,16 @@ The reason letters below quote the actual §1.3 rule, `docs/rust-remaining-units
 - **Meter.** `src/main/web/ipc-policy.test.ts` gives every `invoke`/`send` channel exactly one owner across main, shell (`ipc_router.json`), core IPC (`channels.json`), and core web router (`mode: "core"`), asserts 0 main-served channels, and prints each count.
 - **Moving a channel:** to the shell, add its handler and its line in `ipc_router.json`; to the core, add its handler in `crates/core/src/ipc/mod.rs` and its line in `crates/core/src/ipc/channels.json`; in either case delete main's registration and keep `IPC_POLICY`'s entry (the web permission is still checked there until F). A `send` moves only with its order against main's sends settled, since the page's sends reach main in order and a native or core one overtakes them. A channel whose web answer `ws-router.ts` reshapes (`#shape`) keeps that shaping in main until F.
 
+### Landed: standalone `CorePort` removal, second pass (B3-6, #369)
+
+Three standalone ports that asked Node for what the core already owns were cut back:
+
+- **SSH tools** (`crates/services/src/ssh/tools.rs`): no port. The forward/watch state machine, the retry ladder and grace clock, the saved list, prompts and the `ssh-tools:state`/`ssh-tools:prompt` pushes run in the core; `src/main/ssh/service.ts` and `client.ts` are deleted. Main only starts the service with its `userData` and the variables it set since the core started (`ssh.tools`), and forwards Electron's wake and quit (`ssh.toolsWake`, `ssh.toolsClose`).
+- **GitHub sign-in** (`crates/base/src/gh/auth/natives.rs`): gh and a usable git are found with `tools.findBin`'s lookup, their runners and the login environment built with `over_spawn_env`, gh installed through setup's gh item and `github-auth:state` pushed by the core. The remaining port answers only `spawn`/`read`/`enter`/`kill` of the login terminal. **Why it stays:** the PTY runs in the stock helper, whose workers main launches, supervises and gates on omp being installed (`src/main/stock-helper.ts`); it moves with the stock helper's launcher.
+- **ai-memory OS actions** (`crates/services/src/aimemory/ipc.rs`): the refusals (non-loopback console, no token, no data folder) and the state and token reads are the core's. The remaining port answers only `openExternal`, `openPath`, `copyPassword`. **Why it stays:** those are the shell host's effects (`shell.*`, `clipboard.writePassword`), reachable only over main's host connection; the core reaches the shell only by answerless `pages.broadcast` events, and `openPath` answers a failure text.
+
+Details and behavior differences are in `.momo/rules/native-rust.md` (4b, 4d, 7b).
+
 ### Design: the shell owns the core ((b) and (c) built: core-owned page channels route shell → core)
 
 Today Node main owns `momo-core`: `CoreProcess` (`src/main/core/process.ts`) spawns it on the first request, holds its stdio, numbers each start (`generation`) and puts the hub's address and token in its environment. It also restarts it and tells 26 `CORE_EXITED` listeners when one ends. The shell cannot reach the core, so every core-owned page channel goes page → shell → Node → core (`IpcRegistry.routeCore`, `crates/core/src/ipc`). Target: the shell owns the process, Node becomes one client of it, and core-owned page channels go shell → core.

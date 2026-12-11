@@ -33,6 +33,11 @@ pub fn registry() -> Registry {
         crate::agent::registry::default_profile_journal_dir,
     );
     crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
+    crate::gh::auth::natives::install(crate::gh::auth::natives::Natives {
+        find_gh: || Box::pin(crate::tools::env::resolve_bin("gh")),
+        find_git: || Box::pin(crate::tools::env::usable_git()),
+        install_gh: || Box::pin(crate::tools::ipc::install_gh_for_connection()),
+    });
     crate::hub::install();
     momo_remote::hooks::install(momo_remote::hooks::Hooks {
         feed_remote: crate::pool::feed_remote_hook,
