@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { codedError } from "../../shared/ipc-error-codes";
 import type { TerminalOperation, TerminalSnapshot } from "../../shared/terminal-types";
 import { TERMINAL_READ_DEFINITION } from "./agent-tool";
-import { agentTerminals, readTabTerminals } from "./ipc";
+import { agentTerminals, readTabTerminals } from "./local";
 import { terminalTestHelper } from "./test-helper";
 
 const tab = { tabId: "t", webContentsId: 1, device: "host", cwd: "/" };
