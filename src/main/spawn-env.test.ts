@@ -10,7 +10,7 @@ import type { UserProfile } from "../../resources/gui-bridge/modes/user-profile-
 import type { AccountRotationMode } from "../shared/account-rotation";
 import { stopCore } from "./core/process";
 import { nativeBinPath } from "./native-bin";
-import { ompBunDefaults, spawnEnvOver } from "./omp-runtime";
+import { spawnEnvOver } from "./omp-runtime";
 import { SessionProcesses } from "./session-processes";
 import { SessionScratch } from "./session-scratch";
 import { SidecarManager } from "./sidecar";
@@ -167,7 +167,7 @@ describe.skipIf(process.platform === "win32")("the core's spawn env for main's s
 });
 
 describe("SidecarManager spawn env", () => {
-	it("injects the core's spawn environment (shellEnv) into the spawned process", async () => {
+	it("lays the tab's environment out in the lane: its own variables over the spawn environment, Momo's proxy over the shell's", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-env-"));
 		const envPath = path.join(tempDir, "env.json");
 		const binaryPath = await writeFakeOmp(
@@ -183,13 +183,12 @@ describe("SidecarManager spawn env", () => {
 				runtime: { bin: binaryPath, version: "18.6.1", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 			}),
 			cwd: tempDir,
-			shellEnv: () =>
-				Promise.resolve({
-					PATH: [shellProbed, process.env.PATH].join(path.delimiter),
-					PROBED_SHELL_KEY: "present",
-					HTTPS_PROXY: "http://rc.invalid:8000",
-					NO_PROXY: ".internal.invalid",
-				}),
+			ownEnv: () => ({
+				PATH: [shellProbed, process.env.PATH].join(path.delimiter),
+				PROBED_SHELL_KEY: "present",
+				HTTPS_PROXY: "http://rc.invalid:8000",
+				NO_PROXY: ".internal.invalid",
+			}),
 			proxyEnv: async () => ({ HTTPS_PROXY: "http://managed.invalid:9000" }),
 		});
 		const ready = Promise.withResolvers<void>();
@@ -321,7 +320,7 @@ describe("SidecarManager spawn env", () => {
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 			}),
 			cwd: tempDir,
-			shellEnv: async () => ({ PATH: "/usr/bin:/bin" }),
+			ownEnv: () => ({ PATH: "/usr/bin:/bin" }),
 			defaultBrowser: async () => ({ kind: "ego" as const }),
 			egoBrowserDir: async () => egoDir,
 		});
@@ -355,7 +354,7 @@ describe("SidecarManager spawn env", () => {
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 			}),
 			cwd: tempDir,
-			shellEnv: async () => ({ OTEL_SDK_DISABLED: "false" }),
+			ownEnv: () => ({ OTEL_SDK_DISABLED: "false" }),
 		});
 		const ready = Promise.withResolvers<void>();
 		sidecar.on("status", ({ status }) => {
@@ -388,7 +387,7 @@ describe("SidecarManager spawn env", () => {
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 			}),
 			cwd: tempDir,
-			shellEnv: async (): Promise<Record<string, string>> =>
+			ownEnv: (): Record<string, string> =>
 				userCache === undefined ? {} : { BUN_RUNTIME_TRANSPILER_CACHE_PATH: userCache },
 		});
 		let ready = Promise.withResolvers<void>();
@@ -399,7 +398,8 @@ describe("SidecarManager spawn env", () => {
 			sidecar.start();
 			await ready.promise;
 			expect(JSON.parse(await fs.readFile(envPath, "utf8"))).toEqual({
-				cache: ompBunDefaults().BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? null,
+				// The lane's Bun defaults for omp (`tab_env`): Windows turns the transpiler cache off.
+				cache: process.platform === "win32" ? "0" : null,
 			});
 			userCache = path.join(tempDir, "own-cache");
 			ready = Promise.withResolvers<void>();
@@ -767,7 +767,7 @@ describe("SidecarManager spawn env", () => {
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 			}),
 			cwd: tempDir,
-			shellEnv: async () => loginEnv,
+			ownEnv: () => loginEnv,
 			controlEnv: () => ({ MOMO_CLI_COMMAND: "child-cli" }),
 		});
 		try {
