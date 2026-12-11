@@ -931,6 +931,7 @@ async fn detect(tools: &Rc<Tools>) {
             *git_aslr_undoable = Some(true);
         }
     }
+    let omp_changed = presence(tools, "omp").as_ref() != Some(&detection.presence("omp"));
     let mut found = Vec::new();
     {
         let mut part = tools.setup.borrow_mut();
@@ -967,6 +968,9 @@ async fn detect(tools: &Rc<Tools>) {
         }
     }
     emit(tools);
+    if omp_changed {
+        tools.changed("omp");
+    }
 }
 
 fn required_items(tools: &Tools) -> Vec<&'static str> {
