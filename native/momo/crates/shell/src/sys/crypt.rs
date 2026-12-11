@@ -7,7 +7,7 @@ use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 
 /// Runs a DPAPI call over `data` and copies out what it allocated.
 fn dpapi(
@@ -79,8 +79,9 @@ pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
 /// A known folder (`FOLDERID_RoamingAppData` and the like) of the current user.
 pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // A fresh profile may not have created Downloads yet. Launch needs its configured location.
     // SAFETY: `id` is a valid GUID, a null token means the current user, `raw` receives a CoTaskMem string.
-    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
+    let hr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &mut raw) };
     if hr != 0 || raw.is_null() {
         return None;
     }
