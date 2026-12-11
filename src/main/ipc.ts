@@ -81,7 +81,6 @@ import type {
 	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
 	IpcPrefsSetPayload,
-	IpcPushTestResult,
 	IpcRemoveFromComputerResult,
 	IpcRpcCommandForTabPayload,
 	IpcRpcCommandPayload,
@@ -293,7 +292,6 @@ import type { FileEditReports } from "./web/file-edit-reports";
 import { IPC_POLICY } from "./web/ipc-policy";
 import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegistry } from "./web/ipc-registry";
 import type { UploadStore } from "./web/uploads";
-import { WebClientWindow } from "./web/web-client-window";
 import type { WsRouter } from "./web/ws-router";
 import type { SpawnWindow, WindowManager } from "./window";
 import { failure as formatFailure, formatWorkspace } from "./workspace-format";
@@ -460,8 +458,6 @@ export interface IpcDeps {
 	closeTabBanners?: (tabId: string) => void;
 	/** A paired page's window is in the foreground (`WebHost.pageVisible`). */
 	pageVisible?: (win: ClientWindow) => boolean;
-	/** One test push to a paired device's own subscription (`WebHost.testPush`); undefined while there is no web host. */
-	testPush?: (deviceId: string) => Promise<IpcPushTestResult> | undefined;
 }
 
 /**
@@ -3433,16 +3429,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return { ok: true };
 		},
 	});
-	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/remote/src/web/ipc.rs`).
-	bindCorePort("web.pushIpcPort", {
-		testPush: async (call: CoreIpcPortCall): Promise<IpcPushTestResult> => {
-			const caller = callerFromPort(call);
-			return caller.win instanceof WebClientWindow
-				? ((await deps.testPush?.(caller.win.deviceId)) ?? "none")
-				: "none";
-		},
-	});
-
 	// Preferences
 	/** `PREFS_CHANGED` to every window and paired page but the one that wrote the key, so the others' settings follow it. */
 	const prefChanged = (writer: ClientWindow | null, key: string): void => {
