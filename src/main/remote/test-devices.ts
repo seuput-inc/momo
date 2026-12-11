@@ -91,6 +91,9 @@ export interface Computer {
 	/** The fake host services: `call`'s 4th argument is the connection a device's request came on. */
 	services: {
 		call: ReturnType<typeof vi.fn>;
+		disposeAll: ReturnType<typeof vi.fn>;
+		dropPeer: ReturnType<typeof vi.fn>;
+		observeBotHomes: ReturnType<typeof vi.fn>;
 		modelsChanged: ReturnType<typeof vi.fn>;
 	};
 }

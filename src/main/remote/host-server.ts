@@ -7,7 +7,6 @@
  * `host.rename` on the link itself (`devices/routes.rs`); they never reach main.
  */
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import { core } from "../core/process";
 import { type CoreAsk, onCoreAsk } from "./core-asks";
@@ -73,18 +72,10 @@ export interface TailnetVisitor {
 	ip: string;
 }
 
-/** Why the host listens nowhere (`port_in_use`: every candidate port is taken on a tailnet address). */
-export interface ListenError {
-	code: "port_in_use";
-	ports: number[];
-}
-
 export interface RemoteHostOptions {
 	/** The core's devices instance this host is the main side of (its listener, gate and records). */
 	sharing: SharingCore;
 	services: HostServices;
-	name: () => string;
-	appVersion: string;
 	hello: () => HostMachineInfo;
 	/**
 	 * A device's connection opened or closed (`open`, `closed` with why and how long), or moved a lot in the last
@@ -93,8 +84,6 @@ export interface RemoteHostOptions {
 	logLink?: (event: "open" | "closed" | "traffic", details: Record<string, unknown>) => void;
 	now?: () => number;
 }
-
-export type RemoteHostEvent = "peersChanged" | "connectionsChanged";
 
 /** The slim capabilities a connection has, as one line for the log (`none` for a device that reads whole frames). */
 function slimNames(slim: LinkSlim): string {
@@ -216,7 +205,6 @@ function route(): void {
 export class RemoteHost {
 	readonly #opts: RemoteHostOptions;
 	readonly #now: () => number;
-	readonly #emitter = new EventEmitter();
 	readonly #connections = new Set<PeerConnection>();
 	/** Each device link's device, until the core says the link ended (its last traffic line comes before that). */
 	readonly #linkDevices = new Map<number, string>();
@@ -228,70 +216,10 @@ export class RemoteHost {
 		hosts.set(opts.sharing, this);
 	}
 
-	/** The listening TCP port, or null while not listening. */
-	get port(): number | null {
-		return this.#opts.sharing.snapshot.host.port;
-	}
-
-	/** Why it listens nowhere although started with tailnet addresses; null otherwise. */
-	get listenError(): ListenError | null {
-		return this.#opts.sharing.snapshot.host.listenError;
-	}
-
-	/** Listen on the tailnet addresses (the core's devices instance rebinds when they change). */
-	start(): Promise<void> {
-		return this.#opts.sharing.setHost(true);
-	}
-
-	/** Listen on exactly the current tailnet addresses, or try the ports again; concurrent calls share one pass. */
-	rebind(): Promise<void> {
-		return this.#opts.sharing.rebind();
-	}
-
-	/** Sharing turned off: the core stores pref `remote.hostEnabled` false, stops listening, and every device's connection ends. */
-	async stop(): Promise<void> {
-		this.close();
-		await this.#opts.sharing.setHost(false).catch(() => undefined);
-	}
-
-	/**
-	 * Every device's connection ends, the switch untouched: the app quits or updates (the core's devices instance stops
-	 * listening as it is disposed), and the next launch shares again. Never `setHost(false)`, which turns sharing off.
-	 */
-	close(): void {
+	/** The core stopped the host, or the app is quitting. Release its hello route and any in-flight requests. */
+	dispose(): void {
+		if (hosts.get(this.#opts.sharing) === this) hosts.delete(this.#opts.sharing);
 		for (const conn of [...this.#connections]) conn.link.destroy();
-	}
-
-	/** `ip:port` for each tailnet address it listens on. */
-	addresses(): string[] {
-		return this.#opts.sharing.snapshot.host.addresses;
-	}
-
-	/** Peers with at least one live authenticated connection, with the Momo version their newest one runs. */
-	connections(): Array<PeerInfo & { appVersion: string }> {
-		const peers = new Map<string, PeerInfo & { appVersion: string }>();
-		for (const conn of this.#connections)
-			peers.set(conn.peer.deviceId, { ...conn.peer, appVersion: conn.appVersion });
-		return [...peers.values()];
-	}
-
-	/** Forget a device and drop its live connections. */
-	async revoke(deviceId: string): Promise<void> {
-		this.drop(deviceId);
-		if (await this.#opts.sharing.revoke(deviceId)) this.#emitter.emit("peersChanged");
-	}
-
-	/** Drop a device's live connections (it was blocked, or its login is no longer allowed). */
-	drop(deviceId: string): void {
-		for (const conn of [...this.#connections]) if (conn.peer.deviceId === deviceId) conn.link.destroy();
-	}
-
-	on(event: RemoteHostEvent, fn: () => void): void {
-		this.#emitter.on(event, fn);
-	}
-
-	off(event: RemoteHostEvent, fn: () => void): void {
-		this.#emitter.off(event, fn);
 	}
 
 	/** A device link's traffic line, if the link is one of this host's. */
@@ -311,9 +239,9 @@ export class RemoteHost {
 	}
 
 	/** The core accepted the device hello. Supply desktop state and subscribe before the link runs. */
-	#open(ask: HostAsk): { hello: Record<string, unknown> } {
+	#open(ask: HostAsk): { hello: HostMachineInfo } {
 		const { hello } = ask;
-		const answer = { appVersion: this.#opts.appVersion, name: this.#opts.name(), ...this.#opts.hello() };
+		const answer = this.#opts.hello();
 		// The core writes the same name and when it was seen into the record once it has this answer.
 		const current: PeerInfo = { ...ask.peer, name: hello.name, lastSeenAt: this.#now() };
 		const link = new Link(ask.link);
@@ -338,8 +266,6 @@ export class RemoteHost {
 			this.#disconnected(conn);
 		});
 		link.listen(message => this.#onMessage(conn, message));
-		// Told once the core has the answer: the hello goes out before anything else on the link.
-		queueMicrotask(() => this.#emitter.emit("connectionsChanged"));
 		return { hello: answer };
 	}
 
@@ -348,7 +274,6 @@ export class RemoteHost {
 		conn.open.clear();
 		this.#connections.delete(conn);
 		this.#opts.services.disconnected(conn.peer, conn);
-		this.#emitter.emit("connectionsChanged");
 	}
 
 	#onMessage(conn: PeerConnection, message: WireMessage): void {

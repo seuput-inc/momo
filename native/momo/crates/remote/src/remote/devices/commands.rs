@@ -1,13 +1,9 @@
 //! The Settings › Devices commands this instance decides on its own (B3-35; were `RemoteDevices`' `blockPeer`,
 //! `connect`, `removeHost`, `watchTailnet` and `tailscaleAction` in `src/main/remote/devices.ts`, reached through
-//! main's `remote.ipcPort`): keep a device out (block it in Mobile web's book, then forget it), connect to a computer
-//! of the tailnet with this build's hello capabilities and the window's error code, remove a known host, a view
-//! watching the tailnet's computers. What main still does after each is only what its live objects hold: its links
-//! to hosts and their open tabs (`hostConnected`, `hostUnlinking`, `hostRemoved`), what it ran for a forgotten device
-//! (`peerRevoked`), a watching window's close (`tailnetWatched`) and Mobile web's Tailscale step (`tailscaleStep`).
+//! main's remote IPC port). The instance owns host clients and their Settings views.
 
 use momo_base::relock::Relock;
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Number, Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -117,11 +113,18 @@ impl Devices {
     }
 
     /// A known host removed here: its link ends and its record goes.
-    pub fn remove_host(&self, device: &str) -> Result<(), Fault> {
+    pub async fn remove_host(&self, device: &str) -> Result<(), Fault> {
+        let _changes = self.paired_hosts_change.lock().await;
+        // Let earlier feed writes settle before the forget. Failure leaves the paired record and client available.
+        super::super::ask_ipc("forgetHostBots", device).await?;
         self.unlink(device);
         self.hosts.relock().remove(device).map_err(Fault::io)?;
         self.mark_computers();
         self.tell();
+        self.events.send(
+            "remote.devices.hostRemoved",
+            &serde_json::json!({"devices":self.id, "device":device}),
+        );
         Ok(())
     }
 
@@ -133,19 +136,29 @@ impl Devices {
     /// A view shows (`on`) or stops showing the tailnet's computers; what is known now. The scan runs every
     /// `TAILNET_SCAN_MS` while a view watches.
     pub async fn watch(&self, watcher: i64, on: bool) -> Vec<Map<String, Value>> {
-        if !on {
-            let mut inner = self.inner();
-            inner.watchers.remove(&watcher);
-            if inner.watchers.is_empty()
-                && let Some(timer) = inner.scan_timer.take()
-            {
-                timer.abort();
-            }
-            return inner.computers.clone();
-        }
         {
             let mut inner = self.inner();
-            inner.watchers.insert(watcher);
+            let changed = if on {
+                inner.watchers.insert(watcher)
+            } else {
+                inner.watchers.remove(&watcher)
+            };
+            if changed {
+                // Main watches the window's lifetime and replays active watches after a core exit. Publish under
+                // the lock so a slow scan or a concurrent close cannot reverse the transitions it observes.
+                self.events.send(
+                    "remote.devices.watchChanged",
+                    &json!({"devices": self.id, "watcher": watcher, "on": on}),
+                );
+            }
+            if !on {
+                if inner.watchers.is_empty()
+                    && let Some(timer) = inner.scan_timer.take()
+                {
+                    timer.abort();
+                }
+                return inner.computers.clone();
+            }
             if inner.scan_timer.is_none()
                 && let Some(devices) = self.me.upgrade()
             {
