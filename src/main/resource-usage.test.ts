@@ -9,9 +9,9 @@ import { machineResources } from "../shared/machine-resources";
 import { hub } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { core } from "./core/process";
-import { IPC_POLICY } from "./web/ipc-policy";
 import { MachineResourcesSchema } from "./remote/app-protocol";
 import { ResourceUsageService, readResources } from "./resource-usage";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 const GB = 1024 ** 3;
 /** One workspace with one chat, the app and nothing left by closed sessions. */
@@ -228,29 +228,63 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 	const sleep = vi.fn(() => true);
 	await core().call("ipc.start", { policy: IPC_POLICY });
 	await core().call("procs.resourcesIpcPort", { port: port.id });
-	hub().open(id, "pool", {}, {
-		item: () => {},
-		lost: () => {},
-		ask: (method, item) => {
-			if (method === "sleep") return sleep();
-			if (method === "facts") {
-				return Object.fromEntries((item.tabs as string[]).map(tab =>
-					[tab, { sleep: true, processAlive: true, ...(tab === "shown" && { pid: 41 }) }]));
-			}
-			throw new Error(`Unexpected pool request ${method}`);
+	hub().open(
+		id,
+		"pool",
+		{},
+		{
+			item: () => {},
+			lost: () => {},
+			ask: (method, item) => {
+				if (method === "sleep") return sleep();
+				if (method === "facts") {
+					return Object.fromEntries(
+						(item.tabs as string[]).map(tab => [
+							tab,
+							{ sleep: true, processAlive: true, ...(tab === "shown" && { pid: 41 }) },
+						]),
+					);
+				}
+				throw new Error(`Unexpected pool request ${method}`);
+			},
 		},
-	});
+	);
 	try {
 		const direct = { kind: "direct_api", provider: "anthropic" };
-		hub().call(id, "seed", { tabs: [
-			{ win: 1, tab: "shown", status: "ready", sessionFile: "/shown", full: [1] },
-			{ win: 1, tab: "idle", status: "ready", sessionFile: "/idle", backend: direct },
-			{ win: 1, tab: "remote", status: "ready", sessionFile: "/remote", device: "peer" },
-		] });
-		const invoke = async (channel: string, ...args: unknown[]) => (await core().call<{value: unknown}>("ipc.call", {
-			caller: { key: "w1", window: 1 }, dir: "invoke", channel, args,
-		})).result.value;
-		expect(await invoke("resources:read")).toEqual([{ ompPid: 41, tabId: "shown", quiet: false }, { ompPid: 42 }, {}]);
+		hub().call(id, "seed", {
+			tabs: [
+				{ win: 1, tab: "shown", status: "ready", sessionFile: "/shown", full: [1] },
+				{ win: 1, tab: "idle", status: "ready", sessionFile: "/idle", backend: direct },
+				{ win: 1, tab: "remote", status: "ready", sessionFile: "/remote", device: "peer" },
+			],
+		});
+		const invoke = async (channel: string, ...args: unknown[]) =>
+			(
+				await core().call<{ value: unknown }>("ipc.call", {
+					caller: { key: "w1", window: 1 },
+					dir: "invoke",
+					channel,
+					args,
+				})
+			).result.value;
+		expect(await invoke("resources:read")).toEqual([
+			{ ompPid: 41, tabId: "shown", quiet: false },
+			{ ompPid: 42 },
+			{},
+		]);
+		const footprint = await core().call<ResourceUsage>("procs.workspaceFootprints", {
+			env: "MOMO_RESOURCE_USAGE_TEST_TAG",
+			sessions: [{ tag: "a".repeat(32), cwd: "/work", ompPid: process.pid }],
+			tabs: [{ tabId: "hosted", label: "Chat (for peer)", pid: process.pid }],
+		});
+		const sessions = footprint.result.workspaces.flatMap(workspace => workspace.sessions);
+		expect(sessions).toHaveLength(2);
+		expect(sessions).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ tabId: "idle", backend: direct, quiet: true }),
+				expect.objectContaining({ tabId: "hosted", label: "Chat (for peer)" }),
+			]),
+		);
 		for (const tab of ["remote", "missing", "shown", null]) {
 			expect(await invoke("resources:give-back", tab)).toBe("busy");
 		}
