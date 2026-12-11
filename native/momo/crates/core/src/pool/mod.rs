@@ -311,6 +311,40 @@ async fn on_pool<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
 }
 
+/// Resolve the shown tab once. Only a tab whose cwd is external to the pool needs a live handle read.
+pub(crate) async fn ipc_workspace(
+    win: i64,
+    tab: Option<String>,
+) -> Result<crate::ipc::fs::Workspace, Fault> {
+    use crate::ipc::fs::Workspace;
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(Workspace::Local(None));
+            };
+            let tab = tab.as_deref().filter(|id| !id.is_empty());
+            let entry = ctx.with(|pool| {
+                Ctx::entry_for_window(pool, win, tab)
+                    .map(|e| (e.tab_id.clone(), e.device.clone(), e.cwd.clone()))
+            });
+            let Some((tab_id, device, cwd)) = entry else {
+                return Ok(Workspace::Local(
+                    tab.is_none().then(|| ctx.window_cwd(win)).flatten(),
+                ));
+            };
+            if let Some(device) = device {
+                return Ok(Workspace::Remote { device, tab_id });
+            }
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => ctx.cwd_of(&tab_id).await?,
+            };
+            Ok(Workspace::Local(Some(cwd)))
+        })
+    })
+    .await?
+}
+
 /// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun` over `tabs.ipcPort`): the tabs a person
 /// looked at after their last run ended. No pool yet: none.
 pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {

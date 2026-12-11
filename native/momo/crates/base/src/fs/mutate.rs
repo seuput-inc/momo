@@ -929,8 +929,11 @@ fn move_each(root: &str, items: &[ResolvedItem]) -> Result<Reply, Fault> {
 }
 
 pub fn mutate(call: Call) -> Result<Reply, Fault> {
-    let params: Params = call.params()?;
-    let Some(mutation) = parse(&params.request, call.bin.is_some()) else {
+    mutate_resolved(call.params()?, call.bin)
+}
+
+fn mutate_resolved(params: Params, bytes: Option<Vec<u8>>) -> Result<Reply, Fault> {
+    let Some(mutation) = parse(&params.request, bytes.is_some()) else {
         return Err(Fault::new("invalid_path", "Invalid file operation"));
     };
     let existing = match mutation {
@@ -982,7 +985,7 @@ pub fn mutate(call: Call) -> Result<Reply, Fault> {
             if !within(&real_root, &real_source) {
                 return Err(escapes());
             }
-            let content = call.bin.unwrap_or_default();
+            let content = bytes.unwrap_or_default();
             if content.len() as u64 > params.max_write_bytes {
                 return Err(Fault::new(
                     "file_too_large",
@@ -1032,6 +1035,47 @@ pub fn mutate(call: Call) -> Result<Reply, Fault> {
             done(target)
         }
     }
+}
+
+/// Create, rename or write in the caller's local workspace. The move journal and OS trash are managed separately.
+pub(super) fn local_edit(root: String, mut request: Value) -> Result<Value, Fault> {
+    let target = if matches!(request["op"].as_str(), Some("createFile" | "createFolder")) {
+        &request["parent"]
+    } else {
+        &request["path"]
+    };
+    let resolved = target
+        .as_str()
+        .and_then(|s| super::workspace::within(&root, s).ok());
+    let content = if request["op"] == "write" {
+        match request.get_mut("content").map(Value::take) {
+            Some(Value::String(s)) => Some(s.into_bytes()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let params = Params {
+        root: root.clone(),
+        request,
+        resolved,
+        resolved_items: vec![],
+        max_write_bytes: super::workspace::WRITE_MAX as u64,
+    };
+    let answer = mutate_resolved(params, content)?;
+    let mut result: Value = serde_json::from_str(answer.result.get()).map_err(Fault::internal)?;
+    let abs = result
+        .as_object_mut()
+        .and_then(|m| m.remove("abs"))
+        .ok_or_else(|| Fault::internal("Missing edited path"))?;
+    result["path"] = super::workspace::relative(
+        &root,
+        abs.as_str()
+            .ok_or_else(|| Fault::internal("Invalid edited path"))?,
+    )
+    .into();
+    result["ok"] = true.into();
+    Ok(result)
 }
 
 #[cfg(test)]
