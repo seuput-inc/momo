@@ -239,7 +239,7 @@ import {
 } from "./tab-account-selection";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
-import { type AgentTerminalsQuery, agentTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
+import { type AgentTerminalsQuery, agentTerminals, readTabTerminals } from "./terminal/local";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
@@ -573,7 +573,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return port;
 	};
 
-	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool);
 	registerSshToolsIpc();
 
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
