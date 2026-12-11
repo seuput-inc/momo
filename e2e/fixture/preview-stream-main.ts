@@ -39,8 +39,7 @@ const userData = process.env.OMP_PREVIEW_E2E_USERDATA;
 if (!userData) throw new Error("OMP_PREVIEW_E2E_USERDATA is required");
 mkdirSync(userData, { recursive: true });
 app.setPath("userData", userData);
-// The page under test is on 127.0.0.1; nothing here touches the user's screen.
-app.dock?.hide();
+// The page under test is on 127.0.0.1; nothing here touches the user's screen (the shim's dock has no `hide`).
 
 /**
  * What the test page posts about the events it saw. Each post is its own request and they may arrive out of order:

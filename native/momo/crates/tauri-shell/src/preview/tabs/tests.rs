@@ -275,7 +275,8 @@ fn a_viewers_pages_are_offscreen_windows_whose_stream_it_names() {
     let layout = json!({"action":"layout","bounds":{"x":0,"y":0,"width":390,"height":700},"visible":true,"dpr":3});
     command(&mut tabs, VIEWER, layout, None).unwrap();
     let configured = &fake.ops("streamConfigure")[0]["args"];
-    assert_eq!(configured["pixelWidth"], 780.0);
+    // The stream takes a whole pixel width (`stream.rs` `Geometry::parse`), as JavaScript's `Math.round` gave.
+    assert_eq!(configured["pixelWidth"].as_u64(), Some(780));
     assert_eq!(configured["maxFps"], 12);
     // Persistent profiles are this computer's own window's.
     let profile = json!({"action":"newTab","profile":{"id":"p1","name":"Work"}});

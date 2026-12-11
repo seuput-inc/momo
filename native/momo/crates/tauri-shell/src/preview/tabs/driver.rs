@@ -117,12 +117,7 @@ impl Driver for Shell {
             }
             return;
         }
-        // A paired viewer's window is the core router's; without a core (the stream fixture) main delivers it.
-        let data = json!({"win": owner, "state": state});
-        match crate::core_ipc::call_method("preview.viewerState", data.clone()) {
-            Ok(_) => {}
-            Err(_) => crate::native_sink::emit("previewTabs.viewerState", data),
-        }
+        viewer_push(json!({"win": owner, "state": state}));
     }
 
     fn main(&self, method: &str, params: Value) -> Reply {
@@ -201,6 +196,35 @@ impl Driver for Shell {
                 .map(|scale| json!(scale))
         })
     }
+}
+
+/// A paired viewer's state, through the core's router. When the core is absent or its router does not name the
+/// window (the stream fixture runs its router in main), main delivers it. One task sends them in the order they were
+/// made and waits for each answer, so a viewer never hears an older state after a newer one.
+fn viewer_push(data: Value) {
+    static QUEUE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Value>> =
+        std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        tauri::async_runtime::spawn(async move {
+            while let Some(data) = receive.recv().await {
+                let delivered =
+                    match crate::core_ipc::call_method("preview.viewerState", data.clone()) {
+                        Ok(pending) => tokio::task::spawn_blocking(move || {
+                            pending.wait_for(Duration::from_secs(10))
+                        })
+                        .await
+                        .is_ok_and(|answer| matches!(answer, Ok(Some(Value::Bool(true))))),
+                        Err(_) => false,
+                    };
+                if !delivered {
+                    crate::native_sink::emit("previewTabs.viewerState", data);
+                }
+            }
+        });
+        send
+    });
+    let _ = queue.send(data);
 }
 
 fn core_fault(error: Value) -> WireError {

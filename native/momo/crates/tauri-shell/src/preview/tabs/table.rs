@@ -778,7 +778,7 @@ impl Tabs {
             "wc.op",
             json!({"wcId":wc,"op":"streamConfigure","args":{
                 "rect":{"x":bounds.x - layout.bounds.x,"y":bounds.y - layout.bounds.y,"width":bounds.width,"height":bounds.height},
-                "pixelWidth":js_round(bounds.width * dpr),"maxFps":max_fps,
+                "pixelWidth":js_round(bounds.width * dpr).max(1.0) as u64,"maxFps":max_fps,
                 "surface":{"width":width,"height":height,"scale":scale}}}),
         );
         self.stream_visible(owner, &active, surface.visible);

@@ -192,6 +192,19 @@ async fn stream_page(ctx: &IpcContext) -> Result<Option<u64>, Fault> {
 /// Shell → core: a paired viewer's Preview state (`preview:state`), through the router as main's
 /// `webContents.send` did; and whether an owner's shown tab is a paired host's (for the loopback rule of a navigation
 /// its page starts).
+/// A paired viewer's Preview state from the shell's tab table, through this core's router. False when the router
+/// does not name the window (the stream e2e fixture runs its router in main): the shell then hands it to main.
+fn viewer_state(win: i64, state: &Value) -> Result<bool, Fault> {
+    if win >= 0 {
+        return Err(Fault::invalid_params("not a paired viewer"));
+    }
+    if !crate::web::router::names(win) {
+        return Ok(false);
+    }
+    crate::pages::send(&[win], PREVIEW_STATE, state);
+    Ok(true)
+}
+
 pub(super) fn register(registry: &mut crate::server::Registry) {
     use crate::server::{Reply, at_once};
     #[derive(serde::Deserialize)]
@@ -204,13 +217,11 @@ pub(super) fn register(registry: &mut crate::server::Registry) {
         owner: i64,
     }
     registry.add("preview.viewerState", |call| {
-        at_once(call.params::<ViewerState>().and_then(|pushed| {
-            if pushed.win >= 0 {
-                return Err(Fault::invalid_params("not a paired viewer"));
-            }
-            crate::pages::send(&[pushed.win], PREVIEW_STATE, &pushed.state);
-            Reply::json(&Value::Null)
-        }))
+        at_once(
+            call.params::<ViewerState>()
+                .and_then(|pushed| viewer_state(pushed.win, &pushed.state))
+                .and_then(|delivered| Reply::json(&delivered)),
+        )
     });
     registry.add("preview.ownerRemote", |call| {
         let owner = call.params::<Owner>();
@@ -470,6 +481,13 @@ mod tests {
             },
             user_data: user_data.map(std::path::Path::to_path_buf),
         }
+    }
+
+    #[test]
+    fn a_viewers_state_is_refused_for_a_desktop_window_and_left_to_main_when_no_router_names_it() {
+        let state = serde_json::json!({"url": "http://127.0.0.1:1/"});
+        assert!(viewer_state(5, &state).is_err());
+        assert!(!viewer_state(-987_654, &state).unwrap());
     }
 
     #[tokio::test]
