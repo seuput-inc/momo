@@ -68,7 +68,8 @@
  *   `restart-now` while the host's automatic-install notice shows; `postpone` is that notice's "Later")
  * - The host's provider CLIs (the core's `agent/cli_manager`): `host.cliTools.get {}` → CliToolsState,
  *   `host.cliTools.run {action: "install"|"check"|"update", cli?}` → CliToolsState (answers at once; the work runs on
- *   there and the device reads again for its progress)
+ *   there and the device reads again for its progress). `host.cliTools.setAutoUpdate {enabled: boolean}` → null
+ *   writes this host's toolsAutoUpdate preference through the same writer as its own Settings.
  * - omp on the host updates itself (the core's tools/omp): `host.ompUpdate.get {}` → OmpUpdateState,
  *   `host.ompUpdate.now {}` → OmpUpdateState (starts the host's own check and update in the
  *   background and answers at once); the host pushes every state change as the `host.ompUpdate.changed` event

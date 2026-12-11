@@ -443,6 +443,7 @@ function fakeMachine() {
 		),
 		bridgeHealth: vi.fn(async () => ({ results: [] })),
 		cliTools: vi.fn(async (): Promise<CliToolsState> => CLI_TOOLS),
+		setToolsAutoUpdate: vi.fn(async (_enabled: boolean) => {}),
 		runCliTools: vi.fn(async (_action: CliToolAction, _cli?: CliToolKind): Promise<CliToolsState> => CLI_TOOLS),
 	} satisfies MachineServices;
 }
@@ -6603,6 +6604,12 @@ describe("LocalHostServices host.* calls", () => {
 		const { services, machine } = setup();
 		const x = new FakeConnection(peer("device-x"));
 		await expect(services.call(x.peer, "host.cliTools.get", {}, x)).resolves.toEqual(CLI_TOOLS);
+		await services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: false }, x);
+		expect(machine.setToolsAutoUpdate).toHaveBeenCalledWith(false);
+		await expect(services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: 1 }, x)).rejects.toThrow(
+			/Invalid host.cliTools.setAutoUpdate/,
+		);
+		expect(machine.setToolsAutoUpdate).toHaveBeenCalledTimes(1);
 		await services.call(x.peer, "host.cliTools.run", { action: "install", cli: "codex" }, x);
 		expect(machine.runCliTools).toHaveBeenLastCalledWith("install", "codex");
 		await services.call(x.peer, "host.cliTools.run", { action: "check" }, x);
