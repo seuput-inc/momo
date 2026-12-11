@@ -369,11 +369,10 @@ export interface IpcDeps {
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
 	 */
 	uploads?: Pick<UploadStore, "attachHere" | "goneIn">;
-	/** All sessions › Resources: what each live session holds, a process's Stop, a quiet tab's omp given back now. */
+	/** All sessions › Resources: what each live session holds, a process's Stop, and the status bar's workspace and disk views. */
 	resources?: {
 		use(): Promise<SessionUse[] | null>;
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
-		giveBack(tabId: string): Promise<"released" | "busy">;
 		/** Memory per workspace and chat (read only). */
 		workspaces(): Promise<ResourceUsage | null>;
 		/** Disk space per workspace: the kept measurement; `scan` starts one (read only). */
@@ -2940,10 +2939,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// All sessions › Resources (Orca's resource usage and sleep): `resources:read`, `resources:end-process`, and
-	// `resources:give-back` route directly from tauri-shell to momo-core (`crates/agent/src/procs/ipc.rs`).
-	// `resources:read` with a view answers the status bar's Resources popover: `"workspaces"` (memory per workspace
-	// and chat) or `{ space: true, scan }` (disk space per workspace). Read only.
+	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
+	// disk care and the live tag ledger used by End process still have owners in main.
 	bindCorePort("procs.resourcesIpcPort", {
 		read: (call: CoreIpcPortCall) =>
 			readResources(call.args?.[0], deps.resources, async (device, detail) => {
@@ -2973,10 +2970,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const { ompPid, pid, startedMs } = (call.args?.[0] ?? {}) as Record<string, unknown>;
 			if (!Number.isInteger(ompPid) || !Number.isInteger(pid) || typeof startedMs !== "number") return false;
 			return (await deps.resources?.endProcess(ompPid as number, pid as number, startedMs)) ?? false;
-		},
-		giveBack: async (call: CoreIpcPortCall) => {
-			const tabId = call.args?.[0];
-			return typeof tabId === "string" && deps.resources ? deps.resources.giveBack(tabId) : "busy";
 		},
 	});
 
