@@ -318,6 +318,29 @@ impl FileDevices {
         self.apply(None, Book::drop_all_push);
     }
 
+    /// Snapshot the subscription together with the disclosure settings used to build its payload.
+    pub(super) fn push_devices(
+        &self,
+        visible: &std::collections::HashSet<String>,
+    ) -> Vec<super::batch::Device> {
+        self.state
+            .relock()
+            .book
+            .devices()
+            .iter()
+            .filter_map(|device| {
+                let push = device.push.as_ref()?;
+                Some(super::batch::Device {
+                    subscription: Some(push.subscription.clone()?),
+                    device_id: device.device_id.clone(),
+                    categories: push.categories.clone(),
+                    hide_content: push.hide_content,
+                    visible: visible.contains(&device.device_id),
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn devices(&self) -> Vec<Device> {
         self.state.relock().book.devices().to_vec()
     }
