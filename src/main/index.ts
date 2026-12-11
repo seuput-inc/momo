@@ -3077,7 +3077,6 @@ const appStartup = app.whenReady().then(async () => {
 		onTabSeen: tabId => webHost?.tabSeen(tabId),
 		closeTabBanners,
 		pageVisible: win => webHost?.pageVisible(win) ?? false,
-		testPush: deviceId => webHost?.testPush(deviceId),
 		sessionWake,
 		sessionNote,
 		hostBots,
@@ -3177,6 +3176,7 @@ const appStartup = app.whenReady().then(async () => {
 		onUnpairedAuth: () =>
 			new Notification({ title: mainT("web.unknownDevice.title"), body: mainT("web.unknownDevice.body") }).show(),
 		language: () => getMainLanguage(),
+		systemLocale: app.getLocale(),
 		// Routine webhooks: `POST /hooks/<schedule id>` (web/server.ts) is answered by the schedule service.
 		hooks: () => scheduleService,
 		desktopAway: () => presence.away(),
