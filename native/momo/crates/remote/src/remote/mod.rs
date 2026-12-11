@@ -88,11 +88,55 @@ pub fn next_id() -> u64 {
 
 /// A link ended: it is nobody's any more.
 fn forget_link(id: u64) {
-    let mut state = state();
-    state.links.remove(&id);
-    for host in state.hosts.values_mut() {
-        host.forget(id);
+    {
+        let mut state = state();
+        state.links.remove(&id);
+        for host in state.hosts.values_mut() {
+            host.forget(id);
+        }
     }
+    // After the link left the table, so a tunnel that opens meanwhile finds it gone (`remotebytes/relay.rs`).
+    crate::remotebytes::link_ended(id);
+}
+
+/// Sends one frame on link `id`, in order with what main sends there (`remote.send`); false when no such link runs.
+pub(crate) fn send_on_link(id: u64, json: Vec<u8>) -> bool {
+    match state().links.get(&id) {
+        Some(link) => {
+            link.command(Command::Send(json));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Whether link `id` runs.
+pub(crate) fn link_runs(id: u64) -> bool {
+    state().links.contains_key(&id)
+}
+
+/// Tests: registers link `id` whose sent frames come out of the receiver, as a running link's would go on the wire.
+#[cfg(test)]
+pub(crate) fn test_link_frames(id: u64) -> tokio::sync::mpsc::UnboundedReceiver<Vec<u8>> {
+    let (handle, mut commands) = link::channel();
+    let (frames, received) = tokio::sync::mpsc::unbounded_channel();
+    state().links.insert(id, handle);
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let Command::Send(json) = command
+                && frames.send(json).is_err()
+            {
+                break;
+            }
+        }
+    });
+    received
+}
+
+/// Tests: link `id` ends as a running link's task ends.
+#[cfg(test)]
+pub(crate) fn test_link_end(id: u64) {
+    forget_link(id);
 }
 
 /// Calls `ended` when link `id` ends, before its `remote.closed` reaches main. Register before the link runs.
