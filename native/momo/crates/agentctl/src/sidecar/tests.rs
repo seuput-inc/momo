@@ -1497,6 +1497,67 @@ async fn a_started_tab_negotiates_answers_get_state_and_reads_ready() {
     finish(rig).await;
 }
 
+#[tokio::test]
+async fn local_lane_reads_its_omp_and_releases_cancelled_waiters() {
+    let mut rig = Rig::new("local-lane-read", "bot-check").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let state = json!({"type":"get_state"});
+    let read = lane
+        .read(state.clone(), super::READ_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["data"]["sessionId"], "s1");
+    assert!(
+        lane.read(json!({"type":"prompt"}), super::READ_TIMEOUT)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Hold a read after omp took it. The caller's timeout withdraws its waiter and a
+    // following read gets its own response even as the earlier answer arrives.
+    let gate = rig.dir.join("hold-state");
+    std::fs::write(&gate, "").unwrap();
+    let pending_lane = lane.clone();
+    let pending = tokio::spawn(async move {
+        pending_lane
+            .read(json!({"type":"get_state"}), super::READ_TIMEOUT)
+            .await
+    });
+    rig.until("omp holding the native read", |e| {
+        e.bin.as_slice() == br#"{"type":"waiting_on_state"}"#
+    })
+    .await;
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    let failed = lane
+        .read(state.clone(), Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "timeout");
+    std::fs::remove_file(gate).unwrap();
+    let read = lane
+        .read(json!({"type":"get_messages"}), super::READ_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["data"]["messages"], json!([]));
+    rig.drain();
+    assert!(rig.event("sidecar.answer").is_none());
+    finish(rig).await;
+    assert_eq!(
+        lane.read(state, super::READ_TIMEOUT)
+            .await
+            .unwrap_err()
+            .code,
+        "sidecar_disconnected"
+    );
+}
+
 /// 13 Nov 2026: a coordinating session lost every `momo_*` host tool for an hour. An omp that answers the protocol
 /// negotiation after the lane's deadline (it starts slowly under load) read ready with no host tools at all, because
 /// the lane registered them only on an answered negotiation, and nothing sent them again until the omp restarted.

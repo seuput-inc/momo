@@ -312,7 +312,7 @@ interface SidecarFacts {
 	controlPort?: number;
 	botChatId?: string;
 	wslTabTag?: string;
-	cwd: string;
+	cwd?: string;
 	status: string;
 	processAlive: boolean;
 	shared: boolean;
@@ -583,6 +583,8 @@ export class SidecarPool {
 				acquiring: this.#acquiring.get(tab)?.handle === handle,
 				kind: handle.sidecar.kind,
 				status: handle.sidecar.status,
+				...(!handle.device &&
+					!handle.hosted && { cwd: handle.sidecar.cwd, statusPayload: handle.sidecar.statusPayload }),
 				backend: handle.sidecar.backend ?? null,
 				sessionFile: handle.sessionFile,
 				openedBy: handle.openedBy,
@@ -779,7 +781,11 @@ export class SidecarPool {
 						prior.hosted
 					)
 						throw new Error("The tab ID is already held");
-					return { status: prior.sidecar.status };
+					return {
+						status: prior.sidecar.status,
+						lane: prior.sidecar.laneId,
+						...(!device && { cwd: prior.sidecar.cwd, statusPayload: prior.sidecar.statusPayload }),
+					};
 				}
 				const cwd = item.cwd as string;
 				// One spelling per directory: the sidecar reports its realpath'd cwd.
@@ -850,6 +856,7 @@ export class SidecarPool {
 				const botChatId = botChat?.botChatId ?? sidecar.restoredBotId;
 				return {
 					status,
+					...(!device && { cwd: sidecar.cwd, statusPayload: sidecar.statusPayload }),
 					...(sidecar.coreFed ? { openingRemote: true } : {}),
 					...(sidecar.laneId !== undefined ? { lane: sidecar.laneId } : {}),
 					...(botChatId ? { botChatId } : {}),
@@ -948,12 +955,13 @@ export class SidecarPool {
 			case "facts": {
 				const facts: Record<string, SidecarFacts> = {};
 				for (const id of item.tabs as string[]) {
-					const sidecar = this.#handles.get(id)?.sidecar;
-					if (!sidecar) continue;
+					const handle = this.#handles.get(id);
+					if (!handle) continue;
+					const sidecar = handle.sidecar;
 					facts[id] = {
 						controlPort: this.controlPort,
-						botChatId: this.#handles.get(id)?.botChat?.botChatId ?? sidecar.restoredBotId,
-						cwd: sidecar.cwd,
+						botChatId: handle.botChat?.botChatId ?? sidecar.restoredBotId,
+						...((handle.hosted || handle.device) && { cwd: sidecar.cwd }),
 						...(sidecar.wslTabTag ? { wslTabTag: sidecar.wslTabTag } : {}),
 						status: sidecar.status,
 						processAlive: sidecar.processAlive === true,
@@ -1136,9 +1144,15 @@ export class SidecarPool {
 				if (!isCoreShutdown(error) && !isHubGivenUp(error)) throw error;
 			}
 		};
+		sidecar.on("cwd", (cwd: string) => {
+			if (this.#live(tab)?.sidecar === sidecar) feed("cwd", cwd);
+		});
 		sidecar.on("status", (payload: SidecarStatusPayload, hostTurn?: HostCloseTurn | null) => {
+			const handle = this.#live(tab);
+			if (handle?.sidecar !== sidecar) return;
 			feed("status", {
 				status: payload.status,
+				...(!handle.device && !handle.hosted && { cwd: sidecar.cwd, statusPayload: payload }),
 				hostTurn,
 				sessionHeld: payload.sessionHeld,
 				slow: payload.slow,
@@ -1302,7 +1316,9 @@ export class SidecarPool {
 				feed("pageForward", { key, payload: payload ?? null });
 			});
 		}
-		sidecar.on("lane", (lane: string) => feed("lane", lane));
+		sidecar.on("lane", (lane: string) => {
+			if (this.#live(tab)?.sidecar === sidecar) feed("lane", lane);
+		});
 	}
 
 	// ---- the pool's methods ---------------------------------------------------------------------------------------

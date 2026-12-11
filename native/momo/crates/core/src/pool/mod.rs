@@ -2,8 +2,8 @@
 //!
 //! The core is the one writer of what the pool knows: which tabs there are, what each window shows of them, who owns
 //! which session file, which request came from which tab, each tab's run and its facts. Main's `SidecarPool` is the
-//! client with the same public methods. What stays in main are the handles (the sidecars, the windows, the hosted views
-//! of paired devices, the full-channel forwarders with their slimmers) and the collaborators, which the core asks.
+//! client with the same public methods. Local entries also hold their cwd and native lane inbox. Main supplies the
+//! sidecar factory and mirrors, windows, hosted views of paired devices and full-channel forwarders with their slimmers.
 //!
 //! Protocol (`src/main/sidecar-pool.ts` is the other end):
 //! - Calls: one method per public method of the pool, plus `feed`, which carries each sidecar event in the order the
@@ -229,7 +229,7 @@ fn ctx_of(id: u64) -> Option<Ctx> {
     POOLS.with(|pools| pools.borrow().get(&id).cloned())
 }
 
-pub(crate) use page::{lane_ended, lane_event, route, routed};
+pub(crate) use page::{flush_lane, lane_ended, lane_event, route, routed};
 
 /// A device's tab whose omp runs on a paired host feeds its pool from the core itself (R-D,
 /// `remote/devices/tabs.rs`), on the hub thread, each event after the last one's rules ran.
@@ -330,6 +330,50 @@ async fn page_pool(ctx: Option<Ctx>, id: Option<u64>) -> R<Option<Ctx>> {
     ctx_of(recovered)
         .map(Some)
         .ok_or_else(|| Fault::new("no_instance", "The desktop pool could not be reopened"))
+}
+
+/// Read a local entry on the hub thread. The caller's window, not a tab id alone, grants access.
+/// While the pool is absent the existing IPC dispatcher still owns startup and recovery.
+async fn local_entry_for_window<T: Send + 'static>(
+    id: Option<u64>,
+    win: i64,
+    tab: Option<String>,
+    read: impl FnOnce(&state::Entry) -> Option<T> + Send + 'static,
+) -> R<Option<T>> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            ctx.and_then(|ctx| {
+                ctx.with(|pool| {
+                    Ctx::entry_for_window(pool, win, tab.as_deref())
+                        .filter(|entry| entry.device.is_none() && !entry.hosted_view)
+                        .and_then(read)
+                })
+            })
+        })
+    })
+    .await
+}
+
+pub(crate) async fn ipc_local_lane(
+    id: Option<u64>,
+    win: i64,
+    tab: Option<String>,
+) -> R<Option<crate::sidecar::LocalLane>> {
+    local_entry_for_window(id, win, tab, |entry| {
+        (entry.status == "ready")
+            .then(|| entry.local_lane.clone())
+            .flatten()
+    })
+    .await
+}
+
+pub(crate) async fn ipc_local_status(id: Option<u64>, win: i64) -> R<Option<Value>> {
+    local_entry_for_window(id, win, None, |entry| {
+        let mut status = entry.local_status.clone()?;
+        status["cwd"] = Value::from(entry.cwd.as_ref()?.as_str());
+        Some(status)
+    })
+    .await
 }
 
 /// Requests and sticky extension state are scoped to the caller's pool window (including a paired page).
