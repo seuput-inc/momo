@@ -35,8 +35,6 @@ src/main/ai-memory/distill-model.ts	native-client	Forwards the omp launch specif
 src/main/ai-memory/fake-server-test-rig.ts	exception	Starts a loopback HTTP server backed by test-provided request handlers.
 src/main/ai-memory/freshness.test.ts	exception	Tests retirement for deleted paths, partial disappearance and unchanged references against Git checkouts.
 src/main/ai-memory/freshness.ts	native-client	Passes the repository runner, project and flagged versions to care.freshness and applies the returned version map.
-src/main/ai-memory/ipc.test.ts	exception	Exercises the 3 desktop effects main still makes for the OS-action channels (openExternal, openPath, copyPassword with the clipboard password slot); the refusals (non-loopback console, no token, no data folder) and the other 23 channels are tested in crates/services/src/aimemory/ipc.rs.
-src/main/ai-memory/ipc.ts	native-client	All 26 ai-memory:* channels route directly tauri-shell -> momo-core (crates/services/src/aimemory/ipc.rs). For open-web, copy-web-password and reveal-data the core reads the service state and token and refuses itself; only the desktop effect crosses aimemory.osIpcPort to the shell host (openExternal, openPath, clipboard.writePassword), which main owns until the shell serves the core directly.
 src/main/ai-memory/memory-capture-stock.test.ts	exception	Tests stock omp capture with terminal wiring and with the root supplied by Momo.
 src/main/ai-memory/memory-judge.test.ts	exception	Checks pair batching, model cost reporting and abstention on an unparseable or failed answer.
 src/main/ai-memory/memory-judge.ts	native-client	Production care/units.rs chooses the native judge chain. Only tests call these typed clients; the core skips empty batches and disabled Jev before requesting a launch.
@@ -72,7 +70,7 @@ src/main/core/ports.test.ts	exception	Exercises binary IPC framing (packBinRefs/
 src/main/core/ports.ts	port	Assigns port IDs and snapshot sequence numbers, frames binary bin tails for Uint8Array payloads, retries timed-out held calls, and fences callback answers to the originating generation.
 src/main/core/process-ready.test.ts	exception	Verifies CoreProcess.waitReady against a mock core owner socket across cold start, early exit, and timeout.
 src/main/core/process.test.ts	exception	Exercises real core startup, requests, exit handling and generation fencing.
-src/main/core/process.ts	port	Spawns and stops momo-core, frames binary and JSON traffic, times out or cancels requests and waits for process-group exit.
+src/main/core/process.ts	port	Spawns and stops momo-core, frames binary and JSON traffic, times out or cancels requests and waits for process-group exit. Its start rules have Rust twins for the Node-free start (tauri-shell/src/cores.rs: core_binary, Restarts' three-failed-starts 30 s rest, start_own), which B4 (#361) switches to when it deletes this file.
 src/main/core/reopen.ts	port	Retries a failed core open while wanted, backing off from one second to thirty seconds.
 src/main/core/test-clock.ts	exception	Advances the Rust manual clock and Vitest timers together for deterministic tests.
 src/main/disk/caches.ts	mixed	disk.locateCaches, cacheHolds and clearCache own lookup policy, limits and tool execution; with spawnEnv the core reads Bun's folders from its spawn environment and finds bun and npm along that PATH (momo_base::run::find_on_path, installed by momo-core). Node supplies only ps and its working folder; a test still names stand-in tools. Receiver: the disk-care runner with its remaining host.

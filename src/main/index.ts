@@ -111,7 +111,6 @@ import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
 import { AiMemoryClient } from "./ai-memory/client";
 import { configureModelRuns, ompLaunch } from "./ai-memory/core-asks";
-import { registerAiMemoryIpc } from "./ai-memory/ipc";
 import { AiMemoryService, pidFileControl } from "./ai-memory/service";
 import { MemorySync, serveConclusionPull, serveConclusionPush, servePull, servePush } from "./ai-memory/sync";
 import { MemoryUpkeep } from "./ai-memory/upkeep";
@@ -237,7 +236,6 @@ import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } fr
 import {
 	admitNotification,
 	appIconPath,
-	clipboard,
 	closeTabBanners,
 	consumeHangReports,
 	onPairedPagePush,
@@ -2405,12 +2403,6 @@ const appStartup = app.whenReady().then(async () => {
 	// the link comes up (`sessions.deleted`, the paths `heldSessions` names; an older host answers none).
 	devices.onHostSessionsDeleted((host, paths, backend) => closeHostDeletedTabs(host, paths, backend));
 	aiMemorySync.start();
-	const aiMemoryIpc = registerAiMemoryIpc({
-		openExternal: url => shell.openExternal(url),
-		openPath: path => shell.openPath(path),
-		copyPassword: clipboard.writePassword,
-	});
-	app.once("will-quit", () => aiMemoryIpc.close());
 	// start() turns every failure into the `failed` phase and a log line; anything escaping it is logged too.
 	void aiMemory.start().catch(error =>
 		writeRuntimeLog({
