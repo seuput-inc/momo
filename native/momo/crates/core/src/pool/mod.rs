@@ -34,6 +34,7 @@ mod model_wait;
 mod omap;
 mod page;
 mod persist;
+mod rotation;
 mod routes;
 pub mod rules;
 mod run;
@@ -110,6 +111,12 @@ pub fn register(registry: &mut crate::server::Registry) {
             let change: Value = call.params()?;
             mcp_changed(None, change).await?;
             crate::server::Reply::json(&Value::Null)
+        })
+    });
+    registry.add("pool.accountRotation", |call| {
+        Box::pin(async move {
+            let params: Value = call.params()?;
+            crate::server::Reply::json(&rotation::account_rotation(None, params).await?)
         })
     });
     registry.add("pool.quitRisk", |_| {
