@@ -1906,8 +1906,8 @@ export class SidecarPool {
 		});
 	}
 
-	canReleaseTab(tabId: string, expectedTurn: AutoCloseTurn): boolean {
-		return this.#call<boolean>("canReleaseTab", { tab: tabId, expectedTurn });
+	canReleaseTab(tabId: string, expectedTurn: AutoCloseTurn, unlessDirty?: FileEditTarget): boolean {
+		return this.#call<boolean>("canReleaseTab", { tab: tabId, expectedTurn, unlessDirty });
 	}
 
 	/**

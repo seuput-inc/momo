@@ -13,6 +13,9 @@ pub(crate) mod listen;
 mod notification_batch;
 mod preview_memory;
 mod probe;
+mod session_list;
+mod session_rows;
+mod session_summaries;
 #[cfg(test)]
 mod tests;
 mod worktree_removals;
@@ -32,6 +35,8 @@ pub fn kinds() -> &'static [Kind] {
         desktop_slot::KIND,
         notification_batch::KIND,
         preview_memory::KIND,
+        session_list::KIND,
+        session_summaries::KIND,
         worktree_removals::KIND,
         crate::browsing::layout::KIND,
         crate::browsing::relay::KIND,

@@ -1,4 +1,5 @@
-//! One Node custom-scheme relay. Consumers receive binary chunks, never a collected full response body.
+//! One Node custom-scheme relay, and `momo-media://` served natively (`protocol_media.rs`). Consumers receive binary
+//! chunks, never a collected full response body.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +13,8 @@ use crate::native_sink;
 
 #[path = "protocol_credit.rs"]
 mod credit;
+#[path = "protocol_media.rs"]
+mod media;
 
 static DECLARED_SCHEMES: OnceLock<Vec<String>> = OnceLock::new();
 static GATEWAY_INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -175,7 +178,8 @@ impl Drop for Chunk {
 }
 
 pub struct Body {
-    id: u64,
+    /// Node's stream; none for a body the shell reads itself.
+    id: Option<u64>,
     chunks: mpsc::Receiver<Chunk>,
     ended: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
@@ -190,11 +194,38 @@ impl Body {
     }
 }
 
+impl Body {
+    /// A body the shell produces itself: its chunks owe Node no credit, and dropping it stops the producer, whose
+    /// `error` (if any) follows its last chunk.
+    fn local(chunks: mpsc::Receiver<Chunk>, error: Arc<Mutex<Option<String>>>) -> Self {
+        Self {
+            id: None,
+            chunks,
+            ended: Arc::new(AtomicBool::new(true)),
+            error,
+        }
+    }
+}
+
+impl Chunk {
+    fn local(bytes: Vec<u8>) -> Self {
+        Self {
+            id: 0,
+            bytes,
+            credit: Arc::default(),
+            ended: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
 impl Drop for Body {
     fn drop(&mut self) {
-        let active = STREAMS.lock().expect("protocol streams").remove(&self.id);
+        let Some(id) = self.id else {
+            return;
+        };
+        let active = STREAMS.lock().expect("protocol streams").remove(&id);
         if active.is_some() && !self.ended.swap(true, Ordering::AcqRel) {
-            crate::native_sink::emit("protocol.cancel", json!({"streamId":self.id}));
+            crate::native_sink::emit("protocol.cancel", json!({"streamId":id}));
         }
     }
 }
@@ -248,7 +279,7 @@ fn head(value: Value) -> Result<Response, String> {
         status_text,
         headers,
         body: Body {
-            id,
+            id: Some(id),
             chunks: receiver,
             ended,
             error,
@@ -266,6 +297,9 @@ pub async fn open(request: Request) -> Result<Response, String> {
             "No handler for {} in {}",
             request.scheme, request.partition
         ));
+    }
+    if request.scheme == media::SCHEME {
+        return media::open(&request).await;
     }
     let has_body = !request.body.is_empty() && request.method != "GET" && request.method != "HEAD";
     let params = json!({"scheme":request.scheme,"partition":super::canonical(&request.partition),
