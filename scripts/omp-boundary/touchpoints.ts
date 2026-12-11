@@ -406,10 +406,15 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Login, logout, side question and live voice commands: login, logout, get_logout_accounts, btw, btw_cancel, get_btw_history, live_start/stop/mute and their frames.",
-		files: ["src/main/local/settings.ts", "src/shared/rpc-types.ts"],
+		files: [
+			"src/renderer/components/settings/accounts/AddAccountModalOmp.tsx",
+			"src/main/local/settings.ts",
+			"src/shared/rpc-types.ts",
+		],
 		stock: [
 			"omp://rpc.md#login",
 			"login",
+			"get_login_providers",
 			"logout",
 			"get_logout_accounts",
 			"btw",
@@ -419,7 +424,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"live_stop",
 			"live_mute",
 		],
-		tests: ["src/main/local/settings.test.ts"],
+		tests: ["src/main/local/settings.test.ts", "src/renderer/components/settings/accounts/AddAccountModal.test.tsx"],
 	},
 	{
 		id: "Q10",
@@ -1068,6 +1073,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-utils",
 			"orderedSettings",
 			"Model.accountAccess / AuthStorage.oauth.accounts / refreshDiscoverableProviders",
+			"AuthStorage.sessions.pin",
 		],
 		tests: [
 			"src/main/bridge-stock-settings-stock.test.ts",
@@ -1113,6 +1119,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Providers, logout and usage: pi-ai oauth and usage reports, the logout and active-oauth-account helpers, credentials, health, baseURL and the MCP credential id filter.",
 		files: [
 			"resources/gui-bridge/settings.ts",
+			"resources/gui-bridge/login-providers.ts",
 			"resources/gui-bridge/claude-key-catalog.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
@@ -2058,17 +2065,19 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"models.yml schema and provider roster: `ModelsConfigSchema.assert/get/ir` and pi-catalog's compat providers and auth ids.",
-		files: ["resources/gui-bridge/stock-helper/models.ts"],
+		files: ["resources/gui-bridge/stock-helper/models.ts", "resources/gui-bridge/login-providers.ts"],
 		stock: [
 			"@oh-my-pi/pi-coding-agent/config/models-config-schema",
 			"@oh-my-pi/pi-catalog/compat/providers",
 			"@oh-my-pi/pi-catalog/compat/auth",
+			"@oh-my-pi/pi-ai/oauth",
+			"getOAuthProviders / isLoginListed (when present)",
 			"@oh-my-pi/pi-catalog/models",
 			"ModelsConfigSchema.assert",
 			"ModelsConfigSchema.get",
 			"ModelsConfigSchema.ir",
 		],
-		tests: ["src/main/models-config.test.ts"],
+		tests: ["src/main/models-config.test.ts", "src/main/stock-helper-accounts.test.ts"],
 	},
 	{
 		id: "H08",
