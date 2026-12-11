@@ -2099,14 +2099,6 @@ impl Ctx {
         Ok(Value::Array(list))
     }
 
-    /// Nothing in the tab is live as the pool sees it (`idle-release.ts`): this computer's own ready tab on a saved
-    /// session, shown in no window, split pane or device, opened by the person, with no turn, compaction, ask,
-    /// draft, retry, continuation, sign-in or pending restart.
-    pub(super) async fn quiet(&self, tab: &str) -> R<bool> {
-        let facts = self.facts(&[tab.to_string()]).await?;
-        Ok(self.with(|pool| pool.is_quiet(tab, &facts[tab])))
-    }
-
     // ---- changes ----------------------------------------------------------------------------------------------
 
     /// `reorderWindowTabs`: put one window's tabs in `order`; other windows' tabs keep their slots.
@@ -2656,8 +2648,7 @@ impl Ctx {
                             entry.session_file.clone()
                         })
                     });
-                    self.ask("restart", json!({"tab": tab, "sessionFile": file}))
-                        .await?;
+                    self.start_or_restart(&tab, "restart", file).await?;
                 }
             }
         }
@@ -3218,6 +3209,9 @@ impl Ctx {
                 entry.agent_opened = tab["agentOpened"].as_bool() == Some(true);
                 // The file the tab held: it owns it again (F-OWN), as at its acquire. Tabs come in acquisition order.
                 if let Some(file) = tab["sessionFile"].as_str().filter(|file| !file.is_empty()) {
+                    if entry.device.is_none() && tab["hosted"] != true {
+                        crate::agent::ipc::keep_saved_session(file.to_string());
+                    }
                     entry.session_file = Some(file.to_string());
                     let key = super::state::owner_key(entry.device.as_deref(), file);
                     pool.session_owners.insert(

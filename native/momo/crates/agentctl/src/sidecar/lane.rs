@@ -162,6 +162,10 @@ pub enum Command {
     },
     Kill,
     Sleep(oneshot::Sender<Result<(), Fault>>),
+    SleepStock {
+        spawn: Option<u64>,
+        reply: oneshot::Sender<bool>,
+    },
     Wake(oneshot::Sender<WakeResult>),
     Dispose {
         stdin_grace: Duration,
@@ -499,7 +503,9 @@ pub enum Msg {
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
     WorktreeLifecycleSettings(BridgeReply),
+    LocalSpawn(oneshot::Sender<Option<u64>>),
     LocalCommand {
+        spawn: Option<u64>,
         command: Value,
         timeout: Duration,
         reply: oneshot::Sender<super::LocalResult>,
@@ -1214,6 +1220,9 @@ impl Lane {
         events: Events,
         open_reply: oneshot::Sender<Result<(), Fault>>,
     ) -> mpsc::UnboundedSender<Msg> {
+        if let Some(path) = &params.session_path {
+            crate::agent::ipc::keep_saved_session(path.clone());
+        }
         let (inbox, mut messages) = mpsc::unbounded_channel();
         let tuning = params.tuning.clone().unwrap_or_default();
         if let Some(limit) = tuning.starts_at_once.filter(|limit| *limit > 0) {
@@ -1251,6 +1260,13 @@ impl Lane {
             held_queue_file: params.held_queue_file.map(Into::into),
             start_slow: params
                 .start_slow_ms
+                .or_else(|| {
+                    std::env::var("MOMO_START_SLOW_MS")
+                        .ok()?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|ms| *ms > 0)
+                })
                 .map_or(START_SLOW, Duration::from_millis),
             entry_id_timeout: params
                 .entry_id_timeout_ms
@@ -1428,6 +1444,24 @@ impl Lane {
     }
 
     // ---- events ---------------------------------------------------------------------------------------------------
+
+    /// A page command that bypasses the GUI dispatcher requires a live, unreserved native stock process.
+    fn local_command_spawn(&self) -> Option<u64> {
+        if self.disposed
+            || self.quit
+            || self.status != "ready"
+            || self.after_checkpoint.is_some()
+            || !self.agent.is_omp()
+            || self.wsl_active.is_some()
+            || self.on_reserved_session()
+        {
+            return None;
+        }
+        self.running
+            .as_ref()
+            .filter(|r| r.proc.running())
+            .map(|r| r.spawn_id)
+    }
 
     /// An event about this tab: its id and the highest command applied.
     fn emit(&self, name: &str, body: Value) {
@@ -1613,6 +1647,9 @@ impl Lane {
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
         if self.session_path == path && self.is_new == is_new {
             return;
+        }
+        if let Some(path) = &path {
+            crate::agent::ipc::keep_saved_session(path.clone());
         }
         self.session_path = path;
         self.is_new = is_new;
@@ -2165,20 +2202,19 @@ impl Lane {
                 timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
                 reply,
             }),
+            Msg::LocalSpawn(reply) => {
+                let _ = reply.send(self.local_command_spawn());
+            }
             Msg::LocalCommand {
+                spawn,
                 command,
                 timeout,
                 reply,
             } => {
-                if self.disposed || self.quit {
+                let current = self.local_command_spawn();
+                if self.disposed || self.quit || (spawn.is_some() && spawn != current) {
                     let _ = reply.send(Err(disconnected()));
-                } else if self.status != "ready"
-                    || self.after_checkpoint.is_some()
-                    || self.running.as_ref().is_none_or(|r| !r.proc.running())
-                    || !self.agent.is_omp()
-                    || self.wsl_active.is_some()
-                    || self.on_reserved_session()
-                {
+                } else if current.is_none() {
                     let _ = reply.send(Ok(None));
                 } else if !reply.is_closed() {
                     self.internal(
@@ -2392,6 +2428,23 @@ impl Lane {
                 } else {
                     self.stop_child(None);
                 }
+            }
+            Command::SleepStock { spawn, reply } => {
+                let ready = self.status == "ready"
+                    && !self.quit
+                    && !self.disposed
+                    && !self.is_busy()
+                    && self.agent.is_omp()
+                    && self.wsl_active.is_none()
+                    && self
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| Some(r.spawn_id) == spawn && r.proc.running());
+                if ready {
+                    self.revoke_bot();
+                    self.sleep_omp();
+                }
+                let _ = reply.send(ready);
             }
             Command::Sleep(reply) => {
                 self.revoke_bot();
@@ -6294,6 +6347,11 @@ impl Lane {
             let _ = reply.send(Ok(()));
             return;
         }
+        self.sleep_omp();
+        let _ = reply.send(Ok(()));
+    }
+
+    fn sleep_omp(&mut self) {
         self.stop_child(None);
         self.last_stderr.clear();
         self.last_stderr.shrink_to_fit();
@@ -6303,7 +6361,6 @@ impl Lane {
         self.run_messages.shrink_to_fit();
         self.restart_count = 0;
         self.set_status("asleep", Detail::default());
-        let _ = reply.send(Ok(()));
     }
 
     /// Transparently wake a hibernated (`asleep`) lane on its preserved session handle (`session_path`, `cwd`).
@@ -6821,6 +6878,23 @@ mod codex_r10_lane_tests {
         assert_eq!(lane.running.as_ref().unwrap().next_id, 0);
 
         lane.status = "ready";
+        let (admit, admitted) = oneshot::channel();
+        lane.handle(Msg::LocalSpawn(admit));
+        let original = admitted.await.unwrap();
+        assert_eq!(original, Some(1));
+        lane.running.as_mut().unwrap().spawn_id = 2;
+        let (reply, refused) = oneshot::channel();
+        lane.handle(Msg::LocalCommand {
+            spawn: original,
+            command: json!({"type":"abort"}),
+            timeout: COMMAND_TIMEOUT,
+            reply,
+        });
+        assert_eq!(
+            refused.await.unwrap().unwrap_err().code,
+            "sidecar_disconnected"
+        );
+        assert_eq!(lane.running.as_ref().unwrap().next_id, 0);
         for checkpoint in [true, false] {
             lane.after_checkpoint = checkpoint.then(Vec::new);
             if !checkpoint {
@@ -6828,6 +6902,7 @@ mod codex_r10_lane_tests {
             }
             let (reply, answer) = oneshot::channel();
             lane.handle(Msg::LocalCommand {
+                spawn: None,
                 command: json!({"type":"get_state"}),
                 timeout: COMMAND_TIMEOUT,
                 reply,

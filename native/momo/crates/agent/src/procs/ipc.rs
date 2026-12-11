@@ -31,14 +31,6 @@ pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("removeFromComputer", ctx, args)
 }
 
-pub fn ipc_system_open_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openPath", ctx, args)
-}
-
-pub fn ipc_system_reveal_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("revealPath", ctx, args)
-}
-
 pub fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_optional_value("notify", ctx, args)
 }
@@ -49,10 +41,6 @@ pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Handled {
     RESOURCES_PORT.ask_value("endProcess", ctx, args)
-}
-
-pub fn ipc_resources_give_back(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    RESOURCES_PORT.ask_value("giveBack", ctx, args)
 }
 
 /// The person's Remove, Sleep workspace, End and Ignore, each behind its confirm in the page.
@@ -173,20 +161,6 @@ mod tests {
         assert_eq!(parsed["data"]["method"], "endProcess");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
         assert_eq!(end.await.unwrap().unwrap(), Some(json!(true)));
-
-        let give = tokio::spawn(ipc_resources_give_back(
-            ctx(Some(1), None),
-            vec![json!("tab-1")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "giveBack");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#""slept""#),
-        );
-        assert_eq!(give.await.unwrap().unwrap(), Some(json!("slept")));
 
         RESOURCES_PORT.replace(None);
     }

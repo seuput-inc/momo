@@ -2328,8 +2328,11 @@ async fn a_typed_title_without_a_handle_survives_the_launchs_layout_reading() {
         .rev()
         .find(|(q, item)| q == "spawn" && item["win"] == 2)
         .expect("restored spawn asked");
-    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
-    assert_eq!(spawn.1["sessionTitleSource"], "user");
+    assert_eq!(
+        spawn.1["restoredAccount"]["sessionTitle"]["text"],
+        "내 결제 작업"
+    );
+    assert_eq!(spawn.1["restoredAccount"]["sessionTitle"]["source"], "user");
 }
 
 /// A Claude Code tab renamed before its first message has no handle to carry the name: the layout keeps it with its
@@ -2367,8 +2370,11 @@ async fn a_typed_title_without_a_handle_survives_a_restart_and_a_renamed_handle_
         .rev()
         .find(|(q, item)| q == "spawn" && item["win"] == 2)
         .expect("restored spawn asked");
-    assert_eq!(spawn.1["sessionTitle"], "내 결제 작업");
-    assert_eq!(spawn.1["sessionTitleSource"], "user");
+    assert_eq!(
+        spawn.1["restoredAccount"]["sessionTitle"]["text"],
+        "내 결제 작업"
+    );
+    assert_eq!(spawn.1["restoredAccount"]["sessionTitle"]["source"], "user");
     // The restored tab, asleep until shown, saves the source again.
     let again = main.call("tabLayoutForWindow", json!({"win": 2})).await;
     assert_eq!(again["tabs"][0]["titleSource"], "user", "{again}");
@@ -3083,12 +3089,25 @@ async fn restore_and_seed_preserve_account_id_model_and_sub_provider() {
                     "backend": openrouter,
                     "accountId": "acc_restored_2",
                     "model": "openai/gpt-5.4",
-                    "subProvider": "openai"
+                    "subProvider": "openai",
+                    "role": "obsolete-role"
                 }]
             }
         }),
     )
     .await;
+    let (_, spawn) = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .unwrap();
+    assert_eq!(
+        spawn["restoredAccount"],
+        json!({
+            "accountId":"acc_restored_2","model":"openai/gpt-5.4","subProvider":"openai",
+        })
+    );
     let restored_layout = main.call("tabLayoutForWindow", json!({"win": 2})).await;
     assert_eq!(restored_layout["tabs"][0]["accountId"], "acc_restored_2");
     assert_eq!(restored_layout["tabs"][0]["modelId"], "openai/gpt-5.4");

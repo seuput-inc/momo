@@ -31,6 +31,11 @@ use crate::agentctl::rules::mail::MailDelivery;
 use crate::close_turn::AutoCloseTurn;
 use crate::ports::Port;
 
+#[path = "host_prefs.rs"]
+mod host_prefs;
+#[path = "host_tabs.rs"]
+mod host_tabs;
+
 /// The code of a spawn main refused because the worker would start on another backend than the one checked for it.
 pub const BACKEND_CHANGED: &str = "backend_changed";
 
@@ -226,6 +231,9 @@ pub(crate) struct Hosted {
 #[serde(remote = "Self", rename_all = "camelCase", default)]
 pub struct HostState {
     pub(crate) hosted: Option<Vec<Hosted>>,
+    #[serde(deserialize_with = "host_tabs::observed")]
+    pub(crate) observed: Option<Vec<Hosted>>,
+    pub(crate) prefs_file: Option<String>,
     /// `enabled()`: Settings › Tools & extensions switch.
     pub enabled: bool,
     /// `fullEnabled()`.
@@ -274,7 +282,7 @@ pub struct HostState {
 impl<'de> Deserialize<'de> for HostState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut state = Self::deserialize(deserializer)?;
-        if let Some(rows) = state.hosted.take() {
+        if let Some(rows) = state.observed.take().or_else(|| state.hosted.take()) {
             state.tabs.clear();
             state.parents.clear();
             state.stopping.clear();
@@ -300,6 +308,10 @@ impl<'de> Deserialize<'de> for HostState {
                 }
                 state.tabs.push(row.tab);
             }
+        }
+        if let Some(file) = state.prefs_file.take() {
+            host_prefs::apply(&mut state, &file)
+                .map_err(|err| serde::de::Error::custom(err.message))?;
         }
         // Where an asleep tab's session runs on its paired host, from that host's summaries in the same snapshot.
         let opens: Vec<Option<OpenElsewhere>> = state

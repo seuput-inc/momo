@@ -1,7 +1,7 @@
 /**
  * The device's end of agent browsing's tunnel (`host.previewRelay.*`, app-protocol.ts): a `RelaySocket` whose frames
- * cross the paired link to the relay the host's tab started (`PreviewRelayTunnels` there dials it). The preview host
- * (preview/host.ts) runs the same relay extension over it as over a loopback socket.
+ * cross the paired link to the relay the host's tab started (the host's core dials it, `remotebytes/relay.rs`). The
+ * preview host (preview/host.ts) runs the same relay extension over it as over a loopback socket.
  */
 import type { RelaySocket } from "../preview/relay-socket";
 import { PREVIEW_RELAY_METHODS, type PreviewRelayEvent } from "./app-protocol";

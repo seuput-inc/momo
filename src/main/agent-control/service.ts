@@ -93,6 +93,7 @@ import { GUI_TOOL_DEFINITIONS } from "../gui-tools";
 import type { PairedArtifactAsk, PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
+import type { ControlTabInfo } from "../sidecar-pool";
 import type { BotLaunch } from "../sidecar-types";
 import { stockHelperRequest } from "../stock-helper";
 import type { FileEdits } from "../web/file-edit-reports";
@@ -321,7 +322,41 @@ export interface AutopilotSource {
 }
 
 /** An open tab and the window it is in (any stable key for the window: its id), and the session that opened it, if any. */
-export type HostTab = ControlTab & { window: string; opener?: string };
+interface TabPlacement {
+	window: string;
+	opener?: string;
+	tag?: string;
+	peers?: readonly string[];
+	stopping?: boolean;
+}
+
+export interface ObservedTab extends TabPlacement {
+	row: Omit<ControlTabInfo, "owner" | "resumeHandle" | "restart" | "split" | "rememberedSplit" | "accountId">;
+	asks: ControlAsk[];
+	deviceName?: string;
+	nativeHandle?: ControlTab["nativeHandle"];
+	parentKnown: boolean;
+	autopilot?: boolean;
+	prompted: boolean;
+	sessionHeld?: boolean;
+	viewing?: boolean;
+	reconnecting?: boolean;
+	laneTab?: string;
+	processTag?: string;
+	ompPid?: number;
+	webEdits?: FileEdits;
+	closeAnswer?: ControlTab["closeAnswer"];
+}
+
+type TabSnapshot = { observed: ObservedTab[] } | { hosted: (TabPlacement & { tab: ControlTab })[] };
+type ControlPreferences =
+	| { prefsFile: string }
+	| {
+			enabled: boolean;
+			fullEnabled: boolean;
+			approveEnabled: boolean;
+			manageEnabled: boolean;
+	  };
 
 /** What the receiver's bridge says of message markers (`agent_control_sent`): its instance and the marks its journal holds. */
 export interface SentAnswer {
@@ -414,23 +449,12 @@ export interface AgentControlHost {
 	botDeletionTabs?(): [string, string, string | null][];
 	closeUnwrittenBotTab?(id: string): Promise<void>;
 	forgetBotProject?(folder: string): Promise<void>;
-	/** Settings › Tools & extensions switch (this computer's). */
-	enabled(): boolean;
-	/** `agentControlFull` (default on): no card at all; implies `approveEnabled` and `manageEnabled`. */
-	fullEnabled(): boolean;
-	/** `agentControlApprove`, or full control: an agent may approve another session's tool approval. */
-	approveEnabled(): boolean;
+	preferences(): ControlPreferences;
 	/**
 	 * What every row shows of the sessions a computer runs (this one when `device` is undefined, else that paired host's
 	 * as this computer holds them): its windows' tabs and the ones it runs for paired devices. Null while not known.
 	 */
 	summaries(device?: string): readonly SessionSummary[] | null;
-	/** `agentControlManage` (default on) or full control: an agent may stop or close sessions it did not open, merge, schedule and start Autopilot without a card; deleting a saved session it did not open asks unless full control is on. */
-	manageEnabled(): boolean;
-	/** The tag the open carried (Autopilot passes `autopilot-child`), if any. */
-	parentTag?(tabId: string): string | undefined;
-	/** The sessions working in `tabId`'s checkout or another worktree of its repository on this computer (`checkout-peers.ts`); `momo_report` may go to them. */
-	checkoutPeers?(tabId: string): readonly string[];
 	/**
 	 * Put one report into a session as a stock custom message (`momo.mail`), delivered per `delivery`, and answer what
 	 * the receiver's bridge said. A report to a caller outside Momo goes to its event stream instead.
@@ -450,7 +474,7 @@ export interface AgentControlHost {
 	/** A child's report changed what its opener's work board shows. */
 	reviewChanged?(parentTabId: string): void;
 	/** Every open tab of this app once, in the pool's order, with the window it is in (a tab of any window). */
-	tabs(): HostTab[];
+	tabs(): TabSnapshot;
 	/**
 	 * Processes outside Momo calling over the control socket (src/main/control-socket), by id: each has no tab, so the
 	 * core stands in a ready, idle tab of this title and folder for it, never listed among `tabs`.
@@ -587,8 +611,6 @@ export interface AgentControlHost {
 	sentMarks?(tabId: string, marks: string[]): Promise<SentAnswer | null>;
 	/** Be called whenever any tab's run, ask or status changes; returns the unsubscribe. */
 	observe(listener: () => void): () => void;
-	/** Autopilot: a stop of the caller's work is in flight; nothing new may start. */
-	isStopping?(callerTabId: string): boolean;
 	/** Autopilot: awaited after the child is ready and before its first prompt; a throw closes the child and fails the open. */
 	beforeFirstPrompt?(child: OpenedChild): Promise<void>;
 	/** Autopilot's coordinator (`momo_autopilot`); absent where there is none. */
@@ -599,7 +621,18 @@ export interface AgentControlHost {
 	 * What `momo_app` needs from the app (settings, panels, IPC handlers); absent = the tools answer that they are not
 	 * available.
 	 */
-	appPorts?: Omit<AppPorts, "autopilot" | "rpcOn" | "accounts" | "confirm" | "text" | "callerTitle" | "device">;
+	appPorts?: Omit<
+		AppPorts,
+		| "autopilot"
+		| "rpcOn"
+		| "accounts"
+		| "confirm"
+		| "text"
+		| "callerTitle"
+		| "device"
+		| "manageEnabled"
+		| "fullEnabled"
+	>;
 	/** The core's own runtime (sweeps, review pushes, redelivery); absent: the service alone, as a test of it runs. */
 	runtime?: HostRuntime;
 }
@@ -757,33 +790,22 @@ const REOPEN_MS = 1_000;
 const NO_DEADLINE = Number.POSITIVE_INFINITY;
 
 /** What main's snapshot holds (`HostState` in the core), as JSON. */
-interface HostSnapshot {
-	enabled: boolean;
-	fullEnabled: boolean;
-	approveEnabled: boolean;
-	manageEnabled: boolean;
-	devices: ControlDevice[];
-	closedChildren: ClosedChild[];
-	hosted: {
-		tab: ControlTab;
-		window: string;
-		opener?: string;
-		tag?: string;
-		peers: readonly string[];
-		stopping?: boolean;
-	}[];
-	outsideCallers: Record<string, OutsideStandIn>;
-	outsideWindow: string | null;
-	summaries: Record<string, readonly SessionSummary[]>;
-	scheduleDevices: string[];
-	texts: Record<string, string>;
-	app?: {
-		manage: boolean;
-		full: boolean;
-		korean: boolean;
-		sidebar: ReturnType<NonNullable<AppPortsLike["sidebarView"]>>;
+type HostSnapshot = TabSnapshot &
+	ControlPreferences & {
+		devices: ControlDevice[];
+		closedChildren: ClosedChild[];
+		outsideCallers: Record<string, OutsideStandIn>;
+		outsideWindow: string | null;
+		summaries: Record<string, readonly SessionSummary[]>;
+		scheduleDevices: string[];
+		texts: Record<string, string>;
+		app?: {
+			manage?: boolean;
+			full?: boolean;
+			korean: boolean;
+			sidebar: ReturnType<NonNullable<AppPortsLike["sidebarView"]>>;
+		};
 	};
-}
 
 type AppPortsLike = NonNullable<AgentControlHost["appPorts"]>;
 
@@ -1282,18 +1304,12 @@ export class AgentControl {
 	#build(): HostSnapshot {
 		const host = this.#host;
 		const tabs = host.tabs();
-		const hosted = tabs.map(({ window, opener, ...tab }) => ({
-			tab,
-			window,
-			opener,
-			tag: opener === undefined ? undefined : host.parentTag?.(tab.tabId),
-			peers: [...(host.checkoutPeers?.(tab.tabId) ?? [])],
-			stopping: host.isStopping?.(tab.tabId),
-		}));
+		const rows = "observed" in tabs ? tabs.observed.map(({ row }) => row) : tabs.hosted.map(({ tab }) => tab);
+		const preferences = host.preferences();
 		const devices = host.devices();
 		// This computer's rows, each paired host's, and a host a tab still runs on that is no longer paired.
 		const computers = new Set<string>(devices.map(device => device.id));
-		for (const tab of tabs) if (tab.device) computers.add(tab.device);
+		for (const tab of rows) if (tab.device) computers.add(tab.device);
 		// A computer whose summaries are not known is left out: the core tells it from one that runs nothing.
 		const summaries: HostSnapshot["summaries"] = {};
 		for (const device of [undefined, ...computers]) {
@@ -1304,13 +1320,10 @@ export class AgentControl {
 		for (const key of TEXT_KEYS) texts[key] = host.text(key, {});
 		const app = host.appPorts;
 		return {
-			enabled: host.enabled(),
-			fullEnabled: host.fullEnabled(),
-			approveEnabled: host.approveEnabled(),
-			manageEnabled: host.manageEnabled(),
+			...preferences,
 			devices,
 			closedChildren: [...(host.closedChildren?.() ?? [])],
-			hosted,
+			...tabs,
 			outsideCallers: host.outsideCallers?.() ?? {},
 			outsideWindow: host.outsideWindow?.() ?? null,
 			summaries,
@@ -1321,8 +1334,10 @@ export class AgentControl {
 			...(app
 				? {
 						app: {
-							manage: app.manageEnabled(),
-							full: app.fullEnabled(),
+							...("fullEnabled" in preferences && {
+								manage: preferences.manageEnabled,
+								full: preferences.fullEnabled,
+							}),
 							korean: app.localize("en", "ko") === "ko",
 							sidebar: app.sidebarView(),
 						},
