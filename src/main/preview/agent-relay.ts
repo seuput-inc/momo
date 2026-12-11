@@ -18,7 +18,10 @@ function ask<T>(method: string, params: unknown): T {
 }
 
 /** The slice of Electron's per-page debugger the relay drives. */
-export type RelayDebugger = Pick<Debugger, "attach" | "detach" | "isAttached" | "sendCommand" | "on" | "off">;
+export type RelayDebugger = Pick<Debugger, "attach" | "detach" | "isAttached" | "sendCommand" | "on" | "off"> & {
+	attachRelay?(): void;
+	onRelayFrame?(post: (frame: object) => void): () => void;
+};
 
 /** The preview page as the relay sees it. */
 interface RelayPage {
@@ -65,6 +68,7 @@ export class PreviewRelayExtension {
 	readonly #onActivity: RelayActivity;
 	readonly #blockLoopback: boolean;
 	readonly #persistentProfile: boolean;
+	readonly #stopFrames?: () => void;
 	#relayDetaching = false;
 	#disposed = false;
 	/** Sessions this page's own debugger announced (its frames and workers), as the core last returned them. */
@@ -116,6 +120,7 @@ export class PreviewRelayExtension {
 		this.#onActivity = onActivity;
 		this.#blockLoopback = options.blockLoopback === true;
 		this.#persistentProfile = options.persistentProfile === true;
+		this.#stopFrames = page.debugger.onRelayFrame?.(post);
 		page.debugger.on("message", this.#onMessage);
 		page.debugger.on("detach", this.#onDetach);
 	}
@@ -187,7 +192,10 @@ export class PreviewRelayExtension {
 		const debuggerApi = this.#page.debugger;
 		if (step.run === "attach") {
 			await this.#page.ensureRenderer();
-			if (!debuggerApi.isAttached()) debuggerApi.attach("1.3");
+			if (!debuggerApi.isAttached()) {
+				if (debuggerApi.attachRelay) debuggerApi.attachRelay();
+				else debuggerApi.attach("1.3");
+			}
 			this.#onActivity("attach");
 			return {};
 		}
@@ -214,6 +222,7 @@ export class PreviewRelayExtension {
 		if (this.#disposed) return;
 		this.#disposed = true;
 		const debuggerApi = this.#page.debugger;
+		this.#stopFrames?.();
 		debuggerApi.off("message", this.#onMessage);
 		debuggerApi.off("detach", this.#onDetach);
 		if (debuggerApi.isAttached()) {

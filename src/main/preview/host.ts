@@ -857,6 +857,8 @@ export function registerPreviewHost(
 			throw new Error("A persistent profile's page is a web page of an app window");
 		const pageSession = profile ? profileSession(profile.id) : sessions[kind];
 		const webPreferences = {
+			// Opt into the shell's panel policy. A DevTools frontend sharing this partition has its own listeners.
+			previewPanel: kind,
 			session: pageSession,
 			nodeIntegration: false,
 			contextIsolation: true,

@@ -390,6 +390,12 @@ The Windows 10 check without WinHTTP option 195 (v0.141.2, `2f727c5f6`: the shel
 **7. Order.** U1 first (C4 landed; it needs no page sends of its own). U2 and U3 after U1, either order. U4 after U1 (its status pushes use C4's sender). U5 last.
 
 
+### Preview outbound routes (Stage 2 B3-1, #360)
+
+The Preview panel selects the web or visual policy when it creates a view or an offscreen page. A DevTools frontend shares the inspected page's partition but does not inherit those listeners. The shell asks `preview.webDestination` on its core connection for the relay's URL and loopback rules. A managed web frame can navigate to a public web address and is refused an invalid address without asking the WebContents shim. Loopback still needs the active tab's host and the live port-tunnel map. Visual navigations need the ID the panel is showing and the most recent trusted gesture to offer a refused link. An unavailable URL classification preserves the existing host gate.
+
+Invalid popup and download destinations, a visual's downloads and credentials challenges, a desktop panel's JavaScript dialogs, and console messages below warning finish in the shell. The remaining popup handler chooses a tab in the opener's profile against the current tab count, burst window and agent ownership. A web download updates the initiating tab's notice. A web login owns an outstanding credentials callback and timeout. A streamed dialog needs the viewer's pending poll, reply and withdrawal in `PageStream`. Load promises, page mirrors, retry timers and panel updates still subscribe to `wc.event`. The CDP detach listener clears the shim's attachment and panel activity. Both relay directions keep addressing the page on the viewing machine.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

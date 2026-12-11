@@ -60,9 +60,18 @@ export class Debugger extends EventEmitter {
 	}
 
 	attach(_protocolVersion?: string): void {
+		this.#attach(false);
+	}
+
+	/** Attach the Preview relay. The shell sends completed relay frames alongside target membership events. */
+	attachRelay(): void {
+		this.#attach(true);
+	}
+
+	#attach(relay: boolean): void {
 		if (this.#attached) throw new Error("Another debugger is already attached to this WebContents.");
 		this.#attached = true;
-		this.#contents.post("wc.cdp.attach");
+		this.#contents.post("wc.cdp.attach", relay ? { previewRelay: true } : {});
 	}
 
 	isAttached(): boolean {
@@ -79,6 +88,15 @@ export class Debugger extends EventEmitter {
 	sendCommand(method: string, params?: unknown, sessionId?: string): Promise<unknown> {
 		if (!this.#attached) return Promise.reject(new Error("Debugger is not attached to the target."));
 		return this.#contents.cdp(method, params, sessionId, true);
+	}
+
+	onRelayFrame(post: (frame: object) => void): () => void {
+		this.on("relay-frame", post);
+		return () => this.off("relay-frame", post);
+	}
+
+	deliverRelayFrame(frame: object): void {
+		if (this.#attached) this.emit("relay-frame", frame);
 	}
 
 	/** The shell's `wc.cdp.message`. */
@@ -592,8 +610,14 @@ export function servePages(host: Host): void {
 	});
 	client.on(
 		"wc.cdp.message",
-		({ wcId, method, params, sessionId }: { wcId: number; method: string; params: unknown; sessionId?: string }) => {
-			(host.pages.get(wcId) as WebContents | undefined)?.handleCdp(method, params, sessionId);
+		(
+			data:
+				| { wcId: number; relayFrame: object }
+				| { wcId: number; method: string; params: unknown; sessionId?: string },
+		) => {
+			const page = host.pages.get(data.wcId) as WebContents | undefined;
+			if ("relayFrame" in data) page?.debugger.deliverRelayFrame(data.relayFrame);
+			else page?.handleCdp(data.method, data.params, data.sessionId);
 		},
 	);
 	client.on("wc.cdp.detached", ({ wcId, reason }: { wcId: number; reason: string }) => {
