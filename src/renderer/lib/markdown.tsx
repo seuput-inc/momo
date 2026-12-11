@@ -771,9 +771,9 @@ export function classifyImageSrc(src: string | undefined): MarkdownImageSrc {
 	// filenames — all resolve through the workspace/absolute read, decoded as a
 	// file URL's path is: Markdown percent-encodes a destination (`C:\a b.png`
 	// arrives as `C:%5Ca%20b.png`).
-	const path = fileUrlPath(src.replace(/^file:\/\/localhost\//i, "file:///"));
+	const path = fileUrlPath(src);
 	if (/^[\\/]{2}/.test(path)) return { kind: "none" };
-	return { kind: "local", path: /^file:/i.test(src) ? path.replace(/^\/(?=[a-z]:\/)/i, "") : path };
+	return { kind: "local", path };
 }
 
 const MARKDOWN_IMAGE_CLASS = `my-1 ${PREVIEW_HEIGHT_LG} max-w-full rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`;
