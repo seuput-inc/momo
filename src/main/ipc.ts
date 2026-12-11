@@ -3755,18 +3755,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// ========================================================================
-	// The Rust devices instance owns Settings. Main supplies window-close notifications,
-	// drains queued bot mirror writes before forgetting a host, and runs Mobile web's Tailscale action.
+	// The Rust devices instance owns Settings (no `remote.ipcPort`): main supplies window-close notifications.
 	// ========================================================================
 	remoteDevices.trackTailnetWindows(id =>
 		[...windowManager.getAllWindows(), ...(deps.webPages?.() ?? [])].find(
 			win => !win.isDestroyed() && win.webContents.id === id,
 		),
 	);
-	bindCorePort("remote.ipcPort", {
-		forgetHostBots: ({ arg }: { arg: string }) => remoteDevices.forgetHostBots(arg),
-		tailscaleStep: ({ arg }: { arg: string }) => remoteDevices.tailscaleStep(arg),
-	});
 
 	// `editor:open-external` is the shell's (`tauri-shell/src/external_editor.rs`), outside the core's process group.
 }

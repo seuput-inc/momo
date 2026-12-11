@@ -206,7 +206,7 @@ fn peer_limits(payload: &Value) -> Option<(String, Limits)> {
     ))
 }
 
-/// `remote:set-peer-limits` (was `RemoteDevices.setPeerLimits`, asked through main's `remote.ipcPort`): a paired
+/// `remote:set-peer-limits` (was `RemoteDevices.setPeerLimits`, asked through main's former `remote.ipcPort`): a paired
 /// computer's daily model-use limits (D65) on its record in `peers`, the devices instance's store and the quota's;
 /// `{}` removes them. Answers the device's id; `remote_unknown_device` for a bad payload or a device not paired.
 pub fn set_peer_limits(peers: &Arc<Mutex<Store>>, payload: &Value) -> Result<String, Fault> {
