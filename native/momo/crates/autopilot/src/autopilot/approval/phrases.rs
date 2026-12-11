@@ -1,216 +1,103 @@
-//! The bridge scans phrases even inside prose or inline interpreter code, before judging shell syntax.
-//! Its word boundaries are ASCII, its whitespace is ECMAScript's and its first matching rule wins.
+//! The bridge checks text-level bans in declaration order, even inside prose and interpreter code.
+use std::sync::LazyLock;
+
+use regex::RegexSet;
+
 use super::Scope;
 use crate::fs::order::is_js_space;
 
-fn word_byte(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
-}
-
-fn ends_word(rest: &str) -> bool {
-    !rest.as_bytes().first().is_some_and(|b| word_byte(*b))
-}
-
-// `needle` begins and ends in a word character, and both ends must be word boundaries.
-fn words<'a>(s: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
-    s.match_indices(needle).filter_map(move |(i, _)| {
-        let end = i + needle.len();
-        ((i == 0 || !word_byte(s.as_bytes()[i - 1])) && ends_word(&s[end..])).then_some(end)
-    })
-}
-
-fn after_space(s: &str) -> Option<&str> {
-    let after = s.trim_start_matches(is_js_space);
-    (after.len() < s.len()).then_some(after)
-}
-
-fn starts_word_ending(s: &str, word: &str) -> bool {
-    s.strip_prefix(word).is_some_and(ends_word)
-}
-
-const SEPARATORS: [char; 4] = ['\n', ';', '|', '&'];
-
-fn git_flags(text: &str, pushing: bool) -> bool {
-    let end = text.find(SEPARATORS).unwrap_or(text.len());
-    if pushing && text[..end].contains("--force-with-lease") {
-        return true;
-    }
-    // The bridge's [^\n;|&]* stops before the newline, but the following \s can consume it.
-    text.char_indices()
-        .take_while(|(i, _)| *i <= end)
-        .filter(|(_, c)| is_js_space(*c))
-        .any(|(i, c)| {
-            let after = &text[i + c.len_utf8()..];
-            if pushing {
-                ["--force", "-f", "--mirror", "--delete"]
-                    .iter()
-                    .any(|flag| starts_word_ending(after, flag))
-                    || after
-                        .strip_prefix('+')
-                        .and_then(|s| s.chars().next())
-                        .is_some_and(|c| !is_js_space(c))
-            } else {
-                after.strip_prefix('-').is_some_and(|s| {
-                    s.bytes()
-                        .take_while(u8::is_ascii_alphabetic)
-                        .any(|b| matches!(b, b'f' | b'd' | b'x'))
-                })
-            }
-        })
-}
-
-const GIT_REASONS: [&str; 13] = [
-    "force or delete pushes are never allowed",
-    "git reset is never allowed",
-    "git clean is never allowed",
-    "git rebase rewrites history and is never allowed",
-    "git commit --amend rewrites history and is never allowed",
-    "rewriting history is never allowed",
-    "git update-ref moves refs directly and is never allowed",
-    "dropping stashes is never allowed",
-    "deleting or renaming a branch is never allowed",
-    "deleting a tag is never allowed",
-    "changing remotes is never allowed",
-    "pruning the reflog is never allowed",
-    "git gc --prune is never allowed",
+// Keep the patterns alongside their refusal text in the bridge's BAN_PHRASES order.
+const BANS: [(&str, &str); 16] = [
+    (
+        r#"\bgit\b[^\n;|&]*\bpush\b[^\n;|&]*(\s--force\b|\s-f\b|--force-with-lease|\s--mirror\b|\s--delete\b|\s\+\S)"#,
+        "force or delete pushes are never allowed",
+    ),
+    (r#"\bgit\b[^\n;|&]*\breset\b"#, "git reset is never allowed"),
+    (
+        r#"\bgit\b[^\n;|&]*\bclean\b[^\n;|&]*\s-[a-zA-Z]*[fdx]"#,
+        "git clean is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\brebase\b"#,
+        "git rebase rewrites history and is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\bcommit\b[^\n;|&]*--amend\b"#,
+        "git commit --amend rewrites history and is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\b(filter-branch|filter-repo)\b"#,
+        "rewriting history is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\bupdate-ref\b"#,
+        "git update-ref moves refs directly and is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\bstash\s+(drop|clear)\b"#,
+        "dropping stashes is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\bbranch\s+(-[dDmM]|--delete|--move)\b"#,
+        "deleting or renaming a branch is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\btag\s+(-d|--delete)\b"#,
+        "deleting a tag is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\bremote\s+(add|set-url|remove|rm|rename)\b"#,
+        "changing remotes is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\breflog\s+(expire|delete)\b"#,
+        "pruning the reflog is never allowed",
+    ),
+    (
+        r#"\bgit\b[^\n;|&]*\bgc\b[^\n;|&]*--prune"#,
+        "git gc --prune is never allowed",
+    ),
+    (
+        r#"\bgh\s+repo\s+delete\b"#,
+        "gh repo delete is never allowed",
+    ),
+    (
+        r#"\brm\s+(-[a-zA-Z]*[rRf][a-zA-Z]*\s+)+(/|~|\$HOME|\$\{HOME\})(\s|$|/\s|/\*)"#,
+        "recursive deletes outside the worktree are never allowed",
+    ),
+    (
+        r#"\b(shutil\.rmtree|fs\.rmSync|fs\.rm\b|rimraf|os\.removedirs)\b[^\n]*['"`](/|~)"#,
+        "deleting outside the worktree is never allowed",
+    ),
 ];
+const PUSH: &str = r"\bgit\b[^\n;|&]*\bpush\b";
 
-fn git_phrases(text: &str) -> (Option<&'static str>, bool) {
-    let mut first = GIT_REASONS.len();
-    let mut push = false;
-    let mut offset = 0;
-    for segment in text.split(SEPARATORS) {
-        let start = offset;
-        offset += segment.len() + 1;
-        let Some(after_git) = words(segment, "git").next() else {
-            continue;
-        };
-        let full = &text[start + after_git..];
-        let fragment = &segment[after_git..];
-        if let Some(at) = words(fragment, "push").next() {
-            push = true;
-            if git_flags(&full[at..], true) {
-                return (Some(GIT_REASONS[0]), true);
-            }
-        }
-        let has = |needle| words(fragment, needle).next().is_some();
-        let suffix = |word| words(fragment, word).next().map(|end| &fragment[end..]);
-        for (rank, matched) in [
-            (1, has("reset")),
-            (
-                2,
-                words(fragment, "clean")
-                    .next()
-                    .is_some_and(|at| git_flags(&full[at..], false)),
-            ),
-            (3, has("rebase")),
-            (
-                4,
-                suffix("commit").is_some_and(|s| {
-                    s.match_indices("--amend")
-                        .any(|(i, _)| ends_word(&s[i + 7..]))
-                }),
-            ),
-            (5, has("filter-branch") || has("filter-repo")),
-            (6, has("update-ref")),
-        ] {
-            if matched {
-                first = first.min(rank);
-            }
-        }
-        for (rank, verb, values) in [
-            (7, "stash", &["drop", "clear"][..]),
-            (8, "branch", &["-d", "-D", "-m", "-M", "--delete", "--move"]),
-            (9, "tag", &["-d", "--delete"]),
-            (10, "remote", &["add", "set-url", "remove", "rm", "rename"]),
-            (11, "reflog", &["expire", "delete"]),
-        ] {
-            if rank < first
-                && words(fragment, verb).any(|end| {
-                    after_space(&full[end..])
-                        .is_some_and(|s| values.iter().any(|word| starts_word_ending(s, word)))
-                })
-            {
-                first = rank;
-            }
-        }
-        if suffix("gc").is_some_and(|s| s.contains("--prune")) {
-            first = first.min(12);
-        }
-    }
-    (GIT_REASONS.get(first).copied(), push)
-}
-
-fn rm_root(mut s: &str) -> bool {
-    let mut saw_flag = false;
-    while let Some(arg) = after_space(s) {
-        if let Some(letters) = arg.strip_prefix('-') {
-            let len = letters.bytes().take_while(u8::is_ascii_alphabetic).count();
-            if !letters[..len].contains(['r', 'R', 'f']) {
-                return false;
-            }
-            saw_flag = true;
-            s = &letters[len..];
-        } else {
-            return saw_flag
-                && ["/", "~", "$HOME", "${HOME}"].iter().any(|root| {
-                    arg.strip_prefix(root).is_some_and(|rest| {
-                        rest.is_empty()
-                            || rest.starts_with(is_js_space)
-                            || rest.starts_with("/*")
-                            || rest
-                                .strip_prefix('/')
-                                .is_some_and(|s| s.starts_with(is_js_space))
-                    })
-                });
-        }
-    }
-    false
-}
+static PHRASES: LazyLock<RegexSet> = LazyLock::new(|| {
+    // The bridge's non-Unicode JS regexps use ASCII word boundaries and ECMAScript whitespace.
+    // The latter includes FEFF and excludes 0085. Negated classes still match Unicode characters.
+    const SPACE: &str = r"\x09-\x0d \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+    let patterns = BANS
+        .iter()
+        .map(|(pattern, _)| *pattern)
+        .chain([PUSH])
+        .map(|p| {
+            p.replace(r"\b", r"(?-u:\b)")
+                .replace(r"\s", &format!("[{SPACE}]"))
+                .replace(r"\S", &format!("[^{SPACE}]"))
+        });
+    RegexSet::new(patterns).expect("valid Autopilot phrase patterns")
+});
 
 pub(super) fn scan(text: &str, scope: &Scope) -> Option<&'static str> {
-    let (git, push) = git_phrases(text);
-    if git.is_some() {
-        return git;
+    let first = PHRASES.matches(text).into_iter().next()?;
+    if let Some((_, reason)) = BANS.get(first) {
+        return Some(reason);
     }
-    if words(text, "gh").any(|i| {
-        after_space(&text[i..])
-            .and_then(|s| s.strip_prefix("repo"))
-            .and_then(after_space)
-            .is_some_and(|s| starts_word_ending(s, "delete"))
-    }) {
-        return Some("gh repo delete is never allowed");
-    }
-    if words(text, "rm").any(|i| rm_root(&text[i..])) {
-        return Some("recursive deletes outside the worktree are never allowed");
-    }
-    for line in text.split('\n') {
-        let after = [
-            "shutil.rmtree",
-            "fs.rmSync",
-            "fs.rm",
-            "rimraf",
-            "os.removedirs",
-        ]
-        .iter()
-        .filter_map(|name| words(line, name).next())
-        .min();
-        if after.is_some_and(|end| {
-            line.as_bytes()[end..].windows(2).any(|pair| {
-                matches!(pair[0], b'\'' | b'"' | b'`') && matches!(pair[1], b'/' | b'~')
-            })
-        }) {
-            return Some("deleting outside the worktree is never allowed");
-        }
-    }
-    if !scope.release_scope && push {
-        return Some(if scope.child {
-            "a child session never pushes"
-        } else {
-            "pushing is done by the runtime after a green cycle, never by you"
-        });
-    }
-    None
+    (!scope.release_scope).then_some(if scope.child {
+        "a child session never pushes"
+    } else {
+        "pushing is done by the runtime after a green cycle, never by you"
+    })
 }
 
 /// Match the bridge's quoted JSON command field anywhere in a card, including a larger piece of prose.
@@ -275,6 +162,24 @@ fn decode(literal: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrase_patterns_use_ecmascript_space_and_its_complement() {
+        let separators = [
+            '\t', '\n', '\u{000b}', '\u{000c}', '\r', ' ', '\u{0085}', '\u{00a0}', '\u{1680}',
+            '\u{200b}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}', '\u{feff}',
+        ];
+        for c in separators.into_iter().chain('\u{2000}'..='\u{200a}') {
+            assert_eq!(
+                PHRASES.is_match(&format!("gh{c}repo{c}delete")),
+                is_js_space(c)
+            );
+            assert_eq!(
+                PHRASES.matches(&format!("git push +{c}")).matched(0),
+                !is_js_space(c)
+            );
+        }
+    }
 
     #[test]
     fn serialized_commands_keep_the_original_text_when_the_json_string_is_invalid() {
