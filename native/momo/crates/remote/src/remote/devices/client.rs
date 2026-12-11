@@ -284,8 +284,42 @@ impl Client {
         );
     }
 
+    /// The host's public Settings row. The last hello still supplies platform and home offline.
+    fn host_view(&self, inner: &Inner) -> Value {
+        let mut view = json!({
+            "deviceId": self.device_id, "name": text(&inner.host, "name"), "state": inner.state.as_str(),
+        });
+        if let Some(hello) = &inner.hello {
+            for field in ["platform", "home"] {
+                if let Some(value) = hello.get(field) {
+                    view[field] = value.clone();
+                }
+            }
+        }
+        if inner.state == LinkState::Online {
+            if let Some(version) = inner
+                .hello
+                .as_ref()
+                .and_then(|hello| hello.get("appVersion"))
+            {
+                view["appVersion"] = version.clone();
+            }
+            if let Some(url) = &inner.view.web_url {
+                view["webUrl"] = Value::from(url.as_str());
+            }
+            if let Some(tabs) = &inner.view.remote_opened {
+                view["remoteOpened"] = json!(tabs);
+            }
+        }
+        view
+    }
+
+    pub(super) fn settings_view(&self) -> Value {
+        self.host_view(&self.inner())
+    }
+
     /// What main mirrors: the state, why the last attempt failed, the last hello, the record, the link it holds, and
-    /// while online what the host told of itself (`remoteOpened`, `webUrl`; null when it told none).
+    /// its public Settings view (including what the currently connected host told about itself).
     fn tell(&self, inner: &Inner) {
         let online = inner.state == LinkState::Online;
         self.events.send(
@@ -297,8 +331,7 @@ impl Client {
                 "hello": inner.hello,
                 "host": inner.host,
                 "link": if online { inner.link.map(Value::from) } else { None },
-                "remoteOpened": if online { inner.view.remote_opened.clone() } else { None },
-                "webUrl": if online { inner.view.web_url.clone() } else { None },
+                "view": self.host_view(inner),
             }),
         );
     }
@@ -384,6 +417,27 @@ impl Client {
                 vec![("name".into(), Some(Value::from(name)))],
             );
         }
+    }
+
+    /// First contact just confirmed the host's key and address. Keep this client and its
+    /// tabs, but replace its transport so the host serves their requests on the latest connection.
+    pub(super) fn paired(&self, host: Map<String, Value>) {
+        let mut inner = self.inner();
+        inner.host = host;
+        if let Some(cancel) = inner.cancel.clone() {
+            inner.rerun = Some("connect".into());
+            cancel.cancel();
+            return;
+        }
+        let link = inner.link;
+        drop(inner);
+        if let Some(id) = link {
+            if let Some(link) = super::super::state().links.get(&id) {
+                link.command(Command::Close);
+            }
+            self.dropped(id, Reason::Local);
+        }
+        self.connect();
     }
 
     /// Start (or keep) the link; while waiting out a backoff, retry now.
@@ -1757,13 +1811,13 @@ mod tests {
         let states = told_now(&mut heard);
         assert_eq!(states.len(), 2, "{states:?}");
         let last = &states[1].1;
-        assert_eq!(last["remoteOpened"][0]["here"], json!(true));
-        assert_eq!(last["webUrl"], json!(url));
+        assert_eq!(last["view"]["remoteOpened"][0]["here"], json!(true));
+        assert_eq!(last["view"]["webUrl"], json!(url));
         client.close();
         let offline = told_now(&mut heard);
         assert!(told(&offline[0], "offline"), "{offline:?}");
-        assert_eq!(offline[0].1["remoteOpened"], Value::Null);
-        assert_eq!(offline[0].1["webUrl"], Value::Null);
+        assert_eq!(offline[0].1["view"]["remoteOpened"], Value::Null);
+        assert_eq!(offline[0].1["view"]["webUrl"], Value::Null);
         assert!(
             client.inner().view.web_url.is_none(),
             "emptied with the link"

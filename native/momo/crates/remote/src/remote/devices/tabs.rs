@@ -18,7 +18,7 @@
 //! Calls: `remote.tab.open` → `{tab}`; `remote.tab.start`, `remote.tab.restart`, `remote.tab.adoptCwd`,
 //! `remote.tab.side`, `remote.tab.cancelWait`, `remote.tab.continueCut`, `remote.tab.dismissCut`,
 //! `remote.tab.command`; pushes `remote.tab.shown`,
-//! `remote.tab.syncImageGeneration`, `remote.tab.relink`, `remote.tab.inject`, `remote.tab.dispose`, `remote.tab.listed`. A failure is
+//! `remote.tab.syncImageGeneration`, `remote.tab.inject`, `remote.tab.dispose`, `remote.tab.listed`. A failure is
 //! answered as `{error: {code, message, holder?}}`, never a fault, so main rebuilds the error the tab threw. And
 //! Push `remote.client.send {client, call, method, params, timeoutMs}`: a request of main's own over the client's
 //! link, answered by the event `remote.client.answer {client, call, answer: {result} | {error}}`.
@@ -835,8 +835,6 @@ struct TabParams {
     no_deadline: bool,
     #[serde(default)]
     keep_on_host: bool,
-    #[serde(default)]
-    client: Option<u64>,
 }
 
 fn tab_params(call: &Call) -> Result<(TabParams, Arc<RemoteTab>), Fault> {
@@ -921,18 +919,6 @@ fn dispose(push: PushCall) {
                 .store(params.keep_on_host, Ordering::SeqCst);
         }
         tab.dispose();
-    });
-}
-
-fn relink(push: PushCall) {
-    on_tab(&push, |params, tab| {
-        let Some(client) = params.client.and_then(super::client_of) else {
-            return;
-        };
-        if let Some(entry) = tabs().entries.get_mut(&params.tab) {
-            entry.client = client.clone();
-        }
-        tab.relink(Arc::new(ClientLink(client)));
     });
 }
 
@@ -1031,7 +1017,6 @@ pub fn register(registry: &mut Registry) {
         }
     });
     registry.add_push("remote.tab.dispose", dispose);
-    registry.add_push("remote.tab.relink", relink);
     registry.add_push("remote.tab.listed", listed);
 }
 

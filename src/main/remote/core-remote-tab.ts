@@ -158,7 +158,6 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 	/** The pool feeds nothing for this tab: the core's tab feeds it. */
 	readonly coreFed = true;
 	readonly #options: CoreRemoteTabOptions;
-	#client: RemoteClient;
 	/** The tab's number in the core and that core's generation, once it was opened there. */
 	#opened: Promise<{ tab: number; generation: number } | null>;
 	#cwd: string;
@@ -186,7 +185,6 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 		super();
 		route();
 		this.#options = options;
-		this.#client = options.client;
 		this.#cwd = options.cwd;
 		this.#payload = { status: "asleep", cwd: options.cwd };
 		this.#backend = options.backend;
@@ -197,7 +195,7 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 		const options = this.#options;
 		let pool: ReturnType<CoreRemoteTabOptions["pool"]> | undefined;
 		try {
-			const client = await this.#client.coreId();
+			const client = await this.#options.client.coreId();
 			if (this.#disposed) return null;
 			pool = options.pool();
 			const { result, generation } = await core().call<{ tab: number }>("remote.tab.open", {
@@ -257,7 +255,7 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 	}
 
 	get device(): string {
-		return this.#client.deviceId;
+		return this.#options.client.deviceId;
 	}
 
 	get backend(): IpcAgentBackendId | undefined {
@@ -265,7 +263,7 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 	}
 
 	get offline(): boolean {
-		return this.#offline ?? this.#client.state !== "online";
+		return this.#offline ?? this.#options.client.state !== "online";
 	}
 
 	get status(): SidecarStatus {
@@ -391,16 +389,6 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 		this.#push("remote.tab.dispose", { keepOnHost: this.#options.keepOnHost?.() === true });
 		this.removeAllListeners();
 		this.#options.onDispose?.();
-	}
-
-	/** The host's link was made again (Connect pressed for a host already paired): the tab goes on over the new one. */
-	relink(client: RemoteClient): void {
-		if (this.#disposed) return;
-		this.#client = client;
-		void client.coreId().then(
-			id => this.#push("remote.tab.relink", { client: id }),
-			() => undefined,
-		);
 	}
 
 	/** Main decided the host's session of this tab is gone (a bot's row its owner removed): the tab ends as the host's

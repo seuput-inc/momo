@@ -159,8 +159,8 @@ impl Devices {
             .host
             .links
             .iter()
-            .filter(|(_, linked)| to(linked))
-            .map(|(link, _)| *link)
+            .filter(|peer| to(&peer.device))
+            .map(|peer| peer.id)
             .collect();
         let Ok(frame) = serde_json::to_vec(&json!({"t": "evt", "event": event, "data": data}))
         else {
@@ -236,7 +236,7 @@ impl Devices {
     /// A device whose record is gone changes nothing.
     pub(super) fn serve_peer_name(&self, link: u64, params: &Value) -> Result<(), Fault> {
         let name = link_name(params)?;
-        let Some(device) = self.inner().host.links.get(&link).cloned() else {
+        let Some(device) = self.inner().host.peer(link) else {
             return Ok(());
         };
         let renamed = self
@@ -253,7 +253,7 @@ impl Devices {
     /// The device on host link `link` renamed this computer (`host.rename`): stored and announced as Settings does.
     pub(super) async fn serve_host_rename(&self, link: u64, params: &Value) -> Result<(), Fault> {
         let name = link_name(params)?;
-        let device = self.inner().host.links.get(&link).cloned();
+        let device = self.inner().host.peer(link);
         let by = device
             .as_deref()
             .and_then(|device| self.peers.relock().get(device))

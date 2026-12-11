@@ -5,16 +5,8 @@
 //! client). Main keeps what only it can say (Mobile web's lists and blocks, the person's approval, the hello's
 //! answer) and every request and event on a link, which it holds by the link's number.
 //!
-//! The `remote:*` window channels: `remote:list-dirs` and `remote:accounts` go to a known host from here
-//! (`devices::host_call`); `remote:set-device-name`, `remote:rename-host`, `remote:rename-peer` and
-//! `remote:dismiss-forgotten` are done here (`devices::naming`) and answer with the state main builds;
-//! `remote:revoke-peer` and `remote:set-peer-limits` change the records here (`Devices::revoke`,
-//! `quota::set_peer_limits`) and ask main only for its part (`peerRevoked`, `peerLimitsSet`) and the state;
-//! `remote:block-peer`, `remote:connect`, `remote:remove-host`, `remote:watch-tailnet` and `remote:tailscale-action` are
-//! decided here (`devices::commands`) and ask main only for the step its live objects hold (`peerRevoked`,
-//! `hostConnected`, `hostUnlinking`/`hostRemoved`, `tailnetWatched`, `tailscaleStep`). `remote:get-state` and
-//! `remote:set-host-enabled` still ask main whole through `remote.ipcPort`: its host's connections, quota views and
-//! links to hosts build the state, and its RemoteHost serves the links.
+//! Settings commands run on the devices instance. Its renderer view is projected here. The two remaining
+//! main-port asks wait for the previous writes to a host's bot mirror and Mobile web's Tailscale step.
 //!
 //! Methods: `remote.identity`, `remote.connect` and `remote.handshake` (one handshake, cancellable: the
 //! cross-implementation tests'), `remote.probe`, `remote.probeHost`, `remote.answer` (main's answer to an ask),
@@ -311,27 +303,14 @@ struct IpcPortParams {
 
 static IPC_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
 
-async fn ask_ipc(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Result<Value, Fault> {
-    let port = IPC_PORT.relock().clone();
-    let Some(port) = port else {
-        return Err(Fault::new(
+async fn ask_ipc(method: &'static str, arg: &str) -> Result<Value, Fault> {
+    let port = IPC_PORT.relock().clone().ok_or_else(|| {
+        Fault::new(
             "remote_unavailable",
             "Remote devices service is not connected",
-        ));
-    };
-    let has_arg = !args.is_empty();
-    let arg = args.into_iter().next().unwrap_or(Value::Null);
-    let val: Value = port
-        .ask(
-            method,
-            &json!({
-                "arg": arg,
-                "hasArg": has_arg,
-                "window": ctx.caller.window,
-            }),
         )
-        .await?;
-    Ok(val)
+    })?;
+    Ok(port.ask(method, &json!({ "arg": arg })).await?)
 }
 
 /// An account or orchestration channel on the paired computer `device` (its id), as the Settings device strip sends it
@@ -341,13 +320,9 @@ pub async fn paired_accounts(device: &str, channel: &str, args: &[Value]) -> Res
         .await
 }
 
-fn ipc_value(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move { Ok(Some(ask_ipc(method, ctx, args).await?)) })
-}
-
-/// Uses `"getState"` (not `"state"`, which `CorePort` reserves for snapshot refreshes).
-pub fn ipc_get_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("getState", ctx, args)
+/// The devices instance projects its public Settings state directly.
+pub fn ipc_get_state(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async { Ok(Some(devices::naming::sole()?.settings_state().await?)) })
 }
 
 /// The desktop controlling the paired computer is the only permitted origin.
@@ -362,13 +337,11 @@ pub fn ipc_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move { Ok(Some(devices::host_call::accounts(&first_arg(args)).await?)) })
 }
 
-/// A change `devices::naming` makes on this core's instance, answered with the state main builds after it (the
-/// instance told main what changed before it asks).
-fn ipc_naming(op: devices::naming::Op, ctx: IpcContext, args: Vec<Value>) -> Handled {
+fn ipc_naming(op: devices::naming::Op, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let devices = devices::naming::sole()?;
         devices::naming::run(&devices, op, &first_arg(args)).await?;
-        Ok(Some(ask_ipc("getState", ctx, Vec::new()).await?))
+        Ok(Some(devices.settings_state().await?))
     })
 }
 
@@ -386,122 +359,109 @@ pub fn ipc_set_device_section_order(_ctx: IpcContext, args: Vec<Value>) -> Handl
     })
 }
 
-pub fn ipc_set_host_enabled(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("setHostEnabled", ctx, args)
-}
-
-pub fn ipc_set_device_name(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_naming(devices::naming::Op::SetName, ctx, args)
-}
-
-/// `remote:revoke-peer`: the core forgets the device and drops its links (`Devices::revoke`); main then ends what it
-/// ran here for it (`peerRevoked`) and answers the state.
-pub fn ipc_revoke_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_set_host_enabled(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let device = match first_arg(args) {
-            Value::String(device) => device,
-            _ => return Err(Fault::new("remote_unknown_device", "Unknown device")),
-        };
-        devices::naming::sole()?.revoke(&device)?;
-        Ok(Some(
-            ask_ipc("peerRevoked", ctx, vec![Value::String(device)]).await?,
-        ))
+        let devices = devices::naming::sole()?;
+        devices
+            .set_host_enabled(first_arg(args) == Value::Bool(true))
+            .await?;
+        Ok(Some(devices.settings_state().await?))
     })
 }
 
-/// `remote:block-peer`: the core blocks the device in Mobile web's book and forgets it (`Devices::block`); main then
-/// ends what it ran here for it (`peerRevoked`) and answers the state.
-pub fn ipc_block_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_set_device_name(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    ipc_naming(devices::naming::Op::SetName, args)
+}
+
+fn peer_id(args: Vec<Value>) -> Result<String, Fault> {
+    match first_arg(args) {
+        Value::String(device) => Ok(device),
+        _ => Err(Fault::new("remote_unknown_device", "Unknown device")),
+    }
+}
+
+pub fn ipc_revoke_peer(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let device = match first_arg(args) {
-            Value::String(device) => device,
-            _ => return Err(Fault::new("remote_unknown_device", "Unknown device")),
-        };
-        devices::naming::sole()?.block(&device)?;
-        Ok(Some(
-            ask_ipc("peerRevoked", ctx, vec![Value::String(device)]).await?,
-        ))
+        let device = peer_id(args)?;
+        let devices = devices::naming::sole()?;
+        devices.revoke(&device)?;
+        Ok(Some(devices.settings_state().await?))
     })
 }
 
-/// `remote:set-peer-limits`: the core checks and stores the limits (`quota::set_peer_limits`); main then looks at the
-/// device's bot homes again (`peerLimitsSet`) and answers the state.
-pub fn ipc_set_peer_limits(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_block_peer(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let device = devices::naming::sole()?.set_peer_limits(&first_arg(args))?;
-        Ok(Some(
-            ask_ipc("peerLimitsSet", ctx, vec![Value::String(device)]).await?,
-        ))
+        let device = peer_id(args)?;
+        let devices = devices::naming::sole()?;
+        devices.block(&device)?;
+        Ok(Some(devices.settings_state().await?))
     })
 }
 
-pub fn ipc_rename_host(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_naming(devices::naming::Op::RenameHost, ctx, args)
+pub fn ipc_set_peer_limits(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let devices = devices::naming::sole()?;
+        devices.set_peer_limits(&first_arg(args))?;
+        Ok(Some(devices.settings_state().await?))
+    })
 }
 
-pub fn ipc_rename_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_naming(devices::naming::Op::RenamePeer, ctx, args)
+pub fn ipc_rename_host(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    ipc_naming(devices::naming::Op::RenameHost, args)
+}
+
+pub fn ipc_rename_peer(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    ipc_naming(devices::naming::Op::RenamePeer, args)
 }
 
 /// `remote:watch-tailnet`: the window (its routing id, 0 without one) shows or stops showing the tailnet's computers
 /// (`Devices::watch`), answered with what is known now. Main is told so it stops the watch as the window closes and
-/// watches again after a core restart (`tailnetWatched`).
+/// restores live watches after a core restart (the instance publishes `remote.devices.watchChanged`).
 pub fn ipc_watch_tailnet(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let on = first_arg(args) == Value::Bool(true);
         let watcher = ctx.caller.window.unwrap_or(0);
         let computers = devices::naming::sole()?.watch(watcher, on).await;
-        ask_ipc("tailnetWatched", ctx, vec![Value::Bool(on)]).await?;
         Ok(Some(Value::from(
             computers.into_iter().map(Value::Object).collect::<Vec<_>>(),
         )))
     })
 }
 
-/// `remote:connect`: the core connects to the node and pins its key (`Devices::connect_host`); main moves its link
-/// to the host, with the tabs open on it, onto the new record (`hostConnected`) and answers the host's view.
-pub fn ipc_connect(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_connect(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let node = match first_arg(args) {
             Value::String(node) => node,
             _ => return Err(Fault::new("remote_unreachable", "Missing computer")),
         };
-        let host = devices::naming::sole()?.connect_host(&node).await?;
-        Ok(Some(
-            ask_ipc("hostConnected", ctx, vec![Value::Object(host)]).await?,
-        ))
+        let devices = devices::naming::sole()?;
+        let host = devices.connect_host(&node).await?;
+        Ok(Some(devices.settings_host(&host)))
     })
 }
 
 /// `remote:tailscale-action`: main runs Mobile web's step (`tailscaleStep`: install or open Tailscale), the core reads
-/// Tailscale again at once and main answers the state.
-pub fn ipc_tailscale_action(ctx: IpcContext, args: Vec<Value>) -> Handled {
+/// Tailscale again at once and answers the state.
+pub fn ipc_tailscale_action(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let action = devices::commands::tailscale_action(&first_arg(args))?;
         let devices = devices::naming::sole()?;
-        ask_ipc("tailscaleStep", ctx.clone(), vec![Value::from(action)]).await?;
+        ask_ipc("tailscaleStep", action).await?;
         devices.poll_now().await;
-        Ok(Some(ask_ipc("getState", ctx, Vec::new()).await?))
+        Ok(Some(devices.settings_state().await?))
     })
 }
 
-pub fn ipc_dismiss_forgotten(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_naming(devices::naming::Op::DismissForgotten, ctx, args)
+pub fn ipc_dismiss_forgotten(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    ipc_naming(devices::naming::Op::DismissForgotten, args)
 }
 
-/// `remote:remove-host`: main lets go of its link and the host's bots first (`hostUnlinking`), the core ends its link
-/// and drops the record (`Devices::remove_host`), then main tells the windows (`hostRemoved`) and answers the state.
-pub fn ipc_remove_host(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_remove_host(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let device = match first_arg(args) {
-            Value::String(device) => device,
-            _ => return Err(Fault::new("remote_unknown_device", "Unknown device")),
-        };
+        let device = peer_id(args)?;
         let devices = devices::naming::sole()?;
-        let id = Value::String(device.clone());
-        ask_ipc("hostUnlinking", ctx.clone(), vec![id.clone()]).await?;
-        devices.remove_host(&device)?;
-        Ok(Some(ask_ipc("hostRemoved", ctx, vec![id]).await?))
+        devices.remove_host(&device).await?;
+        Ok(Some(devices.settings_state().await?))
     })
 }
 
@@ -778,42 +738,25 @@ mod ipc_tests {
     }
 
     #[tokio::test]
-    async fn ipc_remote_forwards_get_state_and_window_id_over_port() {
+    async fn main_only_steps_use_the_port_and_settings_commands_validate_their_own_input() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = IPC_PORT.lock().unwrap().take() {
+        if let Some(prev) = IPC_PORT.relock().take() {
             prev.close();
         }
-        let fault = ipc_get_state(ctx(Some(1)), vec![]).await.err().unwrap();
-        assert_eq!(fault.code, "remote_unavailable");
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 91_002, Value::Null).unwrap();
-        *IPC_PORT.lock().unwrap() = Some(Arc::clone(&port));
-
-        let get_state = tokio::spawn(ipc_get_state(ctx(Some(7)), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "getState");
-        assert_eq!(parsed["data"]["args"]["hasArg"], false);
-        assert_eq!(parsed["data"]["args"]["window"], 7);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"enabled":true}"#),
-        );
         assert_eq!(
-            get_state.await.unwrap().unwrap(),
-            Some(json!({"enabled": true}))
+            ask_ipc("tailscaleStep", "install").await.unwrap_err().code,
+            "remote_unavailable"
         );
-
-        let host = tokio::spawn(ipc_set_host_enabled(ctx(Some(-3)), vec![json!(true)]));
+        let (events, _tx, mut frames) = Events::capture();
+        bind_ipc_port(&events, 91_002).unwrap();
+        let port = IPC_PORT.relock().clone().unwrap();
+        let step = tokio::spawn(ask_ipc("tailscaleStep", "install"));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "setHostEnabled");
-        assert_eq!(parsed["data"]["args"]["window"], -3);
-        assert_eq!(parsed["data"]["args"]["arg"], true);
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("{}"));
-        assert_eq!(host.await.unwrap().unwrap(), Some(json!({})));
+        assert_eq!(parsed["data"]["method"], "tailscaleStep");
+        assert_eq!(parsed["data"]["args"], json!({"arg":"install"}));
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(step.await.unwrap().unwrap(), Value::Null);
 
         // The commands the core decides refuse a malformed argument before they reach its instance or main.
         let refused = |result: Result<Option<Value>, Fault>| result.err().unwrap().code;
@@ -848,7 +791,7 @@ mod ipc_tests {
         let (events, _tx, mut frames) = Events::capture();
         bind_ipc_port(&events, 91_254).unwrap();
         let first = IPC_PORT.lock().unwrap().clone().unwrap();
-        let get_state = tokio::spawn(ipc_get_state(ctx(Some(1)), vec![]));
+        let step = tokio::spawn(ask_ipc("tailscaleStep", "install"));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
 
@@ -861,7 +804,7 @@ mod ipc_tests {
             parsed["data"]["ask"].as_u64().unwrap(),
             Ok(r#"{"ok":1}"#),
         );
-        assert_eq!(get_state.await.unwrap().unwrap(), Some(json!({"ok": 1})));
+        assert_eq!(step.await.unwrap().unwrap(), json!({"ok": 1}));
 
         // The old connection ended without closing it: the next main's bind of the same number takes its place.
         drop(_tx);
