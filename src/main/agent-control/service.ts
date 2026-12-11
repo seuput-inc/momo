@@ -764,14 +764,17 @@ interface HostSnapshot {
 	manageEnabled: boolean;
 	devices: ControlDevice[];
 	closedChildren: ClosedChild[];
-	tabs: ControlTab[];
-	windowOf: Record<string, string>;
+	hosted: {
+		tab: ControlTab;
+		window: string;
+		opener?: string;
+		tag?: string;
+		peers: readonly string[];
+		stopping?: boolean;
+	}[];
 	outsideCallers: Record<string, OutsideStandIn>;
 	outsideWindow: string | null;
-	parents: Record<string, { callerTabId: string; tag?: string }>;
-	checkoutPeers: Record<string, string[]>;
 	summaries: Record<string, readonly SessionSummary[]>;
-	stopping: string[];
 	scheduleDevices: string[];
 	texts: Record<string, string>;
 	app?: {
@@ -1237,25 +1240,14 @@ export class AgentControl {
 
 	async #start(): Promise<void> {
 		const host = this.#host;
-		const files = this.#options.files ?? {};
-		const file = (path: string | null | undefined) => (path === undefined ? undefined : { file: path });
 		const sweepMs = host.runtime?.sweepMs;
 		await core().call("agentControl.open", {
 			hostTools: AGENT_CONTROL_DEFINITIONS,
+			itemsAudience: this.#itemsAudience,
 			guiTools: GUI_TOOL_DEFINITIONS,
 			port: this.#port.id,
 			...this.#port.first(),
-			files: {
-				...(files.fates ? { fates: files.fates } : {}),
-				...(files.cleanups ? { cleanups: files.cleanups } : {}),
-				...(files.calls !== undefined ? { calls: file(files.calls) } : {}),
-				...(files.sendOutbox !== undefined ? { sendOutbox: file(files.sendOutbox) } : {}),
-				...(files.mailOutbox !== undefined || host.runtime ? { mailOutbox: file(files.mailOutbox ?? null) } : {}),
-				...(files.attachments ? { attachments: files.attachments } : {}),
-				...(files.bots ? { bots: files.bots } : {}),
-				...(files.items ? { items: files.items } : {}),
-				...(files.botsRoot ? { botsRoot: files.botsRoot } : {}),
-			},
+			files: this.#options.files,
 			caps: {
 				reviewChanged: host.reviewChanged !== undefined,
 				sessionPace: host.sessionPace !== undefined,
@@ -1274,12 +1266,6 @@ export class AgentControl {
 			this.#opened = null;
 			if (this.#host.runtime) this.#retryOpen();
 		});
-		if (this.#itemsAudience.local || this.#itemsAudience.peer)
-			await core().call("agentControl.call", {
-				port: this.#port.id,
-				method: "itemsLegacyAudience",
-				args: this.#itemsAudience,
-			});
 	}
 
 	/** Main's synchronous reads, at this moment (`HostState`). A read that throws leaves the last good snapshot. */
@@ -1295,26 +1281,16 @@ export class AgentControl {
 
 	#build(): HostSnapshot {
 		const host = this.#host;
-		const hosted = host.tabs();
-		const tabs: ControlTab[] = [];
-		const windowOf: Record<string, string> = {};
-		const parents: HostSnapshot["parents"] = {};
-		for (const { window, opener, ...tab } of hosted) {
-			tabs.push(tab);
-			windowOf[tab.tabId] = window;
-			if (opener !== undefined) {
-				const tag = host.parentTag?.(tab.tabId);
-				parents[tab.tabId] = { callerTabId: opener, ...(tag === undefined ? {} : { tag }) };
-			}
-		}
+		const tabs = host.tabs();
+		const hosted = tabs.map(({ window, opener, ...tab }) => ({
+			tab,
+			window,
+			opener,
+			tag: opener === undefined ? undefined : host.parentTag?.(tab.tabId),
+			peers: [...(host.checkoutPeers?.(tab.tabId) ?? [])],
+			stopping: host.isStopping?.(tab.tabId),
+		}));
 		const devices = host.devices();
-		const checkoutPeers: HostSnapshot["checkoutPeers"] = {};
-		const stopping: string[] = [];
-		for (const tab of tabs) {
-			const peers = host.checkoutPeers?.(tab.tabId) ?? [];
-			if (peers.length > 0) checkoutPeers[tab.tabId] = [...peers];
-			if (host.isStopping?.(tab.tabId) === true) stopping.push(tab.tabId);
-		}
 		// This computer's rows, each paired host's, and a host a tab still runs on that is no longer paired.
 		const computers = new Set<string>(devices.map(device => device.id));
 		for (const tab of tabs) if (tab.device) computers.add(tab.device);
@@ -1334,14 +1310,10 @@ export class AgentControl {
 			manageEnabled: host.manageEnabled(),
 			devices,
 			closedChildren: [...(host.closedChildren?.() ?? [])],
-			tabs,
-			windowOf,
+			hosted,
 			outsideCallers: host.outsideCallers?.() ?? {},
 			outsideWindow: host.outsideWindow?.() ?? null,
-			parents,
-			checkoutPeers,
 			summaries,
-			stopping,
 			scheduleDevices: ["", ...devices.map(device => device.id)].filter(
 				device => host.hasSchedules?.(device === "" ? undefined : device) === true,
 			),

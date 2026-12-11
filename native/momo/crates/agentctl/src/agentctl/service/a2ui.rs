@@ -21,6 +21,8 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::ToolSchema;
 
+mod schema;
+
 /// Tool name exposed on the Momo MCP server and Direct API (avoids colliding with OMP's bridge `a2ui`).
 pub const A2UI_MCP_TOOL: &str = "momo_a2ui";
 pub const A2UI_BRIDGE_TOOL: &str = "a2ui";
@@ -98,6 +100,17 @@ struct CatalogIndex {
 }
 
 static CATALOG: LazyLock<CatalogIndex> = LazyLock::new(build_catalog_index);
+/// The merged v1.0 schema's `$defs`, which the per-component schema check walks (`a2ui/schema.rs`).
+static SCHEMA_DEFS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
+    let schema: Value = serde_json::from_str(SCHEMA_JSON).expect("a2ui-schema.json is valid");
+    match schema {
+        Value::Object(mut root) => match root.remove("$defs") {
+            Some(Value::Object(defs)) => defs,
+            _ => panic!("a2ui-schema.json has $defs"),
+        },
+        _ => panic!("a2ui-schema.json is an object"),
+    }
+});
 
 fn resolve_node<'a>(defs: &'a Map<String, Value>, node: &'a Value) -> &'a Value {
     let mut cur = node;
@@ -355,6 +368,7 @@ fn build_catalog_index() -> CatalogIndex {
     }]);
     let description = [
         "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures.",
+        A2UI_USE_HINT,
         r#"messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface's data model."#,
         r#"A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once."#,
         "Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
@@ -375,6 +389,10 @@ fn build_catalog_index() -> CatalogIndex {
         description,
     }
 }
+
+/// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
+/// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-core.ts`). A bot's owner-approval question stays on `momo_item`.
+pub const A2UI_USE_HINT: &str = "Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
@@ -422,6 +440,54 @@ pub fn is_a2ui_tool_name(name: &str) -> bool {
     false
 }
 
+/// MCP dispatcher tools that carry another server's call (Antigravity CLI's `call_mcp_tool`).
+const MCP_DISPATCH_TOOLS: [&str; 2] = ["call_mcp_tool", "default_api:call_mcp_tool"];
+/// The MCP server name Momo's tools are registered under.
+const MOMO_MCP_SERVER: &str = "momo";
+
+/// Resolves a direct A2UI call or an MCP dispatcher call (`call_mcp_tool` with `ServerName: "momo"`,
+/// `ToolName: "momo_a2ui"`, `Arguments`) to the A2UI arguments it carries; `None` when the call is not
+/// Momo's A2UI tool. Mirrors `a2uiToolArgs` in `a2ui-contracts.ts`: a dispatcher's `Arguments` may be a
+/// JSON string, and arguments that are missing or do not parse yet resolve to `{}` so a recognized call
+/// stays recognized while they stream.
+pub fn a2ui_tool_args(name: &str, args: Option<&Value>) -> Option<Value> {
+    if is_a2ui_tool_name(name) {
+        return Some(args.cloned().unwrap_or_else(|| json!({})));
+    }
+    if !MCP_DISPATCH_TOOLS.contains(&name) {
+        return None;
+    }
+    let args = args?.as_object()?;
+    if !args
+        .get("ToolName")
+        .and_then(Value::as_str)
+        .is_some_and(is_a2ui_tool_name)
+    {
+        return None;
+    }
+    if args
+        .get("ServerName")
+        .is_some_and(|server| server.as_str() != Some(MOMO_MCP_SERVER))
+    {
+        return None;
+    }
+    let payload = match args.get("Arguments") {
+        Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).unwrap_or(Value::Null),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    };
+    Some(if payload.is_object() {
+        payload
+    } else {
+        json!({})
+    })
+}
+
+/// Whether a tool call (name and arguments) is Momo's A2UI tool, directly or through an MCP dispatcher.
+pub fn is_a2ui_tool_call(name: &str, args: Option<&Value>) -> bool {
+    a2ui_tool_args(name, args).is_some()
+}
+
 /// Escapes HTML attribute characters matching `a2ui-contracts.ts` `escapeAttribute`.
 fn escape_attribute(value: &str) -> String {
     value
@@ -437,6 +503,20 @@ pub fn a2ui_marker_form(marker_id: &str) -> String {
         r#"<form {A2UI_MARKER_ATTRIBUTE}="{}"><p>The agent is waiting for your answer in the form above.</p><textarea name="{A2UI_ANSWER_FIELD}" maxlength="{A2UI_ANSWER_MAX_CHARS}"></textarea></form>"#,
         escape_attribute(marker_id)
     )
+}
+
+/// The marker a form request's html carries when it is an A2UI marker form (`a2uiMarkerToolCallId` in
+/// `a2ui-contracts.ts`): the tool call (or `surface:` fallback) the card waits for, unescaped; `None` for any other form.
+pub fn a2ui_marker_id(html: &str) -> Option<String> {
+    let rest = html.strip_prefix(&format!("<form {A2UI_MARKER_ATTRIBUTE}=\""))?;
+    let end = rest.find('"')?;
+    rest[end..].starts_with("\">").then(|| {
+        rest[..end]
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    })
 }
 
 /// Builds a fallback surface-based marker when an MCP call arrives before `ToolCallStarted`.
@@ -1072,6 +1152,69 @@ fn check_components(
         let mut call_path = comp_path.clone();
         check_calls(item, &mut call_path, &mut local);
     }
+    check_component_schemas(arr, prefix, surface_id, errors);
+}
+
+/// Each catalog component against its own schema (`ComponentCommon` and `catalog_component_<type>`), as the bridge
+/// does with stock's validator: the `Dynamic*` value shapes, `@checks`, function calls and inner fields such as
+/// `Chart.series[].values`, `Tabs.tabs[].child` or `ChoicePicker.options[].value`. A place the checks above already
+/// named (or one inside or around it) is not named twice.
+fn check_component_schemas(
+    components: &[Value],
+    prefix: &[String],
+    surface_id: Option<&str>,
+    errors: &mut Vec<A2uiError>,
+) {
+    let validator = schema::Validator::new(&SCHEMA_DEFS);
+    let told = |errors: &[A2uiError], at: &str| {
+        let nested = |outer: &str, inner: &str| {
+            inner == outer
+                || inner
+                    .strip_prefix(outer)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        errors
+            .iter()
+            .any(|e| nested(&e.path, at) || nested(at, &e.path))
+    };
+    for (index, item) in components.iter().enumerate() {
+        let Some(comp) = item.as_object() else {
+            continue;
+        };
+        let Some(kind) = comp.get("component").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(own) = SCHEMA_DEFS.get(&format!("catalog_component_{kind}")) else {
+            continue;
+        };
+        if !CATALOG.components.contains_key(kind) {
+            continue;
+        }
+        // Metadata extension keys are the UAX #31 check's above.
+        let mut rest = comp.clone();
+        rest.remove("@metadata");
+        let rest = Value::Object(rest);
+        let mut issues = Vec::new();
+        if let Some(common) = SCHEMA_DEFS.get("ComponentCommon") {
+            issues.extend(validator.issues(common, &rest));
+        }
+        issues.extend(validator.issues(own, &rest));
+        for issue in schema::pick_issues(issues) {
+            let mut full = prefix.to_vec();
+            full.extend(["components".to_owned(), index.to_string()]);
+            full.extend(issue.path);
+            let at = pointer(&full);
+            if told(errors, &at) {
+                continue;
+            }
+            errors.push(A2uiError {
+                code: "VALIDATION_FAILED".to_owned(),
+                surface_id: surface_id.map(str::to_owned),
+                path: at,
+                message: format!("{kind}: {}", issue.message),
+            });
+        }
+    }
 }
 
 fn check_envelope(envelope: &Value, index: usize, errors: &mut Vec<A2uiError>) {
@@ -1483,7 +1626,7 @@ pub fn check_a2ui_call(messages: Option<&Value>, prior: &[PriorCall]) -> CheckRe
                 code: "INTEGRITY_ERROR".to_owned(),
                 surface_id: None,
                 path: "/messages".to_owned(),
-                message: "Send one a2ui call per message: calls of one message can race each other. Put every surface message in that one call."
+                message: "Send one momo_a2ui call per message: calls of one message can race each other. Put every surface message in that one call."
                     .to_owned(),
             }],
             touched: Vec::new(),
@@ -1617,22 +1760,21 @@ pub fn prior_calls_from_messages(
         let Some(content) = msg.get("content").and_then(Value::as_array) else {
             continue;
         };
-        let blocks: Vec<&Map<String, Value>> = content
+        let blocks: Vec<(&Map<String, Value>, Value)> = content
             .iter()
             .filter_map(Value::as_object)
-            .filter(|b| {
-                b.get("type").and_then(Value::as_str) == Some("toolCall")
-                    && b.get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_a2ui_tool_name)
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("toolCall"))
+            .filter_map(|b| {
+                let name = b.get("name").and_then(Value::as_str)?;
+                a2ui_tool_args(name, b.get("arguments")).map(|args| (b, args))
             })
             .collect();
         let own = current_call_id.and_then(|cur| {
             blocks
                 .iter()
-                .position(|b| b.get("id").and_then(Value::as_str) == Some(cur))
+                .position(|(b, _)| b.get("id").and_then(Value::as_str) == Some(cur))
         });
-        for (position, block) in blocks.iter().enumerate() {
+        for (position, (block, args)) in blocks.iter().enumerate() {
             if let Some(own_pos) = own
                 && position >= own_pos
             {
@@ -1648,11 +1790,7 @@ pub fn prior_calls_from_messages(
             let ok = failed.get(id).copied() == Some(false);
             let same_turn = turn_start.is_none_or(|start| index > start);
             calls.push(PriorCall {
-                messages: block
-                    .get("arguments")
-                    .and_then(Value::as_object)
-                    .and_then(|args| args.get("messages"))
-                    .cloned(),
+                messages: args.get("messages").cloned(),
                 ok,
                 same_turn,
                 sibling: own.is_some(),
@@ -1666,7 +1804,7 @@ pub fn prior_calls_from_messages(
 pub fn a2ui_error_text(errors: &[A2uiError]) -> String {
     let mut lines = Vec::with_capacity(errors.len() + 1);
     lines.push(
-        "Not shown: the messages are not valid A2UI for Momo. Fix these and call a2ui again."
+        "Not shown: the messages are not valid A2UI for Momo. Fix these and call momo_a2ui again."
             .to_owned(),
     );
     for err in errors {
@@ -1802,6 +1940,179 @@ mod tests {
         assert!(!schema.description.contains("Video("));
         assert!(!schema.description.contains("AudioPlayer("));
         assert_eq!(schema.input_schema["required"], json!(["messages"]));
+        assert!(schema.description.contains(A2UI_USE_HINT));
+        assert!(A2UI_USE_HINT.contains("momo_item"));
+    }
+
+    /// The Rust validator agrees with every one of A2UI's own v1.0 test cases, as the bridge's does on stock's
+    /// validator (`bridge-a2ui-stock.test.ts`): Momo's catalog stands in for the basic one the cases name.
+    #[test]
+    fn agrees_with_the_a2ui_v1_spec_cases() {
+        const CASES: &str =
+            include_str!("../../../../../../../src/main/fixtures/a2ui-spec-cases.json");
+        const BASIC: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+        let cases: Value = serde_json::from_str(&CASES.replace(BASIC, A2UI_CATALOG_ID)).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 106);
+        let mut disagree = Vec::new();
+        for case in cases {
+            let messages = match &case["data"] {
+                Value::Array(list) => Value::Array(list.clone()),
+                one => json!([one]),
+            };
+            let errors = check_a2ui_messages(Some(&messages));
+            if errors.is_empty() != case["valid"].as_bool().unwrap() {
+                disagree.push(format!(
+                    "{}: {} {:?}",
+                    case["file"], case["description"], errors
+                ));
+            }
+        }
+        assert!(disagree.is_empty(), "{disagree:#?}");
+    }
+
+    /// #391 (P1-9): what the bridge's schema check refuses, the core's refuses too: wrong `Dynamic*` shapes, `@checks`
+    /// without a condition, and the inner fields of `Chart.series`, `Tabs.tabs` and `ChoicePicker.options`.
+    #[test]
+    fn refuses_what_the_component_schema_does_not_allow() {
+        let surface = |components: Value| json!([{ "version": "1.0", "createSurface": { "surfaceId": "s", "components": components } }]);
+        let first = |components: Value| {
+            let errors = check_a2ui_call(Some(&surface(components)), &[]).errors;
+            assert!(!errors.is_empty(), "expected a refusal");
+            errors[0].clone()
+        };
+        let chart = first(json!([{
+            "id": "root", "component": "Chart", "labels": ["a"], "description": "d",
+            "series": [{ "label": "x" }]
+        }]));
+        assert_eq!(
+            chart.path,
+            "/messages/0/createSurface/components/0/series/0/values"
+        );
+        assert!(chart.message.contains(r#""values""#), "{}", chart.message);
+        let tabs = first(json!([
+            { "id": "root", "component": "Tabs", "tabs": [{ "title": "One" }] }
+        ]));
+        assert_eq!(
+            tabs.path,
+            "/messages/0/createSurface/components/0/tabs/0/child"
+        );
+        let options = first(json!([{
+            "id": "root", "component": "ChoicePicker", "options": [{ "label": "EU" }],
+            "value": { "@path": "/region" }
+        }]));
+        assert_eq!(
+            options.path,
+            "/messages/0/createSurface/components/0/options/0/value"
+        );
+        let dynamic = first(json!([{ "id": "root", "component": "Text", "text": 5 }]));
+        assert_eq!(dynamic.path, "/messages/0/createSurface/components/0/text");
+        assert!(dynamic.message.contains("@path"), "{}", dynamic.message);
+        let binding = first(json!([{ "id": "root", "component": "Text", "text": { "@path": 5 } }]));
+        assert!(
+            binding
+                .path
+                .starts_with("/messages/0/createSurface/components/0/text"),
+            "{}",
+            binding.path
+        );
+        let checks = first(json!([{
+            "id": "root", "component": "TextField", "label": "Mail", "value": "",
+            "@checks": [{ "message": "m" }]
+        }]));
+        assert_eq!(
+            checks.path,
+            "/messages/0/createSurface/components/0/@checks/0/condition"
+        );
+        let series = first(json!([{
+            "id": "root", "component": "Chart", "labels": ["a"], "description": "d",
+            "series": [{ "label": "x", "values": ["one"] }]
+        }]));
+        assert!(
+            series
+                .path
+                .starts_with("/messages/0/createSurface/components/0/series/0/values"),
+            "{}",
+            series.path
+        );
+        // The tool description's own example stays valid.
+        let example: Value = serde_json::from_str(
+            CATALOG
+                .description
+                .split("\nExample: ")
+                .nth(1)
+                .expect("the description has an example"),
+        )
+        .unwrap();
+        let result = check_a2ui_call(Some(&example), &[]);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+    }
+
+    /// #391 (P0-3): Antigravity CLI calls `momo_a2ui` through its MCP dispatcher; the unwrapped arguments count as the
+    /// call's own, so its same-turn updates, surface-id reuse and one-call-per-message checks hold as for a direct call.
+    #[test]
+    fn unwraps_antigravity_mcp_dispatcher_calls() {
+        let payload = json!({ "messages": display_messages("ag") });
+        for name in ["call_mcp_tool", "default_api:call_mcp_tool"] {
+            let wrapped =
+                json!({ "ServerName": "momo", "ToolName": "momo_a2ui", "Arguments": payload });
+            assert_eq!(a2ui_tool_args(name, Some(&wrapped)), Some(payload.clone()));
+            let text = json!({ "ServerName": "momo", "ToolName": "momo_a2ui", "Arguments": payload.to_string() });
+            assert_eq!(a2ui_tool_args(name, Some(&text)), Some(payload.clone()));
+            let streaming = json!({ "ToolName": "momo_a2ui", "Arguments": "{\"messa" });
+            assert_eq!(a2ui_tool_args(name, Some(&streaming)), Some(json!({})));
+            let other_server =
+                json!({ "ServerName": "other", "ToolName": "momo_a2ui", "Arguments": payload });
+            assert_eq!(a2ui_tool_args(name, Some(&other_server)), None);
+            let other_tool =
+                json!({ "ServerName": "momo", "ToolName": "momo_notify", "Arguments": {} });
+            assert_eq!(a2ui_tool_args(name, Some(&other_tool)), None);
+        }
+        assert_eq!(
+            a2ui_tool_args("momo_a2ui", Some(&payload)),
+            Some(payload.clone())
+        );
+        assert_eq!(a2ui_tool_args("call_other_tool", Some(&payload)), None);
+
+        let dispatch = |id: &str, messages: Value| {
+            json!({ "type": "toolCall", "id": id, "name": "default_api:call_mcp_tool", "arguments": {
+                "ServerName": "momo", "ToolName": "momo_a2ui", "Arguments": json!({ "messages": messages }).to_string()
+            }})
+        };
+        let update = json!([{ "version": "1.0", "updateDataModel": { "surfaceId": "ag", "path": "/x", "value": 1 } }]);
+        let transcript = vec![
+            json!({ "role": "user", "content": "show it" }),
+            json!({ "role": "assistant", "content": [dispatch("c1", display_messages("ag"))] }),
+            json!({ "role": "toolResult", "toolCallId": "c1", "isError": false }),
+            json!({ "role": "assistant", "content": [dispatch("c2", update.clone())] }),
+        ];
+        let prior = prior_calls_from_messages(&transcript, Some("c2"));
+        assert_eq!(prior.len(), 1);
+        assert!(prior[0].ok && prior[0].same_turn && !prior[0].sibling);
+        assert!(check_a2ui_call(Some(&update), &prior).errors.is_empty());
+        assert!(
+            check_a2ui_call(Some(&display_messages("ag")), &prior).errors[0]
+                .message
+                .contains("already exists")
+        );
+        // Two dispatcher calls in one message race each other.
+        let siblings = vec![
+            json!({ "role": "user", "content": "show it" }),
+            json!({ "role": "assistant", "content": [dispatch("c1", display_messages("a")), dispatch("c2", display_messages("b"))] }),
+        ];
+        let prior = prior_calls_from_messages(&siblings, Some("c2"));
+        let errors = check_a2ui_call(Some(&display_messages("b")), &prior).errors;
+        assert!(errors[0].message.contains("one momo_a2ui call per message"));
+    }
+
+    #[test]
+    fn reads_the_marker_of_an_a2ui_form_only() {
+        assert_eq!(
+            a2ui_marker_id(&a2ui_marker_form(r#"toolu_"1"&<x>"#)).as_deref(),
+            Some(r#"toolu_"1"&<x>"#)
+        );
+        assert_eq!(a2ui_marker_id("<form><input name=\"a\"></form>"), None);
+        assert!(a2ui_error_text(&[]).contains("call momo_a2ui again"));
     }
 
     #[test]

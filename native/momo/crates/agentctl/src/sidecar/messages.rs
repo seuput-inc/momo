@@ -11,6 +11,8 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::Value;
 
+use crate::json::truthy;
+
 /// Hard upper bound on `message_end` entries retained per active turn in `Lane.run_messages`.
 pub const RUN_MESSAGES_MAX_COUNT: usize = 256;
 /// Hard upper bound on retained `message_end` raw payload bytes per active turn (8 MiB).
@@ -102,17 +104,6 @@ impl RunMessageBuffer {
     #[cfg(test)]
     pub fn dropped_count(&self) -> u64 {
         self.dropped_count
-    }
-}
-
-/// JavaScript's truthiness of a parsed JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
     }
 }
 

@@ -10,6 +10,7 @@
 //! `log stream` ignores its parent's death, so it runs under a small shell that ends it when its stdin closes: the app
 //! quitting or crashing ends the watch. A watch that ends by itself is started again once.
 
+use crate::relock::Relock;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
@@ -104,9 +105,7 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 
 fn state() -> MutexGuard<'static, State> {
-    STATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STATE.relock()
 }
 
 pub fn handle(call: Call) {

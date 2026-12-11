@@ -1,7 +1,7 @@
 /**
  * Settings › Updates & about › CLI tools: one row per provider CLI with its version, whose copy runs and what it is
  * doing; Install when missing, Update now when a newer version waits, else Check; the switch writes
- * `toolsAutoUpdate`; a push from the core redraws this computer's rows; every paired computer gets its own group, read
+ * `toolsAutoUpdate`; a push from the core redraws this computer's rows; only the selected computer is read
  * and driven with its device id, and one that is not connected shows only that; the sign-in line shows only while its
  * CLI installs.
  */
@@ -10,14 +10,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CliToolKind, CliToolStatus, CliToolsState } from "../../../shared/cli-tools";
-import type { HostView, IpcHostOmpUpdate } from "../../../shared/ipc-types";
+import type { IpcHostOmpUpdate } from "../../../shared/ipc-types";
 import type { OmpUpdateState } from "../../../shared/omp-update";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useCliToolsStore } from "../../stores/cli-tools";
 import { useOmpUpdateStore } from "../../stores/omp-update";
-import { useRemoteStore } from "../../stores/remote";
 import { CliInstallInline } from "./accounts/CliToolsBlock";
-import { CliToolsSection } from "./CliToolsSection";
+import { CliToolsSection, REMOTE_CLI_TOOLS_POLL_MS } from "./CliToolsSection";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -60,7 +59,11 @@ const getState = vi.fn(async (device?: string) => of(device));
 const install = vi.fn(async (_cli: CliToolKind, device?: string) => of(device));
 const check = vi.fn(async (_cli?: CliToolKind | null, device?: string) => of(device));
 const update = vi.fn(async (_cli: CliToolKind, device?: string) => of(device));
-const prefsSet = vi.fn(async (_key: string, _value: unknown) => {});
+const prefsSet = vi.fn(async (_key: string, value: boolean, device?: string) => {
+	if (device) remote.set(device, { ...of(device), autoUpdate: value });
+});
+const studio = { deviceId: "studio", name: "Studio", online: true };
+const laptop = { deviceId: "laptop", name: "Laptop", online: false };
 
 function ompState(patch: Partial<OmpUpdateState> = {}): OmpUpdateState {
 	return {
@@ -86,6 +89,7 @@ const hostOmpListeners = new Set<(update: IpcHostOmpUpdate) => void>();
 const pushHostOmp = (update: IpcHostOmpUpdate) => {
 	for (const listener of hostOmpListeners) listener(update);
 };
+const ompGet = vi.fn(async () => localOmp);
 const ompNow = vi.fn(async () => {});
 const hostOmpGet = vi.fn(async (device: string) => {
 	const state = remoteOmp.get(device);
@@ -99,8 +103,9 @@ const hostOmpNow = vi.fn(async (device: string) => ({
 
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
+		accounts: { probeHost: async () => ({ ompInstalled: false, clis: [] }) },
 		ompUpdate: {
-			getState: async () => localOmp,
+			getState: ompGet,
 			now: ompNow,
 			onState: (listener: (state: OmpUpdateState) => void) => {
 				pushOmp = listener;
@@ -147,9 +152,17 @@ const byId = (id: string, scope = "local") =>
 	document.body.querySelector(`[data-cli-tools-device='${scope}'] [data-testid='${id}']`) as HTMLElement | null;
 const inline = (cli: CliToolKind) =>
 	document.body.querySelector(`[data-testid='cli-install-inline-${cli}']`) as HTMLElement | null;
-function hosts(list: HostView[]): void {
-	useRemoteStore.setState({ state: { hosts: list } as never });
+async function show(host?: typeof studio): Promise<void> {
+	await act(async () =>
+		root?.render(
+			<I18nProvider>
+				<CliToolsSection host={host} />
+			</I18nProvider>,
+		),
+	);
 }
+const shownDevices = () =>
+	Array.from(document.querySelectorAll("[data-cli-tools-device]"), el => el.getAttribute("data-cli-tools-device"));
 const statusOf = (cli: CliToolKind) => byId(`cli-tools-status-${cli}`)?.textContent;
 
 afterEach(async () => {
@@ -160,8 +173,8 @@ afterEach(async () => {
 	useOmpUpdateStore.getState().reset();
 	localOmp = ompState();
 	remoteOmp.clear();
-	for (const fn of [ompNow, hostOmpGet, hostOmpNow]) fn.mockClear();
-	useRemoteStore.setState({ state: null } as never);
+	for (const fn of [ompGet, ompNow, hostOmpGet, hostOmpNow]) fn.mockClear();
+	vi.useRealTimers();
 	remote.clear();
 	for (const fn of [getState, install, check, update, prefsSet]) fn.mockClear();
 });
@@ -202,7 +215,10 @@ describe("CliToolsSection", () => {
 		expect(update).toHaveBeenCalledWith("antigravity");
 		await act(async () => byId("cli-tools-check-claude_code")?.click());
 		expect(check).toHaveBeenCalledWith("claude_code");
+		localOmp = ompState({ installed: "19.5.0", latest: "19.5.0" });
 		await act(async () => byId("cli-tools-check-all")?.click());
+		expect(byId("cli-tools-version-omp")?.textContent).toBe("v19.5.0");
+		expect(ompNow).not.toHaveBeenCalled();
 		expect(check).toHaveBeenLastCalledWith(undefined);
 	});
 
@@ -254,29 +270,34 @@ describe("CliToolsSection", () => {
 		expect(toggle().getAttribute("aria-checked")).toBe("false");
 	});
 
-	it("lists every paired computer: one that is connected with its own CLIs and actions, one that is not as offline", async () => {
+	it("switches the one list, preference and actions between this computer, a paired computer and an offline computer", async () => {
 		snapshot = { autoUpdate: true, tools: [tool("claude_code")] };
 		remote.set("studio", {
-			autoUpdate: true,
+			autoUpdate: false,
 			tools: [
 				tool("claude_code", { version: "2.0.0" }),
 				tool("codex", { phase: "missing", installed: false, version: null, source: null }),
 				tool("antigravity", { phase: "update_available", latest: "1.3.0" }),
 			],
 		});
-		hosts([
-			{ deviceId: "studio", name: "Studio", state: "online" },
-			{ deviceId: "laptop", name: "Laptop", state: "offline" },
-		]);
 		await mount(<CliToolsSection />);
-		expect(getState).toHaveBeenCalledWith("studio");
-		expect(getState).not.toHaveBeenCalledWith("laptop");
+		expect(shownDevices()).toEqual(["local"]);
+		expect(getState).not.toHaveBeenCalledWith("studio");
 		expect(byId("cli-tools-version-claude_code")?.textContent).toBe("v1.0.0");
+		await show(studio);
+		expect(shownDevices()).toEqual(["studio"]);
+		expect(getState).toHaveBeenCalledWith("studio");
+		expect(document.querySelector("[data-cli-tools-device] h3")?.textContent).toBe(translate("cliTools.title"));
 		expect(byId("cli-tools-version-claude_code", "studio")?.textContent).toBe("v2.0.0");
 		expect(byId("cli-tools-status-antigravity", "studio")?.textContent).toBe(
 			translate("cliTools.phase.update_available", { latest: "1.3.0" }),
 		);
-		// The switch is this computer's alone.
+		expect(byId("cli-tools-source-claude_code", "studio")?.textContent).toBe(translate("cliTools.source.managed"));
+		const toggle = () => document.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
+		expect(toggle().getAttribute("aria-checked")).toBe("false");
+		await act(async () => toggle().click());
+		expect(prefsSet).toHaveBeenLastCalledWith("toolsAutoUpdate", true, "studio");
+		expect(toggle().getAttribute("aria-checked")).toBe("true");
 		expect(document.body.querySelectorAll("[id^='setting-gui-toolsAutoUpdate']").length).toBe(1);
 
 		await act(async () => byId("cli-tools-install-codex", "studio")?.click());
@@ -285,11 +306,40 @@ describe("CliToolsSection", () => {
 		expect(update).toHaveBeenLastCalledWith("antigravity", "studio");
 		await act(async () => byId("cli-tools-check-all-studio", "studio")?.click());
 		expect(check).toHaveBeenLastCalledWith(null, "studio");
+		expect(hostOmpGet).toHaveBeenCalledTimes(2);
+		expect(hostOmpNow).not.toHaveBeenCalled();
 
+		await show(laptop);
+		expect(shownDevices()).toEqual(["laptop"]);
+		expect(getState).not.toHaveBeenCalledWith("laptop");
 		const offline = document.body.querySelector("[data-cli-tools-device='laptop']");
-		expect(offline?.textContent).toContain("Laptop");
+		expect(offline?.textContent).not.toContain("Laptop");
 		expect(offline?.textContent).toContain(translate("remote.state.offline"));
 		expect(offline?.querySelector("button")).toBeNull();
+		await show();
+		expect(shownDevices()).toEqual(["local"]);
+		expect(byId("cli-tools-version-claude_code")?.textContent).toBe("v1.0.0");
+	});
+
+	it("follows initial discovery on a paired host through an in-use update to its installed version", async () => {
+		snapshot = { autoUpdate: true, tools: [] };
+		remote.set("studio", {
+			autoUpdate: true,
+			tools: [tool("codex", { phase: "idle", installed: false, source: null, version: null })],
+		});
+		await mount(<CliToolsSection />);
+		vi.useFakeTimers();
+		await show(studio);
+		expect(byId("cli-tools-install-codex", "studio")).toBeNull();
+		remote.set("studio", {
+			autoUpdate: true,
+			tools: [tool("codex", { phase: "deferred_in_use", activeSessions: 1 })],
+		});
+		await act(() => vi.advanceTimersByTimeAsync(REMOTE_CLI_TOOLS_POLL_MS));
+		expect(byId("cli-tools-update-codex", "studio")?.hasAttribute("disabled")).toBe(true);
+		remote.set("studio", { autoUpdate: true, tools: [tool("codex", { version: "1.2.0" })] });
+		await act(() => vi.advanceTimersByTimeAsync(REMOTE_CLI_TOOLS_POLL_MS));
+		expect(byId("cli-tools-version-codex", "studio")?.textContent).toBe("v1.2.0");
 	});
 
 	it("a paired computer that cannot answer shows why and a retry", async () => {
@@ -298,8 +348,7 @@ describe("CliToolsSection", () => {
 			if (device === "old") throw new Error("Unknown method host.cliTools.get");
 			return snapshot;
 		});
-		hosts([{ deviceId: "old", name: "Old", state: "online" }]);
-		await mount(<CliToolsSection />);
+		await mount(<CliToolsSection host={{ deviceId: "old", name: "Old", online: true }} />);
 		const group = document.body.querySelector("[data-cli-tools-device='old']");
 		expect(group?.querySelector("[role='alert']")?.textContent).toBe(translate("cliTools.readFailed"));
 		getState.mockImplementation(async (device?: string) => of(device));
@@ -381,12 +430,7 @@ describe("CliToolsSection omp", () => {
 			"studio",
 			ompState({ installed: "19.2.0", latest: "19.4.1", held: { version: "19.4.1", reason: "untested" } }),
 		);
-		hosts([
-			{ deviceId: "studio", name: "Studio", state: "online" },
-			{ deviceId: "old", name: "Old", state: "online" },
-			{ deviceId: "laptop", name: "Laptop", state: "offline" },
-		]);
-		await mount(<CliToolsSection />);
+		await mount(<CliToolsSection host={studio} />);
 		expect(hostOmpGet).toHaveBeenCalledWith("studio");
 		expect(hostOmpGet).not.toHaveBeenCalledWith("laptop");
 		expect(ompRow("studio")?.id).toBe("setting-cli-tools-omp-studio");
@@ -402,6 +446,9 @@ describe("CliToolsSection omp", () => {
 		expect(hostOmpNow).toHaveBeenCalledWith("studio");
 		expect(ompNow).not.toHaveBeenCalled();
 		expect(byId("cli-tools-status-omp", "studio")?.textContent).toBe(translate("cliTools.phase.checking"));
+		const toggle = () => document.querySelector("#setting-gui-toolsAutoUpdate [role='switch']");
+		await act(async () => pushHostOmp({ device: "studio", state: ompState({ enabled: false }) }));
+		expect(toggle()?.getAttribute("aria-checked")).toBe("false");
 		// Another computer's push never moves this line; its own does.
 		await act(async () => pushHostOmp({ device: "old", state: ompState({ installed: "1.0.0" }) }));
 		expect(byId("cli-tools-version-omp", "studio")?.textContent).toBe("v19.2.0");

@@ -40,13 +40,15 @@ pub trait ToolHost: Send + Sync {
     ) -> Boxed<'a, ToolAnswer>;
     /// The GUI tools main runs (`AgentControl::gui_tools`).
     fn gui_tools(&self) -> &[ToolSchema];
-    /// Runs GUI tool `tool` with `args` for tab `tab` holding `session` (`AgentControl::gui_tool`).
+    /// Runs GUI tool `tool` with `args` for tab `tab` holding `session`; `call_id` is the backend's own id of the call
+    /// (`AgentControl::gui_tool_call`).
     fn gui_tool<'a>(
         &'a self,
         tab: &'a str,
         session: &'a str,
         tool: &'a str,
         args: Value,
+        call_id: Option<&'a str>,
     ) -> Boxed<'a, ToolAnswer>;
 }
 

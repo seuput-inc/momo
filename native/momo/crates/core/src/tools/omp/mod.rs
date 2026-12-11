@@ -17,7 +17,6 @@
 //! answer); a click before the pass chose its version makes the pass the person's (`asked`). The step is bound like
 //! every other (30 min): a stopped pass is a failed one, and the helpers it released come back.
 
-#[allow(dead_code)]
 mod hold;
 mod takeover;
 #[cfg(test)]
@@ -76,12 +75,6 @@ fn untested_reason(latest: &str, tested: &str) -> &'static str {
 pub trait Deps {
     /// `SetupService.latestOmp`.
     fn latest(&self, tools: &Rc<Tools>) -> LocalFuture<Result<String, String>>;
-    /// `SetupService.newestOmpIn`.
-    fn newest_within(
-        &self,
-        tools: &Rc<Tools>,
-        major: u64,
-    ) -> LocalFuture<Result<Option<String>, String>>;
     /// `SetupService.updateOmp`, inline in the pass's step.
     fn update(
         &self,
@@ -109,15 +102,6 @@ impl Deps for Real {
         Box::pin(async move { super::setup::latest_omp(&tools).await })
     }
 
-    fn newest_within(
-        &self,
-        tools: &Rc<Tools>,
-        major: u64,
-    ) -> LocalFuture<Result<Option<String>, String>> {
-        let tools = Rc::clone(tools);
-        Box::pin(async move { super::setup::newest_omp_in(&tools, major).await })
-    }
-
     fn update(
         &self,
         tools: &Rc<Tools>,
@@ -133,10 +117,7 @@ impl Deps for Real {
     }
 
     fn installed(&self, tools: &Tools) -> Option<String> {
-        let presence = omp_presence(tools)?;
-        (presence["kind"] == "present")
-            .then(|| presence["version"].as_str().map(str::to_owned))
-            .flatten()
+        super::setup::installed_omp(tools)
     }
 
     fn run_omp(
@@ -147,15 +128,6 @@ impl Deps for Real {
         let tools = Rc::clone(tools);
         Box::pin(async move { super::setup::run_omp(&tools, &args, takeover::RUN_TIMEOUT).await })
     }
-}
-
-/// Setup's `presence` of omp; none before detection.
-fn omp_presence(tools: &Tools) -> Option<Value> {
-    let setup = tools.setup.borrow();
-    let item = setup.items.iter().find(|item| item.id == "omp")?;
-    item.presence
-        .as_ref()
-        .and_then(|presence| serde_json::to_value(presence).ok())
 }
 
 pub struct Part {
@@ -297,16 +269,16 @@ fn tell_hold(tools: &Tools, state: &Value) {
             "version": notice.version,
             "reason": notice.reason,
             "since": state["held"]["since"],
-            "hours": hold::number(notice.hours),
+            "hours": crate::json::js_number(notice.hours),
             "installed": state["installed"],
-            "count": told.as_ref().map_or(Value::Null, |told| hold::number(told.count)),
+            "count": told.as_ref().map_or(Value::Null, |told| crate::json::js_number(told.count)),
         }),
     );
     let params = json!({
         "version": notice.version,
         "reason": notice.reason,
-        "hours": hold::number(notice.hours),
-        "days": hold::number(notice.days),
+        "hours": crate::json::js_number(notice.hours),
+        "days": crate::json::js_number(notice.days),
         "installed": state["installed"].as_str().unwrap_or(""),
     });
     let ask = tools.ask("notify", json!({"kind": "ompHold", "params": params}));
@@ -599,7 +571,7 @@ pub fn started(tools: &Rc<Tools>) {
 /// missing or broken is setup's to put back; a usable one gets the timer's pass early: in a launch that schedules,
 /// under the pref, only to an omp such a pass may install.
 fn repair(tools: &Rc<Tools>) -> Outcome {
-    if omp_presence(tools).is_some_and(|presence| presence["kind"] != "present") {
+    if super::setup::presence(tools, "omp").is_some_and(|presence| !presence.is_present()) {
         let item: &RawValue = serde_json::from_str(r#"{"item":"omp"}"#).expect("a JSON object");
         return super::setup::call(tools, "retry", item)
             .unwrap_or_else(|| Outcome::fault("no_method", "setup.retry"));

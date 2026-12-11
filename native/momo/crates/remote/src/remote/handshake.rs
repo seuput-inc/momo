@@ -14,6 +14,7 @@ use super::crypto::{self, KeyPair};
 use super::identity::Identity;
 use super::link::{Conn, ReceiveError};
 use crate::control::js::string_of_value;
+use crate::utf16_len;
 
 pub const HANDSHAKE_VERSION: u64 = 2;
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -49,10 +50,6 @@ impl From<ReceiveError> for Failure {
     fn from(error: ReceiveError) -> Failure {
         Failure::unreachable(error.message())
     }
-}
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 /// A string field of at most `max` UTF-16 units (and at least `min`).

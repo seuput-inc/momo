@@ -7,6 +7,7 @@
 //! shell cancels. On macOS the webview's view moves into a non-activating panel (`popup_panel.rs`), and the Tauri
 //! window that made it is never shown.
 
+use crate::relock::Relock;
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
@@ -173,9 +174,7 @@ pub(crate) fn notify_test() -> &'static str {
 static OPENS: Mutex<Vec<(u64, &'static str)>> = Mutex::new(Vec::new());
 
 fn opens() -> MutexGuard<'static, Vec<(u64, &'static str)>> {
-    OPENS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    OPENS.relock()
 }
 
 /// `show_native` whose click opens `url` in the system (a System Settings pane, …), as Node's `notice.on("click",
@@ -372,7 +371,8 @@ fn admit(spec: &ToastSpec) {
         #[cfg(windows)]
         crate::sys::toast::play_default_sound();
         #[cfg(target_os = "macos")]
-        crate::sys_mac::popup_panel::alert_sound();
+        // The person's alert sound, as a banner with sound plays one.
+        crate::sys_mac::shellops::beep();
     }
     render();
     if !hidden {

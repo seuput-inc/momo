@@ -37,7 +37,7 @@ use super::{engines, file};
 use crate::prefs;
 use crate::server::{Answer, Call, Events, Fault, Registry, Reply, at_once};
 
-const DETECT_PREF: &str = "localEngineDetect";
+pub(super) const DETECT_PREF: &str = "localEngineDetect";
 const LEDGER_PREF: &str = "localEngines";
 
 pub(super) fn register(registry: &mut Registry) {
@@ -100,17 +100,31 @@ fn open(call: Call) -> Answer {
     })
 }
 
+/// Commit the preference and enqueue the corresponding detector change in the same order across windows.
+pub(super) fn store_switch(
+    file: &str,
+    enabled: bool,
+) -> Result<Option<oneshot::Receiver<()>>, Fault> {
+    let open = OPEN.relock();
+    prefs::update(file, DETECT_PREF, |_| Some(enabled.into()))?;
+    Ok(open.as_ref().map(|(_, handle)| handle.follow(enabled)))
+}
+
+fn follow(enabled: bool) -> Option<oneshot::Receiver<()>> {
+    OPEN.relock()
+        .as_ref()
+        .map(|(_, handle)| handle.follow(enabled))
+}
+
 fn set(call: Call) -> Answer {
     #[derive(Deserialize)]
     struct Params {
         enabled: bool,
     }
     let asked = call.params::<Params>().and_then(|Params { enabled }| {
-        let open = OPEN.relock();
-        let (_, handle) = open
-            .as_ref()
-            .ok_or_else(|| Fault::new("no_detector", "The local engine detector is not open"))?;
-        Ok((enabled, handle.follow(enabled)))
+        follow(enabled)
+            .map(|done| (enabled, done))
+            .ok_or_else(|| Fault::new("no_detector", "The local engine detector is not open"))
     });
     match asked {
         Err(fault) => at_once(Err(fault)),

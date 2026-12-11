@@ -20,6 +20,7 @@ pub mod blobs;
 mod folder;
 mod ports;
 mod relay;
+pub use relay::send_frame as send_relay_frame;
 pub mod signin;
 pub mod transcripts;
 

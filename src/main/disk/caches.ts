@@ -1,20 +1,22 @@
-/** Main supplies the session PATH and tool lookup. The disk core owns cache locations, bounds and clears. */
+/**
+ * The disk core owns cache locations, bounds and clears. In the app it also reads Bun's folders from its spawn
+ * environment and finds bun and npm along that PATH (`disk/cache_policy.rs`, `spawnEnv`): main reads no PATH for them.
+ * A test names its stand-in tools and environment instead.
+ */
 import * as os from "node:os";
 import * as path from "node:path";
 import type { DiskCareActionKind, DiskPartId } from "../../shared/disk-care";
 import { coreHeld } from "../local/git/exec";
 import { bunInstallDir } from "../setup/paths";
-import { executableName, findOnPath, launcherNames } from "../spawn";
-import { shellSpawnEnv } from "../spawn-env";
 
 const TOOL_MS = 130_000;
 
 /** How disk care reaches the tools whose caches it bounds. */
 export interface CacheTools {
-	/** The environment sessions' tools run with: the app's, plus what the login shell exports. */
-	env(): Promise<NodeJS.ProcessEnv>;
-	/** The tool's executable on that environment's PATH, or null. */
-	find(name: "bun" | "npm"): Promise<string | null>;
+	/** The environment the tools run with; absent: the core's spawn environment, where it also finds them. */
+	env?(): Promise<NodeJS.ProcessEnv>;
+	/** The tool's executable on that environment's PATH, or null (with `env`). */
+	find?(name: "bun" | "npm"): Promise<string | null>;
 	/** `ps -axo command=`, unavailable on Windows. */
 	ps: string | null;
 }
@@ -35,14 +37,16 @@ interface Tool {
 }
 
 async function tool(name: "bun" | "npm", tools: CacheTools): Promise<Tool | null> {
-	const bin = await tools.find(name);
-	return bin ? { bin, cwd: os.homedir(), env: await tools.env() } : null;
+	const bin = (await tools.find?.(name)) ?? null;
+	return bin && tools.env ? { bin, cwd: os.homedir(), env: await tools.env() } : null;
 }
 
 export async function locateCaches(
 	tools: CacheTools,
 	platform: NodeJS.Platform = process.platform,
 ): Promise<LocatedCache[]> {
+	if (!tools.env)
+		return coreHeld<LocatedCache[]>("disk.locateCaches", { cwd: process.cwd(), spawnEnv: true }, TOOL_MS);
 	const env = await tools.env().catch(() => null);
 	const home = os.homedir();
 	const named = env?.BUN_RUNTIME_TRANSPILER_CACHE_PATH;
@@ -80,25 +84,13 @@ export async function clearCache({ cache, dir }: LocatedCache, tools: CacheTools
 		{
 			part: cache.part,
 			dir,
-			bun: cache.part === "bunCache" ? await tool("bun", tools) : null,
+			...(tools.env ? { bun: cache.part === "bunCache" ? await tool("bun", tools) : null } : { spawnEnv: true }),
 		},
 		30 * 60_000,
 	);
 }
 
-/** The tools as this computer has them. */
+/** The tools as this computer has them: the core finds them along its spawn PATH. */
 export function systemCacheTools(platform: NodeJS.Platform = process.platform): CacheTools {
-	const env = async (): Promise<NodeJS.ProcessEnv> => ({ ...process.env, ...(await shellSpawnEnv()) });
-	return {
-		env,
-		find: async name => {
-			const spawnEnv = await env();
-			const extra =
-				name === "bun"
-					? [path.join(bunInstallDir(spawnEnv, os.homedir()), "bin", executableName("bun", platform))]
-					: [];
-			return findOnPath(launcherNames(name, platform), spawnEnv.PATH ?? "", platform, extra);
-		},
-		ps: platform === "win32" ? null : "ps",
-	};
+	return { ps: platform === "win32" ? null : "ps" };
 }

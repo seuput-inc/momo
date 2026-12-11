@@ -1,11 +1,11 @@
 //! Direct core IPC handlers for sessions and window-open channels
-//! (17 channels, H(c), routed `tauri-shell -> momo-core`).
+//! (15 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry};
 
 static PORT: IpcPort = IpcPort::new(
     "sessions_unavailable",
@@ -28,16 +28,31 @@ pub fn ipc_sessions_artwork(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("artwork", ctx, args)
 }
 
+fn device(payload: &Value) -> Option<&str> {
+    payload["device"].as_str().filter(|id| !id.is_empty())
+}
+
+/// A saved stock file or a native conversation id, the same admission for each mutation.
+fn session_path(args: &[Value]) -> Result<&str, Fault> {
+    args.first()
+        .and_then(|p| p["sessionPath"].as_str())
+        .filter(|path| path.ends_with(".jsonl") || crate::schedules::rules::native_session_id(path))
+        .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))
+}
+
+fn mutate(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        session_path(&args)?;
+        PORT.ask_void(method, ctx, args).await
+    })
+}
+
 pub fn ipc_sessions_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("delete", ctx, args)
+    mutate("delete", ctx, args)
 }
 
 pub fn ipc_sessions_hand_off(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("handOff", ctx, args)
-}
-
-pub fn ipc_sessions_held(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("held", ctx, args)
 }
 
 pub fn ipc_sessions_links(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -49,23 +64,46 @@ pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("messages", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        let path = payload["sessionPath"]
+            .as_str()
+            .ok_or_else(|| Fault::new("port_error", "A session path is required."))?;
+        if let Some(device) = device(payload) {
+            let params = serde_json::json!({"sessionPath": path});
+            return Ok(Some(
+                crate::remote::devices::host_call::request(
+                    device,
+                    "sessions.messages",
+                    params,
+                    None,
+                )
+                .await?,
+            ));
+        }
+        PORT.ask_value("messages", ctx, args).await
+    })
 }
 
 pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("move", ctx, args)
+    Box::pin(async move {
+        session_path(&args)?;
+        let payload = &args[0];
+        if !payload["cwd"].as_str().is_some_and(|cwd| {
+            device(payload).is_some() || momo_base::fs::path::is_absolute(cfg!(windows), cwd)
+        }) {
+            return Err(Fault::new("not_absolute_path", "Not an absolute path"));
+        }
+        PORT.ask_value("move", ctx, args).await
+    })
 }
 
 pub fn ipc_sessions_pull_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("pullRequest", ctx, args)
 }
 
-pub fn ipc_sessions_remote_opened(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("remoteOpened", ctx, args)
-}
-
 pub fn ipc_sessions_rename(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("rename", ctx, args)
+    mutate("rename", ctx, args)
 }
 
 pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -73,7 +111,20 @@ pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_stop(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("stop", ctx, args)
+    Box::pin(async move {
+        let path = session_path(&args)?;
+        if let Some(device) = device(&args[0]) {
+            crate::remote::devices::host_call::request(
+                device,
+                "sessions.stop",
+                serde_json::json!({"sessionPath": path}),
+                Some(90_000),
+            )
+            .await?;
+            return Ok(None);
+        }
+        PORT.ask_void("stop", ctx, args).await
+    })
 }
 
 pub fn ipc_sessions_summaries(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -107,6 +158,38 @@ mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_mutations_and_routes_peer_messages_without_main() {
+        for route in [
+            ipc_sessions_stop,
+            ipc_sessions_delete,
+            ipc_sessions_rename,
+            ipc_sessions_move,
+        ] {
+            for path in [json!(null), json!("../other"), json!("momo-wsl:opaque")] {
+                let fault = route(ctx(), vec![json!({"sessionPath": path})])
+                    .await
+                    .unwrap_err();
+                assert_eq!(fault.code, "invalid_session_path");
+            }
+        }
+        let moved = ipc_sessions_move(
+            ctx(),
+            vec![json!({"sessionPath":"native-1","cwd":"relative"})],
+        );
+        assert_eq!(moved.await.unwrap_err().code, "not_absolute_path");
+        let messages = ipc_sessions_messages(ctx(), vec![json!({"device": "missing"})]);
+        assert_eq!(
+            messages.await.unwrap_err().message,
+            "A session path is required."
+        );
+        let messages = ipc_sessions_messages(
+            ctx(),
+            vec![json!({"device": "missing", "sessionPath":"/s/a.jsonl"})],
+        );
+        assert_eq!(messages.await.unwrap_err().code, "remote_unknown_device");
     }
 
     #[tokio::test]

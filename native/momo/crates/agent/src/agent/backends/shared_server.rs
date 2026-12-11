@@ -274,6 +274,45 @@ pub async fn evict_idle_for_profile_dir(profile_dir: &Path) {
     }
 }
 
+/// Shared result of a pooled server's initialize handshake. Each new lease waits for the same result.
+pub(super) struct ServerHandshake<T>(watch::Sender<Option<Result<T, AgentError>>>);
+
+impl<T: Clone> ServerHandshake<T> {
+    pub(super) fn new() -> Self {
+        Self(watch::Sender::new(None))
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.0.borrow().is_none()
+    }
+
+    pub(super) fn finish(&self, result: Result<T, AgentError>) {
+        let _ = self.0.send_replace(Some(result));
+    }
+
+    pub(super) fn fail_if_pending(&self, error: &AgentError) {
+        self.0.send_if_modified(|state| {
+            if state.is_some() {
+                return false;
+            }
+            *state = Some(Err(error.clone()));
+            true
+        });
+    }
+
+    pub(super) async fn wait(&self, server_name: &str) -> Result<T, AgentError> {
+        let mut rx = self.0.subscribe();
+        loop {
+            if let Some(result) = rx.borrow_and_update().as_ref() {
+                return result.clone();
+            }
+            rx.changed().await.map_err(|_| AgentError::Transport {
+                message: format!("{server_name} ended during initialization"),
+            })?;
+        }
+    }
+}
+
 /// Lease accounting of one pooled shared server.
 pub struct Lifecycle {
     pub(super) active_leases: usize,
@@ -394,7 +433,7 @@ struct PoolState<S: PooledServer> {
 /// Process pool multiplexing shared CLI servers across sessions and workers.
 pub struct SharedPool<S: PooledServer> {
     pub(super) io: S::Io,
-    idle_timeout: Duration,
+    pub(super) idle_timeout: Duration,
     revision: AtomicU64,
     state: StdMutex<PoolState<S>>,
 }
@@ -657,7 +696,6 @@ impl<S: PooledServer> SharedPool<S> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
     pub fn stats(&self) -> (usize, usize) {
         let state = self.state.relock();
         (state.active.len(), state.draining.len())

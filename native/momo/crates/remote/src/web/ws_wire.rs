@@ -54,7 +54,7 @@ fn the_stream_is_the_one_ws_carried() {
     let all = messages();
     let mut sha = Sha256::new();
     sha.update(all.join("\n").as_bytes());
-    assert_eq!(super::hex(&sha.finalize()), MESSAGES_SHA256);
+    assert_eq!(crate::hex(&sha.finalize()), MESSAGES_SHA256);
     assert_eq!(all.iter().map(String::len).sum::<usize>(), 219_765);
     assert_eq!(all.iter().filter(|m| m.len() >= 1024).count(), 80);
 }
@@ -138,7 +138,7 @@ async fn serve(send: Vec<String>) -> SocketAddr {
                                     let echo = format!(
                                         "{}:{}",
                                         frame.payload().len(),
-                                        super::hex(&sha.finalize())
+                                        crate::hex(&sha.finalize())
                                     );
                                     socket.send(Frame::text(echo)).await.unwrap();
                                 } else if frame.opcode() == OpCode::Close {

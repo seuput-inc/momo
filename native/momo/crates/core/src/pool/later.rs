@@ -7,6 +7,29 @@ use serde_json::{Map, Value, json};
 use super::routes::{ESCALATED_PREFIX, stop_settled};
 use super::state::{Ctx, Entry, R, owner_key};
 
+/// The choice kept in answer logs, with the same field precedence as the page response.
+fn describe_answer(frame: &Value) -> String {
+    if frame["cancelled"] == true {
+        return "dismissed".into();
+    }
+    if let Some(value) = frame["value"].as_str() {
+        return value.into();
+    }
+    if let Some(confirmed) = frame["confirmed"].as_bool() {
+        return if confirmed { "yes" } else { "no" }.into();
+    }
+    let mut choices = Vec::new();
+    for answer in frame["answers"].as_array().into_iter().flatten() {
+        if let Some(picked) = answer["selectedOptions"].as_array() {
+            choices.extend(picked.iter().map(momo_base::control::js::string_of_value));
+        }
+        if let Some(custom) = answer["customInput"].as_str() {
+            choices.push(custom.to_owned());
+        }
+    }
+    choices.join(", ")
+}
+
 impl Ctx {
     /// `stopSession`: the person's Stop of the turn the tab holding `path` runs, in any window. Settles once that
     /// tab's run has ended, never on a timer; at once when nothing runs there. Fails `session_running` if the run has
@@ -131,18 +154,17 @@ impl Ctx {
     /// the other windows' cards, and an answer from another window after it is refused (`already_answered`), even
     /// while the first is still on its way.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn route_side_channel(
+    pub(super) fn route_side_channel(
         &self,
-        token: u64,
+        finish: impl FnOnce(&Ctx, R<bool>) + 'static,
         id: &str,
         frame: &Value,
         tab: Option<&str>,
         responder: Option<i64>,
-        choice: &str,
         claim: Option<u64>,
         answer_bot: Option<String>,
         submitted: bool,
-    ) -> R<()> {
+    ) {
         // A paired computer forwards the displayed id unchanged; only its host resolves the proxy.
         let proxy = id.strip_prefix(ESCALATED_PREFIX).filter(|_| {
             !self.with(|pool| {
@@ -154,8 +176,8 @@ impl Ctx {
         let id = proxy.unwrap_or(id);
         // An agent's answer holds this question while its attachments go in: only the holder's answer passes.
         if let Err(held) = self.guard_ask(id, claim) {
-            self.settle_err(token, Some(&held.code), &held.message);
-            return Ok(());
+            finish(self, Err(held));
+            return;
         }
         enum Begin {
             Unknown,
@@ -247,16 +269,18 @@ impl Ctx {
         });
         let (seq, tab, shared) = match begin {
             Begin::Unknown => {
-                self.settle_ok(token, Value::from(false));
-                return Ok(());
+                finish(self, Ok(false));
+                return;
             }
             Begin::Refused => {
-                self.settle_err(
-                    token,
-                    Some("already_answered"),
-                    "Another window already answered this request",
+                finish(
+                    self,
+                    Err(super::state::fault(
+                        "already_answered",
+                        "Another window already answered this request",
+                    )),
                 );
-                return Ok(());
+                return;
             }
             Begin::Go { seq, tab, shared } => (seq, tab, shared),
         };
@@ -265,7 +289,7 @@ impl Ctx {
         if proxy.is_some() {
             frame["id"] = json!(id);
         }
-        let (id, choice) = (id.to_string(), choice.to_string());
+        let (id, choice) = (id.to_string(), describe_answer(&frame));
         super::spawn(async move {
             // The holder's answer ends its claim whether or not it was delivered (the question reopens to anyone).
             struct EndClaim(Ctx, String, Option<u64>);
@@ -299,18 +323,14 @@ impl Ctx {
             if let Err(error) = delivered {
                 // A page that joined or reloaded during delivery did not see this question.
                 ctx.replay_failed_question(seq, &id);
-                ctx.settle_err(token, Some(&error.code), &error.message);
+                finish(&ctx, Err(error));
                 return;
             }
-            match ctx
+            let result = ctx
                 .route_answered(seq, &id, &frame, responder, shared, &choice, &actor)
-                .await
-            {
-                Ok(()) => ctx.settle_ok(token, Value::from(true)),
-                Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
-            }
+                .await;
+            finish(&ctx, result.map(|()| true));
         });
-        Ok(())
     }
 
     /// Close this exact open request once. The receipt describes a host submission, not an ACK from stock.

@@ -22,7 +22,7 @@ import { useToolsStore } from "../../../stores/tools";
 import { A2uiCard } from "./A2uiRenderer";
 
 const { document, window } = parseHTML("<html><body></body></html>");
-Object.assign(globalThis, { document, window, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
 
 const v = (body: Record<string, unknown>) => ({ version: "1.0", ...body });
 const MESSAGES = [
@@ -153,6 +153,41 @@ describe("A2uiCard answers", () => {
 		expect(useExtensionUiStore.getState().pendingRequests).toEqual([]);
 	});
 
+	it("closes an action dialog only after the live form response is delivered", async () => {
+		const messages = [
+			...MESSAGES,
+			v({
+				updateComponents: {
+					surfaceId: "contact",
+					components: [
+						{ id: "root", component: "Modal", trigger: "trigger", content: "send" },
+						{ id: "trigger", component: "Text", text: "Review" },
+					],
+				},
+			}),
+			v({ updateDataModel: { surfaceId: "contact", value: { name: "Ann" } } }),
+		];
+		const modalCall: AgentMessage = {
+			...call,
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call_1", name: "a2ui", arguments: { messages } }],
+		};
+		const card = await show([modalCall], { live: true, pending: true });
+		await click([...card.querySelectorAll("button")].find(b => b.textContent === "Review"));
+		const dialog = () => document.querySelector('[role="dialog"]');
+		const submit = () => dialog()?.querySelector("button:not([data-dialog-close])");
+		respond.mockRejectedValueOnce(new Error("offline"));
+		await click(submit());
+		expect(respond).toHaveBeenCalledTimes(1);
+		expect(dialog()).not.toBeNull();
+		const delivery = Promise.withResolvers<void>();
+		respond.mockReturnValueOnce(delivery.promise);
+		await click(submit());
+		expect(dialog()).not.toBeNull();
+		await act(async () => delivery.resolve());
+		expect(dialog()).toBeNull();
+	});
+
 	it("is inert without a pending form, and a folded copy never answers one", async () => {
 		const waiting = await show([call], { live: false, pending: true });
 		expect(waiting.querySelector("[data-a2ui-live]")).toBeNull();
@@ -211,12 +246,13 @@ describe("A2uiCard answers", () => {
 		expect((card.querySelector("input") as HTMLInputElement | null)?.value).toBe("Ann");
 	});
 
-	it("renders non-OMP MCP momo_a2ui calls, matches surface: fallback markers, and parses text-only answers", async () => {
+	it.each([
+		["mcp__momo__momo_a2ui", { messages: MESSAGES }],
+		["call_mcp_tool", { ServerName: "momo", ToolName: "momo_a2ui", Arguments: { messages: MESSAGES } }],
+	] as const)("matches %s to its surface marker and replays its text-only answer", async (name, args) => {
 		const mcpCall: AgentMessage = {
 			role: "assistant",
-			content: [
-				{ type: "toolCall", id: "mcp_call_9", name: "mcp__momo__momo_a2ui", arguments: { messages: MESSAGES } },
-			],
+			content: [{ type: "toolCall", id: "mcp_call_9", name, arguments: args }],
 			timestamp: 1,
 		};
 		respond = vi.fn(async () => {});
@@ -255,7 +291,7 @@ describe("A2uiCard answers", () => {
 		const textOnlyResult: AgentMessage = {
 			role: "toolResult",
 			toolCallId: "mcp_call_9",
-			toolName: "mcp__momo__momo_a2ui",
+			toolName: name,
 			isError: false,
 			content: [
 				{ type: "text", text: `The person pressed send (action "submit") on surface contact.\n${actionJson}` },

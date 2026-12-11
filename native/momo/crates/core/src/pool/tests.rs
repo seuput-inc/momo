@@ -186,32 +186,42 @@ impl Main {
         task.await.unwrap().unwrap()
     }
 
-    /// `tab:close`'s idle-only release (`ipc_release_tab` with `reject_if_busy`).
     async fn release_if_idle(&mut self, tab: &str) -> bool {
-        let release =
-            crate::pool::ipc_release_tab(Some(self.instance), tab.into(), None, None, true);
-        self.serve(release).await
+        let close =
+            super::ipc_close_tab(Some(self.instance), 1, tab.into(), None, None, true, false);
+        self.serve(close).await == super::TabClose::Released
     }
 
-    /// An automatic close's release (`ipc_release_tab` with `expected_turn`).
     async fn release_turn(&mut self, tab: &str, expected: &Value) -> bool {
-        let release = crate::pool::ipc_release_tab(
+        let close = super::ipc_close_tab(
             Some(self.instance),
+            1,
             tab.into(),
             Some(expected.clone()),
             None,
             false,
+            false,
         );
-        self.serve(release).await
+        self.serve(close).await == super::TabClose::Released
     }
 
     async fn can_release(&mut self, tab: &str, expected: &Value) -> bool {
-        self.call(
-            "canReleaseTab",
-            json!({"tab": tab, "expectedTurn": expected}),
-        )
+        let instance = self.instance;
+        let tab = tab.to_owned();
+        let expected = super::AutoCloseTurn::parse(expected);
+        super::on_pool(Some(instance), move |ctx| {
+            Box::pin(async move {
+                ctx.is_some_and(|ctx| {
+                    ctx.with(|p| {
+                        p.entry(&tab)
+                            .zip(expected.as_ref())
+                            .is_some_and(|(e, t)| p.can_release(e, t))
+                    })
+                })
+            })
+        })
         .await
-            == true
+        .unwrap()
     }
 
     /// The tab's `closeTurn` as its window lists it.
@@ -621,6 +631,16 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
         main.call("openRequests", json!({"win": 2})).await,
         json!([{"tabId": "a", "request": request}])
     );
+    let id = Some(main.instance);
+    assert_eq!(
+        super::ipc_extension_ui(id, 2, true).await.unwrap(),
+        json!([{"tabId": "a", "request": request}])
+    );
+    assert_eq!(
+        super::ipc_extension_ui(id, -1, true).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(super::ipc_remote_opened(id).await.unwrap(), json!([]));
     main.call("attachViewer", json!({"win": -1, "tab": "b"}))
         .await;
     assert_eq!(main.sends("EXTENSION_UI").len(), 1);
@@ -644,7 +664,7 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     // The late viewer answers first.
     main.call(
         "routeSideChannel",
-        json!({"token": 1, "id": "r1", "tab": "a", "frame": {"type": "extension_ui_response", "id": "r1", "confirmed": true}, "responder": -1, "choice": "yes"}),
+        json!({"token": 1, "id": "r1", "tab": "a", "frame": {"type": "extension_ui_response", "id": "r1", "confirmed": true}, "responder": -1}),
     )
     .await;
     let settled = |main: &Main, token: u64| {
@@ -672,7 +692,7 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     for (token, tab) in [(2, None), (3, Some("a"))] {
         main.call(
             "routeSideChannel",
-            json!({"token": token, "id": "r1", "tab": tab, "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
+            json!({"token": token, "id": "r1", "tab": tab, "frame": {"id": "r1"}, "responder": 1}),
         )
         .await;
         main.call("size", json!({})).await;
@@ -683,6 +703,91 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     assert_eq!(main.asks("sideChannelLater"), 1);
     assert_eq!(
         main.call("openRequests", json!({"win": 1})).await,
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn a_submitted_work_question_requires_its_tab_in_the_calling_window_and_waits_for_delivery() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("agent", 1, None, false).await;
+    main.call("attachViewer", json!({"win": -4, "tab": "agent"}))
+        .await;
+    let id = Some(main.instance);
+    let question = json!({"type":"extension_ui_request", "id":"pick", "method":"ask", "questions":[{"question":"Choose"}]});
+    main.call("feed", ask_feed("agent", &question)).await;
+    let response = json!({"type":"extension_ui_response", "id":"pick", "answers":[{"selectedOptions":["first",2], "customInput":"other"}]});
+    assert!(
+        !super::ipc_answer(id, Some(3), Some("agent".into()), response.clone(), true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !super::ipc_answer(
+            id,
+            Some(1),
+            Some("agent".into()),
+            json!({"type":"extension_ui_response","id":"pick","confirmed":true}),
+            true
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(main.asks("sideChannelLater"), 0);
+    let answer = tokio::spawn(super::ipc_answer(
+        id,
+        Some(-4),
+        Some("agent".into()),
+        response,
+        true,
+    ));
+    while !answer.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(answer.await.unwrap().unwrap());
+    assert_eq!(main.asks("sideChannelLater"), 1);
+    assert_eq!(
+        activities(&main, "askClosed")[0]["answered"]["choice"],
+        "first, 2, other"
+    );
+    assert_eq!(
+        super::ipc_extension_ui(id, 1, true).await.unwrap(),
+        json!([])
+    );
+
+    // With no route or explicit tab the ordinary response uses the current live tab, including an old frame without an id.
+    let legacy = json!({"type":"extension_ui_response","value":"old"});
+    let answer = tokio::spawn(super::ipc_answer(id, Some(1), None, legacy.clone(), false));
+    while !answer.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(answer.await.unwrap().unwrap());
+    let (_, sent) = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, _)| q == "sideChannelLater")
+        .unwrap();
+    assert_eq!(sent["tab"], "agent");
+    assert_eq!(sent["frame"], legacy);
+    assert_eq!(sent["untracked"], true);
+    assert!(sent.get("actor").is_none());
+
+    let notice = json!({"type":"extension_ui_request", "id":"indexed", "method":"setStatus", "statusKey":"index", "statusText":"Indexed"});
+    main.feed(
+        "agent",
+        "extensionUi",
+        json!({"request": notice, "kinds": ask_kinds(false)}),
+    )
+    .await;
+    assert_eq!(
+        super::ipc_extension_ui(id, -4, false).await.unwrap(),
+        json!([{"tabId":"agent", "request":notice}])
+    );
+    assert_eq!(
+        super::ipc_extension_ui(id, 3, false).await.unwrap(),
         json!([])
     );
 }
@@ -725,6 +830,27 @@ async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
         main.items
             .contains(&json!({"k": "settle", "token": 1, "ok": true, "value": false}))
     );
+}
+
+#[tokio::test]
+async fn an_approved_quit_preserves_the_saved_windows_without_reading_any_tab_facts() {
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "setWindowCwd",
+        json!({"win":12,"cwd":"/work","register":true}),
+    )
+    .await;
+    main.acquire("one", 12, None, true).await;
+    let live = json!({"windows":[12], "stored":null});
+    assert_eq!(
+        main.try_call("desktopLayoutsToSave", live.clone()).await["error"]["code"],
+        "invalid_params"
+    );
+    let mut quit = live;
+    quit["quitApproved"] = json!(true);
+    main.asked.clear();
+    assert_eq!(main.call("desktopLayoutsToSave", quit).await, Value::Null);
+    assert!(main.asked.is_empty());
 }
 
 #[tokio::test]
@@ -1600,6 +1726,10 @@ async fn a_remote_session_report_moves_only_that_devices_ownership() {
     assert_eq!(main.owner(path, None).await, local);
     assert_eq!(main.owner(path, Some(host)).await, remote);
     assert_eq!(main.owner(path, Some("host-c")).await, Value::Null);
+    assert_eq!(
+        super::ipc_held_sessions(Some(main.instance)).await.unwrap(),
+        json!([path])
+    );
     for tab in ["local", "remote"] {
         assert_eq!(main.foreign_owner(Some(tab), path).await, Value::Null);
     }
@@ -1756,7 +1886,7 @@ async fn a_bot_s_question_waits_off_the_owner_s_windows_and_shows_in_its_chat_on
         json!([{"tabId": "chat", "request": shown_request}])
     );
     // The owner answers it there: the answer goes to the tab that asked, once.
-    let answer = json!({"token": 1, "id": shown_request["id"], "tab": "chat", "frame": {"type": "extension_ui_response", "id": shown_request["id"], "data": {}}, "responder": 2, "choice": "sent"});
+    let answer = json!({"token": 1, "id": shown_request["id"], "tab": "chat", "frame": {"type": "extension_ui_response", "id": shown_request["id"], "data": {}}, "responder": 2});
     main.call("routeSideChannel", answer.clone()).await;
     for _ in 0..10 {
         main.call("size", json!({})).await;
@@ -3563,35 +3693,47 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
     main.call("attachViewer", json!({"win": 2, "tab": "a"}))
         .await;
     let instance = main.instance;
-    let plan = |win: i64, tab: &str, expected: Option<Value>| {
-        crate::pool::ipc_close_plan(Some(instance), win, tab.to_string(), expected)
+    let close = |win, tab: &str, expected, guard| {
+        super::ipc_close_tab(
+            Some(instance),
+            win,
+            tab.to_owned(),
+            expected,
+            guard,
+            false,
+            false,
+        )
     };
-    let release = |guard: Value, idle: bool| {
-        crate::pool::ipc_release_tab(Some(instance), "a".into(), None, Some(guard), idle)
-    };
-    use crate::pool::TabClose::{Left, Refused, Release};
+    use super::TabClose::{Left, Refused, Released};
 
-    // Another window's tab, an unknown tab, or an automatic close's turn from a viewer or unreadable: refused.
-    assert_eq!(main.serve(plan(2, "b", None)).await, Refused);
-    assert_eq!(main.serve(plan(1, "nope", None)).await, Refused);
+    assert_eq!(main.serve(close(2, "b", None, None)).await, Refused);
+    assert_eq!(main.serve(close(1, "nope", None, None)).await, Refused);
     let turn = json!({"pool": 0, "entry": 0, "turn": 0});
-    assert_eq!(main.serve(plan(2, "a", Some(turn.clone()))).await, Refused);
-    assert_eq!(main.serve(plan(1, "a", Some(json!("x")))).await, Refused);
-    // The owner's automatic close goes on to the release, which then checks the turn itself.
-    assert_eq!(main.serve(plan(1, "a", Some(turn.clone()))).await, Release);
-    assert!(!main.release_turn("a", &turn).await);
-    // A viewer's close only leaves the tab there; the owner's releases it.
-    assert_eq!(main.serve(plan(2, "a", None)).await, Left);
+    assert_eq!(
+        main.serve(close(2, "a", Some(turn.clone()), None)).await,
+        Refused
+    );
+    assert_eq!(
+        main.serve(close(1, "a", Some(json!("x")), None)).await,
+        Refused
+    );
+    assert_eq!(main.serve(close(1, "a", Some(turn), None)).await, Refused);
+    assert_eq!(main.serve(close(2, "a", None, None)).await, Left);
     assert_eq!(
         main.call("windowsShowingTab", json!({"tab": "a"})).await,
         json!([1])
     );
-    assert_eq!(main.serve(plan(1, "a", None)).await, Release);
-    // An agent's close: a page guard the core cannot read keeps the tab; a page no router hosts has reported nothing.
-    assert!(!main.serve(release(json!({"host": "x"}), false)).await);
+    assert_eq!(
+        main.serve(close(1, "a", None, Some(json!({"host": "x"}))))
+            .await,
+        Refused
+    );
     let unhosted = json!({"host": u64::MAX, "device": "phone"});
-    assert!(main.serve(release(unhosted, true)).await);
-    assert_eq!(main.serve(plan(1, "a", None)).await, Refused);
+    assert_eq!(
+        main.serve(close(1, "a", None, Some(unhosted))).await,
+        Released
+    );
+    assert_eq!(main.serve(close(1, "a", None, None)).await, Refused);
 
     // A backend switch: refused for a tab the window does not show, a no-op on the backend it runs, else main's.
     let omp = crate::agent::BackendId::Omp;
@@ -3615,7 +3757,7 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         .unwrap();
     // A pool main never opened refuses both.
     assert_eq!(
-        crate::pool::ipc_close_plan(Some(u64::MAX), 1, "b".into(), None)
+        super::ipc_close_tab(Some(u64::MAX), 1, "b".into(), None, None, false, false)
             .await
             .unwrap(),
         Refused
@@ -3895,11 +4037,16 @@ async fn an_automatic_close_rejects_a_malformed_fence_and_a_replaced_entry() {
     main.acquire("child", 1, None, false).await;
     main.feed_status("child", "ready", Value::Null).await;
     let collected = main.close_turn(1, "child").await;
-    // A preflight without a fence is never a manual close.
-    assert_eq!(
-        main.call("canReleaseTab", json!({"tab": "child"})).await,
-        false
+    let invalid_guard = super::ipc_close_tab(
+        Some(main.instance),
+        1,
+        "child".into(),
+        Some(collected.clone()),
+        Some(json!({"host": "invalid"})),
+        false,
+        false,
     );
+    assert_eq!(main.serve(invalid_guard).await, super::TabClose::Refused);
     let with = |key: &str, value: Value| {
         let mut turn = collected.clone();
         turn[key] = value;
@@ -4076,32 +4223,106 @@ async fn a_tab_that_settles_in_time_or_goes_away_writes_nothing_and_a_new_stretc
     );
 }
 
+/// Main's `spawnWindow` decisions, now the pool's (`spawnPlan`): an untargeted window restores the first saved one (at
+/// its active tab's folder, this computer's startup folder for a paired device's), else starts fresh in Work; an asked
+/// folder stays (an empty one is the startup folder); a paired device's tab keeps the startup folder for the window.
 #[tokio::test]
-async fn a_window_spawn_target_starts_an_untargeted_window_fresh_in_work_and_keeps_an_asked_one() {
+async fn a_spawn_plan_restores_the_saved_window_else_starts_fresh_in_work_and_keeps_an_asked_target()
+ {
     let mut main = Main::start(opts()).await;
-    let lookups = json!({"fallback": "/last-project", "work": "/neutral-home"});
-    let mut ask = lookups.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    for folder in ["last", "saved", "momo-home"] {
+        std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+    }
+    let prefs = path("prefs.json");
+    let saved = json!({"version": 1, "activeIndex": 1, "tabs": [
+        {"cwd": path("saved"), "kind": "agent"},
+        {"cwd": path("saved"), "kind": "chat"},
+    ]});
+    std::fs::write(
+        &prefs,
+        json!({"lastProject": path("last"), "tabLayouts": [saved]}).to_string(),
+    )
+    .unwrap();
+    let inputs = json!({
+        "prefs": prefs, "argv": [], "processCwd": "/", "home": path("home"), "momoHome": path("momo-home"),
+    });
+    let ask = |extra: Value| {
+        let mut ask = inputs.clone();
+        ask.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        ask
+    };
+    let plan = main.call("spawnPlan", ask(json!({}))).await;
+    assert_eq!(plan["window"], path("saved"), "{plan}");
     assert_eq!(
-        main.call("windowSpawnTarget", ask.clone()).await,
-        json!({"cwd": "/neutral-home", "kind": "agent", "fresh": true, "placeholder": true})
+        plan["layout"]["tabs"].as_array().unwrap().len(),
+        2,
+        "{plan}"
     );
-    ask["cwd"] = json!("/selected-project");
+    assert!(plan.get("tab").is_none());
+
+    let work = main
+        .call("spawnPlan", ask(json!({"skipLayout": true})))
+        .await;
+    let work_dir = momo_base::paths::chats_dir(&dir.path().join("momo-home"));
     assert_eq!(
-        main.call("windowSpawnTarget", ask).await,
-        json!({"cwd": "/selected-project", "kind": "agent", "fresh": false, "placeholder": false})
+        work,
+        json!({"window": work_dir.to_string_lossy(), "tab": {
+            "cwd": work_dir.to_string_lossy(), "kind": "agent", "fresh": true, "placeholder": true,
+        }})
     );
-    let mut ask = lookups.clone();
-    ask["sessionPath"] = json!("/sessions/chat.jsonl");
-    ask["kind"] = json!("chat");
+    assert!(work_dir.is_dir(), "the Work folder is made for the window");
+    // A board page never restores the saved window.
     assert_eq!(
-        main.call("windowSpawnTarget", ask.clone()).await,
-        json!({"cwd": "/last-project", "kind": "chat", "fresh": false, "placeholder": false})
+        main.call("spawnPlan", ask(json!({"page": "board"}))).await["tab"]["placeholder"],
+        true
     );
-    ask["cwd"] = json!("");
+
     assert_eq!(
-        main.call("windowSpawnTarget", ask).await["cwd"],
-        "/last-project"
+        main.call("spawnPlan", ask(json!({"cwd": path("asked")})))
+            .await,
+        json!({"window": path("asked"), "tab": {
+            "cwd": path("asked"), "kind": "agent", "fresh": false, "placeholder": false,
+        }})
     );
+    let chat = main
+        .call(
+            "spawnPlan",
+            ask(json!({"cwd": "", "kind": "chat", "sessionPath": "/s/chat.jsonl"})),
+        )
+        .await;
+    assert_eq!(
+        chat,
+        json!({"window": path("last"), "tab": {
+            "cwd": path("last"), "kind": "chat", "fresh": false, "placeholder": false,
+            "sessionPath": "/s/chat.jsonl",
+        }})
+    );
+
+    let paired = main
+        .call(
+            "spawnPlan",
+            ask(json!({"cwd": "/host/project", "device": "phone"})),
+        )
+        .await;
+    assert_eq!(
+        paired,
+        json!({"window": path("last"), "tab": {
+            "cwd": "/host/project", "kind": "agent", "fresh": true, "placeholder": false, "device": "phone",
+        }})
+    );
+
+    // The saved window's active tab runs on a paired device: the window keeps this computer's startup folder.
+    let remote = json!({"version": 1, "activeIndex": 0, "tabs": [
+        {"cwd": "/host/project", "kind": "agent", "device": "phone", "sessionPath": "/host/s.jsonl"},
+    ]});
+    crate::prefs::set(&prefs, "tabLayouts", json!([remote])).unwrap();
+    let plan = main.call("spawnPlan", ask(json!({}))).await;
+    assert_eq!(plan["window"], path("last"), "{plan}");
+    assert_eq!(plan["layout"]["tabs"][0]["device"], "phone", "{plan}");
 }
 
 fn model_wait_locals(main: &Main) -> Vec<Value> {

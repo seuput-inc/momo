@@ -4,7 +4,7 @@
 
 import { LogIn, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { accountDisplayIdentity, accountProviderKey, type RegisteredAccount } from "../../../../shared/accounts";
+import { accountDisplayIdentity, accountListProvider, type RegisteredAccount } from "../../../../shared/accounts";
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -69,7 +69,7 @@ export function AccountCard({
 	const modelCount =
 		provider && account.backend.kind === "omp"
 			? account.cachedModels.filter(
-					model => accountProviderKey(account.backend, model.subProvider || model.provider) === provider,
+					model => accountListProvider(account.backend, model.subProvider || model.provider) === provider,
 				).length
 			: account.cachedModels.length;
 	const meta = [

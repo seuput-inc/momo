@@ -350,7 +350,7 @@ export function ToolCard({
 		entry?.status === "pending" && typeof entry.streamingArgs === "string"
 			? entry.streamingArgs.slice(0, 160)
 			: undefined;
-	const Renderer = getToolRenderer(toolName);
+	const Renderer = getToolRenderer(toolName, args);
 	const cwd = useSessionStore(s => s.cwd);
 	const header = getToolHeader(toolName, args, cwd);
 	const KindIcon = header.icon;

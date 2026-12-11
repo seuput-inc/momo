@@ -1,10 +1,12 @@
 //! Direct core IPC handlers for all 26 `ai-memory:*` channels (H(c), routed `tauri-shell -> momo-core`):
 //! the 17 wiki/data channels, the 6 lifecycle & maintenance care channels (`get-state`, `retry`, `purge`,
 //! `set-terminal`, `care`, `care-undo`), and the 3 OS-action channels (`open-web`, `copy-web-password`,
-//! `reveal-data`, forwarded over `aimemory.osIpcPort` to Node's desktop shell/clipboard actions).
+//! `reveal-data`). The OS actions read the service's state and token and refuse here (`os_web_url`, `os_web_password`,
+//! `os_data_dir`, was `createAiMemoryOsActions` in the retired `src/main/ai-memory/ipc.ts`); the core's handlers
+//! (`crates/core/src/ipc/aimemory_os.rs`) ask the shell's UI thread for the desktop effect itself, so no Node is asked.
 //!
-//! Validation and error messages match the retired Node wrappers in `src/main/ai-memory/ipc.ts` 1-to-1; wiki/data
-//! and lifecycle calls talk directly to the active local ai-memory service/server without hopping through Node main.
+//! Validation and error messages match the retired Node wrappers 1-to-1; wiki/data and lifecycle calls talk directly
+//! to the active local ai-memory service/server without hopping through Node main.
 
 use serde_json::{Value, json};
 
@@ -12,18 +14,8 @@ use super::client::{Client, Server};
 use super::ops::{DeleteInput, PageAt, ProjectRef, WriteInput};
 use super::{out, service};
 use crate::care::{Common as CareCommon, Ctx as CareCtx, engine as care_engine};
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
-
-static OS_PORT: IpcPort = IpcPort::new(
-    "ai_memory_os_unavailable",
-    "ai-memory OS action service is not connected",
-);
-
-pub(super) fn register(registry: &mut Registry) {
-    registry.add("aimemory.osIpcPort", |call| OS_PORT.open_call(call));
-}
+use crate::server::Fault;
 
 fn invalid(message: impl Into<String>) -> Fault {
     Fault::new("invalid_params", message)
@@ -445,14 +437,47 @@ pub fn ipc_feedback(_ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub fn ipc_cancel_handoff(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(run_cancel_handoff(service::current_server(), args))
 }
-pub fn ipc_open_web(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    OS_PORT.ask_void("openWeb", ctx, args)
+/// The service's state as main read it (`AiMemoryService.state()`): the open service's, else the one before it opened.
+fn os_state() -> service::State {
+    service::current_service().map_or_else(service::initial_state, |open| open.state())
 }
-pub fn ipc_copy_web_password(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    OS_PORT.ask_void("copyWebPassword", ctx, args)
+
+/// The console's address when it is the loopback `/web` the service serves over http, else why not.
+fn local_web_url(web_url: Option<&str>) -> Result<String, Fault> {
+    let web_url = web_url.ok_or_else(|| os_refused("Memory is not running"))?;
+    let url = url::Url::parse(web_url).map_err(|_| os_refused("Invalid URL"))?;
+    let local = url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !local {
+        return Err(os_refused("Refusing to open a non-local address"));
+    }
+    Ok(url.to_string())
 }
-pub fn ipc_reveal_data(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    OS_PORT.ask_void("revealData", ctx, args)
+
+/// Why an OS action did not happen, as the page reads it.
+pub fn os_refused(message: &str) -> Fault {
+    Fault::new("ai_memory_os_refused", message)
+}
+
+/// `open-web`'s console address: the running service's loopback `/web` over http, else why not.
+pub fn os_web_url() -> Result<String, Fault> {
+    local_web_url(os_state().web_url.as_deref())
+}
+
+/// `copy-web-password`'s password: the service's token, once it has one.
+pub async fn os_web_password() -> Result<String, Fault> {
+    Client::new(service::current_server())
+        .token()
+        .await
+        .map(str::to_owned)
+        .ok_or_else(|| os_refused("Memory has no token yet"))
+}
+
+/// `reveal-data`'s folder: the service's data folder, once it is known.
+pub fn os_data_dir() -> Result<String, Fault> {
+    os_state()
+        .data_dir
+        .ok_or_else(|| os_refused("The data folder is not known yet"))
 }
 
 #[cfg(test)]
@@ -922,64 +947,65 @@ mod tests {
         std::fs::remove_dir_all(mem_dir).unwrap();
     }
 
-    #[tokio::test]
-    async fn forwards_os_action_channels_over_port() {
-        use std::sync::Arc;
-
-        use crate::ports::{Port, apply_answer};
-        use crate::server::Events;
-
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        OS_PORT.replace(None);
-
-        assert_eq!(
-            ipc_open_web(ipc_ctx(None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "ai_memory_os_unavailable"
-        );
-        assert_eq!(
-            ipc_copy_web_password(ipc_ctx(None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "ai_memory_os_unavailable"
-        );
-        assert_eq!(
-            ipc_reveal_data(ipc_ctx(None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "ai_memory_os_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_101, Value::Null).unwrap();
-        OS_PORT.replace(Some(Arc::clone(&port)));
-
-        for (method, call) in [
-            ("openWeb", tokio::spawn(ipc_open_web(ipc_ctx(None), vec![]))),
-            (
-                "copyWebPassword",
-                tokio::spawn(ipc_copy_web_password(ipc_ctx(None), vec![])),
-            ),
-            (
-                "revealData",
-                tokio::spawn(ipc_reveal_data(ipc_ctx(None), vec![])),
-            ),
+    #[test]
+    fn opens_only_the_loopback_console_over_http() {
+        for url in [
+            "http://127.0.0.1:49374/web",
+            "http://localhost:1/web",
+            "http://[::1]:2/web",
         ] {
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["event"], "port");
-            assert_eq!(parsed["data"]["method"], method);
-            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-            assert_eq!(call.await.unwrap().unwrap(), None);
+            assert_eq!(local_web_url(Some(url)).unwrap(), url);
         }
+        for url in [
+            "http://192.168.1.5:49374/web",
+            "http://example.com/web",
+            "https://127.0.0.1:49374/web",
+            "file:///etc/passwd",
+            "http://127.0.0.1.evil.test/web",
+        ] {
+            assert_eq!(
+                local_web_url(Some(url)).unwrap_err().message,
+                "Refusing to open a non-local address",
+                "{url}"
+            );
+        }
+        assert_eq!(
+            local_web_url(None).unwrap_err().message,
+            "Memory is not running"
+        );
+    }
 
-        OS_PORT.replace(None);
+    #[tokio::test]
+    async fn os_actions_refuse_here_before_any_effect() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let _service = service::SERVICE_TEST_LOCK.lock().await;
+        // No service open: nothing to open, no token and no data folder.
+        assert_eq!(os_web_url().err().unwrap().message, "Memory is not running");
+        assert_eq!(
+            os_data_dir().err().unwrap().message,
+            "The data folder is not known yet"
+        );
+        let refused = os_web_password().await.err().unwrap();
+        assert_eq!(
+            (&*refused.code, refused.message.as_str()),
+            ("ai_memory_os_refused", "Memory has no token yet")
+        );
+
+        let dir = data_dir(Some(" tok \n"));
+        let srv = fake(json!({})).await;
+        let _svc = service::open_for_ipc_test(
+            "ipc-os-test",
+            false,
+            None,
+            Some(Server {
+                url: Some(srv.url.clone()),
+                data_dir: Some(dir.to_string_lossy().into_owned()),
+            }),
+        );
+        assert_eq!(os_web_password().await.unwrap(), "tok");
+        assert_eq!(os_data_dir().unwrap(), dir.to_string_lossy());
+
+        service::close_for_ipc_test("ipc-os-test");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

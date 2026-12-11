@@ -99,7 +99,7 @@ pub(super) async fn project(git: &Git, folder: &str) -> Result<Option<Project>, 
         _ => return Ok(None),
     };
     blocking(move || {
-        let real = branches::real(&primary).unwrap_or_else(|_| primary.clone());
+        let real = super::worktree::real(&primary).unwrap_or_else(|_| primary.clone());
         Some(Project { primary, real })
     })
     .await
@@ -230,7 +230,7 @@ pub async fn candidates(
             .into_iter()
             .filter(|entry| include_locked || !entry.locked)
         {
-            let Ok(real) = branches::real(&entry.path) else {
+            let Ok(real) = super::worktree::real(&entry.path) else {
                 continue;
             };
             let ours = roots.as_ref().is_none_or(|roots| momo_made(roots, &real));
