@@ -1,0 +1,92 @@
+{
+  "sampledAtMs": 7,
+  "cpuPercent": 4.5,
+  "momoBytes": 2147483648,
+  "systemBytes": 17179869184,
+  "availableBytes": 6442450944,
+  "cpuCores": null,
+  "sessions": 1,
+  "usage": {
+    "systemBytes": 17179869184,
+    "availableBytes": 6442450944,
+    "agentBytes": 1073741824,
+    "terminalBytes": 0,
+    "ptys": [],
+    "groups": [
+      {
+        "key": "/w",
+        "name": "w",
+        "bots": false,
+        "cpuPercent": 3,
+        "bytes": 1073741824,
+        "workspaces": [
+          0
+        ]
+      }
+    ],
+    "sampledAtMs": 7,
+    "totalBytes": 2147483648,
+    "workspaces": [
+      {
+        "cpuPercent": 3,
+        "path": "/w",
+        "name": "w",
+        "known": true,
+        "bytes": 1073741824,
+        "cpuMs": 10,
+        "processCount": 1,
+        "sessions": [
+          {
+            "cpuPercent": 3,
+            "backend": {
+              "kind": "omp"
+            },
+            "tag": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "totalBytes": 1073741824,
+            "ompBytes": 1073741824,
+            "childrenBytes": 0,
+            "stockWorkerBytes": 0,
+            "totalCpuMs": 10,
+            "processCount": 1,
+            "childCount": 0,
+            "stockWorkerCount": 0,
+            "hasBlockingChildren": false,
+            "overBudget": false,
+            "topProcesses": [
+              {
+                "cpuPercent": 3,
+                "pid": 41,
+                "ppid": 1,
+                "name": "bun",
+                "bytes": 1073741824,
+                "omp": true
+              }
+            ],
+            "history": [
+              1073741824
+            ]
+          }
+        ],
+        "history": [
+          1073741824
+        ]
+      }
+    ],
+    "app": {
+      "cpuPercent": 1.5,
+      "bytes": 1073741824,
+      "processCount": 2,
+      "topProcesses": [],
+      "history": []
+    },
+    "closed": {
+      "cpuPercent": null,
+      "bytes": 0,
+      "processCount": 0,
+      "groups": [],
+      "history": []
+    },
+    "history": [],
+    "ms": 4
+  }
+}

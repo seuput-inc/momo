@@ -607,6 +607,21 @@ pub struct Applied {
     log: Option<Value>,
 }
 
+impl Applied {
+    /// The page writer only needs to notify live services. Keep the (possibly long) change in the store.
+    pub(super) fn page_effects(self) -> Value {
+        let refresh = !matches!(
+            self.change,
+            None | Some(
+                Change::TouchWorkspace { .. }
+                    | Change::SetRailPin { .. }
+                    | Change::SetGroupAlias { .. }
+            )
+        );
+        json!({"refreshProjects": refresh, "log": self.log})
+    }
+}
+
 /// The blob `change` leaves, or `None` when it moves nothing (`{ ...current, ...patch }`).
 fn changed(current: Option<&Value>, change: &Change, now: f64) -> Option<Map<String, Value>> {
     let mut state = read(current);

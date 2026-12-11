@@ -20,12 +20,17 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add("models.ipcPort", |call| PORT.open_call(call));
 }
 
-// Main rotates the lazy stock-helper host at each omp update. Its launch events go back to that same connection.
-async fn stock_lane() -> Result<file::StockLane, Fault> {
-    let port = PORT.connected()?;
+// stock.bind selects the desktop worker connection. An omp update replaces its workers under the same name.
+fn stock_lane() -> Result<file::StockLane, Fault> {
+    let (host, events) = crate::stock::desktop().ok_or_else(|| {
+        Fault::new(
+            "models_unavailable",
+            "Models and machine-settings service is not connected",
+        )
+    })?;
     Ok(file::StockLane {
-        host: port.ask("stockHost", &json!({})).await?,
-        events: port.connection().clone(),
+        host: host.to_owned(),
+        events,
     })
 }
 
@@ -46,31 +51,39 @@ pub(crate) fn ipc_providers_list(_ctx: IpcContext, args: Vec<Value>) -> Handled 
                 .await
                 .map(Some);
         }
-        file::list(&stock_lane().await?, &omp_agent_dir())
+        file::list(&stock_lane()?, &omp_agent_dir())
             .await
             .map_err(file_fault)
             .map(Some)
     })
 }
 
-/// Only probe when main's startup account mirror and setup gate admit an omp worker.
-/// No enabled omp account is false. A worker unavailable at this first-run check is unknown.
-pub(crate) fn ipc_signed_in(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    #[derive(serde::Deserialize)]
-    struct Probe {
-        host: String,
-        env: std::collections::BTreeMap<String, String>,
-    }
+/// An empty account list is a definite no. If setup or the worker cannot probe, the answer is unknown.
+pub(crate) fn ipc_signed_in(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let probe = async {
-            let port = PORT.connected()?;
-            let Some(probe): Option<Probe> = port.ask("signInProbe", &json!({})).await? else {
+            let enabled = crate::server::on_pool(
+                move || {
+                    let accounts = ctx
+                        .user_data
+                        .as_deref()
+                        .map(crate::accounts::registry_for_dir)
+                        .unwrap_or_else(crate::accounts::shared_registry);
+                    accounts.has_enabled_account_for(crate::agent::types::BackendId::Omp)
+                },
+                "Reading enabled omp accounts panicked",
+            )
+            .await?;
+            if !enabled {
                 return Ok::<Value, Fault>(Value::Bool(false));
-            };
-            let env = crate::tools::env::spawn_env_over(&probe.env, false).await;
+            }
+            let lane = stock_lane()?;
+            // An already running worker also sees changes to main's environment since core startup.
+            let own = PORT.connected()?.ask("probeEnv", &json!({})).await?;
+            let env = crate::tools::env::spawn_env_over(&own, false).await;
             let answer = crate::stock::request_in_process(
-                port.connection(),
-                &probe.host,
+                &lane.events,
+                &lane.host,
                 "accounts.signedIn",
                 &json!({"env": env}),
                 std::time::Duration::from_secs(10),
@@ -96,7 +109,7 @@ pub(crate) fn ipc_provider_upsert(ctx: IpcContext, args: Vec<Value>) -> Handled 
                 return Err(Fault::new("port_error", "Invalid provider"));
             }
             let only = input["onlyIfAbsent"] == true;
-            if !file::upsert(&stock_lane().await?, &omp_agent_dir(), &input, only)
+            if !file::upsert(&stock_lane()?, &omp_agent_dir(), &input, only)
                 .await
                 .map_err(file_fault)?
                 && only
@@ -119,7 +132,7 @@ pub(crate) fn ipc_provider_delete(ctx: IpcContext, args: Vec<Value>) -> Handled 
         } else if is_claude_key_id(id) {
             return PORT.ask_void("deleteProvider", ctx, args).await;
         } else {
-            file::delete(&stock_lane().await?, &omp_agent_dir(), id)
+            file::delete(&stock_lane()?, &omp_agent_dir(), id)
                 .await
                 .map_err(file_fault)?;
         }
@@ -150,7 +163,7 @@ pub(crate) fn ipc_override_set(_ctx: IpcContext, args: Vec<Value>) -> Handled {
             .await?;
         } else {
             file::set_override(
-                &stock_lane().await?,
+                &stock_lane()?,
                 &omp_agent_dir(),
                 provider,
                 model,
@@ -180,7 +193,7 @@ pub(crate) fn ipc_account_rotation_set(ctx: IpcContext, args: Vec<Value>) -> Han
         let mode = args
             .first()
             .and_then(Value::as_str)
-            .filter(|m| matches!(*m, "quota" | "even"))
+            .filter(|m| matches!(*m, "quota" | "drain"))
             .ok_or_else(|| {
                 Fault::new("invalid_preference_key", "Invalid account rotation").marked()
             })?;
@@ -329,9 +342,25 @@ mod tests {
             "remote_unknown_device"
         );
 
+        assert_eq!(
+            ipc_account_rotation_set(ctx(Some(1), None), vec![json!("even")])
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_preference_key"
+        );
+        let profile = tempfile::tempdir().unwrap();
+        let mut empty = ctx(Some(1), None);
+        empty.user_data = Some(profile.path().into());
+        assert_eq!(
+            ipc_signed_in(empty, vec![]).await.unwrap(),
+            Some(json!(false))
+        );
+        assert!(frames.try_recv().is_err());
+
         let rot = tokio::spawn(ipc_account_rotation_set(
             ctx(Some(1), None),
-            vec![json!("even")],
+            vec![json!("drain")],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
@@ -339,9 +368,9 @@ mod tests {
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"mode":"even"}"#),
+            Ok(r#"{"mode":"drain"}"#),
         );
-        assert_eq!(rot.await.unwrap().unwrap(), Some(json!({"mode": "even"})));
+        assert_eq!(rot.await.unwrap().unwrap(), Some(json!({"mode": "drain"})));
 
         let dir = tempfile::tempdir().unwrap();
         let mut local = ctx(Some(1), None);
