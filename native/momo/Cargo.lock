@@ -1422,6 +1422,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "image",
+ "indexmap",
  "libc",
  "momo-checks",
  "momo-sysproxy",

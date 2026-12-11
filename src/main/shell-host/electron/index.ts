@@ -11,6 +11,7 @@ import { core } from "../../core/process";
 import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
 import type { WatchdogSignal } from "../../hang-watchdog";
+import { bindMomoPaths } from "../../momo-paths";
 import type { AdmitNotification } from "../../notify-triage";
 import { exitReport } from "../../quit-log";
 import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from "../../runtime-log-core";
@@ -36,6 +37,7 @@ const hello = await client.call<{ protocol: number; facts: HostFacts }>("hello",
 if (hello.protocol !== 1) throw new Error(`The shell speaks host protocol ${hello.protocol}, this main speaks 1`);
 
 bindAgentPaths(hello.facts);
+bindMomoPaths(hello.facts);
 
 export const appIconPath = hello.facts.appIcon.path;
 

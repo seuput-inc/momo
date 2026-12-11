@@ -14,6 +14,7 @@
  *   cancelling the question while the note goes in (a turn aborted), outside main's control: it is said explicitly.
  */
 import type { ExtensionUIResponse, RpcCommand } from "../../shared/rpc-types";
+import { hub } from "../core/hub";
 import type { SidecarLike } from "../sidecar-types";
 
 /** Only the core's answer callbacks tag a frame. A renderer, paired device or serialized frame cannot carry this tag. */
@@ -61,88 +62,88 @@ export interface TargetAnswerDeps {
 /** A command to the answered session's omp, through the dispatcher of the call. */
 export type SendCommand = (command: RpcCommand) => Promise<{ success: boolean; error?: string }>;
 
-/** What was settled this long ago is forgotten: a resend comes within a retry, not days later. */
-const DONE_KEPT = 200;
-
+/** Keep only the host's live callback handles and the last Rust receipt checkpoint between batches. */
 export class TargetAnswer {
 	readonly #deps: TargetAnswerDeps;
-	readonly #done = new Set<string>();
-	readonly #running = new Map<string, Promise<void>>();
+	readonly #callbacks = new Map<number, { append(): ReturnType<SendCommand>; route(): Promise<boolean> | false }>();
+	#receipts: [string, string][] = [];
+	readonly #confirmed = new Map<number, [string, string]>();
+	#instance: number | undefined;
+	#serial = 0;
 
 	constructor(deps: TargetAnswerDeps) {
 		this.#deps = deps;
 	}
 
-	/** Runs the step; rejects with what the sender reads when the answer was not given. */
-	run(tabId: string, step: AnswerStep, send: SendCommand): Promise<void> {
-		const key = `${tabId}\n${step.requestId}`;
-		if (this.#done.has(key)) return Promise.resolve();
-		const running = this.#running.get(key);
-		if (running) return running;
-		const work = this.#step(tabId, step, send).then(() => {
-			this.#done.add(key);
-			const oldest = this.#done.values().next().value;
-			if (this.#done.size > DONE_KEPT && oldest !== undefined) this.#done.delete(oldest);
+	#open(): number {
+		if (this.#instance !== undefined) return this.#instance;
+		const id = hub().nextId();
+		hub().open(id, "targetAnswer", this.#receipts, {
+			item: item => {
+				this.#receipts = item.done as [string, string][];
+				for (const token of item.confirmed as number[]) this.#confirmed.delete(token);
+			},
+			ask: (method, item) => {
+				const effects = this.#callbacks.get(item.token as number);
+				if (!effects) throw new Error("The answer receiver closed");
+				if (method === "append") return effects.append();
+				if (method === "route") return effects.route();
+				throw new Error(`Unknown answer operation ${method}`);
+			},
+			lost: () => {
+				this.#instance = undefined;
+			},
 		});
-		const settled = work.finally(() => this.#running.delete(key));
-		this.#running.set(key, settled);
-		return settled;
+		this.#instance = id;
+		return id;
 	}
 
-	async #step(tabId: string, step: AnswerStep, send: SendCommand): Promise<void> {
-		const deps = this.#deps;
-		const gone = new Error(
-			"That question is not open any more, or another answer holds it: nothing was added to the session and nothing answered.",
-		);
-		const { content, details, delivery } = step.companion;
-		const note = {
-			type: "agent_control_mail",
-			content,
-			details,
-			triggerTurn: delivery.triggerTurn,
-			...(delivery.deliverAs ? { deliverAs: delivery.deliverAs } : {}),
-		} as RpcCommand;
-		const failed = (why: string | undefined) =>
-			new Error(
-				`what goes with the answer could not be delivered (${why ?? "no reason given"}). Neither the attachments nor the answer were sent.`,
-			);
-		// Claim, then append, then resolve: from the tick that finds the question open no other answer can land. The one
-		// thing outside main's hands is omp itself cancelling the question meanwhile (its turn aborted): then the note
-		// is in and the answer cannot be, and that is said.
-		const claim = deps.claim(tabId, step.askId);
-		if (claim === null) throw gone;
-		let noted: { success: boolean; error?: string };
+	async run(tabId: string, step: AnswerStep, send: SendCommand): Promise<void> {
+		const { askId, requestId, response, companion } = step;
+		// Before any hub call or await. A paired host's claim still lives in its own tab.
+		const claim = this.#deps.claim(tabId, askId);
+		const token = ++this.#serial;
+		let routed: Promise<boolean> | undefined;
+		let given = false;
 		try {
-			noted = await send(note);
+			this.#callbacks.set(token, {
+				append: async () => {
+					const { success, error } = await send({
+						type: "agent_control_mail",
+						content: companion.content,
+						details: companion.details,
+						triggerTurn: companion.delivery.triggerTurn,
+						...(companion.delivery.deliverAs ? { deliverAs: companion.delivery.deliverAs } : {}),
+					} as RpcCommand);
+					return { success, error };
+				},
+				route: () => {
+					if (claim === null || !this.#deps.askOpen(tabId, askId)) return false;
+					routed = this.#deps.route(tabId, askId, response, claim).then(ok => {
+						given = ok;
+						if (ok) this.#confirmed.set(token, [tabId, requestId]);
+						return ok;
+					});
+					return routed;
+				},
+			});
+			await hub().callLater(this.#open(), "run", {
+				key: [tabId, requestId],
+				claimed: claim !== null,
+				token,
+				confirmed: [...this.#confirmed],
+			});
 		} catch (error) {
-			// No answer from the target's omp (a timeout, a lost reply): the note may be in it. Nothing is claimed as
-			// either way; the question opens again, and the same answer sent again adds the note at most once (the
-			// bridge refuses a mail id it holds) and then answers.
-			deps.release(step.askId, claim);
-			throw new Error(
-				`no word came back about what goes with the answer (${error instanceof Error ? error.message : String(error)}): the attachments may have reached that session; the answer was not sent. Sending the same answer again is safe.`,
-			);
+			// The host may still be routing when the hub goes away. Its positive receipt is conclusive.
+			if (!routed || !(await routed.catch(() => false))) throw error;
+		} finally {
+			this.#callbacks.delete(token);
+			if (claim !== null && !given) this.#deps.release(askId, claim);
+			if (!this.#callbacks.size && this.#instance !== undefined) {
+				const id = this.#instance;
+				this.#instance = undefined;
+				hub().close(id);
+			}
 		}
-		if (!noted.success) {
-			deps.release(step.askId, claim);
-			throw failed(noted.error);
-		}
-		if (!deps.askOpen(tabId, step.askId)) {
-			deps.release(step.askId, claim);
-			throw new Error(
-				"The session cancelled the question while the attachments were going in (its turn was aborted): the attachments reached that session, the answer did not.",
-			);
-		}
-		try {
-			if (await deps.route(tabId, step.askId, step.response, claim)) return;
-		} catch (error) {
-			deps.release(step.askId, claim);
-			throw new Error(
-				`The answer was not delivered (${error instanceof Error ? error.message : String(error)}); the attachments reached that session. Sending the same answer again is safe.`,
-			);
-		}
-		throw new Error(
-			"The session cancelled the question while the attachments were going in (its turn was aborted): the attachments reached that session, the answer did not.",
-		);
 	}
 }
