@@ -3,7 +3,7 @@
  * names the data model, so an input writes back through it) and a literal as itself.
  */
 
-import { type ComponentNode, isWritable, ResolvedBinding, type SurfaceModel } from "@a2ui/web_core";
+import { type ActionPayload, type ComponentNode, isWritable, ResolvedBinding, type SurfaceModel } from "@a2ui/web_core";
 import { createContext } from "react";
 
 /** A dynamic or literal prop's value. */
@@ -39,9 +39,13 @@ export interface A2uiViewState {
 	primaryId: string | undefined;
 	/** The Button whose action the person sent: it keeps a check mark. */
 	pressedId?: string;
+	/** The most recent action accepted by this view’s consumer. */
+	submission?: ActionPayload;
 }
 
 export const A2uiViewContext = createContext<A2uiViewState>({ surface: undefined, inert: true, primaryId: undefined });
+
+export const ModalCloseContext = createContext<(() => void) | undefined>(undefined);
 
 export interface ViewProps {
 	node: ComponentNode;

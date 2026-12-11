@@ -62,9 +62,9 @@ It starts from the basic catalog (component names and props unchanged where kept
 
 | A2UI component | Momo draws | Notes |
 | --- | --- | --- |
-| `Text` | `MarkdownRenderer` (sanitized, model text) | `variant` h1–h5/caption/body → the kit's type scale |
+| `Text` | `MarkdownRenderer` (sanitized, model text) | `variant`: `body` (default) or `caption` (smaller, muted) |
 | `Image` | `ZoomableImage` via `classifyImageSrc` | `url` must be a literal (§4) |
-| `Icon` | a fixed name → lucide map | unknown name draws nothing and is reported |
+| `Icon` | a catalog name → lucide, or an SVG path | literal or bound name; unknown names draw nothing |
 | `Row`, `Column`, `List` | flex/grid `div` on spacing tokens | `List` is `role="list"`, max 200 children |
 | `Card` | `Card` | |
 | `Tabs` | `Tabs` (`underline`) | |
