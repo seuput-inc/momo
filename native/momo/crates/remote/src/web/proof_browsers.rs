@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use p256::ecdsa::Signature;
 use serde::Deserialize;
 
-use super::auth::{PublicKey, lenient_base64, parse_public_key_jwk, verify_device_proof};
+use super::auth::{
+    PublicKey, base64url, lenient_base64, parse_public_key_jwk, verify_device_proof,
+};
 
 const CAPTURED: &str = include_str!("testdata/browser-p256.json");
 
@@ -25,10 +27,6 @@ struct Made {
 struct Proof {
     nonce: String,
     signature: String,
-}
-
-fn base64url(bytes: &[u8]) -> String {
-    super::auth::base64url(bytes)
 }
 
 fn captured() -> HashMap<String, Made> {
