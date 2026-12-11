@@ -138,8 +138,9 @@ pub fn format(host: &str, port: u32) -> String {
     }
 }
 
-/// What JavaScript's `trim` and `\s` take as space.
-fn is_js_space(c: char) -> bool {
+/// What JavaScript's `trim` and `\s` take as space (as Rust's `is_whitespace` reads it, so U+0085 too, unlike
+/// `web::auth::js_space`).
+pub(super) fn is_js_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 

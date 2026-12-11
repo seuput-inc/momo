@@ -36,6 +36,7 @@ use tokio::sync::watch;
 
 use super::client::LinkState;
 use crate::clock;
+use crate::remote::address::is_js_space;
 use crate::remote::events::decoder::Decoder;
 use crate::remote::events::delta::{ReadDecoder, encoded_read_key};
 
@@ -247,24 +248,9 @@ impl PendingTabCloses {
 /// A saved title as `tab.open` carries it: trimmed and cut to [`MAX_OPEN_TITLE_CHARS`] UTF-16 units without
 /// splitting a character (`openTitleText`).
 pub fn open_title_text(text: &str) -> String {
-    let trimmed = js_trim(text);
-    if trimmed.encode_utf16().count() <= MAX_OPEN_TITLE_CHARS {
-        return trimmed.into();
-    }
-    let mut cut = String::new();
-    let mut units = 0;
-    for ch in trimmed.chars() {
-        if units + ch.len_utf16() > MAX_OPEN_TITLE_CHARS {
-            break;
-        }
-        units += ch.len_utf16();
-        cut.push(ch);
-    }
-    cut.trim_end_matches(is_js_space).into()
-}
-
-fn is_js_space(ch: char) -> bool {
-    ch.is_whitespace() || ch == '\u{feff}'
+    crate::take_units(js_trim(text), MAX_OPEN_TITLE_CHARS)
+        .trim_end_matches(is_js_space)
+        .into()
 }
 
 fn js_trim(text: &str) -> &str {
