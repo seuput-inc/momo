@@ -13,10 +13,9 @@
 //!   `EXTENSIONS_IDLE_EXIT` after its last answer.
 //! - `stock`: everything else, one serial lane (the worker's own queue; a few read-only probes answer beside it).
 //!
-//! Main hands in how a worker starts, when one is needed: the core asks with the event `stock.launch`
-//! `{host, worker, launch}` and main answers `stock.launched` with the binary, arguments and environment, or why
-//! none can start. The core collects the install's stamp paths from the worker's `OMP_PACKAGE_ROOT` before telling
-//! the lane to start it. Omp is resolved only when a worker starts, and a request carries no environment.
+//! Machine setup admits the app's requests and names the installed omp. Before its first detection,
+//! `stock.launch` asks main for the shared profile-aware resolution. Isolated test hosts can supply
+//! their own launch. The core builds the app worker's environment and stamps the package at launch.
 //!
 //! Each request has its own timeout (main names it), armed before any worker starts. It fails only that request; the
 //! worker is told to skip it if it has not started it (a mutation never runs after its caller was told it failed) and
@@ -35,6 +34,8 @@
 //! core: their stdin is the core's pipe, the core's job object holds them on Windows and main kills its process
 //! group on POSIX.
 
+mod host;
+pub use host::{Installation, observe_install, set_package_env};
 mod install_stamp;
 mod lease;
 mod login_pty;
@@ -81,6 +82,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const READ_BUFFER: usize = 64 * 1024;
 
 pub fn register(registry: &mut Registry) {
+    registry.add("stock.bind", |call| at_once(host::bind(&call)));
     registry.add("stock.mcpHold", mcp_refresh::open);
     login_pty::register(registry);
     shells::register(registry);
@@ -88,11 +90,9 @@ pub fn register(registry: &mut Registry) {
     registry.add("stock.request", enqueue);
     registry.add("terminal.viewerSeen", viewer_seen);
     handle!(registry, "stock.launched", |call| async move {
-        tokio::task::spawn_blocking(move || launched(&call))
-            .await
-            .map_err(Fault::internal)?
+        launched(&call).await
     });
-    registry.add("stock.stop", |call| Box::pin(stop(call)));
+    registry.add("stock.stop", stop);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -172,6 +172,7 @@ struct LaunchedParams {
     worker: Worker,
     launch: u64,
     start: Option<Launch>,
+    installed: Option<host::Installed>,
     error: Option<LaunchFailure>,
 }
 
@@ -410,6 +411,9 @@ fn place_request(
     tuning: Tuning,
     bytes: Option<Vec<u8>>,
 ) -> Result<Placed, Fault> {
+    host::admit(&host)?;
+    // A direct IPC caller borrows the desktop's lanes. Its disconnect must not end the desktop's PTYs.
+    let owner = host::output(&host).unwrap_or_else(|| events.clone());
     let worker = tuning.worker.unwrap_or_else(|| Worker::of(&method));
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let input = Input::new(id, &method, bytes)?;
@@ -420,17 +424,17 @@ fn place_request(
         let entry = lanes
             .entry((host.clone(), worker))
             .or_insert_with(|| Entry {
-                inbox: Lane::start(host, worker, events.clone()),
-                events: events.clone(),
+                inbox: Lane::start(host, worker, owner.clone()),
+                events: owner.clone(),
             });
-        entry.events = events.clone();
+        entry.events = owner.clone();
         let _ = entry.inbox.send(Msg::Request {
             id,
             input,
             method,
             timeout,
             tuning,
-            events: events.clone(),
+            events: owner.clone(),
             reply,
         });
         entry.inbox.clone()
@@ -511,30 +515,34 @@ async fn wait(call: Call, placed: Placed) -> Result<Reply, Fault> {
     }
 }
 
-fn launched(call: &Call) -> Result<Reply, Fault> {
+async fn launched(call: &Call) -> Result<Reply, Fault> {
     let LaunchedParams {
         host,
         worker,
         launch,
         start,
+        installed,
         error,
     } = call.params()?;
-    let how = match (start, error) {
-        (Some(mut start), None) => {
+    let how = match (start, installed, error) {
+        (Some(mut start), _, None) => tokio::task::spawn_blocking(move || {
             if worker != Worker::Terminals
                 && let Some(root) = start.env.get("OMP_PACKAGE_ROOT")
             {
                 start.stamp_files = install_stamp::files(root.as_ref());
             }
-            Ok(start)
-        }
-        (_, Some(failure)) if failure.unavailable => {
+            start
+        })
+        .await
+        .map_err(Fault::internal),
+        (None, Some(omp), None) => host::launch(omp, worker).await,
+        (_, _, Some(failure)) if failure.unavailable => {
             Err(Fault::new("omp_unavailable", failure.message))
         }
-        (_, Some(failure)) => Err(Fault::new("stock_launch", failure.message)),
-        (None, None) => Err(Fault::new(
+        (_, _, Some(failure)) => Err(Fault::new("stock_launch", failure.message)),
+        _ => Err(Fault::new(
             "invalid_params",
-            "stock.launched names neither a start nor an error",
+            "stock.launched requires a start, installation or error",
         )),
     };
     // A lane that was stopped since it asked has nobody left to tell.
@@ -544,22 +552,33 @@ fn launched(call: &Call) -> Result<Reply, Fault> {
     Reply::json(&Done {})
 }
 
-async fn stop(call: Call) -> Result<Reply, Fault> {
-    let StopParams { host } = call.params()?;
+fn stop(call: Call) -> crate::server::Answer {
+    let StopParams { host } = match call.params() {
+        Ok(params) => params,
+        Err(fault) => return at_once(Err(fault)),
+    };
     login_pty::forget(|pty_host, _| pty_host == host);
-    end_lanes(|(lane_host, _), _| *lane_host == host, STOP_WAIT).await;
-    Reply::json(&Done {})
+    // Detach the old lanes before reading another request for the same logical host.
+    let exits = end_lanes(move |(lane_host, _), _| *lane_host == host, STOP_WAIT);
+    Box::pin(async move {
+        exits.await;
+        Reply::json(&Done {})
+    })
 }
 
 /// Ends every lane whose last request came over the output `events` writes to (or over one that is gone): the
 /// connection ended, and what waited on its workers has nobody to answer.
 pub async fn close_all(events: &Events) {
+    host::close(events);
     login_pty::forget(|_, owner| !owner.reaches_another(events));
     end_lanes(|_, entry| !entry.events.reaches_another(events), CLOSE_WAIT).await;
 }
 
 /// Takes the chosen lanes out of the table, stops each and waits, at most `wait`, for their workers to exit.
-async fn end_lanes(chosen: impl Fn(&(String, Worker), &Entry) -> bool, wait: Duration) {
+fn end_lanes(
+    chosen: impl Fn(&(String, Worker), &Entry) -> bool,
+    wait: Duration,
+) -> impl Future<Output = ()> + Send {
     let stopping: Vec<_> = {
         let mut lanes = LANES.relock();
         let keys: Vec<_> = lanes
@@ -576,14 +595,16 @@ async fn end_lanes(chosen: impl Fn(&(String, Worker), &Entry) -> bool, wait: Dur
             })
             .collect()
     };
-    let exited = async {
-        for exits in stopping {
-            for mut exit in exits.await.unwrap_or_default() {
-                let _ = exit.wait_for(|exited| *exited).await;
+    async move {
+        let exited = async {
+            for exits in stopping {
+                for mut exit in exits.await.unwrap_or_default() {
+                    let _ = exit.wait_for(|exited| *exited).await;
+                }
             }
-        }
-    };
-    let _ = tokio::time::timeout(wait, exited).await;
+        };
+        let _ = tokio::time::timeout(wait, exited).await;
+    }
 }
 
 fn stopped() -> Fault {
@@ -854,6 +875,10 @@ impl Lane {
             // never taken for the answer to this one.
             let launch = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             self.launching = Some(launch);
+            if let Some(omp) = host::detected(&self.host, false) {
+                self.start_installed(launch, omp);
+                return;
+            }
             let ask = LaunchAsk {
                 host: &self.host,
                 worker: self.worker,
@@ -914,13 +939,32 @@ impl Lane {
         self.waiting.clear();
     }
 
+    fn start_installed(&self, launch: u64, omp: host::Installed) {
+        let (inbox, worker) = (self.inbox.clone(), self.worker);
+        tokio::spawn(async move {
+            let how = host::launch(omp, worker).await;
+            let _ = inbox.send(Msg::Launched { launch, how });
+        });
+    }
+
     fn launched(&mut self, launch: u64, how: Result<Launch, Fault>) {
         // An answer to a start asked before a stop starts nothing.
         if self.launching != Some(launch) {
             return;
         }
+        if how
+            .as_ref()
+            .is_err_and(|fault| fault.code == "omp_unavailable")
+            && let Some(omp) = host::detected(&self.host, true)
+        {
+            self.start_installed(launch, omp);
+            return;
+        }
         self.launching = None;
-        match how.and_then(|launch| self.spawn(launch)) {
+        match how.and_then(|launch| {
+            host::admit(&self.host)?;
+            self.spawn(launch)
+        }) {
             Ok(running) => {
                 self.running = Some(running);
                 self.flush();
