@@ -15,8 +15,9 @@ const BROWSER = { bar: "browser", identity: "none", leftInset: 0, captionWidth: 
 const PHONE = { ...BROWSER, bar: "phone" } as const;
 const WINDOWS = { bar: "desktop", identity: "app-menu", leftInset: 0, captionWidth: 138, trafficLights: 0 } as const;
 /**
- * The traffic lights sit at (16, 12) in the 36px row (tauri-shell `main.rs`, Orca's `createMainWindow.ts`: centre 18,
- * radius 6) and take 80px, Orca's `MAC_TRAFFIC_LIGHTS_WIDTH`.
+ * The traffic lights start 16px from the left and their centre line is the 36px row's, 18 (tauri-shell
+ * `sys_mac/window.rs` `traffic_light_position` works the inset out from this macOS's title bar and button sizes; as
+ * Orca's `createMainWindow.ts`). They take 80px, Orca's `MAC_TRAFFIC_LIGHTS_WIDTH`.
  */
 const MAC = { bar: "desktop", identity: "app-name", leftInset: 80, captionWidth: 0, trafficLights: 80 } as const;
 const WINDOWS_FULLSCREEN = { ...WINDOWS, captionWidth: 0 } as const;
