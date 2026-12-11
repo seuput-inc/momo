@@ -156,12 +156,7 @@ struct SpawnEnvOverAsk {
 /// ([`shell_spawn_env`]).
 async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
     let ask: SpawnEnvOverAsk = call.params()?;
-    let mut env = if ask.include_proxy {
-        crate::run::over_env(super::ipc::base_env_map(true).await, &ask.env)
-    } else {
-        crate::run::over_spawn_env(&ask.env).await
-    };
-    keep_hidden(&mut env, &process_env());
+    let mut env = spawn_env_over(&ask.env, ask.include_proxy).await;
     if let Some(bin) = &ask.omp_bin {
         let path = crate::run::omp_path_env(
             bin,
@@ -171,6 +166,19 @@ async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
         env.insert("PATH".to_owned(), path);
     }
     Reply::json(&env)
+}
+
+pub(crate) async fn spawn_env_over(
+    own: &BTreeMap<String, String>,
+    include_proxy: bool,
+) -> BTreeMap<String, String> {
+    let mut env = if include_proxy {
+        crate::run::over_env(super::ipc::base_env_map(true).await, own)
+    } else {
+        crate::run::over_spawn_env(own).await
+    };
+    keep_hidden(&mut env, &process_env());
+    env
 }
 
 /// The base `tools.spawnEnvOver {includeProxy}` lays a process's own variables over: the spawn environment with the

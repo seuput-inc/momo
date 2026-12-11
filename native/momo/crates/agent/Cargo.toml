@@ -28,6 +28,8 @@ workspace = true
 [dependencies]
 # The lower layer: the server's types, files, git and the shared runner (`lib.rs`).
 momo-base = { path = "../base" }
+# Paired settings requests use the same host link as the core IPC table.
+momo-remote = { path = "../remote" }
 # Autopilot's tool guard a session carries (`agent::types`).
 momo-autopilot = { path = "../autopilot" }
 # The stock helper's terminals a workspace report counts (`procs::workspaces`).
