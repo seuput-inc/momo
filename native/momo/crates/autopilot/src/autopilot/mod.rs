@@ -10,12 +10,13 @@
 //! What it reaches in main goes through one `Port` (`crate::ports`): the omp of a tab (stock commands and the bridge),
 //! the pool's facts, the windows (`dispatch`, `spawnTab`), notices, text, and the few rules that stay TypeScript because
 //! the page, the bridge or the turn-resume code share them (the log's Markdown, the quota wait, the release
-//! procedure; the approval cards' answers are main's too: the approver keeps the bridge's ban rule). The wire is `autopilot.open {port, seq, state, config}` and then, naming the port: the events `frame`, `status`,
+//! procedure). Main forwards remaining stock cards to `autopilot.decideApproval` and `autopilot.decideQuestion`. The wire is `autopilot.open {port, seq, state, config}` and then, naming the port: the events `frame`, `status`,
 //! `ready`, `released`, `activity`, `aborted`, `resumeSettled` (applied in the order they came, as main
 //! sent them), and the calls `command`, `resumeGoal`, `beforeFirstPrompt`, `idle`. The stateless requests the parity suites
 //! of `audit`, `ship`, `land_check` and `branches` drive are `autopilot.snapshot`, `autopilot.audit`,
 //! `autopilot.branchEntries`, `autopilot.branchInfo`, `autopilot.landCheck` and `autopilot.ship.*`.
 
+mod approval;
 pub mod audit;
 pub mod branches;
 pub mod coordinator;
