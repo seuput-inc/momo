@@ -668,6 +668,9 @@ pub struct SessionSpec {
     /// Only a local sidecar creates this session. Wire requests cannot claim a tab.
     #[serde(skip)]
     pub hosted: bool,
+    /// This hosted session coordinates a registered bot from its own cwd. Set by the host only.
+    #[serde(skip)]
+    pub bot_coordinator: bool,
     pub session_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,6 +730,7 @@ impl SessionSpec {
     pub fn new(session_id: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
         Self {
             hosted: false,
+            bot_coordinator: false,
             session_id: session_id.into(),
             cwd: cwd.into(),
             backend: None,

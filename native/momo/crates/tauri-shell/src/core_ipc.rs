@@ -932,6 +932,10 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
             crate::window_create::create(params).map(Value::Bool)
         }),
         method if crate::core_shell::asks(method) => (AskThread::Ui, crate::core_shell::run),
+        // Waits on the Preview queue (and a folder dialog for `pickExtension`): never the UI thread.
+        method if crate::preview::profiles::core_asks(method) => {
+            (AskThread::Blocking, crate::preview::profiles::core_ask)
+        }
         "diagnostics.facts" => (AskThread::Blocking, |_, _| {
             Ok(crate::native_services::diagnostic_logs::facts())
         }),
@@ -1380,10 +1384,20 @@ mod tests {
         ] {
             assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
         }
-        for method in ["diagnostics.facts", "diagnosticBundle.destination"] {
+        for method in [
+            "diagnostics.facts",
+            "diagnosticBundle.destination",
+            "previewProfile.create",
+            "previewProfile.pickExtension",
+            "previewProfile.commitExtension",
+            "previewProfile.discardExtension",
+            "previewProfile.revokeExtension",
+        ] {
             assert_eq!(thread(method), Some(AskThread::Blocking), "{method}");
         }
         assert_eq!(thread("shell.trashItem"), None);
+        // main's alone: its Preview pages close first.
+        assert_eq!(thread("previewProfile.delete"), None);
         assert_eq!(thread(""), None);
     }
 

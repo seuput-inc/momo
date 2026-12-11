@@ -120,6 +120,15 @@ pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolic
     }
 }
 
+/// A bot's write access ends at its cwd, including after an approval-mode change.
+fn coordinator_mode(spec: &SessionSpec, mode: ApprovalMode) -> ApprovalMode {
+    if spec.bot_coordinator && mode == ApprovalMode::FullAccess {
+        ApprovalMode::AutoApprove
+    } else {
+        mode
+    }
+}
+
 /// The thread policy `codex app-server` is given on `thread/start` and `thread/resume`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodexThreadPolicy {
@@ -239,7 +248,7 @@ pub fn build_codex_exec_command(
     let mode = if scoped {
         ApprovalMode::ReadOnly
     } else {
-        spec.approval_mode
+        coordinator_mode(spec, spec.approval_mode)
     };
     let policy = codex_exec_policy_args(mode).ok_or_else(|| AgentError::InvalidSpec {
         message: "Codex Ask runs through codex app-server, not codex exec".to_owned(),
@@ -259,6 +268,12 @@ pub fn build_codex_exec_command(
         args.push(profile.name().to_owned());
     }
     args.extend(policy.parent.iter().map(|s| (*s).to_owned()));
+    if spec.bot_coordinator && mode == ApprovalMode::AutoApprove {
+        args.extend([
+            "-c".to_owned(),
+            "sandbox_workspace_write.writable_roots=[]".to_owned(),
+        ]);
+    }
     // Codex's own `service_tier` setting (`priority` = Fast, `ultrafast`), a parent option like the sandbox's `-c`.
     if let Some(level) = &turn.effort {
         args.extend([
@@ -615,6 +630,14 @@ pub fn codex_exec_user_mcp(
             }
             UserMcpTransport::Sse { .. } => continue,
         };
+        let table = if spec.bot_coordinator {
+            format!(
+                "{table},{}",
+                super::codex_bot::deny_list(&crate::agent::bot_guard::policy().file_tools)
+            )
+        } else {
+            table
+        };
         args.extend([
             "-c".to_owned(),
             format!("mcp_servers.{}={{{table}}}", server.name),
@@ -776,7 +799,7 @@ pub(crate) fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpe
     let user_mcp = codex_user_mcp(spec);
     let fingerprint = user_mcp.fingerprint();
     for server in user_mcp.servers {
-        let entry = match server.transport {
+        let mut entry = match server.transport {
             UserMcpTransport::Stdio {
                 command,
                 args,
@@ -792,6 +815,9 @@ pub(crate) fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpe
             UserMcpTransport::Http { url, headers } => json!({"url": url, "http_headers": headers}),
             UserMcpTransport::Sse { .. } => continue,
         };
+        if spec.bot_coordinator {
+            entry["disabled_tools"] = json!(crate::agent::bot_guard::policy().file_tools);
+        }
         servers.insert(server.name, entry);
     }
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
@@ -1597,7 +1623,7 @@ impl CodexSessionRuntime {
     }
 
     fn allows_session_grants(&self) -> bool {
-        self.allow_session_grants.load(Ordering::SeqCst)
+        !self.spec.bot_coordinator && self.allow_session_grants.load(Ordering::SeqCst)
     }
 
     fn set_policy_state(
@@ -1898,6 +1924,21 @@ impl CodexSessionRuntime {
         lease.request(frame).await
     }
 
+    async fn configure_thread(
+        &self,
+        frame: &mut Value,
+        lease: &CodexServerLease,
+    ) -> Result<String, AgentError> {
+        let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec);
+        if self.spec.bot_coordinator {
+            let limits = super::codex_bot::mcp_limits(lease, &self.spec.cwd).await?;
+            for (name, tools) in limits {
+                frame["params"]["config"]["mcp_servers"][name]["disabled_tools"] = json!(tools);
+            }
+        }
+        Ok(fingerprint)
+    }
+
     /// Opens (`thread/start`) or resumes (`thread/resume`) this session's thread on the leased
     /// shared `codex app-server` under the session's policy, checked against the server's reply.
     async fn open_app_server_thread(
@@ -1931,7 +1972,7 @@ impl CodexSessionRuntime {
             }
             None => app_server_thread_start_frame(lease.next_id(), &thread),
         };
-        let user_mcp = inject_momo_mcp_thread_config(&mut frame, &self.spec);
+        let user_mcp = self.configure_thread(&mut frame, &lease).await?;
         let result = lease.request(frame).await?;
         let (thread_id, fit) = verify_thread_policy(&result, policy)?;
         if let Some(handle) = existing_resume.as_ref()
@@ -1985,7 +2026,7 @@ impl CodexSessionRuntime {
             service_tier: self.spec.speed.openai_service_tier(),
         };
         let mut frame = app_server_thread_start_frame(lease.next_id(), &thread);
-        let user_mcp = inject_momo_mcp_thread_config(&mut frame, &self.spec);
+        let user_mcp = self.configure_thread(&mut frame, &lease).await?;
         let result = lease.request(frame).await?;
         let (thread_id, _) = verify_thread_policy(&result, policy)?;
         *self.thread_user_mcp.relock() = Some(user_mcp);
@@ -2321,6 +2362,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
 
     let runtime_bg = Arc::clone(runtime);
     let task_handle = tokio::spawn(async move {
+        let mut bot_approvals = super::codex_bot::BotApprovals::default();
         let mut parser = CodexStreamParser::new();
         let tx_bg = runtime_bg.event_tx.clone();
         let mut synced_resume_id: Option<String> = None;
@@ -2339,6 +2381,16 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                                 },
                             ))
                             .await;
+                    }
+                    if runtime_bg.spec.bot_coordinator
+                        && let Some((id, frame)) =
+                            bot_approvals.refusal(&runtime_bg.spec.cwd, &line)
+                    {
+                        if let Some(lease) = runtime_bg.current_lease() {
+                            lease.clear_server_req(&codex_request_key(&id));
+                        }
+                        let _ = runtime_bg.send_app_server_frame(&frame);
+                        continue;
                     }
                     for (event_gen, mut event) in runtime_bg.observe_app_server_line(&line) {
                         if let AgentEvent::TurnFinished {
@@ -2486,6 +2538,7 @@ impl AgentAdapter for CodexCliAdapter {
     }
 
     fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+        spec.approval_mode = coordinator_mode(&spec, spec.approval_mode);
         let resolved = self.binary.resolve(self.id());
         let injected = !matches!(self.binary, CliBinary::Host);
         let backend = self.id();
@@ -2786,8 +2839,24 @@ impl AgentAdapter for CodexCliAdapter {
                     })?;
                 // The person's omp MCP servers: settings after `exec` (beside Momo's), their values in the process's
                 // environment, never on the command line.
-                let (user_mcp_args, user_mcp_env) =
+                let (mut user_mcp_args, user_mcp_env) =
                     codex_exec_user_mcp(&runtime.spec, &input, &effective_env);
+                if runtime.spec.bot_coordinator
+                    && input.permission_scope.is_none()
+                    && !runtime.spec.disable_tools
+                {
+                    let key = CodexServerKey::from_spec(
+                        runtime.binary.clone(),
+                        runtime.is_windows,
+                        &runtime.spec,
+                        shared_pool.pool_revision(),
+                    );
+                    let lease = shared_pool
+                        .acquire(key, runtime.cli_version.clone())
+                        .await?;
+                    let limits = super::codex_bot::mcp_limits(&lease, &runtime.spec.cwd).await?;
+                    super::codex_bot::apply_exec_limits(&mut user_mcp_args, limits);
+                }
                 let at = cmd_spec.args.len().min(1);
                 cmd_spec.args.splice(at..at, user_mcp_args);
                 let mut turn_env = effective_env.clone();
@@ -3021,11 +3090,13 @@ impl AgentAdapter for CodexCliAdapter {
         allow_session_grants: bool,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         let runtime = self.lookup_session(session.instance_id());
-        let next_transport = self.transport_for(mode);
+
         let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
             let runtime = runtime?;
             let prev_mode = runtime.current_approval_mode();
+            let mode = coordinator_mode(&runtime.spec, mode);
+            let next_transport = self.transport_for(mode);
             let prev_transport = runtime.current_transport_mode();
             let prev_allow = runtime.allows_session_grants();
             let effective_allow = allow_session_grants && mode != ApprovalMode::ReadOnly;
@@ -3495,6 +3566,34 @@ mod tests {
             (Vec::new(), BTreeMap::new())
         );
         assert!(!codex_server_name("beta.two") && codex_server_name("mobbin-2_x"));
+    }
+
+    #[test]
+    fn a_bot_never_runs_codex_exec_with_an_unrestricted_workspace() {
+        let mut spec = SessionSpec::new("bot", "/bot");
+        spec.bot_coordinator = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        for resume in [None, Some("existing")] {
+            let args = build_codex_exec_command(
+                "codex".into(),
+                &spec,
+                &TurnInput::text("work"),
+                resume,
+                false,
+                None,
+            )
+            .unwrap()
+            .args;
+            assert!(
+                args.windows(2)
+                    .any(|args| args == ["--sandbox", "workspace-write"])
+            );
+            assert!(
+                args.iter()
+                    .any(|a| a == "sandbox_workspace_write.writable_roots=[]")
+            );
+            assert!(!args.iter().any(|a| a.contains("bypass")));
+        }
     }
 
     #[test]
@@ -4362,6 +4461,7 @@ url = "http://127.0.0.1:9/mcp"
                 Some("initialize") => {
                     out.push(json!({ "id": id, "result": { "userAgent": "fake" } }))
                 }
+                Some("config/read") => out.push(json!({"id":id,"result":{"config":{"mcp_servers":{"files":{"disabled_tools":["mine"]}}}}})),
                 Some("thread/start" | "thread/resume") => {
                     let thread = params["threadId"].as_str().unwrap_or("thr-ask");
                     let narrow = state.lock().unwrap().narrow_workspace;
@@ -4673,6 +4773,36 @@ url = "http://127.0.0.1:9/mcp"
             resumed.resume_handle().map(|h| h.native_id.as_str()),
             Some("thr-ask")
         );
+    }
+
+    #[tokio::test]
+    async fn a_bot_in_ask_declines_a_project_command_before_any_approval_card() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let mut spec = SessionSpec::new("bot", "/bot");
+        spec.bot_coordinator = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let opened = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        let disabled = opened["params"]["config"]["mcp_servers"]["files"]["disabled_tools"]
+            .as_array()
+            .unwrap();
+        assert!(disabled.iter().any(|n| n == "write_file"));
+        assert!(disabled.iter().any(|n| n == "mine"));
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("work"))
+            .await
+            .unwrap();
+        let reply = next_seen(&mut seen, |f| f["id"] == 101).await;
+        assert_eq!(reply["result"]["decision"], "decline");
+        next_event(&mut events, |e| {
+            assert!(!matches!(e, AgentEvent::ApprovalRequested { .. }));
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        assert_eq!(state.lock().unwrap().ran, 0);
+        adapter.stop(&mut session).await.unwrap();
     }
 
     /// A worker's contract on an Ask (`app-server`) session: turn 1 runs (never refused for its instructions), on a

@@ -1366,11 +1366,9 @@ describe("preview DevTools dock", () => {
 describe("persistent Preview profiles", () => {
 	const WORK = "0123456789abcdef0123456789abcdef";
 	const HOME = "fedcba9876543210fedcba9876543210";
-	const TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 	/** A profile's tab as the core hands it on (`browsing.rs` `ipc_command` looked the profile up in the shell's list). */
 	const IN_WORK = { id: WORK, name: "Work" };
 	const IN_HOME = { id: HOME, name: "Home" };
-	const FOLDER = "C:\\ext";
 	const profile = (id: string, name: string): PreviewProfile => ({
 		id,
 		name,
@@ -1379,35 +1377,20 @@ describe("persistent Preview profiles", () => {
 		extensions: [],
 	});
 
-	/** The shell's side, recording what main asked of it. */
+	/**
+	 * The shell's side, recording what main asked of it: only a `delete` and its list. The core asks the shell for every
+	 * other change itself (`crates/core/src/ipc/preview.rs`, `tauri-shell/src/preview/profiles.rs` `core_ask`).
+	 */
 	function shell() {
 		const calls: string[] = [];
 		let profiles = [profile(WORK, "Work"), profile(HOME, "Home")];
 		const host: PreviewProfileHost = {
 			list: async () => ({ profiles }),
-			create: async name => {
-				calls.push(`create ${name}`);
-				const made = profile("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name);
-				profiles = [...profiles, made];
-				return { profile: made };
-			},
 			delete: async id => {
 				calls.push(`delete ${id} after ${electron.closed.length} closes`);
 				profiles = profiles.filter(kept => kept.id !== id);
 				return { deleted: id };
 			},
-			stageExtension: async (owner, path) => {
-				calls.push(`stage ${owner} ${path}`);
-				return {
-					review: { token: TOKEN, profile: owner, name: "Ext", version: "1.0", permissions: [], dangerous: [] },
-				};
-			},
-			commitExtension: async (owner, token, consent) => {
-				calls.push(`commit ${owner} ${token} ${consent}`);
-				return { extension: { key: token, name: "Ext", version: "1.0", permissions: [], dangerous: [] } };
-			},
-			discardExtension: async (owner, token) => calls.push(`discard ${owner} ${token}`),
-			revokeExtension: async (owner, key) => calls.push(`revoke ${owner} ${key}`),
 		};
 		return { host, calls };
 	}
@@ -1536,22 +1519,14 @@ describe("persistent Preview profiles", () => {
 		expect(sessionOf(`preview-${win.id}`).clears).toBe(1);
 	});
 
-	it("asks for an extension's folder in the caller's own window and adds it only as the shell checked it", async () => {
+	it("answers only a delete: every other change is the core's ask of the shell", async () => {
 		const { host, calls } = shell();
 		const preview = registerWith(host);
 		const win = new FakeWindow();
-		expect(await preview.profiles(desktop(win), { action: "pickExtension", profile: WORK })).toBeNull();
-		let asked: unknown = null;
-		electron.openDialog = async owner => {
-			asked = owner;
-			return { canceled: false, filePaths: [FOLDER] };
-		};
-		const review = await preview.profiles(desktop(win), { action: "pickExtension", profile: WORK });
-		expect(asked).toBe(win);
-		expect(review).toMatchObject({ token: TOKEN, profile: WORK });
-		await preview.profiles(desktop(win), { action: "addExtension", profile: WORK, token: TOKEN, consent: false });
-		await preview.profiles(desktop(win), { action: "revokeExtension", profile: WORK, key: TOKEN });
-		expect(calls).toEqual([`stage ${WORK} ${FOLDER}`, `commit ${WORK} ${TOKEN} false`, `revoke ${WORK} ${TOKEN}`]);
+		await expect(preview.profiles(desktop(win), { action: "pickExtension", profile: WORK } as never)).rejects.toThrow(
+			"Invalid Preview profiles request",
+		);
+		expect(calls).toEqual([]);
 	});
 
 	it("never shows a visual in a profile's page", async () => {

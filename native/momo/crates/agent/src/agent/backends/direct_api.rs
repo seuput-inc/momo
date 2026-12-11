@@ -2426,6 +2426,11 @@ impl AgentAdapter for DirectApiAdapter {
                         let invocation = ToolInvocation {
                             approval_mode: if input.permission_scope.is_some() {
                                 ApprovalMode::ReadOnly
+                            } else if runtime_bg.spec.bot_coordinator
+                                && call.name == "write_file"
+                                && approval_mode == ApprovalMode::FullAccess
+                            {
+                                ApprovalMode::AutoApprove
                             } else {
                                 approval_mode
                             },
@@ -2473,6 +2478,22 @@ impl AgentAdapter for DirectApiAdapter {
                                         })
                                 })
                             });
+                        let scope_denial = scope_denial.or_else(|| {
+                            (runtime_bg.spec.bot_coordinator
+                                && crate::agent::bot_guard::refuses(
+                                    &runtime_bg.spec.cwd,
+                                    &call.name,
+                                    &call.arguments,
+                                ))
+                            .then(|| {
+                                policy_denied_tool_result(
+                                    "bot_coordinator",
+                                    "policy_denied",
+                                    &call.name,
+                                    crate::agent::bot_guard::policy().refusal.clone(),
+                                )
+                            })
+                        });
                         // Enforce session approval policy before executing any non-read-only tool.
                         let policy_denial: Option<String> = if scope_denial.is_some() {
                             scope_denial
@@ -4040,6 +4061,65 @@ pub mod tests {
             .unwrap();
         finished_turn(&mut rx).await;
         assert_eq!(std::fs::read_to_string(external).unwrap(), "updated");
+    }
+
+    #[tokio::test]
+    async fn bot_writes_only_its_own_files_and_refuses_before_approval() {
+        let project = tempfile::tempdir().unwrap();
+        let bot = tempfile::tempdir().unwrap();
+        let file = project.path().join("project.txt");
+        std::fs::write(&file, "original").unwrap();
+        for mode in [ApprovalMode::FullAccess, ApprovalMode::Ask] {
+            let external = json!({"path":file,"content":"modified"}).to_string();
+            let read = json!({"path":file}).to_string();
+            let mut calls = vec![("outside", "write_file", external.as_str())];
+            if mode == ApprovalMode::FullAccess {
+                calls.extend([
+                    (
+                        "local",
+                        "write_file",
+                        r#"{"path":"skills/helper/SKILL.md","content":"skill"}"#,
+                    ),
+                    ("query", "read_file", read.as_str()),
+                ]);
+            }
+            let adapter = DirectApiAdapter::new(
+                DirectApiProvider::Anthropic,
+                Arc::new(LocalToolExecutor::new()),
+            )
+            .with_api_key("test")
+            .with_transport(Arc::new(ScriptedSseTransport::new(vec![
+                scripted_round(&calls),
+                scripted_round(&[]),
+            ])));
+            let mut spec = SessionSpec::new("bot", bot.path());
+            spec.bot_coordinator = true;
+            spec.approval_mode = mode;
+            let mut session = adapter.start(spec).await.unwrap();
+            let mut rx = session.take_events().unwrap();
+            adapter
+                .send_turn(&session, TurnInput::text("improve project"))
+                .await
+                .unwrap();
+            let events =
+                tokio::time::timeout(std::time::Duration::from_secs(10), finished_turn(&mut rx))
+                    .await
+                    .unwrap();
+            assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCallFinished {is_error:true,output:Some(s), ..} if s.contains(&crate::agent::bot_guard::policy().refusal))));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. }))
+            );
+            if mode == ApprovalMode::FullAccess {
+                assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCallFinished {call_id,is_error:false,output:Some(s), ..} if call_id == "query" && s.contains("original"))));
+                assert_eq!(
+                    std::fs::read_to_string(bot.path().join("skills/helper/SKILL.md")).unwrap(),
+                    "skill"
+                );
+            }
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        }
     }
 
     #[tokio::test]
