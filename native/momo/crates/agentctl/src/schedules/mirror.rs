@@ -3,7 +3,7 @@
 //! - `schedules.mirror {service, session, text, slackApp}`: the owner typed `text` in `session`; when it is a thread's
 //!   chat set to post, it posts there (checking Slack Connect before each post). Answers
 //!   `{posted: bool}`. The bot token is read from the core's vault for this one call (`routines::accounts`, #408).
-//! - `schedules.mirrorAction {service, id, key, op, post?, on?, slackApp?}`: the owner's `set` (the chat's switch),
+//! - `schedules.command {request: {action: "mirror", id, key, op, post?, on?}}`: the owner's `set` (the chat's switch),
 //!   `retry` and `dismiss` of a failed post, `delete` of a posted one from Slack.
 //!
 //! After Orca `main/external-conversations/slack-mirror.ts:80-217` (`admitted`, `retry`, `dismiss`, `deleteFromSlack`).
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{RunParams, Service, asked};
+use crate::relock::Relock;
 use crate::routines::slack_mirror::{self, place_of};
 use crate::server::{Call, Fault, Registry, Reply};
 
@@ -48,10 +49,6 @@ struct ActionParams {
     post: Option<String>,
     #[serde(default)]
     on: Option<bool>,
-    #[serde(default)]
-    slack_app: Option<String>,
-    #[serde(default)]
-    bot_token: Option<String>,
 }
 
 /// The bot token a post goes with: the one handed in, else the kept app's (`routines::accounts`).
@@ -149,8 +146,8 @@ async fn mirror(call: Call) -> Result<Reply, Fault> {
     Reply::json(&json!({ "posted": posted }))
 }
 
-async fn action(call: Call) -> Result<Reply, Fault> {
-    let (service, _, params): (_, _, ActionParams) = asked(&call)?;
+pub(super) async fn action(service: &Arc<Service>, request: Value) -> Result<Value, Fault> {
+    let params: ActionParams = serde_json::from_value(request).map_err(Fault::invalid_params)?;
     let Some(row) = service.with(|engine| engine.thread_row(&params.id, &params.key)) else {
         return Err(Fault::new(
             "schedule_error",
@@ -162,7 +159,12 @@ async fn action(call: Call) -> Result<Reply, Fault> {
         .as_deref()
         .and_then(|post| slack_mirror::post_of(&row, post))
         .cloned();
-    let token = bot_token(params.bot_token.clone(), params.slack_app.as_deref());
+    let app = service
+        .engine
+        .relock()
+        .slack_app(&params.id)
+        .map(str::to_owned);
+    let token = bot_token(None, app.as_deref());
     if token.is_none() && params.op != "set" && params.op != "dismiss" {
         return Err(Fault::new(
             "schedule_error",
@@ -206,7 +208,7 @@ async fn action(call: Call) -> Result<Reply, Fault> {
                     row.shift_remove("blocked");
                 })
             });
-            send(&service, &params.id, &params.key, &post_id, &text, token).await;
+            send(service, &params.id, &params.key, &post_id, &text, token).await;
         }
         "dismiss" => {
             let post_id = params.post.clone().unwrap_or_default();
@@ -239,7 +241,7 @@ async fn action(call: Call) -> Result<Reply, Fault> {
         }
         _ => return Err(Fault::new("invalid_params", "Unknown mirror action")),
     }
-    Reply::json(&service.with(|engine| engine.state()))
+    Ok(service.engine.relock().state())
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -249,5 +251,4 @@ pub(super) fn register(registry: &mut Registry) {
         Reply::json(&())
     });
     registry.add("schedules.mirror", |call| Box::pin(mirror(call)));
-    registry.add("schedules.mirrorAction", |call| Box::pin(action(call)));
 }
