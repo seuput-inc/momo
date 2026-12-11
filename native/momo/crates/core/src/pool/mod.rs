@@ -737,6 +737,17 @@ pub(crate) async fn ipc_window_has_own_tab(win: i64) -> Result<bool, Fault> {
     .await
 }
 
+/// `bots:command`'s `createModels` (was main's `activeTabForWindow` over `routines.ipcPort.activeBotTab`): the tab
+/// window `win` shows as its active one. No pool yet: none.
+pub(crate) async fn ipc_active_tab_for_window(win: i64) -> Result<Option<String>, Fault> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            ctx.and_then(|ctx| ctx.active_tab_for_window(win).as_str().map(str::to_owned))
+        })
+    })
+    .await
+}
+
 /// `tab:get-all` served by the core itself (was main's `tabsForWindow` over `tabs.ipcPort`): window `win`'s tabs in
 /// acquisition order, each row with its `botChatId`. No pool yet: none.
 pub(crate) async fn ipc_tabs_for_window(id: Option<u64>, win: i64) -> Result<Value, Fault> {
