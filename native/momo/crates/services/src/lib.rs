@@ -1,6 +1,6 @@
 //! `momo-services`: subsystems of the core process (`momo-core`) that stand on the lower layers alone, split out so
 //! that no one `rustc` holds the whole core: ai-memory and memory care (`aimemory`, `care`, `upkeep`, `memsync`), the
-//! stock helper (`stock`), SSH, VMs and the supervisor (`ssh`, `vms`, `supervise`), the browsers (`browsers`,
+//! stock helper (`stock`), SSH, VMs and the supervisor (`ssh`, `vms`, `supervise`), the Terminal panel's terminals (`terminal`), the browsers (`browsers`,
 //! `browsing`), live logs (`logs`), transcription and archives. `momo-core` re-exports every module here under the
 //! same name (`crate::aimemory::…` reads the same in both crates), registers their methods and closes them when a
 //! connection ends (`server::registry`).
@@ -15,6 +15,7 @@ pub mod memsync;
 pub mod ssh;
 pub mod stock;
 pub mod supervise;
+pub mod terminal;
 pub mod transcription;
 pub mod upkeep;
 pub mod vms;

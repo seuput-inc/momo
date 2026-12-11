@@ -279,7 +279,7 @@ import { locateTailscale } from "./tailscale/locate";
 import { MobileWebService } from "./tailscale/service";
 import { Tailnet } from "./tailscale/tailnet";
 import { configureTerminalHistory, saveTerminalsForQuit } from "./terminal/history";
-import { tabsWithTerminals } from "./terminal/ipc";
+import { tabsWithTerminals } from "./terminal/local";
 import { exitWithLauncher } from "./test-launcher-exit";
 import { ToolsClient } from "./tools/client";
 import { setTranscriptionTargets, TranscriptionTargets } from "./transcription-target";
@@ -864,7 +864,7 @@ const appStartup = app.whenReady().then(async () => {
 		});
 		return { deviceId: "", publicKey: "" };
 	});
-	configureTerminalHistory({ userData: app.getPath("userData"), notice: () => mainT("terminal.restored") });
+	configureTerminalHistory({ userData: app.getPath("userData"), locale: app.getLocale() });
 	// The CLI the app ships (bun run build:native stages it for an unpacked run).
 	const cliLaunchers = {
 		binary: nativeBinPath("momo"),
@@ -2853,7 +2853,7 @@ const appStartup = app.whenReady().then(async () => {
 			const cwdOf = (tabId: string) => sidecarPool.sidecarOf(tabId)?.cwd;
 			const live = [
 				...sessionProcesses.liveMeta().map(session => ({ cwd: session.cwd ?? "", terminal: false })),
-				...tabsWithTerminals()
+				...(await tabsWithTerminals())
 					.map(cwdOf)
 					.filter((cwd): cwd is string => typeof cwd === "string")
 					.map(cwd => ({ cwd, terminal: true })),
