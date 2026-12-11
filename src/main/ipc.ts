@@ -129,7 +129,6 @@ import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-langua
 import {
 	type AgentMessage,
 	type AgentSessionEvent,
-	MODEL_NOT_STARTED,
 	modelNotStarted,
 	type RpcCommand,
 	type RpcResponse,
@@ -170,7 +169,6 @@ import { CorePort, type PortHandlers } from "./core/ports";
 import { core } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 import { deletedSessions } from "./deleted-sessions";
-import { deliverOnce } from "./delivery-ledger";
 import { DesktopSlotHost } from "./desktop-slot-host";
 import { worktreeProvenance } from "./disk/cleanup-runner";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
@@ -1267,17 +1265,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					code: "sidecar_not_ready",
 				});
 			}
-			// A message held while the sender's link was down comes with an id and may come again (its answer was lost): the
-			// first reaches omp, a repeat gets that one's answer (delivery-ledger.ts). A paired host's tab passes it on: that
-			// host keeps the ledger.
+			// A held message comes with an id and may come again (its answer was lost). The core's RPC channel already ran
+			// it once per id (`crates/core/src/ipc/rpc.rs` `ledger`), so this computer's omp only loses the id. A paired
+			// host's tab passes it on: that host keeps the ledger.
 			if (payload.command.type === "prompt" && payload.command.deliveryId && !sidecar.device) {
-				const { deliveryId, ...command } = payload.command;
+				const { deliveryId: _delivered, ...command } = payload.command;
 				dispatched = true;
-				const response = await deliverOnce(deliveryId, () =>
-					dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
-				);
-				const reply = { ...response, id: payload.command.id };
-				return !response.success && response[MODEL_NOT_STARTED] ? modelNotStarted(reply) : reply;
+				return dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel);
 			}
 			const { id: _id, ...cmd } = payload.command;
 			// A person's own prompt (an agent's is wrapped) means the session is theirs now: it never closes by itself, and no

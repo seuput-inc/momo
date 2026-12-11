@@ -2,6 +2,8 @@
 //! `extension-ui:open`, `extension-ui:state`, and `extension-ui:submit-work-question`
 //! The pool owns request routing, replay and plain stock commands of a ready local lane. Main handles commands that need its
 //! dispatcher (including startup waits, GUI-side handlers and session bookkeeping).
+//! A held prompt's `deliveryId` is settled here once per id ([`ledger`], formerly main's `delivery-ledger.ts` for these
+//! two channels), whichever of the lane or main's dispatcher answers it.
 
 use std::time::Duration;
 
@@ -32,6 +34,32 @@ pub(super) fn ipc_command_for_tab(ctx: IpcContext, args: Vec<Value>) -> Handled 
 fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     // Only the channel selects the explicit-tab dispatcher, regardless of extra page arguments.
     let payload = args.into_iter().next().unwrap_or(Value::Null);
+    let Some(delivery) = ledger::delivery_id(&payload["command"]) else {
+        return dispatch(ctx, payload, for_tab);
+    };
+    // The page may send a held prompt again with a new request id: each try is answered under its own id.
+    let page_id = payload["command"].get("id").cloned();
+    let answer = ledger::deliver_once(
+        &ledger::DESKTOP,
+        ctx.user_data.clone().as_deref(),
+        &delivery,
+        dispatch(ctx, payload, for_tab),
+    );
+    Box::pin(async move {
+        let mut response = answer.await?;
+        if let Some(Value::Object(frame)) = &mut response {
+            match page_id {
+                Some(id) => frame.insert("id".into(), id),
+                None => frame.remove("id"),
+            };
+        }
+        Ok(response)
+    })
+}
+
+/// One try of a command: the calling window's ready local lane when it can answer, otherwise main's dispatcher. A
+/// prompt keeps its `deliveryId` here, so main still passes it on to a paired host's tab, whose host keeps that ledger.
+fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
     Box::pin(async move {
         if let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) {
             let tab = tab.map(str::to_owned);
@@ -95,6 +123,211 @@ fn delivery_failure(command: &Value, fault: Fault) -> Value {
         frame["id"] = id.clone();
     }
     frame
+}
+
+/// Exactly-once delivery of a person's held prompt on the desktop RPC channels. The renderer's outbox names each message
+/// with a `deliveryId` and sends it again until it hears an answer, so a message whose answer was lost comes back with
+/// the same id. The first try reaches omp; a repeat waits for that try and gets its answer, and omp never sees a second
+/// copy. Only an accepted answer is kept (a refusal, a fault or a lost omp can be tried again), the newest [`KEPT`] for
+/// [`KEPT_FOR`]. Accepted answers are also written to `<userData>/delivery-ledger.json`, so a replacement core (whose
+/// tabs reopen the same sessions) still answers a try whose answer the lost core never sent, without a second send.
+/// A paired page's and a paired computer's prompts carry their ids over their own links into main's ledger
+/// (`ws-router.ts`, `host-services.ts`), which removes the id before the command reaches this channel.
+mod ledger {
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use futures_util::future::{BoxFuture, FutureExt, Shared};
+    use serde_json::{Value, json};
+
+    use crate::server::Fault;
+
+    pub(super) const KEPT: usize = 2000;
+    pub(super) const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+    const FILE: &str = "delivery-ledger.json";
+
+    pub(super) type Answer = Shared<BoxFuture<'static, Result<Option<Value>, Fault>>>;
+
+    struct Entry {
+        at: SystemTime,
+        seq: u64,
+        answer: Answer,
+    }
+
+    impl Entry {
+        fn fresh(&self) -> bool {
+            SystemTime::now()
+                .duration_since(self.at)
+                .map_or(true, |age| age < KEPT_FOR)
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct Ledger {
+        next: u64,
+        entries: HashMap<String, Entry>,
+        /// The record file, once read (the first held prompt with a `<userData>`).
+        file: Option<PathBuf>,
+    }
+
+    /// One ledger for the core process: every tab of this computer's desktop windows shares it.
+    pub(super) static DESKTOP: LazyLock<Mutex<Ledger>> = LazyLock::new(Mutex::default);
+    /// One write at a time, each of the whole accepted set, so an older snapshot never lands after a newer one.
+    static WRITES: Mutex<()> = Mutex::new(());
+
+    /// The held prompt's id; any other command, or an empty id, is an ordinary command.
+    pub(super) fn delivery_id(command: &Value) -> Option<String> {
+        if command["type"] != "prompt" {
+            return None;
+        }
+        command["deliveryId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn accepted(answer: &Result<Option<Value>, Fault>) -> bool {
+        matches!(answer, Ok(Some(response)) if response["success"] == true)
+    }
+
+    fn unix_ms(at: SystemTime) -> u64 {
+        at.duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64)
+    }
+
+    impl Ledger {
+        fn insert(&mut self, id: String, at: SystemTime, answer: Answer) -> u64 {
+            self.next += 1;
+            let seq = self.next;
+            self.entries.insert(id, Entry { at, seq, answer });
+            while self.entries.len() > KEPT {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.seq)
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+            seq
+        }
+
+        /// Read the record a former core of this profile wrote, once. An unreadable record is an empty one.
+        fn open(&mut self, user_data: Option<&Path>) {
+            let Some(dir) = user_data else { return };
+            if self.file.is_some() {
+                return;
+            }
+            let file = dir.join(FILE);
+            let rows = std::fs::read(&file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|record| record["entries"].as_array().cloned())
+                .unwrap_or_default();
+            for row in rows {
+                let (Some(id), Some(at)) = (row["id"].as_str(), row["at"].as_u64()) else {
+                    continue;
+                };
+                let at = UNIX_EPOCH + Duration::from_millis(at);
+                let answer = row["answer"].clone();
+                if self.entries.contains_key(id) || answer["success"] != true {
+                    continue;
+                }
+                let answer = std::future::ready(Ok(Some(answer))).boxed().shared();
+                self.insert(id.to_owned(), at, answer);
+            }
+            self.entries.retain(|_, entry| entry.fresh());
+            self.file = Some(file);
+        }
+
+        /// The accepted, fresh answers, oldest first, as the record file holds them.
+        fn record(&self) -> Value {
+            let mut rows: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.fresh())
+                .filter_map(|(id, entry)| match entry.answer.peek() {
+                    Some(Ok(Some(answer))) if answer["success"] == true => {
+                        let mut answer = answer.clone();
+                        if let Some(frame) = answer.as_object_mut() {
+                            frame.remove("id");
+                        }
+                        Some((
+                            entry.seq,
+                            json!({"id": id, "at": unix_ms(entry.at), "answer": answer}),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+            rows.sort_by_key(|(seq, _)| *seq);
+            json!({"v": 1, "entries": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()})
+        }
+    }
+
+    fn save(ledger: &'static Mutex<Ledger>) {
+        let _turn = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let (file, record) = {
+            let book = ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(file) = book.file.clone() else {
+                return;
+            };
+            (file, book.record())
+        };
+        let bytes = serde_json::to_vec(&record).unwrap_or_default();
+        if let Err(fault) =
+            crate::disk::tree::write_atomic_if(&file, &bytes, Some(0o600), 0o700, &|| true)
+        {
+            eprintln!(
+                "momo-core: could not record a delivered prompt: {}",
+                fault.message
+            );
+        }
+    }
+
+    /// Run `send` once per `id`: a repeat gets the first try's answer while it is accepted or still on its way. The try
+    /// runs to its end even when its caller goes away, as main's promise did.
+    pub(super) fn deliver_once(
+        ledger: &'static Mutex<Ledger>,
+        user_data: Option<&Path>,
+        id: &str,
+        send: impl Future<Output = Result<Option<Value>, Fault>> + Send + 'static,
+    ) -> Answer {
+        let mut book = ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        book.open(user_data);
+        if let Some(known) = book.entries.get(id)
+            && known.fresh()
+        {
+            return known.answer.clone();
+        }
+        let answer = send.boxed().shared();
+        let seq = book.insert(id.to_owned(), SystemTime::now(), answer.clone());
+        drop(book);
+        let watched = answer.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            if accepted(&watched.await) {
+                let _ = tokio::task::spawn_blocking(move || save(ledger)).await;
+                return;
+            }
+            let mut book = ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            if book.entries.get(&id).is_some_and(|entry| entry.seq == seq) {
+                book.entries.remove(&id);
+            }
+        });
+        answer
+    }
+
+    #[cfg(test)]
+    pub(super) fn known(ledger: &Mutex<Ledger>, id: &str) -> bool {
+        let book = ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        book.entries.get(id).is_some_and(Entry::fresh)
+    }
 }
 
 pub(super) fn ipc_extension_ui_respond(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -258,6 +491,193 @@ mod tests {
         );
         assert!(disconnected.get("id").is_none());
         assert_eq!(disconnected["error"], "Sidecar disconnected");
+    }
+
+    fn fresh_ledger() -> &'static std::sync::Mutex<ledger::Ledger> {
+        Box::leak(Box::default())
+    }
+
+    #[test]
+    fn only_a_prompt_with_an_id_is_a_held_delivery() {
+        assert_eq!(
+            ledger::delivery_id(&json!({"type":"prompt","deliveryId":"d1"})),
+            Some("d1".into())
+        );
+        for command in [
+            json!({"type":"prompt"}),
+            json!({"type":"prompt","deliveryId":""}),
+            json!({"type":"prompt","deliveryId":7}),
+            json!({"type":"steer","deliveryId":"d1"}),
+            Value::Null,
+        ] {
+            assert_eq!(ledger::delivery_id(&command), None, "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repeat_waits_for_the_first_try_and_omp_sees_one_copy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let book = fresh_ledger();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let first = {
+            let sends = Arc::clone(&sends);
+            ledger::deliver_once(book, None, "d", async move {
+                sends.fetch_add(1, Ordering::SeqCst);
+                released.await.ok();
+                Ok(Some(json!({"type":"response","success":true})))
+            })
+        };
+        let repeat = {
+            let sends = Arc::clone(&sends);
+            ledger::deliver_once(book, None, "d", async move {
+                sends.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            })
+        };
+        release.send(()).unwrap();
+        let ok = Some(json!({"type":"response","success":true}));
+        assert_eq!(first.await.unwrap(), ok);
+        assert_eq!(repeat.await.unwrap(), ok);
+        // An accepted answer stays: a later try (its answer lost on the way back) gets it without a send.
+        tokio::task::yield_now().await;
+        assert!(ledger::known(book, "d"));
+        let later = ledger::deliver_once(book, None, "d", async { Ok(None) });
+        assert_eq!(later.await.unwrap(), ok);
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_failed_try_is_forgotten_and_can_be_sent_again() {
+        let book = fresh_ledger();
+        let refused =
+            json!({"type":"response","success":false,"error":"Sidecar not ready (starting)"});
+        let answer = refused.clone();
+        assert_eq!(
+            ledger::deliver_once(book, None, "r", async move { Ok(Some(answer)) })
+                .await
+                .unwrap(),
+            Some(refused)
+        );
+        let fault = ledger::deliver_once(book, None, "f", async { Err(Fault::new("x", "lost")) });
+        assert_eq!(fault.await.unwrap_err().code, "x");
+        for _ in 0..10 {
+            if !ledger::known(book, "r") && !ledger::known(book, "f") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(!ledger::known(book, "r") && !ledger::known(book, "f"));
+        let ok = Some(json!({"success":true}));
+        let again = ok.clone();
+        assert_eq!(
+            ledger::deliver_once(book, None, "r", async move { Ok(again) })
+                .await
+                .unwrap(),
+            ok
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replacement_core_still_answers_an_accepted_delivery_without_sending_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "momo-delivery-ledger-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lost = fresh_ledger();
+        let ok = json!({"id":"try-1","type":"response","command":"prompt","success":true});
+        let answer = ok.clone();
+        ledger::deliver_once(lost, Some(&dir), "kept", async move { Ok(Some(answer)) })
+            .await
+            .unwrap();
+        let refused = ledger::deliver_once(lost, Some(&dir), "refused", async {
+            Ok(Some(json!({"success":false})))
+        });
+        refused.await.unwrap();
+        let file = dir.join("delivery-ledger.json");
+        for _ in 0..200 {
+            if std::fs::read(&file).is_ok_and(|bytes| !bytes.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let rows = record["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "kept");
+        assert!(rows[0]["answer"].get("id").is_none());
+
+        let next = fresh_ledger();
+        let resent = ledger::deliver_once(next, Some(&dir), "kept", async {
+            panic!("an accepted delivery was sent again")
+        });
+        assert_eq!(
+            resent.await.unwrap(),
+            Some(json!({"type":"response","command":"prompt","success":true}))
+        );
+        assert!(!ledger::known(next, "refused"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_ledger_keeps_only_the_newest_deliveries() {
+        let book = fresh_ledger();
+        for n in 0..=ledger::KEPT {
+            // The tries run on in their own tasks; only the record matters here.
+            drop(ledger::deliver_once(
+                book,
+                None,
+                &format!("k{n}"),
+                std::future::pending(),
+            ));
+        }
+        assert!(!ledger::known(book, "k0"));
+        assert!(ledger::known(book, "k1"));
+        assert!(ledger::known(book, &format!("k{}", ledger::KEPT)));
+    }
+
+    #[tokio::test]
+    async fn a_held_prompt_reaches_main_once_and_each_try_keeps_its_page_id() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (events, _tx, mut frames) = Events::capture();
+        let port = Port::open(&events, 93_203, Value::Null).unwrap();
+        PORT.replace(Some(Arc::clone(&port)));
+
+        let held = |id: &str| json!({"tabId":"t1","command":{"id":id,"type":"prompt","message":"hi","deliveryId":"rpc-test-held"}});
+        let first = tokio::spawn(ipc_command_for_tab(ctx(None, None), vec![held("try-1")]));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "command");
+        // Main still sees the id: it removes it for this computer's tab and passes it on to a paired host's.
+        assert_eq!(
+            parsed["data"]["args"]["args"][0]["command"]["deliveryId"],
+            "rpc-test-held"
+        );
+        let repeat = tokio::spawn(ipc_command_for_tab(ctx(None, None), vec![held("try-2")]));
+        tokio::task::yield_now().await;
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"id":"try-1","type":"response","command":"prompt","success":true}"#),
+        );
+        assert_eq!(first.await.unwrap().unwrap().unwrap()["id"], json!("try-1"));
+        assert_eq!(
+            repeat.await.unwrap().unwrap().unwrap()["id"],
+            json!("try-2")
+        );
+        let unnamed =
+            json!({"tabId":"t1","command":{"type":"prompt","deliveryId":"rpc-test-held"}});
+        let third = ipc_command_for_tab(ctx(None, None), vec![unnamed])
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(third.get("id").is_none());
+        assert_eq!(third["success"], true);
+        assert!(frames.try_recv().is_err());
+
+        PORT.replace(None);
     }
 
     #[tokio::test]
