@@ -111,9 +111,10 @@ impl ToolHost for AgentControl {
         session: &'a str,
         tool: &'a str,
         args: Value,
+        call_id: Option<&'a str>,
     ) -> Boxed<'a, ToolAnswer> {
-        Box::pin(
-            async move { answer(AgentControl::gui_tool(self, tab, session, tool, args).await) },
-        )
+        Box::pin(async move {
+            answer(AgentControl::gui_tool_call(self, tab, session, tool, args, call_id).await)
+        })
     }
 }
