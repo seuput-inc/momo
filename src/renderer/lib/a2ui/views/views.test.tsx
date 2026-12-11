@@ -16,7 +16,9 @@ const FORM = [
 		component: "TextField",
 		label: "Email",
 		value: { "@path": "/email" },
-		"@checks": [{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" }],
+		"@checks": [
+			{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" },
+		],
 	},
 	{ id: "agree", component: "CheckBox", label: "I agree", value: { "@path": "/agree" } },
 	{
@@ -37,7 +39,9 @@ const FORM = [
 		variant: "primary",
 		child: "send_label",
 		action: { event: { name: "send", context: { email: { "@path": "/email" } } } },
-		"@checks": [{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" }],
+		"@checks": [
+			{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" },
+		],
 	},
 	{ id: "send_label", component: "Text", text: "Send" },
 ];
