@@ -22,6 +22,7 @@ mod rpc;
 mod runtime;
 mod sidecar;
 pub(crate) mod tabs;
+mod terminal;
 mod updater;
 mod windows;
 
@@ -41,6 +42,7 @@ pub fn register(registry: &mut Registry) {
     runtime::register(registry);
     sidecar::register(registry);
     tabs::register(registry);
+    terminal::register(registry);
     // Taken in the read loop, as `ipc.call` is: a call whose line follows the start's finds the table.
     registry.add("ipc.start", |call| {
         let started = start(&call);
@@ -987,11 +989,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "terminal:request",
-        handler: crate::termhistory::ipc_request,
+        handler: terminal::request,
     },
     Owned {
         channel: "terminal:shells",
-        handler: crate::termhistory::ipc_shells,
+        handler: terminal::shells,
     },
     Owned {
         channel: "trackers:accounts",
