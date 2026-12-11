@@ -25,7 +25,7 @@ src/main/atomic-file.test.ts	tooling	-	Vitest suite: atomic file writes.
 src/main/atomic-file.ts	native-client	-	Client of disk::tree and the atomic hub writer for immediate writes, cancellable retries and disk-full notices; disk.sweepStaleTemps cleans up abandoned siblings.
 src/main/autopilot-actions.test.ts	tooling	-	Vitest suite: ship actions from the screen.
 src/main/autopilot-approver.test.ts	tooling	-	Vitest suite: decideApproval.
-src/main/autopilot-approver.ts	port	2	handle starts the reply and returns whether it consumed the card in the same extensionUi event. Stock shares findBanViolation; the page shares approvalChoices. Neither rule has independent I/O (§1.3a,c,d). B3-34 (#418): stays. momo-autopilot's guard.rs is a smaller Direct API mirror, not findBanViolation's scanner; deciding cards from it would weaken a hard limit. Moves with a Rust port of autopilot-guard-core.ts and Autopilot's tab run state (docs/rust-node-removal.md, Stage 2 B3-34).
+src/main/autopilot-approver.ts	native-client	2	B3-38 (#422): momo-autopilot decides approval cards and questions through autopilot.decideApproval/decideQuestion. Main claims the extensionUi event from the run mirror and stock's shared select shape, forwards the request and delivers the reply. approval/captured-cards.json pins the bridge scanner's verdict and first denial reason.
 src/main/autopilot-audit-local.test.ts	tooling	-	Vitest suite: auditCycle.
 src/main/autopilot-audit-test-rig.ts	tooling	-	installAuditRig creates Git fixtures; takeSnapshot/auditCycle call autopilot.snapshot/audit for crates/autopilot/src/autopilot/audit.rs parity tests.
 src/main/autopilot-audit.test.ts	tooling	-	Vitest suite: auditCycle.

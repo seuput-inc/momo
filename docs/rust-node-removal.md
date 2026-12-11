@@ -602,6 +602,14 @@ Checked and kept, with the owner each still needs:
 
 Tests: core `ipc::runtime::tests::a_page_mark_is_claimed_on_the_shells_clock_and_stepped_there` and `ipc::terminal::tests::local_shells_and_invalid_requests_need_no_main_port`; shell `watchdog::startup::tests` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`; Vitest `src/main/terminal/requests.test.ts`.
 
+### Stage 2 B3-38 · Autopilot approval cards (#422)
+
+`autopilot.decideApproval` and `autopilot.decideQuestion` run in `momo-autopilot` through the core's existing Autopilot registry. The approval scanner reads the whole card, its prompt-prefixed lines and embedded JSON commands in bridge order. It checks nested shell commands, Git and publish limits, path writes and release scope, and returns the first refusal reason. The bridge still checks live stock tool calls in omp. The Direct API tool guard has its own backend rules.
+
+Main uses the run mirror and the shared stock select shape to claim each extension-UI event synchronously. It passes the card and its event-time run scope to the core, then starts the replies in event order for their original tabs and request ids. `Autopilot.idle()` waits for those sends. A core failure denies a tool card or cancels a question. A child’s questions and the control tools’ confirmation cards keep their existing recipients.
+
+`approval/captured-cards.json` records 324 cards with their ordinary, release and child verdicts. The Rust unit tests replay them. The approver Vitest suite compares each reason with the live bridge and the real core and exercises card delivery.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
