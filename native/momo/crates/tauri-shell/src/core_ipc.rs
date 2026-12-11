@@ -49,8 +49,12 @@ enum Outbound {
     Method {
         method: &'static str,
         params: Value,
+        tail: Option<Tail>,
     },
 }
+
+/// Where a `call_method_bin` answer's raw `bin` tail lands (the core's `Reply::with_bin`), set before its reply is sent.
+pub(crate) type Tail = Arc<Mutex<Option<Vec<u8>>>>;
 
 struct Held {
     out: Outbound,
@@ -58,11 +62,10 @@ struct Held {
 }
 
 /// How a waiting id's answer reads: an `ipc.call`'s `result.value` (absent: `undefined`), or a core method's whole
-/// `result`.
-#[derive(Clone, Copy)]
+/// `result` (its raw `bin` tail into the `Tail` when the caller asked for one).
 enum Answered {
     Ipc,
-    Method,
+    Method(Option<Tail>),
 }
 
 /// The ids sent on the ready connection whose answer is still to come.
@@ -448,12 +451,25 @@ impl CoreIpc {
         method: &'static str,
         params: Value,
     ) -> Result<PendingCall, Value> {
+        self.method_call(method, params, None)
+    }
+
+    fn method_call(
+        &self,
+        method: &'static str,
+        params: Value,
+        tail: Option<Tail>,
+    ) -> Result<PendingCall, Value> {
         let (reply, wait) = mpsc::channel();
         let mut inner = self.lock();
         match &mut inner.phase {
             Phase::Idle => return Err(core_exited("momo-core is not running")),
             Phase::Starting { held, .. } => held.push(Held {
-                out: Outbound::Method { method, params },
+                out: Outbound::Method {
+                    method,
+                    params,
+                    tail,
+                },
                 reply,
             }),
             Phase::Ready {
@@ -464,7 +480,7 @@ impl CoreIpc {
             } => {
                 let id = *next_id;
                 *next_id += 1;
-                dispatch_method(writer, pending, id, method, &params, reply);
+                dispatch_method(writer, pending, id, method, &params, reply, tail);
             }
         }
         Ok(PendingCall {
@@ -617,8 +633,14 @@ impl CoreIpc {
                             } => dispatch_to_ready(
                                 &writer, &pending, id, caller, dir, &channel, &args, item.reply,
                             ),
-                            Outbound::Method { method, params } => {
-                                dispatch_method(&writer, &pending, id, method, &params, item.reply);
+                            Outbound::Method {
+                                method,
+                                params,
+                                tail,
+                            } => {
+                                dispatch_method(
+                                    &writer, &pending, id, method, &params, item.reply, tail,
+                                );
                             }
                         }
                     }
@@ -951,7 +973,7 @@ impl CoreIpc {
     }
 }
 
-fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, bin: Option<Vec<u8>>) {
+fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, mut bin: Option<Vec<u8>>) {
     let Some(id) = frame["id"].as_u64() else {
         return;
     };
@@ -969,7 +991,11 @@ fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, bin: Option<V
     let outcome = if frame["ok"] == true {
         let mut value = match answered {
             Answered::Ipc => frame["result"].get("value").cloned(),
-            Answered::Method => frame.get("result").cloned(),
+            Answered::Method(None) => frame.get("result").cloned(),
+            Answered::Method(Some(tail)) => {
+                *tail.lock().unwrap_or_else(PoisonError::into_inner) = bin.take();
+                frame.get("result").cloned()
+            }
         };
         if let (Some(v), Some(bytes)) = (&mut value, bin.as_deref())
             && let Err(err) = unpack_bin_refs(v, bytes)
@@ -1078,12 +1104,13 @@ fn dispatch_method(
     method: &str,
     params: &Value,
     reply: Reply,
+    tail: Option<Tail>,
 ) {
     let frame = WireFrame {
         line: json!({"id": id, "method": method, "params": params}).to_string(),
         bin: None,
     };
-    send_waiting(writer, pending, id, frame, reply, Answered::Method);
+    send_waiting(writer, pending, id, frame, reply, Answered::Method(tail));
 }
 
 fn fail_phase(phase: Phase, error: Value) {
@@ -1172,6 +1199,17 @@ pub(crate) fn reset() {
 /// `CoreIpc::call_method` on the running core.
 pub(crate) fn call_method(method: &'static str, params: Value) -> Result<PendingCall, Value> {
     GLOBAL.call_method(method, params)
+}
+
+/// `call_method` for a method that answers its body as a raw `bin` tail (`visual.file`): the tail is in the `Tail` once
+/// the call's `wait` returns `Ok`.
+pub(crate) fn call_method_bin(
+    method: &'static str,
+    params: Value,
+) -> Result<(PendingCall, Tail), Value> {
+    let tail = Tail::default();
+    let pending = GLOBAL.method_call(method, params, Some(Arc::clone(&tail)))?;
+    Ok((pending, tail))
 }
 
 /// `<userData>/prefs.json`, which the core's `prefs.update` writes, once `ipc.routes` named `<userData>`.
@@ -1337,6 +1375,26 @@ mod tests {
                 (2, Err(json!({"code":"gone", "message":"gone"})))
             ]
         );
+    }
+
+    #[test]
+    fn a_method_asking_for_its_tail_gets_the_raw_bin_and_its_whole_result() {
+        let pending: Waiting = Arc::default();
+        let (reply, wait) = mpsc::channel();
+        let tail = Tail::default();
+        pending
+            .lock()
+            .unwrap()
+            .insert(5, (reply, Answered::Method(Some(Arc::clone(&tail)))));
+        let frame =
+            json!({"id": 5, "ok": true, "result": {"status": 200, "headers": {}}, "bin": 3});
+        deliver_reply(&pending, 1, frame, Some(vec![0, 255, 7]));
+        let call = PendingCall {
+            wait,
+            desktop: false,
+        };
+        assert_eq!(call.wait(), Ok(Some(json!({"status": 200, "headers": {}}))));
+        assert_eq!(tail.lock().unwrap().as_deref(), Some(&[0, 255, 7][..]));
     }
 
     #[test]

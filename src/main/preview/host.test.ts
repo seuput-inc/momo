@@ -19,7 +19,6 @@ import { PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import { CoreRelaySocket } from "./relay-socket";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
 
-type VisualHandler = (request: { url: string }) => Promise<Response>;
 type OpenHandler = (details: { url: string }) => { action: string };
 
 const electron = vi.hoisted(() => ({
@@ -36,14 +35,15 @@ const electron = vi.hoisted(() => ({
 }));
 
 class FakeSession extends EventEmitter {
-	readonly handled = new Map<string, VisualHandler>();
+	/** The schemes the shell serves on this session itself (`protocol.handleNative`); main has no handler for them. */
+	readonly handled = new Set<string>();
 	clears = 0;
 	proxy: unknown = null;
 	readonly protocol = {
-		handle: (scheme: string, handler: VisualHandler) => {
-			// Electron throws when a scheme is handled twice on one session.
+		handleNative: (scheme: string) => {
+			// Electron throws when a scheme is handled twice on one session; the shell-host's `Protocol` does too.
 			if (this.handled.has(scheme)) throw new Error(`The scheme '${scheme}' has been registered`);
-			this.handled.set(scheme, handler);
+			this.handled.add(scheme);
 		},
 	};
 	userAgent: [string, string?] = ["Mozilla/5.0 Electron"];
@@ -249,7 +249,7 @@ const OTHER = "fedcba9876543210";
 const WEB_VISUAL = "aaaaaaaaaaaaaaaa";
 const WEB_URL = "https://example.com/";
 
-function register(serve = vi.fn(async () => new Response("served")), remote?: { tunnel: PreviewRelayTunnel }) {
+function register(remote?: { tunnel: PreviewRelayTunnel }) {
 	// Only the slice of the store the host reads: two file visuals, `VISUAL` and `OTHER`, with versions 1 and 2, and
 	// one web visual.
 	const file = (id: string) => id === VISUAL || id === OTHER;
@@ -262,7 +262,6 @@ function register(serve = vi.fn(async () => new Response("served")), remote?: { 
 				}
 			: { view: { id, version: 1, label: id, versions: [] }, url: WEB_URL, session: "web" };
 	const visuals = {
-		serve,
 		forTab: async (request: Parameters<VisualStore["forTab"]>[0]) =>
 			request.action === "restoreVisuals"
 				? [shown(VISUAL), shown(OTHER), shown(WEB_VISUAL)]
@@ -277,7 +276,6 @@ function register(serve = vi.fn(async () => new Response("served")), remote?: { 
 		undefined,
 		remote?.tunnel,
 	);
-	return serve;
 }
 
 /** The page asks to go to `url` (a link, `location`, a meta refresh…); true when the host let it. */
@@ -384,8 +382,8 @@ describe("preview host", () => {
 		expect(sender.listenerCount("did-start-navigation")).toBe(0);
 	});
 
-	it("serves omp-visual only on the visual session, which has no route out", async () => {
-		const serve = register();
+	it("opts only the visual session in to omp-visual, which the shell serves and which has no route out", async () => {
+		register();
 		const { win, ask } = openWindow();
 		await ask({ action: "clearProblems" });
 		expect(sessionOf(`preview-${win.id}`).handled.has(VISUAL_SCHEME)).toBe(false);
@@ -396,11 +394,7 @@ describe("preview host", () => {
 			proxyRules: "http://127.0.0.1:1",
 			proxyBypassRules: "<-loopback>",
 		});
-		const response = await visual.handled.get(VISUAL_SCHEME)?.({
-			url: "omp-visual://v1-0123456789abcdef/index.html",
-		});
-		expect(await response?.text()).toBe("served");
-		expect(serve).toHaveBeenCalledWith("omp-visual://v1-0123456789abcdef/index.html");
+		expect(visual.handled.has(VISUAL_SCHEME)).toBe(true);
 	});
 
 	it("shows a visual in a page of the visual session, replacing an empty web tab, never loading it into the web", async () => {
@@ -630,7 +624,7 @@ describe("preview host", () => {
 
 	it("hands each stopped web navigation to the core for history filtering", async () => {
 		const add = vi.fn(async () => true);
-		const visuals = { serve: async () => new Response(null, { status: 404 }), forTab: async () => [] };
+		const visuals = { forTab: async () => [] };
 		registerPreviewHost(
 			handlers => {
 				electron.preview = handlers;
@@ -877,7 +871,7 @@ describe("agent browsing on a paired host's tab", () => {
 
 	/** A window whose tab runs on a paired host, with `tunnel` giving it the relay's socket. */
 	function remoteWindow(socket: FakeRelaySocket | null | (() => FakeRelaySocket | null)) {
-		register(undefined, { tunnel: typeof socket === "function" ? socket : () => socket });
+		register({ tunnel: typeof socket === "function" ? socket : () => socket });
 		const window = openWindow();
 		const dialed = vi.mocked(CoreRelaySocket);
 		dialed.mockClear();
@@ -1415,7 +1409,6 @@ describe("persistent Preview profiles", () => {
 
 	function registerWith(host: PreviewProfileHost) {
 		const visuals = {
-			serve: async () => new Response(null, { status: 404 }),
 			forTab: async (): Promise<VisualShown[]> => [
 				{ view: { id: WEB_VISUAL, version: 1, label: WEB_VISUAL, versions: [] }, url: WEB_URL, session: "web" },
 			],
