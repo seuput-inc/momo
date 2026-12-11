@@ -59,6 +59,7 @@ struct Store {
 
 pub fn register(registry: &mut Registry) {
     registry.add("preview.relayFrame", relay::frame);
+    registry.add("preview.localRelayEvent", relay::local_event);
     registry.add("preview.webDestination", |call| {
         #[derive(Deserialize)]
         struct Destination {

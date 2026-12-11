@@ -3,16 +3,19 @@
 //! one preview page, and the child sessions (frames, workers) that page's own debugger announced.
 //!
 //! Main's `preview/agent-relay.ts` drives the page's debugger (the shell's `wc.cdp.send` target) and asks this kind
-//! about every frame the relay sends and every event the debugger emits; the decisions and the frames posted back are
-//! made here. The sessions are main's opaque checkpoint (as Memory Saver's state): a lost core forgets nothing.
+//! about incoming relay frames. A local attachment's shell events update its sessions and send straight to its socket
+//! here. For a paired attachment, main keeps the sessions checkpoint and posts the core's frames on the paired link.
 //!
 //! Safety (AGENTS.md Preview rules): Electron's per-page debugger can reach other targets (`Target.attachToTarget`
 //! onto the app window answers `Runtime.evaluate` there), so only an allowlist of page domains is forwarded, and only
 //! to sessions this page's own debugger announced. Navigation off http(s), downloads, file pickers and other targets
 //! are refused before the page sees them; a persistent profile's cookies (the person's sign-ins) never reach the agent.
 use momo_base::hub::{Kind, Outcome, params};
+use momo_base::relock::Relock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use url::{Host, Url};
 
 pub const KIND: Kind = Kind {
@@ -20,6 +23,20 @@ pub const KIND: Kind = Kind {
     open: |_, _, _| Ok(()),
     close: |_| {},
     call: |_, method, raw| match method {
+        "bind" => Outcome::Now(params::<LocalRelay>(raw).map(|relay| {
+            LOCAL_RELAYS.relock().insert(relay.tab, relay);
+            Value::Null
+        })),
+        "unbind" => Outcome::Now(params::<Attachment>(raw).map(|a| {
+            let mut relays = LOCAL_RELAYS.relock();
+            if relays
+                .get(&a.tab)
+                .is_some_and(|relay| relay.binding == a.binding)
+            {
+                relays.remove(&a.tab);
+            }
+            Value::Null
+        })),
         "rpc" => Outcome::Now(params::<Rpc>(raw).map(|rpc| rpc.run())),
         "history" => Outcome::Now(params::<History>(raw).map(|history| json!(history.refusal()))),
         "answer" => Outcome::Now(params::<Answer>(raw).map(Answer::frame)),
@@ -315,8 +332,9 @@ fn refused_command(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Rpc {
+    binding: Option<String>,
     frame: String,
-    tab: f64,
+    tab: u64,
     #[serde(default)]
     sessions: Vec<String>,
     #[serde(default)]
@@ -381,7 +399,15 @@ impl Rpc {
     /// null for a frame that is no RPC; `{post}` for one answered here; `{id, run}` for one main carries out on the
     /// page's debugger (`attach`, `detach`, or `send` with `method`, `params`, `sessionId` and `history` when the
     /// history entry's URL must be read first), then answers through `answer`.
-    fn run(self) -> Value {
+    fn run(mut self) -> Value {
+        if let Some(binding) = &self.binding {
+            self.sessions = LOCAL_RELAYS
+                .relock()
+                .get(&self.tab)
+                .filter(|relay| relay.binding == *binding)
+                .map(|relay| relay.sessions.clone())
+                .unwrap_or_default();
+        }
         let Some(call) = Call::parse(&self.frame) else {
             return Value::Null;
         };
@@ -400,7 +426,7 @@ impl Rpc {
             return Err("The preview stopped sharing this page".into());
         }
         if let Some(tab) = call.tab_id
-            && tab != self.tab
+            && tab != self.tab as f64
             && call.op != "group"
             && call.op != "ungroup"
         {
@@ -560,13 +586,13 @@ impl Event {
             }
             let scrub = self.persistent_profile
                 && (self.method.starts_with("Network.") || self.method.starts_with("Audits."));
-            if let Some(params) = &self.params {
+            if let Some(params) = self.params {
                 post.insert(
                     "params".into(),
                     if scrub {
-                        without_cookies(params)
+                        without_cookies(&params)
                     } else {
-                        params.clone()
+                        params
                     },
                 );
             }
@@ -596,6 +622,56 @@ impl Event {
             _ => {}
         }
     }
+}
+
+/// One stock debugger attachment granted by the Preview host. A replacement has a fresh
+/// binding even if it reuses the page and socket; events from the preceding one then have no recipient.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalRelay {
+    tab: u64,
+    socket: u64,
+    binding: String,
+    persistent_profile: bool,
+    #[serde(skip)]
+    sessions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Attachment {
+    tab: u64,
+    binding: String,
+}
+
+static LOCAL_RELAYS: LazyLock<Mutex<HashMap<u64, LocalRelay>>> = LazyLock::new(Mutex::default);
+
+#[derive(Deserialize)]
+struct LocalEvent {
+    binding: String,
+    #[serde(flatten)]
+    event: Event,
+}
+
+/// Admit the event, update the checkpoint and enqueue its frame before admitting the next shell call.
+pub(super) fn local_event(call: crate::server::Call) -> crate::server::Answer {
+    crate::server::at_once(call.params::<LocalEvent>().and_then(
+        |LocalEvent { binding, mut event }| {
+            let mut relays = LOCAL_RELAYS.relock();
+            if let Some(relay) = event.tab.as_u64().and_then(|tab| relays.get_mut(&tab))
+                && relay.binding == binding
+            {
+                event.persistent_profile |= relay.persistent_profile;
+                event.sessions = std::mem::take(&mut relay.sessions);
+                event.track();
+                relay.sessions = std::mem::take(&mut event.sessions);
+                let frame = event.frame();
+                if !frame.is_null() {
+                    momo_remote::remotebytes::send_relay_frame(relay.socket, frame.to_string());
+                }
+            }
+            crate::server::Reply::json(&Value::Null)
+        },
+    ))
 }
 
 /// Direct shell call for an attached Preview relay. Target membership changes still use

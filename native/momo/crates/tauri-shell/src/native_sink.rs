@@ -2216,13 +2216,13 @@ mod node_owned {
             "wc.cdp.detached",
             Event,
             All,
-            "web-contents.ts clears debugger attachment; agent-relay.ts distinguishes its own detach, resets the sessions checkpoint, posts to the active socket and updates the panel.",
+            "web-contents.ts clears debugger attachment; agent-relay.ts distinguishes its own detach, unbinds the local socket or resets the paired sessions checkpoint, posts to the active socket and updates the panel.",
         ),
         (
             "wc.cdp.message",
             Event,
             Partial,
-            "agent-relay.ts retains the announced child sessions for subsequent commands and posts to the current local CoreRelaySocket or paired LinkRelaySocket.",
+            "The paired LinkRelaySocket and its announced sessions checkpoint belong to agent-relay.ts; other WebContents debuggers keep their message listeners. Local relay events go directly from the shell to the core socket.",
         ),
         (
             "wc.event",

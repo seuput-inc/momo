@@ -2,7 +2,7 @@
 //! refusals, the child-session scope, detach, a paired host's loopback and a persistent profile's cookies.
 use super::*;
 
-const TAB: f64 = 7.0;
+const TAB: u64 = 7;
 const USER_AGENT: &str = "Mozilla/5.0 Chrome/138.0.7204.0 Electron/36.9.5";
 
 /// Main's side as `agent-relay.ts` drives it: the sessions checkpoint and what the debugger was sent.
@@ -29,6 +29,7 @@ impl Driver {
     /// One relay frame to its `rpcResult`, or None when it is no RPC.
     fn rpc(&mut self, frame: Value) -> Option<Value> {
         let reply = Rpc {
+            binding: None,
             frame: frame.to_string(),
             tab: TAB,
             sessions: self.sessions.clone(),
@@ -268,6 +269,7 @@ fn ignores_frames_that_are_no_rpc() {
     }
     assert_eq!(
         Rpc {
+            binding: None,
             frame: "{not json".into(),
             tab: TAB,
             sessions: Vec::new(),

@@ -103,8 +103,13 @@ struct Entry {
 struct Route {
     wc: u64,
     debugger: Option<String>,
-    relay: bool,
+    relay: Option<Relay>,
     iframe: bool,
+}
+#[derive(Clone)]
+enum Relay {
+    Local(String),
+    Paired(u64),
 }
 #[derive(Default)]
 struct Pages {
@@ -939,13 +944,19 @@ async fn execute(
                 .map_err(wire)?;
             let session = crate::string(&answer, "sessionId")?.to_owned();
             original(identity)?;
+            let relay = params["previewRelay"]
+                .as_u64()
+                .filter(|_| entry.panel == Some(routing::Panel::Web))
+                .map(|attachment| match params["localRelay"].as_str() {
+                    Some(binding) => Relay::Local(binding.to_owned()),
+                    None => Relay::Paired(attachment),
+                });
             pages.routes.lock().expect("Preview routes").insert(
                 session.clone(),
                 Route {
                     wc,
                     debugger: Some(session.clone()),
-                    relay: params["previewRelay"] == true
-                        && entry.panel == Some(routing::Panel::Web),
+                    relay,
                     iframe: false,
                 },
             );
@@ -1596,7 +1607,7 @@ async fn register(
         Route {
             wc,
             debugger: None,
-            relay: false,
+            relay: None,
             iframe: false,
         },
     );
@@ -2262,7 +2273,19 @@ async fn observe(
                     }
                 }
             }
-            continue;
+            // A child detach is also a message on its parent's debugger session. Let it
+            // retire the relay's announced session before processing the next CDP event.
+            let from_debugger = event.session_id.as_ref().is_some_and(|parent| {
+                pages
+                    .routes
+                    .lock()
+                    .expect("Preview routes")
+                    .get(parent)
+                    .is_some_and(|route| route.debugger.is_some())
+            });
+            if !from_debugger {
+                continue;
+            }
         }
         let route = event
             .session_id
@@ -2290,7 +2313,7 @@ async fn observe(
                         (entry.page.target_id == target).then_some(Route {
                             wc: *wc,
                             debugger: None,
-                            relay: false,
+                            relay: None,
                             iframe: false,
                         })
                     })
@@ -2341,7 +2364,13 @@ async fn observe(
             if let Some(nested) = nested {
                 message["sessionId"] = json!(nested);
             }
-            if route.relay && !event.method.starts_with("Target.") {
+            if let Some(Relay::Local(binding)) = route.relay {
+                message["binding"] = json!(binding);
+                message["persistentProfile"] =
+                    json!(shell_preview::profiles::profile_of(&entry.partition).is_some());
+            } else if let Some(Relay::Paired(attachment)) = route.relay
+                && !event.method.starts_with("Target.")
+            {
                 let frame = routing::relay_frame(route.wc, &entry.partition, &mut message).await;
                 // An answer from the preceding attachment cannot be posted to a replacement debugger.
                 if entry
@@ -2354,7 +2383,7 @@ async fn observe(
                 {
                     continue;
                 }
-                message = json!({"wcId":route.wc,"relayFrame":frame});
+                message = json!({"wcId":route.wc,"relayFrame":frame,"attachment":attachment});
             }
             crate::native_sink::emit("wc.cdp.message", message);
             continue;

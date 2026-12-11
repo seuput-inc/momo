@@ -44,7 +44,13 @@ pub(super) async fn relay_frame(wc: u64, partition: &str, message: &mut Value) -
     core_value("preview.relayFrame", params).await
 }
 
-pub(crate) fn cdp_message(data: Value) -> EventRoute {
+pub(crate) fn cdp_message(mut data: Value) -> EventRoute {
+    if data.get("binding").is_some() {
+        data["tab"] = take(&mut data, "wcId");
+        // Queue on this thread in CDP order. There is no recipient if this core or its socket ended.
+        let _ = crate::core_ipc::call_method("preview.localRelayEvent", data);
+        return EventRoute::Handled;
+    }
     if data.get("relayFrame").is_some_and(Value::is_null) {
         return EventRoute::Handled;
     }
@@ -156,6 +162,22 @@ mod tests {
                 expected
                     .map(|prevent| json!({"prevent":prevent}))
                     .ok_or(original)
+            );
+        }
+    }
+
+    #[test]
+    fn a_suppressed_relay_frame_never_reaches_the_host_socket() {
+        assert!(matches!(
+            cdp_message(json!({"wcId":8,"relayFrame":null,"attachment":1})),
+            EventRoute::Handled
+        ));
+        for message in [
+            json!({"wcId":8,"method":"Target.attachedToTarget","params":{"sessionId":"child"}}),
+            json!({"wcId":8,"relayFrame":{"t":"cdpEvent","tabId":8,"method":"Page.loadEventFired"},"attachment":1}),
+        ] {
+            assert!(
+                matches!(cdp_message(message.clone()), EventRoute::Fallback(data) if data == message)
             );
         }
     }
