@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use super::parse;
 use super::read::{self, blocking};
 use super::run::{Git, failure};
+use super::worktree::real;
 use crate::fs::disk;
-use crate::fs::error::{Codes, NodeError};
+use crate::fs::error::Codes;
 use crate::fs::order::js_trim;
 use crate::run::{Opts, Output};
 use crate::server::Fault;
@@ -55,11 +56,6 @@ pub fn branch_error(message: impl Into<String>) -> Fault {
 
 fn is_cancel(fault: &Fault) -> bool {
     fault.code == "cancelled"
-}
-
-/// `fs.realpath` as node spells the answer.
-pub(super) fn real(path: &str) -> Result<String, NodeError> {
-    disk::realpath(path).map(|resolved| disk::spelled(&resolved))
 }
 
 /// git's stdout trimmed, failing with git's own words (`text` of the TypeScript), at the slow timeout.
@@ -1542,6 +1538,7 @@ pub mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::git::scm::test_support::sh;
 
     /// Rows captured from the TypeScript (`parseNumstat`, `dirtiness`, the `cherry`, `patch-id` and `merge-tree -z`
     /// reads, `parseWorktreeList`, `classifyOrphan`) before it was deleted.
@@ -1568,17 +1565,6 @@ pub mod tests {
             let expected: Vec<String> = serde_json::from_value(row[1].clone()).unwrap();
             assert_eq!(conflicted(row[0].as_str().unwrap()), expected);
         }
-    }
-
-    fn sh(dir: &std::path::Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
     }
 
     fn commit(dir: &std::path::Path, file: &str) {

@@ -3,6 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureProviderOptions } from "../../../../../e2e/models-config-fixture";
+import type { RegisteredAccount } from "../../../../shared/accounts";
 import type { CustomProvidersConfig, CustomProviderView, RemoteState } from "../../../../shared/ipc-types";
 import type {
 	ModelCatalogUpdateFrame,
@@ -14,6 +15,7 @@ import type {
 import { formatClock } from "../../../lib/format";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { USAGE_POLL_MS } from "../../../lib/usage-reports";
+import { useAccountsStore } from "../../../stores/accounts";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useModelStore } from "../../../stores/model";
 import { useRemoteStore } from "../../../stores/remote";
@@ -24,6 +26,7 @@ import { useToastStore } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { routeCommands } from "../../../test-support/route-commands";
 import { ExtensionDialog } from "../../dialogs/ExtensionDialog";
+import { AccountsSection } from "../accounts/AccountsSection";
 import { SettingsDataProvider } from "../settings-data";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { ProvidersSection } from "./ProvidersSection";
@@ -1380,6 +1383,104 @@ describe("ProviderAccounts", () => {
 		expect(group?.querySelector("[data-account-count]")?.textContent).toContain(
 			translate("providers.accounts.count", { count: 3 }),
 		);
+	});
+
+	it.each([undefined, HOST_ID])("renders registry and stored credentials under one company on %s", async device => {
+		const profile: RegisteredAccount = {
+			id: "profile",
+			kind: "omp",
+			backend: { kind: "omp" },
+			storage: { kind: "omp_profile", isolated: false },
+			label: "OMP",
+			enabled: true,
+			identity: null,
+			customBaseUrl: null,
+			cachedModels: [{ id: "model", name: "Model", provider: "omp", subProvider: "anthropic-api-key-2" }],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: null,
+		};
+		const cli: RegisteredAccount = {
+			...profile,
+			id: "cli",
+			kind: "provider_cli",
+			backend: { kind: "provider_cli", provider: "claude_code" },
+		};
+		const target = { accounts: { list: async () => ({ accounts: [cli, profile], revision: 1 }) }, orchestration: {} };
+		const localList = vi.fn();
+		Reflect.set(window.omp, "accounts", device ? { list: localList } : target.accounts);
+		Reflect.set(window.omp, "accountTarget", () => target);
+		try {
+			useSessionStore.setState({ status: "ready" });
+			focusTab(device);
+			getProviders.mockResolvedValue(providersResponse(snapshot([claude])));
+			getProviderAccounts.mockResolvedValue({
+				type: "response",
+				command: "get_provider_accounts",
+				success: true,
+				data: { accounts: [accounts[0]] },
+			});
+			listProviders.mockResolvedValue({
+				providers: [
+					config("anthropic-api-key-2", {
+						api: "anthropic-messages",
+						auth: "apiKey",
+						baseUrl: "https://api.anthropic.com",
+					}),
+				],
+				options: fixtureProviderOptions,
+			});
+			await mount(<AccountsSection device={device} />);
+			const company = document.querySelector('[data-settings-group="anthropic"]')!;
+			expect([...company.querySelectorAll("[data-account-connection]")].map(el => el.textContent)).toEqual([
+				"CLI",
+				"OMP",
+				"OMP",
+				"API",
+			]);
+			expect(company.querySelector('[data-provider-account="7"]')?.textContent).toContain(accounts[0].label);
+			expect(document.querySelectorAll('[data-custom-provider="anthropic-api-key-2"]')).toHaveLength(1);
+			expect(
+				document.querySelector('[data-settings-group="omp"], [data-settings-group="anthropic-api-key-2"]'),
+			).toBeNull();
+			expect(text()).not.toContain(translate("settings.models.providers"));
+			expect(localList).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(window.omp, "accounts");
+			Reflect.deleteProperty(window.omp, "accountTarget");
+			useAccountsStore.getState().reset();
+		}
+	});
+
+	it("activates the picked credential or key route through the same tab that lists it", async () => {
+		listProviders.mockResolvedValue({
+			providers: [
+				config("anthropic-api-key", {
+					api: "anthropic-messages",
+					auth: "apiKey",
+					baseUrl: "https://api.anthropic.com",
+				}),
+			],
+			options: fixtureProviderOptions,
+		});
+		await mountWithAccounts();
+		const command = vi.spyOn(window.omp.rpc, "command");
+		expect(
+			[...document.querySelectorAll("[data-provider-account] [data-account-connection]")].map(
+				row => row.textContent,
+			),
+		).toEqual(["OMP", "OMP", "API"]);
+		await chooseAction("Anthropic home@example.com", translate("accounts.action.useInSession"));
+		expect(command).toHaveBeenCalledWith({ type: "pin_provider_account", providerId: "anthropic", credentialId: 9 });
+		const key = document.querySelector('[data-custom-provider="anthropic-api-key"] [data-account-label]')!
+			.textContent!;
+		await chooseAction(key, translate("accounts.action.disableKey"));
+		expect(command).toHaveBeenCalledWith({
+			type: "set_claude_key_enabled",
+			providerId: "anthropic-api-key",
+			enabled: false,
+		});
 	});
 
 	it("groups a provider's accounts under one header, open, without a toggle", async () => {

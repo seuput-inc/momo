@@ -52,6 +52,7 @@ function RowMenu({
  */
 export function ProviderGroupItem({
 	group,
+	embedded = false,
 	count,
 	detail,
 	detailTitle,
@@ -64,6 +65,7 @@ export function ProviderGroupItem({
 	after,
 }: {
 	group: ProviderGroup;
+	embedded?: boolean;
 	/** Accounts held; the count shows beside the name only above one. */
 	count?: number;
 	/** A single-credential provider's detail ("API key · 595 models"), or a note while accounts load. */
@@ -85,19 +87,24 @@ export function ProviderGroupItem({
 	const { provider, shortName, fullName, plan } = group;
 	const single = group.kind === "single";
 	const secondary = detail ?? plan;
-	const countText = count !== undefined && count > 1 ? t("providers.accounts.count", { count }) : null;
+	const countText = !embedded && count !== undefined && count > 1 ? t("providers.accounts.count", { count }) : null;
 	return (
-		<li className="@container py-1.5" data-provider-row={provider.id}>
-			<div className="flex min-h-8 items-center gap-x-3 px-2.5" data-provider-head>
+		<li className="@container flex flex-col py-1.5" data-provider-row={provider.id}>
+			<div
+				className={`flex min-h-8 items-center gap-x-3 ${embedded && !single ? "order-last" : "px-2.5"}`}
+				data-provider-head
+			>
 				<div className="flex min-w-0 flex-1 items-center gap-2.5" title={fullName}>
-					<ProviderMark provider={provider} />
+					{!embedded && <ProviderMark provider={provider} />}
 					<span className="flex min-w-0 flex-1 items-baseline gap-2">
-						<span
-							className="max-w-[60%] shrink-0 truncate font-medium text-sc-md text-(--sc-text)"
-							data-provider-name
-						>
-							{shortName}
-						</span>
+						{(!embedded || single) && (
+							<span
+								className="max-w-[60%] shrink-0 truncate font-medium text-sc-md text-(--sc-text)"
+								data-provider-name
+							>
+								{shortName}
+							</span>
+						)}
 						{secondary && (
 							<span
 								className={`min-w-0 truncate text-sc-sm text-(--sc-text-muted)${detail === undefined ? " hidden @md:inline" : ""}`}
