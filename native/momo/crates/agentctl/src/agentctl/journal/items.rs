@@ -583,6 +583,7 @@ impl Items {
             .unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub fn next_number(&self, bot: &str) -> u32 {
         self.last_number(bot).saturating_add(1)
     }

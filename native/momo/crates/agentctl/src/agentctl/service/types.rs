@@ -1398,9 +1398,6 @@ pub struct RunChild {
     pub status: String,
 }
 
-/// `momo_autopilot start`'s options as the start sheet's (`AutopilotStartOptions`): passed to main as JSON.
-pub type StartOptions = Map<String, Value>;
-
 // ---- tool arguments (validated in TypeScript) ------------------------------------------------------------------
 
 /// `worktree`: `true`, `false` or `{branch, base}`.
