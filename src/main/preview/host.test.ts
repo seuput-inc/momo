@@ -83,6 +83,7 @@ class FakeContents extends EventEmitter {
 	window: FakeWindow | null = null;
 	/** The session the page was made in (the view's `webPreferences.session`). */
 	session: FakeSession | null = null;
+	previewPanel?: string;
 	closed = false;
 	webrtc = "default";
 	readonly loaded: string[] = [];
@@ -154,7 +155,8 @@ class FakeView {
 	visible = true;
 	/** The page whose DevTools this view shows (the shell's `webPreferences.inspect`). */
 	readonly inspect: number | undefined;
-	constructor(options?: { webPreferences?: { session?: FakeSession; inspect?: number } }) {
+	constructor(options?: { webPreferences?: { session?: FakeSession; inspect?: number; previewPanel?: string } }) {
+		this.webContents.previewPanel = options?.webPreferences?.previewPanel;
 		this.webContents.session = options?.webPreferences?.session ?? null;
 		this.inspect = options?.webPreferences?.inspect;
 	}
@@ -401,6 +403,7 @@ describe("preview host", () => {
 		const { win, ask, page, pages } = await showVisual();
 		expect(pages()).toHaveLength(1);
 		expect(page.session).toBe(sessionOf(`preview-visual-${win.id}`));
+		expect(page.previewPanel).toBe("visual");
 		expect(page.loaded).toEqual([`omp-visual://v2-${VISUAL}/index.html`]);
 		// WebRTC over UDP never leaves; over TCP it meets the session's dead proxy.
 		expect(page.webrtc).toBe("disable_non_proxied_udp");
@@ -412,6 +415,7 @@ describe("preview host", () => {
 		expect(pages()).toHaveLength(2);
 		const web = pages()[1];
 		expect(web?.session).toBe(sessionOf(`preview-${win.id}`));
+		expect(web?.previewPanel).toBe("web");
 		expect(web?.loaded).toEqual(["https://example.com/"]);
 		expect(web?.webrtc).toBe("default");
 		expect(page.loaded).toHaveLength(1);
@@ -1253,6 +1257,7 @@ describe("preview DevTools dock", () => {
 		const [dock] = docks();
 		if (!dock) throw new Error("no dock");
 		expect(dock.inspect).toBe(first.id);
+		expect(dock.webContents.previewPanel).toBeUndefined();
 		expect(dock.webContents.session).toBe(first.session);
 		// The page keeps the top of the panel, DevTools the bottom.
 		const pageBox = viewOf(first)?.lastBounds;

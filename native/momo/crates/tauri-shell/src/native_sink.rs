@@ -134,13 +134,6 @@ pub(crate) enum RequestRoute {
     Handled,
     /// Not owned natively for this payload; the router forwards `(params, answer)`, with the `bin` it kept, to the
     /// fallback sink unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "every routed method is fully native today; the next partial port returns it"
-        )
-    )]
     Fallback(Value, Answer),
 }
 
@@ -149,13 +142,6 @@ pub(crate) enum EventRoute {
     /// Consumed in Rust; never reaches the fallback sink.
     Handled,
     /// Not owned natively for this event; the router forwards `data` to the fallback sink unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "every routed event is fully native today; the next partial port returns it"
-        )
-    )]
     Fallback(Value),
 }
 
@@ -673,6 +659,10 @@ thread_local! {
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[
+        ("wc.navigate", crate::preview::routing::navigate),
+        ("wc.windowOpen", crate::preview::routing::window_open),
+        ("wc.login", crate::preview::routing::login),
+        ("ipc.sendSync", crate::preview::routing::dialog),
         ("window.notice", native_window_notice),
         ("tray.update", native_tray_update),
     ],
@@ -684,6 +674,9 @@ const ROUTES: Routes = Routes {
         ),
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
+        ("wc.cdp.message", crate::preview::routing::cdp_message),
+        ("wc.event", crate::preview::routing::page_event),
+        ("session.download", crate::preview::routing::download),
         ("window.log", native_window_log),
     ],
 };
@@ -1030,10 +1023,8 @@ mod tests {
 
     #[test]
     fn the_installed_router_routes_the_notices_natively() {
-        assert_eq!(ROUTES.requests.len(), 2);
         assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.request("tray.update").is_some());
-        assert_eq!(ROUTES.events.len(), 5);
         assert!(ROUTES.event("app.childProcessGone").is_some());
         assert!(ROUTES.event("window.log").is_some());
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
@@ -2176,8 +2167,8 @@ mod node_owned {
         (
             "ipc.sendSync",
             Request,
-            All,
-            "ipc-main.ts: main's ipcMain sendSync listeners",
+            Partial,
+            "host.ts: offscreen dialogStreams maps wcId to PageStream, whose poll, pending replies, flood window and abort signal belong to the live viewer.",
         ),
         (
             "session.restoreWindowCwds",
@@ -2194,20 +2185,20 @@ mod node_owned {
         (
             "wc.login",
             Request,
-            All,
-            "web-contents.ts: the WebContents' login listeners",
+            Partial,
+            "host.ts: web pages publish a numbered credentials prompt, supersede the previous callback and wait for the person's answer or timeout.",
         ),
         (
             "wc.navigate",
             Request,
-            All,
-            "web-contents.ts: the WebContents' will-navigate/will-redirect listeners",
+            Partial,
+            "host.ts: a web loopback reads the active tab's device and live stand-in ports; a visual reads the shown visual ID and the last trusted input for a link offer. Other WebContents keep their listeners.",
         ),
         (
             "wc.windowOpen",
             Request,
-            All,
-            "web-contents.ts: the WebContents' window-open handler",
+            Partial,
+            "host.ts: eligible URLs use the opener's profile, current tabs, popup timestamps, agent ownership or a visual's trusted input before creating a tab or link offer.",
         ),
         (
             "ipc.send",
@@ -2218,26 +2209,26 @@ mod node_owned {
         (
             "session.download",
             Event,
-            All,
-            "session.ts: will-download listeners and their DownloadItems",
+            Partial,
+            "host.ts: an eligible web download publishes a notice on the initiating tab (or the active tab), subject to that owner's live loopback policy.",
         ),
         (
             "wc.cdp.detached",
             Event,
             All,
-            "web-contents.ts: the WebContents' debugger",
+            "web-contents.ts clears debugger attachment; agent-relay.ts distinguishes its own detach, unbinds the local socket or resets the paired sessions checkpoint, posts to the active socket and updates the panel.",
         ),
         (
             "wc.cdp.message",
             Event,
-            All,
-            "web-contents.ts: the WebContents' debugger",
+            Partial,
+            "The paired LinkRelaySocket and its announced sessions checkpoint belong to agent-relay.ts; other WebContents debuggers keep their message listeners. Local relay events go directly from the shell to the core socket.",
         ),
         (
             "wc.event",
             Event,
-            All,
-            "web-contents.ts: the WebContents mirror and its listeners",
+            Partial,
+            "web-contents.ts settles load promises and destroys page mirrors; host.ts updates tabs, history, input timestamps, retries, stream frames and DevTools from page events.",
         ),
         (
             "wc.paint",
@@ -2386,7 +2377,7 @@ mod node_owned {
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
         assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
-        assert_eq!(partial, 0);
+        assert_eq!(partial, 7);
         for (name, kind) in NATIVE {
             let routed = match kind {
                 Request => ROUTES.request(name).is_some(),

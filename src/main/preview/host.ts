@@ -862,6 +862,8 @@ export function registerPreviewHost(
 			throw new Error("A persistent profile's page is a web page of an app window");
 		const pageSession = profile ? profileSession(profile.id) : sessions[kind];
 		const webPreferences = {
+			// Opt into the shell's panel policy. A DevTools frontend sharing this partition has its own listeners.
+			previewPanel: kind,
 			session: pageSession,
 			nodeIntegration: false,
 			contextIsolation: true,
@@ -1494,7 +1496,11 @@ export function registerPreviewHost(
 				},
 				// This computer's own addresses are never the host agent's to open (the Preview's rule for a host's tab); a
 				// persistent profile's cookies (its sign-ins) are never the agent's to read or change.
-				{ blockLoopback: remote, persistentProfile: page.profile !== null },
+				{
+					blockLoopback: remote,
+					persistentProfile: page.profile !== null,
+					localSocket: socket instanceof CoreRelaySocket ? socket.id : undefined,
+				},
 			);
 			current.agent = { socket, extension, page };
 			socket.onMessage(data => extension.handle(data));
