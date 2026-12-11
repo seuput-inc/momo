@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { AgentSessionEvent, RpcCommand, RpcResponse } from "../shared/rpc-types";
-import { type CoreCallOptions, CoreError } from "./core/process";
+import { type CoreCallOptions, CoreError, type CoreProcess } from "./core/process";
 import { gitSync, initRepo, pathExists, stockShapedWorktree } from "./local/git/test-repos";
 import { nativeBinPath } from "./native-bin";
 
@@ -24,16 +24,16 @@ const coreState = vi.hoisted(() => {
 	const openResolvers: Array<() => void> = [];
 	/** What a core method answers instead of `{}` (by method name). */
 	const answers = new Map<string, unknown>();
-	/** A real momo-core the prompt history methods go to, when a test starts one. */
-	const real: {
-		core: {
-			call(method: string, params: unknown, options?: CoreCallOptions): Promise<unknown>;
-			envSinceStart?(): Record<string, string>;
-		} | null;
-	} = { core: null };
+	/** A real momo-core for tests that exercise its services. */
+	const real: { core: CoreProcess | null } = { core: null };
 	const mockCore = {
 		generation: 1,
 		stops: 0,
+		hubEndpoint: () => {
+			if (!real.core) throw new Error("This test needs a running core for the hub");
+			return real.core.hubEndpoint();
+		},
+		hubEndpointGeneration: () => real.core?.hubEndpointGeneration() ?? 0,
 		/** Like `CoreProcess.on`: answers with the unsubscribe a `CorePort` calls when it closes. */
 		on(event: string, listener: CoreListener): () => void {
 			let set = listeners.get(event);
@@ -60,7 +60,7 @@ const coreState = vi.hoisted(() => {
 		}),
 		push: vi.fn((_method: string, _params?: Record<string, unknown>, _bin?: Uint8Array) => {}),
 		/** `CoreProcess.envSinceStart`, which a git runner main builds (`local/git/exec.ts` `ownEnv`) reads. */
-		envSinceStart: (): Record<string, string> => real.core?.envSinceStart?.() ?? {},
+		envSinceStart: (): Record<string, string> => real.core?.envSinceStart() ?? {},
 		emit(event: string, data: unknown, bin: Uint8Array | null = null, generation = 1) {
 			for (const listener of listeners.get(event) ?? []) {
 				listener(data, bin, generation);
@@ -416,7 +416,7 @@ describe("SidecarManager multi-backend wiring", () => {
 			expect(coreState.calls.filter(c => c.method === "sidecar.command")).toEqual([]);
 			after.dispose();
 		} finally {
-			await (coreState.real.core as InstanceType<typeof RealCoreProcess> | null)?.stop();
+			await coreState.real.core?.stop();
 			coreState.real.core = null;
 			resetOmpAvailability();
 			await rm(userData, { recursive: true, force: true });
@@ -2237,8 +2237,8 @@ describe("a tab on another backend's native session from its lane's resume handl
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const { LocalHostServices } = await import("./remote/host-services");
 		const work = await mkdtemp(join(tmpdir(), "momo-native-host-"));
-		// The core's folder check (`fs.directory`) answers the folder itself.
-		coreState.answers.set("fs.directory", work);
+		const started = new RealCoreProcess({ binary: () => nativeBinPath("momo-core") });
+		started.userDataDir = work;
 		const managers: Array<InstanceType<typeof SidecarManager>> = [];
 		const restores: unknown[] = [];
 		const services = new LocalHostServices({
@@ -2316,6 +2316,7 @@ describe("a tab on another backend's native session from its lane's resume handl
 		const disposed = (index: number) =>
 			coreState.calls.some(c => c.method === "sidecar.dispose" && c.params.tab === laneOf(index));
 		try {
+			coreState.real.core = started;
 			const x = device();
 			await services.call(x.peer, "tab.open", { rtab: "t1", cwd: work, fresh: true }, x.conn as never);
 			await services.call(x.peer, "tab.start", { rtab: "t1" }, x.conn as never);
@@ -2384,6 +2385,8 @@ describe("a tab on another backend's native session from its lane's resume handl
 			expect(ipcErrorCode(refused)).toBe("session_not_open");
 		} finally {
 			for (const sidecar of managers) sidecar.dispose();
+			coreState.real.core = null;
+			await started.stop();
 			await rm(work, { recursive: true, force: true });
 		}
 	});
