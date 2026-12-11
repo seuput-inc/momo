@@ -4,6 +4,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::ports::Port;
@@ -47,33 +48,54 @@ pub(super) async fn attached_shell(scope: &Scope) -> Result<Arc<Port<()>>, Fault
     }
 }
 
-pub(super) fn create(call: Call) -> Answer {
+/// The shell gets only its own reservation. The pool keeps the layout until the acknowledged handle takes it.
+pub(super) fn spawn(call: Call) -> Answer {
     Box::pin(async move {
-        let port = attached_shell(&call.scope).await?;
-        let made: bool = port.ask("win.create", &call.params).await?;
-        Reply::json(&made)
+        let params: Value = call.params()?;
+        let shell = &params["shell"];
+        let pool = params["pool"]
+            .as_u64()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing pool"))?;
+        let win = shell["wcId"]
+            .as_i64()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing window contents"))?;
+        let plan =
+            crate::pool::prepare_desktop_window(pool, win, params["request"].clone()).await?;
+        let retry_if_empty =
+            plan.get("layout").is_some() && params["request"].get("layout").is_none();
+        let made = create(&call.scope, shell).await?;
+        if made {
+            crate::pool::confirm_desktop_window(pool, win, plan).await?;
+        }
+        Reply::json(&json!({"created": made, "retryIfEmpty": retry_if_empty}))
     })
+}
+
+async fn create(scope: &Scope, shell: &Value) -> Result<bool, Fault> {
+    Ok(attached_shell(scope)
+        .await?
+        .ask("win.create", shell)
+        .await?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::value::to_raw_value;
     use serde_json::{Value, json};
 
     #[tokio::test]
     async fn creates_on_the_shell_and_propagates_its_refusal_and_connection_loss() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         let (shell, _shell_out, mut frames) = Events::capture();
-        let (main, _main_out, mut main_frames) = Events::capture();
-        let ask = || Call {
-            params: to_raw_value(&json!({"winId": 7, "wcId": 11, "options": {}})).unwrap(),
-            bin: None,
-            scope: Scope::detached(),
-            events: main.clone(),
+        let ask = || async {
+            create(
+                &Scope::detached(),
+                &json!({"winId": 7, "wcId": 11, "options": {}}),
+            )
+            .await
         };
         SHELL.send_replace(None);
-        let first = tokio::spawn(create(ask()));
+        let first = tokio::spawn(ask());
         tokio::task::yield_now().await;
         assert!(!first.is_finished());
         attach(&shell).unwrap();
@@ -83,10 +105,9 @@ mod tests {
         assert_eq!(request["event"], "port");
         assert_eq!(request["data"]["method"], "win.create");
         assert_eq!(request["data"]["args"]["wcId"], 11);
-        assert!(main_frames.try_recv().is_err());
         crate::ports::apply_answer(&port, request["data"]["ask"].as_u64().unwrap(), Ok("false"));
-        assert_eq!(first.await.unwrap().unwrap().result.get(), "false");
-        let second = tokio::spawn(create(ask()));
+        assert!(!first.await.unwrap().unwrap());
+        let second = tokio::spawn(ask());
         frames.recv().await.unwrap();
         port.close();
         assert_eq!(second.await.unwrap().err().unwrap().code, "port_closed");

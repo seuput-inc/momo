@@ -401,8 +401,28 @@ impl LocalCommand {
         Self(serde_json::json!({"type": "get_state"}))
     }
 
-    /// Only the plain stock shapes. In particular abort records a stop, steer/follow_up need prompt
-    /// admission, and set_thinking_level reads back the composer's effective/configured pair.
+    /// Strip GUI-only provenance before stock sees an ordinary Stop.
+    pub fn page_abort(command: &Value) -> Option<Self> {
+        if command["type"] != "abort" {
+            return None;
+        }
+        let mut fields = command.as_object()?.clone();
+        if let Some(origin) = fields.remove("origin")
+            && !origin.as_object()?.values().all(Value::is_string)
+        {
+            return None;
+        }
+        if fields.keys().any(|k| !matches!(k.as_str(), "type" | "id"))
+            || fields
+                .get("id")
+                .is_some_and(|id| id.as_str().is_none_or(|v| v.starts_with("gui-m-")))
+        {
+            return None;
+        }
+        Some(Self(Value::Object(fields)))
+    }
+
+    /// Commands without GUI bookkeeping. Ordinary abort has its own admission and stop receipt.
     pub fn from_page(command: &Value) -> Option<Self> {
         let fields = command.as_object()?;
         let argument = match command["type"].as_str()? {
@@ -477,6 +497,21 @@ fn command_timeout(timeout: Duration, kind: &str) -> Fault {
 impl LocalLane {
     /// A ready native omp settles its own command. Only a refusal before submission can return to the dispatcher.
     pub async fn command(&self, command: LocalCommand, timeout: Duration) -> LocalResult {
+        self.command_for_spawn(command, timeout, None).await
+    }
+
+    pub async fn local_spawn(&self) -> Option<u64> {
+        let (reply, result) = oneshot::channel();
+        self.inbox.send(Msg::LocalSpawn(reply)).ok()?;
+        result.await.ok().flatten()
+    }
+
+    pub async fn command_for_spawn(
+        &self,
+        command: LocalCommand,
+        timeout: Duration,
+        spawn: Option<u64>,
+    ) -> LocalResult {
         let command = command.0;
         let timeout_fault = command_timeout(
             timeout,
@@ -485,6 +520,7 @@ impl LocalLane {
         let (reply, answer) = oneshot::channel();
         self.inbox
             .send(Msg::LocalCommand {
+                spawn,
                 command,
                 timeout,
                 reply,

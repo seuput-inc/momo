@@ -60,7 +60,7 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("win.create", windows::create);
+    registry.add("pool.spawnWindow", windows::spawn);
     resources::register(registry);
     rpc::register(registry);
     runtime::register(registry);
