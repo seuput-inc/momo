@@ -5,7 +5,6 @@ import {
 	CreditSpendRefusal,
 	creditSpendRun,
 	type OmpLaunch,
-	ompArgs,
 	SESSION_OWNED_ENV,
 	sessionEnv,
 	withCreditSpendRuns,
@@ -14,7 +13,6 @@ import {
 
 /** A launch with every extension, setting and origin there is. */
 const FULL: OmpLaunch = {
-	open: "new",
 	bridge: { dir: "/bridge", address: "/tmp/momo-bridge-1.sock" },
 	builtin: {
 		args: ["-e", "/builtin"],
@@ -32,7 +30,6 @@ const FULL: OmpLaunch = {
 			MOMO_MCP_AUTH: "Bearer s",
 		},
 	},
-	userFlags: [],
 	settings: {
 		replyLanguage: "Korean",
 		userProfile: { name: "Seu", experience: "expert" },
@@ -54,11 +51,6 @@ const FULL: OmpLaunch = {
 };
 
 describe("omp launch", () => {
-	it("hands a fresh role session its effort and lets restored sessions keep their own", () => {
-		expect(ompArgs({ ...FULL, effort: "auto" }).slice(-2)).toEqual(["--thinking", "auto"]);
-		expect(ompArgs({ ...FULL, effort: "low" }).slice(-2)).toEqual(["--thinking", "low"]);
-		expect(ompArgs({ ...FULL, open: { session: "existing" }, effort: "auto" })).not.toContain("--thinking");
-	});
 	// A variable a spawn sets but never strips from what it inherits leaks one Momo session's plumbing (its bridge
 	// socket, delegation, memory file) into a tab started from that session's shell; a stale entry hides a removed one.
 	it("strips exactly the variables a spawn sets for its session from what it inherits", () => {
@@ -86,16 +78,15 @@ describe("omp launch", () => {
 	});
 
 	it("leaves out each setting at its default", () => {
-		const bare: OmpLaunch = { open: "default", builtin: { args: [] }, userFlags: [], settings: {} };
+		const bare: OmpLaunch = { builtin: { args: [] }, settings: {} };
 		expect(sessionEnv(bare)).toEqual({});
 		expect(
 			sessionEnv({ ...bare, settings: { delegation: "default", userProfile: { name: "", experience: null } } }),
 		).toEqual({});
-		expect(ompArgs(bare)).toEqual(["--mode", "rpc-ui"]);
 	});
 
 	it("passes the credit-use switch both ways, so an omp never falls back to a default the person did not pick", () => {
-		const bare: OmpLaunch = { open: "default", builtin: { args: [] }, userFlags: [], settings: {} };
+		const bare: OmpLaunch = { builtin: { args: [] }, settings: {} };
 		expect(sessionEnv({ ...bare, settings: { creditSpend: false } })).toEqual({ MOMO_CREDIT_SPEND: "0" });
 		expect(sessionEnv({ ...bare, settings: { creditSpend: true } })).toEqual({ MOMO_CREDIT_SPEND: "1" });
 	});

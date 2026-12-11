@@ -15,7 +15,7 @@ async function fixture(source: string) {
 	};
 	const ctx: LocalCommandContext = {
 		cwd,
-		omp: { bin, basePath: process.env.PATH ?? "", version: "18.6.1", run: unused },
+		omp: { bin, version: "18.6.1", run: unused },
 		bridge: { connected: false, request: unused },
 		send: unused,
 	};

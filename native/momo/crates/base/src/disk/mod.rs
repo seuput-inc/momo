@@ -32,6 +32,7 @@ mod saved;
 mod saved_records;
 pub mod saves;
 mod scratch;
+pub use scratch::owners::KIND as SCRATCH_OWNERS;
 mod sizes;
 mod space;
 mod temp_sweep;
@@ -50,6 +51,12 @@ use crate::ipc::{Handled, IpcContext};
 use crate::ports::Port;
 use crate::run::Runner;
 use crate::server::{Fault, Registry, Reply};
+
+fn random_token() -> Result<String, Fault> {
+    let mut raw = [0u8; 16];
+    crate::sys::random(&mut raw).map_err(Fault::io)?;
+    Ok(crate::hex(&raw))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

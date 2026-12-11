@@ -48,21 +48,18 @@ export async function memoryRecord(
 	snapshot: () => { owners: readonly TagOwner[]; tabs: readonly RecordTab[] },
 ): Promise<MemoryRecord | null> {
 	const port = new CorePort({
-		snapshot: () => {
+		liveOwners: () => {
 			const { owners, tabs } = snapshot();
 			return {
 				owners: owners.map(({ tag, cwd, pid, device }) => ({ tag, cwd, pid, device })),
 				tabs: tabs.map(({ pid, label }) => ({ pid, label })),
-				mainPid: process.pid,
-				now: Date.now(),
-				locale: LOCALE,
 			};
 		},
 	});
 	try {
 		const answer = await core().call<MemoryRecord>(
 			"procs.pressureRecord",
-			{ port: port.id, timeoutMs: LIST_TIMEOUT_MS },
+			{ port: port.id, timeoutMs: LIST_TIMEOUT_MS, mainPid: process.pid, locale: LOCALE },
 			{ timeoutMs: LIST_TIMEOUT_MS },
 		);
 		return answer.result;

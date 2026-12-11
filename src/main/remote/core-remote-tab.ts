@@ -195,37 +195,44 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 
 	async #open(): Promise<{ tab: number; generation: number } | null> {
 		const options = this.#options;
-		const client = await this.#client.coreId();
-		if (this.#disposed) return null;
-		const pool = options.pool();
-		const { result, generation } = await core().call<{ tab: number }>("remote.tab.open", {
-			client,
-			rtab: options.rtab,
-			cwd: this.#cwd,
-			kind: options.kind,
-			fresh: options.fresh,
-			...(options.backend ? { backend: options.backend } : {}),
-			...(options.backend && options.backend.kind !== "omp" && options.resumeHandle !== undefined
-				? { resumeHandle: options.resumeHandle }
-				: {}),
-			...(options.sessionTitle ? { sessionTitle: options.sessionTitle } : {}),
-			...(options.workerRoute ? { workerRoute: options.workerRoute } : {}),
-			pool: pool.instance,
-			tab: pool.tab,
-			forward: options.forward,
-			knownCodes: IPC_ERROR_CODES,
-			maxCommandTimeoutMs: MAX_RPC_COMMAND_TIMEOUT_MS,
-			words: options.words(),
-			...(options.bytes ? { bytes: options.bytes } : {}),
-			...(options.signIn ? { signIn: options.signIn } : {}),
-		});
-		const opened = { tab: result.tab, generation };
-		clients.set(`${generation}:${result.tab}`, this);
-		if (this.#disposed) {
-			this.#push("remote.tab.dispose", { keepOnHost: this.#options.keepOnHost?.() === true }, opened);
-			return null;
+		let pool: ReturnType<CoreRemoteTabOptions["pool"]> | undefined;
+		try {
+			const client = await this.#client.coreId();
+			if (this.#disposed) return null;
+			pool = options.pool();
+			const { result, generation } = await core().call<{ tab: number }>("remote.tab.open", {
+				client,
+				rtab: options.rtab,
+				cwd: this.#cwd,
+				kind: options.kind,
+				fresh: options.fresh,
+				...(options.backend ? { backend: options.backend } : {}),
+				...(options.backend && options.backend.kind !== "omp" && options.resumeHandle !== undefined
+					? { resumeHandle: options.resumeHandle }
+					: {}),
+				...(options.sessionTitle ? { sessionTitle: options.sessionTitle } : {}),
+				...(options.workerRoute ? { workerRoute: options.workerRoute } : {}),
+				pool: pool.instance,
+				tab: pool.tab,
+				forward: options.forward,
+				knownCodes: IPC_ERROR_CODES,
+				maxCommandTimeoutMs: MAX_RPC_COMMAND_TIMEOUT_MS,
+				words: options.words(),
+				...(options.bytes ? { bytes: options.bytes } : {}),
+				...(options.signIn ? { signIn: options.signIn } : {}),
+			});
+			const opened = { tab: result.tab, generation };
+			clients.set(`${generation}:${result.tab}`, this);
+			if (this.#disposed) {
+				this.#push("remote.tab.dispose", { keepOnHost: this.#options.keepOnHost?.() === true }, opened);
+				return null;
+			}
+			this.emit("remoteHandle", pool.instance, result.tab);
+			return opened;
+		} catch (error) {
+			if (!this.#disposed) this.emit("remoteHandle", (pool ?? options.pool()).instance, null);
+			throw error;
 		}
-		return opened;
 	}
 
 	/** A call of the tab in the core, after it was opened there. */
@@ -375,16 +382,6 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 	/** The control tools run in the app that owns the omp; a host's tab gets them from the host. */
 	syncHostTools(): void {}
 	syncAccountRotation(): void {}
-
-	async closeHostTurn(expectedTurn: HostCloseTurn | null): Promise<boolean> {
-		if (this.#disposed) return false;
-		return this.#call<boolean>("remote.tab.closeHostTurn", { expected: expectedTurn }).catch(() => false);
-	}
-
-	async closeHostIfIdle(): Promise<boolean> {
-		if (this.#disposed) return false;
-		return this.#call<boolean>("remote.tab.closeIfIdle").catch(() => false);
-	}
 
 	/** The core's tab tells the host (or defers the close for its link) unless an approved quit keeps it there. */
 	dispose(): void {

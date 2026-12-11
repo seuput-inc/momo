@@ -14,21 +14,19 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
 - one JSON object per line, UTF-8, `\n` (a trailing `\r` is tolerated on read);
 - request `{"id": n, "method": "...", "params": {...}}`, answer `{"id": n, "ok": true, "result": ...}` or
   `{"id": n, "ok": false, "error": {"code": "...", "message": "..."}}`, event `{"event": "...", "data": {...}}`;
-- `"bin": n` on a request either way (Node's `app.setDockIcon`/`updateAuth.save`, the shell's `protocol.request`
-  body), on the shell's answer (`wc.frame`, `updateAuth.read`) or on an event Node sends (`protocol.chunk`): exactly
-  `n` raw bytes follow the newline and belong to that frame. The shell's events and Node's answers are JSON only
+- `"bin": n` on a request Node sends (`app.setDockIcon`/`updateAuth.save`) or on the shell's answer (`wc.frame`,
+  `updateAuth.read`): exactly `n` raw bytes follow the newline and belong to that frame. The shell's events and Node's answers are JSON only
   (`wire::event`; `host::request`'s callback takes no tail, and a tail Node would send is read and dropped);
-- `{"cancel": id}`: the sender no longer waits for request `id` (a `protocol.request` the page
-  dropped); the other side may stop work and need not answer;
+- `{"cancel": id}`: the sender no longer waits for request `id` (an `ipc.sendSync` dialog that timed
+  out); the other side may stop work and need not answer;
 - **both sides send requests**; ids are per direction (the shell's ids and Node's ids are independent counters). One
   writer per side, so frames never interleave. A malformed line is logged and skipped.
 - Error `code`s: `unsupported`, `invalid`, `gone` (window/page/view destroyed), `denied`, `failed` (message says why),
   `cdp` (DevTools protocol error, `message` is the protocol's), `timeout`.
 - Names: `winId` = Electron's `BrowserWindow.id`, `wcId` = `webContents.id`, `viewId` = a `WebContentsView`'s id.
-  **Node assigns all three** (one counter each, from 1, never reused in a run) and sends them in `win.create` /
-  `view.create`: Electron's constructors return at once with `win.id` and `win.webContents.id` readable, so they
-  cannot wait for an answer. The shell processes requests in arrival order, so an op sent right after a `create`
-  finds its target; a request about an id the shell does not know answers `gone`.
+  Node allocates all three from monotonic counters. Desktop windows reserve their window and page ids on the
+  host stream before the core asks the shell to create them. Preview window/view constructors send their ids in
+  `win.create` / `view.create` on that stream and return synchronously.
 - Requests that need the host's UI (`win.*`, `wc.*`, `view.*`, `session.*`, `menu.*`, `dialog.*`, `clipboard.*`,
   `shell.*`, `notification.*`, `theme.*`, `power.*`, `net.*`, `system.*`) are sent by the shim only
   **after `app.init` is answered** (it holds earlier calls, in order); `hello` and `app.*` are never held. The shell therefore
@@ -94,8 +92,7 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.language` (event) | Node→shell | `{language: "en"\|"ko"}` | Tauri: main's UI language, at start (before `session.ready`) and on every change. The shell installs its app menu in it (`app_menu.rs`); the tray's menu uses it until a page reported its own, and the tray notice speaks it. |
 | `app.closeToTrayNoticeShown` (event) | shell (native) | `{}` | Tauri: the shell showed the one-time "keeps running in the tray" notice; answered in the shell (`native_sink.rs`), never sent to Node: the core's `prefs.update` stores `closeToTrayNoticeShown: true` and tells main's prefs copies `changed`. |
 | `window.notice` | shell (native) | `{kind: "hang"\|"resources"\|"crash"}` | Tauri: answered in the shell (`native_sink.rs`), never sent to Node. `hang` shows the stuck-page notification (`null`); `resources` and `crash` answer the restart dialog's `{message, detail, buttons: [restart, other]}` in the app's language, the first with the running and total tabs (the core's `pool.quitRisk`). |
-| `window.log` (event) | shell (native) | `{wcId, entry: {source, message, url?, details?, stack?}}` | Tauri: a `gui-runtime.jsonl` line about an app window's page (`preload`, `renderer-process`, `renderer-unresponsive`, `application-resources`); never reaches Node: `native_sink.rs` has the core write it (`logs.runtime`) with the window's id and the cwd of `window.cwd`. |
-| `window.cwd` (event) | Node→shell | `{wcId, cwd}` | Tauri: the folder an app window works in (main's window record), when the window is made and on each change; the shell's `window.log` lines carry it. |
+| `window.log` (event) | shell (native) | `{wcId, entry: {source, message, url?, details?, stack?}}` | Tauri: a `gui-runtime.jsonl` line about an app window's page (`preload`, `renderer-process`, `renderer-unresponsive`, `application-resources`); never reaches Node: `native_sink.rs` has the core write it (`logs.runtime`) with the window's id and the cwd in the desktop pool. |
 | `app.setDockIcon` | Node | `{}` + `bin` PNG | macOS `app.dock.setIcon`. |
 | `app.setAppUserModelId` | Node | `{id}` | Windows AppUserModelID (also in `app.init`). |
 | `app.getGPUInfo` | Node | `{kind: "basic"\|"complete"}` | `{info: {gpuDevice: [{vendorId, deviceId, active, driverVendor?, driverVersion?, deviceString?}]}, features: Record<string,string>}`. `features` is Electron's `getGPUFeatureStatus()` (`gpu_compositing` is `"enabled"`, `"disabled_software"`, …); the shim serves the sync `getGPUFeatureStatus()` from the last answer. The Tauri host answers from `gpu.rs`: `gpuDevice` lists the Windows adapters (empty on macOS), `features` carries `gpu_compositing`, `webgl` and `rasterization`. |
@@ -104,7 +101,8 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.previousRunEnd` | Node | `{ownPid: number}` | Tauri: the previous run's unclean-end report or `null`. Reads only this profile's runtime log. |
 | `app.consumeHangReports` | Node | `{}` | Tauri: zero to two log records from the previous main-thread hang. The primary instance consumes the marker before starting its new heartbeat. |
 | `app.diagnosticBundleFileName` | Node | `{title, localDate: [year, month, day], anonymized}` | Tauri returns the suggested `.zip` filename for the save dialog or Downloads. The month is 1-based. The title slug fits 40 UTF-16 code units without splitting a character. |
-| `session.spawnWindow` | shell→Node | `{cwd?}` | Tauri: `{win}` once Node made a window and its tab at `cwd` (with none, the saved layout, as a launch restores it), or `null` (a quit is approved, no tab could start). A Dock click with no window, the window shortcut, the tray or a menu item with none, an `momo://` link with none; New Window with the cwd `window.cwd` last told for the window it was chosen over; a folder (second launch, macOS open-file) no window's cwd is, resolved by the shell (`entry.rs` `resolve_absolute`, as `path.resolve`; a relative path is refused without asking). A folder some window's cwd is never reaches Node: the shell restores, shows and focuses that window. (`session.openPath` and `from` are gone, H final's twentieth unit.) |
+| `session.restoreWindowCwds` | shell→Node | `{windows: wcId[]}` | A recovery read when the core or its pool has gone away. Main starts the core and reads its restored pool for those desktop handles, in order. An approved quit returns null. |
+| `session.spawnWindow` | shell→Node | `{cwd?}` | Tauri: `{win}` once Node made a window and its tab at `cwd` (with none, the saved layout, as a launch restores it), or `null` (a quit is approved, no tab could start). A Dock click with no window, the window shortcut, the tray or a menu item with none, an `momo://` link with none; New Window with the source page's cwd from the core pool; a folder (second launch, macOS open-file) no window's cwd is, resolved by the shell (`entry.rs` `resolve_absolute`, as `path.resolve`; a relative path is refused without asking). A folder some window's cwd is never reaches Node: the shell restores, shows and focuses that window. (`session.openPath` and `from` are gone, H final's twentieth unit.) |
 | `session.ready` (event) | Node→shell | `{}` | Tauri: Node's startup windows exist and it answers `session.*`. Links, folders and second launches that reached the shell before wait for it and then run one at a time, in order; a spawn asked before it is dropped. The tray appears now (never under `MOMO_HEADLESS=1`). |
 | `tray.update` | shell (native) | `{}` | Tauri: `{status: UpdateStatus, notAvailableAt: number\|null}` — asked each time the tray's menu opens (2 s; unanswered, the update item offers a check). `notAvailableAt`: epoch ms of the last check that found nothing (the item says "up to date" for 30 s after it). Answered in the shell (`native_sink.rs`), never sent to Node: the core's `appUpdate.tray` reads its updater owner (idle before main opened it). |
 | `tray.runUpdate` (event) | shell (native) | `{action: "check"\|"download"\|"install"}` | Tauri: the tray's update item was clicked; answered in the shell (`native_sink.rs`), never sent to Node: the core's `appUpdate.run` runs the owner's `check` (manual), `download` or `apply` (this computer), as main's `checkForUpdate`, `downloadUpdate` and `applyUpdate` did. |
@@ -139,6 +137,8 @@ shell's own resolution of the same switch/env is authoritative and equal in ever
 
 | Method | Asks | Params | Result / notes |
 |---|---|---|---|
+| `win.reserveCreate` / `win.abandonCreate` | Node | `{winId, wcId}` | Reserve both ids in host order. Abandon withdraws the reservation or destroys the window created from it if the core's answer was lost. |
+| `win.create` | core → shell port | `{winId, wcId, options}` | Creates the reserved desktop window on the UI thread and answers true on success, false on approved quit, or an error. The Node shim waits for this acknowledgement before publishing the window. |
 | `win.create` | Node | `{winId, wcId, options}` | `{state: WinState}` — see options below. For `webPreferences.offscreen: true` there is no OS window: a windowless page of the Preview's Chromium (`tauri-shell/src/preview/`; `wc.paint` events, `wc.frame`) and `state.visible` stays false. |
 | `win.op` | Node | `{winId, op, args}` | `{}` unless noted; the ops below. |
 | `win.state` (event) | shell→Node | `WinState` + `{winId}` | pushed after every change; the shim answers `getBounds()`, `isMaximized()`, … synchronously from it. |
@@ -274,14 +274,11 @@ with it.
 partition before page scripts (`Page.addScriptToEvaluateOnNewDocument`, `sessions/preview.rs`); main registers none
 today. A Preview page's alert/confirm/prompt are answered over CDP, not by a script (§14, `ipc.sendSync`).
 
-| Method | Asks | Params | Result |
-|---|---|---|---|
-| `protocol.request` | shell→Node | `{scheme, partition, url, method, headers: [[k, v]], hasBody}` + `bin` = the request body when `hasBody` | `{status, statusText, headers: [[k, v]], streamId}` — the answer is the head; the body follows as events `protocol.chunk {streamId}` (`bin`) and a final `protocol.end {streamId, error?}`, Node → shell. A `{cancel: id}` frame or `protocol.cancel {streamId}` (shell→Node event) means the page dropped the request. Range semantics are Node's (`momo-media://` answers 206 itself). A scheme registered with `stream` is read incrementally. |
-| `protocol.chunk` / `protocol.end` (events) | Node | as above | |
-| `protocol.cancel` (event) | shell→Node | `{streamId}` | |
-
-A scheme is served by Node only on partitions that called `handleScheme` for it (`momo-media` on the app session,
-`omp-visual` on a window's visual partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
+The shell answers both custom schemes itself, from the core, and asks Node nothing (`sessions/protocol.rs`):
+`momo-media` from `fs.media.open` (`protocol_media.rs`, the core's Range semantics, read in bounded chunks) and
+`omp-visual` from `visual.file` (`protocol_visual.rs`). Main only opts partitions in: a scheme is served only on
+partitions that called `handleScheme` for it (`momo-media` on the app session, `omp-visual` on a window's visual
+partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
 
 ### 6a. `previewProfile.*`: opt-in persistent Preview profiles (Tauri)
 
@@ -339,6 +336,7 @@ when no item has that label; any other run answers `unsupported`.
 | `shell.openPageExternal` | Node | `{url}` | Like `shell.openExternal` for a link a page supplied, through the same `external_open::open`, but only `http:`, `https:` and a non-empty `mailto:` draft with no whitespace, control character or BOM open (`shell_args::page_external_url`, the same rule as the page's `system:open-external`). Anything else, a missing `url` included, answers `{}` without opening anything |
 | `shell.openPath` | Node | `{path}` | `{error: string}` ("" on success), as Electron |
 | `shell.showItemInFolder` | Node | `{path}` | `{}` |
+| `shell.openPath` / `shell.revealPath` / `shell.openExternal` | core → shell port | `{path}` / `{path}` / `{url}` | Tauri: the core's own way to the OS's shell, with no Node (`crates/core/src/ipc/shell.rs`, which also serves them as core methods of the same names and params to any client): the core asks on the shell's port (port 0, opened by `ipc.start {windowCreates: true}`, as `win.create`; an ask before the shell attached waits up to 30 s for it). The shell answers on the UI thread (`tauri-shell/src/core_shell.rs`) with the OS calls of the Node requests above: `openPath` answers `{error}` as `shell.openPath` does; `revealPath` is `shell.showItemInFolder` and answers `{}`; `openExternal` goes through `external_open::open` and answers `{}`. A refusal of `revealPath`/`openExternal` → `failed`; a missing argument → `invalid`; the shell's connection lost → `port_closed`. Any other port ask → `unknown_method` |
 | `shell.trashItem` | Node | `{path}` | `{}`; failure → `error.code "failed"` |
 | `shell.beep` | Node | `{}` | `{}` |
 | `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}`. Tauri: a card in the shell's popup (`tauri-shell/src/notification_popup/`), or the OS banner (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`) when Windows refuses notifications, the popup's window cannot be made or its page is not up within 3 s; muted from the popup's gear → only a `close` event with `reason: "muted"`. `tab`: a banner about that tab, kept until clicked, closed or failed |
@@ -475,6 +473,11 @@ and `ipc.sendSync` from Preview partitions only for their registered preload (`_
 Main decides when an `momo-core` starts; the shell (`crates/core/src/owner.rs`) spawns it, holds its stdio and
 ends it. Main speaks to the core over its own connection (`MOMO_CLIENTS`), never over the shell.
 
+Without Node (B4) the shell asks itself: `cores::start_own` (`tauri-shell/src/cores.rs`) builds the same `core.start`
+from the shell's environment less the control and per-start variables main drops, with a new private clients endpoint
+(`MOMO_CLIENTS`, `MOMO_CLIENTS_TOKEN`), `MOMO_LEFT_BEHIND` and `MOMO_USER_DATA` under the profile, and no hub. Its
+generations count from 2^32, above main's. The clients socket's folder is removed when that core ends.
+
 | Method | Asks | Params | Result |
 |---|---|---|---|
 | `core.start` | Node | `{generation, binary, cwd, env}` | `{pid}` once the core printed its first line (or ended before it); `env` is the core's whole environment, `cwd` main's working folder |
@@ -585,9 +588,9 @@ What the Rust shell does differently from this table or from Electron. `../tauri
   spellchecker API). `clearCache`/`clearStorageData` on `app` or `persist:` clear the WebView store's HTTP cache (and its
   cookies for `clearStorageData`), on a Preview partition `Network.clearBrowserCache` per context; a
   `preview-profile-` partition refuses them (§6a).
-- **`protocol.request`**: one streamed relay (`sessions/protocol.rs`) that waits up to 30 s for Node's head; an app page
-  reaches it through the WebView's scheme handler, a Preview page through the private HTTP gateway (`preview_protocol/`).
-  Request headers are one `[name, value]` pair per value; a failed head fails the request with `ERR_FAILED`.
+- **Custom schemes** (`sessions/protocol.rs`) wait up to 30 s for the core's answer; an app page reaches them through
+  the WebView's scheme handler, a Preview page through the private HTTP gateway (`preview_protocol/`). Request headers
+  are one `[name, value]` pair per value; a failed answer fails the request with `ERR_FAILED`.
 - **`enableLargerThanScreen`** (window option) is ignored, as the app window's other geometry options are (§3).
 - **`ipc.sendSync`** carries a Preview page's own `alert`/`confirm`/`prompt`/`beforeunload` (`preview/dialogs.rs`):
   `Page.javascriptDialogOpening` on the session that owns the dialog sends it (channel `preview-web:dialog`) and Node's
