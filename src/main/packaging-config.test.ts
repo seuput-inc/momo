@@ -1371,7 +1371,7 @@ describe("workflows", () => {
 		};
 		expect(ci.on.workflow_dispatch.inputs).toHaveProperty("installer_check");
 		const job = ci.jobs["installer-check"];
-		expect(job?.if).toBe("!cancelled() && !inputs.windows_candidate && inputs.installer_check");
+		expect(job?.if).toBe("!cancelled() && inputs.installer_check");
 		const backup = ci.jobs["installer-backup"];
 		const pkg = ci.jobs["installer-package"];
 		const proof = ci.jobs["installer-proof"];
@@ -1529,26 +1529,27 @@ describe("workflows", () => {
 			>;
 		};
 		expect(ci.on.workflow_dispatch.inputs).toHaveProperty("win_e2e");
-		expect(ci.on.workflow_dispatch.inputs.windows_candidate).toMatchObject({ type: "string" });
-		for (const id of ["static", "check", "build", "native", "win-native-bin", "mac", "build-out", "install-check"]) {
-			expect(ci.jobs[id]?.if, id).toContain("!inputs.windows_candidate");
-		}
-		const job = ci.jobs["win-e2e"];
-		expect(job?.if).toBe(
-			"github.event_name == 'workflow_dispatch' && " +
-				"((!inputs.windows_candidate && inputs.win_e2e) || (github.ref == 'refs/heads/dev' && github.sha == inputs.windows_candidate))",
-		);
+		expect(ci.jobs["win-e2e"]).toMatchObject({ uses: "./.github/workflows/windows-app-set.yml" });
+		const releaseJobs = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "").jobs;
+		expect(releaseJobs["windows-app-set"]).toMatchObject({
+			uses: "./.github/workflows/windows-app-set.yml",
+			with: { release_set: true },
+		});
+		expect(releaseJobs.publish.needs).toContain("windows-app-set");
+		expect(releaseJobs.publish.if).toContain("needs.windows-app-set.result == 'success'");
+		const suite = parse(workflows.find(entry => entry.name === "windows-app-set.yml")?.text ?? "") as typeof ci;
+		const job = suite.jobs["win-e2e"];
 		expect(job?.["runs-on"]).toBe("windows-latest");
 		const appRuns = job?.steps.filter(step => step.run?.includes("bunx playwright test")) ?? [];
 		expect(appRuns).toHaveLength(2);
 		expect(appRuns).toContainEqual(
 			expect.objectContaining({
 				name: "Required Windows app set",
-				if: "inputs.windows_candidate != ''",
+				if: "inputs.release_set",
 				run: "bunx playwright test --grep @smoke --forbid-only --reporter=list,./scripts/windows-release-reporter.mjs",
 			}),
 		);
-		const manual = job?.steps.filter(step => step.if === "inputs.windows_candidate == ''").map(step => step.run);
+		const manual = job?.steps.filter(step => step.if === "!inputs.release_set").map(step => step.run);
 		expect(manual).toContain('bunx playwright test --grep "$env:E2E_GREP"');
 		expect(manual).toContain("bun scripts/omp-update-lock-check.ts");
 		expect(job?.steps.some(step => step.with?.path?.includes("captures/"))).toBe(true);
@@ -1586,13 +1587,13 @@ describe("workflows", () => {
 		expect(
 			runs.some(run => /gen:licenses|gen-crate-notices|generate-third-party-notices\.ts(?! --check)/.test(run)),
 		).toBe(false);
-		expect(ci.jobs.static?.if?.match(/inputs\.\w+/g)).toEqual(["inputs.windows_candidate"]);
+		expect(ci.jobs.static?.if?.match(/inputs\.\w+/g)).toBeNull();
 	});
 
 	it("targets dev in skills-bump.yml and gates prior-release updater jobs cleanly for v0.1.0 bootstrap", () => {
 		const skillsBump = workflows.find(entry => entry.name === "skills-bump.yml")?.text ?? "";
 		expect(skillsBump).toContain("git push origin HEAD:dev");
-		expect(skillsBump).toContain("--ref dev");
+		expect(skillsBump).not.toContain("gh workflow run ci.yml");
 		expect(skillsBump).not.toContain("git push origin HEAD:main");
 
 		const releaseText = workflows.find(entry => entry.name === "release.yml")?.text ?? "";
@@ -2196,6 +2197,7 @@ describe("workflows", () => {
 				"mac-smoke": "success",
 				win: "success",
 				"win-smoke": "success",
+				"windows-app-set": "success",
 				static: "success",
 				check: "success",
 				"win-platform": "success",
@@ -2258,7 +2260,7 @@ describe("workflows", () => {
 		expect(evalPublishIf(base({ prepareResult: "failure" }))).toBe(false);
 
 		// Core jobs cannot be skipped or failed even when ci_verified is true:
-		for (const coreJob of ["build", "tauri", "mac", "mac-smoke", "win", "win-smoke"]) {
+		for (const coreJob of ["build", "tauri", "mac", "mac-smoke", "win", "win-smoke", "windows-app-set"]) {
 			for (const bad of ["failure", "cancelled", "skipped"]) {
 				expect(
 					evalPublishIf(
