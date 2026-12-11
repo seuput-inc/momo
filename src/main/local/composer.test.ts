@@ -226,7 +226,7 @@ it("refreshes plugin counts from stock in the session directory with the inherit
 		stock: { get_available_commands: { commands: [{ name: "reload-plugins", source: "builtin" }] }, prompt: {} },
 	});
 	ctx.cwd = cwd;
-	ctx.omp = { ...ctx.omp, bin, basePath: process.env.PATH ?? "" };
+	ctx.omp = { ...ctx.omp, bin };
 	const refresh = () => handlers.reload_plugins({ type: "reload_plugins" }, ctx);
 	writeFileSync(join(cwd, "exit"), "0");
 	await expect(refresh()).resolves.toEqual({ plugins: 3, skills: 7, commands: 1 });

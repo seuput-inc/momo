@@ -41,7 +41,6 @@ import type { SessionKindStore } from "./session-kinds";
 import type { SessionProcesses } from "./session-processes";
 import { type RecoveryStuck, SidecarManager, type SidecarOptions } from "./sidecar";
 import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
-import { shellSpawnEnv } from "./spawn-env";
 import { markStartup } from "./startup-timing";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
@@ -579,7 +578,6 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			promptOrigin: origin,
 			controlEnv,
 			proxyEnv: deps.proxyEnv,
-			shellEnv: () => shellSpawnEnv(true),
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),
 			replyLanguage: () => resolveReplyLanguage(deps.replyLanguagePref(), replyLanguageName(deviceLanguage())),
 			...(deps.defaultBrowserPref

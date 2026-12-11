@@ -158,7 +158,6 @@ async function main() {
 		},
 		() => false,
 		{
-			serve: async () => new Response("", { status: 404 }),
 			forTab: async request => {
 				if (request.action === "restoreVisuals") return [];
 				throw new Error("Unknown visual");

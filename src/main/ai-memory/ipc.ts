@@ -1,65 +1,37 @@
 /**
- * Desktop OS-action port handlers for `window.omp.aiMemory` (`open-web`, `copy-web-password`, `reveal-data`).
+ * The desktop effects of `window.omp.aiMemory`'s three OS actions (`open-web`, `copy-web-password`, `reveal-data`).
  *
- * All 26 `ai-memory:*` channels route directly from `tauri-shell` to `momo-core` (`crates/services/src/aimemory/ipc.rs`):
- * 23 run directly against the local ai-memory service/server in Rust, and these 3 desktop OS actions forward over
- * `aimemory.osIpcPort` to Node's shell/clipboard host dependencies.
+ * All 26 `ai-memory:*` channels route directly from `tauri-shell` to `momo-core` (`crates/services/src/aimemory/ipc.rs`).
+ * The core reads the service's state and token and refuses there (a console that is not loopback http, no token yet,
+ * no data folder yet); only the effect itself crosses `aimemory.osIpcPort` to main's shell host: open the console in
+ * the browser, put the password in the clipboard's password slot (cleared after its timeout), open the data folder.
  */
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
-import type { AiMemoryService } from "./service";
 
 export interface AiMemoryIpcDeps {
-	/** http(s) only; main checks the host before calling. */
+	/** http(s) only; the core checked the host before asking. */
 	openExternal: (url: string) => Promise<void>;
+	/** The shell's failure text, empty when the folder opened. */
 	openPath: (path: string) => Promise<string>;
 	copyPassword: (text: string) => Promise<void>;
 }
 
-export interface AiMemoryOsActions {
-	openWeb(): Promise<void>;
-	copyWebPassword(): Promise<void>;
-	revealData(): Promise<void>;
+/** What the core hands each ask: the page's caller and the one argument it decided on. */
+interface OsAsk {
+	args: [string];
 }
 
-export function createAiMemoryOsActions(
-	service: Pick<AiMemoryService, "state" | "token">,
-	deps: AiMemoryIpcDeps,
-): AiMemoryOsActions {
+export function aiMemoryOsHandlers(deps: AiMemoryIpcDeps) {
 	return {
-		async openWeb() {
-			const { webUrl } = service.state();
-			if (!webUrl) throw new Error("Memory is not running");
-			const url = new URL(webUrl);
-			if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
-				throw new Error("Refusing to open a non-local address");
-			}
-			await deps.openExternal(url.href);
-		},
-		async copyWebPassword() {
-			const token = await service.token();
-			if (!token) throw new Error("Memory has no token yet");
-			await deps.copyPassword(token);
-		},
-		async revealData() {
-			const { dataDir } = service.state();
-			if (!dataDir) throw new Error("The data folder is not known yet");
-			const failure = await deps.openPath(dataDir);
-			if (failure) throw new Error(failure);
-		},
+		openExternal: ({ args: [url] }: OsAsk) => deps.openExternal(url),
+		openPath: ({ args: [path] }: OsAsk) => deps.openPath(path),
+		copyPassword: ({ args: [text] }: OsAsk) => deps.copyPassword(text),
 	};
 }
 
-export function registerAiMemoryIpc(
-	service: Pick<AiMemoryService, "state" | "token">,
-	deps: AiMemoryIpcDeps,
-): { close(): void } {
-	const actions = createAiMemoryOsActions(service, deps);
-	const port = new CorePort({
-		openWeb: () => actions.openWeb(),
-		copyWebPassword: () => actions.copyWebPassword(),
-		revealData: () => actions.revealData(),
-	});
+export function registerAiMemoryIpc(deps: AiMemoryIpcDeps): { close(): void } {
+	const port = new CorePort(aiMemoryOsHandlers(deps));
 	const connect = () => {
 		void core()
 			.call("aimemory.osIpcPort", { port: port.id })

@@ -21,6 +21,7 @@ import {
 	CONTROL_SOCKET_ENV,
 	ENDPOINT_FILE,
 	MAX_FRAME_BYTES,
+	START_FAILURE_FILE,
 	TOKEN_FILE,
 } from "../../shared/control-protocol";
 import { core, stopCore } from "../core/process";
@@ -350,6 +351,7 @@ describe("control socket", () => {
 					await startControlSocket({ userData, backend: new TestBackend(), log: line => lines.push(line) }),
 				).toBeNull();
 				expect(lines.join("")).toContain("in use");
+				expect(readFileSync(join(dir, START_FAILURE_FILE), "utf8")).toContain("in use");
 				expect(existsSync(socket)).toBe(true);
 				const reached = Promise.withResolvers<void>();
 				const probe = connect(socket).once("connect", reached.resolve).once("error", reached.reject);
@@ -393,6 +395,14 @@ describe("control socket", () => {
 			expect(controlEnv()).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
 		});
 
+		it("keeps the newer listener's spawn locators when the previous handle closes", async () => {
+			const first = await start();
+			const second = await rig.start({ userData: rig.tempDir(), backend: new TestBackend() });
+			if (!second) throw new Error("second socket did not start");
+			await first.handle.close();
+			expect(controlEnv()).toMatchObject({ [CONTROL_SOCKET_ENV]: second.socket, [CONTROL_DIR_ENV]: second.dir });
+		});
+
 		it("drops the control variables a login shell or an older Momo passed on, its MOMO_CONTROL_OFF marker too", () => {
 			const inherited = {
 				PATH: "/bin",
@@ -407,7 +417,12 @@ describe("control socket", () => {
 		});
 
 		it("publishes endpoint.json and removes it, and the socket, on close", async () => {
+			const dir = join(userData, "control");
+			await prepareControlDir(dir);
+			writeFileSync(join(dir, START_FAILURE_FILE), "previous failed start");
+
 			const { handle } = await start();
+			expect(existsSync(join(dir, START_FAILURE_FILE))).toBe(false);
 			const endpointFile = join(handle.dir, ENDPOINT_FILE);
 			expect(JSON.parse(readFileSync(endpointFile, "utf8"))).toEqual({
 				version: CONTROL_PROTOCOL_VERSION,

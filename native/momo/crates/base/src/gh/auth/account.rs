@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::service::Service;
-use super::{Check, Filled, Runs, check, fill_identity, logout, star, switch};
+use super::{Check, Filled, Runs, Tools, check, fill_identity, logout, natives, star, switch};
 use crate::control::js::string_of_value;
 use crate::server::{Fault, Scope};
 
@@ -45,7 +45,17 @@ impl Runs {
 
 impl Service {
     async fn runs(&self, git: bool) -> Result<Runs, Fault> {
-        let tools = self.port.ask("tools", &json!({ "git": git })).await?;
+        let tools = if self.config.main_tools {
+            self.port.ask("tools", &json!({ "git": git })).await?
+        } else {
+            let git = async { if git { natives::find_git().await } else { None } };
+            let (gh, git) = tokio::join!(natives::find_gh(), git);
+            Tools {
+                gh: gh.map(natives::runner),
+                git: git.map(natives::runner),
+                cwd: natives::home(),
+            }
+        };
         Ok(Runs::new(tools, Scope::detached()).await)
     }
 

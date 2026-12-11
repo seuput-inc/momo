@@ -166,6 +166,11 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         Port::open(events, id, state)
     }
 
+    /// The connection that supplies this service and receives its child-worker launch requests.
+    pub fn connection(&self) -> &Events {
+        &self.events
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }
