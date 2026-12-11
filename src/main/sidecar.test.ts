@@ -322,20 +322,26 @@ describe("SidecarManager", () => {
 			let cycles = 0;
 			let autoRetry = true;
 			createInterface({ input: process.stdin }).on("line", line => {
-				const { type, id, enabled } = JSON.parse(line);
+				const { type, id, enabled, origin } = JSON.parse(line);
 				if (type === "cycle_thinking_level") {
 					cycles++;
 					return; // Applied, but the caller never hears the answer.
 				}
 				if (type === "set_auto_retry") autoRetry = enabled;
-				const data = type === "get_messages" ? { messages: ${JSON.stringify(messages)} }
+				const data = type === "abort" ? { stripped: origin === undefined } : type === "get_messages" ? { messages: ${JSON.stringify(messages)} }
 					: type === "get_last_assistant_text" ? { text: String(autoRetry) + "/" + cycles } : {};
 				console.log(JSON.stringify({ type: "response", id, command: type, success: true, data }));
 			});
 		`,
 		);
 		const sidecar = createSidecar({ cwd, omp: ompAt(bin), fresh: true });
-		const pool = new SidecarPool(() => sidecar);
+		const file = path.join(cwd, "gui-runtime.jsonl");
+		const pool = new SidecarPool(() => sidecar, {
+			file,
+			context: { appVersion: "test", platform: process.platform, pid: process.pid },
+		});
+		const aborted = vi.fn();
+		pool.onPageAbort = aborted;
 		const win = {
 			webContents: { id: 51, send: vi.fn() },
 			isDestroyed: () => false,
@@ -407,11 +413,18 @@ describe("SidecarManager", () => {
 			).rejects.toMatchObject({
 				code: "rpc_unavailable",
 			});
-			for (const guarded of [{ type: "abort" }, { type: "set_thinking_level", level: "high" }]) {
-				await expect(invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: guarded }])).rejects.toMatchObject({
-					code: "rpc_unavailable",
-				});
-			}
+			await expect(
+				invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: { type: "abort", origin: { surface: "esc" } } }]),
+			).resolves.toMatchObject({ command: "abort", success: true, data: { stripped: true } });
+			expect(aborted.mock.calls).toEqual([[tab]]);
+			expect(pool.resumeFacts().find(fact => fact.tabId === tab)?.stopped).toBe(true);
+			expect(JSON.parse(await fs.readFile(file, "utf8"))).toMatchObject({
+				source: "turn-stop",
+				details: { by: "window", surface: "esc", window: 51, tab },
+			});
+			await expect(
+				invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: { type: "set_thinking_level", level: "high" } }]),
+			).rejects.toMatchObject({ code: "rpc_unavailable" });
 			await expect(
 				invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: { type: "get_last_assistant_text" } }]),
 			).resolves.toMatchObject({

@@ -7,7 +7,9 @@ export type ShellMode = "phone" | "tablet-portrait" | "tablet-landscape";
 
 export const SHELL_MODES: readonly ShellMode[] = ["phone", "tablet-portrait", "tablet-landscape"];
 
-export const PHONE_QUERY = "(max-width: 599px), (max-height: 499px) and (orientation: landscape)";
+/** The phone's width: a window, or a work rail (layout/work-rail/WorkRail.tsx), narrower than this is phone-sized. */
+export const PHONE_WIDTH_PX = 600;
+export const PHONE_QUERY = `(max-width: ${PHONE_WIDTH_PX - 1}px), (max-height: 499px) and (orientation: landscape)`;
 export const TABLET_PORTRAIT_QUERY = "(max-width: 999px)";
 export const TOUCH_QUERY = "(pointer: coarse)";
 /**

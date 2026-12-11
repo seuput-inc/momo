@@ -108,6 +108,7 @@ pub fn registry() -> Registry {
     crate::transcription_target::register(&mut registry);
     crate::ssh::register(&mut registry);
     crate::stats::register(&mut registry);
+    crate::stock::set_package_env(crate::tools::env::stock_package);
     crate::stock::register(&mut registry);
     crate::update_feed::register(&mut registry);
     crate::upkeep::register(&mut registry);
@@ -126,9 +127,22 @@ pub fn registry() -> Registry {
     crate::web::router::register(&mut registry);
     crate::web::store::register(&mut registry);
     crate::agentctl::register(&mut registry);
+    registry.add("agentControl.spawnFolder", |call| {
+        Box::pin(crate::agentctl::spawn_folder::handle(call, local_tab_cwd))
+    });
     crate::autopilot::register(&mut registry);
     crate::ports::register(&mut registry);
     registry
+}
+
+async fn local_tab_cwd(win: i64, tab: String) -> Result<Option<String>, Fault> {
+    match crate::pool::ipc_workspace(win, Some(tab)).await? {
+        crate::ipc::fs::Workspace::Local(cwd) => Ok(cwd),
+        crate::ipc::fs::Workspace::Remote { .. } => Err(Fault::new(
+            "spawn_folder",
+            "The caller's folder is on another device.",
+        )),
+    }
 }
 
 /// Serves requests from `input`, answering on `output`, until `input` ends ([`momo_base::server::serve`]): main's

@@ -158,14 +158,25 @@ async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
     let ask: SpawnEnvOverAsk = call.params()?;
     let mut env = spawn_env_over(&ask.env, ask.include_proxy).await;
     if let Some(bin) = &ask.omp_bin {
-        let path = crate::run::omp_path_env(
-            bin,
-            env.get("PATH").map_or("", String::as_str),
-            &crate::run::bun_install_dir(&env),
-        );
-        env.insert("PATH".to_owned(), path);
+        add_omp_path(&mut env, bin);
     }
     Reply::json(&env)
+}
+
+fn add_omp_path(env: &mut BTreeMap<String, String>, bin: &str) {
+    let path = crate::run::omp_path_env(
+        bin,
+        env.get("PATH").map_or("", String::as_str),
+        &crate::run::bun_install_dir(env),
+    );
+    env.insert("PATH".to_owned(), path);
+}
+
+/// Prepare the stock worker on the same spawn environment main's tools use. This runs on the blocking pool.
+pub(crate) fn stock_package(bin: &str, env: &mut BTreeMap<String, String>) -> Option<String> {
+    keep_hidden(env, &process_env());
+    add_omp_path(env, bin);
+    super::setup::paths::omp_package_root(bin)
 }
 
 pub(crate) async fn spawn_env_over(

@@ -1,3 +1,4 @@
+import { mkdtempSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { createServer } from "node:http";
 import * as os from "node:os";
@@ -33,6 +34,7 @@ import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { deleteNativeSessionJournal } from "../native-session-delete";
+import { PrefsStore } from "../prefs-store";
 import type { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
 import type { ScheduleService } from "../schedules";
 import { SidecarManager } from "../sidecar";
@@ -181,7 +183,10 @@ function setup(
 	const released: { win: ClientWindow; tabId: string }[] = [];
 	/** Releases and close mails in the order they happened. */
 	const log: string[] = [];
-	const prefs: Record<string, unknown> = { ...options.prefs };
+	const profile = mkdtempSync(path.join(os.tmpdir(), "agent-control-prefs-"));
+	const prefs = new PrefsStore(path.join(profile, "prefs.json"));
+	for (const [key, value] of Object.entries(options.prefs ?? {})) prefs.set(key, value);
+	onTestFinished(() => fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 	const info = (tab: Partial<IpcTabInfo>): IpcTabInfo => ({
 		tabId: "x",
 		cwd: "/repo",
@@ -281,7 +286,7 @@ function setup(
 			spawned.push(payload);
 			return { tabId: "new00003" };
 		},
-		prefs: { get: key => prefs[key] },
+		prefs: { path: prefs.path, get: key => prefs.get(key) },
 		...(options.outsideWindow ? { outsideWindow: () => win } : {}),
 		deviceName: id => `device ${id}`,
 		notify: vi.fn(),
@@ -909,15 +914,15 @@ describe("AgentControlRuntime", () => {
 		const cards = () => commands.filter(entry => entry.command.type === "agent_control_confirm").length;
 		const answers = () => vi.mocked(deps.pool.routeSideChannel).mock.calls.length;
 		expect((await runtime.run(win, "main0001", T.list, {})).isError).toBe(false);
-		prefs[AGENT_CONTROL_PREF] = false;
+		prefs.set(AGENT_CONTROL_PREF, false);
 		expect((await runtime.run(win, "main0001", T.list, {})).text).toMatch(/turned off/);
-		delete prefs[AGENT_CONTROL_PREF];
+		prefs.delete(AGENT_CONTROL_PREF);
 
 		// Full control off: the older gates decide. Nothing else stored: stopping another session needs no card and
 		// approving its tool request is allowed.
-		prefs[AGENT_CONTROL_FULL_PREF] = false;
-		expect(prefs[AGENT_CONTROL_MANAGE_PREF]).toBeUndefined();
-		expect(prefs[AGENT_CONTROL_APPROVE_PREF]).toBeUndefined();
+		prefs.set(AGENT_CONTROL_FULL_PREF, false);
+		expect(prefs.get(AGENT_CONTROL_MANAGE_PREF)).toBeUndefined();
+		expect(prefs.get(AGENT_CONTROL_APPROVE_PREF)).toBeUndefined();
 		expect((await runtime.run(win, "main0001", T.stop, { session: "busy0002" })).isError).toBe(false);
 		expect(cards()).toBe(0);
 		expect((await runtime.run(win, "main0001", T.answer, { session: "busy0002", choice: "Approve" })).isError).toBe(
@@ -926,27 +931,27 @@ describe("AgentControlRuntime", () => {
 		expect(answers()).toBe(1);
 
 		// Stored false turns manage off (one card) and approve off (refused); stored true is on again.
-		prefs[AGENT_CONTROL_MANAGE_PREF] = false;
+		prefs.set(AGENT_CONTROL_MANAGE_PREF, false);
 		await runtime.run(win, "main0001", T.stop, { session: "busy0002" });
 		expect(cards()).toBe(1);
-		prefs[AGENT_CONTROL_MANAGE_PREF] = true;
+		prefs.set(AGENT_CONTROL_MANAGE_PREF, true);
 		await runtime.run(win, "main0001", T.stop, { session: "busy0002" });
 		expect(cards()).toBe(1);
-		prefs[AGENT_CONTROL_APPROVE_PREF] = false;
+		prefs.set(AGENT_CONTROL_APPROVE_PREF, false);
 		const refused = await runtime.run(win, "main0001", T.answer, { session: "busy0002", choice: "Approve" });
 		expect(refused.isError).toBe(true);
 		expect(refused.text).toContain("사용자 승인이 필요해요");
 		expect(answers()).toBe(1);
-		prefs[AGENT_CONTROL_APPROVE_PREF] = true;
+		prefs.set(AGENT_CONTROL_APPROVE_PREF, true);
 		expect((await runtime.run(win, "main0001", T.answer, { session: "busy0002", choice: "Approve" })).isError).toBe(
 			false,
 		);
 		expect(answers()).toBe(2);
 
 		// Full control (unset is on) covers both gates: manage off and approve off still run with no card.
-		delete prefs[AGENT_CONTROL_FULL_PREF];
-		prefs[AGENT_CONTROL_MANAGE_PREF] = false;
-		prefs[AGENT_CONTROL_APPROVE_PREF] = false;
+		prefs.delete(AGENT_CONTROL_FULL_PREF);
+		prefs.set(AGENT_CONTROL_MANAGE_PREF, false);
+		prefs.set(AGENT_CONTROL_APPROVE_PREF, false);
 		await runtime.run(win, "main0001", T.stop, { session: "busy0002" });
 		expect(cards()).toBe(1);
 		expect((await runtime.run(win, "main0001", T.answer, { session: "busy0002", choice: "Approve" })).isError).toBe(
@@ -1360,7 +1365,7 @@ describe("AgentControlRuntime", () => {
 				},
 			},
 		});
-		prefs.agentControlManage = true;
+		prefs.set("agentControlManage", true);
 		const started = await runtime.run(win, "main0001", T.autopilot, { action: "start", ship: "push" });
 		expect(started.isError).toBe(false);
 		// The plan reads the folder's idle status first (its default branch), then the start goes out.
@@ -1397,8 +1402,8 @@ describe("AgentControlRuntime", () => {
 				},
 			},
 		});
-		prefs.agentControlManage = true;
-		prefs.agentControlFull = false;
+		prefs.set("agentControlManage", true);
+		prefs.set("agentControlFull", false);
 		await runtime.run(win, "main0001", T.autopilot, { action: "start" });
 		expect(commands.filter(entry => entry.command.type === "agent_control_confirm")).toHaveLength(0);
 		expect(sent).toContainEqual({ type: "set_autopilot", action: "start", preset: "local" });
@@ -1435,8 +1440,8 @@ describe("AgentControlRuntime", () => {
 			if (command.type === "agent_control_confirm") return ok({ approved: true });
 			return ok({ active: true, state: "stopping" });
 		};
-		prefs.agentControlManage = true;
-		prefs.agentControlFull = false;
+		prefs.set("agentControlManage", true);
+		prefs.set("agentControlFull", false);
 		const started = await runtime.run(win, "main0001", T.autopilot, { action: "start" });
 		expect(started.isError, started.text).toBe(false);
 		// The host's default branch decides the card: trunk is the default there, so naming it asks.
@@ -1480,7 +1485,7 @@ describe("AgentControlRuntime", () => {
 				{ tabId: "other002", title: "Other", sessionPath: "/s/o.jsonl" },
 			],
 		});
-		prefs.agentControlFull = false;
+		prefs.set("agentControlFull", false);
 		const outcome = await runtime.run(win, "main0001", T.stop, { session: "other002", delete: true });
 		expect(outcome.isError).toBe(false);
 		const card = commands.find(entry => entry.command.type === "agent_control_confirm");
@@ -2942,11 +2947,11 @@ describe("a caller outside Momo (the control socket)", () => {
 		const terminals = vi.fn(async () => ({ terminals: [] }));
 		const withTerminals = createControlBackend(runtime, deps.pool, terminals);
 		expect(await withTerminals.terminals?.(outside, {})).toEqual({ terminals: [] });
-		prefs[AGENT_CONTROL_PREF] = false;
+		prefs.set(AGENT_CONTROL_PREF, false);
 		expect(await backend.lookup(outside)).toMatchObject({ refused: { code: "control_off" } });
 		await expect(withTerminals.terminals?.(outside, {})).rejects.toThrow(/turned off/);
 		expect(terminals).toHaveBeenCalledTimes(1);
-		delete prefs[AGENT_CONTROL_PREF];
+		prefs.delete(AGENT_CONTROL_PREF);
 	});
 
 	it("reads a paired tab whose link dropped as disconnected, never an exit or a failed read", async () => {

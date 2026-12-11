@@ -49,7 +49,7 @@ The reason letters below quote the actual §1.3 rule, `docs/rust-remaining-units
 Three standalone ports that asked Node for what the core already owns were cut back:
 
 - **SSH tools** (`crates/services/src/ssh/tools.rs`): no port. The forward/watch state machine, the retry ladder and grace clock, the saved list, prompts and the `ssh-tools:state`/`ssh-tools:prompt` pushes run in the core; `src/main/ssh/service.ts` and `client.ts` are deleted. Main only starts the service with its `userData` and the variables it set since the core started (`ssh.tools`), and forwards Electron's wake and quit (`ssh.toolsWake`, `ssh.toolsClose`).
-- **GitHub sign-in** (`crates/base/src/gh/auth/natives.rs`): gh and a usable git are found with `tools.findBin`'s lookup, their runners and the login environment built with `over_spawn_env`, gh installed through setup's gh item and `github-auth:state` pushed by the core. The remaining port answers only `spawn`/`read`/`enter`/`kill` of the login terminal. **Why it stays:** the PTY runs in the stock helper, whose workers main launches, supervises and gates on omp being installed (`src/main/stock-helper.ts`); it moves with the stock helper's launcher.
+- **GitHub sign-in** (`crates/base/src/gh/auth/natives.rs`): gh and a usable git are found with `tools.findBin`'s lookup, their runners and the login environment built with `over_spawn_env`, gh installed through setup's gh item and `github-auth:state` pushed by the core. The remaining port answers only `spawn`/`read`/`enter`/`kill` of the login terminal. The PTY runs in the desktop stock worker. B3-32 moved its worker admission and detected-package launch into the core. The sign-in service still uses main's PTY adapter.
 - **ai-memory OS actions** (`crates/services/src/aimemory/ipc.rs`): the refusals (non-loopback console, no token, no data folder) and the state and token reads are the core's. B3-10 (#378) removed the remaining port (below); before it, it answered only `openExternal`, `openPath`, `copyPassword`. **Why it stays:** those are the shell host's effects (`shell.*`, `clipboard.writePassword`), reachable only over main's host connection; the core reaches the shell only by answerless `pages.broadcast` events, and `openPath` answers a failure text.
 
 Details and behavior differences are in `.momo/rules/native-rust.md` (4b, 4d, 7b).
@@ -512,7 +512,29 @@ Main still constructs the window for `session.spawnWindow`, attaches the live mi
 
 `preview.ipcPort` stays. Since #400 the pool holds a local tab's cwd, so `open-file` could find its folder and run `visual.tool` in the core. What it still lacks is the reveal: a `preview:visual` send to the asking window, which the core has no route for. That route belongs to the shell's core → window events (B3-9). `host-port` is the paired host's forward, owned by `remote/` (`RemoteDevices.hostPort`). **Superseded by B3-33 (#414, below):** the route existed already (the core's page pushes, `crate::pages::send`, C4), and `open-file` is now the core's.
 
-`stock.mcpHold` keeps its per-hold `CorePort` (`local/mcp-token-keeper.ts`). On each pass the core asks main for the stock host. omp availability and the default stock helper's host name (its launcher is registered in main and replaced after an omp update) are main's state. Pushing a copy of that state would be the second mirror that `omp-availability.ts`'s row rules out. The port goes when that unit moves setup events and worker admission into the core.
+The MCP hold that #402 deferred moved with stock worker admission in #413.
+
+### Stage 2 B3-32 · Machine setup and the desktop stock host (#413)
+
+Machine setup publishes the transition to usable omp with its ordinary setup push. The stock host admits requests against that detection, including requests placed in-process. When omp becomes usable the push tells waiting tabs to start and indicates whether the session list needs a fresh read. Main retains the last delivered snapshot for synchronous tab selection, the initial backend-detection promise and the generation needed to recover a refused reader after core replacement.
+
+The app binds its bridge directory and environment delta to the core's desktop stock host. With a detected package the core starts Bun directly, including the package lookup, PATH, environment filtering and install stamps. Before the first detection the first worker shares main's profile-aware omp resolution with the first tab, including the path-only check for a CLI-only profile. Stopping the host detaches its lanes before the next request and waits for their old workers to exit.
+
+A non-omp spawn now holds one cancellable `stock.mcpHold` request. Live holds in one folder share the same immediate tick and interval. Each pass uses the desktop host in the core, follows worker replacement and can retry a failed refresh. The GitHub login, terminal and models IPC adapters still supply their other caller-specific facts.
+
+### Stage 2 B3-30 · Agent-control tab and bot coordination (#411)
+
+The agent-control service builds its control tabs from the pool’s window rows and the host’s live observations. It selects the first view of each tab, derives start, retry and auto-close state, and reads the profile’s control powers and hidden sessions from the Rust preference store. The control socket still captures visible tabs synchronously at the pool event.
+
+For a bot move, the core identifies sessions and unwritten tabs, refuses running chats or descendants before release, checks again after process exit and verifies an already-moved journal by its identity and destination. For bot deletion or release it matches device, current and former tab ids, saved family and tombstone before selecting an action. Main performs live sidecar actions, the stock journal move and the final guarded tab close. A local spawn resolves default and relative folders against the caller's current core pool cwd when available. Paired paths stay on their destination computer.
+
+### Stage 2 B3-31 · Desktop window reservations and local Stop (#412)
+
+`pool.spawnWindow` takes the shim's reserved window and contents IDs. The pool selects the saved layout or requested tab, registers the local window folder, and asks the shell to create that reservation. The shell receives only its window options and IDs. Its positive receipt makes the plan available once on that pool window. After the quit check, the pool restores the saved view or mints and acquires the first tab. Closing a provisional window drops its plan. An empty primary restore can retry with a fresh Work window. Secondary layouts use the same transaction. Main supplies launch inputs, maintains the shell handle, loads the page and publishes a successful window before saving desktop layouts.
+
+A ready local stock lane admits an ordinary page `abort` against its process ID. The pool records the stop in the resume state and the existing turn-stop log, and the running-change callback cancels main's pending account failover and notifies Autopilot. Only then does the lane send the command, with the page's origin removed. A changed process after admission returns a delivery error. Startup waits, other backends, the queue-restoring stop and external tabs retain their dispatchers.
+
+Simple fresh agent tabs in registered desktop windows acquire directly in the pool. Stored sessions, bot opens, account and worktree inputs still reach the tab spawn dispatcher. An empty registered window answers its initial sidecar status from its folder. The tab release hook already closes its terminals, so an owner close no longer issues a second `tabs.ipcPort.closed` callback.
 
 ### Stage 2 B3-33 · Open in Preview and profile changes without main (#414)
 

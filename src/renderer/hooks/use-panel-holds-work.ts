@@ -18,8 +18,8 @@ const railWorkers = new Map<string, number>();
 const railListeners = new Set<() => void>();
 
 /**
- * The phone's work rail says this tab's workers (#72): the transcript's line per child at work steps aside while it
- * does, as it does beside the open panel. Returns the undo for the rail's effect.
+ * The composer's work rail counts this tab's workers (#72, #415, at any width): the transcript's line per child at
+ * work steps aside while it does, as it does beside the open panel. Returns the undo for the rail's effect.
  */
 export function railSaysWorkers(tabId: string): () => void {
 	const change = (by: number) => {
@@ -32,7 +32,7 @@ export function railSaysWorkers(tabId: string): () => void {
 	return () => change(-1);
 }
 
-/** Whether the phone's work rail of this tab is drawn and names its workers. */
+/** Whether the work rail of this tab is drawn and counts its workers. */
 export function useRailHoldsWorkers(tabId: string | null): boolean {
 	return useSyncExternalStore(
 		listener => {
