@@ -44,7 +44,6 @@ import {
 	type ControlAsk,
 	type ControlDevice,
 	type ControlTab,
-	type HostTab,
 	type ListedSession,
 	type OpenedChild,
 	type SchedulesHost,
@@ -144,15 +143,18 @@ class FakeHost implements AgentControlHost {
 	}
 
 	enabled = () => true;
-	approveEnabled = () => this.approve;
-	manageEnabled = () => this.manage || this.full;
-	fullEnabled = () => this.full;
+	preferences = () => ({
+		enabled: this.enabled(),
+		fullEnabled: this.full,
+		manageEnabled: this.manage || this.full,
+		approveEnabled: this.approve,
+	});
 	/** What every row shows of the sessions this computer runs (`SessionSummaries`), by session file. */
 	localRows: SessionSummary[] = [];
 	summaries = (device?: string) => (device ? [] : this.localRows);
 	/** Every open tab once, with its window: the service's own fields, none of what the fake omp answers with. */
-	tabs = (): HostTab[] =>
-		[...this.tabsById.values()].map(tab => {
+	tabs = () => ({
+		hosted: [...this.tabsById.values()].map(tab => {
 			const {
 				here,
 				entry,
@@ -170,15 +172,19 @@ class FakeHost implements AgentControlHost {
 			} = tab;
 			const turn = own.lastRun ? own.lastRun.id : 0;
 			return {
-				...own,
-				...(entry !== undefined && turn !== undefined
-					? { closeTurn: { pool: 1, entry, turn, host: hostTurn } }
-					: {}),
+				tab: {
+					...own,
+					...(entry !== undefined && turn !== undefined
+						? { closeTurn: { pool: 1, entry, turn, host: hostTurn } }
+						: {}),
+				},
 				window: here ? "main" : "other",
-				...(this.parents.has(own.tabId) ? { opener: this.parents.get(own.tabId) } : {}),
+				opener: this.parents.get(own.tabId),
+				peers: this.checkoutPeers(own.tabId),
+				stopping: this.stopping.has(own.tabId),
 			};
-		});
-	isStopping = (callerTabId: string) => this.stopping.has(callerTabId);
+		}),
+	});
 	beforeFirstPrompt = async (child: OpenedChild) => {
 		this.first.push(child);
 		if (this.beforeFirstPromptError) throw this.beforeFirstPromptError;
@@ -6802,8 +6808,6 @@ describe("an app action on another computer", () => {
 			invoke: async () => undefined,
 			fire: () => {},
 			send: () => {},
-			manageEnabled: () => true,
-			fullEnabled: () => true,
 			note: async () => {},
 			localize: en => en,
 			sidebarView: () => ({ pinnedProjects: [], pinnedSessions: [], projectOrder: [], aliases: {} }) as never,

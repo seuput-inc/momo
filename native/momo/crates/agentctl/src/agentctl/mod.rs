@@ -5,17 +5,20 @@
 //! - `app`: `momo_app` and `momo_app_list` (9l).
 
 pub mod app;
+pub mod bot_folder;
 pub mod journal;
 pub mod resources;
 pub mod rules;
 pub mod runtime;
 pub mod service;
+pub mod spawn_folder;
 pub mod target_answer;
 
 use crate::server::Registry;
 
 pub fn register(registry: &mut Registry) {
     app::register(registry);
+    bot_folder::register(registry);
     runtime::register(registry);
     service::register(registry);
 }

@@ -8,8 +8,7 @@ import { randomUUID } from "node:crypto";
  * wait outlives the executor's stack frame and the tab list belongs to that window.
  */
 
-import { access } from "node:fs/promises";
-import { basename, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { A2UI_MCP_TOOL } from "../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import { isWithinSessionsRoot } from "../../../resources/gui-bridge/stock-helper/session-path";
@@ -20,9 +19,6 @@ import {
 	AGENT_CARD_PREFIX,
 	AGENT_CLOSED_CHILDREN_PREF,
 	AGENT_CONTROL_APP,
-	AGENT_CONTROL_APPROVE_PREF,
-	AGENT_CONTROL_FULL_PREF,
-	AGENT_CONTROL_MANAGE_PREF,
 	AGENT_CONTROL_PREF,
 	AGENT_CONTROL_REVIEW,
 	AGENT_CONTROL_VIEW,
@@ -34,10 +30,7 @@ import {
 	type AgentControlViewEvent,
 	type AgentReviewEvent,
 	type AgentReviewResult,
-	agentControlApproveEnabled,
 	agentControlEnabled,
-	agentControlFullEnabled,
-	agentControlManageEnabled,
 	agentHiddenPaths,
 	type ClosedChild,
 	isAgentControlTool,
@@ -48,7 +41,6 @@ import {
 } from "../../shared/agent-control";
 import type { BotsAnswer, BotsCall, BotsState, SharedBots, SharedBotsDelta } from "../../shared/bots";
 import type { SessionStatus } from "../../shared/control-protocol";
-import { codedError } from "../../shared/ipc-error-codes";
 import type {
 	AutoCloseTurn,
 	HostView,
@@ -83,12 +75,13 @@ import type { VersionedSummaries } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import { agentDir } from "../agent-paths";
 import type { HostBotsRoomPost, HostBotsUpdate } from "../bots";
+import { hub, sharedInstance } from "../core/hub";
 import { CoreError, core } from "../core/process";
-import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
 import { createWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
 import { parseNativeSessionOwner, type VerifiedNativeSessionOwner } from "../native-session-delete";
+import { prefsFile } from "../prefs-store";
 import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import { GIT_METHODS, GIT_REQUEST_TIMEOUT_MS, WorktreeCreateReply } from "../remote/app-protocol";
 import { uploadToHost } from "../remote/host-upload";
@@ -96,7 +89,7 @@ import { ItemArtifactPart, type PeerItemAsk } from "../remote/item-work";
 import type { RunProcess, ScheduleService, ThreadWake } from "../schedules";
 import type { Pace } from "../session-pace";
 import { SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
-import type { ControlTabInfo, SidecarPool, TabActivity } from "../sidecar-pool";
+import type { ControlWindowTabs, SidecarPool, TabActivity } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import { nextSnowflake } from "../snowflake";
 import { stockHelperRequest } from "../stock-helper";
@@ -127,9 +120,9 @@ import {
 	BackendChanged,
 	type ControlAsk,
 	type ControlTab,
-	type HostTab,
 	type Landing,
 	type MailAnswer,
+	type ObservedTab,
 	type OpenedChild,
 	type ReleasedSession,
 	type RuntimeTuning,
@@ -155,39 +148,38 @@ const BOTS_COMMAND_TIMEOUT_MS = 60_000;
 /** One 4 MiB part of a result artifact over the link. */
 const ARTIFACT_READ_TIMEOUT_MS = 60_000;
 
-/** A WSL share belongs to the destination Windows host; never widen this to arbitrary SMB servers. */
-function absoluteSessionFolder(folder: string | undefined, device: string | undefined): string | undefined {
-	if (!folder) return undefined;
-	if (/^[\\/]{2}/.test(folder)) {
-		const unc = folder.replaceAll("/", "\\");
-		return device && /^\\\\(?:wsl\.localhost|wsl\$)\\(?!\.{1,2}(?:\\|$))[^\\:*?"<>|]+(?:\\|$)/i.test(unc)
-			? unc
-			: undefined;
-	}
-	return /^(?:[a-zA-Z]:[\\/]|\/)/.test(folder) ? folder : undefined;
-}
-
-async function localPathIs(path: string, kind: "file" | "directory"): Promise<boolean> {
+async function sessionFileExists(path: string): Promise<boolean> {
 	try {
-		const { result } = await core().call<{ file: boolean; directory: boolean }>("fs.stat", { path });
-		return result[kind];
+		const { result } = await core().call<{ file: boolean }>("fs.stat", { path });
+		return result.file;
 	} catch (error) {
 		if (error instanceof CoreError && ["file_not_found", "io", "exists"].includes(error.code)) return false;
 		throw error;
 	}
 }
 
-/** Local tabs using this directory or a descendant. Paired views may report the same tab more than once. */
-function tabsIn(pool: Pick<SidecarPool, "controlTabs">, folder: string) {
-	const tabs = new Map<string, ControlTabInfo>();
-	for (const group of pool.controlTabs()) {
-		for (const row of group.tabs) {
-			if (row.device || tabs.has(row.tabId)) continue;
-			const sub = relative(folder, row.cwd);
-			if (sub !== ".." && !sub.startsWith(`..${sep}`) && !isAbsolute(sub)) tabs.set(row.tabId, row);
-		}
-	}
-	return [...tabs.values()];
+const agentHost = sharedInstance("agentHost");
+
+type PoolReader = Pick<SidecarPool, "controlTabs" | "sidecarOf">;
+function folderTabs<T>(pool: PoolReader, method: string, folder: string, options = {}): T {
+	return hub().callOnce(agentHost, method, () => ({
+		folder,
+		...options,
+		rows: pool.controlTabs().flatMap(group =>
+			group.tabs.map(({ tabId, cwd, device, backend, sessionPath, status, facts, compacting, resuming }) => ({
+				tabId,
+				cwd,
+				device,
+				backend,
+				sessionPath,
+				status,
+				facts,
+				compacting,
+				resuming,
+				alive: method === "released" ? pool.sidecarOf(tabId)?.processAlive : undefined,
+			})),
+		),
+	}));
 }
 
 export async function relocateBot(
@@ -198,14 +190,13 @@ export async function relocateBot(
 	preflight = false,
 ): Promise<Record<string, string>> {
 	const moveStored = deps.moveSession;
-	const rows = tabsIn(deps.pool, from);
-	if (rows.some(row => relative(from, row.cwd) || (row.backend && row.backend.kind !== "omp")))
-		throw new Error("A chat in this folder cannot be relocated.");
-	if (!preflight && rows.some(row => row.sessionPath && !sessions.includes(row.sessionPath)))
-		throw new Error("A chat changed after the folder move was checked.");
+	const plan = folderTabs<{ sessions: string[]; unwritten: string[] }>(deps.pool, "relocate", from, {
+		sessions,
+		preflight,
+	});
 	const moved: Record<string, string> = {};
 	let stored: SessionInfo[] | null = null;
-	for (const sessionPath of new Set([...sessions, ...rows.flatMap(row => row.sessionPath ?? [])])) {
+	for (const sessionPath of plan.sessions) {
 		if (!moveStored) throw new Error("Sessions cannot be moved on this computer.");
 		const sessionsRoot = join(agentDir(), "sessions");
 		if (!isWithinSessionsRoot(sessionPath, sessionsRoot)) throw new Error("Not a movable omp session.");
@@ -217,28 +208,17 @@ export async function relocateBot(
 			});
 			continue;
 		}
-		const exists = await access(sessionPath).then(
-			() => true,
-			(error: NodeJS.ErrnoException) => {
-				if (error.code === "ENOENT") return false;
-				throw error;
-			},
-		);
-		let file: string;
-		if (exists) {
-			file = await moveStored(sessionPath, to);
-		} else {
-			// A prior pass may have moved the journal before it updated the registry.
+		const lookup = { sessionPath, cwd: to };
+		const { result } = await core().call<{ exists: boolean }>("agentControl.relocatedSession", lookup);
+		if (result.exists) moved[sessionPath] = await moveStored(sessionPath, to);
+		else {
 			stored ??= (await deps.sessions?.list()) ?? [];
-			const name = basename(sessionPath);
-			const found = stored.filter(
-				info => info.cwd === to && basename(info.path) === name && name.endsWith(`_${info.id}.jsonl`),
-			);
-			if (found.length !== 1) throw new Error(`Cannot locate the moved session ${sessionPath} in ${to}.`);
-			file = found[0].path;
-			await access(file);
+			const found = await core().call<{ path: string }>("agentControl.relocatedSession", {
+				...lookup,
+				stored: stored.map(({ path, id, cwd }) => ({ path, id, cwd })),
+			});
+			moved[sessionPath] = found.result.path;
 		}
-		moved[sessionPath] = file;
 	}
 	if (preflight) {
 		if (new Set(Object.values(moved)).size !== Object.keys(moved).length)
@@ -250,7 +230,7 @@ export async function relocateBot(
 		if (owner) deps.pool.sidecarOf(owner.tabId)?.restart(to, file);
 	}
 	// A new chat there nobody wrote to yet holds no session: it starts again in `to`.
-	for (const row of rows) if (!row.sessionPath) deps.pool.sidecarOf(row.tabId)?.restart(to);
+	for (const tabId of plan.unwritten) deps.pool.sidecarOf(tabId)?.restart(to);
 	return moved;
 }
 
@@ -319,7 +299,12 @@ export interface AgentControlHostDeps {
 		reservedTabId?: string,
 	) => Promise<IpcSpawnTabResult | null>;
 	/** `set`/`changed` persist a list main owns (closed opened sessions) and tell every window; absent where there is no store. */
-	prefs: { get(key: string): unknown; set?(key: string, value: unknown): void; changed?(key: string): void };
+	prefs: {
+		path?: string;
+		get(key: string): unknown;
+		set?(key: string, value: unknown): void;
+		changed?(key: string): void;
+	};
 	/** A paired host's display name for a deviceId. */
 	deviceName: (deviceId: string) => string;
 	/** An OS notification; a click opens the tab. */
@@ -439,8 +424,14 @@ export interface AgentControlHostDeps {
 	confirmOutside?: (win: ClientWindow, caller: OutsideCaller, title: string, message: string) => Promise<boolean>;
 }
 
-function askOf(request: ControlAsk["request"]): boolean {
-	return BLOCKING_UI_METHODS[request.method] === true && !isSignInRequest(request);
+/** Sign-in prompts never leave the host's agent-control boundary. */
+function asksFor(group: ControlWindowTabs, tabId: string): ControlAsk[] {
+	return group.asks
+		.filter(
+			({ tabId: id, signIn, request }) =>
+				id === tabId && !signIn && BLOCKING_UI_METHODS[request.method] === true && !isSignInRequest(request),
+		)
+		.map(({ request }) => ({ id: request.id, request }));
 }
 
 /** What a worktree for a new session is made from (`worktree_create`'s fields). */
@@ -711,7 +702,7 @@ export class AgentControlRuntime {
 				? !schedule.thread ||
 					!!this.#deps.pool.sessionOwner(sessionPath) ||
 					!!(await this.#deps.sessions?.wakeResume?.(sessionPath))
-				: await localPathIs(sessionPath, "file"));
+				: await sessionFileExists(sessionPath));
 		if (schedule.thread && !kept) {
 			opened = await this.#openThreadChat(schedule.cwd);
 			sessionPath = opened;
@@ -863,17 +854,6 @@ export class AgentControlRuntime {
 	}
 
 	/**
-	 * Opened by the control tools' `momo_session_open` (not Autopilot's child or run, not the person). After a
-	 * relaunch only the pool knows the opener: an Autopilot child has none there (it nests under its run), and a run
-	 * an agent started is told by the coordinator.
-	 */
-	#autoClosable(info: IpcTabInfo): boolean {
-		if (this.#autopilotRuns.has(info.tabId) || this.#deps.isAutopilotRun?.(info.tabId)) return false;
-		const parent = this.#parents.get(info.tabId);
-		return parent ? parent.tag === undefined : this.#restoredOpener(info) !== undefined;
-	}
-
-	/**
 	 * A running child's step and cost move inside its turn, with no busy or idle edge to push them. A work board that
 	 * shows the opener's children asks for them (`agent_control_review {live: true}`, only while it is mounted in a
 	 * visible window: renderer `WorkBoardOpened.tsx` `useLiveReview`); the core reads only the running children whose
@@ -998,20 +978,26 @@ export class AgentControlRuntime {
 
 	/** Visible tabs at this pool edge, before a later activity can change them. */
 	controlTabs(): ControlTabSnapshot[] {
-		const tabs: ControlTabSnapshot[] = [];
-		for (const tab of this.#hostTabs()) {
-			if (tab.hidden) continue;
-			tabs.push({
-				tabId: tab.tabId,
-				title: tab.title,
-				status: tab.status,
-				busy: tab.busy,
-				hidden: tab.hidden,
-				resuming: tab.resuming === true,
-				hasAsk: tab.asks.length > 0,
-			});
-		}
-		return tabs;
+		const hidden = this.#hiddenPaths();
+		const seen = new Set<string>();
+		return this.#deps.pool.controlTabs().flatMap(group =>
+			group.tabs.flatMap(row => {
+				if (seen.has(row.tabId)) return [];
+				seen.add(row.tabId);
+				if (!row.device && row.sessionPath != null && hidden.has(row.sessionPath)) return [];
+				return [
+					{
+						tabId: row.tabId,
+						title: row.title || row.task || "",
+						status: row.status,
+						busy: row.facts?.busy === true,
+						hidden: false,
+						resuming: row.resuming === true,
+						hasAsk: asksFor(group, row.tabId).length > 0,
+					},
+				];
+			}),
+		);
 	}
 
 	onOutsideMail(listener: (callerId: string, text: string) => void): () => void {
@@ -1088,29 +1074,53 @@ export class AgentControlRuntime {
 	}
 
 	/**
-	 * Every open tab of the app once, in the pool's order, with the window it is in (any window). One read of the pool
-	 * (`controlTabs`): the core asks for this on every answer and push, and each read waits on main's thread.
+	 * Sample the window rows and live observations in one pool read. The core keeps the first view of each tab.
 	 */
-	#hostTabs(): HostTab[] {
-		const hidden = this.#hiddenPaths();
-		const seen = new Set<string>();
-		const tabs: HostTab[] = [];
-		for (const { windowId, tabs: rows, asks: open } of this.#deps.pool.controlTabs()) {
-			for (const row of rows) {
-				if (seen.has(row.tabId)) continue;
-				seen.add(row.tabId);
-				const asks = open
-					.filter(entry => entry.tabId === row.tabId && !entry.signIn && askOf(entry.request))
-					.map(entry => ({ id: entry.request.id, request: entry.request }));
-				const opener = this.#parents.get(row.tabId)?.callerTabId ?? this.#restoredOpener(row);
-				tabs.push({
-					...this.#controlTab(row, asks, hidden),
-					window: String(windowId),
-					...(opener ? { opener } : {}),
-				});
-			}
-		}
-		return tabs;
+	#hostTabs(): ObservedTab[] {
+		const deps = this.#deps;
+		return deps.pool.controlTabs().flatMap(group =>
+			group.tabs.map(
+				({
+					owner,
+					resumeHandle,
+					restart: _restart,
+					split: _split,
+					rememberedSplit: _remembered,
+					accountId: _account,
+					...row
+				}) => {
+					const id = row.tabId;
+					const parent = this.#parents.get(id);
+					const sidecar = deps.pool.sidecarOf(id);
+					return {
+						row,
+						window: String(group.windowId),
+						asks: asksFor(group, id),
+						opener: parent?.callerTabId ?? this.#restoredOpener(row),
+						tag: parent?.tag,
+						parentKnown: !!parent,
+						peers: deps.checkoutPeers?.(id),
+						stopping: deps.isStopping?.(id),
+						autopilot: this.#autopilotRuns.has(id) || deps.isAutopilotRun?.(id),
+						prompted: this.#userPrompted.has(id),
+						deviceName: row.device ? deps.deviceName(row.device) : undefined,
+						nativeHandle: this.#nativeOwnerOf(row.sessionPath, { backend: row.backend, resumeHandle }, sidecar)
+							?.resumeHandle,
+						sessionHeld: sidecar?.statusPayload?.sessionHeld,
+						viewing: sidecar?.shared,
+						laneTab: sidecar?.laneTab,
+						processTag: sidecar?.processTag,
+						ompPid: sidecar?.pid,
+						reconnecting: sidecar?.statusPayload?.reconnecting,
+						closeAnswer: this.#closeAnswers.get(id),
+						webEdits:
+							owner && isWebWindow(owner.webContents.id)
+								? deps.fileEdits.edits(owner.webContents.id, id)
+								: undefined,
+					};
+				},
+			),
+		);
 	}
 
 	/**
@@ -1134,88 +1144,6 @@ export class AgentControlRuntime {
 		});
 	}
 
-	#controlTab(row: ControlTabInfo, asks: ControlAsk[], hidden: Set<string>): ControlTab {
-		const { facts, formerIds, hasDraft, owner, ...info } = row;
-		const autoClosable = this.#autoClosable(info);
-		const sidecar = this.#deps.pool.sidecarOf(info.tabId);
-		const nativeOwner = this.#nativeOwnerOf(info.sessionPath, info, sidecar);
-		// A paired web page's tab: what its page last said about unsaved Files edits in it (never assumed clean).
-		const webEdits =
-			owner && isWebWindow(owner.webContents.id)
-				? this.#deps.fileEdits.edits(owner.webContents.id, info.tabId)
-				: undefined;
-		return {
-			tabId: info.tabId,
-			// Until stock names an opened session, it reads as the work it was opened for (`IpcTabInfo.task`).
-			title: info.title || info.task || "",
-			cwd: info.cwd,
-			...(info.backend && { backend: info.backend }),
-			...(nativeOwner && { nativeHandle: nativeOwner.resumeHandle }),
-			...(info.botChatId && { botChatId: info.botChatId }),
-			...(info.device ? { device: info.device, deviceName: this.#deps.deviceName(info.device) } : {}),
-			status: info.status,
-			...(sidecar?.statusPayload?.sessionHeld ? { sessionHeld: true } : {}),
-			...(sidecar?.shared === true ? { viewing: true as const } : {}),
-			...(sidecar?.laneTab && !info.device && !sidecar.shared ? { laneTab: sidecar.laneTab } : {}),
-			...(sidecar?.processTag
-				? { processTag: sidecar.processTag, ...(sidecar.pid !== undefined ? { ompPid: sidecar.pid } : {}) }
-				: {}),
-			...(info.message && (info.status === "error" || info.status === "exited") ? { failure: info.message } : {}),
-			// A paired tab's link dropped and is being made again: no exit (the remote sidecar's own status).
-			...(info.device && sidecar?.statusPayload?.reconnecting === true ? { reconnecting: true as const } : {}),
-			...(info.status === "starting" && (info.queued || info.slow)
-				? { startWait: info.queued ? ("queued" as const) : ("slow" as const) }
-				: {}),
-			busy: facts?.busy === true,
-			...(info.resuming ? { resuming: true } : {}),
-			...(info.cutOff ? { cutOff: info.cutOff } : {}),
-			asks,
-			hidden: !info.device && typeof info.sessionPath === "string" && hidden.has(info.sessionPath),
-			...(info.worktree ? { worktree: info.worktree } : {}),
-			...(info.sessionPath ? { sessionPath: info.sessionPath } : {}),
-			...(info.openedBySession ? { openedBySession: info.openedBySession } : {}),
-			...(info.task ? { task: info.task } : {}),
-			...(info.lastRun ? { lastRun: info.lastRun } : {}),
-			...(info.closeTurn ? { closeTurn: info.closeTurn } : {}),
-			autoClosable,
-			...(autoClosable && !this.#parents.has(info.tabId) ? { restored: true } : {}),
-			looked: info.active === true || info.visible === true || (info.viewerCount ?? 0) > 0,
-			userTouched: this.#userPrompted.has(info.tabId) || hasDraft,
-			...(row.sessionMoved ? { sessionMoved: true } : {}),
-			...(hasDraft ? { drafting: true } : {}),
-			...(facts?.runningSince !== undefined ? { busySince: facts.runningSince } : {}),
-			...(formerIds.length > 0 ? { formerIds: [...formerIds] } : {}),
-			...(webEdits ? { webEdits } : {}),
-			...(this.#closeAnswers.has(info.tabId) ? { closeAnswer: this.#closeAnswers.get(info.tabId) } : {}),
-			...(info.settling ? { settling: true } : {}),
-			...(info.retrySaga
-				? {
-						retrySaga: {
-							attempt: info.retrySaga.attempt,
-							maxAttempts: info.retrySaga.maxAttempts,
-							errorMessage: info.retrySaga.errorMessage,
-						},
-					}
-				: {}),
-			...(info.scheduledRetry ? { scheduledRetry: info.scheduledRetry } : {}),
-			...(info.awaitingConnection ? { awaitingConnection: true } : {}),
-		};
-	}
-
-	/** A paired host's folder as typed, or this computer's resolved against the caller's. */
-	async #folder(caller: { cwd: string; device?: string }, folder: string | undefined): Promise<string> {
-		if (!folder) return caller.cwd;
-		if (caller.device) {
-			const absolute = absoluteSessionFolder(folder, caller.device);
-			if (absolute !== undefined) return absolute;
-			if (/^(?:[\\/]|[a-zA-Z]:)/.test(folder)) throw new Error(`Not an absolute session folder: "${folder}".`);
-			return posix.join(caller.cwd, folder);
-		}
-		const target = isAbsolute(folder) ? folder : resolve(caller.cwd, folder);
-		if (!(await localPathIs(target, "directory"))) throw new Error(`"${target}" is not a folder on this computer.`);
-		return target;
-	}
-
 	async #spawn(
 		callerTabId: string,
 		request: SpawnRequest,
@@ -1229,23 +1157,23 @@ export class AgentControlRuntime {
 		}
 		// A caller outside Momo runs on this computer and has no tab: its folder is where it was started.
 		const outside = this.#outside.get(callerTabId);
-		const caller = outside ? { cwd: outside.cwd, device: undefined } : this.#sidecar(callerTabId);
+		const caller = outside ? { cwd: outside.cwd, device: undefined, shared: false } : this.#sidecar(callerTabId);
 		// `device` absent: the caller's own machine; null: this computer; an id: that paired host.
 		const device = request.device === undefined ? caller.device : (request.device ?? undefined);
 		const elsewhere = device !== caller.device;
 		const workerRoute = await this.#workerRoute(callerTabId, device, request.workerRoute);
-		// Another machine's folder is never resolved against the caller's: an absolute path, or that machine's default workspace.
-		const cwd = request.sessionPath
-			? undefined
-			: elsewhere
-				? absoluteSessionFolder(request.folder, device)
-				: await this.#folder(caller, request.folder);
-		if (elsewhere && request.folder && cwd === undefined)
-			throw new Error(`On another device the folder must be absolute (got "${request.folder}").`);
-		if (elsewhere && request.worktree && cwd === undefined)
-			throw new Error(
-				"A worktree on another device needs that device's repository: pass its absolute folder (the checkout to branch from).",
-			);
+		const ownerWindow = !outside && !caller.device && !caller.shared ? win.webContents.id : undefined;
+		const { result: folder } = await core().call<string | null>("agentControl.spawnFolder", {
+			cwd: caller.cwd,
+			callerDevice: caller.device,
+			device,
+			folder: request.folder,
+			sessionPath: request.sessionPath,
+			worktree: !!request.worktree,
+			ownerWindow,
+			callerTab: ownerWindow === undefined ? undefined : callerTabId,
+		});
+		const cwd = folder ?? undefined;
 		// The backend the core's pre-flight checked: nothing (an item reserved, a branch or worktree made, a tab) is made
 		// when this computer, or the paired host, would start the child on another one now.
 		// The tab itself is opened on it (`spawnTab`'s `backend`; a paired host refuses an accept or open for another).
@@ -1468,75 +1396,62 @@ export class AgentControlRuntime {
 
 	/** The control tools at all (Settings › Tools & extensions): the control socket's terminals keep to it too. */
 	controlEnabled(): boolean {
-		return this.#controlEnabled();
-	}
-
-	/** The control tools at all (Settings › Tools & extensions). */
-	#controlEnabled(): boolean {
 		return agentControlEnabled(this.#deps.prefs.get(AGENT_CONTROL_PREF));
-	}
-
-	/** Agents may approve a tool for the owner: full control, or the approve switch. */
-	#approveEnabled(): boolean {
-		const { prefs } = this.#deps;
-		return (
-			agentControlFullEnabled(prefs.get(AGENT_CONTROL_FULL_PREF)) ||
-			agentControlApproveEnabled(prefs.get(AGENT_CONTROL_APPROVE_PREF))
-		);
 	}
 
 	async cleanupBotSession(session: string, device: string | undefined, release: boolean): Promise<void> {
 		const deps = this.#deps;
-		const closed = parseClosedChildren(deps.prefs.get(AGENT_CLOSED_CHILDREN_PREF));
-		const saved = closed.find(
-			row => row.device === device && (row.path === session || row.tabIds?.includes(session)),
-		);
-		const allDeviceTabs = () =>
-			deps.pool
-				.controlTabs()
-				.flatMap(group => group.tabs)
-				.filter(row => row.device === device);
-		const liveBySession = allDeviceTabs().filter(row => row.sessionPath === session);
-		const path =
-			session.endsWith(".jsonl") || session.startsWith("momo-journal:") || liveBySession.length > 0
-				? session
-				: release
-					? saved?.path
-					: undefined;
-		const matches = () =>
-			allDeviceTabs().filter(row =>
-				path ? row.sessionPath === path : row.tabId === session || (release && row.formerIds.includes(session)),
-			);
-		const rows = matches();
-		if (!release && path && deletedSessions().has(path, device)) return;
-		if (release) {
-			for (const id of new Set(rows.map(row => row.tabId))) {
+		let closed: ClosedChild[] = [];
+		const rows = () => deps.pool.controlTabs().flatMap(group => group.tabs);
+		type Cleanup =
+			| { kind: "none" }
+			| { kind: "unsaved" }
+			| { kind: "delete"; path: string; nativeTarget?: VerifiedNativeSessionOwner }
+			| { kind: "release"; tabIds: string[]; remove: number[] };
+		const plan = hub().callOnce<Cleanup>(agentHost, "cleanup", () => {
+			closed = release ? parseClosedChildren(deps.prefs.get(AGENT_CLOSED_CHILDREN_PREF)) : [];
+			return {
+				session,
+				device,
+				release,
+				closed,
+				online:
+					!device ||
+					release ||
+					!!deps.remote?.hosts().some(host => host.deviceId === device && host.state === "online"),
+				deviceName: device && !release ? deps.deviceName(device) : undefined,
+				tabs: rows().map(row => ({
+					tabId: row.tabId,
+					device: row.device,
+					sessionPath: row.sessionPath,
+					formerIds: row.formerIds,
+					nativeHandle:
+						!release && row.device === device && row.sessionPath === session
+							? this.#nativeOwnerOf(session, row, deps.pool.sidecarOf(row.tabId))?.resumeHandle
+							: undefined,
+				})),
+			};
+		});
+		if (plan.kind === "none") return;
+		if (plan.kind === "release") {
+			for (const id of plan.tabIds) {
 				deps.pool.setTabOpener(id, null);
 				this.#parents.delete(id);
 			}
-			const files = new Set(rows.map(row => row.sessionPath));
-			const kept = closed.filter(row => row !== saved && !(row.device === device && files.has(row.path)));
-			if (kept.length !== closed.length) {
+			if (plan.remove.length) {
 				if (!deps.prefs.set) throw new Error("Cannot save the released session's sidebar family.");
-				this.#setClosedChildren(kept);
-			} else if (rows.length) this.control.changed();
+				const remove = new Set(plan.remove);
+				this.#setClosedChildren(closed.filter((_, index) => !remove.has(index)));
+			} else if (plan.tabIds.length) this.control.changed();
 			return;
 		}
-		if (!path && !rows.length) return;
-		if (device && !deps.remote?.hosts().some(host => host.deviceId === device && host.state === "online"))
-			throw codedError("remote_offline", `Paired computer ${deps.deviceName(device)} (${device}) is offline.`);
-		if (path) {
-			const nativeTarget =
-				rows
-					.map(row => this.#nativeOwnerOf(path, row, deps.pool.sidecarOf(row.tabId)))
-					.find((owner): owner is VerifiedNativeSessionOwner => owner !== null) ?? undefined;
-			await deps.stopSessionTurns(path, device, !!device);
-			if (nativeTarget) await deps.deleteSession(path, device, !!device, nativeTarget);
-			else await deps.deleteSession(path, device, !!device);
+		if (plan.kind === "delete") {
+			await deps.stopSessionTurns(plan.path, device, !!device);
+			if (plan.nativeTarget) await deps.deleteSession(plan.path, device, !!device, plan.nativeTarget);
+			else await deps.deleteSession(plan.path, device, !!device);
 			return;
 		}
-		if (device || rows.some(row => row.sessionPath))
-			throw new Error(`Cannot verify worker ${session} without its saved session path.`);
+		const matches = () => rows().filter(row => row.device === device && row.tabId === session);
 		await deps.pool.stopTabTurns(session);
 		const win = deps.pool.windowOfTab(session);
 		if (!win) {
@@ -1558,16 +1473,10 @@ export class AgentControlRuntime {
 
 	#host(): AgentControlHost {
 		const deps = this.#deps;
+		const file = deps.prefs.path ?? prefsFile("prefs").path;
 		return {
-			enabled: () => this.#controlEnabled(),
-			fullEnabled: () => agentControlFullEnabled(deps.prefs.get(AGENT_CONTROL_FULL_PREF)),
-			approveEnabled: () => this.#approveEnabled(),
+			preferences: () => ({ prefsFile: file }),
 			summaries: device => deps.summaries?.(device)?.sessions ?? null,
-			manageEnabled: () =>
-				agentControlFullEnabled(deps.prefs.get(AGENT_CONTROL_FULL_PREF)) ||
-				agentControlManageEnabled(deps.prefs.get(AGENT_CONTROL_MANAGE_PREF)),
-			checkoutPeers: tabId => deps.checkoutPeers?.(tabId) ?? [],
-			parentTag: tabId => this.#parents.get(tabId)?.tag,
 			// What the receiver's bridge answers: the core keeps the report until the receiver's journal holds it
 			// (`mail-outbox`) and sends it again to whatever omp holds the receiver's session next.
 			mail: async (tabId, content, details, delivery) => {
@@ -1595,7 +1504,7 @@ export class AgentControlRuntime {
 					: null;
 			},
 			reviewChanged: parentTabId => void this.control.runtime.pushReview(parentTabId).catch(() => undefined),
-			tabs: () => this.#hostTabs(),
+			tabs: () => ({ observed: this.#hostTabs() }),
 			outsideCallers: () =>
 				Object.fromEntries([...this.#outside].map(([id, { title, cwd }]) => [id, { title, cwd }])),
 			outsideWindow: () => {
@@ -1817,15 +1726,7 @@ export class AgentControlRuntime {
 					.controlTabs()
 					.flatMap(group => group.tabs)
 					.filter(tab => !tab.device && tab.sessionPath === id);
-				if (
-					rows.some(
-						row =>
-							!row.backend ||
-							row.backend.kind !== backend?.kind ||
-							("provider" in row.backend &&
-								(!backend || !("provider" in backend) || row.backend.provider !== backend.provider)),
-					)
-				)
+				if (rows.some(row => !ipcBackendsEqual(row.backend, backend)))
 					throw new Error("The chat backend changed. Refresh its deletion preview.");
 				await deps.stopSessionTurns(id);
 				if (!(await deps.pool.closeSessionTab(id))) throw new Error("The native chat is still running.");
@@ -1833,32 +1734,15 @@ export class AgentControlRuntime {
 			},
 			cleanupBotSession: (session, device, release) => this.cleanupBotSession(session, device, release),
 			releaseFolder: async folder => {
-				const rows = tabsIn(deps.pool, folder);
-				for (const row of rows) {
-					if (
-						relative(folder, row.cwd) ||
-						row.facts?.busy ||
-						row.compacting ||
-						row.resuming ||
-						row.status === "running" ||
-						row.status === "starting" ||
-						row.status === "restarting"
-					)
-						throw new Error(`Chat ${row.tabId} still uses ${row.cwd}.`);
-				}
-				const sidecars = rows.flatMap(row => deps.pool.sidecarOf(row.tabId) ?? []);
+				const ids = folderTabs<string[]>(deps.pool, "release", folder);
+				const sidecars = ids.flatMap(id => deps.pool.sidecarOf(id) ?? []);
 				for (const sidecar of sidecars)
 					if (sidecar.processAlive) {
 						const p = sidecar.sleep?.();
 						if (p && typeof p.catch === "function") void p.catch(() => undefined);
 					}
 				await Promise.all(sidecars.map(sidecar => sidecar.whenExited?.()));
-				if (
-					tabsIn(deps.pool, folder).some(
-						row => relative(folder, row.cwd) || deps.pool.sidecarOf(row.tabId)?.processAlive,
-					)
-				)
-					throw new Error(`A chat started in ${folder} while it was being released.`);
+				folderTabs(deps.pool, "released", folder);
 			},
 			restoreBotSession: async (session, cwd) => {
 				if (!deps.moveSession) throw new Error("Sessions cannot be moved on this computer.");
@@ -1866,11 +1750,10 @@ export class AgentControlRuntime {
 			},
 			restartBotTabs: (from, to, folder, paths) => {
 				for (const root of [from, to]) {
-					for (const row of tabsIn(deps.pool, root)) {
-						if (relative(root, row.cwd)) continue;
-						const path = row.sessionPath;
-						deps.pool.sidecarOf(row.tabId)?.restart(folder, path ? (paths[path] ?? path) : undefined);
-					}
+					const tabs = folderTabs<{ tabId: string; sessionPath?: string }[]>(deps.pool, "restart", root, {
+						paths,
+					});
+					for (const tab of tabs) deps.pool.sidecarOf(tab.tabId)?.restart(folder, tab.sessionPath);
 				}
 			},
 			relocateBot: (from, to, sessions, preflight) => relocateBot(deps, from, to, sessions, preflight),
@@ -1972,7 +1855,6 @@ export class AgentControlRuntime {
 				} satisfies SchedulesHost;
 			},
 			observe: listener => deps.pool.observeTabs(() => listener()),
-			isStopping: callerTabId => deps.isStopping?.(callerTabId) === true,
 			beforeFirstPrompt: deps.beforeFirstPrompt,
 			text: deps.text,
 			appPorts: deps.app ? this.#appPorts(deps.app) : undefined,
@@ -2039,8 +1921,6 @@ export class AgentControlRuntime {
 				const win = this.#win(tabId);
 				if (win && !win.isDestroyed()) win.webContents.send(AGENT_CONTROL_APP, event);
 			},
-			manageEnabled: () => agentControlManageEnabled(deps.prefs.get(AGENT_CONTROL_MANAGE_PREF)),
-			fullEnabled: () => agentControlFullEnabled(deps.prefs.get(AGENT_CONTROL_FULL_PREF)),
 			note: async (tabId, text) => {
 				await this.#hostCommand(tabId, { type: "agent_control_note", text });
 			},
