@@ -13,6 +13,7 @@ mod format;
 mod ignore;
 pub mod ipc;
 mod launch;
+pub use launch::startup_cwd;
 mod launcher_path;
 mod list;
 pub mod media;

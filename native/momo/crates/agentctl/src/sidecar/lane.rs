@@ -59,6 +59,8 @@ const STDERR_DRAIN: Duration = Duration::from_millis(1_000);
 /// How long a started omp may stay silent before its tab says so (the owner's rule, 9 Nov 2026: a live omp is never
 /// stopped or failed for being slow; only Restart stops it).
 const START_SLOW: Duration = Duration::from_millis(20_000);
+/// How long a start waits on its spawn environment before it goes on without the login shell's (main's `START_INPUT_MS`).
+const START_INPUT: Duration = Duration::from_millis(45_000);
 /// How long the lane's own protocol commands (`negotiate_protocol`, the filter) may wait for an answer
 /// (`RpcClient`'s default timeout).
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(8_000);
@@ -317,6 +319,11 @@ pub enum Msg {
         ask: u64,
         outcome: String,
         message: Option<String>,
+    },
+    /// A start's spawn environment was read ([`Lane::read_spawn_base`]).
+    SpawnBase {
+        seq: u64,
+        env: BTreeMap<String, String>,
     },
     OmpPolicyReady {
         generation: u64,
@@ -1053,6 +1060,11 @@ pub struct Lane {
     /// The stall watchdog's timer of an agent backend's turns runs (`agent_lane/stall.rs`); it ends with the inbox.
     stall_ticker: bool,
     runtime_known: bool,
+    /// The spawn environment this tab's omps start over (`momo_base::run::shell_spawn_env_base`), read with each start's
+    /// resolve and kept for its crash restarts, with the start it was read for.
+    spawn_base: Option<(u64, Arc<BTreeMap<String, String>>)>,
+    /// A start main resolved whose spawn environment was still being read: it spawns once that is in.
+    base_wait: Option<u64>,
     disposed: bool,
     /// The app is quitting: nothing starts again.
     quit: bool,
@@ -1207,6 +1219,8 @@ impl Lane {
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
+            spawn_base: None,
+            base_wait: None,
             disposed: false,
             quit: false,
             quiet: false,
@@ -1735,6 +1749,7 @@ impl Lane {
                 outcome,
                 message,
             } => self.on_resolved(ask, &outcome, message),
+            Msg::SpawnBase { seq, env } => self.on_spawn_base(seq, env),
             Msg::OmpPolicyReady {
                 generation,
                 mut start,
@@ -3839,11 +3854,44 @@ impl Lane {
         }
         self.set_status("starting", Detail::default());
         let seq = self.start_seq;
+        self.read_spawn_base(seq);
         let ask = self.ask(Ask::Resolve { seq });
         self.emit(
             "sidecar.resolve",
             json!({ "ask": ask, "sessionPath": self.session_path }),
         );
+    }
+
+    /// Reads the spawn environment start `seq`'s omps run over beside main's resolve (was main's `shellEnv` input, the
+    /// core's `tools.spawnEnvOver {includeProxy}` asked back over the wire): every start reads it again, so a changed
+    /// rc file reaches the next Restart. A read past [`START_INPUT`] goes on with the core's own variables, as main went
+    /// on with its own.
+    fn read_spawn_base(&mut self, seq: u64) {
+        self.base_wait = None;
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            let env = tokio::time::timeout(START_INPUT, momo_base::run::shell_spawn_env_base())
+                .await
+                .unwrap_or_else(|_| {
+                    eprintln!(
+                        "[sidecar] the spawn environment was not read within {} s",
+                        START_INPUT.as_secs()
+                    );
+                    momo_base::run::without_selectors(std::env::vars().collect())
+                });
+            let _ = inbox.send(Msg::SpawnBase { seq, env });
+        });
+    }
+
+    fn on_spawn_base(&mut self, seq: u64, env: BTreeMap<String, String>) {
+        if seq != self.start_seq {
+            return;
+        }
+        self.spawn_base = Some((seq, Arc::new(env)));
+        if self.base_wait.take() == Some(seq) && !self.disposed {
+            self.runtime_known = true;
+            self.spawn();
+        }
     }
 
     fn on_resolved(&mut self, ask: u64, outcome: &str, message: Option<String>) {
@@ -3871,6 +3919,9 @@ impl Lane {
             }
             // No usable omp: nothing ran, nothing failed. Machine setup installs it and main starts this tab then.
             "waiting" => self.set_status("waiting", Detail::message(message.unwrap_or_default())),
+            _ if !matches!(&self.spawn_base, Some((at, _)) if *at == seq) => {
+                self.base_wait = Some(seq);
+            }
             _ => {
                 self.runtime_known = true;
                 self.spawn();
@@ -4014,7 +4065,13 @@ impl Lane {
                     self.agent.sub_provider.as_deref(),
                 )
             });
-        let mut event = json!({ "open": open, "model": model, "bridgeAddress": bridge_address });
+        let no_title = self
+            .spawn_base
+            .as_ref()
+            .and_then(|(_, base)| super::launch::shell_no_title(base));
+        let mut event = json!({
+            "open": open, "model": model, "bridgeAddress": bridge_address, "shellNoTitle": no_title,
+        });
         let ask = self.ask(Ask::Launch {
             generation,
             bridge_address,
@@ -4046,7 +4103,13 @@ impl Lane {
         }
         match (start, error) {
             (Some(inputs), None) => {
-                let mut start = inputs.start(&open, model);
+                let base = match &self.spawn_base {
+                    Some((_, base)) => Arc::clone(base),
+                    None => Arc::new(momo_base::run::without_selectors(
+                        std::env::vars().collect(),
+                    )),
+                };
+                let mut start = inputs.start(&open, model, &base);
                 crate::agentctl::resources::limit_build_jobs_with_cli(
                     &mut start.env,
                     self.agent
@@ -6371,6 +6434,8 @@ mod codex_r10_lane_tests {
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
+            spawn_base: None,
+            base_wait: None,
             disposed: false,
             quit: false,
             quiet: true,

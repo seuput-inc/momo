@@ -140,14 +140,20 @@ async fn omp_run_env_method(call: Call) -> Result<Reply, Fault> {
 #[serde(rename_all = "camelCase")]
 struct SpawnEnvOverAsk {
     env: BTreeMap<String, String>,
-    /// The login shell's proxy variables too (an omp tab, which applies Momo's proxy policy over them).
+    /// The login shell's proxy variables too.
     #[serde(default)]
     include_proxy: bool,
+    /// An omp's binary: its folder and Bun's bin folder go after the PATH (`omp_path_env`; the stock helper's workers,
+    /// which keep the person's telemetry setting, so not `tools.ompRunEnv`).
+    #[serde(default)]
+    omp_bin: Option<String>,
 }
 
-/// `tools.spawnEnvOver {env, includeProxy?}`: the whole spawn environment with `env` (a process's own variables) over
-/// it, ambient repository selectors and test switches dropped. Main's own spawns (the stock helper's sign-in terminal,
-/// the land check's shell, memory's commands, the omp tabs) read it whole: main computes no spawn environment.
+/// `tools.spawnEnvOver {env, includeProxy?, ompBin?}`: the whole spawn environment with `env` (a process's own
+/// variables) over it, ambient repository selectors and test switches dropped, with `ompBin` omp's and Bun's folders
+/// after its PATH. Main's own spawns (the stock helper's workers and sign-in terminal, the land check's shell, memory's
+/// commands) read it whole: main computes no spawn environment. An omp tab's lane lays its own out
+/// ([`shell_spawn_env`]).
 async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
     let ask: SpawnEnvOverAsk = call.params()?;
     let mut env = if ask.include_proxy {
@@ -156,7 +162,24 @@ async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
         crate::run::over_spawn_env(&ask.env).await
     };
     keep_hidden(&mut env, &process_env());
+    if let Some(bin) = &ask.omp_bin {
+        let path = crate::run::omp_path_env(
+            bin,
+            env.get("PATH").map_or("", String::as_str),
+            &crate::run::bun_install_dir(&env),
+        );
+        env.insert("PATH".to_owned(), path);
+    }
     Reply::json(&env)
+}
+
+/// The base `tools.spawnEnvOver {includeProxy}` lays a process's own variables over: the spawn environment with the
+/// login shell's proxy variables, [`HIDE_SYSTEM_GIT`]'s folders kept hidden. An omp tab's lane starts over it
+/// (`momo_base::run::shell_spawn_env_base`, installed by `server::registry`).
+pub(crate) async fn shell_spawn_env() -> BTreeMap<String, String> {
+    let mut env = super::ipc::base_env_map(true).await;
+    keep_hidden(&mut env, &process_env());
+    env
 }
 
 /// [`HIDE_SYSTEM_GIT`]'s folders as `process` (main's environment) has them, hidden: the install check's omp must find
