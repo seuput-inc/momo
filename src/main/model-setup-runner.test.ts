@@ -1,5 +1,5 @@
 /**
- * Model setup research run, through the real core (`momo-core`, `models.*`): stock `omp --mode rpc` with research
+ * Model setup research run through the caller-keyed core service: stock `omp --mode rpc` with research
  * tools only, the prompt over the open stdin pipe, progress and the final reply read from the stock event stream,
  * and stdin closed (omp exits) once the run ends. How the stream's frames read is the core's own table
  * (`native/momo/crates/core/src/models/captured.json`).
@@ -7,9 +7,18 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ModelSetupRequest } from "../shared/model-setup";
-import { ModelSetupRunner } from "./model-setup-runner";
+import { MODEL_NOT_STARTED } from "../shared/rpc-types";
+import { CorePort } from "./core/ports";
+import { core } from "./core/process";
+import {
+	abortModelSetup,
+	finishModelSetup,
+	modelSetupStatus,
+	prepareModelSetup,
+	runModelSetup,
+} from "./model-setup-runner";
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 
 const REQUEST: ModelSetupRequest = {
@@ -23,6 +32,22 @@ const REQUEST: ModelSetupRequest = {
 		{ id: "advisor", name: "Advisor" },
 	],
 };
+
+const CALLER = "window:42";
+let port: CorePort | undefined;
+
+async function bindResearch(bin: string | Promise<string>): Promise<void> {
+	port = new CorePort({
+		launch: async () => ({ bin: await bin, env: process.env }),
+		modelPrepare: ({ args }: { args: unknown[] }) => prepareModelSetup(args[0]),
+		modelFinish: ({ args }: { args: [ModelSetupRequest, string] }) => finishModelSetup(...args),
+	});
+	await core().call("stats.runnerFacts", { port: port.id });
+}
+
+afterEach(() => {
+	port?.close();
+});
 
 const PLAN = {
 	assignments: [{ role: "advisor", model: "openai/gpt-5.2", reason: "Other vendor." }],
@@ -55,10 +80,18 @@ const exists = (file: string) =>
 		() => false,
 	);
 
-// Every case here but one spawns a fake omp (a bun script, behind a cmd.exe shim on
+// The process cases spawn a fake omp (a bun script, behind a cmd.exe shim on
 // Windows). A cold spawn on a loaded CI runner alone can take seconds, so the
 // default 5s per-test budget failed at random; each wait inside stays bounded by its signal.
 describe("ModelSetupRunner", { timeout: 30_000 }, () => {
+	it("answers idle status and disconnect cleanup without starting a replacement core", async () => {
+		const host = core();
+		await host.stop();
+		await expect(modelSetupStatus(CALLER)).resolves.toEqual({ running: false });
+		await expect(abortModelSetup(CALLER)).resolves.toBe(false);
+		expect(host.generation).toBe(0);
+	});
+
 	it("returns the parsed plan, shows progress meanwhile, and closes omp's stdin", async () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
 		try {
@@ -85,22 +118,28 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 					].join(" "),
 				),
 			);
-			const runner = new ModelSetupRunner();
-			const result = runner.run(bin, REQUEST, process.env);
+			await bindResearch(bin);
+			const result = runModelSetup(CALLER, REQUEST);
 			await expect
-				.poll(() => runner.status().activity, { timeout: 15_000 })
+				.poll(async () => (await modelSetupStatus(CALLER)).activity, { timeout: 15_000 })
 				.toEqual({
 					tool: "web_search",
 					detail: "benchmarks",
 				});
-			expect(runner.status()).toMatchObject({ running: true, startedAt: expect.any(Number) });
-			await expect(runner.run(bin, REQUEST, process.env)).resolves.toMatchObject({
+			await expect(modelSetupStatus(CALLER)).resolves.toMatchObject({
+				running: true,
+				startedAt: expect.any(Number),
+			});
+			await expect(modelSetupStatus("window:43")).resolves.toEqual({ running: false });
+			await expect(abortModelSetup("window:43")).resolves.toBe(false);
+			await expect(runModelSetup(CALLER, REQUEST)).resolves.toMatchObject({
 				success: false,
 				code: "model_setup_running",
+				[MODEL_NOT_STARTED]: true,
 			});
 			await fs.writeFile(path.join(dir, "go"), "");
 			await expect(result).resolves.toEqual({ success: true, plan: PLAN, dropped: [] });
-			expect(runner.status()).toEqual({ running: false });
+			await expect(modelSetupStatus(CALLER)).resolves.toEqual({ running: false });
 			await expect.poll(() => exists(path.join(dir, "closed")), { timeout: 15_000 }).toBe(true);
 			expect(JSON.parse(await fs.readFile(path.join(dir, "argv.json"), "utf8"))).toEqual([
 				"--mode",
@@ -138,36 +177,40 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
 		try {
 			const bin = await writeFakeOmp(dir, rpcFake(dir, ""));
-			const runner = new ModelSetupRunner();
-			const result = runner.run(bin, REQUEST, process.env);
+			await bindResearch(bin);
+			const result = runModelSetup(CALLER, REQUEST);
 			await expect.poll(() => exists(path.join(dir, "stdin.jsonl")), { timeout: 15_000 }).toBe(true);
-			expect(runner.abort()).toBe(true);
+			await expect(abortModelSetup(CALLER)).resolves.toBe(true);
 			await expect(result).resolves.toMatchObject({ success: false, cancelled: true });
-			expect(runner.running).toBe(false);
+			await expect(modelSetupStatus(CALLER)).resolves.toEqual({ running: false });
 		} finally {
 			await fs.rm(dir, RM_TEMP);
 		}
 	});
 
 	it("cancels a run stopped before the core answered its start", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-model-setup-"));
+		const bin = Promise.withResolvers<string>();
+		await bindResearch(bin.promise);
 		try {
-			const bin = await writeFakeOmp(dir, rpcFake(dir, ""));
-			const runner = new ModelSetupRunner();
-			const result = runner.run(bin, REQUEST, process.env);
-			expect(runner.abort()).toBe(true);
-			await expect(result).resolves.toMatchObject({ success: false, cancelled: true });
-			expect(runner.running).toBe(false);
+			const result = runModelSetup(CALLER, REQUEST);
+			await expect(abortModelSetup(CALLER)).resolves.toBe(true);
+			await expect(result).resolves.toMatchObject({
+				success: false,
+				cancelled: true,
+				[MODEL_NOT_STARTED]: true,
+			});
+			await expect(modelSetupStatus(CALLER)).resolves.toEqual({ running: false });
 		} finally {
-			await fs.rm(dir, RM_TEMP);
+			bin.resolve("/nonexistent/omp");
 		}
 	});
 
 	it("refuses an invalid request without spawning", async () => {
-		const runner = new ModelSetupRunner();
-		await expect(runner.run("/nonexistent/omp", { ...REQUEST, models: [] }, process.env)).resolves.toMatchObject({
+		await bindResearch("/nonexistent/omp");
+		await expect(runModelSetup(CALLER, { ...REQUEST, models: [] })).resolves.toMatchObject({
 			success: false,
 			code: "model_setup_invalid",
+			[MODEL_NOT_STARTED]: true,
 		});
 	});
 
@@ -181,7 +224,8 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 					`out(${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "I could not find benchmarks." }], stopReason: "stop" } })}); out({ type: 'prompt_result', id: command.id, status: 'completed' });`,
 				),
 			);
-			await expect(new ModelSetupRunner().run(bin, REQUEST, process.env)).resolves.toMatchObject({
+			await bindResearch(bin);
+			await expect(runModelSetup(CALLER, REQUEST)).resolves.toMatchObject({
 				success: false,
 				code: "model_setup_no_plan",
 				reply: "I could not find benchmarks.",
