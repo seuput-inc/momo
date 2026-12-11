@@ -55,7 +55,7 @@ import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
 import { type PlacedSurface, previewLayout } from "./layout";
 import { pageProtection, previewMemorySaver, wakeForCommand } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
-import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
+import { withDeadline } from "./preview-check";
 import { CoreRelaySocket, type RelaySocket } from "./relay-socket";
 import { visualDestination } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
@@ -84,6 +84,9 @@ const PROBLEM_TEXT_MAX = 2000;
 const GESTURE_WINDOW_MS = 1000;
 /** Widest region screenshot sent to the agent, in pixels. */
 const REGION_MAX_WIDTH = 1600;
+/** Let the loaded visual paint its last frame, then bound the PNG sent to the tab's judge. */
+const PREVIEW_CHECK_SETTLE_MS = 300;
+const PREVIEW_CHECK_IMAGE_MAX = 1280;
 /** The Preview check looks for its page this often, and gives `capturePage` at least this long. */
 const CAPTURE_POLL_MS = 50;
 const CAPTURE_MIN_MS = 500;
@@ -245,6 +248,11 @@ interface AgentLink {
 	extension: PreviewRelayExtension;
 	/** The one page the relay offers; showing or closing another tab releases it. */
 	page: PreviewPage;
+}
+
+/** The shell-host `Protocol`'s opt-in for a scheme the shell serves itself (`shell-host/electron/session.ts`). */
+interface NativeSchemes {
+	handleNative(scheme: string): void;
 }
 
 /** A window's two in-memory sessions, shared by its tabs and by every host of the window. */
@@ -463,7 +471,7 @@ export interface PreviewHostHandlers {
 export function registerPreviewHost(
 	bind: (handlers: PreviewHostHandlers) => void,
 	isRemote: (senderId: number, tabId?: string) => boolean,
-	visuals: Pick<VisualStore, "serve" | "forTab">,
+	visuals: Pick<VisualStore, "forTab">,
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
 	history?: BrowsingHistory,
@@ -854,6 +862,8 @@ export function registerPreviewHost(
 			throw new Error("A persistent profile's page is a web page of an app window");
 		const pageSession = profile ? profileSession(profile.id) : sessions[kind];
 		const webPreferences = {
+			// Opt into the shell's panel policy. A DevTools frontend sharing this partition has its own listeners.
+			previewPanel: kind,
 			session: pageSession,
 			nodeIntegration: false,
 			contextIsolation: true,
@@ -1256,8 +1266,9 @@ export function registerPreviewHost(
 			partition.setPermissionCheckHandler(() => false);
 		}
 		// Pages see the user's languages: the shell sets each Preview session's Accept-Language at its creation.
-		// Visual pages (C135): only the files `visuals` resolves for that visual, never cached across versions.
-		visual.protocol.handle(VISUAL_SCHEME, request => visuals.serve(request.url));
+		// Visual pages (C135): only the files the core's `visual.file` resolves for that visual, never cached across
+		// versions. The shell asks the core itself (`sessions/protocol_visual.rs`); main only opts this session in.
+		(visual.protocol as unknown as NativeSchemes).handleNative(VISUAL_SCHEME);
 		// Neither session saves files. A web page's download may go to the system browser instead; a visual's
 		// never does (its address could carry what the page read).
 		visual.on("will-download", download => download.preventDefault());
@@ -1485,7 +1496,11 @@ export function registerPreviewHost(
 				},
 				// This computer's own addresses are never the host agent's to open (the Preview's rule for a host's tab); a
 				// persistent profile's cookies (its sign-ins) are never the agent's to read or change.
-				{ blockLoopback: remote, persistentProfile: page.profile !== null },
+				{
+					blockLoopback: remote,
+					persistentProfile: page.profile !== null,
+					localSocket: socket instanceof CoreRelaySocket ? socket.id : undefined,
+				},
 			);
 			current.agent = { socket, extension, page };
 			socket.onMessage(data => extension.handle(data));

@@ -52,6 +52,31 @@ async fn on_hub<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
 }
 
+/// Setup's gh item installed now for a GitHub sign-in that found gh missing (`installForConnection`, no back-off):
+/// answers the item's `SetupItemState` once the attempt ended.
+pub(crate) async fn install_gh_for_connection() -> Result<Value, Fault> {
+    let (tx, rx) = oneshot::channel();
+    hub::post(move || {
+        let Some(tools) = active_instance() else {
+            let _ = tx.send(Err(not_open()));
+            return;
+        };
+        let raw = raw_json(&json!({ "item": "gh" }));
+        match call_tools(&tools, "setup.installForConnection", &raw) {
+            Outcome::Now(result) => {
+                let _ = tx.send(result);
+            }
+            Outcome::Later(future) => {
+                hub::spawn(async move {
+                    let _ = tx.send(future.await);
+                });
+            }
+        }
+    });
+    rx.await
+        .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?
+}
+
 /// The spawn environment (`tools/env.rs`: the core's variables, the managed tools, the login shell's), optionally
 /// with Momo's resolved proxy for networked children. Without an open `tools` instance: no managed tools and no proxy.
 pub(crate) async fn spawn_env_map(with_proxy: bool) -> std::collections::BTreeMap<String, String> {

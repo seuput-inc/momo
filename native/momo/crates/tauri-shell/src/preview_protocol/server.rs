@@ -111,11 +111,6 @@ impl Origin {
             Completion::Running(_) => unreachable!(),
         }
     }
-
-    #[cfg(test)]
-    pub async fn hold_join(&self) -> impl Drop + Send + '_ {
-        self.task.lock().await
-    }
 }
 
 impl Drop for Origin {
@@ -277,7 +272,6 @@ async fn connection(
             url: source,
             method: request.method,
             headers: request.headers,
-            body: request.body,
         })
         .await
         {

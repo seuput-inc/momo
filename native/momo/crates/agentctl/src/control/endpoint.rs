@@ -1,7 +1,7 @@
 //! How the control socket's folder, token and endpoint file are protected (was the disk side of
 //! `src/main/control-socket/endpoint.ts`). The socket answers anyone who holds the token, so everything here keeps
-//! the folder, the token and the endpoint file readable by this user only. Main names the paths (`controlEndpoint`)
-//! and says whose uid counts (its own; none on Windows, where the folder's access list is the user's own).
+//! the folder, the token and the endpoint file readable by this user only. The launch hub names the paths
+//! and checks the host's uid (its own; none on Windows, where the folder's access list is the user's own).
 
 use std::fs;
 use std::io::{self, Write};
@@ -211,6 +211,19 @@ fn write_atomic(file: &Path, data: &str) -> Result<(), Fault> {
         let _ = fs::remove_file(&temp);
     }
     staged
+}
+
+/// The CLI reads a failed start even when there is no listener. Never write through a refused folder.
+pub(super) fn record_start(dir: &str, failure: Option<&str>) -> Result<(), Fault> {
+    let folder = Path::new(dir);
+    if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    let file = folder.join("start-failure.txt");
+    match failure {
+        Some(message) => write_atomic(&file, &format!("{message}\n")),
+        None => remove(&file),
+    }
 }
 
 /// Publishes where this Momo listens: `endpoint` is the file's JSON as main wrote it.
