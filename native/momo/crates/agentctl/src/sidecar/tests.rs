@@ -1506,6 +1506,10 @@ fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
         json!({"type":"get_available_commands"}),
         json!({"type":"get_branch_messages"}),
         json!({"type":"get_btw_history"}),
+        json!({"type":"get_subagents"}),
+        json!({"type":"set_todos","phases":[]}),
+        json!({"type":"export_html"}),
+        json!({"type":"export_html","outputPath":"transcript.html"}),
         json!({"type":"cycle_thinking_level"}),
         json!({"type":"abort_retry"}),
         json!({"type":"abort_bash"}),
@@ -1526,6 +1530,9 @@ fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
         json!({"type":"set_thinking_level","level":"high"}),
         json!({"type":"abort_maintenance"}),
         json!({"type":"get_messages","sessionPath":"/other"}),
+        json!({"type":"export_html","outputPath":null}),
+        json!({"type":"set_todos","phases":{}}),
+        json!({"type":"get_subagents","sessionPath":"/other"}),
         json!({"type":"set_auto_retry","enabled":true,"source":"new"}),
         json!({"type":"cycle_thinking_level","id":"gui-m-1"}),
         json!({"type":"abort_retry","id":23}),
@@ -1772,6 +1779,32 @@ async fn sleep_stops_the_omp_and_reads_asleep_and_a_start_wakes_it() {
     // A start waits for the stopped omp's exit first, which reads `queued`: a second `starting` the exit's end clears.
     states.dedup();
     assert_eq!(states, ["starting", "ready", "asleep", "starting", "ready"]);
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn pooled_sleep_retires_only_the_ready_spawn_that_was_checked() {
+    let mut rig = Rig::new("pool-sleep", "ok").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let tab = rig.tab.clone();
+    let first = rig.event("sidecar.spawned").unwrap().data["spawnId"]
+        .as_u64()
+        .unwrap();
+    assert!(!lane.sleep_stock(&tab, rig.seq(), None).await);
+    assert!(lane.sleep_stock(&tab, rig.seq(), Some(first)).await);
+    rig.status("asleep").await;
+    lane.restart(&tab, rig.seq(), None);
+    rig.status("ready").await;
+    assert!(!lane.sleep_stock(&tab, rig.seq(), Some(first)).await);
+    assert!(
+        lane.command(super::LocalCommand::stock_state(), super::COMMAND_TIMEOUT)
+            .await
+            .unwrap()
+            .is_some()
+    );
     finish(rig).await;
 }
 

@@ -848,8 +848,7 @@ impl Ctx {
                     Some(entry.session_file.clone())
                 });
                 if let Some(file) = go {
-                    self.ask("restart", json!({"tab": tab, "sessionFile": file}))
-                        .await?;
+                    self.start_or_restart(tab, "restart", file).await?;
                 }
             }
             _ => {
@@ -879,8 +878,7 @@ impl Ctx {
                     entry.session_file.clone()
                 })
             });
-            self.ask("restart", json!({"tab": tab, "sessionFile": file}))
-                .await?;
+            self.start_or_restart(tab, "restart", file).await?;
         } else {
             self.push(&json!({"k": "reloadExtensions", "tab": tab, "plan": plan}));
         }
