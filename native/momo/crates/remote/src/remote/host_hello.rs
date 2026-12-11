@@ -5,7 +5,7 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Hello<'a> {
     pub name: &'a str,
-    app_version: &'a str,
+    pub app_version: &'a str,
     pub slim: Slim,
 }
 

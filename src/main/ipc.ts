@@ -611,13 +611,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						call.args?.[0] as Parameters<typeof handlers.command>[1],
 						call.args?.[1] as VisualShown[] | undefined,
 					),
-				savePdf: (call: CoreIpcPortCall) => handlers.savePdf(callerFromPort(call)),
+				// `preview:save-pdf`, `stream-copy` and `stream-pdf` are the core's and the shell's (B3-45, #431): main
+				// only names the page from its logical tabs.
+				pageTarget: (call: CoreIpcPortCall) => handlers.pageTarget(callerFromPort(call), call.args?.[0]),
 				page: (call: CoreIpcPortCall) => handlers.page(callerFromPort(call), call.args?.[0]),
 				streamPoll: (call: CoreIpcPortCall) => handlers.streamPoll(callerFromPort(call), call.args?.[0]),
 				streamInput: (call: CoreIpcPortCall) => handlers.streamInput(callerFromPort(call), call.args?.[0]),
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
-				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
-				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
 				closeProfileTabs: (call: CoreIpcPortCall) => {
 					const id = call.args?.[0];
 					if (typeof id !== "string") throw new Error("Invalid Preview profile id");
@@ -3755,51 +3755,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// ========================================================================
-	// Remote devices — this computer as a host, and the hosts it is paired with.
-	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`), which
-	// decides each one on its devices instance (`devices/naming.rs`, `devices/section_order.rs`,
-	// `devices/commands.rs`: block, connect, remove a host, watch the tailnet, Tailscale's step) and asks here only
-	// what main's live objects hold: the state built from this computer's host connections, quota and links
-	// (`getState`), the host role itself (`setHostEnabled`), what main ran for a device the core forgot or limited
-	// (`peerRevoked`, `peerLimitsSet`), its link to a host and the tabs open on it (`hostConnected`, `hostUnlinking`,
-	// `hostRemoved`), a watching window's close (`tailnetWatched`) and Mobile web's Tailscale step (`tailscaleStep`).
-	// docs/rust-node-removal.md › B3-35 lists why each one stays.
+	// The Rust devices instance owns Settings. Main supplies window-close notifications,
+	// drains queued bot mirror writes before forgetting a host, and runs Mobile web's Tailscale action.
 	// ========================================================================
-	const tailnetWatchers = new Set<number>();
-	interface RemotePortCall {
-		arg?: unknown;
-		hasArg?: boolean;
-		window?: number | null;
-	}
-	const argOf = (call: RemotePortCall): unknown => (call.hasArg ? call.arg : undefined);
+	remoteDevices.trackTailnetWindows(id =>
+		[...windowManager.getAllWindows(), ...(deps.webPages?.() ?? [])].find(
+			win => !win.isDestroyed() && win.webContents.id === id,
+		),
+	);
 	bindCorePort("remote.ipcPort", {
-		getState: () => remoteDevices.state(),
-		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
-		peerRevoked: (call: RemotePortCall) => remoteDevices.peerRevoked(argOf(call)),
-		peerLimitsSet: (call: RemotePortCall) => remoteDevices.peerLimitsSet(argOf(call)),
-		tailnetWatched: (call: RemotePortCall) => {
-			const id = typeof call.window === "number" ? call.window : 0;
-			const on = argOf(call) === true;
-			remoteDevices.tailnetWatched(id, on);
-			// A window that closes while watching stops counting (one hook per window, however often it asks).
-			if (on && !tailnetWatchers.has(id)) {
-				const win = [...windowManager.getAllWindows(), ...(deps.webPages?.() ?? [])].find(
-					w => !w.isDestroyed() && w.webContents.id === id,
-				);
-				if (win) {
-					tailnetWatchers.add(id);
-					win.once("closed", () => {
-						tailnetWatchers.delete(id);
-						void remoteDevices.watchTailnet(id, false);
-					});
-				}
-			}
-			return null;
-		},
-		hostConnected: (call: RemotePortCall) => remoteDevices.hostConnected(argOf(call)),
-		hostUnlinking: (call: RemotePortCall) => remoteDevices.hostUnlinking(argOf(call)),
-		hostRemoved: (call: RemotePortCall) => remoteDevices.hostRemoved(argOf(call)),
-		tailscaleStep: (call: RemotePortCall) => remoteDevices.tailscaleStep(argOf(call)),
+		forgetHostBots: ({ arg }: { arg: string }) => remoteDevices.forgetHostBots(arg),
+		tailscaleStep: ({ arg }: { arg: string }) => remoteDevices.tailscaleStep(arg),
 	});
 
 	// `editor:open-external` is the shell's (`tauri-shell/src/external_editor.rs`), outside the core's process group.

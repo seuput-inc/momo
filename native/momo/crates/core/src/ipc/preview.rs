@@ -136,6 +136,60 @@ pub(super) fn ipc_open_file(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+/// Direct core IPC `preview:save-pdf`: main names the window's shown page (`pageTarget`), the shell shows the save
+/// dialog over the asking window, prints the page and writes the file (`previewPage.savePdf`). Null when cancelled.
+pub(super) fn ipc_save_pdf(ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let wc = ctx.caller.window.filter(|wc| *wc > 0);
+        let target = browsing::page_target(ctx, "savePdf").await?;
+        let wc = wc.ok_or_else(|| Fault::new("forbidden", "Invalid preview owner"))?;
+        shell_request::<Value>(
+            "previewPage.savePdf",
+            &json!({ "wc": wc, "page": target.page, "name": browsing::pdf_name(&target.title) }),
+        )
+        .await
+        .map(Some)
+    })
+}
+
+/// Direct core IPC `preview:stream-copy`: the paired viewer's shown page's selection, read by the shell.
+pub(super) fn ipc_stream_copy(ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let target = browsing::page_target(ctx, "streamCopy").await?;
+        let text: Value =
+            shell_request("previewPage.selection", &json!({ "page": target.page })).await?;
+        let text = text.as_str().unwrap_or_default();
+        Ok(Some(Value::from(browsing::utf16_prefix(
+            text,
+            browsing::SELECTION_MAX_CHARS,
+        ))))
+    })
+}
+
+/// Direct core IPC `preview:stream-pdf`: the paired viewer's shown page printed by the shell, `{name, base64}`, within
+/// what the link carries.
+pub(super) fn ipc_stream_pdf(ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let target = browsing::page_target(ctx, "streamPdf").await?;
+        let printed: Value =
+            shell_request("previewPage.pdf", &json!({ "page": target.page })).await?;
+        stream_pdf(&target.title, &printed).map(Some)
+    })
+}
+
+fn stream_pdf(title: &str, printed: &Value) -> Result<Value, Fault> {
+    let base64 = printed["base64"]
+        .as_str()
+        .ok_or_else(|| Fault::new("internal", "The shell printed no PDF"))?;
+    if browsing::base64_bytes(base64) > browsing::PDF_MAX_BYTES {
+        return Err(Fault::new(
+            "too_large",
+            "The page's PDF is too large to send over this link",
+        ));
+    }
+    Ok(json!({ "name": format!("{}.pdf", browsing::pdf_name(title)), "base64": base64 }))
+}
+
 /// The shell's ask for a checked profile change: its method and arguments.
 fn shell_change(request: &Value, wc: i64) -> Option<(&'static str, Value)> {
     let field = |key: &str| request[key].clone();
@@ -308,6 +362,20 @@ mod tests {
         crate::ports::close_all(&main);
         let fault = command_args(&ctx, vec![open], local).await.unwrap_err();
         assert_eq!(fault.code, "port_closed");
+    }
+
+    #[test]
+    fn a_streamed_pdf_is_named_after_its_page_and_held_to_the_links_size() {
+        assert_eq!(
+            stream_pdf("Docs: home", &json!({"base64": "AA=="})).unwrap(),
+            json!({"name": "Docs  home.pdf", "base64": "AA=="})
+        );
+        let big = "A".repeat((browsing::PDF_MAX_BYTES / 3 + 1) * 4);
+        assert_eq!(
+            stream_pdf("x", &json!({ "base64": big })).unwrap_err().code,
+            "too_large"
+        );
+        assert_eq!(stream_pdf("x", &json!(null)).unwrap_err().code, "internal");
     }
 
     #[test]
