@@ -68,11 +68,45 @@ fn coordinator_checks_the_real_target_before_permission() {
         .code(),
         Some(2)
     );
-    for command in ["momo repo list --on desk", "momo skills get momo", "ls"] {
+    for command in [
+        "momo repo list --on 맥북 && momo sessions --scope app",
+        "momo skills get momo",
+        "ls",
+        "git status -sb && git log -n3 --oneline | head -2",
+        "git diff --stat && git show --stat && git worktree list",
+        "gh run list --limit 5 && gh release view && gh pr view 12 --json state",
+        "grep -n query notes | rg query | wc -l && df -h && ps -ef | tail -5",
+        "git -C ../repo status --short && git -C ../repo log -1",
+    ] {
         assert!(
             hook(&root, &root, "Bash", serde_json::json!({"command":command}))
                 .status
                 .success()
+        );
+    }
+    for cmd in [
+        "git status && touch file",
+        "git diff --output=file",
+        "gh run rerun 1",
+        "gh release delete tag",
+        "momo repo list --on 맥북; touch file",
+        "momo sessions --scope app > file",
+        "git status || cat notes",
+        "git log | git branch -d feature",
+        "git branch -D feature",
+        "git branch -d dev",
+        "git branch -d main",
+        "git worktree remove --force ../dirty",
+        "rg --pre=external-tool needle",
+        "head -n3 &&",
+        "momo sessions\ngit status",
+    ] {
+        assert_eq!(
+            hook(&root, &root, "Bash", serde_json::json!({"command":cmd}))
+                .status
+                .code(),
+            Some(2),
+            "{cmd}"
         );
     }
     for tool in ["Bash", "mcp__filesystem__write_file"] {
@@ -88,6 +122,68 @@ fn coordinator_checks_the_real_target_before_permission() {
             Some(2)
         );
     }
+    // Git itself permits a clean detached checkout and untracked ignored files to be
+    // removed without --force. Exercise the guard without removing any checkout.
+    let primary = temp.join("primary");
+    std::fs::create_dir(&primary).unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (name, _) in
+            std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_"))
+        {
+            cmd.env_remove(name);
+        }
+        assert!(
+            cmd.arg("-C")
+                .arg(cwd)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false"
+                ])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" }
+                )
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        );
+    };
+    git(&primary, &["init", "-q", "-b", "main"]);
+    std::fs::write(primary.join(".gitignore"), "*.ignored\n").unwrap();
+    git(&primary, &["add", ".gitignore"]);
+    git(&primary, &["commit", "-qm", "base"]);
+    git(&primary, &["worktree", "add", "-qb", "merged", "../merged"]);
+    git(
+        &primary,
+        &["worktree", "add", "-q", "--detach", "../detached"],
+    );
+    let check = |input| hook(&root, &root, "Bash", input).status.success();
+    let cleanup =
+        "git -C ../primary worktree remove ../merged && git -C ../primary branch -d merged";
+    assert!(check(serde_json::json!({"command":cleanup})));
+    assert!(!check(serde_json::json!({"command":cleanup,"cwd":primary})));
+    assert!(!check(
+        serde_json::json!({"command":"git -C ../primary worktree remove ../detached"})
+    ));
+    let ignored = temp.join("merged").join("only.ignored");
+    std::fs::write(&ignored, "local only").unwrap();
+    assert!(!check(serde_json::json!({"command":cleanup})));
+    std::fs::remove_file(ignored).unwrap();
+    git(
+        &temp.join("merged"),
+        &["commit", "--allow-empty", "-qm", "unmerged"],
+    );
+    assert!(!check(
+        serde_json::json!({"command":"git -C ../primary branch -d merged"})
+    ));
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&temp, root.join("linked")).unwrap();

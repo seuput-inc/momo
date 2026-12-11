@@ -3,6 +3,7 @@ import {
 	applySessionState,
 	applyUsageSnapshot,
 	attachTabSession,
+	currentSessionProcess,
 	hydrateLegacySession,
 	hydrateSession,
 	hydrateTabSession,
@@ -14,6 +15,7 @@ import {
 	syncAutopilot,
 	syncCheckoutPeers,
 	syncGoal,
+	withLatestUsage,
 } from "./session-hydration";
 
 export * from "./session-hydration";
@@ -428,6 +430,41 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 			const state = useTabsStore.getState();
 			return state.tabs.some(tab => tab.id === tabId) && !visibleTabIds(state).includes(tabId);
 		};
+		// Each native call can change occupancy during a long turn. If another reading lands
+		// during the brief RPC, discard that answer and read the latest once.
+		const usageReads = new Map<string, { dirty: boolean }>();
+		async function refreshNativeUsage(tabId: string): Promise<void> {
+			const pending = usageReads.get(tabId);
+			if (pending) {
+				pending.dirty = true;
+				return;
+			}
+			const read = { dirty: false };
+			usageReads.set(tabId, read);
+			try {
+				do {
+					read.dirty = false;
+					const runtime = sessionRuntime(tabId);
+					const store = sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore;
+					const before = store.getState().sessionId;
+					const sameProcess = currentSessionProcess(tabId);
+					const response = await (runtime?.command ?? activeTabCommand)({ type: "get_state", brief: true });
+					if (disposed || closedTabFrame(tabId)) return;
+					if (read.dirty || !sameProcess() || store.getState().sessionId !== before) continue;
+					const state = response.success ? (response.data as RpcSessionState | undefined) : undefined;
+					if (state && (!before || state.sessionId === before))
+						store.setState(session => ({
+							contextUsage: state.contextUsage ?? null,
+							nativeUsageUpdate: { sessionId: state.sessionId },
+							statsPulse: session.statsPulse + 1,
+						}));
+				} while (read.dirty);
+			} catch {
+				// The heartbeat also reads current usage after a dropped connection.
+			} finally {
+				usageReads.delete(tabId);
+			}
+		}
 		const unsubscribe = window.omp.events.onTabBatch(reduceEvents);
 		function reduceEvents(events: AgentSessionEvent[], tabId: string): void {
 			// Any frame from the tab's omp proves its loop runs: a probe that timed out meanwhile was slow, not wedged, and a
@@ -557,7 +594,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							}));
 							// A compaction that left the transcript as it was (a Provider CLI's own) has nothing to reload:
 							// a reload mid-turn would drop the turn's steps the transcript commits only at its end.
-							if (!event.aborted && event.transcriptRewritten !== false) {
+							if (ran && event.transcriptRewritten === false) {
+								void refreshNativeUsage(tabId);
+							} else if (!event.aborted && event.transcriptRewritten !== false) {
 								void (tabId && sessionRuntime(tabId) ? hydrateTabSession(tabId) : hydrateSession());
 								bumpVersion = true;
 							}
@@ -848,7 +887,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 						continue;
 					probing.add(probeTabId);
 					const command = runtime?.command ?? activeTabCommand;
-					const current = () => !disposed && !closedTabFrame(probeTabId) && sessionRuntime(probeTabId) === runtime;
+					const sameProcess = currentSessionProcess(probeTabId);
+					const current = () => !disposed && !closedTabFrame(probeTabId) && sameProcess();
+					const before = session.getState();
 					const sentAt = performance.now();
 					const missed = () => {
 						if (!current()) return;
@@ -863,7 +904,15 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							if (!current()) return;
 							missedProbes.delete(probeTabId);
 							session.getState().clearSidecarError();
-							if (res.data != null) applyUsageSnapshot(res.data as RpcSessionState, probeTabId);
+							const currentSession = session.getState();
+							if (res.data != null && before.sessionId === currentSession.sessionId) {
+								const state = withLatestUsage(
+									res.data as RpcSessionState,
+									currentSession,
+									before.nativeUsageUpdate,
+								);
+								applyUsageSnapshot(state, probeTabId);
+							}
 							// The tab answers, yet its rows are still the snapshot's guess ("Updating…"): the read that was to
 							// replace them never landed (its boot check or hydration was lost with a paired host's link, or
 							// superseded by a restart and never asked again). Ask now; one under way is joined. Without this
@@ -984,6 +1033,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							const sw = await command({ type: "switch_session", sessionPath: pending });
 							if (!sw.success) toastError({ title: translate("events.sessionOpenFailed"), error: sw });
 						}
+						const before = withSessionRuntime(statusTabId, () => useSessionStore.getState().nativeUsageUpdate);
 						const res = await command({ type: "get_state", brief: true });
 						if (!isCurrent()) return;
 						if (!res.success) {
@@ -996,7 +1046,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 								// A pending open just switched sessions: never join a fetch started before it.
 								void (switched ? hydrateTabSession(statusTabId) : attachTabSession(statusTabId));
 							} else {
-								const wire = res.data as RpcSessionState;
+								const wire = withLatestUsage(res.data as RpcSessionState, useSessionStore.getState(), before);
 								applySessionState(wire);
 								if (wire.isStreaming && useSessionStore.getState().awaitingModelSince === null) {
 									useSessionStore.setState({ awaitingModelSince: Date.now() });
@@ -1085,6 +1135,10 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 		// a get_state round trip it cannot lose a race with the event batch.
 		const handleConfig = (frame: ConfigUpdateFrame, tabId: string) => {
 			if (!openTabFrame(tabId)) return;
+			if (frame.contextUsageChanged === true) {
+				void refreshNativeUsage(tabId);
+				return;
+			}
 			withSessionRuntime(tabId, () => {
 				applyModelInfo(frame.model, tabId);
 				void useSettingsStore.getState().syncDisplaySettings();

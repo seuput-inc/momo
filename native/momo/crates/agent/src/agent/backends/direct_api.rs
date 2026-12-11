@@ -2482,6 +2482,7 @@ impl AgentAdapter for DirectApiAdapter {
                             (runtime_bg.spec.bot_coordinator
                                 && crate::agent::bot_guard::refuses(
                                     &runtime_bg.spec.cwd,
+                                    &runtime_bg.spec.cwd,
                                     &call.name,
                                     &call.arguments,
                                 ))
@@ -4081,6 +4082,15 @@ pub mod tests {
                         r#"{"path":"skills/helper/SKILL.md","content":"skill"}"#,
                     ),
                     ("query", "read_file", read.as_str()),
+                    (
+                        "inspect",
+                        "run_command",
+                        if cfg!(windows) {
+                            r#"{"command":"dir && dir"}"#
+                        } else {
+                            r#"{"command":"pwd && ls | wc -l"}"#
+                        },
+                    ),
                 ]);
             }
             let adapter = DirectApiAdapter::new(
@@ -4112,6 +4122,7 @@ pub mod tests {
                     .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. }))
             );
             if mode == ApprovalMode::FullAccess {
+                assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCallFinished {call_id,is_error:false, ..} if call_id == "inspect")), "{events:?}");
                 assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCallFinished {call_id,is_error:false,output:Some(s), ..} if call_id == "query" && s.contains("original"))));
                 assert_eq!(
                     std::fs::read_to_string(bot.path().join("skills/helper/SKILL.md")).unwrap(),

@@ -16,6 +16,8 @@ mod json;
 mod number;
 mod protocol;
 mod run;
+#[path = "../../agent/src/agent/shell_commands.rs"]
+mod shell_commands;
 #[cfg(test)]
 mod skill_files;
 mod skills;
@@ -58,7 +60,10 @@ fn main() {
                         input[key] = serde_json::json!(std::path::Path::new(cwd).join(relative));
                     }
                 }
-                !bot_guard::refuses(root, tool, &input)
+                let Some(cwd) = req["cwd"].as_str() else {
+                    return false;
+                };
+                !bot_guard::refuses(root, std::path::Path::new(cwd), tool, &input)
             });
         if !allowed {
             eprintln!("{}", bot_guard::policy().refusal);

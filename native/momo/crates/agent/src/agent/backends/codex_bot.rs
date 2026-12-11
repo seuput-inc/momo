@@ -2,7 +2,7 @@
 //! Keep just those paths for this lease until the item ends. A refusal never becomes a card.
 use super::codex_cli::app_server_approval_response_frame;
 use crate::agent::ApprovalDecision;
-use crate::agent::bot_guard::{inside, policy, short_command};
+use crate::agent::bot_guard::{coordinator_command, inside, policy};
 use crate::agent::parsers::codex_stream::CodexServerRequest;
 use serde_json::Value;
 use std::{collections::HashMap, path::Path};
@@ -153,9 +153,9 @@ impl BotApprovals {
             CodexServerRequest::CommandApproval => {
                 params["additionalPermissions"].is_null()
                     && params["networkApprovalContext"].is_null()
-                    && params["command"].as_str().is_some_and(|cmd| {
-                        short_command(cmd) || crate::agent::permission_scope::read_only_command(cmd)
-                    })
+                    && params["command"]
+                        .as_str()
+                        .is_some_and(|cmd| coordinator_command(cmd, root, params, Some("cwd")))
             }
             CodexServerRequest::PermissionsApproval | CodexServerRequest::LegacyExecApproval => {
                 false

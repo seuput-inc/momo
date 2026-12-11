@@ -8,6 +8,7 @@
 
 use serde_json::{Value, json};
 
+use crate::agent::journal::ContextReading;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind, TokenUsage};
 
 /// Matches `resources/gui-bridge/context-inspect-core.ts` `PREVIEW_MAX_CHARS`.
@@ -24,18 +25,11 @@ pub(super) struct InstructionSection {
 /// Per-session token & context occupancy tracker held on [`super::AgentBackend`].
 #[derive(Clone, Debug, Default)]
 pub(super) struct ContextUsageTracker {
-    /// Latest runtime-reported model context window (e.g. Claude `modelUsage.contextWindow`,
-    /// Codex `modelContextWindow`).
-    runtime_context_window: Option<u64>,
-    /// Anchored context occupancy (prompt + output tokens) from the latest single model call.
-    last_anchored_tokens: Option<u64>,
+    pub(super) reading: ContextReading,
     /// Latest token reading in the journal (the backend parsers assemble streamed request usage).
     last_request_usage: Option<TokenUsage>,
     /// Cumulative token breakdown across the session for `get_session_stats`.
     cumulative: TokenUsage,
-    /// When the backend last confirmed a compaction: transcript messages from before it are no longer in the
-    /// context (the summary stands in for them), so an estimate counts only what came after.
-    compacted_at_ms: Option<u64>,
 }
 
 impl ContextUsageTracker {
@@ -45,26 +39,25 @@ impl ContextUsageTracker {
 
     /// Drops the cached runtime context window when the active model changes.
     pub(super) fn clear_runtime_context_window(&mut self) {
-        self.runtime_context_window = None;
+        self.reading.window = None;
     }
 
     /// Drops backend-specific runtime context readings when switching to another backend/account
     /// while preserving cumulative session stats.
     pub(super) fn on_backend_switched(&mut self) {
-        self.runtime_context_window = None;
-        self.last_anchored_tokens = None;
+        self.reading.window = None;
+        self.reading.tokens = None;
         self.last_request_usage = None;
     }
 
     /// A compaction the backend confirmed at `now_ms`: the measured occupancy of the request before it no longer
     /// holds, and the estimate counts only the messages after it until the next request is measured.
     pub(super) fn on_compacted(&mut self, now_ms: u64) {
-        self.last_anchored_tokens = None;
-        self.compacted_at_ms = Some(now_ms);
+        self.reading.on_compacted(now_ms);
     }
 
     pub(super) fn runtime_context_window(&self) -> Option<u64> {
-        self.runtime_context_window
+        self.reading.window
     }
 
     pub(super) fn cumulative(&self) -> &TokenUsage {
@@ -102,9 +95,7 @@ impl ContextUsageTracker {
             self.cumulative.cost_usd = Some(self.cumulative.cost_usd.unwrap_or(0.0) + cost);
         }
 
-        if let Some(cw) = usage.context_window.filter(|&w| w > 0) {
-            self.runtime_context_window = Some(cw);
-        }
+        self.reading.observe(usage);
 
         if total_tokens(backend, usage) > 0 {
             self.last_request_usage = Some(usage.clone());
@@ -112,13 +103,6 @@ impl ContextUsageTracker {
             self.last_request_usage
                 .get_or_insert_with(TokenUsage::default)
                 .cost_usd = Some(cost);
-        }
-
-        // Only a reading the backend names as one request's occupancy anchors the context: a usage without it is
-        // a turn's or a thread's sum (agy's `result.usage`, ACP's prompt answer, `codex exec`'s `turn.completed`),
-        // which counts the prompt once per model call and grows past the window on a long tool loop.
-        if let Some(ctx) = usage.context_tokens.filter(|&n| n > 0) {
-            self.last_anchored_tokens = Some(ctx);
         }
     }
 
@@ -399,24 +383,22 @@ pub(super) struct ContextSnapshot {
     pub entries: Vec<ContextEntryRecord>,
 }
 
+/// The brief state and the detailed report use the same numerator and capacity.
+pub(super) fn context_usage_json(used: u64, window: u64, anchored: bool) -> Option<Value> {
+    if used == 0 && !anchored {
+        return None;
+    }
+    let percent = if window > 0 {
+        ((used as f64 / window as f64) * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+    Some(json!({"tokens": used, "anchored": anchored, "contextWindow": window, "percent": percent}))
+}
+
 impl ContextSnapshot {
-    /// `get_state.contextUsage` (`ContextUsage | null`).
-    /// Returns `None` before any token usage or prompt/message content has been observed,
-    /// matching stock's rule ("never claim 0% before a measurement").
     pub(super) fn context_usage_json(&self) -> Option<Value> {
-        if self.used_tokens == 0 && !self.anchored {
-            return None;
-        }
-        let percent = if self.context_window > 0 {
-            ((self.used_tokens as f64 / self.context_window as f64) * 100.0).min(100.0)
-        } else {
-            0.0
-        };
-        Some(json!({
-            "tokens": self.used_tokens,
-            "contextWindow": self.context_window,
-            "percent": percent,
-        }))
+        context_usage_json(self.used_tokens, self.context_window, self.anchored)
     }
 
     /// `get_context_report` (`RpcContextReportResult`).
@@ -531,11 +513,11 @@ pub(super) fn build_context_snapshot(
         let Some(role) = msg.get("role").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(at) = tracker.compacted_at_ms
+        if let Some(at) = tracker.reading.compacted_at_ms
             && msg
                 .get("timestamp")
                 .and_then(Value::as_u64)
-                .is_some_and(|ts| ts > 0 && ts < at)
+                .is_none_or(|ts| ts < at)
         {
             continue;
         }
@@ -562,8 +544,8 @@ pub(super) fn build_context_snapshot(
     }
 
     let estimated_total = categories.sum();
-    let (used_tokens, anchored) = match tracker.last_anchored_tokens {
-        Some(actual) if actual > 0 => {
+    let (used_tokens, anchored) = match tracker.reading.tokens {
+        Some(actual) => {
             if actual > estimated_total {
                 let overhead = actual.saturating_sub(estimated_total);
                 let backend_name = crate::agent::backend_display_name(backend);
@@ -902,7 +884,7 @@ mod tests {
                 ..TokenUsage::default()
             },
         );
-        assert_eq!(tracker.last_anchored_tokens, None);
+        assert_eq!(tracker.reading.tokens, None);
         assert_eq!(tracker.cumulative().input_tokens, 1_050_000);
 
         tracker.observe(
@@ -931,6 +913,7 @@ mod tests {
         );
         let long = "x".repeat(400_000);
         let history = vec![
+            json!({"role": "assistant", "content": "undated history from a handoff"}),
             text_message("user", &long, 1_000),
             text_message("assistant", &long, 2_000),
             text_message("user", "after the compaction", 5_000),
@@ -944,7 +927,7 @@ mod tests {
         assert_eq!(after.entries.len(), 1);
         assert_eq!(
             after.used_tokens,
-            estimate_tokens(&message_preview_text(&history[2])) + 4
+            estimate_tokens(&message_preview_text(&history[3])) + 4
         );
     }
 

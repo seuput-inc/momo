@@ -329,6 +329,32 @@ impl SessionMail {
     }
 }
 
+/// The provider's latest context reading and the boundary for estimates if it compacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ContextReading {
+    pub tokens: Option<u64>,
+    pub window: Option<u64>,
+    pub compacted_at_ms: Option<u64>,
+}
+
+impl ContextReading {
+    const JOURNAL_KEY: &'static str = "momo-context-reading";
+
+    pub fn observe(&mut self, usage: &TokenUsage) {
+        if let Some(window) = usage.context_window.filter(|&w| w > 0) {
+            self.window = Some(window);
+        }
+        if let Some(tokens) = usage.context_tokens {
+            self.tokens = Some(tokens);
+        }
+    }
+
+    pub fn on_compacted(&mut self, now_ms: u64) {
+        self.tokens = None;
+        self.compacted_at_ms = Some(now_ms);
+    }
+}
+
 /// Reconstructed in-memory state after replaying a Direct API session journal from disk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalSnapshot {
@@ -358,6 +384,10 @@ pub struct JournalSnapshot {
 }
 
 impl JournalSnapshot {
+    pub fn context_reading(&self) -> Option<ContextReading> {
+        serde_json::from_str(self.metadata.get(ContextReading::JOURNAL_KEY)?).ok()
+    }
+
     pub fn empty(journal_id: impl Into<String>) -> Self {
         Self {
             journal_id: journal_id.into(),
@@ -1875,6 +1905,8 @@ pub struct CliTranscriptJournal {
     retired_native_id: Option<String>,
     next_seq: u64,
     persisted_count: usize,
+    context_reading: ContextReading,
+    context_dirty: bool,
     history: Vec<ConversationMessage>,
     message_timestamps: Vec<u64>,
     pending: Vec<PendingCliItem>,
@@ -1909,6 +1941,8 @@ impl CliTranscriptJournal {
             retired_native_id: None,
             next_seq: 1,
             persisted_count: 0,
+            context_reading: ContextReading::default(),
+            context_dirty: false,
             history: Vec::new(),
             message_timestamps: Vec::new(),
             pending: Vec::new(),
@@ -1928,6 +1962,7 @@ impl CliTranscriptJournal {
                 // A turn a crash left open is closed here, once: its started calls show as interrupted, never run
                 // again. A failed write leaves the rest to the next open (`close_interrupted_turn` is idempotent).
                 let _ = store.close_interrupted_turn(&mut snapshot);
+                journal.context_reading = snapshot.context_reading().unwrap_or_default();
                 journal.history = snapshot.messages;
                 journal.message_timestamps = snapshot.message_timestamps;
                 journal.persisted_count = journal.history.len();
@@ -1961,6 +1996,7 @@ impl CliTranscriptJournal {
             self.journal_id = Some(jid);
             self.native_id = Some(trimmed.to_owned());
             self.persisted_count = 0;
+            self.context_dirty = self.context_reading != ContextReading::default();
             // The new journal gets the whole conversation and, mid-turn, the open turn's records so far.
             self.pending_checkpoints.clone_from(&self.turn_log);
         }
@@ -2078,6 +2114,20 @@ impl CliTranscriptJournal {
                 resume_handle: Some(handle),
                 ..
             } => self.bind_native_id(&handle.native_id),
+            AgentEvent::Usage { usage } => {
+                let prior = self.context_reading;
+                self.context_reading.observe(usage);
+                self.context_dirty |= prior != self.context_reading;
+                self.flush_to_disk()
+            }
+            AgentEvent::SessionStateChanged { detail, .. }
+                if self.turn_open
+                    && detail.as_deref() == Some(super::turn_state::DETAIL_COMPACTED) =>
+            {
+                self.context_reading.on_compacted(now_unix_ms());
+                self.context_dirty = true;
+                self.flush_to_disk()
+            }
             AgentEvent::TextDelta { text, .. } => {
                 match self.pending.last_mut() {
                     Some(PendingCliItem::Assistant {
@@ -2359,7 +2409,10 @@ impl CliTranscriptJournal {
         let (Some(store), Some(jid)) = (&self.store, &self.journal_id) else {
             return Ok(());
         };
-        if self.persisted_count >= self.history.len() && self.pending_checkpoints.is_empty() {
+        if self.persisted_count >= self.history.len()
+            && self.pending_checkpoints.is_empty()
+            && !self.context_dirty
+        {
             return Ok(());
         }
         let header = self.header(jid);
@@ -2379,6 +2432,19 @@ impl CliTranscriptJournal {
             store.append_entry(jid, &entry)?;
             self.next_seq = self.next_seq.saturating_add(1);
             self.persisted_count += 1;
+        }
+        if self.context_dirty {
+            store.append_entry(
+                jid,
+                &JournalEntry::Metadata {
+                    seq: self.next_seq,
+                    timestamp_ms: now_unix_ms(),
+                    key: ContextReading::JOURNAL_KEY.into(),
+                    value: serde_json::to_string(&self.context_reading)?,
+                },
+            )?;
+            self.next_seq = self.next_seq.saturating_add(1);
+            self.context_dirty = false;
         }
         while let Some(turn) = self.pending_checkpoints.first() {
             let entry = JournalEntry::Checkpoint {
