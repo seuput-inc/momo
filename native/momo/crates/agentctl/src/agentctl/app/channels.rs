@@ -259,7 +259,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     // Linear and Jira: the accounts hold the person's tokens; an agent reads its tracker through its own tools.
     ("trackers:command", Risk::Never(OWN_TOOLS)),
     ("trackers:accounts", Risk::Never(OPERATOR)),
-    // Dictation's transcription service: its API key goes one way, from Settings to main.
+    // Dictation's transcription service: its API key goes one way, from Settings to the core (#403).
     ("transcription-target:command", Risk::Never(CREDENTIALS)),
     ("schedules:log", Risk::Never(DENY)),
     // The owner's own Bots page; agents have momo_bot and momo_item.
