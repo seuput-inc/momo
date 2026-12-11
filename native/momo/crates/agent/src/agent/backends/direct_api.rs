@@ -2657,6 +2657,7 @@ impl AgentAdapter for DirectApiAdapter {
                                             &native_session,
                                             &call.name,
                                             invocation.arguments.clone(),
+                                            Some(call.call_id.as_str()),
                                         )
                                         .await;
                                     Ok(ToolExecutionResult {

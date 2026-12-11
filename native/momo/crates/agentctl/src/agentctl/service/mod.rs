@@ -1841,6 +1841,26 @@ struct Audience {
     peer: bool,
 }
 
+/// The control tools (behind their switch) and the GUI tools (always offered) a service serves. `momo_a2ui` goes with
+/// the GUI tools whatever list main named it in: an inline card is the chat's own UI on every backend, not a control
+/// action, so turning the control tools off must not take it away (`gui_tools.rs`).
+fn split_host_tools(
+    host_tools: Vec<crate::agent::ToolSchema>,
+    gui_tools: Vec<crate::agent::ToolSchema>,
+) -> (Vec<crate::agent::ToolSchema>, Vec<crate::agent::ToolSchema>) {
+    let is_a2ui = |tool: &crate::agent::ToolSchema| tool.name == a2ui::A2UI_MCP_TOOL;
+    let host: Vec<_> = host_tools
+        .into_iter()
+        .filter(|tool| !is_a2ui(tool))
+        .collect();
+    let mut gui: Vec<_> = gui_tools
+        .into_iter()
+        .filter(|tool| !is_a2ui(tool))
+        .collect();
+    gui.push(a2ui::a2ui_tool_schema());
+    (host, gui)
+}
+
 #[derive(Deserialize)]
 struct OpenParams {
     #[serde(default, rename = "itemsAudience")]
@@ -1886,15 +1906,9 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         )
     })?;
     control.items_legacy_audience(params.items_audience.local, params.items_audience.peer);
-    let mut host_tools = params.host_tools;
-    if !host_tools
-        .iter()
-        .any(|tool| tool.name == a2ui::A2UI_MCP_TOOL)
-    {
-        host_tools.push(a2ui::a2ui_tool_schema());
-    }
+    let (host_tools, gui_tools) = split_host_tools(params.host_tools, params.gui_tools);
     let _ = control.native_tools.set(host_tools);
-    let _ = control.gui_tools.set(params.gui_tools);
+    let _ = control.gui_tools.set(gui_tools);
     control.tell_quiet_folders();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {
