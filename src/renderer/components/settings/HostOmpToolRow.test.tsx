@@ -54,7 +54,9 @@ const hostOmpUpdate = {
 		};
 	}),
 };
-Object.assign(window as unknown as Record<string, unknown>, { omp: { hostOmpUpdate } });
+const probeHost = vi.fn(async () => ({ ompInstalled: true, clis: [] }));
+const accountTarget = vi.fn(() => ({ accounts: { probeHost } }));
+Object.assign(window as unknown as Record<string, unknown>, { omp: { hostOmpUpdate, accountTarget } });
 
 let root: Root | null = null;
 const onSettled = vi.fn();
@@ -107,11 +109,14 @@ afterEach(async () => {
 	hostOmpUpdate.get.mockClear();
 	hostOmpUpdate.now.mockClear();
 	onSettled.mockClear();
+	probeHost.mockClear();
+	accountTarget.mockClear();
 	current = hostState();
 });
 
 describe("HostOmpToolRow", () => {
 	it("says a host that runs only provider CLIs has no omp, with no update and no versions", async () => {
+		probeHost.mockResolvedValueOnce({ ompInstalled: false, clis: [] });
 		current = hostState({ installed: null, latest: null });
 		await mount({
 			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
@@ -121,16 +126,50 @@ describe("HostOmpToolRow", () => {
 		expect(version()).toBe("");
 	});
 
-	it("shows no versions the host's updater saw before its omp went, beside Not installed", async () => {
-		// The updater's cached state still names the omp the host ran before it was removed.
+	it("keeps the host updater's installed version when a tab reports no omp runtime", async () => {
 		current = hostState({ installed: "18.8.7", latest: "18.9.0" });
 		await mount({
 			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
 		});
+		expect(version()).toBe("v18.8.7");
+		expect(statusText()).toBe(translate("cliTools.phase.update_available", { latest: "18.9.0" }));
+		expect(updateButton()).not.toBeNull();
+	});
+
+	it("checks installation on the same host when its updater has no version", async () => {
+		current = hostState({ installed: null, latest: null });
+		await mount({ core: undefined });
+		expect(accountTarget).toHaveBeenCalledWith("dev-studio");
+		expect(probeHost).toHaveBeenCalledWith({ probeVersions: false });
+		expect(statusText()).toBe(translate("cliTools.phase.idle"));
+		expect(document.body.querySelector("[data-testid='cli-tools-source-omp']")?.textContent).toBe(
+			translate("cliTools.source.system"),
+		);
+		await push("dev-studio", hostState({ installed: "19.4.1", latest: "19.4.1" }));
+		expect(version()).toBe("v19.4.1");
+		expect(statusText()).toBe(translate("cliTools.phase.up_to_date"));
+	});
+
+	it("waits for machine presence before calling an unversioned host with no tab runtime missing", async () => {
+		const presence = Promise.withResolvers<{ ompInstalled: boolean; clis: never[] }>();
+		probeHost.mockReturnValueOnce(presence.promise);
+		current = hostState({ installed: null, latest: null });
+		await mount({
+			core: { ...CORE, installed: false, currentVersion: "", latestVersion: "", updateAvailable: false },
+		});
+		expect(statusText()).toBe(translate("cliTools.phase.idle"));
+		await act(async () => presence.resolve({ ompInstalled: false, clis: [] }));
 		expect(statusText()).toBe(translate("cliTools.phase.missing"));
-		expect(document.body.textContent).not.toContain("18.8.7");
-		expect(document.body.textContent).not.toContain("18.9.0");
-		expect(heldNote()).toBeUndefined();
+	});
+
+	it("keeps an install pushed while the initial read was in flight", async () => {
+		const initial = Promise.withResolvers<OmpUpdateState>();
+		hostOmpUpdate.get.mockReturnValueOnce(initial.promise);
+		await mount({ core: undefined });
+		await push("dev-studio", hostState({ installed: "19.4.1", latest: "19.4.1" }));
+		await act(async () => initial.resolve(hostState({ installed: null, latest: null })));
+		expect(version()).toBe("v19.4.1");
+		expect(statusText()).toBe(translate("cliTools.phase.up_to_date"));
 	});
 
 	it("starts the update on the host's own OmpUpdater and follows its pushed state to the end", async () => {
