@@ -558,6 +558,7 @@ impl CoreIpc {
             "method": "ipc.start",
             "params": {
                 "policy": config.policy,
+                "windowCreates": true,
                 "userData": config.user_data.to_string_lossy(),
             }
         })
@@ -566,9 +567,11 @@ impl CoreIpc {
             self.ended(generation);
             return;
         }
+        let mut early_events = Vec::new();
         let started = loop {
             match read_frame_or_stop(&mut reader, &mut stop).await {
                 FrameStep::Frame(frame) if frame["id"] == 1 => break frame,
+                FrameStep::Frame(frame) if frame.get("event").is_some() => early_events.push(frame),
                 FrameStep::Frame(_) => continue,
                 FrameStep::Stopped => return,
                 FrameStep::Ended => {
@@ -635,25 +638,21 @@ impl CoreIpc {
             return;
         }
 
-        let mut line_buf = Vec::new();
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut stop => return,
-                maybe_frame = write_rx.recv() => {
-                    let Some(frame) = maybe_frame else { break; };
-                    if write_all_frame(&mut write_half, &frame).await.is_err() {
-                        break;
-                    }
+        // Another connection can ask for a window as soon as ipc.start binds the shell port,
+        // even before this connection reads its start acknowledgment.
+        for event in early_events {
+            self.deliver_event(generation, &event);
+        }
+        tokio::select! {
+            biased;
+            _ = &mut stop => return,
+            _ = pump_frames(&mut reader, &mut write_half, &mut write_rx, |frame, bin| {
+                if frame.get("event").is_some() {
+                    self.deliver_event(generation, &frame);
+                } else {
+                    deliver_reply(&pending, generation, frame, bin);
                 }
-                frame = read_frame(&mut reader, &mut line_buf) => {
-                    match frame {
-                        Ok(Some((frame, _))) if frame.get("event").is_some() => deliver_event(&frame),
-                        Ok(Some((frame, bin))) => deliver_reply(&pending, generation, frame, bin),
-                        Ok(None) | Err(_) => break,
-                    }
-                }
-            }
+            }) => {}
         }
         self.ended(generation);
     }
@@ -733,6 +732,31 @@ async fn write_line<W: AsyncWrite + Unpin>(
         biased;
         _ = &mut *stop => Step::Stopped,
         res = write_all_line(out, line) => if res.is_ok() { Step::Continue } else { Step::Stopped },
+    }
+}
+
+/// A write (including an answer to a shell ask) must leave the reader in the middle of its
+/// current header or binary tail. Only the end of the connection cancels a partial read.
+async fn pump_frames(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    out: &mut async_mpsc::UnboundedReceiver<WireFrame>,
+    mut handle: impl FnMut(Value, Option<Vec<u8>>),
+) {
+    tokio::select! {
+        () = async {
+            let mut line = Vec::new();
+            while let Ok(Some((frame, bin))) = read_frame(reader, &mut line).await {
+                handle(frame, bin);
+            }
+        } => {},
+        () = async {
+            while let Some(frame) = out.recv().await {
+                if write_all_frame(writer, &frame).await.is_err() {
+                    break;
+                }
+            }
+        } => {},
     }
 }
 
@@ -865,14 +889,65 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-/// An event the core sends on the shell's connection: `prefs.changed` of the shell's `prefs.watch` (`last_close`), and
-/// `pages.broadcast` to every desktop window (`page_push`; the connection is the one that sent `ipc.start`). Any other
-/// is the core's to send elsewhere and dropped here.
-fn deliver_event(frame: &Value) {
-    match frame["event"].as_str() {
-        Some("prefs.changed") => crate::last_close::prefs_changed(&frame["data"]),
-        Some("pages.broadcast") => crate::page_push::core_broadcast(&frame["data"]),
-        _ => {}
+impl CoreIpc {
+    fn deliver_event(self: &Arc<Self>, generation: u64, frame: &Value) {
+        let data = &frame["data"];
+        match frame["event"].as_str() {
+            Some("prefs.changed") => crate::last_close::prefs_changed(data),
+            Some("pages.broadcast") => crate::page_push::core_broadcast(data),
+            Some("port") if data["port"] == 0 && data["method"] == "win.create" => {
+                let Some(ask) = data["ask"].as_u64() else {
+                    return;
+                };
+                let params = data["args"].clone();
+                let target = Arc::clone(self);
+                let queued = crate::runtime().app.run_on_main_thread(move || {
+                    if matches!(target.lock().phase, Phase::Ready { generation: active, .. } if active == generation) {
+                        let result = crate::window_create::create(&params);
+                        target.window_answer(generation, ask, result);
+                    }
+                });
+                if let Err(error) = queued {
+                    self.window_answer(generation, ask, Err(crate::failed(error)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // A create may settle after the core that asked ended. Only that connection may receive the
+    // answer: its successor numbers its asks from one again.
+    fn window_answer(
+        &self,
+        generation: u64,
+        ask: u64,
+        result: Result<bool, crate::wire::WireError>,
+    ) {
+        let mut inner = self.lock();
+        let Phase::Ready {
+            generation: current,
+            writer,
+            next_id,
+            ..
+        } = &mut inner.phase
+        else {
+            return;
+        };
+        if *current != generation {
+            return;
+        }
+        let params = match result {
+            Ok(value) => json!({"port": 0, "ask": ask, "ok": true, "value": value}),
+            Err(error) => {
+                json!({"port": 0, "ask": ask, "ok": false, "code": error.code, "message": error.message})
+            }
+        };
+        let id = *next_id;
+        *next_id += 1;
+        let _ = writer.send(WireFrame {
+            line: json!({"id": id, "method": "ports.answer", "params": params}).to_string(),
+            bin: None,
+        });
     }
 }
 
@@ -1178,6 +1253,43 @@ mod tests {
                 ..
             } if current == generation
         )
+    }
+
+    #[tokio::test]
+    async fn outgoing_asks_leave_a_partially_received_reply_intact() {
+        // The eight-byte pipe makes write_all of each longer fragment wait for the pump to read
+        // part of it before the outgoing frame is sent. Neither a header nor a binary read restarts.
+        let (shell, core) = tokio::io::duplex(8);
+        let (shell_r, mut shell_w) = tokio::io::split(shell);
+        let (core_r, mut core_w) = tokio::io::split(core);
+        let (tx, mut out) = async_mpsc::unbounded_channel();
+        let pump = tokio::spawn(async move {
+            let mut frames = Vec::new();
+            pump_frames(
+                &mut BufReader::new(shell_r),
+                &mut shell_w,
+                &mut out,
+                |frame, bin| frames.push((frame, bin)),
+            )
+            .await;
+            frames
+        });
+        let mut replies = BufReader::new(core_r).lines();
+        for fragment in [&br#"{"id":1234"#[..], &b",\"bin\":12}\n0123456789"[..]] {
+            core_w.write_all(fragment).await.unwrap();
+            tx.send(WireFrame {
+                line: "ask".into(),
+                bin: None,
+            })
+            .unwrap();
+            assert_eq!(replies.next_line().await.unwrap().as_deref(), Some("ask"));
+        }
+        core_w.write_all(b"ab").await.unwrap();
+        core_w.shutdown().await.unwrap();
+        assert_eq!(
+            pump.await.unwrap(),
+            [(json!({"id":1234,"bin":12}), Some(b"0123456789ab".to_vec()))]
+        );
     }
 
     #[test]
