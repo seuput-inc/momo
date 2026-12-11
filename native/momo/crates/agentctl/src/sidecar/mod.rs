@@ -500,6 +500,32 @@ impl LocalLane {
         self.command_for_spawn(command, timeout, None).await
     }
 
+    /// A request to this lane's current omp bridge that the core makes itself (a machine setting such as
+    /// `account_rotation_set`), not one the mirror numbered: it reaches whichever omp the lane runs when the lane
+    /// takes it, and is refused (`bridge_disconnected`) while none is connected. Bounded by `timeout`.
+    pub async fn bridge(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+    ) -> Result<Option<Box<RawValue>>, Fault> {
+        let params = serde_json::value::to_raw_value(params)
+            .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        let (reply, answer) = oneshot::channel();
+        self.inbox
+            .send(Msg::Bridge {
+                method: method.to_owned(),
+                params: Some(params),
+                timeout,
+                reply,
+            })
+            .map_err(|_| lane::disconnected())?;
+        tokio::time::timeout(timeout, answer)
+            .await
+            .map_err(|_| command_timeout(timeout, method))?
+            .map_err(|_| lane::no_bridge())?
+    }
+
     pub async fn local_spawn(&self) -> Option<u64> {
         let (reply, result) = oneshot::channel();
         self.inbox.send(Msg::LocalSpawn(reply)).ok()?;
@@ -642,6 +668,40 @@ pub fn register_test_live_lane(
     tabs.closed.remove(tab);
     tabs.live.entry(tab.to_owned()).or_default().inbox = Some(inbox);
     handle
+}
+
+/// A live lane whose omp's bridge takes every core-made request (`LocalLane::bridge`): each `(method, params)` it was
+/// sent, in order.
+#[cfg(any(test, feature = "test-support"))]
+pub fn register_test_bridge_lane(
+    tab: &str,
+) -> (
+    tokio::task::JoinHandle<()>,
+    mpsc::UnboundedReceiver<(String, Value)>,
+) {
+    let (inbox, mut rx) = mpsc::unbounded_channel();
+    let (seen, requests) = mpsc::unbounded_channel();
+    let handle = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Msg::Bridge {
+                method,
+                params,
+                reply,
+                ..
+            } = msg
+            {
+                let params = params
+                    .and_then(|raw| serde_json::from_str(raw.get()).ok())
+                    .unwrap_or(Value::Null);
+                let _ = seen.send((method, params));
+                let _ = reply.send(Ok(None));
+            }
+        }
+    });
+    let mut tabs = TABS.relock();
+    tabs.closed.remove(tab);
+    tabs.live.entry(tab.to_owned()).or_default().inbox = Some(inbox);
+    (handle, requests)
 }
 
 #[cfg(any(test, feature = "test-support"))]

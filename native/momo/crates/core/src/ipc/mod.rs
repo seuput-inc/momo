@@ -436,7 +436,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:reveal-copy",
-        handler: crate::fs::ipc::ipc_reveal_copy,
+        handler: fs::reveal_copy,
     },
     Owned {
         channel: "fs:search",
@@ -676,11 +676,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:save-pdf",
-        handler: crate::browsing::ipc_save_pdf,
+        handler: preview::ipc_save_pdf,
     },
     Owned {
         channel: "preview:stream-copy",
-        handler: crate::browsing::ipc_stream_copy,
+        handler: preview::ipc_stream_copy,
     },
     Owned {
         channel: "preview:stream-dialog",
@@ -692,7 +692,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:stream-pdf",
-        handler: crate::browsing::ipc_stream_pdf,
+        handler: preview::ipc_stream_pdf,
     },
     Owned {
         channel: "preview:stream-poll",

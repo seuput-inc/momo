@@ -1,14 +1,16 @@
 /**
- * The account-rotation pref fan-out: a change is stored, then pushed to every
- * local tab and to the tabs this computer hosts; tabs on a paired host follow
- * the host's own pref and get nothing.
+ * The account-rotation pref fan-out: a change is stored, the core applies it
+ * to the lanes its pool owns, main pushes it to the local tabs the core did not
+ * reach and to the tabs this computer hosts; tabs on a paired host follow the
+ * host's own pref and get nothing.
  */
-import { describe, expect, it } from "vitest";
-import { ACCOUNT_ROTATION_PREF } from "../shared/account-rotation";
+import { describe, expect, it, vi } from "vitest";
+import { ACCOUNT_ROTATION_PREF, type AccountRotationMode } from "../shared/account-rotation";
 import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
 
-function tab(device?: string) {
+function tab(laneId?: string, device?: string) {
 	return {
+		laneId,
 		device,
 		syncs: 0,
 		syncAccountRotation() {
@@ -18,42 +20,56 @@ function tab(device?: string) {
 }
 
 describe("accountRotationDeps", () => {
-	it("stores a change and pushes it to local tabs and hosted tabs, never to a paired host's tabs", async () => {
+	it("stores a change, has the core apply it, and pushes it only where the core did not reach", async () => {
 		const store = new Map<string, unknown>();
-		const local = [tab(), tab()];
-		const remote = tab("host-b");
+		const pooled = tab("lane-a");
+		const unpooled = tab();
+		const remote = tab(undefined, "host-b");
+		const seen: AccountRotationMode[] = [];
 		let hosted = 0;
+		const applyInCore = vi.fn(async () => ({ lanes: ["lane-a"] }));
 		const deps = accountRotationDeps({
 			prefs: { get: key => store.get(key), set: (key, value) => store.set(key, value) },
-			tabs: () => [...local, remote],
+			tabs: () => [pooled, unpooled, remote],
 			hostedTabsChanged: () => {
 				hosted++;
 			},
+			applyInCore,
 			evenSupported: async () => true,
+			onModeChange: mode => seen.push(mode),
 		});
 
 		expect(deps.read()).toBeUndefined();
-		deps.write("drain");
+		await deps.write("drain");
 		expect(store.get(ACCOUNT_ROTATION_PREF)).toBe("drain");
 		expect(deps.read()).toBe("drain");
-		expect(local.map(entry => entry.syncs)).toEqual([1, 1]);
-		expect(remote.syncs).toBe(0);
-		expect(hosted).toBe(1);
+		expect(seen).toEqual(["drain"]);
+		expect(applyInCore).toHaveBeenCalledWith("drain");
+		expect([pooled.syncs, unpooled.syncs, remote.syncs, hosted]).toEqual([0, 1, 0, 1]);
 		await expect(deps.evenSupported()).resolves.toBe(true);
 	});
 });
 
 describe("pushAccountRotation", () => {
-	it("pushes to local and hosted tabs only, without storing anything", () => {
-		const local = tab();
-		const remote = tab("host-b");
+	it("pushes to every local tab and the hosted tabs when the core reached no lane", async () => {
+		const pooled = tab("lane-a");
+		const remote = tab(undefined, "host-b");
 		let hosted = 0;
-		pushAccountRotation({
-			tabs: () => [local, remote],
-			hostedTabsChanged: () => {
-				hosted++;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		await pushAccountRotation(
+			{
+				tabs: () => [pooled, remote],
+				hostedTabsChanged: () => {
+					hosted++;
+				},
+				applyInCore: async () => {
+					throw new Error("core gone");
+				},
 			},
-		});
-		expect([local.syncs, remote.syncs, hosted]).toEqual([1, 0, 1]);
+			"quota",
+		);
+		expect([pooled.syncs, remote.syncs, hosted]).toEqual([1, 0, 1]);
+		expect(warn).toHaveBeenCalledOnce();
+		warn.mockRestore();
 	});
 });

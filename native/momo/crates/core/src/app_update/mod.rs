@@ -330,6 +330,7 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
             Ok(json!({"token":token,"source":source}))
         })),
         "installMode" => Outcome::ok(&app.opts.mode),
+        "version" => Outcome::ok(&app.opts.version),
         "status" => Outcome::ok(&app.status()),
         "tray" => Outcome::ok(&tray_answer(app.status(), app.not_available_at.get())),
         "check" => app.check(p["manual"] != false),
