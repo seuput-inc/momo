@@ -684,11 +684,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:stream-dialog",
-        handler: crate::browsing::ipc_stream_dialog,
+        handler: preview::ipc_stream_dialog,
     },
     Owned {
         channel: "preview:stream-input",
-        handler: crate::browsing::ipc_stream_input,
+        handler: preview::ipc_stream_input,
     },
     Owned {
         channel: "preview:stream-pdf",
@@ -696,7 +696,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:stream-poll",
-        handler: crate::browsing::ipc_stream_poll,
+        handler: preview::ipc_stream_poll,
     },
     Owned {
         channel: "preview:visuals",

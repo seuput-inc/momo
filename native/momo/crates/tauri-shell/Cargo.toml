@@ -98,7 +98,7 @@ windows-core = "0.62"
 tauri-build = "2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["process", "rt-multi-thread"] }
+tokio = { version = "1", features = ["process", "rt-multi-thread", "test-util"] }
 
 [lints.rust]
 unsafe_code = "deny"
