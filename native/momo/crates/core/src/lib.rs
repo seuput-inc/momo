@@ -50,7 +50,7 @@ pub use momo_agentctl::{agentctl, control, routines, schedules, sessions, sideca
 pub use momo_autopilot::autopilot;
 pub use momo_remote::{pages, remote, remotebytes, web};
 pub use momo_services::{
-    aimemory, archive, browsers, browsing, care, logs, memsync, ssh, stock, supervise,
+    aimemory, archive, browsers, browsing, care, logs, memsync, ssh, stock, supervise, terminal,
     transcription, upkeep, vms,
 };
 
