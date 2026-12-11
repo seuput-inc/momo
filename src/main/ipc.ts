@@ -70,7 +70,6 @@ import type {
 	IpcSessionHandOffResult,
 	IpcSessionLinksPayload,
 	IpcSessionOpenNewWindowPayload,
-	IpcSessionsArtworkPayload,
 	IpcSessionsDeletePayload,
 	IpcSessionsHandOffPayload,
 	IpcSessionsListPayload,
@@ -79,7 +78,6 @@ import type {
 	IpcSessionsPullRequestPayload,
 	IpcSessionsRenamePayload,
 	IpcSessionsSearchPayload,
-	IpcSessionsTargetsPayload,
 	IpcSetTabBackendPayload,
 	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
@@ -209,14 +207,7 @@ import {
 	renameSession,
 } from "./session-mutations";
 import type { SessionSummaries } from "./session-summaries";
-import {
-	SessionArtworkParams,
-	SessionPullRequestParams,
-	SessionTargetsParams,
-	sessionArtwork,
-	sessionPullRequest,
-	sessionTargets,
-} from "./session-targets";
+import { SessionPullRequestParams, sessionPullRequest } from "./session-targets";
 import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
 import type { MacPermissions } from "./shell-host/shell-calls";
 import { readClipboardText } from "./shell-host/shell-calls";
@@ -2669,10 +2660,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (payload.versioned === true)
 				return device ? remoteDevices.hostSessions(device) : deps.hostedTabs.ownerSessions();
 			const scope = payload.scope === "local" ? "local" : "global";
-			const cwd = cwdOnDevice(deps, caller, device) ?? undefined;
-			if (!device) return sessionIndex.visibleInScope((await deps.hostedTabs.ownerSessions()).sessions, scope, cwd);
-			return remoteDevices.listHostSessions(device, scope, cwd);
+			if (device) return (await remoteDevices.hostSessions(device)).sessions;
+			return sessionIndex.visibleInScope(
+				(await deps.hostedTabs.ownerSessions()).sessions,
+				scope,
+				cwdFor(deps, caller) ?? undefined,
+			);
 		},
+		// Only an opening peer tab or a caller without a registered pool window needs its mirror.
+		peerCwd: (call: CoreIpcPortCall) => cwdOnDevice(deps, callerFromPort(call), deviceOf(call.args?.[0])),
 		// "Stop and delete" (a delete refused while a turn runs on the session): stop every turn on the file, in any window
 		// or tab this computer runs for a paired device (or, with `device`, on that host), and answer once they ended.
 		stop: async (call: CoreIpcPortCall) => {
@@ -2743,19 +2739,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			);
 			return { device: host, ...moved, tabId: opened?.tabId ?? opened?.ownerTabId ?? null };
 		},
-		// What each row's session works in, read on the computer that runs it (session-targets.ts).
-		targets: async (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcSessionsTargetsPayload;
-			const params = SessionTargetsParams.parse(payload);
-			const device = deviceOf(payload.device);
-			return device ? remoteDevices.request(device, "sessions.targets", params) : sessionTargets(params);
-		},
-		artwork: async (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcSessionsArtworkPayload;
-			const params = SessionArtworkParams.parse(payload);
-			const device = deviceOf(payload.device);
-			return device ? remoteDevices.request(device, "sessions.artwork", params) : sessionArtwork(params);
-		},
 		pullRequest: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsPullRequestPayload | undefined;
 			const params = SessionPullRequestParams.parse({ root: payload?.root, branch: payload?.branch });
@@ -2809,17 +2792,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSessionsSearchPayload;
 			const scope = payload.scope === "local" ? "local" : "global";
 			const query = typeof payload.query === "string" ? payload.query : "";
-			const device = deviceOf(payload.device);
-			const cwd = cwdOnDevice(deps, caller, device) ?? undefined;
-			if (device) {
-				// A host on an older Momo answers bare paths (no excerpt).
-				const hits = await remoteDevices.request<(string | SessionContentMatch)[]>(device, "sessions.search", {
-					query,
-					scope,
-					cwd,
-				});
-				return hits.map(hit => (typeof hit === "string" ? { path: hit } : hit));
-			}
+			const cwd = cwdFor(deps, caller) ?? undefined;
 			const candidates = await sessionIndex.list(scope, cwd);
 			return sessionIndex.searchContent(
 				query,

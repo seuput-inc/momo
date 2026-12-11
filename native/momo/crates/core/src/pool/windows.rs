@@ -56,42 +56,106 @@ pub(super) struct Acquire {
     pub worker_route: Option<Value>,
 }
 
-/// Simple New Tab in a registered desktop window. The mirror supplies the canonical cwd on creation.
+/// A fresh local page tab (including an explicit CLI/API backend) in a registered desktop window.
+pub(crate) struct FreshTab {
+    pub cwd: Option<String>,
+    pub chat: bool,
+    pub default_workspace: bool,
+    pub placeholder: bool,
+    pub backend: Option<crate::agent::BackendId>,
+}
+
+/// The same acquire as restore and New Window: reserve the entry before asking for its mirror.
 pub(crate) async fn spawn_fresh_tab(
+    id: Option<u64>,
     win: i64,
-    cwd: Option<String>,
-    placeholder: bool,
+    request: FreshTab,
 ) -> R<Option<Value>> {
-    super::on_pool(None, move |ctx| {
+    super::on_pool(id, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
             let Some(window_cwd) = ctx.window_cwd(win) else {
                 return Ok(None);
             };
-            let cwd = cwd.or_else(|| {
-                ctx.with(|pool| match Ctx::entry_for_window(pool, win, None) {
-                    // A hosted view can have a local folder known only to its mirror.
-                    Some(entry) if entry.device.is_none() => entry.cwd.clone(),
-                    _ => Some(window_cwd),
-                })
-            });
-            let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
-                return Ok(None);
+            let neutral = request.chat || request.default_workspace;
+            let cwd = if neutral {
+                let folder = crate::server::on_pool(
+                    || {
+                        let dir =
+                            momo_base::fs::default_workspace(&momo_base::paths::momo_home(), true)?;
+                        #[cfg(not(windows))]
+                        let dir = dir.canonicalize().unwrap_or(dir);
+                        Ok::<_, Fault>(dir)
+                    },
+                    "The workspace lookup panicked",
+                )
+                .await??;
+                if ctx.window_cwd(win).is_none() {
+                    return Ok(Some(Value::Null));
+                }
+                folder.to_string_lossy().into_owned()
+            } else {
+                let cwd = request.cwd.or_else(|| {
+                    ctx.with(|pool| match Ctx::entry_for_window(pool, win, None) {
+                        Some(entry) if entry.device.is_none() => entry.cwd.clone(),
+                        _ => Some(window_cwd),
+                    })
+                });
+                let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
+                    return Ok(None);
+                };
+                cwd
             };
             let id = ctx
                 .open_window_tab(Acquire {
                     win,
-                    cwd,
-                    kind: "agent".into(),
+                    cwd: cwd.clone(),
+                    kind: if request.chat { "chat" } else { "agent" }.into(),
                     fresh: true,
-                    placeholder,
+                    placeholder: request.placeholder,
+                    backend: request.backend,
                     ..Default::default()
                 })
                 .await?;
-            Ok(Some(id.map_or(Value::Null, |id| json!({"tabId": id}))))
+            Ok(Some(id.map_or(Value::Null, |id| {
+                let mut reply = json!({"tabId": id});
+                if neutral {
+                    reply["cwd"] = json!(cwd);
+                }
+                reply
+            })))
         })
     })
     .await?
+}
+
+/// Reopening an already held file needs no session index or launch inputs. A joining window
+/// must already have a mirror in main for the pool's view notifications.
+pub(crate) async fn reopen_held_file(
+    id: Option<u64>,
+    win: i64,
+    path: String,
+    device: Option<String>,
+) -> R<Option<Value>> {
+    super::on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return Ok(None) };
+            let owner = ctx.with(|pool| pool.find_owner(device.as_deref(), &path)
+                .map(|(_, owner)| (owner.tab_id.clone(), owner.win_id)));
+            let Some((tab, owner_win)) = owner else { return Ok(None) };
+            let shared = owner_win != win && (win < 0 || owner_win < 0 ||
+                std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1"));
+            if shared {
+                if !ctx.with(|pool| pool.windows.contains_key(&win)) {
+                    return Ok(None);
+                }
+                if ctx.attach_viewer(win, &tab).await? {
+                    return Ok(Some(json!({"tabId": tab, "attached": true})));
+                }
+            }
+            Ok(Some(json!({"tabId": null, "ownerTabId": tab, "ownerWinId": owner_win, "refusal": "owned"})))
+        })
+    }).await?
 }
 
 enum AcquireSlot {
