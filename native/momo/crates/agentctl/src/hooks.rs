@@ -32,6 +32,8 @@ pub struct Hooks {
         fn(lane: &str, name: &str, data: Value, bin: Option<Vec<u8>>, agent: bool, events: &Events),
     /// Lane `lane` ended (`pool::page::lane_ended`).
     pub lane_ended: fn(lane: &str),
+    /// Flush frames preceding an in-process RPC answer, on the hub thread.
+    pub flush_lane: fn(lane: &str),
     /// omp process `pid` started for the ledger `file` (`omp::record_spawn`).
     pub record_spawn: for<'a> fn(file: &'a str, pid: u32) -> Boxed<'a, Result<(), Fault>>,
     /// omp process `pid` ended (`omp::record_exit`).
@@ -92,6 +94,12 @@ pub fn lane_event(
 pub fn lane_ended(lane: &str) {
     if let Some(hooks) = hooks() {
         (hooks.lane_ended)(lane);
+    }
+}
+
+pub fn flush_lane(lane: &str) {
+    if let Some(hooks) = hooks() {
+        (hooks.flush_lane)(lane);
     }
 }
 

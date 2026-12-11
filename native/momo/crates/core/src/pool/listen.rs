@@ -22,6 +22,18 @@ impl Ctx {
             return Ok(());
         }
         match event {
+            "cwd" => {
+                self.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab)
+                        && entry.device.is_none()
+                        && !entry.hosted_view
+                        && let Some(cwd) = payload.as_str()
+                    {
+                        entry.cwd = Some(cwd.to_owned());
+                    }
+                });
+                Ok(())
+            }
             "status" => self.feed_status(tab, payload, from_link).await,
             "hostRun" => self.feed_host_run(tab, payload).await,
             "sessionDeleted" => self.feed_session_deleted(tab, payload).await,
@@ -195,6 +207,7 @@ impl Ctx {
                 .as_ref()
                 .is_some_and(|(turn, _)| *turn == next);
             entry.status = status.clone();
+            entry.sync_local_status(payload);
             entry.session_held =
                 status == "error" && payload["sessionHeld"].as_bool() == Some(true);
             entry.failure = payload

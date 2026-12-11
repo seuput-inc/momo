@@ -1,10 +1,9 @@
 //! Direct core IPC handlers for all `sidecar:*` and `wsl-host:project-*` channels
 //! (7 channels, H(c), routed `tauri-shell -> momo-core`):
-//! `sidecar:restart`, `sidecar:status-get`, `sidecar:select-project`, `sidecar:set-project`,
-//! over main's `sidecar.ipcPort`; `sidecar:default-workspace` resolves here locally or on its host; `wsl-host:project-get`, `wsl-host:project-set` answered
-//! here (they were main's `sidecar.wslProjectIpcPort`, `src/main/wsl-project-ipc.ts`): the caller's window and active
-//! tab are read from main's pool in the core, the sidebar's project list from `<userData>/prefs.json`, and the choice
-//! is kept by `setup/wsl/project.rs`.
+//! The active local entry answers `sidecar:status-get`. Missing or external entries, restart and project changes
+//! use main's `sidecar.ipcPort`. The default workspace resolves locally or on its host. The WSL project channels
+//! use the caller's pool window and active tab, the sidebar's project list in `<userData>/prefs.json` and the
+//! choice kept by `setup/wsl/project.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -65,7 +64,14 @@ pub(super) fn ipc_set_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub(super) fn ipc_status_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("statusGet", ctx, args)
+    Box::pin(async move {
+        if let Some(win) = super::local_read_window(&ctx)
+            && let Some(status) = crate::pool::ipc_local_status(None, win).await?
+        {
+            return Ok(Some(status));
+        }
+        PORT.ask_value("statusGet", ctx, args).await
+    })
 }
 
 /// `wsl-host:project-get(cwd)`: the listed project's saved host and the WSL 2 distributions to choose from.
@@ -262,7 +268,7 @@ mod tests {
         PORT.replace(None);
 
         assert_eq!(
-            ipc_status_get(ctx(Some(1), None), vec![])
+            ipc_status_get(ctx(Some(93_211), None), vec![])
                 .await
                 .err()
                 .unwrap()
@@ -277,26 +283,24 @@ mod tests {
         for (method, call, reply_json, expected) in [
             (
                 "statusGet",
-                tokio::spawn(ipc_status_get(ctx(Some(4), None), vec![])),
+                ipc_status_get(ctx(Some(93_211), None), vec![]),
                 r#"{"status":"ready","cwd":"/repo"}"#,
                 json!({"status": "ready", "cwd": "/repo"}),
             ),
             (
                 "selectProject",
-                tokio::spawn(ipc_select_project(ctx(Some(4), None), vec![])),
+                ipc_select_project(ctx(Some(93_211), None), vec![]),
                 r#""/chosen""#,
                 json!("/chosen"),
             ),
             (
                 "setProject",
-                tokio::spawn(ipc_set_project(
-                    ctx(Some(4), None),
-                    vec![json!({"cwd": "/chosen"})],
-                )),
+                ipc_set_project(ctx(Some(93_211), None), vec![json!({"cwd": "/chosen"})]),
                 "true",
                 json!(true),
             ),
         ] {
+            let call = tokio::spawn(call);
             let frame = frames.recv().await.unwrap();
             let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
             assert_eq!(parsed["data"]["method"], method);

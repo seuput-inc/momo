@@ -398,6 +398,8 @@ impl Ctx {
                 let at = self.new_acquire_entry(tab.clone(), args.win, args.kind, status);
                 self.with(|pool| {
                     let entry = &mut pool.entries[at];
+                    entry.device = args.device.clone();
+                    entry.sync_local_status(&spawned);
                     // Main resolved this local lane against the current account registry. The saved
                     // binding may name a removed account or a backend the user no longer has.
                     if args.device.is_none() && spawned.get("accountId").is_some() {
@@ -704,11 +706,12 @@ impl Ctx {
             pool.request_owners.retain(|_, owner| *owner != seq);
             pool.answered.retain(|_, answered| answered.seq != seq);
         });
-        let (device, hosted, title, task, former, win, devices) = self.with(|pool| {
+        let (device, hosted, cwd, title, task, former, win, devices) = self.with(|pool| {
             let entry = pool.by_seq(seq).expect("a released entry is detached");
             (
                 entry.device.clone(),
                 entry.hosted_view,
+                entry.cwd.clone(),
                 entry
                     .title
                     .clone()
@@ -722,7 +725,10 @@ impl Ctx {
         });
         let mut activity = json!({"type": "released", "tabId": tab});
         if let Some(file) = session_file.as_ref().filter(|_| !hosted) {
-            let cwd = self.cwd_of(tab).await?;
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => self.cwd_of(tab).await?,
+            };
             let mut session = Map::new();
             session.insert("path".into(), Value::from(file.clone()));
             if let Some(device) = device.as_ref().filter(|device| !device.is_empty()) {
@@ -995,7 +1001,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect::<Vec<_>>()
         });
-        let facts = self.facts(&ids).await?;
+        let facts = self.location_facts(&ids).await?;
         Ok(self.with(|pool| {
             let active = pool.active_by_window.get(&win).cloned();
             let visible = pool.visible_by_window.get(&win).cloned();
