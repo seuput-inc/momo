@@ -55,7 +55,6 @@ import type {
 	CustomProviderInput,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
-	IpcExtensionUiRespondPayload,
 	IpcFsChanged,
 	IpcFsFormatResult,
 	IpcFsListPayload,
@@ -2772,34 +2771,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `extension-ui:open`, `extension-ui:state`) route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/rpc.rs`).
 	bindCorePort("rpc.ipcPort", {
-		command: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcRpcCommandPayload;
-			const win = caller.win;
-			if (!win)
-				return modelNotStarted({
-					id: payload.command.id,
-					type: "response",
-					success: false,
-					error: "No window",
-					code: "no_window",
-				});
-			const issuerTabId = sidecarPool.activeTabForWindow(win);
-			return dispatchRpcCommand(
-				win,
-				sidecarPool.sidecarForWindow(win),
-				issuerTabId,
-				payload,
-				IPC_COMMANDS.RPC_COMMAND,
-			);
-		},
-		// RPC addressed at a specific tab. Split panes use this for every command;
-		// the shared dispatcher preserves the same ownership/cwd bookkeeping as the
-		// focused-tab path.
-		commandForTab: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
+		command: (call: CoreIpcPortCall) => {
+			const win = callerFromPort(call).win;
 			const payload = call.args?.[0] as IpcRpcCommandForTabPayload;
-			const win = caller.win;
 			if (!win)
 				return modelNotStarted({
 					id: payload?.command?.id,
@@ -2808,58 +2782,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					error: "No window",
 					code: "no_window",
 				});
-			const sidecar = sidecarPool.sidecarForTab(win, payload.tabId);
-			return dispatchRpcCommand(win, sidecar, payload.tabId, payload, IPC_COMMANDS.RPC_COMMAND_FOR_TAB);
-		},
-		// Extension UI respond — F-UI-ORIGIN: route to the sidecar that RAISED the
-		// request (tracked by request id), not the window's active tab; the user
-		// may have switched tabs while the dialog was open. Unknown ids (raised
-		// before tracking, or after a restart) fall back to the active sidecar.
-		// Resolves once the omp took the answer; a paired host's tab that did not
-		// rejects, and the renderer keeps the card open. Another window that shows
-		// the tab may have answered first: that rejects with `already_answered`.
-		extensionUiRespond: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = (call.args?.[0] ?? {}) as IpcExtensionUiRespondPayload;
-			const { response, tabId } = payload;
-			// An answer to an ask, nothing else: a paired page reaches this too, and any other frame would go to the
-			// tab's omp or lane as a command of this computer's own (as a device's `tab.sideChannel`, host-services.ts).
-			if (response?.type !== "extension_ui_response")
-				throw codedError("invalid_content", "Only an answer to the tab's request can be sent here.");
-			const win = caller.win ?? undefined;
-			if (typeof tabId === "string") {
-				if (!win || !sidecarPool.sidecarForTab(win, tabId)) return;
-				if (typeof response?.id === "string") await sidecarPool.routeSideChannel(response.id, response, tabId, win);
-				return;
-			}
-			if (
-				typeof response?.id === "string" &&
-				(await sidecarPool.routeSideChannel(response.id, response, undefined, win))
-			)
-				return;
-			await sidecarFor(deps, caller)?.sendSideChannel(response);
-		},
-		extensionUiOpen: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? sidecarPool.openRequests(win) : [];
-		},
-		extensionUiState: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? sidecarPool.extensionUiState(win) : [];
-		},
-		workQuestionSubmit: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const { response, tabId } = (call.args?.[0] ?? {}) as IpcExtensionUiRespondPayload;
-			const win = caller.win;
-			if (
-				(!caller.browserWindow && !caller.connId) ||
-				!win ||
-				typeof tabId !== "string" ||
-				!sidecarPool.sidecarForTab(win, tabId) ||
-				typeof response?.id !== "string" ||
-				!(await sidecarPool.routeSideChannel(response.id, response, tabId, win, undefined, true))
-			)
-				throw new Error("That work question is not open.");
+			if (call.args?.[1] === true)
+				return dispatchRpcCommand(
+					win,
+					sidecarPool.sidecarForTab(win, payload.tabId),
+					payload.tabId,
+					payload,
+					IPC_COMMANDS.RPC_COMMAND_FOR_TAB,
+				);
+			const active = sidecarPool.activeTabForWindow(win);
+			return dispatchRpcCommand(win, sidecarPool.sidecarForWindow(win), active, payload, IPC_COMMANDS.RPC_COMMAND);
 		},
 	});
 
@@ -2882,17 +2814,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// or tab this computer runs for a paired device (or, with `device`, on that host), and answer once they ended.
 		stop: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
-			const device = deviceOf(payload.device);
-			await stopSessionTurns(payload.sessionPath, device);
+			await deps.hostedTabs.stopSessionTurns(payload.sessionPath);
 		},
 		delete: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
 			const nativeTarget =
 				payload.backend !== undefined || payload.resumeHandle !== undefined
 					? { backend: payload.backend, resumeHandle: payload.resumeHandle }
@@ -2903,9 +2828,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).
 		rename: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsRenamePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
 			const device = deviceOf(payload.device);
 			// This computer's own session goes the way a device's rename of it does: a device's tab may hold it here.
 			if (!device) {
@@ -2923,14 +2845,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// Only an omp file moves; another backend's conversation id is refused as that (`native_session_unsupported`).
 		move: async (call: CoreIpcPortCall): Promise<string> => {
 			const payload = call.args?.[0] as IpcSessionsMovePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
 			const device = deviceOf(payload.device);
-			// The host validates its own absolute paths; a Windows target need not be absolute on the viewing Mac.
-			if (typeof payload.cwd !== "string" || (!device && !path.isAbsolute(payload.cwd))) {
-				throw codedError("not_absolute_path", "Not an absolute path");
-			}
 			return moveSession(sidecarPool, payload.sessionPath, device, async () => {
 				if (!device) return sessionIndex.moveSession(payload.sessionPath, payload.cwd);
 				const moved = await remoteDevices.request<string>(device, "sessions.move", {
@@ -3024,8 +2939,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const device = call.args?.[0];
 			return typeof device === "string" ? remoteDevices.summaries(device) : deps.summaries.current();
 		},
-		remoteOpened: () => deps.hostedTabs.remoteOpened(),
-		held: () => [...deps.hostedTabs.windowHeldSessions()],
 		// Full-content search over session files (raw JSONL grep on the machine
 		// holding them, scoped to the same candidate set the list view would show).
 		search: async (call: CoreIpcPortCall): Promise<SessionContentMatch[]> => {
@@ -3052,13 +2965,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		// One stored session's transcript with no omp: this computer's journal, or the paired host's (`sessions.messages`).
 		messages: async (call: CoreIpcPortCall): Promise<AgentMessage[]> => {
-			const payload = call.args?.[0] as IpcSessionsMessagesPayload | undefined;
-			if (typeof payload?.sessionPath !== "string") throw new Error("A session path is required.");
-			const device = deviceOf(payload.device);
-			if (device)
-				return remoteDevices.request<AgentMessage[]>(device, "sessions.messages", {
-					sessionPath: payload.sessionPath,
-				});
+			const payload = call.args?.[0] as IpcSessionsMessagesPayload;
 			return sessionIndex.readMessages(
 				payload.sessionPath.startsWith("momo-live:")
 					? (await deps.hostedTabs.catalogLane(payload.sessionPath)).path
@@ -3192,6 +3099,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	}
 
 	bindCorePort("tabs.ipcPort", {
+		recoverPool: () => {
+			// A synchronous hub read detects a stale generation and retries after reseeding.
+			void sidecarPool.size;
+			return sidecarPool.coreInstance();
+		},
 		// Spawn a background tab. Null when its sidecar cannot be created; the renderer decides
 		// whether to activate it (SET_ACTIVE_TAB) — spawn itself never switches.
 		// F-OWN: a sessionPath already attached to a tab returns
@@ -3206,26 +3118,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSpawnTabPayload;
 			const win = caller.win;
 			if (!win) return null;
-			if (payload?.botHome) {
-				const { id, rotate } = payload.botHome;
-				if (typeof id !== "string" || typeof rotate !== "boolean") return null;
-				return openHome(win, id, rotate, deviceOf(payload.device), false, payload.sessionPath);
-			}
 			return spawnTabForWindow(
 				{
-					sidecarPool: deps.sidecarPool,
-					sessionIndex,
+					...agentSpawnDeps,
 					fallbackCwd: device => cwdOnDevice(deps, caller, device),
-					initialCwd: deps.initialCwd,
-					defaultWorkspace,
-					remote: spawnRemote,
-					hosted: deps.hostedTabs,
-					savedWorktrees: savedWorktreesForSpawn,
 					anyWindowViews: process.env.MOMO_TEST_VIEWER_WINDOWS === "1",
 				},
 				win,
-				// The person's own open from a window: never an agent's background tab.
-				payload?.background ? { ...payload, background: undefined } : payload,
+				payload,
 			);
 		},
 		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
@@ -3275,35 +3175,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return typeof path === "string" && hostedSessions().some(session => session.sessionPath === path);
 		},
 		openBotChat: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).browserWindow;
-			const payload = call.args?.[0];
-			if (
-				win &&
-				payload &&
-				typeof payload === "object" &&
-				"home" in payload &&
-				(payload.home === "home" || payload.home === "new") &&
-				"botId" in payload &&
-				typeof payload.botId === "string"
-			)
-				return openHome(win, payload.botId, payload.home === "new", undefined, true);
-			if (
-				win &&
-				payload &&
-				typeof payload === "object" &&
-				"botId" in payload &&
-				typeof payload.botId === "string" &&
-				"sessionPath" in payload &&
-				typeof payload.sessionPath === "string" &&
-				isNativeSessionId(payload.sessionPath)
-			)
-				return openHome(win, payload.botId, false, undefined, true, payload.sessionPath);
-			return openBotChat(win, payload);
+			const chat = call.args![0] as
+				| { request: unknown }
+				| { id: string; rotate: boolean; device: string | null; dedicated: boolean; session: string | null };
+			const caller = callerFromPort(call);
+			if ("request" in chat) return openBotChat(caller.browserWindow, chat.request);
+			const win = chat.dedicated ? caller.browserWindow : caller.win;
+			return win
+				? openHome(win, chat.id, chat.rotate, chat.device ?? undefined, chat.dedicated, chat.session ?? undefined)
+				: null;
 		},
 	});
-
-	// `sessions:summaries`, `sessions:remote-opened`, `sessions:held`, `sessions:search`, and `sessions:messages`
-	// are bound on `sessions.ipcPort` above (`crates/agentctl/src/sessions/ipc.rs`).
 
 	// Stats, `omp bench`, and model-setup research route directly from tauri-shell to momo-core
 	// (`crates/core/src/stats/ipc.rs`).
@@ -3745,10 +3627,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			target.sidecar.restart(cwd);
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
 			return true;
-		},
-		defaultWorkspace: (call: CoreIpcPortCall) => {
-			const host = deviceOf(call.args?.[0]);
-			return host ? remoteDefaultWorkspace(host) : defaultWorkspace();
 		},
 	});
 

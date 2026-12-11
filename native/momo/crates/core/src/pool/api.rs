@@ -1823,6 +1823,9 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
+        if tabs.is_empty() {
+            return Ok(json!([]));
+        }
         let facts = self.facts(&tabs).await?;
         Ok(self.with(|pool| {
             let list: Vec<Value> = tabs
