@@ -1,8 +1,7 @@
-/** The only routine inputs owned by main: the stock pool, the machine's tools and the owner's keystore. */
+/** The only routine inputs owned by main: the stock pool and the machine's tools (the accounts are the core's). */
 import { homedir } from "node:os";
 import { type FamilySession, type FamilyTab, openerOfSessions } from "../../shared/sidebar-rows";
 import { type CoreRunner, ghRunner, gitRunner, resolveBin } from "../local/git/exec";
-import type { MailAccounts } from "../mail-accounts";
 import type { TabActivity } from "../sidecar-pool";
 
 type Activity = Extract<TabActivity, { type: "busy" | "idle" | "ask" }>;
@@ -34,13 +33,14 @@ export interface RoutineHost {
 	log(message: string): void;
 	git(): Promise<CoreRunner>;
 	github(): Promise<{ home: string; runner: CoreRunner | null }>;
-	/** An email routine's mailbox for one read: a mail account's, or a bot's Gmail sign-in's (null: no such account). */
-	email(name: string): ReturnType<MailAccounts["pollAccount"]> | Promise<object | null>;
-	/** A bot's Slack connector's app-level token, for one Socket Mode connection (null: none kept). */
+	/**
+	 * An account's credential for one read (`email`, `slack`, `linear`, `google`). The core answers these from its
+	 * vault once the shell named `<userData>` (`routines/accounts`, #408); only a core without it (the routines' tests)
+	 * asks main, and only a test's fixture gives them.
+	 */
+	email?(name: string): object | null | Promise<object | null>;
 	slack?(account: string): { appToken: string | null };
-	/** A bot's Linear connector's account with its header, for one read. */
 	linear?(account: string): unknown;
-	/** A bot's Google connector's client and refresh token, for one access token (`routines/google.rs`). */
 	google?(account: string): { clientId: string; clientSecret: string; refreshToken: string };
 	observe(wake: string | null, tell: (activity: Activity, tab?: Tab) => void): () => void;
 	/** Production uses the native defaults. A test launch may shorten the periods. */
@@ -52,17 +52,13 @@ export interface RoutineHost {
 	>;
 }
 
-export function routinePorts(
-	pool: RoutinePool,
-	accounts: Pick<MailAccounts, "pollAccount">,
-): Pick<RoutineHost, "git" | "github" | "email" | "observe"> {
+export function routinePorts(pool: RoutinePool): Pick<RoutineHost, "git" | "github" | "observe"> {
 	return {
 		git: gitRunner,
 		github: async () => {
 			const bin = await resolveBin("gh");
 			return { home: homedir(), runner: bin ? await ghRunner(bin) : null };
 		},
-		email: name => accounts.pollAccount(name),
 		observe: (wake, tell) =>
 			pool.observeTabs(activity => {
 				if (activity.type === "busy") return tell(activity);

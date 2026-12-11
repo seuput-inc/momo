@@ -117,19 +117,16 @@ export async function fixture(options: Options = {}) {
 		if (!options.hold) finish();
 		return { done: promise, stop: () => finish(130) };
 	};
-	const ports = routinePorts(
-		{
-			observeTabs: fn => {
-				observers.add(fn);
-				return () => {
-					observers.delete(fn);
-				};
-			},
-			resumeFacts: () => tabs,
-			tabFacts: id => tabs.find(tab => tab.tabId === id),
+	const ports = routinePorts({
+		observeTabs: fn => {
+			observers.add(fn);
+			return () => {
+				observers.delete(fn);
+			};
 		},
-		{ pollAccount: () => null },
-	);
+		resumeFacts: () => tabs,
+		tabFacts: id => tabs.find(tab => tab.tabId === id),
+	});
 	let service: ObservedSchedules;
 	async function open(ready?: Promise<void>) {
 		service = new ObservedSchedules({

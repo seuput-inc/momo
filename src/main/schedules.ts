@@ -127,16 +127,6 @@ export interface ScheduleServiceOptions {
 	result?: (name: string, to: ScheduleResultsTo, text: string) => void;
 	/** How a schedule's precheck command runs (a shell and its `-c`, the login environment); absent: prechecks say no. */
 	shell?: () => Promise<CoreRunner>;
-	/**
-	 * A bot's Slack connector's signing secret (`account`: its Slack app), handed to the core with each call to the
-	 * connector's `/hooks/<id>` and nowhere else; null when none is kept.
-	 */
-	slackSigningSecret?: (account: string) => string | null;
-	/**
-	 * A bot's Slack app's bot token (`account`), handed to the core for one post of a thread chat's mirror
-	 * (`schedules.mirror`, `schedules.mirrorAction`) and nowhere else; null when none is kept.
-	 */
-	slackBotToken?: (account: string) => string | null;
 }
 
 /**
@@ -415,11 +405,11 @@ export class ScheduleService {
 		let answer: { value: unknown } | { error: string };
 		try {
 			let value: unknown;
-			if (kind === "email") value = await host.email(account);
-			else if (kind === "slack" || kind === "linear" || kind === "google") {
+			if (kind === "email" || kind === "slack" || kind === "linear" || kind === "google") {
+				// The core answers these from its vault (`routines/accounts`); only a core without `<userData>` asks.
 				const own = host[kind];
-				if (!own) throw new Error("A bot's connectors are not available here");
-				value = own(account);
+				if (!own) throw new Error("The accounts are not available yet");
+				value = await own(account);
 			} else value = await host[kind]();
 			answer = { value };
 		} catch (error) {
@@ -461,9 +451,8 @@ export class ScheduleService {
 		const app = chat ? this.#slackRoutines.get(chat.id) : undefined;
 		if (app === undefined) return;
 		try {
-			// A keystore that cannot be read now posts nothing; its card says so once the owner opens the bot's page.
-			const botToken = this.#options.slackBotToken?.(app);
-			if (botToken) await this.#call("schedules.mirror", { session, text, botToken });
+			// The core reads the app's bot token from its vault (`routines/accounts`); none kept posts nothing.
+			await this.#call("schedules.mirror", { session, text, slackApp: app });
 		} catch {
 			// Nothing to tell the person typing: the chat's card shows what posted.
 		}
@@ -472,10 +461,11 @@ export class ScheduleService {
 	/** The owner's change of a thread chat's mirror: its switch, or Retry, Dismiss or Delete from Slack of one post. */
 	async mirrorAction(request: SlackMirrorAction): Promise<SchedulesState> {
 		const app = this.#slackRoutines.get(request.id);
-		const botToken = app === undefined ? null : (this.#options.slackBotToken?.(app) ?? null);
-		if (!botToken && request.op !== "set" && request.op !== "dismiss")
-			throw new Error("The Slack app's bot token is not kept on this computer");
-		return this.#call<SchedulesState>("schedules.mirrorAction", { ...request, ...(botToken ? { botToken } : {}) });
+		// The core reads the app's bot token from its vault and refuses a post without one.
+		return this.#call<SchedulesState>("schedules.mirrorAction", {
+			...request,
+			...(app === undefined ? {} : { slackApp: app }),
+		});
 	}
 
 	/**
@@ -485,10 +475,9 @@ export class ScheduleService {
 	 */
 	async webhook(call: WebhookCallIn): Promise<WebhookOutcome> {
 		if (this.#disposed) return "off";
-		// A bot's Slack connector is signed with its app's secret, which main's keystore holds: it goes with this call.
+		// A bot's Slack connector is signed with its app's secret, which the core reads from its vault by the app's id.
 		const app = this.#slackRoutines.get(call.id);
-		const secret = app === undefined ? null : (this.#options.slackSigningSecret?.(app) ?? null);
-		return this.#send<WebhookOutcome>("schedules.webhook", { ...call, ...(secret ? { secret } : {}) });
+		return this.#send<WebhookOutcome>("schedules.webhook", { ...call, ...(app === undefined ? {} : { slackApp: app }) });
 	}
 
 	/**

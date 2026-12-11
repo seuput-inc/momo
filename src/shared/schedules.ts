@@ -211,7 +211,7 @@ export type ScheduleEvent =
 	| { source: "calendar"; url: string; leadMinutes: number }
 	/**
 	 * A bot's connectors (`shared/bot-connectors.ts`), each a routine that wakes the bot's home chat. `account` names
-	 * what main keeps for it (`connector-accounts.ts`: a Slack app, a Google account; Linear: a tracker account), `from`
+	 * what the core keeps for it (`routines/accounts/bot_connectors.rs`: a Slack app, a Google account; Linear: a tracker account), `from`
 	 * who may ask (`*` anyone).
 	 * - `slack`: a mention in a channel or a direct message, through Socket Mode or `POST /hooks/<id>` signed by the app.
 	 * - `linear`: a comment or a new issue saying `bot:<handle>`.

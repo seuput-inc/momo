@@ -511,17 +511,18 @@ enum Op {
     },
 }
 
-async fn run(op: Op, ctx: &Ctx) -> Result<Reply, Fault> {
+async fn run(op: Op, ctx: &Ctx) -> Result<Value, Fault> {
+    fn json<T: serde::Serialize>(value: &T) -> Result<Value, Fault> {
+        serde_json::to_value(value).map_err(|e| Fault::new("internal", e.to_string()))
+    }
     match op {
-        Op::LinearVerify { authorization } => {
-            Reply::json(&linear::verify(ctx, &authorization).await?)
-        }
+        Op::LinearVerify { authorization } => json(&linear::verify(ctx, &authorization).await?),
         Op::JiraVerify {
             site_url,
             authorization,
             server,
             email,
-        } => Reply::json(&jira::verify(ctx, &site_url, &authorization, server, email).await?),
+        } => json(&jira::verify(ctx, &site_url, &authorization, server, email).await?),
         Op::List {
             provider,
             accounts,
@@ -534,7 +535,7 @@ async fn run(op: Op, ctx: &Ctx) -> Result<Reply, Fault> {
                 .map(str::trim)
                 .filter(|text| !text.is_empty());
             let limit = limit.clamp(1, 100);
-            Reply::json(&match provider {
+            json(&match provider {
                 Provider::Linear => linear::list(ctx, &accounts, &preset, search, limit).await?,
                 Provider::Jira => jira::list(ctx, &accounts, &preset, search, limit).await?,
             })
@@ -543,7 +544,7 @@ async fn run(op: Op, ctx: &Ctx) -> Result<Reply, Fault> {
             provider,
             account,
             id,
-        } => Reply::json(&match provider {
+        } => json(&match provider {
             Provider::Linear => linear::detail(ctx, &account, &id).await?,
             Provider::Jira => jira::detail(ctx, &account, &id).await?,
         }),
@@ -551,7 +552,7 @@ async fn run(op: Op, ctx: &Ctx) -> Result<Reply, Fault> {
             provider,
             account,
             id,
-        } => Reply::json(&match provider {
+        } => json(&match provider {
             Provider::Linear => linear::states(ctx, &account, &id).await?,
             Provider::Jira => jira::states(ctx, &account, &id).await?,
         }),
@@ -565,7 +566,7 @@ async fn run(op: Op, ctx: &Ctx) -> Result<Reply, Fault> {
                 Provider::Linear => linear::set_state(ctx, &account, &id, &state_id).await?,
                 Provider::Jira => jira::set_state(ctx, &account, &id, &state_id).await?,
             }
-            Reply::json(&Done { ok: true })
+            json(&Done { ok: true })
         }
         Op::Comment {
             provider,
@@ -577,7 +578,7 @@ async fn run(op: Op, ctx: &Ctx) -> Result<Reply, Fault> {
                 Provider::Linear => linear::comment(ctx, &account, &id, &body).await?,
                 Provider::Jira => jira::comment(ctx, &account, &id, &body).await?,
             }
-            Reply::json(&Done { ok: true })
+            json(&Done { ok: true })
         }
     }
 }
@@ -598,15 +599,21 @@ pub async fn linear_asks(account: &Account, keyword: &str, since: &str) -> Resul
     linear::asks(&ctx, account, keyword, since).await
 }
 
+/// One `{op, proxyPref, …}` request with its accounts' headers, answered as `trackers.request` answers it: the core's
+/// tracker accounts (`routines/accounts/trackers.rs` in `momo-agentctl`) call it with the secret they read for it.
+pub async fn request(params: &Value) -> Result<Value, Fault> {
+    let op = Op::deserialize(params).map_err(Fault::invalid_params)?;
+    let ctx = Ctx {
+        proxy: proxy(params.get("proxyPref").unwrap_or(&Value::Null)).await,
+    };
+    run(op, &ctx).await
+}
+
 pub fn register(registry: &mut Registry) {
     handle!(registry, "trackers.request", |call| async move {
         let params: Value = call.params()?;
-        let op = Op::deserialize(&params).map_err(Fault::invalid_params)?;
-        let ctx = Ctx {
-            proxy: proxy(params.get("proxyPref").unwrap_or(&Value::Null)).await,
-        };
         tokio::select! {
-            outcome = run(op, &ctx) => outcome,
+            outcome = request(&params) => Reply::json(&outcome?),
             () = call.scope.on_cancel() => Err(Fault::cancelled()),
         }
     });
