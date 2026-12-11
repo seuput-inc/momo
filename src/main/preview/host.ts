@@ -1,18 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import {
-	app,
-	BrowserWindow,
-	dialog,
-	ipcMain,
-	type NativeImage,
-	type Session,
-	session,
-	type WebContents,
-	WebContentsView,
-} from "electron";
+import { app, BrowserWindow, dialog, type Session, session, type WebContents, WebContentsView } from "electron";
 import { z } from "zod";
 import {
 	clampPreviewZoom,
@@ -29,20 +18,15 @@ import {
 	type PreviewPageState,
 	type PreviewRequest,
 	type PreviewState,
-	type PreviewStreamPoll,
 	type PreviewVisualView,
 	previewUrl,
 	VISUAL_SCHEME,
 } from "../../shared/preview";
 import { type PreviewProfileRef, previewProfilePartition } from "../../shared/preview-profiles";
 import { tunnelledLoopback } from "../remote/port-tunnels";
-import { encodeImage, fitImage } from "../shell-host/image";
+import { fitImage } from "../shell-host/image";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { IpcCaller } from "../web/ipc-registry";
-import { DIALOG_CHANNEL, dialogChannel } from "../web/preview-dialog";
-import { InputMapper, InputSequence, previewStreamBatchSchema } from "../web/preview-input";
-import { streamProfile } from "../web/preview-pacer";
-import { type OsrPage, PageStream, type PaintImage, POLL_MAX_WAIT_MS } from "../web/preview-stream";
 import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
 import { type PlacedSurface, previewLayout } from "./layout";
 import { pageProtection, previewMemorySaver, wakeForCommand } from "./memory-saver";
@@ -82,8 +66,6 @@ const PREVIEW_CHECK_IMAGE_MAX = 1280;
 /** The Preview check looks for its page this often, and gives `capturePage` at least this long. */
 const CAPTURE_POLL_MS = 50;
 const CAPTURE_MIN_MS = 500;
-/** A viewer's poll for a page that does not exist yet (the panel asks before its first layout) is answered after this. */
-const NO_PAGE_RETRY_MS = 500;
 /** The most selected text, and the largest PDF, a viewer is sent. */
 const SELECTION_MAX_CHARS = 100_000;
 const PDF_MAX_BYTES = 5 * 1024 * 1024;
@@ -115,16 +97,6 @@ function pageCdp(contents: WebContents, method: string, params: unknown): Promis
 	const own = (contents as WebContents & { cdp?: (method: string, params?: unknown) => Promise<unknown> }).cdp;
 	return own ? own.call(contents, method, params) : Promise.reject(new Error("No DevTools access to this page"));
 }
-
-const pollRequestSchema = z.object({
-	ack: z.number().int().nonnegative().nullable(),
-	wait: z.number().int().min(0).max(POLL_MAX_WAIT_MS).optional(),
-});
-const dialogAnswerSchema = z.object({
-	id: z.number().int().positive(),
-	accept: z.boolean(),
-	text: z.string().max(2000).nullish(),
-});
 
 /** A timer the tests' fake clock drives (`node:timers/promises` is not faked). */
 function pause(ms: number): Promise<void> {
@@ -193,14 +165,8 @@ interface PreviewPage {
 	visual: { id: string; version: number; view: PreviewVisualView } | null;
 	/** When the user last released a mouse button or key on this page (epoch ms; the C143 gesture). */
 	lastInput: number;
-	/** A web viewer's frames, acknowledgements and dialogs; null for a view. */
-	stream: PageStream | null;
-	/** A web viewer's gesture state (a drag in progress). */
-	mapper: InputMapper;
-	/** The order a viewer's events and committed text reach the page in. */
-	input: InputSequence;
-	/** A web viewer's window DIPs per frame CSS px (`placeStreamed`): a wheel delta in frame px is scaled by it. */
-	streamScale: number;
+	/** Main's say over a web viewer's stream of this page, which the shell runs; null for a view. */
+	stream: StreamControl | null;
 	/** Ends the page's retry of a dev server that refused it (a person's own navigation replaces it). */
 	stopRetry: () => void;
 	/** The find shown on the page: the query and the match index main last asked for. */
@@ -274,42 +240,69 @@ interface PreviewOwner {
 	tunnel: (tabId?: string) => RelaySocket | null;
 }
 
-/** A paint as the stream sees it: its size now, its JPEG when a frame goes out (the shell holds the pixels). */
-function paintImage(image: NativeImage): PaintImage {
-	return {
-		isEmpty: () => image.isEmpty(),
-		getSize: () => image.getSize(),
-		async jpeg({ quality, width }) {
-			const size = image.getSize();
-			const target = width !== undefined && width < size.width ? width : size.width;
-			const data = await encodeImage(image, { format: "jpeg", quality, width: target });
-			return { data, width: target, height: Math.max(1, Math.round((size.height * target) / size.width)) };
-		},
-	};
+/** What a viewer's screen gets: frame rate and the pixel ratio its frames are drawn at, at most. */
+interface StreamProfile {
+	maxFps: number;
+	dpr: number;
+}
+/** CSS width below which a viewer is a phone (the page's own `PHONE_QUERY` width). */
+const PHONE_MAX_CSS_WIDTH = 600;
+/**
+ * The profile for a viewer's surface `cssWidth` wide on a screen with `deviceRatio` pixels per CSS pixel: a phone gets
+ * at most 12 fps and 2× pixels (a 3× phone is encoded at 2×: 194 KB a frame against 312 KB); a tablet's frame, with
+ * more pixels, 1.5×.
+ */
+function streamProfile(cssWidth: number, deviceRatio: number): StreamProfile {
+	const cap = cssWidth < PHONE_MAX_CSS_WIDTH ? 2 : 1.5;
+	const ratio = Number.isFinite(deviceRatio) && deviceRatio > 0 ? deviceRatio : 1;
+	return { maxFps: 12, dpr: Math.min(ratio, cap) };
 }
 
-/** An offscreen page as the stream sees it: its paints, its frame rate, and whether it paints at all. */
-function osrPage(contents: WebContents): OsrPage {
+/**
+ * Where a viewer's frame sits in its surface (CSS px), the widest a frame is sent, its frame rate, and the offscreen
+ * window's size in DIPs with its DIPs per frame CSS px (a wheel delta in frame px is scaled by it).
+ */
+interface StreamGeometry {
+	rect: PreviewBounds;
+	pixelWidth: number;
+	maxFps: number;
+	surface: { width: number; height: number; scale: number };
+}
+
+/**
+ * Main's say over a web viewer's page stream (B3-48, #436). The shell runs the stream itself
+ * (`tauri-shell/src/preview/stream.rs`: the pacing, the JPEG frames, the viewer's gestures and the page's dialogs);
+ * main's tab table only tells it, on the page's own queue, where the frame sits, whether it is seen and when the viewer
+ * needs a fresh frame. The core asks the shell for the viewer's polls, input and dialog answers once `pageTarget`
+ * named the page.
+ */
+interface StreamControl {
+	configure(geometry: StreamGeometry): void;
+	setVisible(visible: boolean): void;
+	/** The viewer needs a frame now (a navigation, a tab switch, a resize): repaint, skip the interval. */
+	refresh(): void;
+	/** Answer the viewer's waiting poll empty now (it moved to another page and must poll that one). */
+	release(): void;
+}
+
+/** Opens the shell's stream of the offscreen page `contents` for viewer `viewer`'s tab `tab`; it ends with the page. */
+function streamControl(contents: WebContents, tab: string, viewer: number, geometry: StreamGeometry): StreamControl {
+	const op = (contents as WebContents & { op?: (op: string, args?: Record<string, unknown>) => void }).op;
+	if (!op) throw new Error("No shell stream for this page");
+	const send = (name: string, args: Record<string, unknown> = {}) => {
+		if (!contents.isDestroyed()) op.call(contents, name, args);
+	};
+	send("streamOpen", { tab, viewer, ...geometry });
+	let visible = true;
 	return {
-		onPaint(listener) {
-			const handler = (_event: unknown, _dirty: unknown, image: NativeImage) => listener(paintImage(image));
-			contents.on("paint", handler);
-			return () => {
-				if (!contents.isDestroyed()) contents.off("paint", handler);
-			};
+		configure: next => send("streamConfigure", { ...next }),
+		setVisible: next => {
+			if (next === visible) return;
+			visible = next;
+			send("streamVisible", { visible: next });
 		},
-		setFrameRate(fps) {
-			if (!contents.isDestroyed()) contents.setFrameRate(fps);
-		},
-		invalidate() {
-			if (!contents.isDestroyed()) contents.invalidate();
-		},
-		setPainting(painting) {
-			if (contents.isDestroyed()) return;
-			if (painting) contents.startPainting();
-			else contents.stopPainting();
-		},
-		isDestroyed: () => contents.isDestroyed(),
+		refresh: () => send("streamRefresh"),
+		release: () => send("streamRelease"),
 	};
 }
 
@@ -334,8 +327,11 @@ interface PreviewHost {
 	pageOpens: number[];
 	/** The panel's last surface box, kept to re-fit the page when the viewport frame or the tab changes. */
 	layout: { bounds: PreviewBounds; visible: boolean; dpr: number } | null;
-	/** Frame numbers of a web viewer's streams share one counter, so an acknowledgement never names another page's frame. */
-	nextSeq: (() => number) | null;
+	/**
+	 * A web viewer's sender id: its pages' streams share one frame counter in the shell, so an acknowledgement never
+	 * names another page's frame; null for an app window.
+	 */
+	streamViewer: number | null;
 	/** The owner's `closed`, `resize`, and the app renderer's `did-start-navigation` handlers, taken off at dispose. */
 	onClosed: () => void;
 	onResized: () => void;
@@ -357,7 +353,6 @@ function windowState(host: PreviewHost): PreviewState {
 	};
 }
 
-/** What a web viewer's preview needs from the app (ipc.ts hands it over; a test or a build without Mobile web has none). */
 /** Pages whose new documents count their `AudioContext`s (Memory Saver's Web Audio protection). */
 const webAudioWatched = new WeakSet<Electron.WebContents>();
 /** Runs in the page's own world at each document's start: counts the contexts it makes, running or not. */
@@ -382,6 +377,7 @@ const WEB_AUDIO_WRAPPER = `(() => {
 /** True when a context plays, false when none does, anything else when the wrapper was not there for this document. */
 const WEB_AUDIO_PROBE = "typeof globalThis.__momoWebAudio === 'function' ? globalThis.__momoWebAudio() : null";
 
+/** What a web viewer's preview needs from the app (ipc.ts hands it over; a test or a build without Mobile web has none). */
 interface PreviewWebSupport {
 	/** Whether `win`'s active tab (or `tabId`) runs on a paired host: its loopback addresses stay blocked. */
 	isRemote(win: ClientWindow, tabId?: string): boolean;
@@ -398,10 +394,11 @@ export type PreviewRelayTunnel = (win: ClientWindow, tabId?: string) => RelaySoc
 /** The widest or tallest an offscreen page's window is made, in DIPs. */
 const MAX_STREAM_DIP = 4096;
 /** Frames of the viewer's page are never asked for before this size exists. */
-const DEFAULT_STREAM_GEOMETRY = {
+const DEFAULT_STREAM_GEOMETRY: StreamGeometry = {
 	rect: { x: 0, y: 0, width: 390, height: 844 },
 	pixelWidth: 780,
-	profile: streamProfile(390, 2),
+	maxFps: streamProfile(390, 2).maxFps,
+	surface: { width: 390, height: 844, scale: 1 },
 };
 
 /**
@@ -411,8 +408,8 @@ const DEFAULT_STREAM_GEOMETRY = {
  * `isRemote(senderId, tabId?)`: the window's active tab (or `tabId`) runs on a paired host.
  *
  * A paired phone's preview (`web`) is the same host with the same rules, its pages offscreen windows instead of
- * views, in sessions of their own (`preview-web-<n>`, `preview-visual-web-<n>`); their pages' JS dialogs wait for the
- * viewer (preview-dialog.ts).
+ * views, in sessions of their own (`preview-web-<n>`, `preview-visual-web-<n>`); the shell streams those pages and
+ * their JS dialogs wait for the viewer there (`tauri-shell/src/preview/stream.rs`).
  * Agent browsing on a paired host's tab runs over `tunnel` (the relay is on the host's loopback); without one it is refused.
  * Returns what the agent's `gui_visualize` reads and waits on.
  */
@@ -433,17 +430,15 @@ export interface PreviewPageTarget {
 export interface PreviewHostHandlers {
 	command(caller: IpcCaller, request: PreviewHostRequest, views?: VisualShown[]): Promise<PreviewState>;
 	/**
-	 * The page a PDF or a selection is of (B3-45, #431): the caller's shown page (woken if Memory Saver freed it) or
-	 * its paired viewer's streamed page, with main's checks. The core then asks the shell for the page's work
-	 * (`previewPage.*`, `tauri-shell/src/preview/page_asks.rs`).
+	 * The page a PDF, a selection or a viewer's stream is of (B3-45 #431, B3-48 #436): the caller's shown page (woken if
+	 * Memory Saver freed it) or its paired viewer's streamed page, with main's checks. The core then asks the shell for
+	 * the page's work (`previewPage.*`, `tauri-shell/src/preview/page_asks.rs`; `previewStream.*`,
+	 * `tauri-shell/src/preview/stream.rs`). `stream` answers null while a viewer's panel has not made its page yet.
 	 */
-	pageTarget(caller: IpcCaller, purpose: unknown): PreviewPageTarget;
+	pageTarget(caller: IpcCaller, purpose: unknown): PreviewPageTarget | null;
 	/** The standalone stream fixture's own `preview:save-pdf` (no core or shell there); the app uses `pageTarget`. */
 	savePdf(caller: IpcCaller): Promise<string | null>;
 	page(caller: IpcCaller, raw: unknown): Promise<unknown>;
-	streamPoll(caller: IpcCaller, raw: unknown): Promise<PreviewStreamPoll>;
-	streamInput(caller: IpcCaller, raw: unknown): void;
-	streamDialog(caller: IpcCaller, raw: unknown): void;
 	/** The standalone stream fixture's `preview:stream-copy` and `preview:stream-pdf`; the app uses `pageTarget`. */
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
@@ -466,8 +461,6 @@ export function registerPreviewHost(
 	const hosts = new Map<number, PreviewHost>();
 	/** One pair of sessions per window; Electron keeps a session for a name until the app quits, so hosts reuse it. */
 	const windowSessions = new WeakMap<object, PreviewSessions>();
-	/** The streams whose page may ask a dialog question (by the page's `webContents.id`). */
-	const dialogStreams = new Map<number, PageStream>();
 	const send = (host: PreviewHost) => {
 		if (!host.sender.isDestroyed()) host.sender.send(PREVIEW_STATE, windowState(host));
 	};
@@ -509,7 +502,6 @@ export function registerPreviewHost(
 		}
 		const profile = streamProfile(bounds.width, layout.dpr);
 		const scale = profile.dpr / Math.max(0.5, viewers?.hostScale() ?? 1);
-		page.streamScale = scale;
 		const width = Math.max(1, Math.min(MAX_STREAM_DIP, Math.round(bounds.width * scale)));
 		const height = Math.max(1, Math.min(MAX_STREAM_DIP, Math.round(bounds.height * scale)));
 		const [currentWidth, currentHeight] = osr.getContentSize();
@@ -523,7 +515,8 @@ export function registerPreviewHost(
 				height: bounds.height,
 			},
 			pixelWidth: Math.round(bounds.width * profile.dpr),
-			profile,
+			maxFps: profile.maxFps,
+			surface: { width, height, scale },
 		});
 		stream.setVisible(surface.visible);
 	};
@@ -674,8 +667,8 @@ export function registerPreviewHost(
 	/** Ends the page's docked DevTools, its view or offscreen window and its stream; a freed page has none left. */
 	const releasePage = (host: PreviewHost, page: PreviewPage) => {
 		closeDevtools(host, page);
+		// A viewer's stream ends with its page in the shell.
 		if (page.freed) return;
-		page.stream?.dispose();
 		if (page.view && host.win && !host.win.isDestroyed()) host.win.contentView.removeChildView(page.view);
 		if (page.osr) {
 			if (!page.osr.isDestroyed()) page.osr.destroy();
@@ -808,7 +801,7 @@ export function registerPreviewHost(
 			host.sessions,
 			freed.state.session,
 			() => host,
-			host.nextSeq,
+			host.streamViewer,
 			freed.id,
 			freed.profile,
 		);
@@ -832,14 +825,14 @@ export function registerPreviewHost(
 	/**
 	 * A sandboxed page in one of the owner's preview sessions; its handlers find their host through `owner`. With
 	 * a `win` it is a view in that window; without one (a web viewer) an offscreen window whose paints stream to
-	 * the viewer, its frames numbered by `nextSeq`. Both carry the same rules below.
+	 * the viewer (the shell's stream, `streamViewer` numbering its frames). Both carry the same rules below.
 	 */
 	const createPage = (
 		win: BrowserWindow | null,
 		sessions: PreviewSessions,
 		kind: PreviewPageState["session"],
 		owner: () => PreviewHost,
-		nextSeq: (() => number) | null,
+		streamViewer: number | null,
 		id: string = randomUUID(),
 		profile: PreviewProfileRef | null = null,
 	): PreviewPage => {
@@ -874,9 +867,7 @@ export function registerPreviewHost(
 			win.contentView.addChildView(view);
 		}
 		const stream =
-			osr && nextSeq
-				? new PageStream({ page: osrPage(contents), tab: id, geometry: DEFAULT_STREAM_GEOMETRY, nextSeq })
-				: null;
+			osr && streamViewer !== null ? streamControl(contents, id, streamViewer, DEFAULT_STREAM_GEOMETRY) : null;
 		const page: PreviewPage = {
 			id,
 			view,
@@ -887,9 +878,6 @@ export function registerPreviewHost(
 			visual: null,
 			lastInput: 0,
 			stream,
-			mapper: new InputMapper(),
-			input: new InputSequence(),
-			streamScale: 1,
 			stopRetry: () => {},
 			find: null,
 			watchHover: () => {},
@@ -901,11 +889,17 @@ export function registerPreviewHost(
 			profile,
 		};
 		if (stream) {
-			// The page's dialogs wait for the viewer (preview-dialog.ts); leaving a page is never a question.
-			const contentsId = contents.id;
-			dialogStreams.set(contentsId, stream);
-			contents.once("destroyed", () => dialogStreams.delete(contentsId));
+			// The page's dialogs wait for the viewer (the shell's stream); leaving a page is never a question.
 			contents.on("will-prevent-unload", event => event.preventDefault());
+			// The viewer pinched: the zoom is the tab's. The shell names the page's event, which Electron's typing leaves out.
+			const pinched: NodeJS.EventEmitter = contents;
+			pinched.on("preview-stream-pinch", (_event: unknown, scale: unknown) => {
+				if (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0 || contents.isDestroyed()) return;
+				const host = owner();
+				page.state = { ...page.state, zoom: clampPreviewZoom(page.state.zoom * scale) };
+				place(host);
+				publish(host, page);
+			});
 		}
 		const update = (patch?: Partial<PreviewPageState>) => publish(owner(), page, patch);
 		const pageUpdated = () => {
@@ -1138,7 +1132,7 @@ export function registerPreviewHost(
 		show: boolean,
 		profile: PreviewProfileRef | null = null,
 	): PreviewPage {
-		const page = createPage(host.win, host.sessions, kind, () => host, host.nextSeq, undefined, profile);
+		const page = createPage(host.win, host.sessions, kind, () => host, host.streamViewer, undefined, profile);
 		host.pages.push(page);
 		if (show) select(host, page);
 		else {
@@ -1170,7 +1164,7 @@ export function registerPreviewHost(
 	}
 	/** Put a new page of session `kind` in `old`'s place (shown if `old` was), and close `old`. */
 	function replacePage(host: PreviewHost, old: PreviewPage, kind: PreviewPageState["session"]): PreviewPage {
-		const page = createPage(host.win, host.sessions, kind, () => host, host.nextSeq);
+		const page = createPage(host.win, host.sessions, kind, () => host, host.streamViewer);
 		host.pages.splice(host.pages.indexOf(old), 1, page);
 		closePage(host, old);
 		if (host.active === old) select(host, page);
@@ -1332,9 +1326,8 @@ export function registerPreviewHost(
 		}
 		if (!host) {
 			const sessions = sessionsOf(owner);
-			let frames = 0;
-			const nextSeq = owner.viewer ? () => ++frames : null;
-			const first = createPage(owner.win, sessions, "web", () => created, nextSeq);
+			const streamViewer = owner.viewer ? sender.id : null;
+			const first = createPage(owner.win, sessions, "web", () => created, streamViewer);
 			const created: PreviewHost = {
 				win: owner.win,
 				renderer: owner.renderer,
@@ -1349,7 +1342,7 @@ export function registerPreviewHost(
 				redial: null,
 				pageOpens: [],
 				layout: null,
-				nextSeq,
+				streamViewer,
 				onClosed: () => disposeHost(created),
 				// Re-apply layout when settled window dimensions arrive so the native view is never clipped by a stale size.
 				onResized: () => {
@@ -1639,52 +1632,7 @@ export function registerPreviewHost(
 				: undefined;
 		const page = host?.active;
 		if (!host || !page?.stream || !page.osr) throw new Error("No streamed preview page");
-		return { host, page, stream: page.stream, osr: page.osr };
-	};
-	const streamPoll = async (caller: IpcCaller, raw: unknown): Promise<PreviewStreamPoll> => {
-		const request = pollRequestSchema.parse(raw);
-		let found: ReturnType<typeof streamOf>;
-		try {
-			found = streamOf(caller);
-		} catch (error) {
-			// The panel polls before its first layout made the page: say nothing happened, a moment from now.
-			if (!caller.browserWindow && caller.win && isWebWindow(caller.win.webContents.id)) {
-				await sleep(NO_PAGE_RETRY_MS);
-				return { frame: null, dialogs: [] };
-			}
-			throw error;
-		}
-		return found.stream.poll({ ack: request.ack, ...(request.wait === undefined ? {} : { wait: request.wait }) });
-	};
-	const streamInput = (caller: IpcCaller, raw: unknown): void => {
-		const batch = previewStreamBatchSchema.safeParse(raw);
-		if (!batch.success) return;
-		let found: ReturnType<typeof streamOf>;
-		try {
-			found = streamOf(caller);
-		} catch {
-			return;
-		}
-		const { host, page, osr } = found;
-		if (page.state.crashed || osr.isDestroyed()) return;
-		const [width, height] = osr.getContentSize();
-		for (const input of batch.data) {
-			page.input.push(page.mapper.map(input, { width, height, scale: page.streamScale }), {
-				event: event => page.contents.sendInputEvent(event),
-				text: text => page.contents.insertText(text),
-				roundTrip: () => runOnPage(page, "0"),
-				pinch: scale => {
-					if (page.contents.isDestroyed()) return;
-					page.state = { ...page.state, zoom: clampPreviewZoom(page.state.zoom * scale) };
-					place(host);
-					publish(host, page);
-				},
-			});
-		}
-	};
-	const streamDialog = (caller: IpcCaller, raw: unknown): void => {
-		const { id, accept, text } = dialogAnswerSchema.parse(raw);
-		streamOf(caller).stream.answerDialog(id, { accept, text: text ?? null });
+		return { host, page };
 	};
 	const streamCopy = async (caller: IpcCaller): Promise<string> => {
 		const { page } = streamOf(caller);
@@ -1703,7 +1651,18 @@ export function registerPreviewHost(
 		if (pdf.length > PDF_MAX_BYTES) throw new Error("The page's PDF is too large to send over this link");
 		return { name: `${pdfName(page.contents.getTitle())}.pdf`, base64: pdf.toString("base64") };
 	};
-	const pageTarget = (caller: IpcCaller, purpose: unknown): PreviewPageTarget => {
+	const pageTarget = (caller: IpcCaller, purpose: unknown): PreviewPageTarget | null => {
+		if (purpose === "stream") {
+			// The paired viewer's shown page, whose stream the shell runs: its polls, input and dialog answers (B3-48).
+			try {
+				const { page } = streamOf(caller);
+				return { page: page.contents.id, title: "" };
+			} catch (error) {
+				// The panel polls before its first layout made the page: nothing to name yet, ask again a moment later.
+				if (!caller.browserWindow && caller.win && isWebWindow(caller.win.webContents.id)) return null;
+				throw error;
+			}
+		}
 		const page =
 			purpose === "savePdf"
 				? pageToSave(caller).page
@@ -1720,19 +1679,10 @@ export function registerPreviewHost(
 		pageTarget,
 		savePdf,
 		page,
-		streamPoll,
-		streamInput,
-		streamDialog,
 		streamCopy,
 		streamPdf,
 		closeProfileTabs,
 	});
-	if (viewers) {
-		// A viewer's page opens `alert`, `confirm` and `prompt` in the Preview browser, which blocks the page; its
-		// shell owner asks here (preview-dialog.ts) and answers the dialog with the viewer's answer. A sender that
-		// is no streamed page gets a dismissal.
-		ipcMain.on(DIALOG_CHANNEL, dialogChannel(dialogStreams));
-	}
 
 	/** The first page showing `visualId` (a window's shown page first), or null. */
 	const findVisual = (visualId: string) => {

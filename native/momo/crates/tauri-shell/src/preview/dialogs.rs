@@ -1,4 +1,5 @@
-//! Actual CDP dialogs use Node's existing streamed-page question/answer channel.
+//! A page's own `alert`, `confirm` and `prompt` (CDP `Page.javascriptDialogOpening`) are asked of the viewer that
+//! streams the page (`stream.rs`, Stage 2 B3-48 #436); a page no viewer streams has its dialog dismissed unseen.
 //! Replies bypass the mutation/input FIFO; close, replacement and page shutdown withdraw the pending question.
 
 use serde_json::{Value, json};
@@ -9,13 +10,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-use crate::native_sink;
-
-/// The channel Node's `ipcMain.on` handler for a streamed page answers (`DIALOG_CHANNEL` in `web/preview-dialog.ts`).
-pub(super) const CHANNEL: &str = "preview-web:dialog";
-/// Longest text Node accepts for a message or a default, in UTF-16 code units (`MESSAGE_MAX` in `preview-dialog.ts`).
+/// Longest text a viewer is shown for a message or a default, in UTF-16 code units.
 const TEXT_MAX_UNITS: usize = 2000;
-/// Node dismisses an unanswered dialog after 60 s; a Node that answers nothing at all must not leave the page blocked.
+/// The stream dismisses an unanswered dialog after 60 s; a stream that answers nothing at all must not leave the page
+/// blocked.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(75);
 
 pub(super) type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -105,7 +103,7 @@ impl Verdict {
 }
 
 impl Opening {
-    /// The request Node's `dialogRequestSchema` takes; `None` for `beforeunload`, which is never a question: leaving
+    /// The question the viewer's stream takes (`stream.rs` `ask_dialog`); `None` for `beforeunload`, which is never a question: leaving
     /// a page is not something a viewer is asked about (the streamed page's `will-prevent-unload` lets it go).
     fn question(&self) -> Option<Value> {
         let kind = match self.kind {
@@ -119,9 +117,9 @@ impl Opening {
         Some(json!({"kind":kind,"message":clip(&self.message),"initial":initial}))
     }
 
-    /// Node's `{value}` as the page's function sees it: `null` for an alert, a boolean for a confirm, a string or
-    /// `null` for a prompt. `None` is no answer at all (Node failed, did not answer, or the viewer left): the dialog
-    /// is dismissed, as Node dismisses one nobody answers.
+    /// The stream's value as the page's function sees it: `null` for an alert, a boolean for a confirm, a string or
+    /// `null` for a prompt. `None` is no answer at all (no viewer streams the page, or nothing answered): the
+    /// dialog is dismissed.
     fn verdict(&self, answer: Option<&Value>) -> Verdict {
         match self.kind {
             Kind::Alert | Kind::BeforeUnload => Verdict {
@@ -146,9 +144,9 @@ impl Opening {
     }
 }
 
-/// The two peers a dialog talks to; the live ones are Node's host wire and the Preview browser's transport.
+/// The two peers a dialog talks to; the live ones are the viewer's stream and the Preview browser's transport.
 pub(super) trait Backend: Send + Sync + 'static {
-    /// Asks Node the question about page `wc`. The receiver yields Node's `value`, or `None` when the request failed;
+    /// Asks the viewer the question about page `wc`. The receiver yields the stream's `value`, or `None` unasked;
     /// it is closed without a value when `cancel` withdraws the request.
     fn ask(
         &self,
@@ -156,7 +154,7 @@ pub(super) trait Backend: Send + Sync + 'static {
         frame_url: &str,
         question: Value,
     ) -> (u64, oneshot::Receiver<Option<Value>>);
-    /// Stops waiting for request `id` and tells Node (its handler's abort signal fires).
+    /// Stops waiting for request `id`: the stream dismisses it and never shows it.
     fn cancel(&self, id: u64);
     /// `Page.handleJavaScriptDialog` on the session that reported the dialog.
     fn handle(
@@ -179,36 +177,26 @@ impl Backend for Live {
     fn ask(
         &self,
         wc: u64,
-        frame_url: &str,
+        _frame_url: &str,
         question: Value,
     ) -> (u64, oneshot::Receiver<Option<Value>>) {
-        let (send, receive) = oneshot::channel();
-        let desktop_panel = self
+        if let Some(asked) = self
             .0
             .upgrade()
-            .and_then(|pages| pages.entry(wc).ok())
-            .is_some_and(|entry| {
-                entry.panel.is_some()
-                    && entry
-                        .document
-                        .lock()
-                        .expect("Preview document")
-                        .layout
-                        .is_some()
-            });
-        let id = native_sink::request(
-            "ipc.sendSync",
-            json!({"wcId":wc,"desktopPanel":desktop_panel,"frameUrl":frame_url,"channel":CHANNEL,"args":[question]}),
-            None,
-            move |answer| {
-                let _ = send.send(answer.ok().map(|answer| answer["value"].clone()));
-            },
-        );
-        (id, receive)
+            .and_then(|pages| pages.streams.ask_dialog(wc, &question))
+        {
+            return asked;
+        }
+        // No viewer streams this page (a desktop panel's, or a viewer's page that ended): dismissed unseen.
+        let (send, receive) = oneshot::channel();
+        let _ = send.send(None);
+        (0, receive)
     }
 
     fn cancel(&self, id: u64) {
-        native_sink::cancel_request(id);
+        if let Some(pages) = self.0.upgrade() {
+            pages.streams.withdraw(id);
+        }
     }
 
     fn handle(
@@ -273,7 +261,7 @@ impl Dialogs {
 
     /// Registers the dialog `session` reported for page `wc` and returns the task that waits for its answer; the
     /// caller spawns it off the Preview queue. A dialog still registered for `wc` is gone from Chromium's view (it
-    /// shows one at a time): its request is withdrawn, so Node drops its viewer sheet, and it is never answered.
+    /// shows one at a time): its request is withdrawn, so the viewer is never shown it, and it is never answered.
     pub(super) fn opened(&self, wc: u64, session: &str, opening: &Opening) -> Task {
         let backend = self
             .backend
@@ -485,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn the_question_is_the_request_nodes_schema_takes() {
+    fn the_question_is_the_request_the_stream_takes() {
         assert_eq!(
             opening("alert", "Hi", None).question(),
             Some(json!({"kind":"alert","message":"Hi","initial":null}))
@@ -502,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_cut_to_nodes_limit_in_utf16_units_without_splitting_a_character() {
+    fn text_is_cut_to_the_viewers_limit_in_utf16_units_without_splitting_a_character() {
         let long = format!("{}😀", "a".repeat(TEXT_MAX_UNITS - 1));
         let clipped = clip(&long);
         assert_eq!(clipped, "a".repeat(TEXT_MAX_UNITS - 1));

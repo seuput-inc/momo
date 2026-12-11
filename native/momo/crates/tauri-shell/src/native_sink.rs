@@ -103,7 +103,7 @@ fn request_sink_in(cell: &OnceLock<RequestSink>) -> &RequestSink {
 }
 
 /// A request through the installed `RequestSink`; `callback` runs once with its answer, at once with `gone` before
-/// Node connected (id 0 then). Returns the id `cancel_request` takes.
+/// Node connected (id 0 then). Returns the request's id.
 pub(crate) fn request(
     method: &str,
     params: Value,
@@ -111,11 +111,6 @@ pub(crate) fn request(
     callback: impl FnOnce(Result<Value, WireError>) + Send + 'static,
 ) -> u64 {
     (requests().request)(method, params, bin, Box::new(callback))
-}
-
-/// Stops waiting for request `id` and tells its answerer to cancel it.
-pub(crate) fn cancel_request(id: u64) {
-    (requests().cancel_request)(id);
 }
 
 /// A request answered on this thread within `timeout`, else `Err(timeout)` and cancelled. Never from the host reader
@@ -662,7 +657,6 @@ const ROUTES: Routes = Routes {
         ("wc.navigate", crate::preview::routing::navigate),
         ("wc.windowOpen", crate::preview::routing::window_open),
         ("wc.login", crate::preview::routing::login),
-        ("ipc.sendSync", crate::preview::routing::dialog),
         ("window.notice", native_window_notice),
         ("tray.update", native_tray_update),
     ],
@@ -2166,12 +2160,6 @@ mod node_owned {
             "ipc-main.ts: main's ipcMain.handle registry",
         ),
         (
-            "ipc.sendSync",
-            Request,
-            Partial,
-            "host.ts: offscreen dialogStreams maps wcId to PageStream, whose poll, pending replies, flood window and abort signal belong to the live viewer.",
-        ),
-        (
             "session.restoreWindowCwds",
             Request,
             All,
@@ -2376,9 +2364,9 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 7);
         assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
-        assert_eq!(partial, 7);
+        assert_eq!(partial, 6);
         for (name, kind) in NATIVE {
             let routed = match kind {
                 Request => ROUTES.request(name).is_some(),
