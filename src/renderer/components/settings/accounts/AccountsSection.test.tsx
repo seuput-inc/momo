@@ -15,7 +15,23 @@ import { AccountsSection } from "./AccountsSection";
 
 // omp's providers block owns the `settings-models-accounts` anchor (deep links and its own scroll find it by id).
 vi.mock("../providers/ProvidersSection", () => ({
-	ProvidersSection: () => <section data-providers-stub id="settings-models-accounts" />,
+	ProvidersSection: ({
+		accountList,
+	}: React.ComponentProps<typeof import("../providers/ProvidersSection").ProvidersSection>) => (
+		<section id="settings-models-accounts">
+			{accountList?.actions(async () => {})}
+			{accountList?.render([
+				{
+					providerId: "anthropic",
+					row: (
+						<li key="key" data-test-key>
+							API key 1
+						</li>
+					),
+				},
+			])}
+		</section>
+	),
 }));
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
@@ -210,7 +226,10 @@ describe("AccountsSection", () => {
 		expect(badges("openai")).toEqual(["CLI", "OMP", "API"]);
 		expect(badges("google")).toEqual(["OMP"]);
 		expect(localList).not.toHaveBeenCalled();
-		expect(container?.querySelector("[data-omp-providers-section] [data-providers-stub]")).not.toBeNull();
+		expect(container?.querySelector('[data-settings-group="anthropic"] [data-test-key]')).not.toBeNull();
+		expect(container?.querySelector('[data-settings-group="omp"]')).toBeNull();
+		expect(badges("anthropic")).toEqual(["OMP"]);
+		expect(container?.querySelector("[data-omp-providers-section]")).toBeNull();
 		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
 	});
 

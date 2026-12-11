@@ -753,6 +753,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					accounts: ACCOUNTS ? accountsFor(command.providerId) : [],
 				});
 			case "get_available_models":
+			case "get_login_providers":
+				return respond(command, {
+					providers: FIRST_RUN_PROVIDERS.map(({ id, name }) => ({ id, name, available: true })),
+				});
 			case "get_providers":
 				if (command.type === "get_providers" && command.retryKey) failedKeys.delete(command.retryKey);
 				else if (command.forceRefresh) failedKeys.clear();
