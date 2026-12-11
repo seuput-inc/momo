@@ -1,8 +1,8 @@
 //! Opt-in persistent Preview profiles in the shell (absorb item 77 unit 19, P03·P04). `shell_preview::profiles::Store`
 //! owns the folders and the validation; this module runs each profile's own browser and answers main's
 //! `previewProfile.*` calls on the Preview queue, so a profile is never deleted while one of its pages is being made.
-//! The core asks the same calls on the shell's port (`core_ask`, B3-33 #414: every change but `delete`, which main
-//! still asks because its Preview pages close first), on the same queue.
+//! The core asks the same calls on the shell's port (`core_ask`). For deletion, it has already closed
+//! the logical tabs in every window, including pages that Memory Saver unloaded.
 //!
 //! - A profile's browser is launched on its first page (`profile_browser`), with the extensions added to that profile
 //!   alone; its event stream ending closes only its own pages.
@@ -298,6 +298,7 @@ pub(crate) fn core_asks(method: &str) -> bool {
     matches!(
         method,
         "previewProfile.create"
+            | "previewProfile.delete"
             | "previewProfile.pickExtension"
             | "previewProfile.commitExtension"
             | "previewProfile.discardExtension"
@@ -489,9 +490,10 @@ mod tests {
     }
 
     #[test]
-    fn the_core_asks_every_change_but_delete_and_never_a_list() {
+    fn the_core_asks_each_change_and_never_a_list() {
         for method in [
             "previewProfile.create",
+            "previewProfile.delete",
             "previewProfile.pickExtension",
             "previewProfile.commitExtension",
             "previewProfile.discardExtension",
@@ -500,7 +502,6 @@ mod tests {
             assert!(core_asks(method), "{method}");
         }
         for method in [
-            "previewProfile.delete",
             "previewProfile.list",
             "previewProfile.stageExtension",
             "shell.openPath",

@@ -936,6 +936,11 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         method if crate::preview::profiles::core_asks(method) => {
             (AskThread::Blocking, crate::preview::profiles::core_ask)
         }
+        // A page's launch timing mark: main's clock, its hang watchdog and its log line (`watchdog/startup.rs`).
+        method if crate::native_services::watchdog::startup::asks(method) => (
+            AskThread::Blocking,
+            crate::native_services::watchdog::startup::run,
+        ),
         "diagnostics.facts" => (AskThread::Blocking, |_, _| {
             Ok(crate::native_services::diagnostic_logs::facts())
         }),
@@ -1392,16 +1397,17 @@ mod tests {
             "diagnosticBundle.destination",
             "botConnectors.pickFile",
             "previewProfile.create",
+            "previewProfile.delete",
             "previewProfile.pickExtension",
             "previewProfile.commitExtension",
             "previewProfile.discardExtension",
             "previewProfile.revokeExtension",
+            "runtime.startupMark",
+            "runtime.startupStep",
         ] {
             assert_eq!(thread(method), Some(AskThread::Blocking), "{method}");
         }
         assert_eq!(thread("shell.trashItem"), None);
-        // main's alone: its Preview pages close first.
-        assert_eq!(thread("previewProfile.delete"), None);
         assert_eq!(thread(""), None);
     }
 

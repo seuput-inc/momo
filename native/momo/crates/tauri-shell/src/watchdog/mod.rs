@@ -2,6 +2,7 @@
 mod engine;
 mod marker;
 mod sample;
+pub(crate) mod startup;
 
 use crate::log::epoch_ms;
 use crate::{lifecycle::EXITING, node_host::Call};

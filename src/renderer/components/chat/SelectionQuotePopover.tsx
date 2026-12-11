@@ -5,15 +5,12 @@
  * Loaded lazily by `ChatStream` (zero eager first-screen bytes):
  * - Ignores selections anchored inside non-prose chrome (buttons, message actions,
  *   figure headers, tool/thinking disclosure rows).
- * - Clicking "Add to chat" quotes directly into the active session's composer as a `> `
- *   blockquote in a single click (no intermediate menu when quoting locally), and clears
- *   the selection; if other sessions are open, a compact secondary action opens the
- *   session target menu.
+ * - Quotes into the current composer or a new chat without sending the draft.
  */
 
-import { MessageSquareShare, Quote } from "lucide-react";
+import { MessageSquarePlus, Quote } from "lucide-react";
 import { type RefObject, useState } from "react";
-import { handToComposer } from "../../lib/composer-handoff";
+import { type ComposerTarget, handToComposer } from "../../lib/composer-handoff";
 import { useT } from "../../lib/i18n";
 import { toast } from "../../stores/toast";
 import { ContextMenu, type SelectionAction, SelectionActions, useCopySelectionAction } from "../common";
@@ -96,34 +93,35 @@ export default function SelectionQuotePopover({
 }) {
 	const t = useT();
 	const copy = useCopySelectionAction();
-	const others = useOtherSessionTargets(tabId);
 	const [menuState, setMenuState] = useState<{ text: string; x: number; y: number } | null>(null);
 
-	const quoteAction: SelectionAction = {
-		id: "quote-to-chat",
-		label: t("addToChat.label"),
-		icon: <Quote />,
-		run: (text, button) => {
-			const quote = formatSelectionQuote(text);
-			if (!quote) return;
-			if (!tabId) {
-				setMenuState({ text, x: button.left, y: button.bottom + 4 });
-				return;
-			}
-			window.getSelection()?.removeAllRanges();
-			void handToComposer({ tabId }, { text: quote, mode: "append" }).catch(() =>
-				toast({ variant: "error", message: t("composerTarget.failed") }),
-			);
-		},
+	const quoteTo = async (target: ComposerTarget, text: string) => {
+		const quote = formatSelectionQuote(text);
+		if (!quote) return;
+		window.getSelection()?.removeAllRanges();
+		if (!(await handToComposer(target, { text: quote, mode: "append" }).catch(() => false))) {
+			toast({ variant: "error", message: t("composerTarget.failed") });
+		}
 	};
 
-	const actions: SelectionAction[] = [quoteAction, copy];
-	if (others.length > 0 && tabId) {
+	const actions: SelectionAction[] = [
+		{
+			id: "quote-to-chat",
+			label: t("selectionActions.quote"),
+			icon: <Quote />,
+			run: (text, button) => {
+				if (tabId) void quoteTo({ tabId }, text);
+				else setMenuState({ text, x: button.left, y: button.bottom + 4 });
+			},
+		},
+		copy,
+	];
+	if (tabId) {
 		actions.push({
-			id: "quote-other-session",
-			label: t("addToChat.selection"),
-			icon: <MessageSquareShare />,
-			run: (text, button) => setMenuState({ text, x: button.left, y: button.bottom + 4 }),
+			id: "quote-new-chat",
+			label: t("sidebar.newChat"),
+			icon: <MessageSquarePlus />,
+			run: text => void quoteTo({ newSessionFrom: tabId }, text),
 		});
 	}
 

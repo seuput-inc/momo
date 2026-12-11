@@ -558,6 +558,25 @@ Simple fresh agent tabs in registered desktop windows acquire directly in the po
 - **Profile changes.** The core answers `list`. `create`, `pickExtension`, `addExtension`, `discardExtension` and `revokeExtension` are each one ask on the shell's port. The shell answers them in `tauri-shell/src/preview/profiles.rs` `core_ask`, on the blocking pool (`core_ipc.rs` `port_ask`). Each call waits its turn on the Preview queue like main's `previewProfile.*` calls, now one `ProfileCall` type whether main or the core asks. For `pickExtension {profile, wc}` the shell first shows the folder dialog over the asking page's window (`page_dialogs::extension_folder`, the presenter `system:open-dialog` uses) and then runs `stageExtension`. A cancelled dialog answers null. The other changes answer with the list the shell wrote before it answered (`profiles_list`). Only `delete` goes to main's `preview.hostIpcPort` `profiles`, because its tabs close in main's Preview pages first. `PreviewProfileHost` drops to `list` and `delete`. Without a shell, a change fails with `shell_unavailable`.
 - **Tests.** Core `ipc::preview::tests`: each change's shell ask; create, pick, a refused revoke and a paired caller against a captured shell port; refusals before any open. Base `visuals::store::tests::a_persons_open_is_the_agents_open_and_names_the_visual_to_reveal`. Shell: `preview::profiles::tests::the_core_asks_every_change_but_delete_and_never_a_list` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`. Services: the argument checks and the `delete` forward. Vitest `src/main/preview/host.test.ts`: main answers only a `delete`.
 
+### Stage 2 B3-40 · Preview tab commands, profile deletion and host-port forwarding (#424)
+
+The core checks a profile deletion, asks main to close the profile's logical tabs in every window, then asks the shell for `previewProfile.delete`. The shell closes any remaining DevTools and pages on its Preview queue, stops the profile browser and removes the profile directory. A failed tab close stops the deletion. A concurrent profiled `newTab` cannot slip between cleanup and deletion. The core reads the saved profile list for the reply.
+
+A managed web page's committed URL and title now go straight from the shell to `previewHistory.add` after its load stops. Subframes, same-document moves and failed loads do not add a visit. The core still applies its URL and credential filters.
+
+`preview.ipcPort` has no registration or binding. The one remaining port, `preview.hostIpcPort`, carries the following operations.
+
+| Operation | State main still owns |
+| --- | --- |
+| `command`, `page`, `savePdf` | Each window's logical tab list, active tab, visual and DevTools attachments, including tabs whose native pages Memory Saver released. The host publishes the resulting tab state. |
+| `streamPoll`, `streamInput`, `streamDialog`, `streamCopy`, `streamPdf` | The paired viewer's active offscreen page, frame acknowledgements, input ordering and pending dialogs. |
+| `closeProfileTabs` | Logical tab cleanup before the shell deletes a profile. This includes background and freed tabs. |
+| `hostPort` | The live paired-device tunnel, its link-loss cleanup and the tab's loopback stand-in. |
+
+For `host-port` the core resolves the tab in the caller's window. Main receives the remote device, host tab and validated port to open the live tunnel.
+
+For `openVisual`, `showVisual` and `restoreVisuals` the core checks the calling window's tab and resolves the ordered views with the same catalog operation as `visual.tab`. The host receives those views from the core, waits for the visual session's network policy and rechecks the live window and tab before displaying them. The core checks the host connection before changing the catalog. If the host disconnects or session setup fails after that check, the selected visual can stay in the tab's in-memory list for a later restore. It still captures the selected version and accepts choices from trusted input on that page. The shell's Chromium target registry alone cannot identify a logical tab after Memory Saver has released it.
+
 ### Stage 2 B3-34 · Held prompts in the core and the sidecar boundary that stays (#418)
 
 - **Delivery ledger.** `rpc:command` and `rpc:command-for-tab` settle a `prompt` with a non-empty `deliveryId` in the core (`crates/core/src/ipc/rpc.rs`, `ledger`) before the pool's local lane or main's dispatcher sees it. The first try runs, a repeat waits for it and is answered under its own page id, an accepted answer is kept (the newest 2000, for 24 hours), and a refusal or a fault is forgotten so it can be tried again. The try runs to its end when its caller goes away. Accepted answers are written without their page id to `<userData>/delivery-ledger.json`, which a replacement core reads before its first held prompt. A try whose answer died with the old core therefore gets the recorded answer, and the session the new core reopens gets no second copy. This meets the inventory's condition for this file: the claim, the send and the settlement move together with the receiving transport. Main's dispatcher keeps the id only to tell two cases apart: it drops the id for this computer's tab (a hosted view included, as before) and passes it on to a paired host's tab, whose host keeps its own ledger. `delivery-ledger.ts` stays for the two transports that still end in main: a paired page (`web/ws-router.ts`, keyed by device) and a paired computer (`remote/host-services.ts`). Both remove the id before forwarding, so the core never counts their tries. Differences: the ledger is no longer shared with those two transports (each sender only ever uses one of them, so no dedupe across them was relied on); a first try still in flight when the core is lost is not recorded, as before, when main's try failed with the lost lane and was forgotten.
@@ -587,6 +606,52 @@ The page's `schedules:command` uses the engine already open over the authenticat
 `bots:command`, item changes and protocol 2 reads use the open agent-control service for the profile's item journal. Page provenance supplies the import selection owner and the desktop-only permissions. Paired item queries still use agent-control's negotiated host protocol, including its older-host projection and reply validation. Connector imports open a single-file sheet through `botConnectors.pickFile` on the shell port. Slack and Google use the JSON filter. Linear accepts the text file containing its key. Only the core sees the selected path.
 
 `routines.ipcPort` still connects the startup gates, the bot package sheet and active tab lookup, and the legacy and protocol 2 feed readers. The readers subscribe the exact window or connection on a successful read and forget it on reload or disconnect. `sidebarProjectsCommand` still uses the shared request and reply validators and the local live `SidebarProjects` service, including its session-derived layout, profile ownership and change broadcasts. The persisted project preference alone cannot answer that request.
+
+### Stage 2 B3-37 · Page launch marks without main, and the remaining small ports (#421)
+
+`runtime.ipcPort` is deleted. A page's launch timing mark (`runtime:startup-mark`) never reaches main. The core admits the three renderer marks as before (`crates/core/src/ipc/runtime.rs`) and asks the shell's port twice (`tauri-shell/src/watchdog/startup.rs`, PROTOCOL.md › `runtime.startupMark`):
+
+- `runtime.startupMark {mark}` claims the mark for this launch of main and answers main's clock: milliseconds since the shell started Node, about where main's `performance.now()` counted from. A mark this launch already wrote answers null and nothing is written. The shell outlives a core restart, so the claims keep main's checkpoint rule; a new Node starts a new launch (`node_started`, called where `node_host` spawns it).
+- The core builds the phase and report with the same rule as main's own marks (`mark_report`), then asks `runtime.startupStep {phase, step, report}`. The shell moves the hang watchdog's step (`watchdog::mark`, main's `markMainStep`) and hands the line to the core's `logs.runtime` with main's context (`native_sink::write_runtime_line`), in main's order.
+
+Differences: the line's `pid` is the shell's, as the shell's other lines have it. `sinceLaunchMs` counts from the shell's spawn of Node, a few milliseconds before Node's own time origin. Main's own marks (`markStartup`) keep main's checkpoint and clock until main goes.
+
+`terminal.ipcPort` loses `tabDevice`. `terminal:shells` asks the core's pool whether the window shows the tab for a paired host (`ipc/fs` `workspace`, the same read as the Files panel), and an unknown tab or the quick terminal lists this computer's shells, as main's `tabTarget(...).device` did. `bindLocal` stays: main binds the local PTY in the same tick as its live-tab lookup and ties it to the page's destruction and the tab's release.
+
+Checked and kept, with the owner each still needs:
+
+- `prefs.ipcPort`, `procs.systemIpcPort` and `procs.resourcesIpcPort` are served from `crates/agent/` (`prefs/ipc.rs`, `procs/ipc.rs`), which a parallel worker owns in this round. Their remaining methods need main's live state in any case: generic preference writes with their side effects, the browser relay install, macOS permissions, the quit guard, notification batching and the tag ledger.
+- `models.ipcPort`: `stockHost` and `signInProbe` read main's rotating stock-helper host and its startup account mirror; provider edits share the account registration queue; rotation and credit spend reach running sidecars.
+- `omp.hostIpcPort`: the desktop version, appearance and updater state, and bridge-health results, are main's.
+- `profiles.ipcPort`: `profilesGuard` and `profilesChanged` need the live sidebar, session index, running sidecars and paired session lists.
+- `stats.ipcPort`: `statsDown` is main's translated text (the core has no UI catalog); benchmark and research runs keep main's per-window job tracking.
+- `fs.ipcPort`: `listLocale` is Node's ICU collation locale, which no native read reproduces exactly; `changed` reaches paired pages too, and the core's broadcast (`pages.broadcast`) is desktop-only; the rest are the paired link, trash, dialogs and page lifetime.
+- `preview.ipcPort` keeps `hostPort` (the paired host's forward on `RemoteDevices`), and `preview.hostIpcPort` keeps the eight live page and stream methods and `profiles` `delete`, until the Preview page owner moves into `tauri-shell`.
+
+Tests: core `ipc::runtime::tests::a_page_mark_is_claimed_on_the_shells_clock_and_stepped_there` and `ipc::terminal::tests::local_shells_and_invalid_requests_need_no_main_port`; shell `watchdog::startup::tests` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`; Vitest `src/main/terminal/requests.test.ts`.
+
+### Stage 2 B3-38 · Autopilot approval cards (#422)
+
+`autopilot.decideApproval` and `autopilot.decideQuestion` run in `momo-autopilot` through the core's existing Autopilot registry. The approval scanner reads the whole card, its prompt-prefixed lines and embedded JSON commands in bridge order. A compiled Rust `RegexSet` checks the 16 banned phrases in bridge priority order, with ECMAScript whitespace and ASCII word boundaries. The scanner then checks nested shell commands, Git and publish limits, path writes and release scope. The bridge still checks live stock tool calls in omp. The Direct API tool guard has its own backend rules.
+
+Main uses the run mirror and the shared stock select shape to claim each extension-UI event synchronously. It passes the card and its event-time run scope to the core, then starts the replies in event order for their original tabs and request ids. `Autopilot.idle()` waits for those sends. A core failure denies a tool card or cancels a question. A child’s questions and the control tools’ confirmation cards keep their existing recipients.
+
+`approval/captured-cards.json` records 324 cards with their ordinary, release and child verdicts. The Rust unit tests replay them. The approver Vitest suite compares each reason with the live bridge and the real core and exercises card delivery.
+
+### Stage 2 B3-42 · Dashboard reads, paired preferences and resource requests (#426)
+
+Both local and paired `stats:fetch` run in `core/src/stats/ipc.rs` without a Node callback. Main publishes the selected manager's launch facts and whether its account/install check has settled (`stats.configurePage`). The first page read after core replacement can reopen that exact manager. A stop withdraws its launch, and disconnection drops the owner's registration. Both the page and the machine-service client's `stats.fetch` share the listener, retry budget and hung-worker recovery. The page resolves pending and stopped messages from the shell's `native_labels.json` and the profile's current language, with the shell app locale as fallback. The `fetchStats` and `statsDown` callbacks are deleted.
+
+The four remaining registrations serve these boundaries.
+
+| Registration | What still reaches main |
+| --- | --- |
+| `stats.ipcPort` | Five benchmark and model-setup operations. Main owns the per-sender run reservations, the active workspace and paired tab target, proxy environment, local benchmark child, model-setup runner handle and cancellation when a window closes. Local abort/status must address the same runner as launch. Paired status/abort and both research-pick operations already run in Rust. |
+| `prefs.ipcPort` | Local writes validate preference-specific settings, update live sidecars, notify services and fan changes to desktop and paired pages. The inspector also uses main's get/set/launch-profile overrides. Sidebar changes still notify the live project service and pages. Browser reprobe/relay installation updates live sessions and opens the browser UI. Local macOS permission requests need the agent-desktop executable selected by main and the signed shell. The bound profile file replaces the `prefsFile` ask. Production writes of a paired computer's `toolsAutoUpdate` run on the caller's Rust FIFO lane and go directly to the host. Windows answers its local macOS permission queries with null. |
+| `procs.systemIpcPort` | Quit enters the app's quit guard, removal starts its uninstall workflow, and notification delivery needs the caller's mute, triage, batch and inspector state. The core refuses removal from a paired page before contacting main. |
+| `procs.resourcesIpcPort` | Main supplies the live tag ledger, hosted labels, workspace and cleanup catalog, scan state and action owners. A paired machine read goes directly over the Rust link with a 20 s deadline. A missing or failed reading returns null in Rust. A non-null reply still goes to `hostReading` for the existing `MachineResourcesSchema` projection, including compatibility defaults. Rust validates end-process arguments and refuses the session's own PID. Main must still resolve the selected PID to a live owned tag. A typed dismissal with a profile updates `disk-care/dismissed.json` under a lock and replaces the file atomically. Profile-less resource providers retain their own dismissal writer. |
+
+The benchmark and model-setup lifecycle must move with its window-close and paired-disconnect entry points before the stats registration can be removed. Moving only the five IPC names would leave the same Node dependency.
 
 ## 3. Landing order and exit gate
 
