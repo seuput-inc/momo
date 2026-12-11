@@ -11,9 +11,17 @@ export class DesktopPresence {
 	}
 
 	report(deviceId: string, away: boolean): void {
-		core().push("push.presence", { userData: this.#userData, deviceId, away });
+		this.#update(deviceId, away);
 	}
 	forget(deviceId: string): void {
-		core().push("push.presence", { userData: this.#userData, deviceId });
+		if (core().generation) this.#update(deviceId);
+	}
+
+	#update(deviceId: string, away?: boolean): void {
+		try {
+			core().push("push.presence", { userData: this.#userData, deviceId, away });
+		} catch {
+			// No core can admit notices during shutdown or restart backoff. The next report refreshes presence.
+		}
 	}
 }

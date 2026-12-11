@@ -153,7 +153,7 @@ export class WebPushNotifier {
 			...(feed ? { localAway: deps.desktopAway?.(), muted: deps.muted?.(action.tabId) } : {}),
 			...(deps.capture ? { devices: deps.capture.devices() } : {}),
 		});
-		if (configure) this.#session = { generation: client.generation };
+		if (configure && client.generation) this.#session = { generation: client.generation };
 		const session = this.#session;
 		this.#pending = Promise.all([this.#pending, request])
 			.then(([, reply]) => {
