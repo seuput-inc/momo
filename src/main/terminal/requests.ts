@@ -1,11 +1,12 @@
 /**
- * Terminal operations against the stock helper's PTYs (stock `PtySession`), shared by this
- * machine's Terminal IPC (`ipc.ts`) and a paired device's tab served here (`remote/host-services.ts`).
+ * Terminal operations against the stock helper's PTYs (stock `PtySession`) for a paired device's tab served here
+ * (`remote/host-services.ts`) and the read-only reads of this computer's terminals (`local.ts`). This computer's own
+ * page requests are the core's (`crates/core/src/ipc/terminal.rs`, `crates/services/src/terminal`).
  */
 import operations from "../../../native/momo/crates/core/src/ipc/terminal-operations.json";
 import type { TerminalOperation, TerminalRead, TerminalSnapshot } from "../../shared/terminal-types";
 import { stockHelperRequest } from "../stock-helper";
-import { restoreTerminals, terminalsQuitting, watchTerminalHistory } from "./history";
+import { terminalsQuitting } from "./history";
 
 // The core admits page IPC against the same contract. A paired host validates synchronously here
 // before binding its PTY, including requests from devices running an earlier Momo.
@@ -67,61 +68,33 @@ type TerminalOwner = string | { deviceId: string; rtab: string };
 
 /** Bumped at each disposal of an owner's terminals: a request that was on its way then must not leave one (P89). */
 const generations = new Map<string, number>();
-/** Each owner's restore of its saved terminals, run once before its first request in this launch. */
-const restoring = new Map<string, Promise<void>>();
 
 const ownerKey = (owner: TerminalOwner) => (typeof owner === "string" ? owner : `peer:${owner.deviceId}:${owner.rtab}`);
 
 /**
  * One operation on `owner`'s terminals, a new one started in `cwd` with `env` over the worker's own (the control
- * socket's variables, `controlEnv`, the same for a tab run for another device). `session`
- * is a window tab's session file (null: none yet), which keeps its terminals across a restart (`history.ts`).
+ * socket's variables, `controlEnv`, the same for a tab run for another device).
  */
 export async function terminalRequest(
 	owner: TerminalOwner,
 	cwd: string,
 	operation: TerminalOperation,
 	env: Record<string, string>,
-	viewer?: number,
-	session?: string | null,
 ): Promise<TerminalSnapshot[]> {
 	if (!validTerminalOperation(operation)) throw new Error("Invalid terminal operation");
 	const key = ownerKey(owner);
 	const generation = generations.get(key) ?? 0;
-	// The owner's terminals were let go while this was on its way (its tab closed while the worker started or its
-	// history came back): whatever it restored or created goes too.
-	const closed = () => {
-		if ((generations.get(key) ?? 0) === generation) return false;
-		disposeTerminals(owner);
-		return true;
-	};
-	if (typeof owner === "string" && session) {
-		let restore = restoring.get(owner);
-		if (!restore) {
-			restore = restoreTerminals(owner, cwd, env, session);
-			restoring.set(owner, restore);
-		}
-		await restore;
-		if (closed()) return [];
-		watchTerminalHistory();
-	}
-	// The worker reads "" as no session file: a JSON null would read as not said on its way through the core.
-	const said = session === undefined ? undefined : (session ?? "");
 	const method =
-		viewer !== undefined
-			? "terminal.pageRequest"
-			: operation.action === "create" && operation.shell
-				? "terminal.create"
-				: typeof owner === "string"
-					? "terminal.request"
-					: "terminal.peerRequest";
-	const result = await stockHelperRequest<TerminalSnapshot[]>(
-		method,
-		viewer !== undefined
-			? { owner, cwd, operation, env, viewer, now: Date.now(), session: said }
-			: { owner, cwd, operation, env, session: said },
-	);
-	return closed() ? [] : result;
+		operation.action === "create" && operation.shell
+			? "terminal.create"
+			: typeof owner === "string"
+				? "terminal.request"
+				: "terminal.peerRequest";
+	const result = await stockHelperRequest<TerminalSnapshot[]>(method, { owner, cwd, operation, env });
+	// The owner's terminals were let go while this was on its way: whatever it created goes too (P89).
+	if ((generations.get(key) ?? 0) === generation) return result;
+	disposeTerminals(owner);
+	return [];
 }
 
 export function readTerminalOutput(owner: TerminalOwner, cwd: string, read: TerminalRead): Promise<string | null> {

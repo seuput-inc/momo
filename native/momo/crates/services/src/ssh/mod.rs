@@ -533,17 +533,22 @@ struct TerminalParams {
 
 /// What a terminal runs to reach a saved host (Orca's plain SSH terminal, `plain-ssh-terminal`).
 #[derive(Serialize, Debug)]
-struct TerminalCommand {
-    bin: String,
-    args: Vec<String>,
+pub struct TerminalCommand {
+    pub bin: String,
+    pub args: Vec<String>,
 }
 
 /// `ssh.terminal {target}`, with the running tools' `How`.
 async fn terminal(call: Call) -> Result<Reply, Fault> {
     let TerminalParams { target } = params(&call)?;
-    let target = tools::target(Some(&target))?;
+    Reply::json(&terminal_program(&target).await?)
+}
+
+/// The program a Terminal panel terminal of the saved host `target` runs (`ssh.terminal`, `terminal/`'s create).
+pub async fn terminal_program(target: &serde_json::Value) -> Result<TerminalCommand, Fault> {
+    let target = tools::target(Some(target))?;
     let how = running()?.how().await;
-    Reply::json(&terminal_command(&how, target).await?)
+    terminal_command(&how, target).await
 }
 
 /// `ssh -F <config>` and the host's own arguments, for a terminal of the Terminal panel to run in its PTY: the PTY asks

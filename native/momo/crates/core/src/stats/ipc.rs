@@ -5,18 +5,13 @@ use crate::prefs;
 use crate::remote::devices::{host_call, machine};
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
+use super::{
+    benchmark, model_setup,
+    paired_runs::{self, Kind},
+    runners,
+};
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
-
-static PORT: IpcPort = IpcPort::new(
-    "stats_unavailable",
-    "Stats, benchmark and model-setup service is not connected",
-);
-
-pub(crate) fn register(registry: &mut Registry) {
-    registry.add("stats.ipcPort", |call| PORT.open_call(call));
-}
+use crate::server::{Fault, Scope};
 
 pub(crate) fn ipc_stats_fetch(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
@@ -114,45 +109,69 @@ async fn unavailable(ctx: IpcContext, stopped: bool) -> Result<Option<Value>, Fa
     ))
 }
 
+/// A local benchmark on a window showing a remote tab uses the window's local startup folder.
+async fn local_cwd(win: Option<i64>) -> Result<Option<String>, Fault> {
+    let Some(win) = win else { return Ok(None) };
+    match crate::pool::ipc_workspace(win, None).await? {
+        crate::ipc::fs::Workspace::Local(cwd) => Ok(cwd),
+        crate::ipc::fs::Workspace::Remote { .. } => {
+            Ok(crate::pool::window_cwds(vec![win]).await?.pop().flatten())
+        }
+    }
+}
+
 pub(crate) fn ipc_bench_run(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("runBenchmark", ctx, args)
+    let input = args.first().cloned().unwrap_or(Value::Null);
+    if let Some(host) = machine::device(args.get(1)) {
+        return paired_runs::run(ctx, host.to_owned(), Kind::Bench, input);
+    }
+    let caller = runners::window_key(ctx.caller.window.unwrap_or(0));
+    let work = benchmark::run_for(
+        caller,
+        input,
+        local_cwd(paired_runs::window(&ctx)),
+        runners::launch("benchmark"),
+        Scope::detached(),
+    );
+    Box::pin(async move { work.await.map(|(value, _)| Some(value)) })
 }
 
 pub(crate) fn ipc_bench_abort(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        if let Some(host) = machine::device(args.first()) {
-            return host_call::page_request(host, "host.bench.abort", json!({}), None)
-                .await
-                .map(Some);
-        }
-        PORT.ask_value("abortBenchmark", ctx, vec![]).await
-    })
+    if let Some(host) = machine::device(args.first()) {
+        return paired_runs::abort(host.to_owned(), Kind::Bench);
+    }
+    let stopped = benchmark::abort_for(&runners::window_key(ctx.caller.window.unwrap_or(0)));
+    Box::pin(async move { Ok(Some(json!(stopped))) })
 }
 
 pub(crate) fn ipc_model_setup_run(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("runModelSetup", ctx, args)
+    let input = args.first().cloned().unwrap_or(Value::Null);
+    if let Some(host) = machine::device(args.get(1)) {
+        return paired_runs::run(ctx, host.to_owned(), Kind::Model, input);
+    }
+    let caller = runners::window_key(ctx.caller.window.unwrap_or(0));
+    let work = model_setup::run(caller, input, Scope::detached());
+    Box::pin(async move { work.await.map(|(value, _)| Some(value)) })
 }
 
 pub(crate) fn ipc_model_setup_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        if let Some(host) = machine::device(args.first()) {
-            return machine::request(host, "host.modelSetup.status", json!({}))
+    if let Some(host) = machine::device(args.first()).map(str::to_owned) {
+        return Box::pin(async move {
+            machine::request(&host, "host.modelSetup.status", json!({}))
                 .await
-                .map(Some);
-        }
-        PORT.ask_value("getModelSetupStatus", ctx, vec![]).await
-    })
+                .map(Some)
+        });
+    }
+    let status = model_setup::status(&runners::window_key(ctx.caller.window.unwrap_or(0)));
+    Box::pin(async move { Ok(Some(status)) })
 }
 
 pub(crate) fn ipc_model_setup_abort(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        if let Some(host) = machine::device(args.first()) {
-            return host_call::page_request(host, "host.modelSetup.abort", json!({}), None)
-                .await
-                .map(Some);
-        }
-        PORT.ask_value("abortModelSetup", ctx, vec![]).await
-    })
+    if let Some(host) = machine::device(args.first()) {
+        return paired_runs::abort(host.to_owned(), Kind::Model);
+    }
+    let stopped = model_setup::abort(&runners::window_key(ctx.caller.window.unwrap_or(0)));
+    Box::pin(async move { Ok(Some(json!(stopped))) })
 }
 
 const PICK: &str = "modelSetupResearchPick";
@@ -229,8 +248,8 @@ mod tests {
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
     use crate::server::Events;
+    use crate::server::Registry;
 
     fn ctx(window: Option<i64>) -> IpcContext {
         IpcContext {
@@ -254,7 +273,6 @@ mod tests {
         use tokio::sync::{mpsc, watch};
 
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
         let (owner, _writer, mut frames) = Events::capture();
         let temp = tempfile::tempdir().unwrap();
         let prefs = temp.path().join("prefs.json");
@@ -364,53 +382,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_bench_and_model_setup_over_port() {
+    async fn starts_and_stops_are_scoped_to_the_owning_window_before_launch() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 92_002, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
-        let bench = tokio::spawn(ipc_bench_run(
-            ctx(Some(5)),
-            vec![json!({"models": ["m1"]}), json!("mini")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "runBenchmark");
+        let run = ipc_model_setup_run(ctx(Some(5)), vec![]);
         assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"models": ["m1"]}, "mini"])
-        );
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true}"#),
-        );
-        assert_eq!(bench.await.unwrap().unwrap(), Some(json!({"ok": true})));
-
-        let abort = tokio::spawn(ipc_bench_abort(ctx(Some(5)), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "abortBenchmark");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
-        assert_eq!(abort.await.unwrap().unwrap(), Some(json!(true)));
-
-        let status = tokio::spawn(ipc_model_setup_status(ctx(Some(5)), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "getModelSetupStatus");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"running":false}"#),
+            ipc_model_setup_status(ctx(Some(5)), vec![])
+                .await
+                .unwrap()
+                .unwrap()["running"],
+            true
         );
         assert_eq!(
-            status.await.unwrap().unwrap(),
-            Some(json!({"running": false}))
+            ipc_model_setup_abort(ctx(Some(6)), vec![]).await.unwrap(),
+            Some(json!(false))
         );
+        assert_eq!(
+            ipc_model_setup_abort(ctx(Some(5)), vec![]).await.unwrap(),
+            Some(json!(true))
+        );
+        assert_eq!(run.await.unwrap().unwrap()["cancelled"], true);
+        assert_eq!(
+            ipc_model_setup_status(ctx(Some(5)), vec![]).await.unwrap(),
+            Some(json!({"running":false}))
+        );
+        let bench = ipc_bench_run(ctx(Some(5)), vec![]);
+        assert_eq!(
+            ipc_bench_abort(ctx(Some(6)), vec![]).await.unwrap(),
+            Some(json!(false))
+        );
+        assert_eq!(
+            ipc_bench_abort(ctx(Some(5)), vec![]).await.unwrap(),
+            Some(json!(true))
+        );
+        assert_eq!(
+            bench.await.unwrap().unwrap()["error"],
+            "Benchmark cancelled"
+        );
+        assert_eq!(
+            ipc_bench_run(ctx(None), vec![]).await.unwrap().unwrap()["code"],
+            "no_workspace"
+        );
+    }
 
+    #[tokio::test]
+    async fn research_pick_uses_the_local_preference() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let mut local = ctx(Some(5));
         local.user_data = Some(dir.path().to_owned());
@@ -437,7 +453,5 @@ mod tests {
             "invalid_preference_key"
         );
         prefs::flush(std::time::Duration::from_secs(5));
-
-        PORT.replace(None);
     }
 }

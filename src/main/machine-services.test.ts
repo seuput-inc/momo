@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountRotationMode } from "../shared/account-rotation";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { CustomProviderInput, IpcBenchmarkRunOptions, UpdateStatus } from "../shared/ipc-types";
@@ -6,6 +6,7 @@ import type { OmpUpdateState } from "../shared/omp-update";
 import { MODEL_NOT_STARTED } from "../shared/rpc-types";
 import type { ScheduleDraft, SchedulesState } from "../shared/schedules";
 import { BENCHMARK_TIMEOUT_MS } from "./benchmark-runner";
+import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import {
 	type AccountRotationDeps,
@@ -456,6 +457,16 @@ describe("a paired device on this computer's automatic-install countdown", () =>
 	});
 });
 
+let factsPort: CorePort | undefined;
+async function bindRunnerFacts(machine: LocalMachine): Promise<void> {
+	factsPort = new CorePort(machine.runnerFacts());
+	await core().call("stats.runnerFacts", { port: factsPort.id });
+}
+afterEach(() => {
+	factsPort?.close();
+	factsPort = undefined;
+});
+
 describe("LocalMachine", () => {
 	it("asks for a stats server revive while one is possible, and says it stopped once none is", async () => {
 		await expect(localMachine(0, "scheduled").fetchStats("/api/stats/overview")).resolves.toEqual({
@@ -485,6 +496,7 @@ describe("LocalMachine", () => {
 
 	it("needs a workspace and a usable omp to benchmark", async () => {
 		const machine = localMachine(0);
+		await bindRunnerFacts(machine);
 		await expect(machine.runBenchmark("window:1", OPTIONS, null)).resolves.toEqual({
 			success: false,
 			error: "No active workspace",
@@ -499,6 +511,7 @@ describe("LocalMachine", () => {
 
 	it("reserves the caller before resolving omp and refunds a run withdrawn during preparation", async () => {
 		const machine = localMachine(0);
+		await bindRunnerFacts(machine);
 		const first = machine.runBenchmark("peer", OPTIONS, "/tmp");
 		const busy = machine.runBenchmark("peer", OPTIONS, "/tmp");
 		const stopped = machine.abortBenchmark("peer");
@@ -597,6 +610,25 @@ it("serves machine settings over the paired link without opening a main IPC port
 				{ total: 42 },
 				{ total: 42 },
 			],
+			["bench:run", [OPTIONS, hostId], "host.bench.run", { options: OPTIONS }, { success: true }, { success: true }],
+			["bench:abort", [hostId], "host.bench.abort", {}, false, false],
+			[
+				"model-setup:run",
+				[{}, hostId],
+				"host.modelSetup.run",
+				{ request: {} },
+				{ success: false },
+				{ success: false },
+			],
+			[
+				"model-setup:status",
+				[hostId],
+				"host.modelSetup.status",
+				{},
+				{ running: false, extra: true },
+				{ running: false },
+			],
+			["model-setup:abort", [hostId], "host.modelSetup.abort", {}, false, false],
 			[
 				"model-setup:pick-set",
 				["p/model", hostId],
@@ -613,6 +645,23 @@ it("serves machine settings over the paired link without opening a main IPC port
 			});
 			expect(await invoke(channel, ...args)).toEqual(expected);
 		}
+		const sent = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<void>();
+		b.services.call.mockImplementation(async (_peer, method) => {
+			if (method === "host.modelSetup.run") {
+				sent.resolve();
+				await finished.promise;
+				return { success: false, cancelled: true };
+			}
+			expect(method).toBe("host.modelSetup.abort");
+			finished.resolve();
+			return true;
+		});
+		const running = invoke("model-setup:run", {}, hostId);
+		await sent.promise;
+		await expect(invoke("model-setup:run", {}, hostId)).resolves.toMatchObject({ code: "model_setup_running" });
+		await process.call("stats.windowClosed", { window: 17 });
+		await expect(running).resolves.toMatchObject({ cancelled: true });
 		expect(await invoke("model-setup:pick-get")).toEqual({ pick: null });
 		expect(await invoke("credit-spend:get")).toEqual({ enabled: false });
 		await expect(invoke("prefs:get", { key: null })).rejects.toThrow("[invalid_preference_key]");
