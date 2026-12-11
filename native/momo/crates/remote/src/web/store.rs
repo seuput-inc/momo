@@ -29,7 +29,7 @@ use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
 
 use serde::de::DeserializeOwned;
@@ -211,6 +211,7 @@ struct DevicesState {
 /// The paired devices: the edge's `Devices`, and everything main changes.
 pub struct FileDevices {
     hub: Arc<Hub>,
+    routers: Mutex<Vec<Weak<super::router::Host>>>,
     state: Mutex<DevicesState>,
     writer: Writer,
 }
@@ -243,6 +244,7 @@ impl FileDevices {
         };
         FileDevices {
             hub,
+            routers: Mutex::default(),
             state: Mutex::new(DevicesState {
                 book,
                 // One more than the empty count: a snapshot taken at open is newer than none.
@@ -256,6 +258,21 @@ impl FileDevices {
         }
     }
 
+    pub(super) fn attach_router(&self, router: &Arc<super::router::Host>) {
+        let mut routers = self.routers.relock();
+        let router = Arc::downgrade(router);
+        routers.retain(|previous| previous.strong_count() > 0 && !previous.ptr_eq(&router));
+        routers.push(router);
+    }
+
+    pub(super) fn grants(&self, device: &str) -> Option<Vec<String>> {
+        self.state
+            .relock()
+            .book
+            .get(device)
+            .map(|record| record.grants.clone())
+    }
+
     /// One change: `op` under the lock, then what it left to do (queue the file, tell main), in that order, so that
     /// every observer sees the changes in the order they were made. A push of main (`seq`) is always answered with
     /// the list, even when it changed nothing, because the answer carries the `ack` main waits for.
@@ -264,8 +281,8 @@ impl FileDevices {
         seq: Option<u64>,
         op: impl FnOnce(&mut Book) -> (T, Effect),
     ) -> T {
-        let mut state = self.state.relock();
-        let state = &mut *state;
+        let mut lock = self.state.relock();
+        let state = &mut *lock;
         let (out, effect) = op(&mut state.book);
         if let Some(seq) = seq {
             state.lane.ack = state.lane.ack.max(seq);
@@ -292,11 +309,14 @@ impl FileDevices {
                 }),
             );
         }
+        // Dispatch reads the book under the router lock. Release the book before taking a router lock.
+        drop(lock);
+        if let Some(device) = effect.revoked {
+            for router in self.routers.relock().iter().filter_map(Weak::upgrade) {
+                router.revoke(&device);
+            }
+        }
         out
-    }
-
-    pub(super) fn version(&self) -> u64 {
-        self.state.relock().lane.version
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -455,10 +475,6 @@ impl FileBlocks {
 
     pub(super) fn records(&self) -> Vec<Value> {
         self.state.relock().book.records()
-    }
-
-    pub(super) fn version(&self) -> u64 {
-        self.state.relock().lane.version
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -640,6 +656,79 @@ struct Lift {
     id: String,
 }
 
+/// The sharing gate asks synchronously, including immediately after a Settings edit on the
+/// shell connection. Both paths operate on the same book as the HTTP edge.
+pub const BLOCKS_KIND: crate::hub::Kind = crate::hub::Kind {
+    name: "webBlocks",
+    open: |_, _, _| Ok(()),
+    close: |_| {},
+    call: |_, method, raw| {
+        crate::hub::Outcome::Now((|| {
+            let of: Of = crate::hub::params(raw)?;
+            let blocks = FileBlocks::open(Path::new(&of.user_data));
+            match method {
+                "check" => {
+                    #[derive(Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct Visitor {
+                        node_id: Option<String>,
+                        login: Option<String>,
+                    }
+                    let visitor: Visitor = crate::hub::params(raw)?;
+                    Ok(
+                        match blocks.check(visitor.node_id.as_deref(), visitor.login.as_deref()) {
+                            Some(Verdict::Entry(entry)) => entry.to_record(),
+                            Some(Verdict::Unidentified) => json!("unidentified"),
+                            None => Value::Null,
+                        },
+                    )
+                }
+                "list" => Ok(Value::Array(blocks.records())),
+                "active" => Ok(json!(blocks.active())),
+                "add" => blocks.add_from_main(0, crate::hub::params(raw)?),
+                "remove" => Ok(json!(
+                    blocks.remove_from_main(0, crate::hub::params::<Lift>(raw)?.id)
+                )),
+                _ => Err(Fault::new(
+                    "unknown_method",
+                    format!("Unknown webBlocks method: {method}"),
+                )),
+            }
+        })())
+    },
+};
+
+impl FileBlocks {
+    // Main notifies its listeners synchronously. Keep its legacy push sequence on that wire.
+    fn add_from_main(&self, seq: u64, block: Block) -> Result<Value, Fault> {
+        let scope = match block.scope.as_str() {
+            "node" => BlockScope::Node,
+            "login" => BlockScope::Login,
+            _ => return Err(Fault::new("invalid_params", "Invalid block scope")),
+        };
+        Ok(self.apply(Some(seq), |book| {
+            (
+                book.add(
+                    scope,
+                    &block.key,
+                    &block.name,
+                    block.tailscale_login,
+                    block.now,
+                )
+                .to_record(),
+                true,
+            )
+        }))
+    }
+
+    fn remove_from_main(&self, seq: u64, id: String) -> bool {
+        self.apply(Some(seq), |book| {
+            let removed = book.remove(&id);
+            (removed, removed)
+        })
+    }
+}
+
 /// Reads a push and runs it on the stores of its `userData`. It runs on the read loop: the change is applied under
 /// the lock and its write is queued, nothing waits for the disk.
 fn pushed<P: DeserializeOwned>(call: &PushCall, method: &str, run: impl FnOnce(&Stores, u64, P)) {
@@ -743,34 +832,14 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add_push("web.blocks.add", |call| {
         pushed(&call, "web.blocks.add", |s, seq, block: Block| {
-            let scope = match block.scope.as_str() {
-                "node" => BlockScope::Node,
-                "login" => BlockScope::Login,
-                other => {
-                    eprintln!("momo-core: skipped web.blocks.add: no scope {other:?}");
-                    return;
-                }
-            };
-            s.blocks.apply(Some(seq), |book| {
-                (
-                    book.add(
-                        scope,
-                        &block.key,
-                        &block.name,
-                        block.tailscale_login,
-                        block.now,
-                    ),
-                    true,
-                )
-            });
+            if let Err(error) = s.blocks.add_from_main(seq, block) {
+                eprintln!("momo-core: skipped web.blocks.add: {}", error.message);
+            }
         });
     });
     registry.add_push("web.blocks.remove", |call| {
         pushed(&call, "web.blocks.remove", |s, seq, lift: Lift| {
-            s.blocks.apply(Some(seq), |book| {
-                let removed = book.remove(&lift.id);
-                (removed, removed)
-            });
+            s.blocks.remove_from_main(seq, lift.id);
         });
     });
 }
