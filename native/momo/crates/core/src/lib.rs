@@ -23,8 +23,8 @@ mod restart;
 pub mod server;
 pub mod setup;
 mod stats;
-pub mod transcription_target;
 mod tools;
+pub mod transcription_target;
 mod update_feed;
 mod worktree_prompts;
 
