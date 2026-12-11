@@ -10,10 +10,11 @@
 //! that finds no running core, or whose core ends before answering, fails `core_exited` and is never retried on Node
 //! or on the next core.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -182,7 +183,7 @@ impl DispatchOrder {
 
     fn reserve(self: &Arc<Self>, key: &str) -> OrderTicket {
         let (done, ready) = oneshot::channel();
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.state.relock();
         guard.0 += 1;
         let seq = guard.0;
         let prev = guard
@@ -200,7 +201,7 @@ impl DispatchOrder {
     }
 
     fn release(&self, key: &str, seq: u64, done: Option<oneshot::Sender<()>>) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.state.relock();
         if guard.1.get(key).is_some_and(|tail| tail.seq == seq) {
             guard.1.remove(key);
         }
@@ -291,7 +292,7 @@ impl CoreIpc {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.relock()
     }
 
     /// Sets the core channels' policy and `<userData>` (`ipc_router::route_core`). If a core generation already reported its
@@ -1024,10 +1025,7 @@ fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, mut bin: Opti
     let Some(id) = frame["id"].as_u64() else {
         return;
     };
-    let reply = pending
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&id);
+    let reply = pending.relock().remove(&id);
     let Some((reply, answered)) = reply else {
         return;
     };
@@ -1040,7 +1038,7 @@ fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, mut bin: Opti
             Answered::Ipc => frame["result"].get("value").cloned(),
             Answered::Method(None) => frame.get("result").cloned(),
             Answered::Method(Some(tail)) => {
-                *tail.lock().unwrap_or_else(PoisonError::into_inner) = bin.take();
+                *tail.relock() = bin.take();
                 frame.get("result").cloned()
             }
         };
@@ -1129,15 +1127,9 @@ fn send_waiting(
     reply: Reply,
     answered: Answered,
 ) {
-    pending
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(id, (reply, answered));
+    pending.relock().insert(id, (reply, answered));
     if writer.send(frame).is_err()
-        && let Some((reply, _)) = pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id)
+        && let Some((reply, _)) = pending.relock().remove(&id)
     {
         let _ = reply.send((None, Err(core_exited("momo-core ended"))));
     }
@@ -1173,8 +1165,7 @@ fn fail_phase(phase: Phase, error: Value) {
             pending, _shutdown, ..
         } => {
             drop(_shutdown);
-            let waiting =
-                std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
+            let waiting = std::mem::take(&mut *pending.relock());
             for (_, (reply, _)) in waiting {
                 let _ = reply.send((None, Err(error.clone())));
             }

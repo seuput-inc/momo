@@ -510,19 +510,7 @@ pub fn test_click(label: String, call: Call) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn labels(items: &[Item]) -> Vec<&str> {
-        items
-            .iter()
-            .map(|item| {
-                if item.kind == Kind::Separator {
-                    "---"
-                } else {
-                    item.label.as_str()
-                }
-            })
-            .collect()
-    }
+    use crate::menu_model::labels;
 
     fn update(status: Value) -> UpdateItem {
         update_item(Lang::En, &status, true)
