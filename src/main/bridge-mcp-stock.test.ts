@@ -404,6 +404,15 @@ export default function (pi) {
 			if (${journal}) install(pi);
 			out.scope = botMcpScope();
 			out.verdict = await session.extensionRunner.emitToolCall({ type: "tool_call", toolCallId: "probe", toolName: tool, input: { from: "boot" } });
+			const check = (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolCallId: "file", toolName, input });
+			out.local = (await check("write", {path: "skills/helper/SKILL.md", content: "ok"}))?.block ?? false;
+			const patch = (...lines) => check("edit", {input: ["*** Begin Patch", ...lines, "*** End Patch"].join("\\n")});
+			out.edit = (await patch("*** Add File: skills/example.md", "+ok"))?.block ?? false;
+			out.mixed = (await patch("*** Add File: skills/example.md", "+ok", "*** Add File: ../outside.md", "+no"))?.reason;
+			out.rename = (await patch("*** Update File: SOUL.md", "*** Move to: ../outside.md", "@@", "-old", "+new"))?.reason;
+			out.external = (await check("write", {path: "../outside.md", content: "no"}))?.reason;
+			out.read = (await check("read", {path: "../outside.md"}))?.block ?? false;
+			out.worker = (await check("momo_session_open", {folder:"../project", item:"1"}))?.block ?? false;
 		} catch (error) {
 			out.error = error.stack ?? String(error);
 		}
@@ -864,14 +873,25 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 			path.join(profile.agentDir, "mcp.json"),
 			JSON.stringify({ mcpServers: { shared: { type: "http", url: shared.url } } }),
 		);
-		type Boot = { scopeAtStart: unknown; scope: unknown; verdict?: { block?: boolean; reason?: string } };
+		type Boot = {
+			edit: boolean;
+			mixed?: string;
+			rename?: string;
+			local: boolean;
+			external?: string;
+			read: boolean;
+			worker: boolean;
+			scopeAtStart: unknown;
+			scope: unknown;
+			verdict?: { block?: boolean; reason?: string };
+		};
 		// Fresh: the bridge's factory with the spawn's scope, no area loaded (nothing connected, no prompt).
 		const address = newBridgeAddress();
 		cleanups.push(() => removeBridgeAddress(address));
 		const seeded = path.join(profile.root, "boot-seed.json");
 		const fresh = (await runLive(profile, bootScopeProbe(seeded, false), seeded, undefined, {
 			before: ["-e", path.join(profile.bridge, "index.ts")],
-			env: { MOMO_BRIDGE: address, MOMO_BOT_HOST_MCP: "[]" },
+			env: { MOMO_BRIDGE: address, MOMO_BOT_HOST_MCP: "[]", PI_EDIT_VARIANT: "apply_patch" },
 		})) as Boot;
 		// Stock's own hooks refuse it: the bridge's factory set the scope and its guard (each extension is its own module
 		// graph, so this probe's copy of the scope module stays unset).
@@ -879,11 +899,19 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 		expect(fresh.verdict?.reason).toContain('"shared"');
 		// Restarted: no spawn scope; the bots module loads after the boot session_start, on a journaled branch.
 		const journaled = path.join(profile.root, "boot-journal.json");
-		const restarted = (await runLive(profile, bootScopeProbe(journaled, true), journaled)) as Boot;
+		const restarted = (await runLive(profile, bootScopeProbe(journaled, true), journaled, undefined, {
+			env: { PI_EDIT_VARIANT: "apply_patch" },
+		})) as Boot;
 		expect(restarted.scopeAtStart).toBeNull();
 		expect(restarted.scope).toEqual([]);
 		expect(restarted.verdict, JSON.stringify(restarted)).toMatchObject({ block: true });
 		expect(restarted.verdict?.reason).toContain('"shared"');
+		for (const chat of [fresh, restarted]) {
+			expect(chat, JSON.stringify(chat)).toMatchObject({ local: false, edit: false, read: false, worker: false });
+			expect(chat.mixed).toEqual(chat.external);
+			expect(chat.rename).toEqual(chat.external);
+			expect(chat.external).toContain("momo_item으로 등록하고 momo_session_open");
+		}
 		expect(shared.calls).toEqual([]);
 	}, 150_000);
 });

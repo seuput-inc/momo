@@ -1907,10 +1907,28 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"Pins a peer bot's home to the live session manager and materializes its journal without starting a turn.",
-		files: ["resources/gui-bridge/modes/bots.ts", "resources/gui-bridge/capabilities.ts"],
-		stock: ["SessionManager.getCwd", "SessionManager.getSessionFile", "SessionManager.ensureOnDisk"],
-		tests: ["src/main/bridge-agent-mail-stock.test.ts", "src/main/bridge-capabilities.test.ts"],
+			"Pins a bot chat to its home, materializes its journal and checks stock file tool targets before an edit.",
+		files: [
+			"resources/gui-bridge/modes/bots.ts",
+			"resources/gui-bridge/modes/bot-write-guard.ts",
+			"resources/gui-bridge/capabilities.ts",
+		],
+		stock: [
+			"SessionManager.getCwd",
+			"SessionManager.getSessionFile",
+			"SessionManager.ensureOnDisk",
+			"@oh-my-pi/pi-coding-agent/tools/path-utils",
+			"@oh-my-pi/pi-natives",
+			"getToolByName",
+			"editInspect",
+			"EditTool.matcherPaths",
+			"resolveSyscallTarget",
+		],
+		tests: [
+			"src/main/bridge-agent-mail-stock.test.ts",
+			"src/main/bridge-mcp-stock.test.ts",
+			"src/main/bridge-capabilities.test.ts",
+		],
 	},
 	{
 		id: "B70",
