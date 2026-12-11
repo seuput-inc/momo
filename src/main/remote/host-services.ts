@@ -248,10 +248,8 @@ import {
 	PortTunnelConnectParams,
 	type PortTunnelEvent,
 	PortTunnelSendParams,
-	PREVIEW_RELAY_EVENT,
 	PREVIEW_RELAY_METHODS,
 	PROJECTS_EVENT,
-	type PreviewRelayEvent,
 	PreviewRelayOpenParams,
 	PreviewRelaySendParams,
 	ProjectsCommandParams,
@@ -1032,7 +1030,7 @@ export class LocalHostServices implements HostServices {
 		{ conn: HostConnection; mailKey: string | null; answer: (allowed: boolean) => void }
 	>();
 	/** Each tab's browser relay (`browser_relay_start`'s answer), tunnelled to the device's Preview page (`host.previewRelay.*`). */
-	readonly #relays = new PreviewRelayTunnels();
+	readonly #relays = new PreviewRelayTunnels(key => this.#stopRelay(key));
 	/** Each device connection to a tab's dev server (`host.portTunnel.*`), dialed only to the tab's own ports. */
 	readonly #ports = new HostPortDials();
 	#sessionsTimer: NodeJS.Timeout | undefined;
@@ -2213,17 +2211,18 @@ export class LocalHostServices implements HostServices {
 				return readTerminalOutput({ deviceId: peer.deviceId, rtab }, tab.sidecar.cwd, read);
 			}
 			// The device's Preview page is driven by this tab's agent through the relay on this computer's loopback: the
-			// device never names an address, only the tab (see PreviewRelayTunnels).
+			// device never names an address, only the tab; the relay's frames go from the core onto `conn`'s link
+			// (PreviewRelayTunnels, `remotebytes/relay.rs`).
 			case PREVIEW_RELAY_METHODS.open: {
 				const { rtab } = parse(PreviewRelayOpenParams, method, params);
 				this.#tab(peer, rtab);
-				await this.#relays.open(this.#key(peer.deviceId, rtab), rtab, conn, event => pushRelayEvent(conn, event));
+				await this.#relays.open(this.#key(peer.deviceId, rtab), rtab, conn.link?.id, signal);
 				return null;
 			}
 			case PREVIEW_RELAY_METHODS.send: {
 				const { rtab, data } = parse(PreviewRelaySendParams, method, params);
 				this.#tab(peer, rtab);
-				this.#relays.send(this.#key(peer.deviceId, rtab), data);
+				await this.#relays.send(this.#key(peer.deviceId, rtab), data);
 				return null;
 			}
 			case PREVIEW_RELAY_METHODS.close: {
@@ -2594,8 +2593,7 @@ export class LocalHostServices implements HostServices {
 		// Nobody is left to read the result.
 		void this.#deps.machine.abortBenchmark(benchCaller(peer.deviceId));
 		void this.#deps.machine.abortModelSetup(benchCaller(peer.deviceId));
-		// The agent's tunnel ended with the link: its relay stops too, as the device's own Take over would.
-		for (const key of this.#relays.dropConnection(conn)) this.#stopRelay(key);
+		// The agent's tunnel ended with the link: the core closed it and told `#stopRelay` before this (`relay.rs`).
 		this.#ports.dropConnection(conn);
 		for (const tab of this.#tabs.values())
 			if (tab.peerId === peer.deviceId && tab.conn === conn) this.#startGrace(tab);
@@ -3001,14 +2999,15 @@ export class LocalHostServices implements HostServices {
 		void this.#syncLegacyAudience();
 	}
 
-	/** The tab's browser relay ends here (its device is gone): forget it and tell the tab's omp to give its browser back. */
+	/**
+	 * The tab's browser relay ends here (its device is gone, or the tab moves to another rtab): forget it and, when one
+	 * was remembered, tell the tab's omp to give its browser back. The tab is read now: a re-adopt re-keys it next.
+	 */
 	#stopRelay(key: string): void {
-		if (!this.#relays.has(key)) return;
-		this.#relays.forget(key);
-		this.#tabs
-			.get(key)
-			?.sidecar.rpcClient?.command({ type: "browser_relay_stop" })
-			.catch(() => {});
+		const client = this.#tabs.get(key)?.sidecar.rpcClient;
+		void this.#relays.forget(key).then(had => {
+			if (had) client?.command({ type: "browser_relay_stop" }).catch(() => {});
+		});
 	}
 
 	#key(peerId: string, rtab: string): string {
@@ -4395,7 +4394,7 @@ export class LocalHostServices implements HostServices {
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
 			if (!response.success) signInError = response.error ?? "";
-			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
+			if (command.type === "browser_relay_stop") void this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
 				this.#relays.remember(this.#key(tab.peerId, tab.rtab), response.data);
 			// A login or logout rewrote this machine's credential store: every tab
@@ -4920,7 +4919,7 @@ export class LocalHostServices implements HostServices {
 				if (this.#exiting.get(sessionFile) === all) this.#exiting.delete(sessionFile);
 			});
 		}
-		this.#relays.forget(key);
+		void this.#relays.forget(key);
 		this.#ports.dropTab(key);
 		disposeTerminals({ deviceId: tab.peerId, rtab: tab.rtab });
 		if (runBusy(tab.run)) this.#runningChanged();
@@ -5045,19 +5044,6 @@ function emitSafely(conn: HostConnection, event: string, data: unknown): void {
 		conn.emit(event, data);
 	} catch (error) {
 		console.warn(`[remote-host] dropped ${event}: ${error instanceof Error ? error.message : String(error)}`);
-	}
-}
-
-/** Push one agent-browsing tunnel event; false when it did not go out (the link's frame cap), so the tunnel can end. */
-function pushRelayEvent(conn: HostConnection, event: PreviewRelayEvent): boolean {
-	try {
-		conn.emit(PREVIEW_RELAY_EVENT, event);
-		return true;
-	} catch (error) {
-		console.warn(
-			`[remote-host] dropped ${PREVIEW_RELAY_EVENT}: ${error instanceof Error ? error.message : String(error)}`,
-		);
-		return false;
 	}
 }
 
