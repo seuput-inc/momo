@@ -50,11 +50,11 @@ import { ghText, gitRunner, resolveBin } from "./local/git/exec";
 import { prCreate } from "./local/git/pr";
 import { prepareWorktree } from "./local/git/worktree-seed";
 import { nativeBinPath } from "./native-bin";
+import { spawnEnvOver } from "./omp-runtime";
 import { findGitBash } from "./setup/paths";
 import type { TabActivity } from "./sidecar-pool";
 import type { SidecarLike } from "./sidecar-types";
 import { findOnPath } from "./spawn";
-import { shellSpawnEnv } from "./spawn-env";
 import type { GoalSettlement, RelaunchContinuation } from "./turn-resume";
 import { recordTurnStop } from "./turn-stop-log";
 import type { ClientWindow } from "./web/client-window";
@@ -196,10 +196,10 @@ function shellFor(command: string, env: NodeJS.ProcessEnv): { file: string; args
 }
 
 /**
- * The shell and environment a land check's command runs in, and the supervisor that holds it: the login shell's PATH and
- * exports under the app's own (`shellSpawnEnv`, as `SidecarManager` spawns). A Finder-launched app's own PATH is launchd's
- * bare one, where the cycle's `bun run check` was "command not found" and no green cycle ever landed over a moved default
- * branch.
+ * The shell and environment a land check's command runs in, and the supervisor that holds it: the core's spawn
+ * environment, the login shell's PATH and exports under the app's own (`spawnEnvOver`, as `SidecarManager` spawns), with
+ * ambient repository selectors dropped. A Finder-launched app's own PATH is launchd's bare one, where the cycle's
+ * `bun run check` was "command not found" and no green cycle ever landed over a moved default branch.
  */
 export async function landShell(command: string): Promise<{
 	env: Record<string, string>;
@@ -207,10 +207,8 @@ export async function landShell(command: string): Promise<{
 	args: string[];
 	supervisor: string;
 }> {
-	const merged = withoutGitSelectors({ ...process.env, ...(await shellSpawnEnv()) });
-	const env: Record<string, string> = {};
-	for (const [name, value] of Object.entries(merged)) if (value !== undefined) env[name] = value;
-	return { env, ...shellFor(command, merged), supervisor: nativeBinPath("momo-core") };
+	const env = await spawnEnvOver(withoutGitSelectors(core().envSinceStart()) as Record<string, string>);
+	return { env, ...shellFor(command, env), supervisor: nativeBinPath("momo-core") };
 }
 
 /** What the core mirrors of a run for the callers that read it synchronously (`Run`'s `mirror` in `run.rs`). */

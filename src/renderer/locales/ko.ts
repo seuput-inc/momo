@@ -5205,6 +5205,7 @@ export const ko: Record<string, string> = {
 	"bridgeHealth.feature.models": "모델 카탈로그",
 	"bridgeHealth.feature.providers": "프로바이더",
 	"bridgeHealth.feature.providerLogout": "프로바이더 로그아웃",
+	"bridgeHealth.feature.providerAccountPin": "세션에서 사용할 로그인 계정 선택",
 	"bridgeHealth.feature.providerAccounts": "프로바이더 계정(한도, 상태)",
 	"bridgeHealth.feature.storedCredentials": "세션 밖에서 읽는 연결된 프로바이더",
 	"bridgeHealth.feature.modelRoles": "모델 역할",

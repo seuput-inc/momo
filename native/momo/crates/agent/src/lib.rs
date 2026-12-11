@@ -28,3 +28,21 @@ use momo_services::stock;
 #[cfg(any(test, feature = "test-support"))]
 pub static TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn test_ipc_context(window: Option<i64>, conn_id: Option<&str>) -> ipc::IpcContext {
+    ipc::IpcContext {
+        caller: ipc::Caller {
+            key: match conn_id {
+                Some(id) => format!("c{id}"),
+                None => format!("w{}", window.unwrap_or(0)),
+            },
+            window,
+            conn_id: conn_id.map(str::to_owned),
+            device_id: None,
+            schedule_reservation_id: None,
+            native_window: None,
+        },
+        user_data: None,
+    }
+}

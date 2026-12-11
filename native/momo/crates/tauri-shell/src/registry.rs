@@ -47,6 +47,7 @@ impl Page {
 #[derive(Default)]
 pub struct Registry {
     pages: HashMap<u64, Page>,
+    reserved_apps: HashSet<(u64, u64)>,
     last_win: u64,
     last_wc: u64,
     last_view: u64,
@@ -54,17 +55,42 @@ pub struct Registry {
 
 impl Registry {
     pub fn create(&mut self, win: u64, wc: u64) -> Result<String, &'static str> {
-        self.create_window(win, wc, Kind::App)
+        self.allocate_window_ids(win, wc)?;
+        Ok(self.insert_window(win, wc, Kind::App))
     }
+
+    /// The shim reserves ids on its ordered host connection. A later Preview or app window may be
+    /// installed before the core asks the UI thread to finish this one.
+    pub fn reserve_app(&mut self, win: u64, wc: u64) -> Result<(), &'static str> {
+        self.allocate_window_ids(win, wc)?;
+        self.reserved_apps.insert((win, wc));
+        Ok(())
+    }
+
+    pub fn abandon_reservation(&mut self, win: u64, wc: u64) {
+        self.reserved_apps.remove(&(win, wc));
+    }
+
+    pub fn create_reserved(&mut self, win: u64, wc: u64) -> Result<String, &'static str> {
+        if !self.reserved_apps.remove(&(win, wc)) {
+            return Err("desktop window creation was withdrawn");
+        }
+        Ok(self.insert_window(win, wc, Kind::App))
+    }
+
     pub fn create_offscreen(&mut self, win: u64, wc: u64) -> Result<String, &'static str> {
-        self.create_window(win, wc, Kind::PreviewOffscreen)
+        self.allocate_window_ids(win, wc)?;
+        Ok(self.insert_window(win, wc, Kind::PreviewOffscreen))
     }
-    fn create_window(&mut self, win: u64, wc: u64, kind: Kind) -> Result<String, &'static str> {
+    fn allocate_window_ids(&mut self, win: u64, wc: u64) -> Result<(), &'static str> {
         if win == 0 || wc == 0 || win <= self.last_win || wc <= self.last_wc {
             return Err("Node window and webContents IDs must increase and never be reused");
         }
         self.last_win = win;
         self.last_wc = wc;
+        Ok(())
+    }
+    fn insert_window(&mut self, win: u64, wc: u64, kind: Kind) -> String {
         let label = format!("node-window-{win}-page-{wc}");
         self.pages.insert(
             wc,
@@ -86,7 +112,7 @@ impl Registry {
                 watch: (kind == Kind::App).then(Watch::default),
             },
         );
-        Ok(label)
+        label
     }
 
     pub fn create_view(&mut self, view: u64, wc: u64) -> Result<String, &'static str> {
@@ -349,6 +375,22 @@ mod tests {
             .navigate(wc, "app://momo/index.html".into())
             .unwrap();
         registry.page_mut(wc).unwrap().loading = false;
+    }
+
+    #[test]
+    fn reserved_windows_can_finish_out_of_order_and_withdrawn_ids_stay_spent() {
+        let mut registry = Registry::default();
+        registry.reserve_app(1, 1).unwrap();
+        registry.reserve_app(2, 2).unwrap();
+        registry.create_view(1, 3).unwrap();
+        registry.create_offscreen(3, 4).unwrap();
+        assert!(registry.app_documents().next().is_none());
+        registry.abandon_reservation(1, 1);
+        assert!(registry.create_reserved(1, 1).is_err());
+        assert!(registry.create(1, 1).is_err());
+        registry.create_reserved(2, 2).unwrap();
+        assert!(registry.app_document(2).is_some());
+        assert!(registry.create_reserved(2, 2).is_err());
     }
 
     #[test]

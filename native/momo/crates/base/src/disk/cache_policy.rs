@@ -1,4 +1,7 @@
-//! Cache locations, bounds, tool lifetimes and the fixed commands disk care may run.
+//! Cache locations, bounds, tool lifetimes and the fixed commands disk care may run. With `spawnEnv` (main's
+//! `systemCacheTools`) the core reads Bun's folders from its own spawn environment ([`crate::run::spawn_env_base`])
+//! and finds bun and npm along that PATH ([`crate::run::find_on_path`]); main reads no PATH for disk care. A test
+//! still names its stand-in tools and environment.
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,7 +59,7 @@ const CACHES: [Cache; 3] = [
     },
 ];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, PartialEq)]
 struct Tool {
     bin: String,
     cwd: String,
@@ -123,7 +126,7 @@ impl Tool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, PartialEq)]
 struct BunPaths {
     install: PathBuf,
     cache: Option<String>,
@@ -184,10 +187,63 @@ fn npm_dir(output: &[u8]) -> Option<String> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Locate {
     cwd: String,
     bun: Option<BunPaths>,
     npm: Option<Tool>,
+    /// Bun's folders and npm from the core's spawn environment, not from `bun` and `npm`.
+    #[serde(default)]
+    spawn_env: bool,
+}
+
+/// The home folder `env` names (`HOME`, `USERPROFILE` on Windows), else this process's.
+fn home_in(env: &BTreeMap<String, String>, windows: bool) -> String {
+    env.get(if windows { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .cloned()
+        .or_else(|| std::env::home_dir().map(|dir| dir.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// Bun's folders as `env` places them (main's `locateCaches`): a named transpiler cache against main's `cwd`.
+fn bun_paths(env: &BTreeMap<String, String>, cwd: &str, platform: &str) -> BunPaths {
+    let named = env.get("BUN_RUNTIME_TRANSPILER_CACHE_PATH");
+    BunPaths {
+        install: PathBuf::from(crate::run::bun_install_dir(env)),
+        cache: env.get("BUN_INSTALL_CACHE_DIR").cloned(),
+        transpiler: named.map(|named| {
+            if named.is_empty() || named == "0" {
+                named.clone()
+            } else {
+                resolve(cwd, named)
+            }
+        }),
+        xdg: env.get("XDG_CACHE_HOME").map(PathBuf::from),
+        home: PathBuf::from(home_in(env, platform == "win32")),
+        mac: platform == "darwin",
+    }
+}
+
+/// `name` along the spawn environment's PATH (Bun also in its own bin folder), run from the home folder with it.
+fn spawn_tool(name: &str, env: &BTreeMap<String, String>, platform: &str) -> Option<Tool> {
+    use crate::launch::{executable_name, launcher_names};
+    let extra = if name == "bun" {
+        vec![crate::fs::path::host_join(&[
+            &crate::run::bun_install_dir(env),
+            "bin",
+            &executable_name("bun", platform),
+        ])]
+    } else {
+        Vec::new()
+    };
+    let path = crate::run::env_any_case(env, "PATH").unwrap_or("");
+    let bin = crate::run::find_on_path(&launcher_names(name, platform), path, platform, &extra)?;
+    Some(Tool {
+        bin,
+        cwd: home_in(env, platform == "win32"),
+        env: env.clone(),
+    })
 }
 
 #[derive(Serialize)]
@@ -197,7 +253,18 @@ struct Located<'a> {
 }
 
 pub async fn locate(call: Call) -> Result<Reply, Fault> {
-    let Locate { cwd, bun, npm } = call.params()?;
+    let Locate {
+        cwd,
+        mut bun,
+        mut npm,
+        spawn_env,
+    } = call.params()?;
+    if spawn_env {
+        let env = crate::run::spawn_env_base().await;
+        let platform = crate::run::host_platform();
+        bun = Some(bun_paths(&env, &cwd, platform));
+        npm = spawn_tool("npm", &env, platform);
+    }
     let bun = bun.map(|bun| bun.dirs(&cwd));
     let npm = match npm {
         Some(npm) => npm
@@ -312,14 +379,27 @@ pub async fn holds(call: Call) -> Result<Reply, Fault> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Clear {
     part: Part,
     dir: String,
     bun: Option<Tool>,
+    /// bun found along the core's spawn PATH, not `bun`.
+    #[serde(default)]
+    spawn_env: bool,
 }
 
 pub async fn clear(call: Call) -> Result<Reply, Fault> {
-    let Clear { part, dir, bun } = call.params()?;
+    let Clear {
+        part,
+        dir,
+        mut bun,
+        spawn_env,
+    } = call.params()?;
+    if spawn_env && matches!(part, Part::Install) {
+        let env = crate::run::spawn_env_base().await;
+        bun = spawn_tool("bun", &env, crate::run::host_platform());
+    }
     let kind = match part {
         Part::Install => {
             let Some(bun) = bun else {
@@ -392,6 +472,84 @@ mod tests {
         for text in ["", "relative", &format!("{path}\nwarn")] {
             assert_eq!(npm_dir(text.as_bytes()), None);
         }
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn bun_s_folders_come_from_the_spawn_environment_as_main_read_them() {
+        let root = std::env::temp_dir().join("momo-cache-env");
+        let home = root.join("home").to_string_lossy().into_owned();
+        let cwd = root.join("cwd").to_string_lossy().into_owned();
+        let paths = bun_paths(
+            &env(&[
+                ("HOME", &home),
+                ("USERPROFILE", &home),
+                ("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "piles"),
+            ]),
+            &cwd,
+            "darwin",
+        );
+        assert_eq!(
+            paths.install,
+            PathBuf::from(crate::fs::path::host_join(&[&home, ".bun"]))
+        );
+        assert_eq!(paths.home, PathBuf::from(&home));
+        assert!(paths.mac);
+        // A named transpiler cache is main's working folder's; "0" and "" stay as they are (turned off).
+        assert_eq!(paths.transpiler, Some(resolve(&cwd, "piles")));
+        for off in ["0", ""] {
+            let paths = bun_paths(
+                &env(&[("BUN_RUNTIME_TRANSPILER_CACHE_PATH", off)]),
+                &cwd,
+                "linux",
+            );
+            assert_eq!(paths.dirs(&cwd).1, None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bun_and_npm_are_found_on_the_spawn_path_and_bun_in_its_own_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("momo-cache-tools-{}", std::process::id()));
+        let tools = root.join("tools");
+        let bun_install = root.join("bun");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(bun_install.join("bin")).unwrap();
+        for file in [tools.join("npm"), bun_install.join("bin").join("bun")] {
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let tools_dir = tools.to_string_lossy().into_owned();
+        let install = bun_install.to_string_lossy().into_owned();
+        let spawn = env(&[
+            ("PATH", &tools_dir),
+            ("BUN_INSTALL", &install),
+            ("HOME", "/h"),
+        ]);
+        let npm = spawn_tool("npm", &spawn, "linux").unwrap();
+        assert_eq!(npm.bin, tools.join("npm").to_string_lossy());
+        assert_eq!((npm.cwd.as_str(), &npm.env), ("/h", &spawn));
+        let bun = spawn_tool("bun", &spawn, "linux").unwrap();
+        assert_eq!(
+            bun.bin,
+            bun_install.join("bin").join("bun").to_string_lossy()
+        );
+        assert_eq!(
+            spawn_tool(
+                "bun",
+                &env(&[("PATH", ""), ("BUN_INSTALL", &tools_dir)]),
+                "linux"
+            ),
+            None
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

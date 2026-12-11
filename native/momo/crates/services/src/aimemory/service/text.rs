@@ -3,7 +3,8 @@
 //! TypeScript's answers in `captured.json`.
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+
+pub use momo_base::sha256_hex;
 
 use crate::fs::order::{is_js_space, js_trim};
 use crate::json::whole_surrogates;
@@ -169,14 +170,6 @@ pub fn without_local_embeddings(toml: &str) -> Option<String> {
         &toml[..start],
         &toml[end..]
     ))
-}
-
-/// `sha256(bytes)` as lowercase hex.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// `JSON.stringify(value, null, 2)` and a line end, as the files Momo rewrites end.

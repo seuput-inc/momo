@@ -686,15 +686,8 @@ async fn usage_history_ipc_answers_only_enabled_registered_accounts() {
         NOW,
     );
     let ctx = crate::ipc::IpcContext {
-        caller: crate::ipc::Caller {
-            key: "w1".into(),
-            window: Some(1),
-            conn_id: None,
-            device_id: None,
-            schedule_reservation_id: None,
-            native_window: None,
-        },
         user_data: Some(profile.path().to_path_buf()),
+        ..crate::test_ipc_context(Some(1), None)
     };
     let keys = |answer: Value| -> Vec<String> {
         answer["samples"]
