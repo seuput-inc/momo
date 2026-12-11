@@ -105,7 +105,7 @@ import {
 	type SidebarProjectsState,
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
-import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
+import { accountRotationDeps, coreAccountRotation, pushAccountRotation } from "./account-rotation";
 import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
@@ -1111,10 +1111,14 @@ const appStartup = app.whenReady().then(async () => {
 		if (parseAccountRotationPref(prefsStore().get(ACCOUNT_ROTATION_PREF)) !== mode) {
 			prefsStore().set(ACCOUNT_ROTATION_PREF, mode);
 		}
-		pushAccountRotation({
-			tabs: () => sidecarPool.allSidecars(),
-			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
-		});
+		void pushAccountRotation(
+			{
+				tabs: () => sidecarPool.allSidecars(),
+				hostedTabsChanged: () => devices.hostAccountRotationChanged(),
+				applyInCore: coreAccountRotation(app.getPath("userData")),
+			},
+			mode,
+		);
 	});
 	// The load a worker pick spreads over a role pool: this computer's running worker tabs (not coordinators).
 	accountsBridge.setActiveWorkerSource(() =>
@@ -1508,24 +1512,9 @@ const appStartup = app.whenReady().then(async () => {
 			prefs: { get: key => prefsStore().get(key), set: (key, value) => prefsStore().set(key, value) },
 			tabs: () => sidecarPool.allSidecars(),
 			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
-			onModeChange: mode => {
-				accountsBridge.setRotationMode(mode);
-				const current = accountsBridge.getOrchestration();
-				if (current.config.rotationStrategy !== mode) {
-					void core()
-						.call("ipc.handle", {
-							channel: "orchestration:update",
-							args: [
-								{
-									config: { ...current.config, rotateOnUsageLimit: true, rotationStrategy: mode },
-									expectedRevision: current.revision,
-								},
-							],
-							userData: app.getPath("userData"),
-						})
-						.catch(() => undefined);
-				}
-			},
+			applyInCore: coreAccountRotation(app.getPath("userData")),
+			// The core keeps the orchestration's rotationStrategy on it (`pool.accountRotation`); main's mirror follows here.
+			onModeChange: mode => accountsBridge.setRotationMode(mode),
 			evenSupported: async () => {
 				const omp = await systemOmp();
 				return omp.ok ? bridgeHealth.supports(omp.runtime.version, "accountRotation") : null;

@@ -6,6 +6,7 @@ pub mod ipc;
 mod live;
 pub mod models;
 pub mod omp_policy;
+pub mod rotation;
 pub mod secrets;
 pub mod store;
 #[cfg(test)]
