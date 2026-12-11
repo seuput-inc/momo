@@ -57,6 +57,83 @@ pub fn register(registry: &mut Registry) {
         Box::pin(spawn_env_over_method(call))
     });
     registry.add("tools.findBin", |call| Box::pin(find_bin_method(call)));
+    registry.add("tools.ompCandidates", |call| {
+        Box::pin(omp_candidates_method(call))
+    });
+    registry.add("tools.ompRunEnv", |call| Box::pin(omp_run_env_method(call)));
+}
+
+/// `tools.ompCandidates {}`: every omp the spawn environment holds, in main's lookup order (was `ompCandidates` and
+/// the spawn PATH of `src/main/omp-runtime.ts`): each PATH folder with omp's launcher names, then the well-known
+/// install places, only the files this platform can start. Main reads no PATH to resolve omp.
+async fn omp_candidates_method(_call: Call) -> Result<Reply, Fault> {
+    let env = crate::run::spawn_env_base().await;
+    let base = super::spawn::base();
+    let found = off_hub(move || {
+        let platform = this_platform();
+        let windows = platform == "win32";
+        let path = crate::run::env_any_case(&env, "PATH").unwrap_or("");
+        let home = std::env::home_dir()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let profile = env
+            .get("USERPROFILE")
+            .filter(|profile| !profile.is_empty())
+            .map_or(home.as_str(), String::as_str);
+        omp_candidates(path, &home, profile, platform)
+            .into_iter()
+            .filter(|file| {
+                let at = momo_base::launch::resolve_against(file, &base, windows);
+                momo_base::launch::is_executable_file(Path::new(&at), windows)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    Reply::json(&found)
+}
+
+/// Every place omp may be installed at, in lookup order (`ompCandidates`): along `path_env`, then Bun's global bin
+/// (the profile folder's on Windows) and Homebrew's prefixes.
+fn omp_candidates(path_env: &str, home: &str, profile: &str, platform: &str) -> Vec<String> {
+    let windows = platform == "win32";
+    let names = momo_base::launch::launcher_names("omp", platform);
+    let delimiter = if windows { ';' } else { ':' };
+    let mut candidates: Vec<String> = path_env
+        .split(delimiter)
+        .filter(|dir| !dir.is_empty())
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| crate::fs::path::join(windows, &[dir, name]))
+        })
+        .collect();
+    if windows {
+        candidates.push(crate::fs::path::join(
+            true,
+            &[profile, ".bun", "bin", "omp.exe"],
+        ));
+    } else {
+        candidates.push(crate::fs::path::join(false, &[home, ".bun", "bin", "omp"]));
+        candidates.extend(["/opt/homebrew/bin/omp", "/usr/local/bin/omp"].map(str::to_owned));
+    }
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|file| seen.insert(file.clone()));
+    candidates
+}
+
+#[derive(Deserialize)]
+struct OmpRunEnvAsk {
+    bin: String,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+/// `tools.ompRunEnv {bin, env?}`: the whole environment an omp main still starts runs with (`runOmp`):
+/// `env` (main's since the core started, the call's own) laid out as every omp the core starts gets it
+/// (`momo_base::run::omp_run_env`).
+async fn omp_run_env_method(call: Call) -> Result<Reply, Fault> {
+    let ask: OmpRunEnvAsk = call.params()?;
+    Reply::json(&crate::run::omp_run_env(&ask.bin, &ask.env).await)
 }
 
 #[derive(Deserialize)]
@@ -108,13 +185,7 @@ fn find_bin(names: &[String], path: &str, brew: &[String]) -> Option<String> {
 
 /// This computer's platform as node names it.
 fn this_platform() -> &'static str {
-    if cfg!(windows) {
-        "win32"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    }
+    crate::run::host_platform()
 }
 
 #[derive(Deserialize)]
@@ -319,6 +390,28 @@ fn with_managed_tools(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn omp_is_looked_for_along_the_path_then_where_bun_and_homebrew_install_it() {
+        assert_eq!(
+            super::omp_candidates("/a::/b:/a", "/h", "/h", "darwin"),
+            [
+                "/a/omp",
+                "/b/omp",
+                "/h/.bun/bin/omp",
+                "/opt/homebrew/bin/omp",
+                "/usr/local/bin/omp",
+            ]
+        );
+        assert_eq!(
+            super::omp_candidates(r"C:\bin", r"C:\h", r"D:\p", "win32"),
+            [
+                r"C:\bin\omp.exe",
+                r"C:\bin\omp.cmd",
+                r"D:\p\.bun\bin\omp.exe",
+            ]
+        );
+    }
+
     use super::*;
 
     fn place(platform: &str, tools_dir: Option<&str>) -> Place {
