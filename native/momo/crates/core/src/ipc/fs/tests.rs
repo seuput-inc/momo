@@ -120,3 +120,40 @@ async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
     }
     windows::SHELL.send_replace(None);
 }
+
+#[test]
+fn a_landed_write_names_what_it_took_away_as_main_did() {
+    let ok = json!({"ok": true});
+    let gone = |mutation: Value, result: &Value| change_gone(&mutation, result);
+    assert_eq!(gone(json!({"op":"write","path":"a"}), &ok), None);
+    assert_eq!(
+        gone(json!({"op":"rename","path":"a"}), &ok),
+        Some(json!(["a"]))
+    );
+    assert_eq!(
+        gone(json!({"op":"trash","path":"b"}), &ok),
+        Some(json!(["b"]))
+    );
+    assert_eq!(
+        gone(json!({"op":"createFolder","path":"c"}), &ok),
+        Some(json!([]))
+    );
+    assert_eq!(
+        gone(json!({"op":"rename","path":"a"}), &json!({"ok": false})),
+        None
+    );
+    assert_eq!(
+        gone(
+            json!({"op":"move"}),
+            &json!({"ok": true, "uncertain": true})
+        ),
+        None
+    );
+    let moved = json!({"ok": true, "moves": [
+        {"path": "x", "to": "y"},
+        {"path": "same", "to": "same"},
+        {"path": "refused"}
+    ]});
+    assert_eq!(gone(json!({"op":"move"}), &moved), Some(json!(["x"])));
+    assert_eq!(gone(json!({"op":"moveResult"}), &moved), Some(json!(["x"])));
+}

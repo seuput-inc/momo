@@ -65,7 +65,6 @@ import type {
 	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
-	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
 	IpcPrefsSetPayload,
 	IpcRemoveFromComputerResult,
@@ -100,7 +99,6 @@ import type {
 	SpaceState,
 } from "../shared/ipc-types";
 import {
-	type HostUpdateAction,
 	IPC_COMMANDS,
 	IPC_EVENTS,
 	type IpcAgentBackendId,
@@ -118,7 +116,6 @@ import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
-import { PROFILES_CHANGED } from "../shared/profiles";
 import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
 	type AgentMessage,
@@ -3523,10 +3520,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		setCreditSpend: (call: CoreIpcPortCall) => deps.machine.setCreditSpend(call.args?.[0] as boolean),
 	});
 	// Paired-host desktop/omp updates and bridge-health read route directly from tauri-shell to momo-core
-	// (`crates/core/src/omp/ipc.rs`).
+	// (`crates/core/src/omp/ipc.rs`), which owns this computer's desktop state and updater actions (`app_update`). Main
+	// answers whether work runs here (its tabs, the device tabs it hosts) and its bridge self-check.
 	bindCorePort("omp.hostIpcPort", {
-		getHostDesktop: () => deps.machine.desktop(),
-		updateHostDesktop: (call: CoreIpcPortCall) => deps.machine.desktopUpdate(call.args?.[0] as HostUpdateAction),
+		desktopBusy: () => deps.machine.desktopBusy(),
 		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
 	// Rust serves the schedules, bot journals and connector picker. Main still owns the opening service lane,
@@ -3623,12 +3620,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			);
 			return { busy, worktrees };
 		},
-		// A profile was made, renamed, switched or deleted, or a project moved: the sidebar list is read again and
-		// every window hears it, so no window keeps acting on what it read before.
-		profilesChanged: async (call: CoreIpcPortCall) => {
+		// A profile was made, renamed, switched or deleted, or a project moved: the sidebar list is read again and paired
+		// devices hear it. The core then tells every window (`profiles:changed`), so none keeps acting on what it read.
+		profilesChanged: async () => {
 			await deps.sidebarProjects?.profilesChanged();
 			remoteDevices.hostSessionsChanged();
-			broadcast(windowManager, PROFILES_CHANGED, call.args?.[0] ?? null);
 		},
 	});
 
@@ -3658,9 +3654,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// A paired host's reply pictures: each crosses once per change of its file (remote/image-reads.ts).
 	const imageReads = new RemoteImageReads();
-	// "Save a copy" of a file a transcript names: the copies it wrote are remembered so "Reveal in Finder" on its
-	// toast shows them whatever tab is in front (shared with `FS_SAVE_COPY` below).
-	const savedCopies = new Set<string>();
 	const streamOwners = new Set<number>();
 	const notebooks = createNotebookIpc(deps.sidecarPool);
 
@@ -3720,19 +3713,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				} satisfies IpcFsChanged);
 			return result;
 		},
-		localMoveOrTrash: async (call: CoreIpcPortCall) => {
-			const [cwd, mutation, origin] = call.args as [string, IpcFsMutation, string | null];
-			const result = await mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
-			const gone = fsChangeGone(mutation, result);
-			if (gone)
-				everywhere(IPC_EVENTS.FS_CHANGED, {
-					cwd,
-					gone,
-					...(origin !== null ? { origin } : {}),
-				} satisfies IpcFsChanged);
-			return result;
+		// Moves keep main's operation-id journal and trash uses the OS service; the core tells every page what went.
+		localMoveOrTrash: (call: CoreIpcPortCall) => {
+			const [cwd, mutation] = call.args as [string, IpcFsMutation];
+			return mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
 		},
-		changed: (call: CoreIpcPortCall) => everywhere(IPC_EVENTS.FS_CHANGED, call.args?.[0] as IpcFsChanged),
 		listLocale: () => new Intl.Collator().resolvedOptions().locale,
 		formatEnv: () => ownEnv(),
 		prepareSearch: (request: unknown) => {
@@ -3747,13 +3732,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					error: refuseWithoutOmp("omp is not installed yet").message,
 				};
 			return { host: stockHelperHost(), params: prepared.params };
-		},
-		revealCopy: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
-			const savedTo = call.args?.[0];
-			if (typeof savedTo !== "string" || !savedCopies.has(savedTo))
-				return { ok: false, error: "Not a copy Momo saved", code: "invalid_path" };
-			shell.showItemInFolder(savedTo);
-			return { ok: true };
 		},
 		watchMediaOwner: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -3811,22 +3789,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const win = caller.browserWindow;
 			if (!win) return { ok: false, error: "Only an Momo window on this computer can save a file" };
 			const name = fileNameOf(filePath) || "file";
-			const remember = (result: IpcFsSaveCopyResult): IpcFsSaveCopyResult => {
-				if (result.ok && result.savedTo) savedCopies.add(result.savedTo);
-				return result;
-			};
 			const pickDestination = async (defaultName: string): Promise<string | null> => {
 				if (win.isDestroyed()) return null;
 				const chosen = await dialog.showSaveDialog(win, { defaultPath: defaultName });
 				return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
 			};
+			// The core remembers the copy it answers (`savedTo`) for its toast's "Reveal in Finder" (`fs:reveal-copy`).
 			if (target?.device)
-				return remember(
-					await saveCopy({ name, pickDestination, source: { kind: "remote", remote: hostFile(target.device) } }),
-				);
+				return saveCopy({ name, pickDestination, source: { kind: "remote", remote: hostFile(target.device) } });
 			const file = await resolveWorkspaceFile(source.root ?? null, filePath);
 			if (!file.ok) return file;
-			return remember(await saveCopy({ name, pickDestination, source: { kind: "local", abs: file.abs } }));
+			return saveCopy({ name, pickDestination, source: { kind: "local", abs: file.abs } });
 		},
 		// A file attached to a prompt that its tab's computer cannot read by a path: its bytes go to the computer the tab
 		// runs on (a paired host, or this one for a pasted file with no path), which answers its path there.

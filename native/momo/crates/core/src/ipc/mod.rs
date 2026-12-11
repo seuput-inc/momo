@@ -436,7 +436,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:reveal-copy",
-        handler: crate::fs::ipc::ipc_reveal_copy,
+        handler: fs::reveal_copy,
     },
     Owned {
         channel: "fs:search",
