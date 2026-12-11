@@ -36,10 +36,6 @@ pub fn ipc_upload_to_host(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>
     PORT.ask_value_bin("uploadToHost", ctx, args, bin)
 }
 
-pub fn ipc_reveal_copy(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("revealCopy", ctx, args)
-}
-
 /// `fs:media-release`: the registry forgets the page's URL at once; main is not asked.
 pub fn ipc_media_release(ctx: IpcContext, args: Vec<Value>) -> Handled {
     super::media::release(args.first(), super::media::owner(&ctx));

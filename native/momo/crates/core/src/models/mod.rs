@@ -653,7 +653,9 @@ mod tests {
                 frames.replace("echo ", "echo '").replace('\n', "'\n")
             ),
             &format!(
-                "echo %* > args\n(echo %OTEL_SDK_DISABLED%& echo %PATH%) > env\n{frames}findstr \"^\" > stdin\necho closed > closed"
+                // No parenthesised block: a PATH entry such as `C:\Program Files (x86)\...` would close it early. The
+                // redirection comes first so a value ending in a digit is never read as a handle number.
+                ">args echo %*\n>env echo %OTEL_SDK_DISABLED%\n>>env echo %PATH%\n{frames}findstr \"^\" > stdin\necho closed > closed"
             ),
         );
         let (mut lines, mut write) = core().await;
