@@ -129,6 +129,8 @@ impl Launch {
                 closed: || gone("closed", None),
             },
         );
+        // Main's clock for a page's launch marks starts with its process (`watchdog/startup.rs`).
+        crate::native_services::watchdog::startup::node_started();
         process::spawn(&program, &entry, args, &socket, &token)?;
         process::watch(|code| gone("exited", code));
         Ok(())
