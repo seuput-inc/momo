@@ -4,11 +4,9 @@
 //! session events stream as JSON lines; the terminal `prompt_result` ends the run, and the last assistant
 //! `message_end` carries the reply (`stream`).
 //!
-//! Main hands how to run with the request, as it does for git and gh (`model-setup-runner.ts`): the omp, its own
-//! variables (what main set since the core started, the proxy's, `PI_NOTIFICATIONS`; the core lays the whole
-//! environment out with `omp_run_env`, so main reads no spawn PATH), the folder, the research model, the prompt and
-//! the run's budget. It names the run (`run`), checks what the page sent before and reads the plan out of the reply
-//! after (`src/shared/model-setup.ts`).
+//! `stats::model_setup` uses the typed `ResearchLaunch` for each caller's run. The shared TypeScript contract
+//! validates the request, builds the prompt and parses the plan (`src/shared/model-setup.ts`). The core lays the
+//! launch's own variables over the stock omp environment with `omp_run_env`.
 //!
 //! `models.setupRun` answers once the omp started. From then on the run reports by events and `models.setupStop`
 //! asks it to end:
@@ -51,8 +49,9 @@ use tokio::time::Instant;
 use crate::fs::error::uv_code;
 use crate::fs::order::js_trim;
 use crate::run::{KILL_GRACE, Runner, terminate};
-use crate::server::{Call, Events, Fault, Registry, Reply};
-use stream::{Activity, Outcome, Stream};
+use crate::server::{Call, Events, Fault, Registry, Reply, Scope};
+pub(crate) use stream::Activity;
+use stream::{Outcome, Stream};
 
 /// stderr kept for messages: its start.
 const STDERR_KEPT: usize = 64 * 1024;
@@ -88,32 +87,80 @@ struct Control {
     asked: Mutex<Option<Asked>>,
 }
 
+impl Control {
+    fn cancel(&self) {
+        *self.asked.relock() = Some(Asked::Cancelled);
+        self.stop.notify_one();
+    }
+}
+
 /// The runs whose outcome is not known yet, by the name main gave each.
 static RUNS: LazyLock<Mutex<HashMap<String, Arc<Control>>>> = LazyLock::new(Default::default);
 
+/// Launch contract shared by the event-based models service and a caller-owned stats run.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ResearchLaunch {
+    pub(crate) bin: String,
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) research_model: String,
+    pub(crate) prompt: String,
+    pub(crate) timeout_ms: u64,
+}
+
+impl ResearchLaunch {
+    async fn with_environment(mut self) -> Self {
+        self.env = crate::run::omp_run_env(&self.bin, &self.env).await;
+        self
+    }
+
+    /// Own the child through its outcome, including a stop issued during environment resolution.
+    /// Once its answer is known, drain/close the child as for the event-based caller.
+    pub(crate) async fn run(
+        self,
+        stop: &Scope,
+        progress: impl FnMut(&Activity),
+    ) -> Result<Ended, Fault> {
+        let params = tokio::select! {
+            biased;
+            () = stop.on_cancel() => return Err(Fault::cancelled()),
+            params = self.with_environment() => params,
+        };
+        let timeout = Duration::from_millis(params.timeout_ms);
+        let mut child = Research::start(params)?;
+        let control = Control::default();
+        let ended = {
+            let work = child.until_ended(&control, timeout, progress);
+            tokio::pin!(work);
+            tokio::select! {
+                ended = &mut work => ended,
+                () = stop.on_cancel() => {
+                    control.cancel();
+                    work.await
+                }
+            }
+        };
+        tokio::spawn(child.leave());
+        Ok(ended)
+    }
+}
+
+#[derive(Deserialize)]
 struct RunParams {
     run: String,
-    bin: String,
-    env: BTreeMap<String, String>,
-    cwd: String,
-    research_model: String,
-    prompt: String,
-    timeout_ms: u64,
+    #[serde(flatten)]
+    launch: ResearchLaunch,
 }
 
 #[derive(Serialize)]
 struct Started {}
 
 async fn setup_run(call: Call) -> Result<Reply, Fault> {
-    let mut params: RunParams = call.params()?;
-    // Main sends the run's own variables; the omp runs over the core's spawn environment as every omp the core starts
-    // (`omp_run_env`: omp's and Bun's folders after the spawn PATH, telemetry off).
-    params.env = crate::run::omp_run_env(&params.bin, &params.env).await;
+    let RunParams { run, launch } = call.params()?;
+    let params = launch.with_environment().await;
     let control = Arc::new(Control::default());
     let timeout = Duration::from_millis(params.timeout_ms);
-    let run = params.run.clone();
     {
         let mut runs = RUNS.relock();
         if runs.contains_key(&run) {
@@ -150,8 +197,7 @@ fn setup_stop(call: &Call) -> Result<Reply, Fault> {
     let StopParams { run } = call.params()?;
     let control = RUNS.relock().get(&run).cloned();
     if let Some(control) = &control {
-        *control.asked.relock() = Some(Asked::Cancelled);
-        control.stop.notify_one();
+        control.cancel();
     }
     Reply::json(&Stopped {
         stopped: control.is_some(),
@@ -174,7 +220,7 @@ struct Done<'a> {
 /// How a run ended.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(untagged)]
-enum Ended {
+pub(crate) enum Ended {
     Reply {
         reply: String,
     },
@@ -199,7 +245,7 @@ struct Research {
 }
 
 impl Research {
-    fn start(params: RunParams) -> Result<Research, Fault> {
+    fn start(params: ResearchLaunch) -> Result<Research, Fault> {
         let input = stream::input(&params.prompt).map_err(Fault::internal)?;
         let runner = Runner {
             bin: params.bin,
