@@ -48,6 +48,7 @@ import {
 	DEFAULT_BROWSER_PREF,
 	isDefaultBrowserPref,
 } from "../shared/default-browser";
+import { TOOLS_AUTO_UPDATE_PREF } from "../shared/desktop-prefs";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
@@ -3487,6 +3488,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const setPreference = (caller: IpcCaller, payload: IpcPrefsSetPayload): undefined | Promise<void> => {
 		if (typeof payload.key !== "string") {
 			throw codedError("invalid_preference_key", "Invalid preference key");
+		}
+		if (payload.device !== undefined) {
+			const device = deviceOf(payload.device);
+			if (!device || payload.key !== TOOLS_AUTO_UPDATE_PREF || typeof payload.value !== "boolean") {
+				throw codedError("invalid_preference_key", "Invalid paired computer preference");
+			}
+			return machineFor(caller, device).setToolsAutoUpdate(payload.value);
 		}
 		// The stored `sidebar` blob has one owner (`PREFS_UPDATE_SIDEBAR`): a whole blob from a page's own copy would
 		// put an older order back over a newer one.

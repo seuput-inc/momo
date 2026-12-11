@@ -69,6 +69,7 @@ import {
 import { ECC_PREF } from "../shared/ecc";
 import { IDLE_STOP_PREF, idleStopQuietMs } from "../shared/idle-stop";
 import {
+	IPC_COMMANDS,
 	IPC_EVENTS,
 	type IpcAgentBackendId,
 	type IpcRemoveFromComputerResult,
@@ -1555,6 +1556,15 @@ const appStartup = app.whenReady().then(async () => {
 		// A paired computer reads and drives this computer's CLIs (Settings › Updates & about there).
 		cliTools: {
 			state: async () => (await core().call<CliToolsState>("cliTools.state")).result,
+			setAutoUpdate: async enabled => {
+				// Use this host's preference writer and its updater notifications, including every open Settings page.
+				await core().call("ipc.call", {
+					channel: IPC_COMMANDS.PREFS_SET,
+					dir: "invoke",
+					caller: { key: "paired-tools-auto-update" },
+					args: [{ key: TOOLS_AUTO_UPDATE_PREF, value: enabled }],
+				});
+			},
 			run: async (action, cli) =>
 				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
 		},

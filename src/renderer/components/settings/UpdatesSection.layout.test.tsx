@@ -304,20 +304,16 @@ describe("UpdatesSection redesigned card layout", () => {
 		expect(document.body.querySelector("[data-settings-group='storage']")).not.toBeNull();
 		expect(document.body.querySelector("[data-settings-group='diagnostics']")).not.toBeNull();
 
-		// CLI tools: omp is one line in each computer's group, and this computer's group has the one tools switch.
-		const toolsCard = document.body.querySelector("[data-settings-group='cli-tools']");
-		for (const device of ["local", MINI.deviceId]) {
-			const ompRow = toolsCard?.querySelector(`[data-cli-tools-device='${device}'] [data-cli-tools-row='omp']`);
-			expect(ompRow?.querySelector("[data-testid='cli-tools-version-omp']")?.textContent).toBe("v19.4.1");
-			expect(ompRow?.querySelector("[data-testid='omp-tested']")?.textContent).toContain("19.2.0");
-		}
-		expect(document.body.querySelectorAll("[id='setting-gui-toolsAutoUpdate']").length).toBe(1);
-		const toolsToggle = toolsCard?.querySelector(
-			"[data-cli-tools-device='local'] #setting-gui-toolsAutoUpdate [role='switch']",
-		) as HTMLElement;
+		// CLI tools follow the selected host, including its update preference.
+		const toolsCard = document.body.querySelector(`[data-cli-tools-device='${MINI.deviceId}']`);
+		expect(document.body.querySelectorAll("[data-cli-tools-device]")).toHaveLength(1);
+		const ompRow = toolsCard?.querySelector("[data-cli-tools-row='omp']");
+		expect(ompRow?.querySelector("[data-testid='cli-tools-version-omp']")?.textContent).toBe("v19.4.1");
+		expect(ompRow?.querySelector("[data-testid='omp-tested']")?.textContent).toContain("19.2.0");
+		const toolsToggle = toolsCard?.querySelector("#setting-gui-toolsAutoUpdate [role='switch']") as HTMLElement;
 		expect(toolsToggle).not.toBeNull();
 		await act(async () => toolsToggle.click());
-		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false);
+		expect(prefsSet).toHaveBeenCalledWith("toolsAutoUpdate", false, MINI.deviceId);
 
 		// Storage card: disk usage + clean button + auto-cleanup run now + rule switches.
 		const storageCard = document.body.querySelector("[data-settings-group='storage']");

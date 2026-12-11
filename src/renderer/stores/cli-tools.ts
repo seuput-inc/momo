@@ -6,6 +6,7 @@
 
 import { create } from "zustand";
 import type { CliToolKind, CliToolsState } from "../../shared/cli-tools";
+import { TOOLS_AUTO_UPDATE_PREF } from "../../shared/desktop-prefs";
 import { translate } from "../lib/i18n";
 import { mirrorState } from "./state-mirror";
 import { toastError } from "./toast";
@@ -23,7 +24,19 @@ interface CliToolsStore {
 
 export const useCliToolsStore = create<CliToolsStore>()(set => {
 	const mirror = mirrorState(
-		() => window.omp.cliTools,
+		() => ({
+			getState: () => window.omp.cliTools.getState(),
+			onState: apply => {
+				const offTools = window.omp.cliTools.onState(apply);
+				const offPrefs = window.omp.prefs?.onChanged?.(({ key }) => {
+					if (key === TOOLS_AUTO_UPDATE_PREF) void useCliToolsStore.getState().load();
+				});
+				return () => {
+					offTools();
+					offPrefs?.();
+				};
+			},
+		}),
 		state => set({ state }),
 		() => set({ state: null }),
 	);
@@ -36,13 +49,10 @@ export const useCliToolsStore = create<CliToolsStore>()(set => {
 		run: async (action, cli) => {
 			try {
 				const api = window.omp.cliTools;
-				const state =
-					action === "install" && cli
-						? await api.install(cli)
-						: action === "update" && cli
-							? await api.update(cli)
-							: await api.check(cli);
-				set({ state });
+				// The action replies with the snapshot from before its work. The subscription follows the work itself.
+				if (action === "install" && cli) await api.install(cli);
+				else if (action === "update" && cli) await api.update(cli);
+				else await api.check(cli);
 			} catch (error) {
 				toastError({ title: translate(`cliTools.failed.${action}`), error });
 			}
