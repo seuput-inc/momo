@@ -47,6 +47,8 @@ export interface HostConnection {
 	readonly peer: PeerInfo;
 	/** The capabilities the core negotiated for this connection. */
 	readonly slim?: LinkSlim;
+	/** The link the core holds for it (`Link.id`): what the core sends there itself, as a tunnel's frames, names it. */
+	readonly link?: { readonly id: number };
 	/** Push `{t:"evt"}`; throws when the event exceeds the frame cap. */
 	emit(event: string, data: unknown): void;
 	/**
