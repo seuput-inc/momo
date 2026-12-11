@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::net::TcpListener;
 
@@ -13,6 +12,7 @@ use super::archives::{
 };
 use crate::http::test_support::read_request;
 use crate::server::Registry;
+use crate::sha256_hex;
 
 // ---- the pure rules (captured.json includes cases from the TypeScript implementation)
 
@@ -394,10 +394,6 @@ async fn repairs_around_a_launcher_held_without_delete_sharing() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    crate::hex(&Sha256::digest(bytes))
-}
-
 fn listing(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -446,7 +442,7 @@ async fn streams_the_file_into_place_with_progress_then_checks_its_hash() {
     let id = core
         .send(
             "setup.download",
-            download_params(json!({}), &server, &file, &sha256(&whole)),
+            download_params(json!({}), &server, &file, &sha256_hex(&whole)),
         )
         .await;
     let frames = core.until_answer(id).await;
@@ -482,7 +478,7 @@ async fn sends_the_accept_it_was_given_and_reports_no_total_without_a_length() {
                 json!({"accept": "application/octet-stream"}),
                 &server,
                 &file,
-                &sha256(&body),
+                &sha256_hex(&body),
             ),
         )
         .await;
@@ -513,7 +509,10 @@ async fn keeps_nothing_that_does_not_match_the_published_hash() {
     assert_eq!(answer["error"]["code"], "checksum");
     assert_eq!(
         answer["error"]["message"],
-        format!("SHA-256 mismatch: expected {zeros}, got {}", sha256(&body))
+        format!(
+            "SHA-256 mismatch: expected {zeros}, got {}",
+            sha256_hex(&body)
+        )
     );
     assert_eq!(listing(&dir), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(dir);
@@ -611,7 +610,7 @@ async fn follows_a_redirect_as_fetch_did() {
     let answer = core
         .call(
             "setup.download",
-            download_params(json!({}), &server, &dir.join("x"), &sha256(&body)),
+            download_params(json!({}), &server, &dir.join("x"), &sha256_hex(&body)),
         )
         .await;
     assert_eq!(answer["ok"], true, "{answer}");
@@ -669,7 +668,7 @@ async fn fails_as_a_download_error_when_the_destination_cannot_be_written() {
     let answer = core
         .call(
             "setup.download",
-            download_params(json!({}), &server, &file, &sha256(&body)),
+            download_params(json!({}), &server, &file, &sha256_hex(&body)),
         )
         .await;
     assert_eq!(answer["error"]["code"], "download");
