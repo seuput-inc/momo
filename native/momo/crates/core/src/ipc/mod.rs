@@ -303,7 +303,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "bots:command",
-        handler: crate::routines::ipc::ipc_bots_command,
+        handler: bot_connectors::ipc_bots_command,
     },
     Owned {
         channel: "bots:itemsChange",

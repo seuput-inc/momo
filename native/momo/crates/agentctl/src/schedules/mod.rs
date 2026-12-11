@@ -269,6 +269,11 @@ struct Service {
 }
 
 static SERVICES: LazyLock<Mutex<HashMap<String, Arc<Service>>>> = LazyLock::new(Default::default);
+/// Wakes a page command waiting for main to open its journal (`local_command`): each open, once its journal is read.
+static OPENED: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+/// How long a page command waits for the opening: main opens the journal at launch and after a core restart, and asks
+/// again `REOPEN_MS` (30 s) after an open the core refused.
+const OPENING_WAIT: Duration = Duration::from_secs(35);
 
 #[derive(Serialize)]
 struct Named<'a, T: Serialize> {
@@ -818,6 +823,7 @@ fn open(call: &Call) -> Result<Reply, Fault> {
     let state = engine.state();
     service.settle(&mut engine);
     drop(engine);
+    OPENED.notify_waiters();
     if !params.manual {
         let period = Duration::from_millis(params.tick_ms.max(1));
         let ticking = Arc::downgrade(&service);
@@ -849,17 +855,22 @@ async fn command(call: Call) -> Result<Reply, Fault> {
     Reply::json(&apply_command(&service, now, params).await?)
 }
 
-/// The page uses the same open engine (and quota waiters) as the scheduler's wire client.
-/// None means main may still be opening the journal, before a command has run.
+/// The page uses the same open engine (and quota waiters) as the scheduler's wire client. While main is still opening
+/// the journal (a launch, a core restart) the command waits for it, as main's opening lane queued it before (was
+/// `routines.ipcPort.openingScheduleCommand`); past [`OPENING_WAIT`] it is refused.
 pub(crate) async fn local_command(
     user_data: &Path,
     request: Value,
     host_window: bool,
     reservation_id: Option<String>,
-) -> Result<Option<Value>, Fault> {
-    let Some(service) = service_for_file(&user_data.join("schedules.json")) else {
-        return Ok(None);
-    };
+) -> Result<Value, Fault> {
+    let file = user_data.join("schedules.json");
+    let service = opened_service(&file, OPENING_WAIT).await.ok_or_else(|| {
+        Fault::new(
+            "routines_unavailable",
+            "Scheduled runs are not available yet",
+        )
+    })?;
     let now = service.at(None);
     apply_command(
         &service,
@@ -872,7 +883,22 @@ pub(crate) async fn local_command(
         },
     )
     .await
-    .map(Some)
+}
+
+/// The service over `file`, waiting up to `wait` for main to open it.
+async fn opened_service(file: &Path, wait: Duration) -> Option<Arc<Service>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let opened = OPENED.notified();
+        tokio::pin!(opened);
+        opened.as_mut().enable();
+        if let Some(service) = service_for_file(file) {
+            return Some(service);
+        }
+        if tokio::time::timeout_at(deadline, opened).await.is_err() {
+            return service_for_file(file);
+        }
+    }
 }
 
 async fn apply_command(
