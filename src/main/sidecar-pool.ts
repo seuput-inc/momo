@@ -1301,8 +1301,8 @@ export class SidecarPool {
 		}
 	}
 
-	windowCwd(win: ClientWindow): string | null {
-		return win.isDestroyed() ? null : this.#call("windowCwd", { win: win.webContents.id });
+	windowCwd(wcId: number): string | null {
+		return this.#call("windowCwd", { win: wcId });
 	}
 
 	/**

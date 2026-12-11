@@ -3382,11 +3382,8 @@ const appStartup = app.whenReady().then(async () => {
 			if (quitApproved()) return null;
 			await core().waitReady();
 			if (quitApproved()) return null;
-			const live = new Map(windowManager.getAllWindows().map(win => [win.webContents.id, win]));
-			return ids.map(id => {
-				const win = live.get(id);
-				return win ? sidecarPool.windowCwd(win) : null;
-			});
+			// The shell can already see a native window whose first tab has not finished attaching.
+			return ids.map(id => sidecarPool.windowCwd(id));
 		},
 	});
 	setupUpdater({

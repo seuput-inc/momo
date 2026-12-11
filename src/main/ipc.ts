@@ -498,7 +498,7 @@ function cwdFor(deps: IpcDeps, caller: IpcCaller, tabId?: string): string | null
 	const target = deps.sidecarPool.tabTarget(win, tabId);
 	if (tabId) return target && !target.device ? target.sidecar.cwd : null;
 	if (target && !target.device) return target.sidecar.cwd;
-	return deps.sidecarPool.windowCwd(win);
+	return win.isDestroyed() ? null : deps.sidecarPool.windowCwd(win.webContents.id);
 }
 
 /** The quick terminal's files are its scratch notes, `<userData>/notes` (made at first use, this user's alone). */
