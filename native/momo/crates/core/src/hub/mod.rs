@@ -11,7 +11,6 @@ mod bridge_health;
 mod desktop_slot;
 pub(crate) mod listen;
 mod notification_batch;
-mod preview_memory;
 mod probe;
 mod session_list;
 mod session_rows;
@@ -37,11 +36,9 @@ pub fn kinds() -> &'static [Kind] {
         bridge_health::KIND,
         desktop_slot::KIND,
         notification_batch::KIND,
-        preview_memory::KIND,
         session_list::KIND,
         session_summaries::KIND,
         worktree_removals::KIND,
-        crate::browsing::layout::KIND,
         crate::browsing::relay::KIND,
         crate::visuals::KIND,
         crate::pool::KIND,

@@ -7,15 +7,8 @@
 import * as path from "node:path";
 import { z } from "zod";
 import type { GithubBranchPr } from "../shared/github";
-import {
-	SESSION_TARGET_BATCH,
-	type SessionArtwork,
-	type SessionArtworks,
-	type SessionTarget,
-	type SessionTargetHead,
-	type SessionTargets,
-} from "../shared/session-target";
-import { coreGit } from "./local/git/exec";
+import { SESSION_TARGET_BATCH, type SessionArtworks, type SessionTargets } from "../shared/session-target";
+import { DEFAULT_TIMEOUT_MS, heldAnswer } from "./local/git/exec";
 import { githubCommand } from "./local/git/github";
 
 const MAX_PATH = 4096;
@@ -40,52 +33,15 @@ export const SessionPullRequestParams = z.object({
 	branch: z.string().min(1).max(255),
 });
 
-/** The core's answer for one folder (`repo_images::Metadata`). */
-interface CoreMetadata {
-	path: string;
-	project: string;
-	repository: { root: string; head: SessionTargetHead; owner?: string } | null;
-	image?: SessionArtwork | null;
-}
-
-/** Folders the core resolves the git and image facts of; a session's journal only for a folder in no repository. */
+/** The same native query serves local page requests and this computer's paired host endpoint. */
 export async function sessionTargets(params: z.infer<typeof SessionTargetsParams>): Promise<SessionTargets> {
-	const targets: SessionTargets = {};
-	const asks = [];
-	for (const { sessionPath, cwd } of params.sessions) {
-		targets[sessionPath] = null;
-		if (!path.isAbsolute(cwd)) continue;
-		const journal = path.isAbsolute(sessionPath) && sessionPath.endsWith(".jsonl");
-		asks.push({ key: sessionPath, path: cwd, ...(journal ? { session: sessionPath } : {}) });
-	}
-	if (asks.length === 0) return targets;
-	const answer = await coreGit<Record<string, CoreMetadata | null>>("projectMetadata.get", { targets: asks }, 1);
-	for (const [sessionPath, found] of Object.entries(answer)) {
-		if (found) targets[sessionPath] = targetOf(found);
-	}
-	return targets;
+	return (await heldAnswer<SessionTargets>("sessions.targets", async () => params, DEFAULT_TIMEOUT_MS)).result;
 }
 
-function targetOf(found: CoreMetadata): SessionTarget {
-	const { repository } = found;
-	return {
-		path: found.path,
-		repository: repository
-			? { root: repository.root, name: found.project, ...(repository.owner ? { owner: repository.owner } : {}) }
-			: null,
-		head: repository?.head ?? null,
-		...("image" in found ? { artwork: found.image ?? null } : {}),
-	};
-}
-
-/** Each root's image: the core looks it up where its cache has none (about 10 s at most, then cached). */
 export async function sessionArtwork(params: z.infer<typeof SessionArtworkParams>): Promise<SessionArtworks> {
-	if (params.roots.length === 0) return {};
-	const roots = params.roots.filter(root => path.isAbsolute(root));
-	const answer = roots.length
-		? await coreGit<SessionArtworks>("projectArtwork.get", { roots }, 1, ARTWORK_LOOKUP_MS)
-		: {};
-	return Object.fromEntries(params.roots.map(root => [root, answer[root] ?? null]));
+	return (
+		await heldAnswer<SessionArtworks>("sessions.artwork", async () => params, DEFAULT_TIMEOUT_MS + ARTWORK_LOOKUP_MS)
+	).result;
 }
 
 /**

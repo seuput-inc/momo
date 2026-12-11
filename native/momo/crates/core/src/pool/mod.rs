@@ -44,7 +44,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod windows;
-pub(crate) use windows::spawn_fresh_tab;
+pub(crate) use windows::{FreshTab, reopen_held_file, spawn_fresh_tab};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -133,6 +133,14 @@ pub fn register(registry: &mut crate::server::Registry) {
     });
 }
 
+/// No inventory while main is reopening its pool. Its quit guard can recover the pool in that case.
+pub(crate) async fn desktop_working() -> R<Option<bool>> {
+    on_pool(None, |ctx| {
+        Box::pin(async move { ctx.map(|_| quit_risk().working_tabs > 0) })
+    })
+    .await
+}
+
 /// The shell supplies its live page ids in window creation order. Queue the snapshot as the frame arrives, before
 /// the server schedules the wait, so a following close cannot overtake the read on the hub.
 pub(crate) fn window_cwds(
@@ -166,7 +174,7 @@ pub(crate) async fn mcp_changed(id: Option<u64>, change: Value) -> Result<(), Fa
 }
 
 /// Every pool's `tabInventory` rows (hosted views left out, as `tab_inventory` leaves them), assessed.
-fn quit_risk() -> Value {
+fn quit_risk() -> rules::QuitRisk {
     let mut facts = Vec::new();
     POOLS.with(|pools| {
         for ctx in pools.borrow().values() {
@@ -180,7 +188,7 @@ fn quit_risk() -> Value {
             });
         }
     });
-    json!(rules::assess_quit_risk(facts))
+    rules::assess_quit_risk(facts)
 }
 
 fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
@@ -380,6 +388,84 @@ pub(crate) async fn ipc_workspace(
     .await?
 }
 
+/// Check a project transfer against one snapshot of its local sessions, including a turn preparing to start.
+pub(crate) async fn project_sessions_busy(paths: Vec<String>) -> R<bool> {
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let ctx = page_pool(ctx, None).await?.ok_or_else(|| {
+                Fault::new("profiles_unavailable", "The desktop pool is not open")
+            })?;
+            Ok(paths.iter().any(|path| ctx.session_running(path, None)))
+        })
+    })
+    .await?
+}
+
+fn remote_tab_cwd(entry: &state::Entry) -> Option<String> {
+    entry
+        .remote_handle
+        .as_ref()
+        .and_then(|tx| *tx.borrow())
+        .and_then(|id| crate::remote::devices::tabs::entry_tab(id).ok())
+        .map(|tab| tab.cwd())
+}
+
+/// A remote tab selected by the caller. When the native handle is still opening, the page's mirror
+/// supplies its launch directory. Recheck ownership after that asynchronous read.
+pub(crate) async fn file_peer_cwd(win: i64, device: String, tab: String) -> R<Option<String>> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(None);
+            };
+            let target = || {
+                ctx.with(|pool| {
+                    Ctx::entry_for_window(pool, win, Some(&tab))
+                        .filter(|e| e.device.as_deref() == Some(&device))
+                        .map(|e| (e.seq, remote_tab_cwd(e).or_else(|| e.cwd.clone())))
+                })
+            };
+            let Some((seq, cwd)) = target() else {
+                return Ok(None);
+            };
+            if cwd.is_some() {
+                return Ok(cwd);
+            }
+            let facts = ctx.facts(std::slice::from_ref(&tab)).await?;
+            Ok(target()
+                .filter(|(now, _)| *now == seq)
+                .and_then(|(_, cwd)| {
+                    cwd.or_else(|| facts[&tab]["cwd"].as_str().map(str::to_owned))
+                }))
+        })
+    })
+    .await?
+}
+
+/// The active tab's cwd only when it belongs to the requested peer. An opening remote tab's
+/// mirror knows its requested cwd before the core has its remote handle.
+pub(crate) async fn ipc_peer_cwd(win: i64, device: String) -> R<Option<Value>> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(None);
+            };
+            ctx.with(|pool| {
+                let target = Ctx::entry_for_window(pool, win, None)
+                    .filter(|entry| entry.device.as_deref() == Some(device.as_str()));
+                let Some(entry) = target else {
+                    return Ok(Some(Value::Null));
+                };
+                Ok(remote_tab_cwd(entry).map(Value::String))
+            })
+        })
+    })
+    .await?
+}
+
 /// The Terminal panel's tab `tab` of window `win` (`ipc/terminal.rs`), with this computer's tab's folder. None: no pool
 /// or no such tab there.
 pub(crate) async fn terminal_target(
@@ -570,12 +656,19 @@ pub(crate) async fn ipc_abort(
     .await?
 }
 
+/// A local lane publishes its full status at acquire and on every transition. For a paired tab,
+/// read the core's remote handle directly; during attach its mirror may still be the only reader.
 pub(crate) async fn ipc_local_status(id: Option<u64>, win: i64) -> R<Option<Value>> {
     on_pool(id, move |ctx| {
         Box::pin(async move {
             let ctx = ctx?;
             ctx.with(|pool| {
                 if let Some(entry) = Ctx::entry_for_window(pool, win, None) {
+                    if let Some(handle) = entry.remote_handle.as_ref().and_then(|tx| *tx.borrow())
+                        && let Ok(tab) = crate::remote::devices::tabs::entry_tab(handle)
+                    {
+                        return Some(tab.status_payload());
+                    }
                     let mut status = entry.local_status.clone()?;
                     status["cwd"] = json!(entry.cwd.as_ref()?);
                     Some(status)
@@ -700,6 +793,17 @@ pub(crate) async fn ipc_remote_opened(id: Option<u64>) -> Result<Value, Fault> {
 pub(crate) async fn ipc_window_has_own_tab(win: i64) -> Result<bool, Fault> {
     on_pool(None, move |ctx| {
         Box::pin(async move { ctx.is_some_and(|ctx| ctx.window_has_own_tab(win)) })
+    })
+    .await
+}
+
+/// `bots:command`'s `createModels` (was main's `activeTabForWindow` over `routines.ipcPort.activeBotTab`): the tab
+/// window `win` shows as its active one. No pool yet: none.
+pub(crate) async fn ipc_active_tab_for_window(win: i64) -> Result<Option<String>, Fault> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            ctx.and_then(|ctx| ctx.active_tab_for_window(win).as_str().map(str::to_owned))
+        })
     })
     .await
 }

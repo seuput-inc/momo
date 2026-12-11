@@ -19,6 +19,14 @@ use crate::server::{Answer, Call, Registry, Reply};
 static PORT: IpcPort = IpcPort::new("tabs_unavailable", "Tab IPC service is not connected");
 
 pub(super) fn register(registry: &mut Registry) {
+    crate::sessions::ipc::install_peer_cwd(|ctx, device| {
+        Box::pin(async move {
+            let Some(win) = super::local_read_window(&ctx) else {
+                return Ok(None);
+            };
+            crate::pool::ipc_peer_cwd(win, device).await
+        })
+    });
     registry.add("tabs.ipcPort", |call| PORT.open_call(call));
     registry.add("tabs.agentClose", agent_close);
 }
@@ -344,23 +352,67 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
         fields.remove("background");
     }
     Box::pin(async move {
-        if let Some(win) = super::local_read_window(&ctx).filter(|win| *win > 0)
-            && let Some(fields) = payload.as_object()
-            && fields
-                .keys()
-                .all(|k| matches!(k.as_str(), "cwd" | "kind" | "placeholder"))
-            && payload.get("kind").is_none_or(|kind| kind == "agent")
-            && let Some(result) = crate::pool::spawn_fresh_tab(
+        // A normal stored file held by a window already has both a tab and a lane. Catalog
+        // references and native resume handles still need their owner/account checks.
+        if let Some(win) = super::local_read_window(&ctx)
+            && let Some(file) = payload["sessionPath"].as_str().filter(|file| {
+                file.ends_with(".jsonl")
+                    && !file.starts_with("momo-live:")
+                    && !file.starts_with("momo-journal:")
+            })
+            && payload.get("backend").is_none()
+            && payload.get("resumeHandle").is_none()
+            && let Some(result) = crate::pool::reopen_held_file(
+                None,
                 win,
-                payload["cwd"]
+                file.to_owned(),
+                payload["device"]
                     .as_str()
-                    .filter(|s| !s.is_empty())
+                    .filter(|d| !d.is_empty())
                     .map(str::to_owned),
-                payload["placeholder"] == true,
             )
             .await?
         {
             return Ok(Some(result));
+        }
+        if let Some(win) = super::local_read_window(&ctx).filter(|win| *win > 0)
+            && let Some(fields) = payload.as_object()
+            && fields.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "cwd" | "kind" | "backend" | "placeholder" | "defaultWorkspace"
+                )
+            })
+        {
+            let backend = fields
+                .get("backend")
+                .map(|value| {
+                    // The wire validator accepts {kind: "omp"} regardless of unused provider metadata.
+                    if value["kind"] == "omp" {
+                        Ok(crate::agent::BackendId::Omp)
+                    } else {
+                        serde_json::from_value(value.clone()).map_err(|_| {
+                            crate::server::Fault::new(
+                                "invalid_agent_backend",
+                                "Unknown agent backend for this tab.",
+                            )
+                        })
+                    }
+                })
+                .transpose()?;
+            let request = crate::pool::FreshTab {
+                cwd: payload["cwd"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                chat: payload["kind"] == "chat",
+                placeholder: payload["placeholder"] == true,
+                default_workspace: payload["defaultWorkspace"] == true,
+                backend,
+            };
+            if let Some(result) = crate::pool::spawn_fresh_tab(None, win, request).await? {
+                return Ok(Some(result));
+            }
         }
         PORT.ask_value("spawn", ctx, vec![payload]).await
     })
@@ -422,6 +474,17 @@ mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn fresh_tabs_reject_an_unknown_backend_before_opening_a_lane() {
+        let fault = ipc_spawn(
+            ctx(Some(17), None),
+            vec![json!({"backend":{"kind":"provider_cli","provider":"unknown"}})],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(fault.code, "invalid_agent_backend");
     }
 
     #[tokio::test]

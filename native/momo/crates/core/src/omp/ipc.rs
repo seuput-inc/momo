@@ -2,8 +2,7 @@
 //! (`bridge-health:get`, `bridge-health:take`) (6 channels, H(c), routed `tauri-shell -> momo-core`).
 //!
 //! This computer's desktop state and its updater actions are the core's own (`app_update`, the prefs file). Main is
-//! asked only whether work runs here (`desktopBusy`: its tabs and the device tabs it hosts) and for the bridge
-//! self-check it keeps (`getBridgeHealth`).
+//! asked only for the bridge self-check it keeps. The pool and device service supply the restart guard.
 
 use std::time::Duration;
 
@@ -17,17 +16,12 @@ use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry};
 
-static HOST_PORT: IpcPort = IpcPort::new(
-    "host_ipc_unavailable",
-    "Host update and bridge-health service is not connected",
-);
 static BRIDGE_HEALTH_PORT: IpcPort = IpcPort::new(
     "bridge_health_unavailable",
     "Bridge health service is not connected",
 );
 
 pub(crate) fn register(registry: &mut Registry) {
-    registry.add("omp.hostIpcPort", |call| HOST_PORT.open_call(call));
     registry.add("omp.bridgeHealthPort", |call| {
         BRIDGE_HEALTH_PORT.open_call(call)
     });
@@ -74,6 +68,18 @@ fn restartable(status: &Value) -> bool {
         && status["local"] != true
 }
 
+async fn desktop_busy() -> Result<bool, Fault> {
+    match (
+        crate::remote::devices::host_restart_busy(),
+        crate::pool::desktop_working().await?,
+    ) {
+        (Some(true), _) | (_, Some(true)) => Ok(true),
+        (Some(false), Some(false)) => Ok(false),
+        // Main's quit guard can still see live turns while its pool or peer state is being restored.
+        _ => crate::procs::ipc::desktop_busy().await,
+    }
+}
+
 /// A paired device drives this computer's updater. Install restarts Momo here without a dialog nobody at the device
 /// could answer, so it refuses while anything runs (this computer's tabs or any device's) and when the update needs
 /// someone at this computer. The automatic install's countdown is the exception: its "Restart now" (`restart-now`) goes
@@ -94,12 +100,7 @@ async fn desktop_update(ctx: IpcContext, action: &str) -> Result<Value, Fault> {
                 .marked());
             }
             let notice = status["state"] == "downloaded" && !status["restartAt"].is_null();
-            if !(action == "restart-now" && notice)
-                && HOST_PORT
-                    .ask_value("desktopBusy", ctx.clone(), vec![])
-                    .await?
-                    == Some(Value::Bool(true))
-            {
+            if !(action == "restart-now" && notice) && desktop_busy().await? {
                 return Err(Fault::new("host_busy", "Work is running on this computer").marked());
             }
             tokio::spawn(async {
@@ -157,7 +158,7 @@ pub(crate) fn ipc_host_omp_update_now(ctx: IpcContext, args: Vec<Value>) -> Hand
 
 pub(crate) fn ipc_bridge_health_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     peer_or(args.first(), "host.bridgeHealth.get", json!({}), || {
-        HOST_PORT.ask_value("getBridgeHealth", ctx, vec![])
+        BRIDGE_HEALTH_PORT.ask_value("getBridgeHealth", ctx, vec![])
     })
 }
 
@@ -208,7 +209,6 @@ mod tests {
     #[tokio::test]
     async fn forwards_host_updates_and_bridge_health_over_ports() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        HOST_PORT.replace(None);
         BRIDGE_HEALTH_PORT.replace(None);
 
         assert_eq!(
@@ -217,7 +217,7 @@ mod tests {
                 .err()
                 .unwrap()
                 .code,
-            "host_ipc_unavailable"
+            "bridge_health_unavailable"
         );
         assert_eq!(
             ipc_bridge_health_take(ctx(Some(1)), vec![])
@@ -229,9 +229,7 @@ mod tests {
         );
 
         let (events, _tx, mut frames) = Events::capture();
-        let host_port = Port::open(&events, 92_004, Value::Null).unwrap();
         let health_port = Port::open(&events, 92_005, Value::Null).unwrap();
-        HOST_PORT.replace(Some(Arc::clone(&host_port)));
         BRIDGE_HEALTH_PORT.replace(Some(Arc::clone(&health_port)));
 
         assert_eq!(
@@ -262,7 +260,7 @@ mod tests {
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "getBridgeHealth");
         apply_answer(
-            &host_port,
+            &health_port,
             parsed["data"]["ask"].as_u64().unwrap(),
             Ok(r#"{"results":[]}"#),
         );
@@ -285,7 +283,6 @@ mod tests {
             Some(json!([{"kind": "unavailable"}]))
         );
 
-        HOST_PORT.replace(None);
         BRIDGE_HEALTH_PORT.replace(None);
     }
 }

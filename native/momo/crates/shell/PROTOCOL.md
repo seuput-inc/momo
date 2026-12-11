@@ -17,8 +17,8 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
 - `"bin": n` on a request Node sends (`app.setDockIcon`/`updateAuth.save`) or on the shell's answer (`wc.frame`,
   `updateAuth.read`): exactly `n` raw bytes follow the newline and belong to that frame. The shell's events and Node's answers are JSON only
   (`wire::event`; `host::request`'s callback takes no tail, and a tail Node would send is read and dropped);
-- `{"cancel": id}`: the sender no longer waits for request `id` (an `ipc.sendSync` dialog that timed
-  out); the other side may stop work and need not answer;
+- `{"cancel": id}`: the sender no longer waits for request `id` (a request that timed out); the other side may
+  stop work and need not answer;
 - **both sides send requests**; ids are per direction (the shell's ids and Node's ids are independent counters). One
   writer per side, so frames never interleave. A malformed line is logged and skipped.
 - Error `code`s: `unsupported`, `invalid`, `gone` (window/page/view destroyed), `denied`, `failed` (message says why),
@@ -202,7 +202,10 @@ notice), and otherwise ask the quit chain with asker `last-window`; the window t
 | `wc.cdp.detached` (event) | shell→Node | `{wcId, reason}` | the page went away or DevTools took the page. |
 | `wc.input` | Node | `{wcId, event}` | `{result}` — Preview pages only. Electron `sendInputEvent`: the shell turns the mouse, wheel or key `event` into `Input.dispatchMouseEvent`/`Input.dispatchKeyEvent` on the page's own session (`preview/electron_input.rs`): positions divided by the page's zoom, wheel deltas negated and multiplied by its native scale, `char` keeps its text; a zoom or wheel scale that is not a finite number above 0 is `invalid`. |
 | `wc.frame` | Node | `{wcId, format: "jpeg"\|"png", quality?: 0..100, width?: number}` | `{width, height}` + `bin` = the page's **latest painted frame** encoded (offscreen Preview pages only), scaled to `width` DIP-independent pixels when given, never larger than the source. Encode only what is sent. |
-| `wc.paint` (event) | shell→Node | `{wcId, width, height, scale}` | an offscreen Preview page painted (dirty rect dropped; the full frame is `wc.frame`). |
+| `wc.paint` (event) | shell→Node | `{wcId, width, height, scale}` | an offscreen Preview page painted (dirty rect dropped; the full frame is `wc.frame`). Not sent for a page a viewer's stream (`streamOpen`) takes: the stream gets the paint in the shell. |
+| `previewStream.poll` | core → shell port, Node | `{page, request: {ack: n\|null, wait?: 0..20000}}` | Tauri (B3-48): a paired viewer's poll of its streamed offscreen page `page` (`tauri-shell/src/preview/stream.rs`), held until the pacer lets the next frame go (never before `ack` acknowledged the last one, at most 12 fps, urgent after a refresh) or a dialog opens, or `wait` ms (default 20 000) passed: `{frame: {seq, tab, width, height, rect, jpeg} \| null, dialogs: [{id, kind, message, initial}]}`. A page with no stream → `gone`; a malformed request → `invalid`. The core asks it after main named the page (`pageTarget` `stream`); Node only from the stream e2e fixture, which has no core |
+| `previewStream.input` | core → shell port, Node | `{page, batch}` | `null`. The viewer's gestures and keys (`PreviewStreamInput[]`, at most 64) mapped to input events and committed text in order behind the earlier ones (text after a round trip to the page); a pinch is the page's `preview-stream-pinch` event `[scale]` to Node, whose tab owns the zoom. A malformed batch or a page with no stream is dropped |
+| `previewStream.dialog` | core → shell port, Node | `{page, answer: {id, accept, text?}}` | `null`. The viewer's answer to its page's `alert`/`confirm`/`prompt`; an unknown or answered id does nothing; `text` at most 2000 UTF-16 units |
 
 The DevTools commands the shim itself sends through `wc.cdp.send` (so the shell must pass them to the page's DevTools agent
 unchanged): `Page.getFrameTree`, `Page.createIsolatedWorld`, `Runtime.evaluate` (`contextId`, `awaitPromise`,
@@ -219,6 +222,11 @@ instead of resizing a bitmap), `Page.printToPDF` (`transferMode: "ReturnAsBase64
 `delete`, `replaceMisspelling {text}`, `copyImageAt {x, y}`, `setWebRTCIPHandlingPolicy {policy}`,
 `setFrameRate {fps}`, `invalidate`, `startPainting`, `stopPainting`, `focus`, `setAudioMuted {muted}`,
 `setBackgroundThrottling {allowed}`, `ignoreBeforeUnload`, `close` (destroys the page), `watchEvents {names}`.
+A paired viewer's offscreen page (Tauri, B3-48): `streamOpen {tab, viewer, rect, pixelWidth, maxFps, surface: {width,
+height, scale}}` hands the page's paints to a stream in the shell (`previewStream.*`; `viewer` numbers the frames of all
+its pages from one counter; the stream sets the frame rate and painting itself and ends with the page),
+`streamConfigure {rect, pixelWidth, maxFps, surface}`, `streamVisible {visible}`, `streamRefresh` (a fresh frame now,
+past the interval) and `streamRelease` (the waiting poll answers empty); a page with no stream → `gone`.
 There is no `forcefullyCrashRenderer`: the host ends a stuck app page's content process itself (`app_window.rs`,
 `page_watch::end_stuck`) and `render-process-gone` `{reason: "killed"}` follows.
 
@@ -273,7 +281,7 @@ with it.
 
 `registerPreload {id, source}`: the shell runs `source` (a classic script) in every frame's main world of that Preview
 partition before page scripts (`Page.addScriptToEvaluateOnNewDocument`, `sessions/preview.rs`); main registers none
-today. A Preview page's alert/confirm/prompt are answered over CDP, not by a script (§14, `ipc.sendSync`).
+today. A Preview page's alert/confirm/prompt are answered over CDP, not by a script (§14, `previewStream.dialog`).
 
 The shell answers both custom schemes itself, from the core, and asks Node nothing (`sessions/protocol.rs`):
 `momo-media` from `fs.media.open` (`protocol_media.rs`, the core's Range semantics, read in bounded chunks) and
@@ -458,10 +466,9 @@ in the other:
 | `ipc.send` (event) | shell→Node | `{wcId, frameUrl, channel, args}` | fire and forget |
 | `ipc.routes` | Node | `{invoke: string[], send: string[]}` | `{}` — Tauri: the channels main serves, once, before its first window; refused (`invalid`) when a channel is also native or core-owned, on any other field, or on a second hand-over. The policy each `momo-core` generation gets in `ipc.start` is the shell's own (`ipc_router::route_core`, set at launch: `channels.json`'s channels by direction) |
 | `ipc.call` | Node | `{channel, dir, args, caller: {key, window, connId, deviceId?}}` | `{value?}` — Tauri: a shell-native or core-owned channel's call by one of main's callers (a paired page's connection, an agent); `args` and `value` carry `$bin` (`value` omitted for JS `undefined`); refused (`invalid`) for a channel neither the shell nor the core serves |
-| `ipc.sendSync` | shell→Node | `{wcId, frameUrl, channel, args}` | `{value}` — only `__momoSendSync` and Electron-style `sendSync` channels (`ipcMain.on` handlers that set `event.returnValue`); the shell blocks the page for the answer. Node answers when a handler sets `returnValue` — possibly much later (the Preview's dialog waits for a person, up to 60 s) — and with `null` when no handler listens. The shell sends `{cancel: id}` when the page stops waiting (navigated, closed). |
 | `wc.send` | Node | (section 4) | |
 
-Bytes: JSON cannot carry a `Uint8Array`, so the page and the shell write one as `{"$bin": "<base64>"}` anywhere inside `args` of `ipc.invoke` / `ipc.send` / `ipc.sendSync`, inside the `{value}` of an answer and inside `wc.send` `args`; the shell forwards the JSON untouched and the page-side reviver turns it back; the shim decodes incoming `args` to `Buffer` and encodes `Buffer`/`Uint8Array`/`ArrayBuffer` in answers and `wc.send`.
+Bytes: JSON cannot carry a `Uint8Array`, so the page and the shell write one as `{"$bin": "<base64>"}` anywhere inside `args` of `ipc.invoke` / `ipc.send`, inside the `{value}` of an answer and inside `wc.send` `args`; the shell forwards the JSON untouched and the page-side reviver turns it back; the shim decodes incoming `args` to `Buffer` and encodes `Buffer`/`Uint8Array`/`ArrayBuffer` in answers and `wc.send`.
 
 Tauri routes each app page call by `(dir, channel)` before it would become `ipc.invoke`/`ipc.send`
 (`crates/tauri-shell/src/ipc_router.rs`): a channel in `ipc_router.json` runs in the shell and never reaches Node, even
@@ -470,8 +477,7 @@ when its handler fails; a channel in `crates/core/src/ipc/channels.json` goes di
 mid-call); a channel `ipc.routes` named goes to Node as above; any other call is refused (`invalid`,
 `No handler registered for '<channel>' (<dir>)`; `denied` before `ipc.routes`).
 
-`frameUrl` is the sending frame's URL (`event.senderFrame.url`); Node serves only `app://momo/` for app channels,
-and `ipc.sendSync` from Preview partitions only for their registered preload (`__momoSendSync`).
+`frameUrl` is the sending frame's URL (`event.senderFrame.url`); Node serves only `app://momo/` for app channels.
 
 ### 12a. `core.*`: the core's owner (Tauri)
 
@@ -597,10 +603,11 @@ What the Rust shell does differently from this table or from Electron. `../tauri
   the WebView's scheme handler, a Preview page through the private HTTP gateway (`preview_protocol/`). Request headers
   are one `[name, value]` pair per value; a failed answer fails the request with `ERR_FAILED`.
 - **`enableLargerThanScreen`** (window option) is ignored, as the app window's other geometry options are (§3).
-- **`ipc.sendSync`** carries a Preview page's own `alert`/`confirm`/`prompt`/`beforeunload` (`preview/dialogs.rs`):
-  `Page.javascriptDialogOpening` on the session that owns the dialog sends it (channel `preview-web:dialog`) and Node's
-  answer is `Page.handleJavaScriptDialog`; the page waits in the dialog meanwhile, not the UI thread. A failed, lost or
-  75 s unanswered request dismisses the dialog.
+- **A Preview page's own `alert`/`confirm`/`prompt`** (`preview/dialogs.rs`): `Page.javascriptDialogOpening` on the
+  session that owns the dialog asks the viewer whose stream shows the page (`previewStream.poll` carries it,
+  `previewStream.dialog` answers it) and the answer is `Page.handleJavaScriptDialog`; the page waits in the dialog
+  meanwhile, not the UI thread. A page no viewer streams, and a 75 s unanswered dialog, are dismissed;
+  `beforeunload` is accepted unasked. Nothing reaches Node.
 - **Page transport**: `Uint8Array` crosses as `{"$bin": "<base64>"}` in `ipc.invoke`/`ipc.send` args, `wc.send` args and
   `{value}` of an invoke answer; the shim decodes and encodes it.
 - **`dialog.*`**: Windows dialogs run on a thread of their own (their modal loop does not block the UI thread); a

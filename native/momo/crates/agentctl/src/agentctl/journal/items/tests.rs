@@ -66,6 +66,43 @@ fn a_second_process_cannot_serve_a_stale_cache() {
     assert!(Items::new(Some(path)).is_ok());
 }
 
+/// A process spawned from another thread holds a copy of the marker's open file between its fork and its exec, so
+/// the dropped owner's `flock` can outlive `drop(items)` for a moment (release run 48831687409). The copy is played
+/// here by a second open file on the marker: a short hold settles, a held lock is still refused.
+#[test]
+fn a_reopen_waits_out_a_marker_lock_a_spawned_child_briefly_inherited() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    drop(Items::new(Some(path.clone())).unwrap());
+    let marker = path.with_extension("sqlite3.committed");
+    let inherited = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&marker)
+        .unwrap();
+    inherited.try_lock().unwrap();
+    let exec = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(inherited);
+    });
+    let items = Items::new(Some(path.clone())).unwrap();
+    exec.join().unwrap();
+    drop(items);
+
+    let live = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&marker)
+        .unwrap();
+    live.try_lock().unwrap();
+    assert_eq!(
+        Items::new(Some(path.clone())).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(live);
+    assert!(Items::new(Some(path)).is_ok());
+}
+
 #[test]
 fn migration_keeps_the_original_and_ids_across_a_pruned_prefix_and_a_reload() {
     let dir = tempdir().unwrap();

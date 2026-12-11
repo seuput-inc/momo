@@ -280,6 +280,26 @@ fn load(db: Connection, writer: Option<File>) -> io::Result<Items> {
     })
 }
 
+/// A marker lock the previous owner just dropped can still read as held for a moment: a process spawned meanwhile
+/// (from any thread) holds a copy of every descriptor between its fork and its exec, and a `flock` belongs to the
+/// open file, not to the descriptor (release run 48831687409: reopen right after `drop(items)` refused with
+/// WouldBlock). A writer that is really live keeps the lock far longer than this, so it is still refused, only a
+/// little later. SQLite's own fcntl locks are per process and never inherited, so they need no settling.
+const MARKER_SETTLE: Duration = Duration::from_millis(500);
+
+fn lock_marker(writer: &File) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + MARKER_SETTLE;
+    loop {
+        match writer.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
     let Some(legacy) = legacy else {
         let mut db = Connection::open_in_memory().map_err(sql)?;
@@ -336,7 +356,7 @@ pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
         marker_options.mode(0o600);
     }
     let writer = marker_options.open(marker)?;
-    writer.try_lock().map_err(io::Error::from)?;
+    lock_marker(&writer)?;
     writer.sync_all()?;
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;

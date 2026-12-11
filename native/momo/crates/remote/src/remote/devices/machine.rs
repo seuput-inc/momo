@@ -50,6 +50,74 @@ const OVERRIDE: Shape = Nullable(&object! {
     contextWindow: Optional(&Number), maxTokens: Optional(&Number), replayReasoning: Optional(&Bool)
 });
 
+// Wire contract of MachineResourcesSchema (remote/app-protocol.ts). Unknown fields are stripped
+// at every depth. Older hosts omit histories and core counts, newer ones may name a new backend.
+const OPTIONAL_NULLABLE_NUMBER: Shape = Optional(&Nullable(&Number));
+const HISTORY: Shape = Shape::Catch(&Array(&Number, ANY), b"[]");
+const PROCESSES: Shape = Array(
+    &object! {
+        cpuPercent: OPTIONAL_NULLABLE_NUMBER, pid: Number, ppid: Number, name: STRING, bytes: Number,
+        cpuMs: Optional(&Number), startedMs: Optional(&Number), omp: Bool, stock: Optional(&Bool)
+    },
+    ANY,
+);
+const BACKEND: Shape = Tagged(
+    "kind",
+    &[
+        ("omp", object! {}),
+        (
+            "provider_cli",
+            object! {provider: Choice(&["claude_code", "codex", "antigravity", "generic_pty"])},
+        ),
+        (
+            "direct_api",
+            object! {provider: Choice(&["anthropic", "open_ai", "google", "open_router", "open_ai_compatible"])},
+        ),
+    ],
+);
+const SESSIONS: Shape = Array(
+    &object! {
+        rootOnly: Optional(&Bool), quiet: Optional(&Bool), cpuPercent: OPTIONAL_NULLABLE_NUMBER,
+        backend: Optional(&Shape::Catch(&BACKEND, b"null")), botId: Optional(&Nullable(&STRING)),
+        tag: STRING, tabId: Optional(&STRING), sessionPath: Optional(&STRING), cwd: Optional(&STRING),
+        label: Optional(&STRING), ompPid: Optional(&Number), totalBytes: Number, ompBytes: Number,
+        childrenBytes: Number, stockWorkerBytes: Number, totalCpuMs: Number, processCount: Number,
+        childCount: Number, stockWorkerCount: Number, hasBlockingChildren: Bool, overBudget: Bool,
+        topProcesses: PROCESSES, history: HISTORY
+    },
+    ANY,
+);
+const INDICES: Shape = Array(&Shape::NonnegativeInteger, ANY);
+const USAGE: Shape = object! {
+    systemBytes: Nullable(&Number), availableBytes: OPTIONAL_NULLABLE_NUMBER, cpuCores: OPTIONAL_NULLABLE_NUMBER,
+    agentBytes: Number, terminalBytes: Number,
+    ptys: Array(&object! {
+        id: STRING, incarnation: STRING, ownerLabel: Optional(&Nullable(&STRING)), workspace: Optional(&Nullable(&STRING)),
+        owner: STRING, session: Nullable(&STRING), pid: Number, title: STRING, shell: STRING, cwd: STRING,
+        attached: Bool, cpuPercent: Nullable(&Number), bytes: Number
+    }, ANY),
+    groups: Array(&object! {key: STRING, name: STRING, bots: Bool, cpuPercent: Nullable(&Number),
+        bytes: Number, workspaces: INDICES}, ANY),
+    sampledAtMs: Number, totalBytes: Number,
+    workspaces: Array(&object! {terminals: Optional(&INDICES), cpuPercent: OPTIONAL_NULLABLE_NUMBER,
+        botId: Optional(&Nullable(&STRING)), path: STRING, name: STRING, repo: Optional(&STRING), repoName: Optional(&STRING),
+        known: Bool, bytes: Number, cpuMs: Number, processCount: Number, sessions: SESSIONS, history: HISTORY}, ANY),
+    app: object! {cpuPercent: OPTIONAL_NULLABLE_NUMBER, pid: Optional(&Number), bytes: Number, processCount: Number,
+        topProcesses: PROCESSES, history: HISTORY},
+    closed: object! {cpuPercent: OPTIONAL_NULLABLE_NUMBER, bytes: Number, processCount: Number, groups: Array(&object!{
+        tag: STRING, totalBytes: Number, totalCpuMs: Number, processCount: Number, topProcesses: PROCESSES}, ANY), history: HISTORY},
+    history: HISTORY, ms: Number
+};
+
+pub fn resources(reply: &Value) -> Value {
+    const READING: Shape = object! {
+        sampledAtMs: Number, cpuPercent: Nullable(&Number), momoBytes: Number, systemBytes: Nullable(&Number),
+        availableBytes: Nullable(&Number), cpuCores: Shape::Catch(&Nullable(&Number), b"null"),
+        sessions: Shape::NonnegativeInteger, usage: Optional(&USAGE)
+    };
+    READING.read(reply).unwrap_or(Value::Null)
+}
+
 pub fn model_override(input: &Value) -> Option<Value> {
     OVERRIDE.read(input).filter(|v| {
         !v["thinking"]["efforts"]
@@ -75,7 +143,7 @@ fn checked(method: &str, reply: &Value) -> Option<Value> {
         | "host.localEngines.get"
         | "host.localEngines.set" => object! {enabled: Bool}.read(reply),
         "host.accountRotation.get" | "host.accountRotation.set" => object! {
-            mode: Choice(&["quota", "even"]), evenSupported: Nullable(&Bool)
+            mode: Choice(&["quota", "drain"]), evenSupported: Nullable(&Bool)
         }
         .read(reply),
         _ => None,
