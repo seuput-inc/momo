@@ -27,6 +27,7 @@ mod app_update;
 #[allow(dead_code)]
 mod tools;
 mod update_feed;
+mod worktree_prompts;
 
 pub use server::{registry, serve, serve_as};
 
