@@ -2448,7 +2448,7 @@ impl AgentBackend {
         };
         self.note_scope_turn_finished(event);
         if !reason.delivered() {
-            let _ = self.restore_mail();
+            let _ = self.restore_mail(false);
         }
         if let Some(digest) = self.bot_digest_carried.take()
             && reason.delivered()
@@ -2852,9 +2852,7 @@ impl AgentBackend {
         }
     }
 
-    /// Computes the live context snapshot for `get_state`, `get_context_report`, `get_context_inspect`,
-    /// `get_context_entry`, and `get_session_stats`.
-    fn context_snapshot(&self) -> context::ContextSnapshot {
+    fn context_model_and_window(&self) -> (&str, u64) {
         let model_id = self
             .model
             .as_deref()
@@ -2889,6 +2887,20 @@ impl AgentBackend {
             )
             .unwrap_or(0)
         };
+        (model_id, context_window)
+    }
+
+    /// A measured brief-state read needs no transcript walk, including on every usage update during a turn.
+    fn brief_context_usage(&self) -> Option<Value> {
+        if let Some(tokens) = self.context_usage.reading.tokens {
+            let (_, window) = self.context_model_and_window();
+            return context::context_usage_json(tokens, window, true);
+        }
+        self.context_snapshot().context_usage_json()
+    }
+
+    fn context_snapshot(&self) -> context::ContextSnapshot {
+        let (model_id, context_window) = self.context_model_and_window();
         let sections = self.standing_instruction_sections();
         context::build_context_snapshot(
             self.backend,
@@ -3077,7 +3089,11 @@ impl AgentBackend {
     ) -> Vec<Value> {
         let mut frames = self.sync_turn_observer();
         if let AgentEvent::Usage { usage } = event {
+            let prior = self.context_usage.reading;
             self.record_usage(usage);
+            if prior != self.context_usage.reading {
+                frames.push(json!({"type":"config_update","contextUsageChanged":true}));
+            }
         }
         if let Some(ap) = self.autopilot.as_mut() {
             if matches!(event, AgentEvent::TurnStarted { .. })
@@ -3872,7 +3888,6 @@ impl AgentBackend {
                 let closed = self.sync_turn_observer();
                 self.outbox.extend(closed);
                 let speed_state = self.speed_state();
-                let context_snapshot = self.context_snapshot();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
                         "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
@@ -3896,7 +3911,7 @@ impl AgentBackend {
                         "capabilities": self.active.as_ref().map(|a| &a.capabilities),
                         "isStreaming": self.is_streaming(),
                         "model": self.structured_model_info(),
-                        "contextUsage": context_snapshot.context_usage_json(),
+                        "contextUsage": self.brief_context_usage(),
                         "fastModeSupported": speed_state["fastModeSupported"],
                         "ultrafastSupported": speed_state["ultrafastSupported"],
                         "fastModeEnabled": speed_state["fastModeEnabled"],
@@ -12904,7 +12919,7 @@ the task"
                 &snap.message_timestamps,
             ),
         );
-        lane.restore_mail().unwrap();
+        lane.restore_mail(true).unwrap();
 
         let history = &lane.transcript.history;
         // No silent Deleted/Closed receipts in visible transcript history!
@@ -13344,6 +13359,88 @@ the task"
                 "expected {model} for {backend:?}, got {:?}",
                 snap.model
             );
+        }
+    }
+
+    #[test]
+    fn context_reports_the_latest_call_live_and_after_reopening_the_cli_journal() {
+        use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+        use crate::agent::types::{ProviderCliKind, TokenUsage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let native = "context-reload";
+        let handle = ResumeHandle::new(backend, native);
+        let build_lane = || {
+            let mut lane = AgentBackend::new(
+                backend,
+                Some("gemini-4-neon".into()),
+                None,
+                Some(handle.clone()),
+            );
+            lane.registry = Some(Arc::new(
+                crate::agent::AdapterRegistry::with_local_tools_in(dir.path()),
+            ));
+            lane
+        };
+        let mut lane = build_lane();
+        let mut journal =
+            CliTranscriptJournal::new(backend, dir.path().into(), None, Some(store), Some(native));
+        journal.record_user("old history", &[], None, None).unwrap();
+        let mut record = |lane: &mut AgentBackend, event: AgentEvent| {
+            journal.observe_event(&event, None).unwrap();
+            lane.translate_current(&event, "tab", 100)
+        };
+        let measured = |tokens| AgentEvent::Usage {
+            usage: TokenUsage {
+                context_tokens: Some(tokens),
+                context_window: Some(1_000_000),
+                ..Default::default()
+            },
+        };
+        let refresh = |frames: &[Value]| frames.iter().any(|f| f["contextUsageChanged"] == true);
+        record(
+            &mut lane,
+            AgentEvent::TurnStarted {
+                turn_id: Some("turn".into()),
+                model: None,
+                resume_handle: None,
+            },
+        );
+        assert!(refresh(&record(&mut lane, measured(980_000))));
+        record(
+            &mut lane,
+            AgentEvent::SessionStateChanged {
+                state: crate::agent::SessionLifecycleState::Running,
+                detail: Some(DETAIL_COMPACTED.into()),
+            },
+        );
+        assert_eq!(lane.context_usage.reading.tokens, None);
+        let mut compacted = build_lane();
+        compacted.restore_mail(true).unwrap();
+        assert_eq!(compacted.context_usage.reading.tokens, None);
+        assert!(compacted.context_usage.reading.compacted_at_ms.is_some());
+
+        assert!(refresh(&record(&mut lane, measured(338_000))));
+        assert!(!refresh(&record(&mut lane, measured(338_000))));
+        assert!(!refresh(&record(
+            &mut lane,
+            AgentEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 1_400_000,
+                    ..Default::default()
+                }
+            }
+        )));
+        let mut reopened = build_lane();
+        reopened.restore_mail(true).unwrap();
+        for tracker in [lane, reopened] {
+            let snapshot = tracker.context_snapshot();
+            assert_eq!(tracker.brief_context_usage(), snapshot.context_usage_json());
+            assert_eq!(snapshot.context_usage_json().unwrap()["tokens"], 338_000);
+            assert_eq!(snapshot.report_json()["breakdown"]["usedTokens"], 338_000);
+            assert!(snapshot.anchored);
         }
     }
 

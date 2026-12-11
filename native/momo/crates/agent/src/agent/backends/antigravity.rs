@@ -73,12 +73,123 @@ fn transport_approval(spec: &SessionSpec, mode: ApprovalMode) -> ApprovalMode {
     }
 }
 
-fn bot_acp_refusal(root: &std::path::Path, params: &Value) -> bool {
-    use crate::agent::bot_guard::{inside, mcp_writer, policy, short_command};
+#[derive(Clone, Copy)]
+struct BotWorkspace<'a> {
+    root: &'a Path,
+    artifacts: Option<&'a Path>,
+}
+
+impl BotWorkspace<'_> {
+    fn writable(self, target: &str) -> bool {
+        crate::agent::bot_guard::inside(self.root, target) || self.artifact_target(target)
+    }
+
+    fn artifact_target(self, target: &str) -> bool {
+        let target = Path::new(target);
+        let Some(root) = self.artifacts else {
+            return false;
+        };
+        if !target.is_absolute() {
+            return false;
+        }
+        if root.exists() {
+            return target
+                .to_str()
+                .is_some_and(|path| crate::agent::bot_guard::inside(root, path));
+        }
+        if !target.starts_with(root) || target == root {
+            return false;
+        }
+        // A first write may create the conversation directory. The checked account path
+        // has no links in the missing suffix. A present root still confines its own links.
+        let existing = root.ancestors().find(|dir| dir.exists());
+        existing.is_some_and(|dir| {
+            target
+                .to_str()
+                .is_some_and(|path| crate::agent::bot_guard::inside(dir, path))
+        })
+    }
+
+    fn artifact_copy(self, command: &str) -> bool {
+        if cfg!(windows) && command.contains('\'') {
+            return false;
+        }
+        let Some(words) = crate::agent::shell_commands::plain_words(command) else {
+            return false;
+        };
+        let [cp, source, destination] = words.as_slice() else {
+            return false;
+        };
+        if cp != "cp" || source.starts_with('-') || !Path::new(destination).is_absolute() {
+            return false;
+        }
+        let dest = Path::new(destination);
+        if dest.is_dir() {
+            Path::new(source)
+                .file_name()
+                .and_then(|base| {
+                    dest.join(base)
+                        .to_str()
+                        .map(|path| self.artifact_target(path))
+                })
+                .unwrap_or(false)
+        } else {
+            self.artifact_target(destination)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BotCall {
+    Momo,
+    Query,
+    Allowed,
+    Other,
+    Refused,
+}
+
+fn bot_acp_call(workspace: BotWorkspace<'_>, params: &Value) -> BotCall {
+    use crate::agent::bot_guard::{
+        coordinator_command, discovery_command, file_writer_name, momo_tool, policy,
+    };
     let call = &params["toolCall"];
+    let input = &call["rawInput"];
     let title = call["title"].as_str().unwrap_or_default();
-    if mcp_writer(title) {
-        return true;
+    let bare = title.strip_prefix("MCP Tool ").unwrap_or(title);
+    let server = input.get("ServerName");
+    let tool = input.get("ToolName");
+    // rawInput also carries arguments for ordinary built-ins. A shell call cannot
+    // establish MCP provenance by adding ServerName/ToolName to its own arguments.
+    let envelope = matches!(title, "" | "MCP Tool" | "call_mcp_tool");
+    let named_momo = tool.and_then(Value::as_str).is_some_and(momo_tool);
+    if server.is_none_or(|s| s == "momo")
+        && tool.is_none_or(|_| named_momo)
+        && (momo_tool(title) || (envelope && (server.is_some_and(|s| s == "momo") || named_momo)))
+    {
+        return BotCall::Momo;
+    }
+    let mounted = title.starts_with("MCP Tool ")
+        || title.starts_with("mcp__")
+        || (envelope && (server.is_some() || tool.is_some() || !title.is_empty()));
+    if mounted {
+        if file_writer_name(bare)
+            || tool.and_then(Value::as_str).is_some_and(file_writer_name)
+            || matches!(
+                call["kind"].as_str(),
+                Some("edit" | "delete" | "write" | "move")
+            )
+        {
+            return BotCall::Refused;
+        }
+        // An ordinary mounted MCP query can be labelled execute without being a shell.
+        // External MCP shells cannot be confined by checking this computer's artifact paths.
+        if ["CommandLine", "command", "cmd"]
+            .iter()
+            .any(|k| input.get(*k).is_some())
+        {
+            return BotCall::Refused;
+        }
+        return BotCall::Allowed;
     }
     // Some ACP versions use "other" for a named built-in. Its tool identity still applies.
     let kind = match title {
@@ -103,32 +214,42 @@ fn bot_acp_refusal(root: &std::path::Path, params: &Value) -> bool {
             .iter()
             .filter_map(|key| input.get(*key));
             let Some(first) = paths.next() else {
-                return true;
+                return BotCall::Refused;
             };
-            !std::iter::once(first)
+            let allowed = std::iter::once(first)
                 .chain(paths)
-                .all(|v| v.as_str().is_some_and(|p| inside(root, p)))
-                || call.get("locations").is_some_and(|v| {
-                    !v.as_array().is_some_and(|locations| {
+                .all(|v| v.as_str().is_some_and(|p| workspace.writable(p)))
+                && call.get("locations").is_none_or(|v| {
+                    v.as_array().is_some_and(|locations| {
                         locations
                             .iter()
-                            .all(|l| l["path"].as_str().is_some_and(|p| inside(root, p)))
+                            .all(|l| l["path"].as_str().is_some_and(|p| workspace.writable(p)))
                     })
-                })
-        }
-        Some("execute" | "shell" | "command") => {
-            let input = &call["rawInput"];
-            match ["CommandLine", "command", "cmd"]
-                .iter()
-                .find_map(|k| input[*k].as_str())
-            {
-                Some(command) => !short_command(command),
-                // ACP can categorize a mounted host command as execute without a shell command.
-                None => !(title.starts_with("momo_") || title.starts_with("mcp__momo_")),
+                });
+            if allowed {
+                BotCall::Allowed
+            } else {
+                BotCall::Refused
             }
         }
-        Some("move") => true,
-        _ => false,
+        Some("execute" | "shell" | "command") => {
+            let command = ["CommandLine", "command", "cmd"]
+                .iter()
+                .find_map(|k| input[*k].as_str());
+            match command {
+                Some(cmd) if discovery_command(cmd) => BotCall::Query,
+                Some(cmd)
+                    if coordinator_command(cmd, workspace.root, input, Some("Cwd"))
+                        || workspace.artifact_copy(cmd) =>
+                {
+                    BotCall::Allowed
+                }
+                _ => BotCall::Refused,
+            }
+        }
+        Some("move") => BotCall::Refused,
+        Some("read" | "search" | "think") => BotCall::Query,
+        _ => BotCall::Other,
     }
 }
 
@@ -637,27 +758,30 @@ fn find_acp_option_id<'a>(params: &'a Value, preferred_kinds: &[&str]) -> Option
 }
 
 /// Answers a live ACP request when the host policy settles it without a card.
-fn automatic_permission_response(
-    id: &Value,
+fn automatic_permission_decision(
     params: &Value,
     mode: ApprovalMode,
     disable_tools: bool,
     replay: bool,
-    bot_root: Option<&std::path::Path>,
-) -> Option<Value> {
-    let decision = if replay {
-        ApprovalDecision::Cancelled
-    } else if disable_tools {
-        ApprovalDecision::Deny {
+    bot_workspace: Option<BotWorkspace<'_>>,
+) -> Option<ApprovalDecision> {
+    if replay {
+        return Some(ApprovalDecision::Cancelled);
+    }
+    if disable_tools {
+        return Some(ApprovalDecision::Deny {
             reason: Some("This session runs no tools".to_owned()),
-        }
-    } else if bot_root.is_some_and(|root| bot_acp_refusal(root, params)) {
+        });
+    }
+    let bot_call = bot_workspace.map(|workspace| bot_acp_call(workspace, params));
+    let decision = if bot_call == Some(BotCall::Refused) {
         ApprovalDecision::Deny {
             reason: Some(crate::agent::bot_guard::policy().refusal.clone()),
         }
-    } else if bot_root.is_some()
-        && (mode == ApprovalMode::FullAccess
-            || (mode == ApprovalMode::AutoApprove && params["toolCall"]["kind"] == "edit"))
+    } else if bot_call == Some(BotCall::Momo)
+        || (bot_call == Some(BotCall::Query) && mode != ApprovalMode::Ask)
+        || (bot_call.is_some() && mode == ApprovalMode::FullAccess)
+        || (bot_call == Some(BotCall::Allowed) && mode == ApprovalMode::AutoApprove)
     {
         // The next operation may target a different path.
         ApprovalDecision::AllowOnce
@@ -676,7 +800,7 @@ fn automatic_permission_response(
             ApprovalMode::Ask | ApprovalMode::AutoApprove => return None,
         }
     };
-    Some(acp_permission_response_frame(id.clone(), params, &decision))
+    Some(decision)
 }
 
 /// Builds the ACP `RequestPermissionResponse` JSON-RPC 2.0 frame answering `session/request_permission`.
@@ -827,8 +951,16 @@ pub fn check_strict_antigravity_settings(
     if !matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
         return Ok(());
     }
-    let gemini_dir = env
-        .get("ANTIGRAVITY_GEMINI_DIR")
+    if let Some(dir) = gemini_dir(env) {
+        inspect_agy_settings_file(&dir.join("antigravity-cli").join("settings.json"), mode)?;
+    }
+    inspect_agy_settings_file(&cwd.join(".gemini").join("settings.json"), mode)?;
+    inspect_agy_settings_file(&cwd.join(".antigravity").join("settings.json"), mode)?;
+    Ok(())
+}
+
+fn gemini_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    env.get("ANTIGRAVITY_GEMINI_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             env.get("HOME")
@@ -843,13 +975,32 @@ pub fn check_strict_antigravity_settings(
                         .or_else(|| std::env::var_os("USERPROFILE"))
                         .map(|home| PathBuf::from(home).join(".gemini"))
                 })
-        });
-    if let Some(dir) = gemini_dir {
-        inspect_agy_settings_file(&dir.join("antigravity-cli").join("settings.json"), mode)?;
+        })
+}
+
+/// agy stores artifacts under its account's app-data directory. Only its reported
+/// conversation directory can grant access, and its ancestors cannot redirect to a sibling.
+fn conversation_artifacts(gemini: &Path, session: &str) -> Option<PathBuf> {
+    if session.is_empty()
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
     }
-    inspect_agy_settings_file(&cwd.join(".gemini").join("settings.json"), mode)?;
-    inspect_agy_settings_file(&cwd.join(".antigravity").join("settings.json"), mode)?;
-    Ok(())
+    if !gemini.is_absolute() {
+        return None;
+    }
+    let mut path = gemini.canonicalize().ok()?;
+    for segment in ["antigravity-cli", "brain", session] {
+        path.push(segment);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() && path.canonicalize().ok()? == path => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    Some(gemini.join("antigravity-cli").join("brain").join(session))
 }
 
 /// Builds a JSON-RPC `-32601` Method not found response for unsupported server-to-client requests.
@@ -950,11 +1101,7 @@ pub struct AntigravityStreamParser {
     finished_tools: HashSet<String>,
     /// `init.permission_mode` of the current run; `Some("")` when its `init` named none.
     permission_mode: Option<String>,
-    /// Usage of this turn's completed `agent_response` steps, each counted once: agy's `result.usage` adds up
-    /// every turn of a resumed conversation.
-    turn_usage: TokenUsage,
-    /// Context occupancy (`input + cache_read + cache_write + output`) of the latest single `agent_response` step.
-    last_step_context_tokens: Option<u64>,
+    /// Completed model calls already emitted. agy's final result adds every call in the conversation.
     usage_steps: HashSet<u64>,
     /// Whether this turn streamed any answer text; a result whose answer came without deltas shows its `response`.
     saw_text: bool,
@@ -986,8 +1133,6 @@ impl AntigravityStreamParser {
         self.turn_open = false;
         self.started_tools.clear();
         self.finished_tools.clear();
-        self.turn_usage = TokenUsage::default();
-        self.last_step_context_tokens = None;
         self.usage_steps.clear();
         self.saw_text = false;
     }
@@ -1054,7 +1199,7 @@ impl AntigravityStreamParser {
                             normalized.insert("delta".to_owned(), Value::from(delta));
                             self.handle_stream_event("text_delta", &normalized, events);
                         }
-                        self.count_step_usage(step);
+                        self.count_step_usage(step, events);
                     }
                     Some(ty) if ty.contains("think") || ty.contains("thought") => {
                         if let Some(delta) = non_empty_str(step, "text_delta") {
@@ -1137,7 +1282,7 @@ impl AntigravityStreamParser {
         });
     }
 
-    fn count_step_usage(&mut self, step: &Map<String, Value>) {
+    fn count_step_usage(&mut self, step: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
         if non_empty_str(step, "state") != Some("DONE") {
             return;
         }
@@ -1147,21 +1292,18 @@ impl AntigravityStreamParser {
         ) else {
             return;
         };
-        if self.usage_steps.insert(index) {
-            let parsed = parse_antigravity_usage(usage);
-            let ctx = parsed
+        let mut usage = parse_antigravity_usage(usage);
+        if !usage.is_empty() && self.usage_steps.insert(index) {
+            let prompt = usage
                 .input_tokens
-                .saturating_add(parsed.cache_read_tokens)
-                .saturating_add(parsed.cache_write_tokens)
-                .saturating_add(parsed.output_tokens);
-            if ctx > 0 {
-                self.last_step_context_tokens = Some(ctx);
-            }
-            add_usage(&mut self.turn_usage, &parsed);
+                .saturating_add(usage.cache_read_tokens)
+                .saturating_add(usage.cache_write_tokens);
+            usage.context_tokens = (prompt > 0).then(|| prompt.saturating_add(usage.output_tokens));
+            events.push(AgentEvent::Usage { usage });
         }
     }
 
-    /// agy's `result`: the turn's own usage (summed from its steps), a failed `status`, `finished_reason`
+    /// agy's `result`: a failed `status`, `finished_reason`
     /// (`print_timeout`: the answer is partial; agy 1.4.11+) and the `denied_actions` it could not ask for.
     fn finish_agy_result(&mut self, result: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
         if !self.saw_text
@@ -1170,13 +1312,6 @@ impl AntigravityStreamParser {
             let mut normalized = Map::new();
             normalized.insert("delta".to_owned(), Value::from(response));
             self.handle_stream_event("text_delta", &normalized, events);
-        }
-        let mut usage = std::mem::take(&mut self.turn_usage);
-        if let Some(ctx) = self.last_step_context_tokens.take() {
-            usage.context_tokens = Some(ctx);
-        }
-        if !usage.is_empty() {
-            events.push(AgentEvent::Usage { usage });
         }
         let finished_reason = non_empty_str(result, "finished_reason");
         let failed = non_empty_str(result, "status").is_some_and(|status| status != "SUCCESS")
@@ -1489,6 +1624,51 @@ impl AntigravityStreamParser {
         }
     }
 
+    fn acp_tool_update(
+        &mut self,
+        call_id: &str,
+        update: &Map<String, Value>,
+        status: Option<&str>,
+        output: Option<String>,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        if !self.started_tools.contains(call_id) && !self.finished_tools.contains(call_id) {
+            let name = non_empty_str(update, "title")
+                .or_else(|| non_empty_str(update, "kind"))
+                .unwrap_or("tool")
+                .to_owned();
+            self.ensure_turn_open(None, None, events);
+            self.tool_names.insert(call_id.to_owned(), name.clone());
+            self.started_tools.insert(call_id.to_owned());
+            events.push(AgentEvent::ToolCallStarted {
+                call_id: call_id.to_owned(),
+                name,
+                arguments: update.get("rawInput").cloned().map(Box::new),
+            });
+        }
+        match status {
+            Some("completed" | "failed" | "cancelled" | "canceled") => {
+                if self.finished_tools.insert(call_id.to_owned()) {
+                    events.push(AgentEvent::ToolCallFinished {
+                        call_id: call_id.to_owned(),
+                        name: self.tool_names.get(call_id).cloned(),
+                        output,
+                        is_error: status != Some("completed"),
+                    });
+                }
+            }
+            _ => {
+                if let Some(delta) = output {
+                    events.push(AgentEvent::ToolCallDelta {
+                        call_id: call_id.to_owned(),
+                        arguments_delta: None,
+                        output_delta: Some(delta),
+                    });
+                }
+            }
+        }
+    }
+
     fn handle_acp_method(
         &mut self,
         method: &str,
@@ -1552,50 +1732,18 @@ impl AntigravityStreamParser {
                         }
                     }
                     Some("tool_call_update") => {
-                        let Some(call_id) = non_empty_str(update, "toolCallId") else {
-                            return;
-                        };
-                        let status = non_empty_str(update, "status");
-                        let output = update
-                            .get("rawOutput")
-                            .or_else(|| update.get("content"))
-                            .and_then(extract_text_content);
-                        if !self.started_tools.contains(call_id)
-                            && !self.finished_tools.contains(call_id)
-                        {
-                            let name = non_empty_str(update, "title")
-                                .or_else(|| non_empty_str(update, "kind"))
-                                .unwrap_or("tool")
-                                .to_owned();
-                            self.ensure_turn_open(None, None, events);
-                            self.tool_names.insert(call_id.to_owned(), name.clone());
-                            self.started_tools.insert(call_id.to_owned());
-                            events.push(AgentEvent::ToolCallStarted {
-                                call_id: call_id.to_owned(),
-                                name,
-                                arguments: update.get("rawInput").cloned().map(Box::new),
-                            });
-                        }
-                        match status {
-                            Some("completed" | "failed" | "cancelled" | "canceled") => {
-                                if self.finished_tools.insert(call_id.to_owned()) {
-                                    events.push(AgentEvent::ToolCallFinished {
-                                        call_id: call_id.to_owned(),
-                                        name: self.tool_names.get(call_id).cloned(),
-                                        output,
-                                        is_error: status != Some("completed"),
-                                    });
-                                }
-                            }
-                            _ => {
-                                if let Some(delta) = output {
-                                    events.push(AgentEvent::ToolCallDelta {
-                                        call_id: call_id.to_owned(),
-                                        arguments_delta: None,
-                                        output_delta: Some(delta),
-                                    });
-                                }
-                            }
+                        if let Some(id) = non_empty_str(update, "toolCallId") {
+                            let output = update
+                                .get("rawOutput")
+                                .or_else(|| update.get("content"))
+                                .and_then(extract_text_content);
+                            self.acp_tool_update(
+                                id,
+                                update,
+                                non_empty_str(update, "status"),
+                                output,
+                                events,
+                            );
                         }
                     }
                     Some("usage_update") => {
@@ -1793,7 +1941,7 @@ fn parse_acp_usage_update(update: &Map<String, Value>) -> TokenUsage {
         .filter(|&n| n > 0);
     if used.is_some() || size.is_some() {
         return TokenUsage {
-            context_tokens: used.filter(|&n| n > 0),
+            context_tokens: used,
             context_window: size,
             ..TokenUsage::default()
         };
@@ -1803,21 +1951,6 @@ fn parse_acp_usage_update(update: &Map<String, Value>) -> TokenUsage {
         .and_then(Value::as_object)
         .unwrap_or(update);
     parse_antigravity_usage(target)
-}
-
-fn add_usage(total: &mut TokenUsage, step: &TokenUsage) {
-    total.input_tokens += step.input_tokens;
-    total.output_tokens += step.output_tokens;
-    total.cache_read_tokens += step.cache_read_tokens;
-    total.cache_write_tokens += step.cache_write_tokens;
-    total.reasoning_tokens += step.reasoning_tokens;
-    total.cost_usd = match (total.cost_usd, step.cost_usd) {
-        (Some(a), Some(b)) => Some(a + b),
-        (a, b) => a.or(b),
-    };
-    if step.context_window.is_some() {
-        total.context_window = step.context_window;
-    }
 }
 
 fn map_antigravity_finish_reason(reason: Option<&str>) -> TurnFinishReason {
@@ -2140,6 +2273,7 @@ struct AcpLiveCache {
     child_gen: u64,
     current_mode: Option<String>,
     config_options: Option<Vec<AcpConfigOptionInfo>>,
+    replay_usage: Option<TokenUsage>,
 }
 
 struct AcpSessionHandle {
@@ -2893,13 +3027,18 @@ async fn ensure_acp_session(
         *runtime.live_cache.relock() = AcpLiveCache {
             child_gen,
             current_mode: None,
-            config_options: None,
+            ..Default::default()
         };
 
         // Per-session delivery task reading routed lines from this lease's bounded queue.
         let runtime_sup = Arc::clone(runtime);
         let lease_sup = Arc::clone(&lease);
         let queue = lease.queue();
+        let artifact_home = runtime
+            .spec
+            .bot_coordinator
+            .then(|| gemini_dir(&effective_env))
+            .flatten();
         let delivery_task = tokio::spawn(async move {
             let mut parser = AntigravityStreamParser::new();
             while let Some(item) = queue.recv().await {
@@ -2933,19 +3072,57 @@ async fn ensure_acp_session(
                         {
                             let params = obj.get("params").cloned().unwrap_or(Value::Null);
                             let req_key = acp_request_key(id);
-                            if let Some(response) = automatic_permission_response(
-                                id,
+                            let artifacts = artifact_home
+                                .as_deref()
+                                .zip(runtime_sup.current_acp_session_id())
+                                .and_then(|(home, session)| conversation_artifacts(home, &session));
+                            if let Some(decision) = automatic_permission_decision(
                                 &params,
                                 runtime_sup.current_approval_mode(),
                                 runtime_sup.spec.disable_tools,
                                 runtime_sup.replaying_history.load(Ordering::SeqCst),
-                                runtime_sup
-                                    .spec
-                                    .bot_coordinator
-                                    .then_some(runtime_sup.spec.cwd.as_path()),
+                                runtime_sup.spec.bot_coordinator.then_some(BotWorkspace {
+                                    root: &runtime_sup.spec.cwd,
+                                    artifacts: artifacts.as_deref(),
+                                }),
                             ) {
                                 lease_sup.clear_perm_req(&req_key);
-                                let _ = lease_sup.send_frame(&response);
+                                let _ = lease_sup.send_frame(&acp_permission_response_frame(
+                                    id.clone(),
+                                    &params,
+                                    &decision,
+                                ));
+                                // Some agy versions finish the prompt without publishing a failed tool update.
+                                // Close the tool visibly now. The parser deduplicates any later server update.
+                                if runtime_sup.spec.bot_coordinator
+                                    && let ApprovalDecision::Deny {
+                                        reason: Some(reason),
+                                    } = decision
+                                    && let Some(call) = params["toolCall"].as_object()
+                                {
+                                    let mut events = Vec::new();
+                                    let id = non_empty_str(call, "toolCallId").unwrap_or(&req_key);
+                                    parser.acp_tool_update(
+                                        id,
+                                        call,
+                                        Some("failed"),
+                                        Some(reason),
+                                        &mut events,
+                                    );
+                                    let gen_id = *runtime_sup.active_turn_gen.relock();
+                                    for event in events {
+                                        if !send_tagged(
+                                            &runtime_sup.event_tx,
+                                            gen_id,
+                                            &runtime_sup,
+                                            event,
+                                        )
+                                        .await
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
                                 continue;
                             }
                             let Some(typed_id) = AcpRequestId::from_json(id) else {
@@ -2977,6 +3154,37 @@ async fn ensure_acp_session(
                                 .and_then(Value::as_object)
                                 .unwrap_or(params);
                             match non_empty_str(update, "sessionUpdate") {
+                                // ACP reports the current session's occupancy even during load or between turns.
+                                // Replayed transcript chunks stay suppressed below, as do old leases' readings.
+                                Some("usage_update")
+                                    if update.get("used").and_then(Value::as_u64).is_some() =>
+                                {
+                                    let usage = parse_acp_usage_update(update);
+                                    if runtime_sup.replaying_history.load(Ordering::SeqCst) {
+                                        let mut cache = runtime_sup.live_cache.relock();
+                                        if cache.child_gen == child_gen {
+                                            cache.replay_usage = Some(usage);
+                                        }
+                                    } else if runtime_sup
+                                        .active_acp_lease
+                                        .relock()
+                                        .as_ref()
+                                        .is_some_and(|(gen_id, _)| *gen_id == child_gen)
+                                    {
+                                        let gen_id = *runtime_sup.active_turn_gen.relock();
+                                        if !send_tagged(
+                                            &runtime_sup.event_tx,
+                                            gen_id,
+                                            &runtime_sup,
+                                            AgentEvent::Usage { usage },
+                                        )
+                                        .await
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
                                 Some("current_mode_update") => {
                                     if let Some(mode_id) = non_empty_str(update, "currentModeId")
                                         .or_else(|| non_empty_str(update, "modeId"))
@@ -3141,7 +3349,17 @@ async fn ensure_acp_session(
                             )
                             .await
                         {
-                            Ok(res) => res,
+                            Ok(res) => {
+                                // Replay may contain one reading for every old call. Publish only its latest
+                                // reading once load succeeded; a failed load says nothing about this session.
+                                lease.flush_delivery().await;
+                                let usage = runtime.live_cache.relock().replay_usage.take();
+                                if let Some(usage) = usage {
+                                    let gen_id = *runtime.active_turn_gen.relock();
+                                    send_tagged(&runtime.event_tx, gen_id, runtime, AgentEvent::Usage { usage }).await;
+                                }
+                                res
+                            },
                             Err(load_err) if load_err.is_resource_not_found() => {
                                 return Err(AgentError::Provider {
                                     status: None,
@@ -4510,19 +4728,151 @@ mod tests {
     }
 
     #[test]
+    fn bot_acp_checks_tool_identity_before_the_transport_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Some(BotWorkspace {
+            root: root.path(),
+            artifacts: None,
+        });
+        let decide = |call, mode, disabled, replay| {
+            automatic_permission_decision(
+                &json!({"toolCall":call}),
+                mode,
+                disabled,
+                replay,
+                workspace,
+            )
+        };
+        let spec = SessionSpec {
+            bot_coordinator: true,
+            ..SessionSpec::new("bot", root.path())
+        };
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::FullAccess,
+            ApprovalMode::ReadOnly,
+        ] {
+            for tool in [
+                "momo_item",
+                "momo_session_open",
+                "momo_session_send",
+                "momo_merge",
+                "momo_schedule",
+                "momo_a2ui",
+                "momo_write_file",
+            ] {
+                for title in [
+                    tool.to_owned(),
+                    format!("mcp__momo__{tool}"),
+                    format!("MCP Tool {tool}"),
+                ] {
+                    assert!(
+                        matches!(
+                            decide(json!({"title":title,"kind":"edit"}), mode, false, false),
+                            Some(ApprovalDecision::AllowOnce)
+                        ),
+                        "{title}: {mode:?}"
+                    );
+                }
+                let call = json!({"title":"MCP Tool","kind":"execute","rawInput":{"ServerName":"momo","ToolName":tool}});
+                assert!(matches!(
+                    decide(call.clone(), mode, false, false),
+                    Some(ApprovalDecision::AllowOnce)
+                ));
+                assert!(matches!(
+                    decide(call.clone(), mode, true, false),
+                    Some(ApprovalDecision::Deny { .. })
+                ));
+                assert!(matches!(
+                    decide(call, mode, false, true),
+                    Some(ApprovalDecision::Cancelled)
+                ));
+            }
+            for call in [
+                json!({"title":"MCP Tool","kind":"execute","rawInput":{"ToolName":"momo_item"}}),
+                json!({"title":"call_mcp_tool","kind":"other","rawInput":{"ServerName":"momo"}}),
+                json!({"kind":"execute","rawInput":{"ServerName":"momo"}}),
+            ] {
+                assert!(matches!(
+                    decide(call, mode, false, false),
+                    Some(ApprovalDecision::AllowOnce)
+                ));
+            }
+            for call in [
+                json!({"title":"mcp__momo_external__write_file","kind":"other"}),
+                json!({"title":"mcp__external__write_file","kind":"edit","rawInput":{"ServerName":"momo","ToolName":"momo_item"}}),
+                json!({"title":"MCP Tool momo_item","kind":"edit","rawInput":{"ServerName":"other","ToolName":"momo_item"}}),
+                json!({"title":"run_command","kind":"other","rawInput":{"ServerName":"momo","ToolName":"momo_item","CommandLine":"make"}}),
+            ] {
+                assert!(matches!(
+                    decide(call, mode, false, false),
+                    Some(ApprovalDecision::Deny { .. })
+                ));
+            }
+        }
+        for mode in [ApprovalMode::AutoApprove, ApprovalMode::FullAccess] {
+            assert_eq!(transport_approval(&spec, mode), ApprovalMode::Ask);
+            for call in [
+                json!({"title":"view_file","kind":"read"}),
+                json!({"title":"run_command","rawInput":{"CommandLine":"git status && gh release view"}}),
+                json!({"title":"MCP Tool","kind":"execute","rawInput":{"ServerName":"catalog","ToolName":"list"}}),
+            ] {
+                assert!(matches!(
+                    decide(call, mode, false, false),
+                    Some(ApprovalDecision::AllowOnce)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn bot_acp_artifacts_are_confined_to_the_current_conversation() {
+        let home = tempfile::Builder::new()
+            .prefix("RUNNER~1-")
+            .tempdir()
+            .unwrap();
+        let bot = tempfile::tempdir().unwrap();
+        let artifacts = conversation_artifacts(home.path(), "current-id").unwrap();
+        let workspace = BotWorkspace {
+            root: bot.path(),
+            artifacts: Some(&artifacts),
+        };
+        let shell_path = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let file = artifacts.join("preview.png");
+        let sibling = artifacts.with_file_name("other-id").join("preview.png");
+        assert!(workspace.writable(file.to_str().unwrap()));
+        assert!(!workspace.writable(sibling.to_str().unwrap()));
+        std::fs::create_dir_all(&artifacts).unwrap();
+        assert!(
+            workspace.artifact_copy(&format!(r#"cp preview.png "{}""#, shell_path(&artifacts)))
+        );
+        assert!(
+            !workspace.artifact_copy(&format!(r#"cp -r preview "{}""#, shell_path(&artifacts)))
+        );
+        assert!(!workspace.artifact_copy(&format!(r#"cp preview.png "{}""#, shell_path(&sibling))));
+        assert!(conversation_artifacts(home.path(), "../other").is_none());
+        #[cfg(unix)]
+        {
+            let dir = artifacts.join("outside");
+            std::os::unix::fs::symlink(bot.path(), &dir).unwrap();
+            assert!(!workspace.artifact_copy(&format!(r#"cp preview.png "{}""#, shell_path(&dir))));
+            std::os::unix::fs::symlink(bot.path(), artifacts.with_file_name("linked")).unwrap();
+            assert!(conversation_artifacts(home.path(), "linked").is_none());
+        }
+    }
+
+    #[test]
     fn residual_acp_permission_follows_the_live_session_policy() {
         let frame = json!({"jsonrpc":"2.0","id":"req-4","method":"session/request_permission","params":{
             "toolCall":{"kind":"edit"},
             "options":[{"kind":"allow_always","optionId":"session","scope":"session"}, {"kind":"allow_once","optionId":"once"}, {"kind":"reject_once","optionId":"deny"}]
         }});
         let reply = |mode, disabled, replay| {
-            automatic_permission_response(
-                &frame["id"],
-                &frame["params"],
-                mode,
-                disabled,
-                replay,
-                None,
+            automatic_permission_decision(&frame["params"], mode, disabled, replay, None).map(
+                |decision| {
+                    acp_permission_response_frame(frame["id"].clone(), &frame["params"], &decision)
+                },
             )
         };
         assert_eq!(
@@ -5072,6 +5422,9 @@ mod tests {
             }]
         );
 
+        let after = parser.parse_line(r#"{"method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}"#).unwrap();
+        assert_eq!(usages(&after)[0].context_tokens, Some(0));
+
         // A turn's (or a resumed conversation's) summed usage counts its tokens, never the window's fill.
         let summed = parser
             .parse_line(r#"{"type":"result","usage":{"inputTokens":1050000,"outputTokens":9000,"cachedReadTokens":700000,"thoughtTokens":300}}"#)
@@ -5114,21 +5467,20 @@ mod tests {
                 | AgentEvent::Error { .. }
         )));
 
-        // A first turn's three model calls are each counted once (their sum equals agy's result here).
+        // Each call reports its own occupancy while the turn runs, without waiting for the final result.
         let first = parse_fixture(include_str!("fixtures/antigravity/tool-ask.ndjson"));
+        let steps = usages(&first);
         assert_eq!(
-            usages(&first),
-            [&TokenUsage {
-                input_tokens: 23524,
-                output_tokens: 445,
-                cache_read_tokens: 33769,
-                cache_write_tokens: 0,
-                reasoning_tokens: 281,
-                cost_usd: None,
-                context_tokens: Some(19_457),
-                context_window: None,
-            }]
+            steps.iter().map(|u| u.context_tokens).collect::<Vec<_>>(),
+            [Some(19_009), Some(19_272), Some(19_457)]
         );
+        assert_eq!(steps.iter().map(|u| u.input_tokens).sum::<u64>(), 23_524);
+        assert_eq!(steps.iter().map(|u| u.output_tokens).sum::<u64>(), 445);
+        assert_eq!(
+            steps.iter().map(|u| u.cache_read_tokens).sum::<u64>(),
+            33_769
+        );
+        assert_eq!(steps.iter().map(|u| u.reasoning_tokens).sum::<u64>(), 281);
     }
 
     #[test]
@@ -5683,7 +6035,12 @@ done"#,
         let workspace = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         for (dest, allowed) in [(workspace.path(), true), (project.path(), false)] {
-            let script = fake_acp_script(dest, "edit");
+            // agy need not repeat our refusal as a tool update. Its later text still belongs to this turn.
+            let script = fake_acp_script(dest, "edit")
+                .lines()
+                .filter(|line| !line.contains("permission denied"))
+                .collect::<Vec<_>>()
+                .join("\n");
             let adapter =
                 AntigravityCliAdapter::with_binary(fake_agy(workspace.path(), "1.5.23", &script));
             let mut spec = SessionSpec::new("bot-edit", workspace.path());
@@ -5701,6 +6058,31 @@ done"#,
                     .iter()
                     .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. }))
             );
+            if !allowed {
+                let denied: Vec<_> = seen
+                    .iter()
+                    .filter(|event| {
+                        matches!(event,
+                    AgentEvent::ToolCallFinished {call_id, is_error:true, output:Some(text), ..}
+                    if call_id == "tc-1" && text.contains("momo_session_open"))
+                    })
+                    .collect();
+                assert_eq!(denied.len(), 1, "{seen:?}");
+                assert!(seen.iter().any(|event| matches!(event, AgentEvent::TextDelta {text, ..} if text == "denied")), "{seen:?}");
+                assert!(
+                    matches!(
+                        seen.last(),
+                        Some(AgentEvent::TurnFinished {
+                            reason: TurnFinishReason::Completed,
+                            ..
+                        })
+                    ),
+                    "{seen:?}"
+                );
+                let frames = std::fs::read_to_string(dest.join("rpc.log")).unwrap();
+                assert!(frames.contains(r#""optionId":"reject-once""#), "{frames}");
+                assert!(!frames.contains("session/cancel"), "{frames}");
+            }
             assert_eq!(dest.join("edited.txt").exists(), allowed);
             adapter.stop(&mut session).await.unwrap();
         }
@@ -6670,6 +7052,8 @@ done"#,
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
       ;;
     *'"method":"session/load"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":980000,"size":1000000}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":338000,"size":1000000}}}'
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD HISTORY"}}}}'
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv-load-1\",\"modes\":{\"currentModeId\":\"default\"}}}"
       ;;
@@ -6694,6 +7078,13 @@ done"#;
             .await
             .unwrap();
         let seen2 = until_finished(&mut events2).await;
+        assert_eq!(
+            usages(&seen2)
+                .iter()
+                .filter_map(|u| u.context_tokens)
+                .collect::<Vec<_>>(),
+            [338_000]
+        );
         let reply2: String = seen2
             .iter()
             .filter_map(|e| match e {

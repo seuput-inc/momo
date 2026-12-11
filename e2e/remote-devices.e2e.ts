@@ -225,7 +225,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		await expect(settings.getByText("host-a-provider", { exact: true })).toHaveCount(0);
 		await expect(settings.getByRole("button", { name: "Edit config" })).toHaveCount(0);
 		await expect(settings.locator('[data-settings-nav="appearance"] [data-this-device-tag]')).toBeVisible();
-		await expect(settings.locator('[data-settings-nav="models"] [data-this-device-tag]')).toHaveCount(0);
+		await expect(settings.locator('[data-settings-nav="accounts"] [data-this-device-tag]')).toHaveCount(0);
 
 		// Signing in from the remote tab runs omp's login on B. The browser link
 		// is the provider's own URL (B's localhost/launch is unreachable from A).

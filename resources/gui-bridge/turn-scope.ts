@@ -218,8 +218,10 @@ function oneLine(text: string): string {
 }
 
 /** A command line's words, or undefined when it holds a character a shell or `cmd.exe` interprets, or an unclosed quote. */
-function plainWords(command: string): string[] | undefined {
-	if ([...command].some(c => POLICY.shellMetacharacters.includes(c))) return undefined;
+export function plainWords(command: string): string[] | undefined {
+	// Ignore literal DOS short-name tildes only while checking shell syntax. Keep the original words.
+	const syntax = command.replace(/([a-z0-9])~(?=\d)/gi, "$1");
+	if ([...syntax].some(c => POLICY.shellMetacharacters.includes(c))) return undefined;
 	const words: string[] = [];
 	let word = "";
 	let inWord = false;
@@ -262,9 +264,12 @@ const SHELL_COMMANDS = POLICY.shellCommands as ShellCommand[];
  * unambiguous abbreviation, so only whole names pass), with every required one among them.
  */
 export function readOnlyCommand(command: string): boolean {
-	const words = plainWords(command);
+	return matchesShellCommand(plainWords(command), SHELL_COMMANDS);
+}
+
+export function matchesShellCommand(words: string[] | undefined, commands: readonly ShellCommand[]): boolean {
 	if (!words) return false;
-	const listed = SHELL_COMMANDS.find(
+	const listed = commands.find(
 		({ prefix }) => words.length >= prefix.length && prefix.every((want, i) => words[i] === want),
 	);
 	if (!listed) return false;

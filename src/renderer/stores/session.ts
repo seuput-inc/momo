@@ -79,6 +79,8 @@ export interface SessionStore {
 	compactionRuns: CompactionRun[];
 	status: SidecarStatus;
 	contextUsage: ContextUsage | null;
+	/** Identity of the latest native usage notification applied, including a compaction that cleared the reading. */
+	nativeUsageUpdate: { sessionId: string } | null;
 	/** Bumped every time a get_state snapshot actually carries fresh context
 	 * usage. Cost displays pace their refetch on this instead of on message
 	 * appends, so spend that arrives without a new transcript entry (subagent
@@ -139,6 +141,7 @@ const initialState = {
 	compactionRuns: [] as CompactionRun[],
 	status: "starting" as SidecarStatus,
 	contextUsage: null,
+	nativeUsageUpdate: null,
 	statsPulse: 0,
 	messageCount: 0,
 	queuedMessageCount: 0,

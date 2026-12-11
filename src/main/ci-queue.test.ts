@@ -116,8 +116,8 @@ describe("every macOS job of a dispatchable workflow", () => {
 describe("main and any other ref", () => {
 	const ci = workflows.get("ci.yml") as Workflow;
 
-	it("keeps dev and main pushes independent; only a main release substitutes its own checks", () => {
-		expect(ci.on.push?.branches).toEqual(["main", "dev"]);
+	it("leaves dev pushes unchecked and uses release checks on a main release", () => {
+		expect(ci.on.push?.branches).toEqual(["main"]);
 		expect(workflows.get("release.yml")?.on.push?.branches).toEqual(["main"]);
 		expect(ci.concurrency?.group).toContain("github.event_name == 'push' && format('ci-{0}', github.ref_name) ||");
 		expect(ci.concurrency?.["cancel-in-progress"]).toContain(

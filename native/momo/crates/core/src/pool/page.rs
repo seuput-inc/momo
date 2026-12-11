@@ -721,7 +721,7 @@ fn message_text(message: &Value) -> String {
 use momo_base::json::truthy;
 
 /// `sidecar-run-state.ts` `claudeRetryBlocked`: a failed Claude reply stock must not replay on its own.
-fn claude_retry_blocked(last: &Value) -> bool {
+pub(super) fn claude_retry_blocked(last: &Value) -> bool {
     if last["stopReason"] != "error" || last["api"] != "anthropic-messages" {
         return false;
     }

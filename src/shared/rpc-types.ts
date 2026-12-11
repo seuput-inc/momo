@@ -1971,6 +1971,8 @@ export interface RpcChunkFrame {
 // ============================================================================
 
 export interface ContextUsage {
+	/** Native lanes distinguish a single-call measurement from a transcript estimate. */
+	anchored?: boolean;
 	tokens: number;
 	contextWindow: number;
 	percent: number;

@@ -84,8 +84,8 @@ function writeUsage(state: RpcSessionState): void {
 }
 
 /**
- * Apply what a snapshot reports that no session event carries (usage and the
- * composer modes), for a snapshot that events outdated while it was in flight.
+ * Apply usage (already reconciled with native notifications) and the composer
+ * modes when other session events overtook a snapshot.
  * Dropping these with the rest left them stale with nothing to re-sync them.
  * The model selection lands too unless something wrote it meanwhile
  * (`thinking_level_changed`, a config frame, a pick): dropped, a relaunch
@@ -98,25 +98,37 @@ function writeEventlessState(state: RpcSessionState, selectionUntouched: boolean
 	if (selectionUntouched) useModelStore.setState(snapshotModelSelection(state));
 }
 
-/**
- * Land the context-usage reading from a `get_state` snapshot.
- *
- * No session event carries usage, so unlike the rest of a snapshot it is not
- * invalidated by events that arrived while the round trip was in flight.
- */
+/** A native call or compaction observed after this request started wins, including while hydration awaits its transcript. */
+export function withLatestUsage(
+	wire: RpcSessionState,
+	current: SessionStore | undefined,
+	before: SessionStore["nativeUsageUpdate"] | undefined,
+): RpcSessionState {
+	const update = current?.nativeUsageUpdate;
+	return current &&
+		update &&
+		update !== before &&
+		update.sessionId === wire.sessionId &&
+		(!current.sessionId || current.sessionId === wire.sessionId)
+		? { ...wire, contextUsage: current.contextUsage }
+		: wire;
+}
+
+/** A heartbeat can refresh the ring without a transcript read. */
 export function applyUsageSnapshot(state: RpcSessionState, tabId: string): void {
 	withSessionRuntime(tabId, () => writeUsage(state));
 }
 
-/** A host run reading received during the request supersedes only the snapshot's foreground flag. */
-function withLatestRun(
+/** Preserve live run and usage readings that arrived while the snapshot was outstanding. */
+function withLatestSnapshot(
 	wire: RpcSessionState,
 	current: SessionStore | undefined,
-	before: number | undefined,
+	before: Pick<HydrationBaseline, "runStatusVersion" | "nativeUsageUpdate"> | undefined,
 ): RpcSessionState {
-	return current && current.runStatusVersion !== before && current.isStreaming !== wire.isStreaming
-		? { ...wire, isStreaming: current.isStreaming }
-		: wire;
+	const state = withLatestUsage(wire, current, before?.nativeUsageUpdate);
+	return current && current.runStatusVersion !== before?.runStatusVersion && current.isStreaming !== state.isStreaming
+		? { ...state, isStreaming: current.isStreaming }
+		: state;
 }
 
 /** Apply a get_state snapshot to every state-derived store. */
@@ -165,22 +177,14 @@ export async function refreshSessionState(tabId = useTabsStore.getState().active
 	const session = sessionRuntimeStore<SessionStore>(tabId, "session");
 	const before = session?.getState();
 	const selection = sessionRuntimeStore<ModelStore>(tabId, "model")?.getState();
-	const restarts = restartGenerations.get(runtime);
+	const sameProcess = currentSessionProcess(tabId);
 	try {
 		const res = await runtime.command({ type: "get_state", brief: true });
-		if (
-			sessionRuntime(tabId) !== runtime ||
-			restartGenerations.get(runtime) !== restarts ||
-			session?.getState().sessionId !== before?.sessionId ||
-			!res.success ||
-			res.data == null
-		)
+		if (!sameProcess() || session?.getState().sessionId !== before?.sessionId || !res.success || res.data == null)
 			return;
-		const state = withLatestRun(res.data as RpcSessionState, session?.getState(), before?.runStatusVersion);
-		// Events that landed during the round trip already updated the stores, so
-		// this snapshot is behind on everything they carry. Usage and the composer
-		// modes have no event carrier, so they stay the freshest reading either way;
-		// the model selection too, unless something wrote it meanwhile.
+		const state = withLatestSnapshot(res.data as RpcSessionState, session?.getState(), before);
+		// Lifecycle events already updated the stores. The composer modes and
+		// reconciled usage can still land, alongside an untouched model selection.
 		const churned = session?.getState().eventVersion !== before?.eventVersion;
 		const current = sessionRuntimeStore<ModelStore>(tabId, "model")?.getState();
 		withSessionRuntime(tabId, () => {
@@ -213,17 +217,14 @@ export async function refreshModelState(tabId = useTabsStore.getState().activeTa
 	if (!tabId) return;
 	const runtime = isTabClosed(tabId) ? sessionRuntime(tabId) : ensureTabRuntime(tabId);
 	if (!runtime) return;
-	const sessionId = sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId;
+	const session = sessionRuntimeStore<SessionStore>(tabId, "session");
+	const before = session?.getState();
+	const sameProcess = currentSessionProcess(tabId);
 	try {
 		const res = await runtime.command({ type: "get_state", brief: true });
-		if (
-			sessionRuntime(tabId) !== runtime ||
-			sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId !== sessionId ||
-			!res.success ||
-			res.data == null
-		)
+		if (!sameProcess() || session?.getState().sessionId !== before?.sessionId || !res.success || res.data == null)
 			return;
-		const state = res.data as RpcSessionState;
+		const state = withLatestUsage(res.data as RpcSessionState, session?.getState(), before?.nativeUsageUpdate);
 		withSessionRuntime(tabId, () => {
 			useModelStore.getState().setFromState(state);
 			// Another model means another context window, so the usage ring has to
@@ -545,6 +546,14 @@ const hydrationVersions = new WeakMap<SessionRuntime, number>();
 const restartGenerations = new WeakMap<SessionRuntime, number>();
 let legacyHydrationVersion = 0;
 
+/** A request belongs to the selected runtime and the instance of its process that received it. */
+export function currentSessionProcess(tabId: string): () => boolean {
+	const resolve = () => (tabId ? sessionRuntime(tabId) : focusedSessionRuntime());
+	const runtime = resolve();
+	const restarts = runtime && restartGenerations.get(runtime);
+	return () => resolve() === runtime && (!runtime || restartGenerations.get(runtime) === restarts);
+}
+
 /** The stores one hydration writes: a tab runtime's own, or the focus-following hooks on the legacy path. */
 interface HydrationStores {
 	messages: StoreApi<MessagesStore> | null;
@@ -562,6 +571,7 @@ interface HydrationBaseline {
 	liveMessages: AgentMessage[];
 	eventVersion: number | undefined;
 	runStatusVersion: number | undefined;
+	nativeUsageUpdate: SessionStore["nativeUsageUpdate"] | undefined;
 	toolsRevision: number | undefined;
 	selection: ModelSelection | undefined;
 }
@@ -573,6 +583,7 @@ function captureHydrationBaseline({ messages, session, tools, model }: Hydration
 		liveMessages: transcript?.liveMessages ?? [],
 		eventVersion: session?.getState().eventVersion,
 		runStatusVersion: session?.getState().runStatusVersion,
+		nativeUsageUpdate: session?.getState().nativeUsageUpdate,
 		toolsRevision: tools?.getState().revision,
 		selection: model?.getState(),
 	};
@@ -613,7 +624,7 @@ function commitHydration({
 		stateResult.status === "fulfilled" && stateResult.value.success
 			? (stateResult.value.data as RpcSessionState | null)
 			: null;
-	const wire = snapshot && withLatestRun(snapshot, session?.getState(), before.runStatusVersion);
+	const wire = snapshot && withLatestSnapshot(snapshot, session?.getState(), before);
 	const stateIsStreaming = wire?.isStreaming === true;
 	const stateIsIdle = wire != null && !stateIsStreaming;
 	const page =
