@@ -22,6 +22,7 @@ static PORT: IpcPort = IpcPort::new(
 const SIDEBAR_PROJECTS_PREF: &str = "sidebarProjects";
 
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("pool.openLane", crate::pool::open_local_lane);
     registry.add("sidecar.ipcPort", |call| PORT.open_call(call));
 }
 

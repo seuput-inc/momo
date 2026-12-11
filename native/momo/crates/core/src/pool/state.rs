@@ -55,6 +55,8 @@ pub(super) struct Entry {
     pub hosted_view: bool,
     /// The seed restored this handle while main was still waiting for its acquire to finish.
     pub recovering_acquire: bool,
+    /// The local factory has this entry reserved but has not supplied its lane and launch gates yet.
+    pub preparing: bool,
     /// Paired devices that view this tab through their own tab on this host (handle ids, in order).
     pub device_views: Vec<u64>,
     pub kind: String,
@@ -167,6 +169,7 @@ impl Entry {
             ui_state: None,
             hosted_view: false,
             recovering_acquire: false,
+            preparing: false,
             device_views: Vec::new(),
             kind,
             placeholder: false,
@@ -244,7 +247,7 @@ impl Entry {
 
     /// `windowOf(entry, winId)`: whether window `win_id` shows the tab (its owner, or one of its viewers).
     pub(super) fn shown_in(&self, win_id: i64) -> bool {
-        self.win_id == win_id || self.viewers.contains(&win_id)
+        !self.preparing && (self.win_id == win_id || self.viewers.contains(&win_id))
     }
 
     pub(super) fn busy(&self) -> bool {

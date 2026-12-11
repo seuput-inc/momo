@@ -2,6 +2,9 @@
  * Binary IPC framing over `CorePort` and `momo-core`'s `ipc.call`: verifies zero-overhead JSON pass-through and
  * exact `Uint8Array` round-trips (including empty `Uint8Array(0)` and nested buffers) against the real core binary.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { nativeBinPath } from "../native-bin";
 import { IPC_POLICY } from "../web/ipc-policy";
@@ -82,33 +85,19 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 		return core;
 	}
 
-	it("round-trips Uint8Array payloads across fs:read-binary, fs:save-copy, fs:upload-to-host, and test:ipc.echo-bin", async () => {
+	it("round-trips Uint8Array payloads across fs:read-binary, fs:save-copy, fs:upload-to-host, and test:ipc.echo-bin", async ({
+		onTestFinished,
+	}) => {
+		const folder = mkdtempSync(join(tmpdir(), "fs-port-"));
+		onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+		const image = join(folder, "image.png");
+		writeFileSync(image, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
 		const core = startCore();
 		await core.call("ipc.start", { policy: TEST_POLICY, testChannels: true });
 
 		const uploaded: Array<{ name: string; bytes: number[]; isUint8Array: boolean }> = [];
 		const port = new CorePort(
 			{
-				readBinary: (call: CoreIpcPortCall) => {
-					const path = (call.args?.[0] as { path?: string } | undefined)?.path;
-					if (path === "missing.bin") {
-						return {
-							ok: false,
-							data: new Uint8Array(0),
-							mime: "application/octet-stream",
-							size: 0,
-							truncated: false,
-							error: "Missing",
-						};
-					}
-					return {
-						ok: true,
-						data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]),
-						mime: "image/png",
-						size: 6,
-						truncated: false,
-					};
-				},
 				saveCopy: () => ({
 					ok: true,
 					data: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
@@ -139,7 +128,7 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 			caller,
 			channel: "fs:read-binary",
 			dir: "invoke",
-			args: [{ path: "image.png" }],
+			args: [{ path: image }],
 		});
 		expect(readOk.bin).toBeInstanceOf(Uint8Array);
 		const readResult = unpackBinRefs(readOk.result.value, readOk.bin as Uint8Array) as {
@@ -158,7 +147,7 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 			caller,
 			channel: "fs:read-binary",
 			dir: "invoke",
-			args: [{ path: "missing.bin" }],
+			args: [{ path: join(folder, "missing.bin") }],
 		});
 		expect(readEmpty.bin).toBeInstanceOf(Uint8Array);
 		expect(readEmpty.bin?.byteLength).toBe(0);

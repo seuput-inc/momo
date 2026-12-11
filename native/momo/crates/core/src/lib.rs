@@ -24,6 +24,7 @@ pub mod server;
 pub mod setup;
 mod stats;
 mod tools;
+pub mod transcription_target;
 mod update_feed;
 mod worktree_prompts;
 
