@@ -1,13 +1,16 @@
 //! Opt-in persistent Preview profiles in the shell (absorb item 77 unit 19, P03·P04). `shell_preview::profiles::Store`
 //! owns the folders and the validation; this module runs each profile's own browser and answers main's
 //! `previewProfile.*` calls on the Preview queue, so a profile is never deleted while one of its pages is being made.
+//! The core asks the same calls on the shell's port (`core_ask`, B3-33 #414: every change but `delete`, which main
+//! still asks because its Preview pages close first), on the same queue.
 //!
 //! - A profile's browser is launched on its first page (`profile_browser`), with the extensions added to that profile
 //!   alone; its event stream ending closes only its own pages.
 //! - Deleting a profile closes its pages (every DevTools view first), ends its browser, then removes its folder and
 //!   answers only once the folder is gone.
-//! - No call answers a path, a cookie or a password: the list names profiles and extensions only. Who may call is
-//!   main's host policy (`preview/host.ts`: this computer's own app window, never a paired device or web page).
+//! - No call answers a path, a cookie or a password: the list names profiles and extensions only. Who may call is the
+//!   core's host policy (`momo_services::browsing` `profiles_checked`: this computer's own app window, never a paired
+//!   device or web page), which checks every request before main or the shell hears it.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -265,30 +268,101 @@ fn list() -> Result<Value, WireError> {
     })
 }
 
-fn param(call: &node_host::Call, key: &str) -> Result<String, WireError> {
-    call.str(key)
-        .ok_or_else(|| WireError::new("invalid", format!("{key} is required")))
+/// One `previewProfile.*` call on the Preview queue: main's (`node_host::Call`) or the core's (`core_ask`), answered
+/// once through `reply`.
+pub(super) struct ProfileCall {
+    method: String,
+    params: Value,
+    reply: Box<dyn FnOnce(Result<Value, WireError>) + Send>,
 }
 
-/// Answers one `previewProfile.*` call from main. Runs on the Preview queue.
-pub(super) async fn handle(pages: &Arc<Pages>, call: node_host::Call) {
-    let result = answer(pages, &call).await;
-    match result {
-        Ok(value) => call.ok(value),
-        Err(error) => call.err(&error.code, error.message),
+impl ProfileCall {
+    pub(super) fn from_main(call: node_host::Call) -> Self {
+        Self {
+            method: call.method.clone(),
+            params: call.params.clone(),
+            reply: Box::new(move |result| match result {
+                Ok(value) => call.ok(value),
+                Err(error) => call.err(&error.code, error.message),
+            }),
+        }
+    }
+
+    pub(super) fn refuse(self, code: &str, message: &str) {
+        (self.reply)(Err(WireError::new(code, message)));
     }
 }
 
-async fn answer(pages: &Arc<Pages>, call: &node_host::Call) -> Result<Value, WireError> {
-    match call.method.as_str() {
+/// The `previewProfile.*` asks the core sends on the shell's port (`crates/core/src/ipc/preview.rs`).
+pub(crate) fn core_asks(method: &str) -> bool {
+    matches!(
+        method,
+        "previewProfile.create"
+            | "previewProfile.pickExtension"
+            | "previewProfile.commitExtension"
+            | "previewProfile.discardExtension"
+            | "previewProfile.revokeExtension"
+    )
+}
+
+/// Answers one core ask (`core_asks`) on the blocking pool: the call waits its turn on the Preview queue as main's do.
+/// `pickExtension {profile, wc}` is main's former pick: the folder dialog over the asking page's window, then the
+/// shell's `stageExtension` of the chosen folder; a cancelled dialog answers null, else the review.
+pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError> {
+    if method != "previewProfile.pickExtension" {
+        return queued(method, params.clone());
+    }
+    let profile = text(params, "profile")?;
+    let Some(folder) = crate::page_dialogs::extension_folder(params)? else {
+        return Ok(Value::Null);
+    };
+    let staged = queued(
+        "previewProfile.stageExtension",
+        json!({"profile": profile, "path": folder}),
+    )?;
+    Ok(staged["review"].clone())
+}
+
+/// `method` on the Preview queue, waited for on this (blocking-pool) thread.
+fn queued(method: &str, params: Value) -> Result<Value, WireError> {
+    let (send, receive) = std::sync::mpsc::channel();
+    runtime().preview.profile(ProfileCall {
+        method: method.to_owned(),
+        params,
+        reply: Box::new(move |result| {
+            let _ = send.send(result);
+        }),
+    });
+    receive
+        .recv()
+        .map_err(|_| WireError::new("gone", "Preview service stopped"))?
+}
+
+fn text(params: &Value, key: &str) -> Result<String, WireError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| WireError::new("invalid", format!("{key} is required")))
+}
+
+/// Answers one `previewProfile.*` call. Runs on the Preview queue.
+pub(super) async fn handle(pages: &Arc<Pages>, call: ProfileCall) {
+    let result = answer(pages, &call.method, &call.params).await;
+    (call.reply)(result);
+}
+
+async fn answer(pages: &Arc<Pages>, method: &str, params: &Value) -> Result<Value, WireError> {
+    let param = |key: &str| text(params, key);
+    match method {
         "previewProfile.list" => list(),
         "previewProfile.create" => {
-            let name = param(call, "name")?;
+            let name = param("name")?;
             let profile = blocking(move |store| store.create(&name)).await?;
             Ok(json!({"profile": profile_json(&profile)}))
         }
         "previewProfile.delete" => {
-            let id = param(call, "id")?;
+            let id = param("id")?;
             let owned = id.clone();
             blocking(move |store| {
                 if !store.list().iter().any(|profile| profile.id == owned) {
@@ -313,15 +387,15 @@ async fn answer(pages: &Arc<Pages>, call: &node_host::Call) -> Result<Value, Wir
             Ok(json!({"deleted": id}))
         }
         "previewProfile.stageExtension" => {
-            let profile = param(call, "profile")?;
-            let path = PathBuf::from(param(call, "path")?);
+            let profile = param("profile")?;
+            let path = PathBuf::from(param("path")?);
             let review = blocking(move |store| store.stage_extension(&profile, &path)).await?;
             Ok(json!({"review": review_json(&review)}))
         }
         "previewProfile.commitExtension" => {
-            let profile = param(call, "profile")?;
-            let token = param(call, "token")?;
-            let consent = call.params["consent"] == true;
+            let profile = param("profile")?;
+            let token = param("token")?;
+            let consent = params["consent"] == true;
             let owned = profile.clone();
             let (extension, folder) =
                 blocking(move |store| store.commit_extension(&owned, &token, consent)).await?;
@@ -349,14 +423,14 @@ async fn answer(pages: &Arc<Pages>, call: &node_host::Call) -> Result<Value, Wir
             Ok(json!({"extension": extension_json(&extension)}))
         }
         "previewProfile.discardExtension" => {
-            let profile = param(call, "profile")?;
-            let token = param(call, "token")?;
+            let profile = param("profile")?;
+            let token = param("token")?;
             blocking(move |store| store.discard_extension(&profile, &token)).await?;
             Ok(json!({}))
         }
         "previewProfile.revokeExtension" => {
-            let profile = param(call, "profile")?;
-            let key = param(call, "key")?;
+            let profile = param("profile")?;
+            let key = param("key")?;
             let (owned, owned_key) = (profile.clone(), key.clone());
             let loaded = blocking(move |store| {
                 Ok(store
@@ -392,7 +466,7 @@ async fn answer(pages: &Arc<Pages>, call: &node_host::Call) -> Result<Value, Wir
 
 #[cfg(test)]
 mod tests {
-    use super::{close_order, still_open};
+    use super::{close_order, core_asks, still_open};
     use crate::preview::{devtools_admissible, devtools_first};
 
     const WORK: &str = "preview-profile-0123456789abcdef0123456789abcdef";
@@ -412,6 +486,27 @@ mod tests {
         assert_eq!(close_order(pages.clone(), WORK), vec![6, 3, 5]);
         assert_eq!(close_order(pages, HOME), vec![7, 4]);
         assert!(close_order(vec![(1, "preview-1".to_owned(), false)], WORK).is_empty());
+    }
+
+    #[test]
+    fn the_core_asks_every_change_but_delete_and_never_a_list() {
+        for method in [
+            "previewProfile.create",
+            "previewProfile.pickExtension",
+            "previewProfile.commitExtension",
+            "previewProfile.discardExtension",
+            "previewProfile.revokeExtension",
+        ] {
+            assert!(core_asks(method), "{method}");
+        }
+        for method in [
+            "previewProfile.delete",
+            "previewProfile.list",
+            "previewProfile.stageExtension",
+            "shell.openPath",
+        ] {
+            assert!(!core_asks(method), "{method}");
+        }
     }
 
     #[test]
