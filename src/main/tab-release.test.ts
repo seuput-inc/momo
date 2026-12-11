@@ -71,11 +71,16 @@ function recordingWindow(id: number) {
 }
 
 describe("tabs.agentClose (an agent's close, through the core)", () => {
-	it("checks the saved identity, releases the tab, closes its terminals, and tells the window", async () => {
+	it("checks the saved identity, releases the tab, and tells the window without asking main", async () => {
+		// The core ends a released tab's terminals itself (`pool::windows` → `ipc::terminal::tab_released`), so main's
+		// port records anything the close would still ask it.
 		const asked: unknown[] = [];
-		const port = new CorePort({
-			closed: (call: CoreIpcPortCall) => void asked.push({ closed: call.args?.[0], window: call.caller?.window }),
-		});
+		const port = new CorePort(
+			new Proxy(
+				{},
+				{ get: (_, method) => (call: CoreIpcPortCall) => void asked.push({ [String(method)]: call.args?.[0] }) },
+			),
+		);
 		await core().call("tabs.ipcPort", { port: port.id });
 		const pool = new SidecarPool(cwd => new IdleSidecar(cwd) as unknown as SidecarLike);
 		const owner = recordingWindow(1);
@@ -104,10 +109,10 @@ describe("tabs.agentClose (an agent's close, through the core)", () => {
 			expect(asked).toHaveLength(0);
 			expect(pool.sidecarOf("tab-a")).toBeTruthy();
 
-			// Released, terminals closed, then the window hears it with the rest of its list.
+			// Released (the core ends its terminals), then the window hears it with the rest of its list.
 			asked.length = 0;
 			expect(await close({ win: 1, tab: "tab-a", unlessDirty: PAGE })).toBe(true);
-			expect(asked).toEqual([{ closed: { tabId: "tab-a" }, window: 1 }]);
+			expect(asked).toEqual([]);
 			expect(pool.sidecarOf("tab-a")).toBeFalsy();
 			expect(owner.closedLists().at(-1)?.data).toEqual({ tabs: pool.tabsForWindow(owner.win), closed: ["tab-a"] });
 
@@ -175,9 +180,9 @@ it("fences a guarded window close across a paired host's reply", async () => {
 		reply.resolve(true);
 		expect(await replaced).toBe(false);
 		expect(pool.sidecarOf("remote")).toBe(replacement);
-		expect(closed).not.toHaveBeenCalled();
 		expect(await windowClose()).toBe(true);
-		expect(closed).toHaveBeenCalledTimes(1);
+		expect(pool.sidecarOf("remote")).toBeFalsy();
+		expect(closed).not.toHaveBeenCalled();
 	} finally {
 		reply.resolve(false);
 		pool.releaseTab("remote");
@@ -225,11 +230,8 @@ it("reads an owned worktree's live policy on the lane before disposal", async ()
 	pool.onTabReleased = () => {
 		events.push("released");
 	};
-	const port = new CorePort({
-		closed: () => {
-			events.push("terminals");
-		},
-	});
+	const terminals = vi.fn();
+	const port = new CorePort({ closed: terminals });
 	try {
 		await core().call("tabs.ipcPort", { port: port.id });
 		pool.acquire(dir, recordingWindow(1).win, "local-policy");
@@ -249,7 +251,9 @@ it("reads an owned worktree's live policy on the lane before disposal", async ()
 		events.length = 0;
 		const closed = await core().call("tabs.agentClose", { win: 1, tab: "local-policy" });
 		expect(closed.result).toBe(true);
-		expect(events).toEqual([["local-policy", settings], "released", "terminals"]);
+		// The core ends the tab's terminals itself; main's port is no longer asked to.
+		expect(events).toEqual([["local-policy", settings], "released"]);
+		expect(terminals).not.toHaveBeenCalled();
 	} finally {
 		pool.releaseTab("local-policy");
 		await pool.whenTabExited("local-policy");
@@ -342,11 +346,11 @@ it("guards the host request and the removal on either side of a delayed host ack
 		reply.resolve(true);
 		expect(await pending).toBe(false);
 		expect(pool.sidecarOf("turn")).toBeTruthy();
-		expect(closed).not.toHaveBeenCalled();
 		await report(null);
 		expect(await close(turn)).toBe(true);
 		expect(calls).toHaveLength(1);
-		expect(closed).toHaveBeenCalledOnce();
+		expect(pool.sidecarOf("turn")).toBeFalsy();
+		expect(closed).not.toHaveBeenCalled();
 	} finally {
 		reply.resolve(false);
 		pool.releaseTab("turn");
