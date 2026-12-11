@@ -44,6 +44,17 @@ export default function(pi) {
    await auth.credentials.upsert(provider, {type: "api_key", key: "throwaway-not-a-real-key"});
    const stored = auth.credentials.list(provider).map(row => row.id);
    const listed = (await methods.provider_accounts({providerId: provider}, env)).accounts.map(row => row.credentialId);
+   const sub = "momo-pin-probe";
+   await auth.credentials.upsert(sub, {type: "oauth", access: "test", refresh: "test", expires: Date.now() + 3600000, email: "probe@example.test"});
+   const id = auth.credentials.list(sub)[0].id;
+   await methods.provider_account_pin({providerId: sub, credentialId: id}, env);
+   hold("the selected OAuth row must be pinned", auth.sessions.sticky(sub, session.sessionId)?.credentialId === id);
+   const key = "anthropic-api-key-2";
+   await methods.settings_set({path: "disabledProviders", value: ["other"]}, env);
+   const disabled = await methods.claude_key_enabled({providerId: key, enabled: false}, env);
+   hold("disabling the key must preserve the other routes", disabled.value.includes(key) && disabled.value.includes("other"));
+   const enabled = await methods.claude_key_enabled({providerId: key, enabled: true}, env);
+   hold("enabling the key must only remove its route", !enabled.value.includes(key) && enabled.value.includes("other"));
    console.error("SELECTORS_PROBE=" + JSON.stringify({failures, stored: stored.length, listed: JSON.stringify(listed) === JSON.stringify(stored)}));
    process.exit(0);
   } catch (error) {

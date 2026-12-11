@@ -1335,6 +1335,7 @@ export type CustomProviderApi =
 export type CustomModelEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface CustomProviderOptions {
+	loginProviders?: { id: string; name: string }[];
 	anthropicModels?: CustomProviderModelInput[];
 	apis: string[];
 	auth: string[];
