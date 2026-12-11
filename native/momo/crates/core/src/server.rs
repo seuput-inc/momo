@@ -108,6 +108,7 @@ pub fn registry() -> Registry {
     crate::transcription_target::register(&mut registry);
     crate::ssh::register(&mut registry);
     crate::stats::register(&mut registry);
+    crate::stock::set_package_env(crate::tools::env::stock_package);
     crate::stock::register(&mut registry);
     crate::update_feed::register(&mut registry);
     crate::upkeep::register(&mut registry);
