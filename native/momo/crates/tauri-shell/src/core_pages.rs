@@ -2,6 +2,7 @@
 //! here in order. A push goes into its window's outbox exactly as main's `wc.send` does, and the push numbers admitted
 //! per core generation are the fence a main answer stamped with `after` waits on (PROTOCOL.md › 11, `ipc.invoke`).
 
+use crate::relock::Relock;
 use crate::wire::{AfterPush, WireError};
 use crate::{log, page_push, runtime};
 use serde_json::{Value, json};
@@ -23,10 +24,7 @@ struct Fence {
 
 impl Fence {
     fn update(&self, generation: u64, change: impl FnOnce(&mut Admitted)) {
-        let mut generations = self
-            .generations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut generations = self.generations.relock();
         change(generations.entry(generation).or_default());
         self.changed.notify_all();
     }
@@ -45,10 +43,7 @@ impl Fence {
     /// yet waits too: main can read an answer stamped with push 1 before the reader took that push, and every number
     /// the core gave out reaches its stdout or ends with it.
     fn wait(&self, generation: u64, pushed: u64) {
-        let generations = self
-            .generations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let generations = self.generations.relock();
         let _held = self
             .changed
             .wait_while(generations, |generations| {

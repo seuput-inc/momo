@@ -1,5 +1,6 @@
 //! The Dock icon's progress bar (`app_window.rs`' run progress). Main thread.
 
+use crate::relock::Relock;
 use std::ptr::null_mut;
 
 use objc2::msg_send;
@@ -13,7 +14,7 @@ static DOCK_PROGRESS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 /// `Some(Some(f))` determinate 0..=1.
 pub fn set_dock_progress(fraction: Option<Option<f64>>) {
     use objc2::class;
-    let mut slot = DOCK_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = DOCK_PROGRESS.relock();
     // SAFETY: AppKit messages on the main thread with objects created here or fetched from NSApplication; the
     // indicator is kept alive by the tile's content view, and `slot` holds its address only while that view is set.
     unsafe {

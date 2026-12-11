@@ -1951,9 +1951,7 @@ fn log_start(argv: &[String], relaunched_by: Option<&str>) {
     let (parent_pid, parent): (Option<u32>, Option<String>) =
         (Some(std::os::unix::process::parent_id()), None);
     let xpc_service = std::env::var("XPC_SERVICE_NAME").ok();
-    let at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let at_ms = log::epoch_ms();
     log::log(
         "shell.started",
         startup::started_line(&startup::Started {
