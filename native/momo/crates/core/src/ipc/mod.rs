@@ -1070,11 +1070,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "worktree-lifecycle:answer",
-        handler: crate::git::project::ipc_worktree_prompt_answer,
+        handler: crate::worktree_prompts::ipc_answer,
     },
     Owned {
         channel: "worktree-lifecycle:prompts-get",
-        handler: crate::git::project::ipc_worktree_prompts_get,
+        handler: crate::worktree_prompts::ipc_prompts_get,
     },
     Owned {
         channel: "wsl-host:project-get",
