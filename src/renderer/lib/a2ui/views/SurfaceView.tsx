@@ -1,6 +1,6 @@
 /** One A2UI surface drawn from its root with Momo's views; `inert` while nothing answers here. */
 
-import { NodeResolver, type SurfaceModel } from "@a2ui/web_core";
+import { type ActionPayload, NodeResolver, type SurfaceModel } from "@a2ui/web_core";
 import { useLayoutEffect, useState } from "react";
 import { Skeleton } from "../../../components/common";
 import { useSignal } from "../use-signal";
@@ -24,11 +24,13 @@ export function SurfaceView({
 	surface,
 	inert,
 	pressedId,
+	submission,
 }: {
 	surface: SurfaceModel;
 	inert: boolean;
 	/** The Button whose action the person sent: it keeps a check mark. */
 	pressedId?: string;
+	submission?: ActionPayload;
 }) {
 	// The resolver holds subscriptions on the surface: made and disposed with the mount (and again for a new surface).
 	const [resolver, setResolver] = useState<NodeResolver>();
@@ -38,7 +40,7 @@ export function SurfaceView({
 		return () => next.dispose();
 	}, [surface]);
 	return (
-		<A2uiViewContext.Provider value={{ surface, inert, pressedId, primaryId: firstPrimary(surface) }}>
+		<A2uiViewContext.Provider value={{ surface, inert, pressedId, submission, primaryId: firstPrimary(surface) }}>
 			<div className="flex min-w-0 flex-col gap-3" data-a2ui-surface={surface.id}>
 				{resolver && !resolver.disposed ? <Root resolver={resolver} /> : <Skeleton className="h-16 w-full" />}
 			</div>
