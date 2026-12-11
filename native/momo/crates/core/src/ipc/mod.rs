@@ -20,6 +20,7 @@ pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, po
 use momo_base::relock::Relock;
 mod rpc;
 mod runtime;
+mod shell;
 mod sidecar;
 pub(crate) mod tabs;
 mod terminal;
@@ -41,6 +42,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("win.create", windows::create);
     rpc::register(registry);
     runtime::register(registry);
+    shell::register(registry);
     sidecar::register(registry);
     tabs::register(registry);
     terminal::register(registry);
