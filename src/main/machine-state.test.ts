@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { core } from "./core/process";
 import {
 	MachineState,
 	type OwnPids,
@@ -71,17 +72,25 @@ function rig() {
 			cpuBusyMs: computer.busyMs,
 		}),
 	});
+	const samples = vi.spyOn(state, "sample");
 	/** `ms` pass with the processors `busy` (a share of all of them) and main on a fifth of one. */
 	const pass = async (ms: number, busy = 0.5): Promise<void> => {
 		computer.totalMs += ms * CPUS;
 		computer.busyMs += ms * CPUS * busy;
 		computer.mainCpuMs += ms * 0.2;
-		await vi.advanceTimersByTimeAsync(ms);
+		// The next-turn read uses the fake clock. Let the real core finish the
+		// resulting sample before moving that clock past its RPC deadline.
+		const untilRead = Math.min(ms, fresh.afterMs + 1);
+		await vi.advanceTimersByTimeAsync(untilRead);
+		await Promise.all(samples.mock.results.map(result => result.value));
+		await vi.advanceTimersByTimeAsync(ms - untilRead);
 	};
 	return { lines, pids, fresh, state, pass };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+	// A production sample follows the watch's successful OS reads from this core.
+	await core().call("clock.real");
 	vi.useFakeTimers();
 	vi.setSystemTime(Date.parse("2026-11-20T00:00:00.000Z"));
 });
@@ -90,16 +99,18 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("machine state around a stall", () => {
+describe("machine state around a stall", { timeout: 30_000 }, () => {
 	it("writes the sample before a lost core and a fresh one after it", async () => {
 		const { lines, pids, fresh, state, pass } = rig();
-		state.sample(READING, listing(1), [400]);
+		await state.sample(READING, listing(1), [400]);
 		await pass(5_000, 0.9);
-		state.sample(READING, listing(2), [400]);
+		await state.sample(READING, listing(2), [400]);
 		await pass(1_200, 1);
 		expect(lines).toEqual([]);
 
-		// The next core: the omps went with the lost one.
+		// The next core: the omps went with the lost one. The new process must
+		// measure its first CPU window against the listings from the lost core.
+		await core().stop();
 		pids.core = 350;
 		fresh.afterMs = 300;
 		fresh.answer = [
@@ -146,6 +157,7 @@ describe("machine state around a stall", () => {
 			},
 		]);
 
+		await core().call("clock.real");
 		await pass(300, 1);
 		expect(lines.slice(1)).toEqual([
 			{
@@ -172,12 +184,12 @@ describe("machine state around a stall", () => {
 
 	it("measures a stall's fresh sample right after the watch's against an older one, never over a few ms", async () => {
 		const { lines, fresh, state, pass } = rig();
-		state.sample(READING, listing(1), [400], Date.now());
+		await state.sample(READING, listing(1), [400], Date.now());
 		await pass(5_000, 0.5);
 		const watchAt = Date.now();
 		await pass(2_000, 0.5);
 		// The watch's listing was asked for 2 s ago and its answer comes now; the stall's fresh one 20 ms later.
-		state.sample(READING, listing(2), [400], watchAt);
+		await state.sample(READING, listing(2), [400], watchAt);
 		state.stalled("hub");
 		fresh.afterMs = 20;
 		fresh.answer = [READING, listing(3)];
@@ -190,7 +202,7 @@ describe("machine state around a stall", () => {
 
 	it("takes a slow step for a stall only from two seconds of main's thread or of its wait on the core", async () => {
 		const { lines, state, pass } = rig();
-		state.sample(READING, listing(1), [400]);
+		await state.sample(READING, listing(1), [400]);
 		state.slowStep({ kind: "loop", name: "unknown", ms: STALL_MS - 1 });
 		state.slowStep({ kind: "hub", name: "pool.call", ms: STALL_MS - 1 });
 		state.slowStep({ kind: "ipc", name: "git:status", ms: 9_000 });
@@ -206,9 +218,9 @@ describe("machine state around a stall", () => {
 
 	it("still says what main reads itself when the core does not answer", async () => {
 		const { lines, fresh, state, pass } = rig();
-		state.sample(null, null, []);
+		await state.sample(null, null, []);
 		await pass(5_000);
-		state.sample(null, null, []);
+		await state.sample(null, null, []);
 		await pass(100);
 		fresh.answer = [null, null];
 		fresh.afterMs = TIMEOUT_MS;
@@ -224,7 +236,7 @@ describe("machine state around a stall", () => {
 
 	it("writes one pair per kind in a minute and no more than the hour's, counting the rest", async () => {
 		const { lines, state, pass } = rig();
-		state.sample(READING, listing(1), [400]);
+		await state.sample(READING, listing(1), [400]);
 		state.stalled("loop");
 		state.stalled("loop");
 		state.stalled("hub");
@@ -263,7 +275,7 @@ describe("machine state around a stall", () => {
 	it("keeps a minute of samples, in a line the log keeps whole", async () => {
 		const { lines, state, pass } = rig();
 		for (let sample = 1; sample <= STATE_SAMPLES + 3; sample++) {
-			state.sample({ ...READING, availableBytes: sample * GB }, listing(sample), [400]);
+			await state.sample({ ...READING, availableBytes: sample * GB }, listing(sample), [400]);
 			await pass(5_000);
 		}
 		state.stalled("loop");
