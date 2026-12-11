@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::JoinHandle;
 
 use super::address;
 use super::handshake::{self, Bound, GatePass, HostEnd, HostSide, Opened};
@@ -32,7 +32,7 @@ pub struct Host {
     listeners: Vec<JoinHandle<()>>,
     /// The links its handshakes became, and the handshakes running.
     links: HashSet<u64>,
-    aborts: HashMap<u64, AbortHandle>,
+    handshakes: HashMap<u64, JoinHandle<()>>,
     logged_port: Option<u32>,
 }
 
@@ -230,24 +230,33 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// Stops listening and ends every connection of the host, in its handshake or linked, and returns once the links have
 /// ended: what a link's end writes (the device's `lastSeenAt`, `devices::link_closed`) is on disk by then, so whoever
 /// stopped the host can remove its userData without a write landing in it.
-pub async fn stop(host: u64) {
+pub async fn stop(host: u64, events: &Events) {
     close_listeners(host).await;
-    let ending: Vec<super::link::Link> = {
+    let (handshakes, ending) = {
         let mut state = super::state();
-        let Some(mut entry) = state.hosts.remove(&host) else {
+        let Some(entry) = state.hosts.remove(&host) else {
             return;
         };
-        for (_, handshake) in entry.aborts.drain() {
-            handshake.abort();
-        }
-        entry
+        let ending: Vec<_> = entry
             .links
-            .drain()
+            .into_iter()
             .filter_map(|link| state.links.get(&link).cloned())
-            .collect()
+            .collect();
+        (entry.handshakes, ending)
     };
+    for handshake in handshakes.values() {
+        handshake.abort();
+    }
     for link in &ending {
         link.command(Command::Destroy(Reason::Local));
+    }
+    for (link, handshake) in handshakes {
+        let _ = handshake.await;
+        // The open ask installs a link before it waits for main. A handshake aborted there (or while sending
+        // the hello) never runs a link task to clear that entry, notify its adapter or release its keep-awake.
+        if super::link_runs(link) {
+            end_unstarted_link(events, link, Reason::Local);
+        }
     }
     let ended = futures_util::future::join_all(ending.iter().map(super::link::Link::ended));
     let _ = tokio::time::timeout(STOP_WAIT, ended).await;
@@ -287,8 +296,8 @@ async fn accept(listener: TcpListener, config: Arc<Config>, events: Events) {
             .hosts
             .entry(config.host)
             .or_default()
-            .aborts
-            .insert(link, task.abort_handle());
+            .handshakes
+            .insert(link, task);
     }
 }
 
@@ -314,7 +323,7 @@ async fn connection(stream: tokio::net::TcpStream, link: u64, config: Arc<Config
     let to_close = {
         let mut state = super::state();
         if let Some(entry) = state.hosts.get_mut(&config.host) {
-            entry.aborts.remove(&link);
+            entry.handshakes.remove(&link);
         }
         match end {
             HostEnd::Linked { mut conn, opened } => {
@@ -351,18 +360,21 @@ async fn connection(stream: tokio::net::TcpStream, link: u64, config: Arc<Config
     };
     let ran = matches!(to_close, Ok(None)) && side.queue.relock().is_none() && opened;
     if opened && !ran {
-        super::forget_link(link);
-        super::link_ended(link, Reason::Closed);
-        closed(&events, link);
+        end_unstarted_link(&events, link, Reason::Closed);
     }
     if let Ok(Some(conn)) = to_close {
         conn.close().await;
     }
 }
 
-/// Main took the connection as a device's (its `open` answer) and it never ran: main forgets it.
-fn closed(events: &Events, link: u64) {
-    events.send("remote.closed", &json!({"link": link, "reason": "closed"}));
+/// The host attached a request adapter but no link task will run its teardown.
+fn end_unstarted_link(events: &Events, link: u64, reason: Reason) {
+    super::forget_link(link);
+    super::link_ended(link, reason);
+    events.send(
+        "remote.closed",
+        &json!({"link": link, "reason": reason.as_str()}),
+    );
 }
 
 /// The host's decisions, asked of main.
@@ -424,11 +436,46 @@ impl HostSide for Asks {
             return None;
         };
         self.opened.store(true, Ordering::SeqCst);
-        super::devices::opened(self.host, self.link, Some(hello.name));
         Some(Opened {
+            name: super::devices::opened(self.host, self.link, hello.name, hello.app_version)?,
             hello: fields,
             deflate: hello.slim.deflate,
             context: hello.slim.deflate_context,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote;
+
+    #[tokio::test]
+    async fn stopping_during_the_host_hello_releases_the_queued_link() {
+        let host = remote::next_id();
+        let link = remote::next_id();
+        let (events, _keep, mut frames) = Events::capture();
+        let (handle, _queue) = remote::link::channel();
+        let handshake = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut state = remote::state();
+            state.links.insert(link, handle);
+            state
+                .hosts
+                .entry(host)
+                .or_default()
+                .handshakes
+                .insert(link, handshake);
+        }
+        let (ended, mut reason) = tokio::sync::oneshot::channel();
+        remote::on_link_end(link, move |why| {
+            let _ = ended.send(why);
+        });
+        stop(host, &events).await;
+        assert!(!remote::link_runs(link));
+        assert!(matches!(reason.try_recv().unwrap(), Reason::Local));
+        let head: Value = serde_json::from_slice(frames.try_recv().unwrap().parts().0).unwrap();
+        assert_eq!(head["event"], "remote.closed");
+        assert_eq!(head["data"], json!({"link": link, "reason": "local"}));
     }
 }

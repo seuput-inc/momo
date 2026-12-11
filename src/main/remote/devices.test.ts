@@ -3,17 +3,20 @@
  * sockets on 127.0.0.1, a fake Tailscale per computer; test-devices.ts).
  */
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
-import { IPC_EVENTS } from "../../shared/ipc-types";
+import { IPC_EVENTS, type RemoteState } from "../../shared/ipc-types";
 import type { SessionSummary } from "../../shared/session-summary";
-import { stopCore } from "../core/process";
+import { CorePort } from "../core/ports";
+import { core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
+import { IPC_POLICY } from "../web/ipc-policy";
 import {
 	DEVICE_ORDER_EXCHANGE,
 	MOBILE_WEB_LINK_EVENT,
@@ -89,6 +92,138 @@ async function eventsHandled(a: Computer, b: Computer, conn: HostConnection): Pr
 }
 
 describe("computers of the tailnet", () => {
+	it("restores only open windows' tailnet watches after the core exits", async () => {
+		const { devices, userData } = await rig.computer("Laptop", fakeTailnet());
+		const window = (id: number) =>
+			Object.assign(new EventEmitter(), { webContents: { id, send: vi.fn() }, isDestroyed: () => false });
+		const desktop = window(8);
+		const page = window(-3);
+		devices.trackTailnetWindows(id => [desktop, page].find(win => win.webContents.id === id));
+		const process = core();
+		const changes: unknown[] = [];
+		const off = process.on("remote.devices.watchChanged", data => changes.push(data));
+		try {
+			await process.call("ipc.start", { userData, policy: IPC_POLICY });
+			const watch = (id: number, on: boolean) =>
+				process.call("ipc.call", {
+					caller:
+						id > 0
+							? { key: `w${id}`, window: id }
+							: { key: `c${id}`, window: id, connId: `c${id}`, deviceId: "phone" },
+					channel: "remote:watch-tailnet",
+					dir: "invoke",
+					args: [on],
+				});
+			await watch(8, true);
+			await watch(-3, true);
+			await watch(-3, false);
+			await watch(-3, true);
+			expect(page.listenerCount("closed")).toBe(1);
+			// A page gone before the watch reaches main gets released as well.
+			await watch(-9, true);
+			await vi.waitFor(() => expect(changes.at(-1)).toMatchObject({ watcher: -9, on: false }));
+			desktop.emit("closed");
+			await vi.waitFor(() => expect(changes.at(-1)).toMatchObject({ watcher: 8, on: false }));
+			changes.length = 0;
+			await stopCore();
+			await vi.waitFor(() => expect(changes).toEqual([expect.objectContaining({ watcher: -3, on: true })]), {
+				timeout: 10_000,
+			});
+			expect(page.listenerCount("closed")).toBe(1);
+			page.emit("closed");
+			await vi.waitFor(() => expect(changes.at(-1)).toMatchObject({ watcher: -3, on: false }));
+			expect(page.listenerCount("closed")).toBe(0);
+		} finally {
+			off();
+		}
+	}, 20_000);
+
+	it("reads the public state and today's quota directly from the core without a main IPC port", async () => {
+		const userData = await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-state-"));
+		dirs.push(userData);
+		await peerStore(userData).put({
+			deviceId: "laptop",
+			name: "Laptop",
+			staticPub: "A".repeat(43),
+			nodeId: null,
+			login: null,
+			pairedAt: 1,
+			limits: { requestsPerDay: 3 },
+			usage: { day: "2001-01-01", requests: 8, tokens: 500 },
+		});
+		const computer = await rig.computer("Studio", fakeTailnet(), { userData });
+		const { devices } = computer;
+		const process = core();
+		await process.call("ipc.start", { userData, policy: IPC_POLICY });
+		// Hosted work still belongs to its disconnected device during the grace period.
+		process.push("remote.devices.configure", { devices: await devices.coreInstance(), runningPeers: ["laptop"] });
+		await until(computer, state => state.host.usedBy.includes("Laptop"));
+		expect(devices.reserveModelRequest("laptop", "first").ok).toBe(true);
+		const { result } = await process.call<{ value: ReturnType<typeof devices.state> }>("ipc.call", {
+			caller: { key: "w1", window: 1 },
+			channel: "remote:get-state",
+			dir: "invoke",
+			args: [],
+		});
+		expect(result.value).toEqual(devices.state());
+		expect(result.value.host.peers).toEqual([
+			{
+				deviceId: "laptop",
+				name: "Laptop",
+				login: null,
+				online: false,
+				appVersion: null,
+				lastSeenAt: null,
+				limits: { requestsPerDay: 3 },
+				usage: { requests: 1, tokens: 0 },
+			},
+		]);
+	});
+
+	it("applies peer changes locally and waits for the last bot write before forgetting a host", async () => {
+		const userData = await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-settings-"));
+		dirs.push(userData);
+		const record = { deviceId: "studio", name: "Studio", staticPub: "A".repeat(43), nodeId: "nSTUDIO", pairedAt: 1 };
+		await hostStore(userData).put({ ...record, addresses: [] });
+		await peerStore(userData).put({ ...record, login: LOGIN });
+		const writing = Promise.withResolvers<{ applied: boolean }>();
+		const remote = vi.fn(() => writing.promise);
+		const a = await rig.computer("Laptop", fakeTailnet(), { userData, bots: () => ({ remote, roomPost: vi.fn() }) });
+		const process = core();
+		await process.call("ipc.start", { userData, policy: IPC_POLICY });
+		const invoke = async (channel: string, arg: unknown) => {
+			const reply = await process.call<{ value: RemoteState }>("ipc.call", {
+				caller: { key: "w1", window: 1 },
+				channel,
+				dir: "invoke",
+				args: [arg],
+			});
+			return reply.result.value;
+		};
+		const limited = await invoke("remote:set-peer-limits", { deviceId: "studio", limits: { requestsPerDay: 5 } });
+		expect(limited.host.peers[0]?.limits).toEqual({ requestsPerDay: 5 });
+		expect(a.services.observeBotHomes).toHaveBeenCalledWith("studio");
+		expect((await invoke("remote:revoke-peer", "studio")).host.peers).toEqual([]);
+		expect(a.services.dropPeer).toHaveBeenCalledWith("studio");
+
+		const port = new CorePort({ forgetHostBots: ({ arg }: { arg: string }) => a.devices.forgetHostBots(arg) });
+		try {
+			await process.call("remote.ipcPort", { port: port.id });
+			const removing = invoke("remote:remove-host", "studio");
+			await vi.waitFor(() =>
+				expect(remote).toHaveBeenCalledWith(expect.objectContaining({ device: "studio", forget: true })),
+			);
+			expect(await hostStore(userData).get("studio")).toBeTruthy();
+			writing.resolve({ applied: true });
+			expect((await removing).hosts).toEqual([]);
+			expect(await hostStore(userData).get("studio")).toBeUndefined();
+			expect(a.broadcasts).toContainEqual({ channel: IPC_EVENTS.SESSIONS_CHANGED, data: { device: "studio" } });
+		} finally {
+			writing.resolve({ applied: true });
+			port.close();
+		}
+	});
+
 	it("lists the host, connects to it without a code, and marks it connected", async () => {
 		const { a, b } = await rig.pair();
 		const [listed] = await a.devices.watchTailnet(1, true);
@@ -630,6 +765,27 @@ describe("sharing across a relaunch", () => {
 		fakeTailnet({ whois: new Map([[LOOPBACK, { nodeId: "nLAPTOP", nodeName: "laptop", login: LOGIN }]]) });
 	const stored = async (userData: string) =>
 		new PrefsStore(path.join(userData, "prefs.json")).get("remote.hostEnabled");
+
+	it("serves the Settings switch in the core and releases the hosted work when sharing turns off", async () => {
+		const port = await rig.pickPort();
+		const b = await rig.computer("Studio", hostTailnet());
+		const process = core();
+		await process.call("ipc.start", { userData: b.userData, policy: IPC_POLICY });
+		const set = async (enabled: boolean) => {
+			const { result } = await process.call<{ value: RemoteState }>("ipc.call", {
+				caller: { key: "w1", window: 1 },
+				channel: "remote:set-host-enabled",
+				dir: "invoke",
+				args: [enabled],
+			});
+			return result.value;
+		};
+		expect((await set(true)).host).toMatchObject({ enabled: true, port });
+		expect((await probeHost(`${LOOPBACK}:${port}`)).ok).toBe(true);
+		expect((await set(false)).host).toMatchObject({ enabled: false, port: null });
+		expect(b.services.disposeAll).toHaveBeenCalledTimes(1);
+		expect(await stored(b.userData)).toBe(false);
+	});
 
 	it("stays on when the app quits or updates with sharing on: dispose stops the host but keeps the switch", async () => {
 		const { b } = await rig.connected();
