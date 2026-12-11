@@ -3177,9 +3177,9 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	// The shell streams a desktop page's `momo-media://` requests itself (sessions/protocol_media.rs); registering the
-	// scheme here admits it in the app session.
-	protocol.handle(MEDIA_SCHEME, request => openMedia(request.url, request.method, request.headers.get("range")));
+	// The shell streams a desktop page's `momo-media://` requests itself from the core (sessions/protocol_media.rs);
+	// main only admits the scheme in the app session and keeps no handler for it.
+	(protocol as unknown as { handleNative(scheme: string): void }).handleNative(MEDIA_SCHEME);
 	const createdWebHost = new WebHost({
 		ipc,
 		onFileEditReport: () => fileEditReports.reported(),
