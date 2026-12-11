@@ -286,18 +286,21 @@ partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
 browser whose user-data directory is `<userData>/preview-profiles/<id>/browser` (`shell-preview` `profiles`), so its
 cookies, storage, HTTP sign-ins, DevTools targets and extensions meet no other profile's and no in-memory partition's.
 Its cookies never cross `net.*`, and `clearCache`/`clearStorageData`/`setProxy` are refused on it (deleting the profile
-clears it). Node calls these only for its own app window's person (`preview/host.ts` host policy); no answer carries a
-path, a cookie or a password.
+clears it). They are asked only for this computer's own app window's person, after the core checked the caller and the
+request (`momo_services::browsing` `profiles_checked`): Node asks `list` and `delete` (its Preview pages close first),
+the core asks every other change on the shell's port (`crates/core/src/ipc/preview.rs`, #414). Both wait their turn on
+the same Preview queue. No answer carries a path, a cookie or a password.
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
 | `previewProfile.list` | Node | `{}` | `{profiles: [{id, name, created, deleting, extensions: [{key, name, version, permissions, dangerous}]}]}` |
-| `previewProfile.create` | Node | `{name}` | `{profile}` — its folder exists, no password or autofill is ever saved in it |
+| `previewProfile.create` | core → shell port | `{name}` | `{profile}` — its folder exists, no password or autofill is ever saved in it |
 | `previewProfile.delete` | Node | `{id}` | `{deleted: id}` once its pages closed (each DevTools view first), its browser ended and its folder is gone; else an error and the profile stays listed (`deleting` when files remain; the next start removes them) |
-| `previewProfile.stageExtension` | Node | `{profile, path}` | `{review: {token, profile, name, version, permissions, dangerous}}` — `path` is the folder the person picked: absolute, a real folder with a valid `manifest.json`, no link anywhere; its checked copy waits inside the profile |
-| `previewProfile.commitExtension` | Node | `{profile, token, consent}` | `{extension}` — refused (`consent`) when `dangerous` is not empty and `consent` is not true; a running browser of the profile loads it at once |
-| `previewProfile.discardExtension` | Node | `{profile, token}` | `{}` |
-| `previewProfile.revokeExtension` | Node | `{profile, key}` | `{}` — uninstalled from the running browser first, then its record and copy are removed |
+| `previewProfile.pickExtension` | core → shell port | `{profile, wc}` | The review `stageExtension` answers (its `review` alone) for the folder the person picks in an open-folder dialog over the window of page `wc`; `null` when the dialog is cancelled |
+| `previewProfile.stageExtension` | Node (today: the shell's own `pickExtension`) | `{profile, path}` | `{review: {token, profile, name, version, permissions, dangerous}}` — `path` is the folder the person picked: absolute, a real folder with a valid `manifest.json`, no link anywhere; its checked copy waits inside the profile |
+| `previewProfile.commitExtension` | core → shell port | `{profile, token, consent}` | `{extension}` — refused (`consent`) when `dangerous` is not empty and `consent` is not true; a running browser of the profile loads it at once |
+| `previewProfile.discardExtension` | core → shell port | `{profile, token}` | `{}` |
+| `previewProfile.revokeExtension` | core → shell port | `{profile, key}` | `{}` — uninstalled from the running browser first, then its record and copy are removed |
 
 ## 7. `menu.*`, `tray.*`
 
