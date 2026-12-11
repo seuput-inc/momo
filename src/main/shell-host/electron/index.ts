@@ -8,8 +8,6 @@ import type { MacPermission } from "../../../shared/mac-permissions";
 import type { UiLanguage } from "../../../shared/ui-language";
 import { bindAgentPaths } from "../../agent-paths";
 import { core } from "../../core/process";
-import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
-import type { DiagnosticsDeps } from "../../diagnostics";
 import type { WatchdogSignal } from "../../hang-watchdog";
 import { bindMomoPaths } from "../../momo-paths";
 import type { AdmitNotification } from "../../notify-triage";
@@ -102,11 +100,6 @@ export function serveSessions(sessions: {
 export function publishLanguage(language: UiLanguage): void {
 	void client.event("app.language", { language });
 }
-
-export const diagnosticBundleFileName: DiagnosticBundleDeps["fileName"] = params =>
-	client.call("app.diagnosticBundleFileName", params);
-
-export const readDiagnosticLog: DiagnosticsDeps["readLog"] = selection => client.call("app.diagnosticLog", selection);
 
 export const admitNotification: AdmitNotification = report => client.call("app.admitNotification", report);
 
