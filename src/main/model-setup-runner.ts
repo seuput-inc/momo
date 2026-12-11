@@ -2,8 +2,8 @@
  * The typed client of the core's model setup research run (`native/momo/crates/core/src/models`): one stock
  * `omp --mode rpc` job with only web_search and read, prompted once with the shared research prompt. The core starts
  * the omp, sends the prompt, reads its event stream and ends it at its budget, at a stop, or when the run is over.
- * This side hands it how to run, as `exec.ts` does for git and gh (the omp, its whole environment, the folder, the
- * budget), checks the request before and reads the plan out of the reply after (`src/shared/model-setup.ts`, the one
+ * This side hands it how to run, as `exec.ts` does for git and gh (the omp, the run's own variables, which the core
+ * lays over its spawn environment with omp's folders and telemetry off as every omp it starts, the folder, the budget), checks the request before and reads the plan out of the reply after (`src/shared/model-setup.ts`, the one
  * copy the page shares).
  *
  * `models.setupRun` answers once the omp started; the run then reports by events (`models.setupProgress`,
@@ -23,7 +23,6 @@ import {
 } from "../shared/model-setup";
 import { modelNotStarted } from "../shared/rpc-types";
 import { CoreError, core } from "./core/process";
-import { OMP_TELEMETRY_OFF, ompPathEnv } from "./omp-runtime";
 
 /** Past the run's budget: the end of an omp that ran into it (asked, killed 2 s later) and the core round trip. */
 const SLACK_MS = 10_000;
@@ -74,6 +73,7 @@ export class ModelSetupRunner {
 		return true;
 	}
 
+	/** `env`: the run's own variables (main's since the core started, the proxy's; `modelSetupEnv`). */
 	async run(ompBin: string, input: unknown, env: NodeJS.ProcessEnv): Promise<IpcModelSetupRunResult> {
 		if (this.#live)
 			return modelNotStarted(failure("Model research is already running", { code: "model_setup_running" }));
@@ -94,12 +94,7 @@ export class ModelSetupRunner {
 				if ((data as T).run === run) handle(data as T);
 			};
 		const ompEnv: Record<string, string> = {};
-		for (const [name, value] of Object.entries({
-			...env,
-			PATH: ompPathEnv(ompBin, env.PATH ?? ""),
-			PI_NOTIFICATIONS: "off",
-			...OMP_TELEMETRY_OFF,
-		}))
+		for (const [name, value] of Object.entries({ ...env, PI_NOTIFICATIONS: "off" }))
 			if (value !== undefined) ompEnv[name] = value;
 		const started = host.call("models.setupRun", {
 			run,

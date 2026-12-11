@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::memory::blocking;
+#[cfg(windows)]
+use crate::relock::Relock;
 use crate::server::{Fault, Registry, Reply, Scope};
 
 /// How many times `procs.end` scans and ends: a supervisor may start a tagged process again once its child ended.
@@ -53,9 +55,6 @@ const GRACE_POLL: Duration = Duration::from_millis(100);
 const FORCED_POLL: Duration = Duration::from_millis(10);
 /// Never signalled: the idle process and `System` (Windows), the kernel and init or launchd (Unix).
 const PROTECTED: [u32; 3] = [0, 1, 4];
-/// `ps` output kept, as `memory.processes` keeps.
-#[cfg(unix)]
-const PS_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,7 +169,7 @@ struct Row {
     /// The tag was not read but found (`hidden.rs`): the process is that tag's only while its id names a process that
     /// started at this time (ms, to the microsecond the kernel keeps). Read only where Unix signals by tag.
     #[serde(skip)]
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(unix)]
     pinned_start: Option<u64>,
     /// Its command line's arguments, read only where `keepArg` is checked. Never answered: they can hold secrets.
     #[serde(skip)]
@@ -246,12 +245,7 @@ pub fn register(registry: &mut Registry) {
     momo_base::handle!(registry, "procs.ports", |call| async move {
         let params: PortsParams = call.params()?;
         check_env(&params.env)?;
-        if params.keep_arg.as_deref() == Some("") {
-            return Err(Fault::new(
-                "invalid_params",
-                "keepArg is empty, which every argument starts with",
-            ));
-        }
+        check_keep_arg(params.keep_arg.as_deref())?;
         Reply::json(
             &listeners(
                 &params.env,
@@ -293,6 +287,20 @@ fn check_tag(tag: &str) -> Result<(), Fault> {
     ))
 }
 
+fn check_tags(tags: &[String]) -> Result<(), Fault> {
+    tags.iter().try_for_each(|tag| check_tag(tag))
+}
+
+fn check_keep_arg(keep_arg: Option<&str>) -> Result<(), Fault> {
+    if keep_arg == Some("") {
+        return Err(Fault::new(
+            "invalid_params",
+            "keepArg is empty, which every argument starts with",
+        ));
+    }
+    Ok(())
+}
+
 /// The TCP ports the processes of `tags` listen on, by process: each by its id and start, ordered by its lowest port.
 /// Stock's workers (`keep_arg`) and what they started, and the pids of `exclude`, are not listed.
 pub async fn listeners(
@@ -303,22 +311,16 @@ pub async fn listeners(
     timeout_ms: u64,
     scope: Scope,
 ) -> Result<Vec<Listener>, Fault> {
-    for tag in tags {
-        check_tag(tag)?;
-    }
+    check_tags(tags)?;
     if tags.is_empty() {
         return Ok(Vec::new());
     }
     let tags: HashSet<String> = tags.iter().cloned().collect();
     // A detailed scan reads each start to the millisecond, as `procs.end` `only` compares it.
     let rows = scan(env, timeout_ms, scope, tags.clone(), true).await?;
-    let kept: HashSet<usize> = match keep_arg {
-        Some(keep_arg) => plan(&rows, std::process::id(), &tags, Some(keep_arg))
-            .kept
-            .into_iter()
-            .collect(),
-        None => HashSet::new(),
-    };
+    let kept: HashSet<_> = kept_workers(&rows, std::process::id(), &tags, keep_arg)
+        .into_iter()
+        .collect();
     let tagged: Vec<Row> = rows
         .into_iter()
         .enumerate()
@@ -363,15 +365,8 @@ fn listening(rows: Vec<Row>, mut ports: HashMap<u32, Vec<u16>>) -> Vec<Listener>
 
 async fn list(params: ListParams, scope: Scope) -> Result<Vec<Row>, Fault> {
     check_env(&params.env)?;
-    for tag in &params.tags {
-        check_tag(tag)?;
-    }
-    if params.keep_arg.as_deref() == Some("") {
-        return Err(Fault::new(
-            "invalid_params",
-            "keepArg is empty, which every argument starts with",
-        ));
-    }
+    check_tags(&params.tags)?;
+    check_keep_arg(params.keep_arg.as_deref())?;
     let tags: HashSet<String> = params.tags.into_iter().collect();
     let detail = !tags.is_empty();
     let mut rows = scan(
@@ -382,10 +377,8 @@ async fn list(params: ListParams, scope: Scope) -> Result<Vec<Row>, Fault> {
         detail,
     )
     .await?;
-    if let Some(keep_arg) = params.keep_arg.as_deref() {
-        for index in plan(&rows, std::process::id(), &tags, Some(keep_arg)).kept {
-            rows[index].stock = true;
-        }
+    for index in kept_workers(&rows, std::process::id(), &tags, params.keep_arg.as_deref()) {
+        rows[index].stock = true;
     }
     let deaf: Vec<usize> = (0..rows.len())
         .filter(|&index| rows[index].output_closed.is_some())
@@ -462,9 +455,7 @@ static SESSION_JOBS: std::sync::Mutex<SessionJobs> = std::sync::Mutex::new(Vec::
 
 #[cfg(windows)]
 pub fn track_session_job(tag: &str, job: std::sync::Arc<crate::sys::ProcessTree>) {
-    let mut jobs = SESSION_JOBS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut jobs = SESSION_JOBS.relock();
     jobs.retain(|(_, job)| job.is_empty().ok() != Some(true));
     jobs.push((tag.to_owned(), job));
 }
@@ -507,8 +498,7 @@ pub async fn stop_worker_groups(tag: &str) -> bool {
     #[cfg(windows)]
     {
         let jobs: Vec<_> = SESSION_JOBS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .relock()
             .iter()
             .filter(|(owner, _)| owner == tag)
             .map(|(_, job)| job.clone())
@@ -600,15 +590,8 @@ pub async fn finish_closed_worker(tag: &str) -> bool {
 
 async fn end(params: EndParams, scope: Scope) -> Result<Report, Fault> {
     check_env(&params.env)?;
-    for tag in &params.tags {
-        check_tag(tag)?;
-    }
-    if params.keep_arg.as_deref() == Some("") {
-        return Err(Fault::new(
-            "invalid_params",
-            "keepArg is empty, which every argument starts with",
-        ));
-    }
+    check_tags(&params.tags)?;
+    check_keep_arg(params.keep_arg.as_deref())?;
     let deadline = Instant::now() + Duration::from_millis(params.timeout_ms);
     let grace = Duration::from_millis(params.grace_ms);
     let tags: HashSet<String> = params.tags.into_iter().collect();
@@ -698,6 +681,15 @@ struct Plan {
     own: BTreeSet<String>,
 }
 
+fn kept_workers(
+    rows: &[Row],
+    me: u32,
+    tags: &HashSet<String>,
+    keep_arg: Option<&str>,
+) -> Vec<usize> {
+    keep_arg.map_or_else(Vec::new, |prefix| plan(rows, me, tags, Some(prefix)).kept)
+}
+
 /// Which of `rows` to end for `tags`, from this process `me`: a process carrying one of them, unless that tag is this
 /// process's or an ancestor's own (the app runs under it), it is a shared worker or one of its descendants, or it is
 /// this process, an ancestor or a protected pid.
@@ -772,16 +764,21 @@ fn lineage(rows: &[Row], me: u32) -> Vec<usize> {
     chain
 }
 
+fn children_by_parent(rows: &[Row]) -> HashMap<u32, Vec<usize>> {
+    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        children.entry(row.ppid).or_default().push(index);
+    }
+    children
+}
+
 /// `roots` and every process they started, and so on down, by index.
 fn descendants(rows: &[Row], roots: &[usize]) -> BTreeSet<usize> {
     let mut found: BTreeSet<usize> = roots.iter().copied().collect();
     if roots.is_empty() {
         return found;
     }
-    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        children.entry(row.ppid).or_default().push(index);
-    }
+    let children = children_by_parent(rows);
     let mut stack = roots.to_vec();
     while let Some(index) = stack.pop() {
         for &child in children.get(&rows[index].pid).into_iter().flatten() {
@@ -1247,14 +1244,7 @@ async fn scan(
     args_of: HashSet<String>,
     detail: bool,
 ) -> Result<Vec<Row>, Fault> {
-    let text = crate::memory::program(
-        "/bin/ps",
-        &["-axo", "pid=,ppid=,rss=,etime=,comm="],
-        PS_MAX_BYTES,
-        timeout_ms,
-        scope,
-    )
-    .await?;
+    let text = crate::memory::ps("pid=,ppid=,rss=,etime=,comm=", timeout_ms, scope).await?;
     let now_ms = crate::clock::wall_ms();
     let env = env.to_owned();
     blocking(move || {
@@ -1693,6 +1683,33 @@ mod tests {
         hex(16)
     }
 
+    /// Run a scenario as its own Momo core. macOS fork watches outlive a test and can claim the next
+    /// fixture's detached children. Even with fresh watches, a tagged libtest parent supplies its
+    /// own tag before a system binary's process group is consulted when macOS hides its environment.
+    pub(super) fn run_core_fixture(test: &str, env: &[(&str, &str)]) {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([test, "--exact", "--ignored", "--nocapture"])
+            .env_remove(SESSION_TAG_ENV)
+            .env_remove(LEGACY_SESSION_TAG_ENV)
+            .envs(env.iter().copied());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command.output().unwrap();
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && printed.contains("1 passed"),
+            "{printed}"
+        );
+    }
+
     /// Processes a test started. Whatever of them still runs is ended when the test ends, failed or not: its children
     /// through their handles, a process it found (`strays`) only while it still carries the tag it was found by.
     struct Started {
@@ -1920,8 +1937,14 @@ mod tests {
         )
     }
 
+    #[test]
+    fn revoked_worker_cleanup_confirms_its_tag_is_empty_and_leaves_other_sessions_running() {
+        run_core_fixture("procs::tests::cleaning_a_revoked_worker", &[]);
+    }
+
     #[tokio::test]
-    async fn revoked_worker_cleanup_confirms_its_tag_is_empty_and_leaves_other_sessions_running() {
+    #[ignore = "run in a fresh core by the revoked worker cleanup test"]
+    async fn cleaning_a_revoked_worker() {
         let env = SESSION_TAG_ENV;
         let (mine, other) = (new_tag(), new_tag());
         let mut started = Started::new(env);
@@ -2364,30 +2387,9 @@ mod tests {
     fn refuses_a_tag_this_process_carries() {
         let env = new_env();
         let tag = new_tag();
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "procs::tests::carrying_its_own_tag",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env(OWN_ENV, &env)
-            .env(&env, &tag);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = command.output().unwrap();
-        let printed = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.status.success() && printed.contains("1 passed"),
-            "{printed}"
+        run_core_fixture(
+            "procs::tests::carrying_its_own_tag",
+            &[(OWN_ENV, &env), (&env, &tag)],
         );
     }
 

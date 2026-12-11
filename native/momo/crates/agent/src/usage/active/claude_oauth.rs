@@ -22,6 +22,7 @@
 //!    marking the account signed out) from confirmed permanent OAuth expiry (`invalid_grant`,
 //!    revoked token, missing/expired refresh token).
 
+use crate::agent::parsers::non_empty_str;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -146,17 +147,9 @@ pub fn parse_raw_credentials(raw: &str) -> Option<RawCredentials> {
         decoded.trim()
     };
     let value: Value = serde_json::from_str(json_text).ok()?;
-    let oauth = value.get("claudeAiOauth")?;
-    let token = oauth
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty())?
-        .to_owned();
-    let refresh_token = oauth
-        .get("refreshToken")
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned);
+    let oauth = value.get("claudeAiOauth")?.as_object()?;
+    let token = non_empty_str(oauth, "accessToken")?.to_owned();
+    let refresh_token = non_empty_str(oauth, "refreshToken").map(str::to_owned);
     let number = |key: &str| oauth.get(key).and_then(Value::as_f64).map(|v| v as u64);
     let scopes = oauth
         .get("scopes")
@@ -212,16 +205,6 @@ fn decode_hex_utf8(hex: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-#[cfg(target_os = "macos")]
-fn encode_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
 /// Keychain service names Claude Code uses for `config_dir` (raw and canonicalized spellings).
 pub fn keychain_services(config_dir: Option<&Path>) -> Vec<String> {
     let Some(dir) = config_dir else {
@@ -239,7 +222,7 @@ pub fn keychain_services(config_dir: Option<&Path>) -> Vec<String> {
             let text = dir.to_string_lossy();
             let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&text);
             let digest = Sha256::digest(nfc.as_bytes());
-            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+            let hex = crate::hex(&digest[..4]);
             format!("{KEYCHAIN_SERVICE}-{hex}")
         })
         .collect()
@@ -261,16 +244,9 @@ fn keychain_user() -> String {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, PartialEq)]
-enum KeychainRead {
-    Found(String),
-    Missing,
-    Unreadable,
-}
-
+/// An absent Keychain item is a successful read; a timeout or locked Keychain is an error.
 #[cfg(target_os = "macos")]
-async fn keychain_read(service: &str) -> KeychainRead {
+async fn keychain_read(service: &str) -> Result<Option<String>, ()> {
     let mut command = tokio::process::Command::new("/usr/bin/security");
     command
         .args(["find-generic-password", "-s", service, "-a"])
@@ -281,24 +257,23 @@ async fn keychain_read(service: &str) -> KeychainRead {
         .kill_on_drop(true);
     let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), command.output()).await
     else {
-        return KeychainRead::Unreadable;
+        return Err(());
     };
     if !output.status.success() {
         return if output.status.code() == Some(44) {
-            KeychainRead::Missing
+            Ok(None)
         } else {
-            KeychainRead::Unreadable
+            Err(())
         };
     }
-    String::from_utf8(output.stdout)
+    Ok(String::from_utf8(output.stdout)
         .ok()
-        .filter(|text| !text.trim().is_empty())
-        .map_or(KeychainRead::Missing, KeychainRead::Found)
+        .filter(|text| !text.trim().is_empty()))
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn keychain_read(_service: &str) -> KeychainRead {
-    KeychainRead::Missing
+async fn keychain_read(_service: &str) -> Result<Option<String>, ()> {
+    Ok(None)
 }
 
 /// Updates a macOS Keychain item via `security -i` stdin (`-X <hex>`) so no secret ever rides argv.
@@ -315,7 +290,7 @@ async fn keychain_write(service: &str, json_bytes: &[u8]) -> Result<(), String> 
     {
         return Err("invalid keychain identifier".to_owned());
     }
-    let hex = encode_hex(json_bytes);
+    let hex = crate::hex(json_bytes);
     let line = format!("add-generic-password -U -a \"{user}\" -s \"{service}\" -X \"{hex}\"\n");
     let mut command = tokio::process::Command::new("/usr/bin/security");
     command
@@ -395,7 +370,7 @@ pub async fn load_stored(config_dir: Option<&Path>) -> StoredRaw {
     let mut from_keychain: Option<RawCredentials> = None;
     for service in keychain_services(config_dir) {
         match keychain_read(&service).await {
-            KeychainRead::Found(raw) => {
+            Ok(Some(raw)) => {
                 if let Some(mut parsed) = parse_raw_credentials(&raw) {
                     parsed.had_keychain = true;
                     parsed.keychain_service = Some(service);
@@ -406,8 +381,8 @@ pub async fn load_stored(config_dir: Option<&Path>) -> StoredRaw {
                 // treat as unreadable rather than missing so we never falsely mark signed out.
                 unreadable = true;
             }
-            KeychainRead::Missing => {}
-            KeychainRead::Unreadable => unreadable = true,
+            Ok(None) => {}
+            Err(()) => unreadable = true,
         }
     }
     let from_file = credentials_file_path(config_dir)
@@ -427,15 +402,9 @@ pub fn merge_refreshed_doc(
     response: &Value,
     now_ms: u64,
 ) -> Option<RawCredentials> {
-    let access_token = response
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let new_refresh = response
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let response = response.as_object()?;
+    let access_token = non_empty_str(response, "access_token")?.to_owned();
+    let new_refresh = non_empty_str(response, "refresh_token")
         .map(str::to_owned)
         .or_else(|| existing.refresh_token.clone());
     let expires_in_secs = response

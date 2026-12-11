@@ -531,7 +531,7 @@ async fn bridge_connection(stream: BoxedIo) {
                 .collect();
             json!({ "messages": messages })
         } else if method == "sessions.transcript" {
-            json!({"leafId":"leaf","total":300,"turnStart":0,"messages":[]})
+            json!({"leafId":"leaf","total":300,"turnStart":0,"version":"fixture-300","messages":[]})
         } else if method == "composer.dequeue" {
             json!({"text":"with attachment","images":[{"type":"image","mimeType":"image/png","data":"YWJj"}]})
         } else {
@@ -858,16 +858,17 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
                 "MOMO_FAKE_LOG".into(),
                 json!(behaviour.log.to_string_lossy()),
             );
+            let mut session = serde_json::Map::new();
             if behaviour.mode == "item-tree" {
-                env.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
+                session.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
             }
             if let Some(file) = &behaviour.session_file {
                 env.insert("FAKE_SESSION_FILE".into(), json!(file));
             }
-            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own).
-            env.remove("MOMO_BRIDGE");
+            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own): the
+            // lane drops an inherited one (a session-owned variable).
             if let Some(address) = event.data["bridgeAddress"].as_str() {
-                env.insert("MOMO_BRIDGE".into(), json!(address));
+                session.insert("MOMO_BRIDGE".into(), json!(address));
             }
             let mut args = vec![
                 json!("sidecar::tests::fake_omp_stand_in"),
@@ -882,8 +883,9 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
             Some((
                 "sidecar.launched",
                 json!({ "tab": tab, "ask": ask, "hostTools": [{ "name": "terminal_read" }], "start": {
-                    "bin": exe.to_string_lossy(), "args": args, "env": env,
-                    "cwd": behaviour.dir.to_string_lossy(), "shell": false,
+                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "own": env,
+                    "session": session,
+                    "cwd": behaviour.dir.to_string_lossy(),
                 } }),
             ))
         }
@@ -1307,6 +1309,34 @@ async fn a_host_tool_frame_released_by_teardown_has_no_source_even_if_the_child_
 }
 
 #[tokio::test]
+async fn transcript_metadata_and_cache_hits_read_only_the_admitted_spawn() {
+    let mut rig = Rig::new("transcript-spawn", "ok+bridge").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let spawn = rig.spawn_id();
+    let cmd = json!({"type":"get_transcript_page","fromEnd":true,"limit":17,"imageRefs":true});
+    let cached = json!({"version":"fixture-300","keys":["17:refs"]});
+    let reply = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["result"], json!({"cacheKey":"17:refs"}));
+    let refused = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn + 1,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bridge_disconnected");
+    finish(rig).await;
+}
+
+#[tokio::test]
 async fn cancelling_a_turn_read_does_not_wait_for_the_held_page_or_block_the_lane() {
     let mut rig = Rig::new("turn-cancel", "ok+bridge").await;
     let _open = rig.open(no_queue());
@@ -1465,6 +1495,67 @@ async fn a_started_tab_negotiates_answers_get_state_and_reads_ready() {
             .starts_with("gui-")
     );
     finish(rig).await;
+}
+
+#[tokio::test]
+async fn local_lane_reads_its_omp_and_releases_cancelled_waiters() {
+    let mut rig = Rig::new("local-lane-read", "bot-check").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let state = json!({"type":"get_state"});
+    let read = lane
+        .read(state.clone(), super::READ_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["data"]["sessionId"], "s1");
+    assert!(
+        lane.read(json!({"type":"prompt"}), super::READ_TIMEOUT)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Hold a read after omp took it. The caller's timeout withdraws its waiter and a
+    // following read gets its own response even as the earlier answer arrives.
+    let gate = rig.dir.join("hold-state");
+    std::fs::write(&gate, "").unwrap();
+    let pending_lane = lane.clone();
+    let pending = tokio::spawn(async move {
+        pending_lane
+            .read(json!({"type":"get_state"}), super::READ_TIMEOUT)
+            .await
+    });
+    rig.until("omp holding the native read", |e| {
+        e.bin.as_slice() == br#"{"type":"waiting_on_state"}"#
+    })
+    .await;
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    let failed = lane
+        .read(state.clone(), Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "timeout");
+    std::fs::remove_file(gate).unwrap();
+    let read = lane
+        .read(json!({"type":"get_messages"}), super::READ_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["data"]["messages"], json!([]));
+    rig.drain();
+    assert!(rig.event("sidecar.answer").is_none());
+    finish(rig).await;
+    assert_eq!(
+        lane.read(state, super::READ_TIMEOUT)
+            .await
+            .unwrap_err()
+            .code,
+        "sidecar_disconnected"
+    );
 }
 
 /// 13 Nov 2026: a coordinating session lost every `momo_*` host tool for an hour. An omp that answers the protocol

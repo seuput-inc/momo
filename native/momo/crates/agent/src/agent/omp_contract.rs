@@ -596,6 +596,15 @@ impl OmpAdapterContract {
     pub fn new() -> Self {
         Self
     }
+
+    fn unsupported<T>() -> BoxFuture<'static, Result<T, AgentError>> {
+        Box::pin(async {
+            Err(AgentError::UnsupportedCapability {
+                backend: BackendId::Omp,
+                capability: "stage2_sidecar_lane_wiring".to_owned(),
+            })
+        })
+    }
 }
 
 impl AgentAdapter for OmpAdapterContract {
@@ -617,12 +626,7 @@ impl AgentAdapter for OmpAdapterContract {
     }
 
     fn start(&self, _spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        Box::pin(async {
-            Err(AgentError::UnsupportedCapability {
-                backend: BackendId::Omp,
-                capability: "stage2_sidecar_lane_wiring".to_owned(),
-            })
-        })
+        Self::unsupported()
     }
 
     fn send_turn<'a>(
@@ -630,33 +634,18 @@ impl AgentAdapter for OmpAdapterContract {
         _session: &'a AgentSession,
         _input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        Box::pin(async {
-            Err(AgentError::UnsupportedCapability {
-                backend: BackendId::Omp,
-                capability: "stage2_sidecar_lane_wiring".to_owned(),
-            })
-        })
+        Self::unsupported()
     }
 
     fn interrupt<'a>(
         &'a self,
         _session: &'a AgentSession,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        Box::pin(async {
-            Err(AgentError::UnsupportedCapability {
-                backend: BackendId::Omp,
-                capability: "stage2_sidecar_lane_wiring".to_owned(),
-            })
-        })
+        Self::unsupported()
     }
 
     fn stop<'a>(&'a self, _session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        Box::pin(async {
-            Err(AgentError::UnsupportedCapability {
-                backend: BackendId::Omp,
-                capability: "stage2_sidecar_lane_wiring".to_owned(),
-            })
-        })
+        Self::unsupported()
     }
 }
 

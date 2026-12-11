@@ -1013,13 +1013,7 @@ fn template(value: Js<'_>) -> String {
 }
 
 fn truthy(value: Js<'_>) -> bool {
-    match value {
-        Js::Undefined | Js::Val(Value::Null) => false,
-        Js::Val(Value::Bool(flag)) => *flag,
-        Js::Val(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Js::Val(Value::String(text)) => !text.is_empty(),
-        Js::Val(_) => true,
-    }
+    matches!(value, Js::Val(value) if crate::json::truthy(value))
 }
 
 /// `===` over values parsed from JSON: an object or an array is equal to no other one.
@@ -1216,7 +1210,7 @@ impl RunCache {
 
 /// Reads the waited run by its repository's id (or, the first time without one, by `repo`) and checks that GitHub
 /// answered for exactly that run of exactly that repository; `mark` keeps the repository id from then on.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub async fn read_run(
     api: &impl Api,
     wait: &RunWait,

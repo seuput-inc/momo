@@ -378,7 +378,7 @@ export const IPC_COMMANDS = {
 	SYSTEM_NOTIFY_TEST: "system:notify-test",
 	/** Open the system's notification settings (System Settings › Notifications, Windows Settings › Notifications). */
 	SYSTEM_NOTIFY_SETTINGS: "system:notify-settings",
-	/** A paired page's "Send a test": one push to the calling device's own subscription (`WebHost.testPush`). */
+	/** A paired page's "Send a test": one push to the calling device's own subscription (`web/settings.rs`). */
 	WEB_PUSH_TEST: "web-push:test",
 	/** Get GUI preferences */
 	PREFS_GET: "prefs:get",
@@ -792,7 +792,7 @@ export type RuntimeErrorSource =
 	| "sidecar-restart"
 	/** A tab's omp that has not answered its first `get_state` after `START_SLOW_MS` and is still waited for (src/main/sidecar.ts `SlowStartReport`): `details.stderr` and `details.ompLog` (its own log) are its tails, `details.ready` whether it printed `ready`, `details.unanswered` the stock commands it holds. */
 	| "omp-slow-start"
-	/** An input a tab's omp start went on without after `START_INPUT_MS` (src/main/sidecar.ts `#onResolve`): `message` names it (omp, proxyEnv, shellEnv, defaultBrowser, egoBrowserDir), `details` the lane and session. */
+	/** An input a tab's omp start went on without after `START_INPUT_MS` (src/main/sidecar.ts `#onResolve`): `message` names it (omp, proxyEnv, defaultBrowser, egoBrowserDir; the spawn environment is the lane's own read), `details` the lane and session. */
 	| "omp-start-input"
 	/** The core could not lower the omp child's CPU priority. Logged once; `message` says why. */
 	| "process-priority"
@@ -1335,6 +1335,7 @@ export type CustomProviderApi =
 export type CustomModelEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface CustomProviderOptions {
+	loginProviders?: { id: string; name: string }[];
 	anthropicModels?: CustomProviderModelInput[];
 	apis: string[];
 	auth: string[];
@@ -1603,6 +1604,8 @@ export interface NotificationClickPayload {
 export interface IpcPrefsSetPayload {
 	key: string;
 	value: unknown;
+	/** Only the toolsAutoUpdate switch can target a paired computer. */
+	device?: string;
 }
 
 export interface IpcUpdateLaunchProfilePayload {
@@ -3666,6 +3669,7 @@ export interface OmpApi {
 	prefs: {
 		get(key?: string): Promise<unknown>;
 		set(key: string, value: unknown): Promise<void>;
+		set(key: "toolsAutoUpdate", value: boolean, device: string): Promise<void>;
 		/** `device` = the paired host whose profile it is; absent = this device. */
 		getLaunchProfile(cwd: string, device?: string): Promise<LaunchProfile>;
 		updateLaunchProfile(cwd: string, patch: Partial<LaunchProfile>, device?: string): Promise<LaunchProfile>;
@@ -3830,7 +3834,7 @@ export interface OmpApi {
 	};
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;
-		probeHost(): Promise<AccountsProbeHostResponse>;
+		probeHost(options?: { probeVersions?: boolean }): Promise<AccountsProbeHostResponse>;
 		addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
 		addCliCancel(request: AccountsAddCliCancelRequest): Promise<AccountsAddCliCancelResponse>;
 		cliLoginStatus(request: AccountsCliLoginStatusRequest): Promise<AccountsCliLoginStatusResponse>;

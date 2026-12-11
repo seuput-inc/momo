@@ -601,9 +601,7 @@ impl AccountRegistry {
                 }
             }
             if updated {
-                next_doc.revision = next_doc.revision.saturating_add(1);
-                self.persist_accounts(&next_doc)?;
-                guard.accounts_doc = next_doc;
+                self.commit_accounts(&mut guard, next_doc)?;
                 guard.accounts_sanitization_dirty = false;
             }
             (matched, updated)
@@ -942,9 +940,7 @@ impl AccountRegistry {
         }
         let mut next = guard.accounts_doc.clone();
         next.accounts[pos].identity = identity;
-        next.revision = next.revision.saturating_add(1);
-        if self.persist_accounts(&next).is_ok() {
-            guard.accounts_doc = next;
+        if self.commit_accounts(&mut guard, next).is_ok() {
             drop(guard);
             super::ipc::notify_accounts_changed(self, None, None);
         }
@@ -980,11 +976,9 @@ impl AccountRegistry {
         if signed_in {
             account.last_verified_at_ms = Some(now);
         }
-        next.revision = next.revision.saturating_add(1);
-        if self.persist_accounts(&next).is_err() {
+        if self.commit_accounts(&mut guard, next).is_err() {
             return false;
         }
-        guard.accounts_doc = next;
         drop(guard);
         if signed_in {
             crate::usage::book_for_dir(&self.user_data).clear_auth_failure(id);
@@ -1242,9 +1236,7 @@ impl AccountRegistry {
             models_cli_version: version,
             models_from_session: false,
         };
-        doc.revision = doc.revision.saturating_add(1);
-        self.persist_accounts(&doc)?;
-        guard.accounts_doc = doc;
+        self.commit_accounts(&mut guard, doc)?;
         drop(guard);
         super::ipc::notify_accounts_changed(self, None, None);
         Ok(true)
@@ -1486,25 +1478,36 @@ impl AccountRegistry {
         }
     }
 
-    fn persist_accounts(&self, doc: &AccountsDocument) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(doc)
-            .map_err(|err| format!("failed to serialize accounts.json: {err}"))?;
-        write_atomic_if(&self.accounts_file(), &bytes, Some(0o600), 0o700, &|| true)
-            .map_err(|fault| format!("failed to persist accounts.json: {}", fault.message))?;
+    fn commit_accounts(
+        &self,
+        state: &mut RegistryState,
+        mut next: AccountsDocument,
+    ) -> Result<(), String> {
+        next.revision = next.revision.saturating_add(1);
+        self.persist_accounts(&next)?;
+        state.accounts_doc = next;
         Ok(())
     }
 
+    fn persist_accounts(&self, doc: &AccountsDocument) -> Result<(), String> {
+        self.persist_document(ACCOUNTS_FILE_NAME, doc)
+    }
+
     fn persist_orchestration(&self, doc: &OrchestrationDocument) -> Result<(), String> {
+        self.persist_document(ORCHESTRATION_FILE_NAME, doc)
+    }
+
+    fn persist_document(&self, name: &str, doc: &impl Serialize) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(doc)
-            .map_err(|err| format!("failed to serialize orchestration.json: {err}"))?;
+            .map_err(|err| format!("failed to serialize {name}: {err}"))?;
         write_atomic_if(
-            &self.orchestration_file(),
+            &self.user_data.join(name),
             &bytes,
             Some(0o600),
             0o700,
             &|| true,
         )
-        .map_err(|fault| format!("failed to persist orchestration.json: {}", fault.message))?;
+        .map_err(|fault| format!("failed to persist {name}: {}", fault.message))?;
         Ok(())
     }
 
@@ -3083,11 +3086,9 @@ impl AccountRegistry {
 
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts[pos] = updated.clone();
-        next_doc.revision = next_doc.revision.saturating_add(1);
-        if let Err(err) = self.persist_accounts(&next_doc) {
+        if let Err(err) = self.commit_accounts(&mut guard, next_doc) {
             return AccountMutationResponse::refused(redact_secrets(&err));
         }
-        guard.accounts_doc = next_doc;
         drop(guard);
         crate::agent::backends::shared_server::notify_account_changed(&updated.id);
 
@@ -3260,11 +3261,9 @@ impl AccountRegistry {
         };
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts[pos] = acct.clone();
-        next_doc.revision = next_doc.revision.saturating_add(1);
-        if let Err(err) = self.persist_accounts(&next_doc) {
+        if let Err(err) = self.commit_accounts(&mut guard, next_doc) {
             return AccountMutationResponse::refused(redact_secrets(&err));
         }
-        guard.accounts_doc = next_doc;
         drop(guard);
         if new_status == AccountStatus::Ready {
             crate::usage::book_for_dir(&self.user_data).clear_auth_failure(&acct.id);
@@ -3294,10 +3293,10 @@ impl AccountRegistry {
         if guard.reauthenticating.contains(id) {
             return RemoveAccountResponse::refused("Cancel the pending login first.");
         }
-        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
-            return RemoveAccountResponse::refused(redact_secrets(&err));
-        }
-        if let Err(err) = self.ensure_orchestration_loaded(&mut guard) {
+        if let Err(err) = self
+            .ensure_accounts_loaded(&mut guard)
+            .and_then(|()| self.ensure_orchestration_loaded(&mut guard))
+        {
             return RemoveAccountResponse::refused(redact_secrets(&err));
         }
 
@@ -3353,8 +3352,7 @@ impl AccountRegistry {
         // if this fails, roll back the tombstone & prior `orchestration.json` best-effort.
         let mut next_accounts = guard.accounts_doc.clone();
         next_accounts.accounts.remove(pos);
-        next_accounts.revision = next_accounts.revision.saturating_add(1);
-        if let Err(err) = self.persist_accounts(&next_accounts) {
+        if let Err(err) = self.commit_accounts(&mut guard, next_accounts) {
             if has_tombstone {
                 self.update_pending_cleanup(&tombstone, None);
             }
@@ -3363,7 +3361,6 @@ impl AccountRegistry {
             }
             return RemoveAccountResponse::refused(redact_secrets(&err));
         }
-        guard.accounts_doc = next_accounts;
         if orch_changed {
             guard.orchestration_doc = next_orch;
         }
@@ -3463,16 +3460,10 @@ impl AccountRegistry {
     ) -> OrchestrationUpdateResponse {
         let cid = Some(super::ipc::core_instance_id().to_owned());
         let mut guard = self.state.relock();
-        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
-            return OrchestrationUpdateResponse {
-                ok: false,
-                config: None,
-                revision: guard.orchestration_doc.revision,
-                core_instance_id: cid,
-                error: Some(redact_secrets(&err)),
-            };
-        }
-        if let Err(err) = self.ensure_orchestration_loaded(&mut guard) {
+        if let Err(err) = self
+            .ensure_accounts_loaded(&mut guard)
+            .and_then(|()| self.ensure_orchestration_loaded(&mut guard))
+        {
             return OrchestrationUpdateResponse {
                 ok: false,
                 config: None,
@@ -3535,9 +3526,7 @@ impl AccountRegistry {
         self.ensure_accounts_loaded(&mut guard)?;
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts.push(account);
-        next_doc.revision = next_doc.revision.saturating_add(1);
-        self.persist_accounts(&next_doc)?;
-        guard.accounts_doc = next_doc;
+        self.commit_accounts(&mut guard, next_doc)?;
         Ok(())
     }
 
@@ -3569,9 +3558,7 @@ impl AccountRegistry {
         if status == AccountStatus::Ready {
             next_doc.accounts[pos].last_verified_at_ms = Some(now);
         }
-        next_doc.revision = next_doc.revision.saturating_add(1);
-        if self.persist_accounts(&next_doc).is_ok() {
-            guard.accounts_doc = next_doc;
+        if self.commit_accounts(&mut guard, next_doc).is_ok() {
             drop(guard);
             if status == AccountStatus::Ready {
                 crate::usage::book_for_dir(&self.user_data).clear_auth_failure(account_id);
@@ -4182,24 +4169,23 @@ fn codex_auth(path: &Path) -> Option<serde_json::Value> {
         return None;
     }
     let val: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if let Some(tokens) = val.get("tokens")
-        && (non_empty_str_field(tokens, "access_token")
-            || non_empty_str_field(tokens, "refresh_token")
-            || non_empty_str_field(tokens, "id_token")
-            || non_empty_str_field(tokens, "accessToken")
-            || non_empty_str_field(tokens, "refreshToken"))
-    {
-        return Some(val);
-    }
-    (non_empty_str_field(&val, "OPENAI_API_KEY")
-        || non_empty_str_field(&val, "api_key")
-        || non_empty_str_field(&val, "apiKey")
-        || non_empty_str_field(&val, "access_token")
-        || non_empty_str_field(&val, "accessToken")
-        || non_empty_str_field(&val, "refresh_token")
-        || non_empty_str_field(&val, "refreshToken")
-        || non_empty_str_field(&val, "id_token"))
-    .then_some(val)
+    let has_token = |object: &serde_json::Value| {
+        [
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "accessToken",
+            "refreshToken",
+        ]
+        .iter()
+        .any(|key| non_empty_str_field(object, key))
+    };
+    let authenticated = val.get("tokens").is_some_and(has_token)
+        || has_token(&val)
+        || ["OPENAI_API_KEY", "api_key", "apiKey"]
+            .iter()
+            .any(|key| non_empty_str_field(&val, key));
+    authenticated.then_some(val)
 }
 
 /// Promotes completed `.reauth-login` artifacts into the committed isolated account dir

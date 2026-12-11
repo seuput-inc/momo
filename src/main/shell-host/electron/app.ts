@@ -26,10 +26,10 @@ export interface AppDeps {
 
 export interface QuitEffects {
 	/**
-	 * The shell asked for this quit itself (the app menu, the tray, the last window, a restart dialog, a signal) and
-	 * logged who did; `before`: the step is `before-quit`'s; `approved`: no confirmation follows.
+	 * The shell asked for this quit itself (the app menu, the tray, the last window, a restart dialog, a signal, the
+	 * system) and logged who did; `approved`: no confirmation follows, so main freezes before the step's listeners run.
 	 */
-	asked(before: boolean, approved: boolean): void;
+	asked(approved: boolean): void;
 	confirm(): Promise<boolean>;
 	finalize(): Promise<void>;
 	teardown(update: boolean): void;
@@ -339,7 +339,7 @@ export class App extends EventEmitter {
 	}
 
 	async #quitHook(hook: QuitHook): Promise<boolean | number | null> {
-		if (hook.asked) this.#quitEffects?.asked(hook.step === "before", hook.asked.approved);
+		if (hook.asked) this.#quitEffects?.asked(hook.asked.approved);
 		switch (hook.step) {
 			case "before":
 				return emitPreventable(this, "before-quit");

@@ -290,24 +290,11 @@ pub fn ipc_connectivity_report(_ctx: IpcContext, args: Vec<Value>) -> Handled {
 #[cfg(test)]
 mod ipc_tests {
     use super::*;
-    use crate::ipc::Caller;
-
-    fn ctx() -> IpcContext {
-        IpcContext {
-            caller: Caller {
-                key: "w1".into(),
-                window: Some(1),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        }
-    }
+    use crate::test_ipc_context;
 
     #[tokio::test]
     async fn ipc_resume_and_connectivity_ignore_bad_args_and_handle_absent_instance() {
+        let ctx = || test_ipc_context(Some(1), None);
         for handler in [ipc_stop, ipc_cancel_wait, ipc_continue, ipc_dismiss] {
             for args in [vec![], vec![Value::Null], vec![json!(42)], vec![json!({})]] {
                 assert_eq!(handler(ctx(), args).await.unwrap(), None);

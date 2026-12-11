@@ -103,22 +103,28 @@ struct Response {
 
 fn respond(call: Call) -> Result<Reply, Fault> {
     let response: Response = call.params()?;
-    let Some(entry) = take(response.host, &response.id) else {
-        return Reply::json(&false);
+    Reply::json(&answer(
+        response.host,
+        &response.id,
+        response.approve,
+        response.grants.as_deref(),
+    ))
+}
+
+pub(super) fn answer(host: u64, id: &str, approve: bool, grants: Option<&[String]>) -> bool {
+    let Some(entry) = take(host, id) else {
+        return false;
     };
     let expired = clock::now_ms() >= entry.visit.deadline_ms;
     let outcome = if expired {
         refused("timeout")
-    } else if response.approve {
-        let grants = response
-            .grants
-            .as_deref()
-            .unwrap_or(&entry.visit.request.grants);
+    } else if approve {
+        let grants = grants.unwrap_or(&entry.visit.request.grants);
         json!({"approved": true, "grants": sanitize_grants(grants)})
     } else {
         refused("declined")
     };
-    Reply::json(&(entry.answer.send(outcome).is_ok() && !expired))
+    entry.answer.send(outcome).is_ok() && !expired
 }
 
 #[derive(Deserialize)]

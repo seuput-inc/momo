@@ -416,12 +416,12 @@ pub async fn verdict(
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
 
     use serde_json::Value;
 
     use super::*;
     use crate::git::run::test_support::git;
+    use crate::git::scm::test_support::sh;
 
     /// Rows captured from the TypeScript (`freshness.ts` with a scripted `gitRaw`) before it was deleted.
     fn captured(table: &str) -> Vec<Value> {
@@ -575,23 +575,6 @@ mod tests {
         for row in rows["common"][flavor].as_array().unwrap() {
             assert_eq!(checkout_of(text(&row[0])), row[1].as_str(), "{row}");
         }
-    }
-
-    fn sh(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
     }
 
     fn named(paths: &[&str], symbols: &[&str]) -> Named {
