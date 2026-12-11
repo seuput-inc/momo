@@ -6,13 +6,14 @@
  * rig's Tailscale). A device's limits and counts are the core's `quota` hub instance's (`peer-quota.ts`).
  */
 import { IPC_ERROR_CODES } from "../../shared/ipc-error-codes";
-import type { RemoteTailnetPhase, TailnetComputer } from "../../shared/ipc-types";
+import type { HostView, PeerView, RemoteHostState, RemoteTailnetPhase, TailnetComputer } from "../../shared/ipc-types";
 import { CORE_EXITED, CoreError, core } from "../core/process";
 import { openAgain } from "../core/reopen";
 import type { TailscaleStatus } from "../tailscale/status";
 import type { TailnetPeer } from "../tailscale/whois";
+import type { ClientWindow } from "../web/client-window";
 import { onCoreAsk } from "./core-asks";
-import type { ListenError, TailnetVisitor } from "./host-server";
+import type { TailnetVisitor } from "./host-server";
 import type { PairedHost } from "./hosts-store";
 import { type Identity, loadIdentity } from "./identity";
 import type { PeerInfo } from "./peers-store";
@@ -61,6 +62,10 @@ export interface SharingOptions {
 	log?: (event: string, details: Record<string, unknown>) => void;
 	/** What changed, each time the core tells it. */
 	onState?: (snapshot: SharingSnapshot) => void;
+	onHostClient?: (host: PairedHost, client: number, generation: number) => void;
+	onHostRemoved?: (device: string) => void;
+	onPeerRevoked?: (device: string) => void;
+	onPeerLimitsSet?: (device: string) => void;
 	onComputers?: (computers: TailnetComputer[]) => void;
 	onAdoptLogin?: (login: string) => void;
 	/** Code-paired hosts were matched (or forgotten, `removed`) once. */
@@ -70,7 +75,7 @@ export interface SharingOptions {
 export interface SharingSnapshot {
 	phase: RemoteTailnetPhase;
 	tailnetName: string | null;
-	host: { port: number | null; addresses: string[]; listenError: ListenError | null };
+	host: Omit<RemoteHostState, "peers"> & { peers: Omit<PeerView, "limits" | "usage">[] };
 	peers: PeerInfo[];
 	hosts: PairedHost[];
 	deviceSectionOrder: string[];
@@ -82,10 +87,20 @@ export interface SharingSnapshot {
 	hostEnabled: boolean;
 }
 
-const EMPTY: SharingSnapshot = {
+export const EMPTY_SHARING: SharingSnapshot = {
 	phase: "not-running",
 	tailnetName: null,
-	host: { port: null, addresses: [], listenError: null },
+	host: {
+		enabled: false,
+		name: "",
+		port: null,
+		addresses: [],
+		listenError: null,
+		keepAwake: true,
+		keepingAwake: false,
+		peers: [],
+		usedBy: [],
+	},
 	peers: [],
 	hosts: [],
 	deviceSectionOrder: [],
@@ -105,6 +120,24 @@ function route(): void {
 		const { devices, ...snapshot } = data as { devices: number } & SharingSnapshot;
 		instances.get(devices)?.told(snapshot);
 	});
+	process.on("remote.devices.watchChanged", data => {
+		const { devices, watcher, on } = data as { devices: number; watcher: number; on: boolean };
+		instances.get(devices)?.watchChanged(watcher, on);
+	});
+	process.on("remote.devices.hostClient", (data, _bin, generation) => {
+		const { devices, host, client } = data as { devices: number; host: PairedHost; client: number };
+		instances.get(devices)?.options.onHostClient?.(host, client, generation);
+	});
+	for (const [event, listener] of [
+		["remote.devices.hostRemoved", "onHostRemoved"],
+		["remote.devices.peerRevoked", "onPeerRevoked"],
+		["remote.devices.peerLimitsSet", "onPeerLimitsSet"],
+	] as const) {
+		process.on(event, data => {
+			const { devices, device } = data as { devices: number; device: string };
+			instances.get(devices)?.options[listener]?.(device);
+		});
+	}
 	process.on("remote.devices.computers", data => {
 		const { devices, computers } = data as { devices: number; computers: TailnetComputer[] };
 		instances.get(devices)?.options.onComputers?.(computers);
@@ -170,13 +203,13 @@ interface OpenedAnswer {
 interface Settings {
 	loopback: boolean;
 	keepAwakeEnabled: boolean;
-	running?: boolean;
+	runningPeers?: string[];
 }
 
 export class SharingCore {
 	readonly options: SharingOptions;
 	#id = 0;
-	#snapshot: SharingSnapshot = EMPTY;
+	#snapshot: SharingSnapshot = EMPTY_SHARING;
 	/** The open instance; while the core that held it is replaced, the one the next core is giving. */
 	#opened: Promise<Opened>;
 	/** The instance as the core running now holds it; null while it is not open (before the first answer, or after a loss). */
@@ -188,7 +221,9 @@ export class SharingCore {
 	#reopening = false;
 	readonly #settings: Settings;
 	#started = false;
-	readonly #watchers = new Set<number>();
+	/** Watches to restore, with each live window's close-listener cleanup when the shell supplied one. */
+	readonly #watchers = new Map<number, (() => void) | undefined>();
+	#watchWindow?: (id: number) => ClientWindow | undefined;
 
 	private constructor(options: SharingOptions) {
 		this.options = options;
@@ -279,7 +314,19 @@ export class SharingCore {
 		// Nothing listens while there is no core, and the number it had names no instance in the next one.
 		this.#id = 0;
 		this.#ready = null;
-		this.#snapshot = { ...this.#snapshot, host: EMPTY.host };
+		const { host } = this.#snapshot;
+		this.#snapshot = {
+			...this.#snapshot,
+			host: {
+				...host,
+				port: null,
+				addresses: [],
+				listenError: null,
+				keepingAwake: false,
+				peers: host.peers.map(peer => ({ ...peer, online: false, appVersion: null })),
+				usedBy: [],
+			},
+		};
 		this.options.onState?.(this.#snapshot);
 		this.#reopening = true;
 		this.#opened = this.#reopen(epoch);
@@ -317,12 +364,10 @@ export class SharingCore {
 	#restore(opened: Opened): void {
 		const failed = (what: string) => (error: unknown) =>
 			this.options.log?.("restore-failed", { what, error: error instanceof Error ? error.message : String(error) });
-		if (this.#settings.running !== undefined)
-			this.#pushIn(opened, "remote.devices.configure", { running: this.#settings.running });
-		if (this.#started) void this.#callIn(opened, "remote.devices.start").catch(failed("start"));
-		if (this.#snapshot.hostEnabled)
-			void this.#callIn(opened, "remote.devices.setHost", { enabled: true }, 60_000).catch(failed("host"));
-		for (const watcher of this.#watchers) {
+		if (this.#settings.runningPeers !== undefined)
+			this.#pushIn(opened, "remote.devices.configure", { runningPeers: this.#settings.runningPeers });
+		void this.#callIn(opened, "remote.devices.start", { restoreOnly: !this.#started }, 60_000).catch(failed("start"));
+		for (const watcher of this.#watchers.keys()) {
 			void this.#callIn<TailnetComputer[]>(opened, "remote.devices.watch", { watcher, on: true }, 120_000).then(
 				computers => this.options.onComputers?.(computers),
 				failed("watch"),
@@ -361,10 +406,10 @@ export class SharingCore {
 			);
 	}
 
-	/** Forget stale code-paired devices; read Tailscale now and on its poll. */
+	/** The core restores the host from its saved switch and starts the Tailscale poll. */
 	start(): Promise<void> {
 		this.#started = true;
-		return this.#call("remote.devices.start");
+		return this.#call("remote.devices.start", {}, 60_000);
 	}
 
 	/** One poll now; resolves once it ran. */
@@ -382,17 +427,39 @@ export class SharingCore {
 	}
 
 	watch(watcher: number, on: boolean): Promise<TailnetComputer[]> {
-		this.watched(watcher, on);
+		// A window may close while its devices instance is reopening. Remove it before restore can replay it.
+		if (!on) this.watchChanged(watcher, false);
 		return this.#call("remote.devices.watch", { watcher, on }, 120_000);
 	}
 
-	/**
-	 * A view's watch the core already started or stopped (a window's `remote:watch-tailnet`, run by the core itself):
-	 * remembered so it is asked again when the instance reopens.
-	 */
-	watched(watcher: number, on: boolean): void {
-		if (on) this.#watchers.add(watcher);
-		else this.#watchers.delete(watcher);
+	trackTailnetWindows(find: (id: number) => ClientWindow | undefined): void {
+		this.#watchWindow = find;
+		for (const watcher of this.#watchers.keys()) this.#trackWindow(watcher);
+	}
+
+	/** The core published an actual membership change, before waiting for the scan. */
+	watchChanged(watcher: number, on: boolean): void {
+		if (on) {
+			if (this.#disposed || this.#watchers.has(watcher)) return;
+			this.#watchers.set(watcher, undefined);
+			this.#trackWindow(watcher);
+		} else {
+			this.#watchers.get(watcher)?.();
+			this.#watchers.delete(watcher);
+		}
+	}
+
+	#trackWindow(watcher: number): void {
+		if (!this.#watchWindow || watcher === 0 || this.#watchers.get(watcher)) return;
+		const win = this.#watchWindow(watcher);
+		const closed = () => void this.watch(watcher, false).catch(() => {});
+		if (!win) {
+			// The close may have beaten the core's notification.
+			closed();
+			return;
+		}
+		win.once("closed", closed);
+		this.#watchers.set(watcher, () => win.removeListener("closed", closed));
 	}
 
 	/**
@@ -403,7 +470,7 @@ export class SharingCore {
 	connect(
 		nodeId: string,
 		capabilities: object,
-	): Promise<{ host: PairedHost } | { failed: { code: string; message: string } }> {
+	): Promise<{ host: HostView } | { failed: { code: string; message: string } }> {
 		return this.#call("remote.devices.connect", { nodeId, capabilities }, 120_000);
 	}
 
@@ -414,10 +481,6 @@ export class SharingCore {
 	/** Block a device in Mobile web's book and forget it (`Devices::block`, `devices/commands.rs`). */
 	block(deviceId: string): Promise<void> {
 		return this.#call("remote.devices.block", { deviceId });
-	}
-
-	removeHost(deviceId: string): Promise<void> {
-		return this.#call("remote.devices.removeHost", { deviceId });
 	}
 
 	configure(patch: Partial<Settings>): void {
@@ -432,6 +495,8 @@ export class SharingCore {
 	async dispose(): Promise<void> {
 		// A core that ends from here on is not given another instance.
 		this.#disposed = true;
+		for (const remove of this.#watchers.values()) remove?.();
+		this.#watchers.clear();
 		// One still opening again gives its instance back itself (`#reopen`), however long the next core takes.
 		const opened = this.#reopening ? null : await this.#opened.catch(() => null);
 		if (opened) await this.#callIn(opened, "remote.devices.dispose").catch(() => undefined);

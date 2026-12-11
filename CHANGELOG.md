@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.13.6] - 2026-12-12
+
+모든 에이전트 백엔드에서 채팅 안의 카드로 응답할 수 있고, 좁은 데스크톱 창에서도 휴대폰과 같은 입력창을 사용할 수 있습니다.
+
+- **인라인 카드** — OMP, Claude Code, Codex, Antigravity, Direct API에서 카드가 도구 목록에 접히지 않고 대화에 표시됩니다. `@a2ui/web_core`를 0.17.0으로 올리고 입력 검증, 선택지 필터링, 탭 전환, 아이콘·이미지 표시 등 카드 렌더링과 상호작용 문제 17건을 고쳤습니다. (#383, #384, #391, #392)
+- **창과 입력창** — macOS 제목 표시줄에서 신호등 버튼, Momo 이름, 탭을 세로 중앙에 맞췄습니다. 좁은 데스크톱 창과 휴대폰에서 입력창 상태바와 시트가 같은 방식으로 배치되며, 워커 목록은 한 번만 표시됩니다. (#415, #416)
+- **봇 홈 채팅** — 다섯 백엔드 모두에서 홈 채팅은 프로젝트 코드 수정을 워커에게 맡기고 진행을 조율합니다. 첫 실행(`first_run`) 안내도 이 역할에 맞췄습니다. (#417)
+- **계정과 CLI 도구** — 설정 › 계정에서 같은 공급자의 로그인 방법을 한곳에 모으고 OAuth 공급자 ID 103개의 매핑을 바로잡았습니다. 설정 › 업데이트에서는 선택한 기기의 CLI 도구를 카드 하나에 표시하며, 설치된 OMP를 미설치로 표시하던 오류를 고쳤습니다. (#381, #382)
+- **채팅 본문과 선택** — Windows에서 `file:///C:/...` 형식의 마크다운 파일·이미지 링크를 열 때 드라이브 문자 앞에 슬래시가 붙어 파일을 찾지 못하던 문제를 고쳤습니다. 본문 이미지는 별도 행에 정렬하며 같은 이미지를 하단 파일 카드에 다시 표시하지 않습니다. 텍스트를 드래그하면 ‘인용 · 복사 · 새 채팅’이 표시됩니다. (#379, #380, #428, #429)
+- **Rust 이관** — Stage 1을 마쳤습니다. Stage 2에서는 핵심 IPC와 프로토콜 처리, 시크릿 저장, 로컬 터미널, 통계, 원격 연결, Autopilot 승인, Preview 페이지 관리를 Rust로 옮겼습니다. Stage 3에서는 크레이트 7개의 중복 로직과 미사용 코드를 1차로 정리했습니다. (#353, #362, #393, #408, #422, #424, #425, #430, #432)
+
+<!-- en -->
+
+You can respond to cards directly in chat on every agent backend and use the mobile composer layout in narrow desktop windows.
+
+- **Inline cards** — OMP, Claude Code, Codex, Antigravity, and Direct API show cards directly in the conversation, including cards delivered through tool groups. We upgraded `@a2ui/web_core` to 0.17.0 and fixed 17 rendering and interaction issues, including input validation, choice filtering, tab switching, and icon and image display. (#383, #384, #391, #392)
+- **Window and composer layout** — The macOS title bar vertically centers the window controls, Momo name, and tabs. Narrow desktop windows and phones share the same composer status bar and sheet layout, and the worker list appears only once. (#415, #416)
+- **Bot home chats** — On all five backends, the home chat delegates project code edits to workers and coordinates their work. The first-run instructions (`first_run`) now reflect that role. (#417)
+- **Accounts and CLI tools** — Settings › Accounts groups sign-in methods by provider and correctly maps all 103 OAuth provider IDs. Settings › Updates shows one CLI tools card for the selected device and correctly recognizes an installed OMP. (#381, #382)
+- **Chat content and selection** — On Windows, Markdown file and image links such as `file:///C:/...` now open without an extra slash before the drive letter. Images align on their own row and appear only once in a message. Selecting text shows three short actions: Quote, Copy, and New chat. (#379, #380, #428, #429)
+- **Rust migration** — Stage 1 is complete. Stage 2 moved core IPC and protocol handling, secret storage, local terminals, statistics, remote connections, Autopilot approvals, and Preview page management to Rust. Stage 3 completed its first pass over seven crates to consolidate duplicate logic and remove unused code. (#353, #362, #393, #408, #422, #424, #425, #430, #432)
+
 ## [0.13.5] - 2026-12-11
 
 업데이트 후에도 원격 연결 설정이 유지되고, 워커가 지정한 모델로 시작하며, 같은 공급자의 계정과 사용 한도를 한곳에서 확인할 수 있습니다.
