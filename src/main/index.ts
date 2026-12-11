@@ -944,8 +944,15 @@ const appStartup = app.whenReady().then(async () => {
 	const ipc = new IpcRegistry(ipcMain);
 	// Before any window opens: the shell serves a page only the channels it, the core (H(c)), or main owns.
 	await ipc.routeShell(shellIpc, IPC_POLICY);
-	// `bridge-health:take` routes directly from tauri-shell to momo-core (`crates/core/src/omp/ipc.rs`).
-	const bridgeHealthPort = new CorePort({ takeWarnings: () => bridgeHealth.take() });
+	const readBridgeHealth = () => {
+		const state = tools?.state().omp;
+		const report = bridgeHealth.report();
+		return state?.held ? { ...report, held: { ...state.held, installed: state.installed ?? null } } : report;
+	};
+	const bridgeHealthPort = new CorePort({
+		getBridgeHealth: readBridgeHealth,
+		takeWarnings: () => bridgeHealth.take(),
+	});
 	const connectBridgeHealthPort = () => {
 		void core()
 			.call("omp.bridgeHealthPort", { port: bridgeHealthPort.id })
@@ -1500,14 +1507,7 @@ const appStartup = app.whenReady().then(async () => {
 			run: async (action, cli) =>
 				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
 		},
-		// With the omp update this computer holds back, for `momo_app` `omp.bridge_health`.
-		bridgeHealth: () => {
-			const state = tools?.state().omp;
-			const held = state?.held;
-			return held
-				? { ...bridgeHealth.report(), held: { ...held, installed: state?.installed ?? null } }
-				: bridgeHealth.report();
-		},
+		bridgeHealth: readBridgeHealth,
 		accountRotation: accountRotationDeps({
 			prefs: { get: key => prefsStore().get(key), set: (key, value) => prefsStore().set(key, value) },
 			tabs: () => sidecarPool.allSidecars(),

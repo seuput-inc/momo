@@ -8,7 +8,6 @@
 //! A damaged file reads as no history and is replaced on the next visit. Saved through `write_kept`: on a full disk the
 //! list stays in memory and is saved when there is room.
 
-pub mod layout;
 pub mod relay;
 
 use momo_base::relock::Relock;
@@ -118,7 +117,7 @@ pub async fn open_host_port(device: &str, tab: &str, port: u16) -> Result<String
 /// The one host policy for a persistent profile's sign-ins and extensions: only this computer's own app window uses
 /// them. A paired phone or web page (a connection or device id), a caller without a window and a main-delegated caller
 /// without a native one are refused (`preview:profiles`, and `preview:command` `newTab` in a profile).
-fn profile_refusal(caller: &Caller) -> Option<Fault> {
+pub fn profile_refusal(caller: &Caller) -> Option<Fault> {
     (caller.window.is_none_or(|id| id <= 0)
         || caller.conn_id.is_some()
         || caller.device_id.is_some()
@@ -128,36 +127,6 @@ fn profile_refusal(caller: &Caller) -> Option<Fault> {
             "forbidden",
             "Persistent Preview profiles are only for this computer's own Momo window",
         )
-    })
-}
-
-/// Check the logical page host is still connected before adding a visual to a tab's catalog membership.
-pub fn require_page_host() -> Result<(), Fault> {
-    if PREVIEW_HOST_PORT.connected()?.is_closed() {
-        return Err(Fault::new("port_closed", "the port to main closed"));
-    }
-    Ok(())
-}
-
-/// Forward the core's prepared `preview:command`. A `newTab` that names a profile opens in its sign-ins, so its caller is held to
-/// the profile policy here and main never sees the request; the profile is looked up here too (`profile_ref`), and
-/// main gets its `PreviewProfileRef` (`{id, name}`) in place of the id.
-pub fn ipc_command(ctx: IpcContext, mut args: Vec<Value>) -> Handled {
-    let profile = args
-        .first()
-        .filter(|r| r.get("action").and_then(Value::as_str) == Some("newTab"))
-        .and_then(|r| r.get("profile"))
-        .cloned();
-    let Some(profile) = profile else {
-        return PREVIEW_HOST_PORT.ask_value("command", ctx, args);
-    };
-    if let Some(fault) = profile_refusal(&ctx.caller) {
-        return Box::pin(async move { Err(fault) });
-    }
-    Box::pin(async move {
-        let _opening = PROFILE_TABS.read().await;
-        args[0]["profile"] = profile_ref(&ctx, &profile).await?;
-        PREVIEW_HOST_PORT.ask_value("command", ctx, args).await
     })
 }
 
@@ -346,57 +315,23 @@ pub fn profiles_checked(ctx: &IpcContext, args: &[Value]) -> Result<Value, Fault
         .ok_or_else(|| Fault::new("invalid_params", "Invalid Preview profiles request"))
 }
 
-/// A deletion closes the profile's logical tabs and removes the shell registry entry in one write section.
-/// A concurrent tab open must either finish first or look the profile up after deletion.
+/// A deletion closes the profile's logical tabs (the shell's, `previewTabs.closeProfileTabs`) and removes the shell
+/// registry entry in one write section. A concurrent tab open must either finish first or look the profile up after
+/// deletion.
 pub static PROFILE_TABS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
-
-/// Close the logical tabs still owned by main, including those unloaded by Memory Saver.
-/// The core waits for this acknowledgement before it asks the shell to remove the profile.
-pub fn close_profile_tabs(ctx: IpcContext, id: Value) -> Handled {
-    PREVIEW_HOST_PORT.ask_void("closeProfileTabs", ctx, vec![id])
-}
-
-/// Direct core IPC `preview:page`.
-pub fn ipc_page(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("page", ctx, args)
-}
-
-/// Direct core IPC `preview:stream-poll`.
-pub fn ipc_stream_poll(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("streamPoll", ctx, args)
-}
-
-/// Direct core IPC `preview:stream-input`.
-pub fn ipc_stream_input(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_void("streamInput", ctx, args)
-}
-
-/// Direct core IPC `preview:stream-dialog`.
-pub fn ipc_stream_dialog(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_void("streamDialog", ctx, args)
-}
 
 /// The longest selection `preview:stream-copy` answers, in UTF-16 code units as main's `slice` counted.
 pub const SELECTION_MAX_CHARS: usize = 100_000;
 /// The largest PDF `preview:stream-pdf` sends over a paired link.
 pub const PDF_MAX_BYTES: usize = 5 * 1024 * 1024;
 
-/// The page main names for a PDF or a selection (`pageTarget`): the shell's contents id and the page's title.
+/// The page the shell's tab table names for a PDF, a selection or a stream (`previewTabs.pageTarget`): its contents id
+/// and the page's title.
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct PageTarget {
     pub page: u64,
     #[serde(default)]
     pub title: String,
-}
-
-/// Which Preview page `purpose` works on: main answers from its logical tab table (`pageTarget`) with the checks its
-/// `savePdf`, `streamCopy` and `streamPdf` made (the caller's own window or paired viewer, a page that is loaded and
-/// not crashed, a freed tab woken first). The page's work is then the shell's (`previewPage.*`).
-pub async fn page_target(ctx: IpcContext, purpose: &'static str) -> Result<PageTarget, Fault> {
-    let target = PREVIEW_HOST_PORT
-        .ask("pageTarget", ctx, vec![Value::from(purpose)])
-        .await?;
-    serde_json::from_value(target).map_err(|_| Fault::new("internal", "Invalid Preview page"))
 }
 
 /// A page title as a file name (main's `pdfName`): runs of characters a file name cannot hold and runs of control
@@ -980,136 +915,6 @@ mod tests {
         PREVIEW_HOST_PORT.replace(None);
     }
 
-    #[tokio::test]
-    async fn forwards_preview_host_and_stream_channels_over_port() {
-        use std::sync::Arc;
-
-        use serde_json::json;
-
-        use crate::ipc::Caller;
-        use crate::ports::{Port, apply_answer};
-        use crate::server::Events;
-
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PREVIEW_HOST_PORT.replace(None);
-
-        let desktop = IpcContext {
-            caller: Caller {
-                key: "w5".into(),
-                window: Some(5),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-        let web = IpcContext {
-            caller: Caller {
-                key: "c9".into(),
-                window: Some(-2),
-                conn_id: Some("9".into()),
-                device_id: Some("phone-1".into()),
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-
-        assert_eq!(
-            ipc_command(desktop.clone(), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "preview_host_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_102, Value::Null).unwrap();
-        PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
-
-        let cmd = tokio::spawn(ipc_command(
-            desktop.clone(),
-            vec![json!({"action": "reload"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "command");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 5);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"url":"http://localhost:3000/"}"#),
-        );
-        assert_eq!(
-            cmd.await.unwrap().unwrap(),
-            Some(json!({"url": "http://localhost:3000/"}))
-        );
-
-        let target = tokio::spawn(page_target(desktop.clone(), "savePdf"));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "pageTarget");
-        assert_eq!(parsed["data"]["args"]["args"], json!(["savePdf"]));
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"page":41,"title":"Docs"}"#),
-        );
-        assert_eq!(
-            target.await.unwrap().unwrap(),
-            PageTarget {
-                page: 41,
-                title: "Docs".into()
-            }
-        );
-
-        let page = tokio::spawn(ipc_page(desktop, vec![json!({"action": "cancel"})]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "page");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(page.await.unwrap().unwrap(), Some(Value::Null));
-
-        let poll = tokio::spawn(ipc_stream_poll(web.clone(), vec![json!({"ack": null})]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamPoll");
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "9");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"frame":null,"dialogs":[]}"#),
-        );
-        assert_eq!(
-            poll.await.unwrap().unwrap(),
-            Some(json!({"frame": null, "dialogs": []}))
-        );
-
-        let input = tokio::spawn(ipc_stream_input(
-            web.clone(),
-            vec![json!([{"t": "tap", "x": 0.5, "y": 0.5}])],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamInput");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(input.await.unwrap().unwrap(), None);
-
-        let dialog = tokio::spawn(ipc_stream_dialog(
-            web.clone(),
-            vec![json!({"id": 1, "accept": true})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamDialog");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(dialog.await.unwrap().unwrap(), None);
-
-        PREVIEW_HOST_PORT.replace(None);
-    }
-
     #[test]
     fn a_pdf_is_named_after_its_page_as_main_named_it() {
         assert_eq!(pdf_name("Docs: a/b?"), "Docs  a b");
@@ -1245,13 +1050,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profiles_and_profile_tabs_refuse_paired_callers_and_malformed_requests_before_main() {
+    async fn profiles_refuse_paired_callers_and_malformed_requests_before_the_shell() {
         use std::sync::Arc;
 
         use serde_json::json;
 
         use crate::ipc::Caller;
-        use crate::ports::{Port, apply_answer};
+        use crate::ports::Port;
         use crate::server::Events;
 
         const WORK: &str = "0123456789abcdef0123456789abcdef";
@@ -1302,14 +1107,8 @@ mod tests {
             let fault = profiles_checked(&refused, &[json!({"action": "list"})]).unwrap_err();
             assert_eq!(fault.code, "forbidden");
             assert!(fault.message.contains("this computer's own Momo window"));
-            // Nor does a tab of theirs open in a profile (`preview:command` `newTab`).
-            let fault = ipc_command(
-                refused,
-                vec![json!({"action": "newTab", "profile": "0123456789abcdef0123456789abcdef"})],
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(fault.code, "forbidden");
+            // Nor does a tab of theirs open in a profile (`preview:command` `newTab`, the core's `ipc/preview.rs`).
+            assert_eq!(profile_refusal(&refused.caller).unwrap().code, "forbidden");
         }
         let fault = profiles_checked(
             &caller(Some(5), None, None, None),
@@ -1320,15 +1119,9 @@ mod tests {
         // A profile not listed, or being deleted, opens no tab (nor a folder dialog: the core's `ipc/preview.rs`).
         for id in [UNKNOWN, GONE, "Work"] {
             let own = caller(Some(5), None, None, None);
-            let fault = ipc_command(
-                own.clone(),
-                vec![json!({"action": "newTab", "profile": id})],
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(fault.message, "Unknown Preview profile");
             let fault = profile_ref(&own, &json!(id)).await.unwrap_err();
             assert_eq!(fault.code, "invalid_params");
+            assert_eq!(fault.message, "Unknown Preview profile");
         }
         assert!(frames.try_recv().is_err(), "nothing reached main");
 
@@ -1351,43 +1144,6 @@ mod tests {
             json!({"action": "create", "name": "Work"})
         );
         assert!(frames.try_recv().is_err(), "nothing reached main");
-
-        // Main's only part in a profile deletion is dropping its tabs, including unloaded ones.
-        let closed = tokio::spawn(close_profile_tabs(
-            caller(Some(5), None, None, None),
-            json!(WORK),
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "closeProfileTabs");
-        assert_eq!(parsed["data"]["args"]["args"], json!([WORK]));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(closed.await.unwrap().unwrap(), None);
-
-        // A paired page's tab without a profile, and the own window's profile tab, reach main: the profile as its
-        // `PreviewProfileRef`.
-        for (channel, who, request, forwarded) in [
-            (
-                "command",
-                caller(None, Some("9"), None, None),
-                json!({"action": "newTab"}),
-                json!({"action": "newTab"}),
-            ),
-            (
-                "command",
-                caller(Some(5), None, None, None),
-                json!({"action": "newTab", "profile": WORK, "url": "https://example.com/"}),
-                json!({"action": "newTab", "profile": {"id": WORK, "name": "Work"}, "url": "https://example.com/"}),
-            ),
-        ] {
-            let asked = tokio::spawn(ipc_command(who, vec![request]));
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], channel);
-            assert_eq!(parsed["data"]["args"]["args"], json!([forwarded]));
-            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("{}"));
-            assert_eq!(asked.await.unwrap().unwrap(), Some(json!({})));
-        }
 
         PREVIEW_HOST_PORT.replace(None);
     }

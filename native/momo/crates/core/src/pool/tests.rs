@@ -1833,6 +1833,68 @@ async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_
 }
 
 #[tokio::test]
+async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopens_find_its_owner() {
+    let mut main = Main::start(opts()).await;
+    let id = Some(main.instance);
+    main.call(
+        "setWindowCwd",
+        json!({"win":9,"cwd":"/work","register":true}),
+    )
+    .await;
+    for backend in [
+        json!({"kind":"provider_cli","provider":"claude_code"}),
+        json!({"kind":"provider_cli","provider":"codex"}),
+        json!({"kind":"provider_cli","provider":"antigravity"}),
+        json!({"kind":"direct_api","provider":"anthropic"}),
+    ] {
+        let opened = main
+            .serve(super::spawn_fresh_tab(
+                id,
+                9,
+                super::FreshTab {
+                    cwd: Some("/work".into()),
+                    chat: false,
+                    default_workspace: false,
+                    placeholder: false,
+                    backend: Some(serde_json::from_value(backend.clone()).unwrap()),
+                },
+            ))
+            .await
+            .unwrap();
+        let tab = opened["tabId"].as_str().unwrap();
+        let (_, spawn) = main
+            .asked
+            .iter()
+            .find(|(q, arg)| q == "spawn" && arg["tab"] == tab)
+            .unwrap();
+        assert_eq!(spawn["backend"], backend);
+        assert_eq!(spawn["fresh"], true);
+        assert_eq!(spawn["cwd"], "/work");
+        main.feed(
+            tab,
+            "session",
+            json!({"sessionId":"s","sessionFile":"/s/test.jsonl"}),
+        )
+        .await;
+        assert_eq!(
+            main.serve(super::reopen_held_file(id, 9, "/s/test.jsonl".into(), None))
+                .await,
+            Some(json!({"tabId":null,"ownerTabId":tab,"ownerWinId":9,"refusal":"owned"}))
+        );
+        assert_eq!(
+            main.serve(super::reopen_held_file(
+                id,
+                9,
+                "/s/test.jsonl".into(),
+                Some("peer".into())
+            ))
+            .await,
+            None
+        );
+    }
+}
+
+#[tokio::test]
 async fn tab_set_view_and_session_owner_are_answered_by_the_core_pool() {
     let mut main = Main::start(opts()).await;
     for (tab, win, session) in [("a", 1, Some("/s/a.jsonl")), ("b", 1, None), ("x", 2, None)] {

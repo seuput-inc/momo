@@ -1,6 +1,6 @@
 //! Direct core IPC handlers for all `sidecar:*` and `wsl-host:project-*` channels
 //! (7 channels, H(c), routed `tauri-shell -> momo-core`):
-//! The local entry answers `sidecar:status-get` and desktop restarts. Missing or external entries and project changes
+//! Bound local and remote entries answer `sidecar:status-get`. The pool routes page restarts. Other callers and project changes
 //! use main's `sidecar.ipcPort`. The default workspace resolves locally or on its host. The WSL project channels
 //! use the caller's pool window and active tab, the sidebar's project list in `<userData>/prefs.json` and the
 //! choice kept by `setup/wsl/project.rs`.
@@ -54,15 +54,24 @@ pub(super) fn ipc_default_workspace(_: IpcContext, args: Vec<Value>) -> Handled 
 
 pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        if let Some(win) = super::local_read_window(&ctx).filter(|win| *win > 0) {
+        let inspect = std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1");
+        if ctx.caller.window.is_none() && !inspect {
+            return Err(Fault::new("no_window", "No window"));
+        }
+        if let Some(win) = super::local_read_window(&ctx)
+            && (win > 0 || !inspect)
+        {
             let payload = args.first().unwrap_or(&Value::Null);
             let tab = payload["tabId"].as_str().map(str::to_owned);
             let session = payload["sessionPath"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            if crate::pool::ipc_restart(win, tab, session).await? {
+            if crate::pool::ipc_restart(win, tab, session, !inspect).await? {
                 return Ok(None);
+            }
+            if !inspect {
+                return Err(Fault::new("unknown_tab", "Unknown tab"));
             }
         }
         PORT.ask_void("restart", ctx, args).await
@@ -74,6 +83,13 @@ pub(super) fn ipc_select_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub(super) fn ipc_set_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if !args
+        .first()
+        .and_then(|p| p["cwd"].as_str())
+        .is_some_and(|cwd| !cwd.is_empty())
+    {
+        return Box::pin(async { Ok(Some(Value::Bool(false))) });
+    }
     PORT.ask_value("setProject", ctx, args)
 }
 
@@ -332,10 +348,9 @@ mod tests {
         let remote = ipc_default_workspace(ctx(Some(4), None), vec![json!("missing")]).await;
         assert_eq!(remote.unwrap_err().code, "remote_unknown_device");
 
-        let restart = tokio::spawn(ipc_restart(
-            ctx(Some(4), None),
-            vec![json!({"tabId": "tab-1"})],
-        ));
+        let mut delegated = ctx(Some(4), None);
+        delegated.caller.native_window = Some(false);
+        let restart = tokio::spawn(ipc_restart(delegated, vec![json!({"tabId": "tab-1"})]));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "restart");

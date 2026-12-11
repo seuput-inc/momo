@@ -96,28 +96,41 @@ fn page_fault(fault: Fault) -> Fault {
     }
 }
 
-/// Stats resolves a failed request as data, including the same known IPC code RemoteMachine reported.
-pub async fn fetch_stats(device: &str, params: Value) -> Value {
+/// A page operation that resolves a link failure as data. Keep the same marked message and
+/// optional, known code as main's ipcErrorCode, including a marker supplied by an older host.
+pub async fn page_result(
+    device: &str,
+    method: &str,
+    params: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Value> {
     let found = find(device);
     let known = match &found {
         Found::Client(_, known) => Some(Arc::clone(known)),
         _ => None,
     };
-    match on(found, "host.stats.fetch", params, Some(20_000)).await {
-        Ok(data) => data,
-        Err(fault) => {
+    on(found, method, params, timeout_ms)
+        .await
+        .map_err(|fault| {
             let fault = page_fault(fault);
-            let message = fault.message;
-            let code = marker(&message).filter(|code| {
+            let mut failure = json!({"error":fault.message});
+            if let Some(code) = marker(&fault.message).filter(|code| {
                 *code == fault.code || known.as_ref().is_some_and(|codes| codes.contains(*code))
-            });
-            let mut reply = json!({"error":message,"unavailable":false});
-            if let Some(code) = code {
-                reply["code"] = json!(code);
+            }) {
+                failure["code"] = json!(code);
             }
-            reply
-        }
-    }
+            failure
+        })
+}
+
+/// Stats resolves a failed request as data, including the same known IPC code RemoteMachine reported.
+pub async fn fetch_stats(device: &str, params: Value) -> Value {
+    page_result(device, "host.stats.fetch", params, Some(20_000))
+        .await
+        .unwrap_or_else(|mut failure| {
+            failure["unavailable"] = false.into();
+            failure
+        })
 }
 
 /// `method` on host `device` of instance `devices`.

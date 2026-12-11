@@ -16,7 +16,9 @@ mod navigation;
 mod page_asks;
 pub(crate) mod profiles;
 pub(crate) mod routing;
+pub(crate) mod stream;
 mod surface;
+pub(crate) mod tabs;
 mod target;
 mod text_queries;
 mod view;
@@ -117,6 +119,7 @@ struct Pages {
     entries: Mutex<HashMap<u64, Arc<Entry>>>,
     routes: Mutex<HashMap<String, Route>>,
     dialogs: dialogs::Dialogs,
+    streams: stream::Streams,
 }
 impl Pages {
     fn entry(&self, wc: u64) -> Result<Arc<Entry>, WireError> {
@@ -397,7 +400,7 @@ impl Service {
             joined: Mutex::new(Some(joined)),
         }
     }
-    pub fn submit(&self, call: node_host::Call) {
+    pub fn submit(&self, mut call: node_host::Call) {
         let id = call.id();
         if call.method == "wc.op"
             && let (Some(wc), Some(op @ ("loadURL" | "stop"))) =
@@ -406,9 +409,14 @@ impl Service {
             log_navigation("preview.navigation.queued", wc, op, None);
         }
         let (cancel, cancelled) = oneshot::channel();
-        node_host::on_cancel(id, move || {
-            let _ = cancel.send(());
-        });
+        if call.is_local() {
+            // No Node cancel reaches the shell's own call: its sender lives as long as the call is unanswered.
+            call.keep(cancel);
+        } else {
+            node_host::on_cancel(id, move || {
+                let _ = cancel.send(());
+            });
+        }
         let identity = request_identity(&call);
         let script = ScriptDocument::capture(&self.pages, &call);
         if let Err(error) = self.send.send(Message::Node(Queued {
@@ -1277,42 +1285,30 @@ async fn execute(
                 "startPainting" | "stopPainting" | "invalidate" => {
                     set_painting(&entry, op != "stopPainting").await?;
                     if op == "invalidate" {
-                        // A still page has no reason to send another screencast event.
-                        let after = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map_err(crate::failed)?
-                            .as_secs_f64();
-                        {
-                            let mut doc = entry.document.lock().expect("Preview document");
-                            doc.paint_after = Some(after);
-                            doc.frame_pixels = None;
-                            doc.last_paint = None;
-                        }
-                        let pixels = frames::Pixels::new(
-                            entry.page.capture(json!({})).await.map_err(wire)?,
-                        )?;
-                        let (width, height) = pixels.size();
-                        let _submitting = entry.submitting.lock().expect("native frame submission");
-                        original(identity)?;
-                        let mut doc = entry.document.lock().expect("Preview document");
-                        if !frames::pictures_window(&pixels, doc.viewport) {
-                            return Err(WireError::new(
-                                "stale",
-                                "Preview capture did not match the current viewport",
-                            ));
-                        }
-                        let ack = doc.pending_ack.take();
-                        let scale = doc.viewport.device_scale_factor;
-                        doc.frame_pixels = Some(pixels);
-                        drop(doc);
-                        if let Some(ack) = ack {
-                            schedule_frame_ack(&entry, ack);
-                        }
-                        crate::native_sink::emit(
-                            "wc.paint",
-                            json!({"wcId":wc,"width":width,"height":height,"scale":scale}),
-                        );
+                        repaint(&entry, wc, identity).await?;
                     }
+                    json!({})
+                }
+                "streamOpen" => {
+                    let offscreen = runtime()
+                        .registry
+                        .lock()
+                        .expect("registry")
+                        .page(wc)
+                        .is_some_and(|page| page.kind == Kind::PreviewOffscreen);
+                    if !offscreen {
+                        return Err(WireError::new(
+                            "invalid",
+                            "only a viewer's offscreen page is streamed",
+                        ));
+                    }
+                    pages
+                        .streams
+                        .open(wc, Arc::new(stream::Live::new(wc)), args)?;
+                    json!({})
+                }
+                "streamConfigure" | "streamVisible" | "streamRefresh" | "streamRelease" => {
+                    pages.streams.control(wc, op, args)?;
                     json!({})
                 }
                 "executeJavaScript" => {
@@ -1808,6 +1804,7 @@ async fn close(pages: &Pages, wc: u64) -> Result<(), WireError> {
     let _surface_change = entry.surface_change.lock().await;
     let _closing = entry.closing.lock().await;
     pages.dialogs.end(wc);
+    pages.streams.end(wc);
     let key = {
         let _submitting = entry.submitting.lock().expect("native frame submission");
         let mut registry = runtime().registry.lock().expect("registry");
@@ -1980,6 +1977,11 @@ fn layout_metrics(viewport: Viewport, zoom: f64) -> Result<Viewport, WireError> 
         device_scale_factor: scale,
     })
 }
+/// The primary screen's device pixels per DIP (main's `screen.getPrimaryDisplay().scaleFactor`).
+pub(crate) async fn primary_scale() -> Result<f64, WireError> {
+    native_scale(None).await
+}
+
 async fn native_scale(win: Option<u64>) -> Result<f64, WireError> {
     let (send, receive) = oneshot::channel();
     runtime()
@@ -2070,6 +2072,50 @@ fn schedule_frame_ack(entry: &Entry, ack: i64) {
         }
         let _ = done.send(result);
     });
+}
+/// A fresh capture of the whole page as its held paint (`invalidate`): a still page sends no screencast frame.
+async fn repaint(entry: &Arc<Entry>, wc: u64, identity: Identity) -> Result<(), WireError> {
+    // A still page has no reason to send another screencast event.
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(crate::failed)?
+        .as_secs_f64();
+    {
+        let mut doc = entry.document.lock().expect("Preview document");
+        doc.paint_after = Some(after);
+        doc.frame_pixels = None;
+        doc.last_paint = None;
+    }
+    let pixels = frames::Pixels::new(entry.page.capture(json!({})).await.map_err(wire)?)?;
+    let (width, height) = pixels.size();
+    let _submitting = entry.submitting.lock().expect("native frame submission");
+    original(identity)?;
+    let mut doc = entry.document.lock().expect("Preview document");
+    if !frames::pictures_window(&pixels, doc.viewport) {
+        return Err(WireError::new(
+            "stale",
+            "Preview capture did not match the current viewport",
+        ));
+    }
+    let ack = doc.pending_ack.take();
+    let scale = doc.viewport.device_scale_factor;
+    doc.frame_pixels = Some(pixels);
+    drop(doc);
+    if let Some(ack) = ack {
+        schedule_frame_ack(entry, ack);
+    }
+    paint_ready(wc, width, height, scale);
+    Ok(())
+}
+/// The page holds a new paint: its viewer's stream takes it, else Node hears `wc.paint`.
+fn paint_ready(wc: u64, width: u32, height: u32, scale: f64) {
+    if runtime().preview.pages.streams.painted(wc) {
+        return;
+    }
+    crate::native_sink::emit(
+        "wc.paint",
+        json!({"wcId":wc,"width":width,"height":height,"scale":scale}),
+    );
 }
 async fn set_painting(entry: &Entry, on: bool) -> Result<(), WireError> {
     {
@@ -2608,10 +2654,7 @@ async fn observe(
                                 _ => {}
                             }
                         }
-                        crate::native_sink::emit(
-                            "wc.paint",
-                            json!({"wcId":route.wc,"width":width,"height":height,"scale":scale}),
-                        );
+                        paint_ready(route.wc, width, height, scale);
                         continue;
                     }
                     Err(error) => {
@@ -2992,6 +3035,14 @@ fn request_identity(call: &node_host::Call) -> Option<Identity> {
     Some(page.identity)
 }
 pub fn dispatch(call: node_host::Call) -> Option<node_host::Call> {
+    if stream::core_asks(&call.method) {
+        stream::from_main(call);
+        return None;
+    }
+    if tabs::main_asks(&call.method) {
+        tabs::from_main(call);
+        return None;
+    }
     if call.method.starts_with("previewProfile.") {
         runtime()
             .preview

@@ -1,29 +1,12 @@
-//! Preview Memory Saver. After Orca's browser-page-idle-episode, urgent-discard and
-//! discard-protection rules (stablyai/orca d75eb51c, MIT). The browser reads live facts
-//! and performs the effects. Main retains the opaque checkpoint across core restarts.
-use super::{Kind, Outcome, params};
+//! Preview Memory Saver's rules. After Orca's browser-page-idle-episode, urgent-discard and discard-protection rules
+//! (stablyai/orca d75eb51c, MIT). The tab table (`table.rs`) reads the page's live facts and frees or wakes it; these
+//! rules decide which hidden page goes when, and what keeps one. Moved from the core's `previewMemory` hub kind with
+//! the tab table (B3-50): main only forwards the policy, sleep and memory pressure (`previewTabs.memory`).
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(super) const KIND: Kind = Kind {
-    name: "previewMemory",
-    open: |_, _, _| Ok(()),
-    close: |_| {},
-    call: |_, method, raw| match method {
-        "step" => Outcome::Now(params::<Step>(raw).map(Step::run)),
-        "protection" => Outcome::Now(params::<Value>(raw).map(|facts| json!(protection(&facts)))),
-        "wakeForCommand" => {
-            Outcome::Now(params::<String>(raw).map(|action| json!(wake_for_command(&action))))
-        }
-        _ => Outcome::fault(
-            "unknown_method",
-            format!("Unknown Preview Memory Saver method: {method}"),
-        ),
-    },
-};
-
-fn wake_for_command(action: &str) -> bool {
+pub(super) fn wake_for_command(action: &str) -> bool {
     !matches!(
         action,
         "selectTab"
@@ -39,7 +22,7 @@ fn wake_for_command(action: &str) -> bool {
 }
 
 /// First matching protection wins. The isolated page read and Web Audio probe can be absent.
-fn protection(facts: &Value) -> Option<&'static str> {
+pub(super) fn protection(facts: &Value) -> Option<&'static str> {
     for key in ["gone", "held", "debugger", "devtools", "loading"] {
         match facts[key].as_bool() {
             Some(true) => return Some(key),
@@ -93,7 +76,7 @@ const MAX_PENDING: usize = 4;
 const URGENT_MS: i64 = 600_000;
 
 #[derive(Default, Deserialize, Serialize)]
-struct State {
+pub(super) struct State {
     slept: i64,
     suspend: Option<i64>,
     // Stable registration order breaks ties between pages hidden at the same instant.
@@ -113,7 +96,7 @@ struct Episode {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-enum Event {
+pub(super) enum Event {
     Shown { id: String, visible: bool },
     Closed { id: String },
     Suspend,
@@ -122,21 +105,21 @@ enum Event {
 }
 
 #[derive(Deserialize)]
-struct Change {
-    wall: i64,
+pub(super) struct Change {
+    pub(super) wall: i64,
     #[serde(flatten)]
-    event: Event,
+    pub(super) event: Event,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Step {
-    state: Option<State>,
-    wall: i64,
-    enabled: bool,
-    idle_ms: i64,
-    changes: Vec<Change>,
-    trigger: Option<String>,
+pub(super) struct Step {
+    pub(super) state: Option<State>,
+    pub(super) wall: i64,
+    pub(super) enabled: bool,
+    pub(super) idle_ms: i64,
+    pub(super) changes: Vec<Change>,
+    pub(super) trigger: Option<String>,
 }
 
 impl State {
@@ -225,7 +208,7 @@ impl State {
 }
 
 impl Step {
-    fn run(self) -> Value {
+    pub(super) fn run(self) -> Value {
         let mut state = self.state.unwrap_or_default();
         for change in self.changes {
             state.apply(change);
@@ -259,7 +242,7 @@ mod tests {
     #[test]
     fn original_deadlines_and_frees() {
         let mut state = Value::Null;
-        for line in include_str!("preview_memory_cases.jsonl").lines() {
+        for line in include_str!("memory_cases.jsonl").lines() {
             let mut row: Value = serde_json::from_str(line).unwrap();
             if row["scenario"].is_string() {
                 state = Value::Null;

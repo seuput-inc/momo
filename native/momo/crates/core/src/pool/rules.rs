@@ -177,8 +177,73 @@ struct QuitCheck {
     confirm: Option<QuitConfirm>,
 }
 
+/// Ordered, lazy account probes for the synchronous lane factory. A saved CLI/API account or
+/// resume owner is a boundary: a missing owner must not open its thread on another account.
+#[derive(Deserialize)]
+struct LaunchAccounts {
+    routed: bool,
+    pinned: bool,
+    worker: bool,
+    saved: bool,
+    stock: bool,
+    owner: bool,
+    role: bool,
+    existing: bool,
+}
+
+impl LaunchAccounts {
+    fn order(&self) -> Vec<&'static str> {
+        if self.routed || self.pinned {
+            let first = if self.routed {
+                "routedWorker"
+            } else if self.worker {
+                "pinnedWorker"
+            } else {
+                "pinnedCoordinator"
+            };
+            let mut order = vec![first];
+            if self.pinned {
+                order.push("sameBackend");
+            }
+            return order;
+        }
+        let mut order = Vec::new();
+        if self.saved {
+            order.push("saved");
+            if !self.stock {
+                return order;
+            }
+        }
+        if self.owner {
+            order.push("owner");
+            return order;
+        }
+        if self.role {
+            order.push("role");
+        }
+        if self.existing {
+            order.push("sameBackend");
+            if !self.stock {
+                return order;
+            }
+        } else if self.worker {
+            order.push("worker");
+        }
+        order.push("coordinator");
+        order
+    }
+}
+
 fn call(_: u64, method: &str, params: &RawValue) -> Outcome {
     match method {
+        "launchAccounts" => match hub::params::<LaunchAccounts>(params) {
+            Ok(inputs) => Outcome::ok(&inputs.order()),
+            Err(fault) => Outcome::Now(Err(fault)),
+        },
+        "hostedRun" => match hub::params::<super::run::HostedRun>(params) {
+            Ok(input) => Outcome::ok(&input.answer()),
+            Err(fault) => Outcome::Now(Err(fault)),
+        },
         "ompRestartDecision" => match hub::params::<DecisionParams>(params) {
             Ok(p) => Outcome::ok(&omp_restart_decision(&p.status, p.busy, p.resuming)),
             Err(fault) => Outcome::Now(Err(fault)),

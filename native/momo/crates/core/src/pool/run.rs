@@ -1,7 +1,4 @@
-//! A tab's turn state, read from its sidecar's events (was `src/main/sidecar-run-state.ts`). The pool runs it in the
-//! core; `remote/host-services.ts` still reads the same rules from the TypeScript file until the remote host moves
-//! (R6), so both are pinned to one table of event sequences and the states they give (`run-captured.json`, replayed by
-//! the test below and by `src/main/sidecar-run-state.test.ts`).
+//! Turn and retry state for window tabs and locally hosted sessions.
 //!
 //! Times are milliseconds on the clock of the one who asks (`now`): main sends its `Date.now()` with each call, so the
 //! tests' fake clock is the clock of the rules here too.
@@ -9,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::HostCloseTurn;
@@ -16,9 +14,11 @@ use super::HostCloseTurn;
 static NEXT_PENDING_START: AtomicU64 = AtomicU64::new(1);
 
 /// The open retry saga's latest attempt (`IpcRetrySaga`): the four fields the event carried, and when it began.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Saga {
     /// `attempt`, `maxAttempts`, `delayMs`, `errorMessage` as the event gave them (absent stays absent).
+    #[serde(flatten)]
     pub fields: Map<String, Value>,
     pub started_at: i64,
 }
@@ -34,7 +34,8 @@ pub(crate) struct PendingStart {
     pub request_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct RunState {
     /// agent_start seen, its run not yet over.
     pub running: bool,
@@ -51,6 +52,7 @@ pub(crate) struct RunState {
     pub since: Option<i64>,
     /// Per-request tokens for prompts submitted to this tab that have not yet produced `agent_start` (or settled),
     /// ordered by monotonic token id so a fallback single-token removal targets the oldest dispatched request.
+    #[serde(skip)]
     pub pending_starts: BTreeMap<u64, PendingStart>,
 }
 
@@ -512,6 +514,91 @@ impl Tracking {
             _ => {}
         }
         ended
+    }
+}
+
+/// The hosted session listener still owns the synchronous close/Stop observations. Return just the
+/// retry and outcome changes so an unrelated event preserves the identity observed by turn resume.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(super) enum HostedRun {
+    Read {
+        run: RunState,
+        now: i64,
+    },
+    Join {
+        reading: Value,
+        kept: Option<RunState>,
+        now: i64,
+    },
+    Settle {
+        run: RunState,
+        settled: bool,
+        now: i64,
+    },
+    Event {
+        run: RunState,
+        event: Value,
+        #[serde(default)]
+        retry_blocked: bool,
+        now: i64,
+    },
+    RetryBlocked {
+        message: Value,
+    },
+}
+
+impl HostedRun {
+    pub(super) fn answer(self) -> Value {
+        match self {
+            Self::Read { run, now } => run.reading(now),
+            Self::Join { reading, kept, now } => {
+                RunState::from_reading(&reading, kept.as_ref(), now).to_value()
+            }
+            Self::Settle {
+                mut run,
+                settled,
+                now,
+            } => {
+                run.settle(settled, now);
+                run.to_value()
+            }
+            Self::RetryBlocked { message } => json!(super::page::claude_retry_blocked(&message)),
+            Self::Event {
+                run,
+                event,
+                retry_blocked,
+                now,
+            } => {
+                let mut tracking = Tracking {
+                    run,
+                    retry_blocked,
+                    ..Default::default()
+                };
+                let Some(projected) =
+                    super::page::project_events(std::slice::from_ref(&event)).pop()
+                else {
+                    return json!({"run": tracking.run.to_value(), "ended": false, "retryBlocked": retry_blocked});
+                };
+                let ended = tracking.track(&projected, now, &mut 0, false);
+                let mut reply = json!({"run": tracking.run.to_value(), "ended": ended, "retryBlocked": tracking.retry_blocked});
+                if projected["type"] == "agent_start" {
+                    reply["lastRun"] = Value::Null;
+                    reply["stopped"] = json!(false);
+                } else if let Some(outcome) = tracking.last_outcome() {
+                    reply["lastRun"] = outcome.clone();
+                }
+                if let Some(retry) = tracking.retry {
+                    reply["retry"] = json!({"errorMessage":retry.error_message});
+                } else if matches!(
+                    projected["type"].as_str(),
+                    Some("agent_start" | "auto_retry_end")
+                ) {
+                    reply["retry"] = Value::Null;
+                }
+                reply
+            }
+        }
     }
 }
 

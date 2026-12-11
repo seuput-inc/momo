@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { previewMemorySaverHours, previewMemorySaverPolicy } from "../../shared/preview-memory-saver";
-import { hub } from "../core/hub";
 import { PreviewMemorySaver } from "./memory-saver";
 
 const HOUR = 60 * 60_000;
@@ -19,29 +18,21 @@ describe("Preview Memory Saver hours", () => {
 	});
 });
 
-it("replays a lost visibility report and invalidates an in-flight read when a page is shown then hidden", async () => {
-	vi.useFakeTimers();
-	try {
-		const saver = new PreviewMemorySaver();
-		const reading = Promise.withResolvers<void>();
-		const free = vi.fn(async (_urgent: boolean, current: () => boolean) => {
-			await reading.promise;
-			return current();
-		});
-		vi.spyOn(hub(), "callOnce").mockImplementationOnce(() => {
-			throw new Error("reply lost");
-		});
-		saver.shown("page", false, free);
-		await vi.advanceTimersByTimeAsync(4 * HOUR);
-		expect(free).toHaveBeenCalledTimes(1);
-		saver.shown("page", true, free);
-		saver.shown("page", false, free);
-		reading.resolve();
-		await expect(free.mock.results[0]?.value).resolves.toBe(false);
-		await vi.advanceTimersByTimeAsync(4 * HOUR);
-		await expect(free.mock.results[1]?.value).resolves.toBe(true);
-	} finally {
-		vi.restoreAllMocks();
-		vi.useRealTimers();
-	}
+describe("Preview Memory Saver inputs", () => {
+	it("forwards the policy, sleep, wake and pressure to the shell's tab table", () => {
+		const sent: Record<string, unknown>[] = [];
+		const saver = new PreviewMemorySaver(params => sent.push(params));
+		saver.configure(previewMemorySaverPolicy(true, 2));
+		saver.suspend();
+		saver.resume();
+		saver.sample("critical");
+		saver.sample(undefined);
+		expect(sent).toEqual([
+			{ op: "configure", enabled: true, idleMs: 2 * HOUR },
+			{ op: "suspend" },
+			{ op: "resume" },
+			{ op: "sample", pressure: "critical" },
+			{ op: "sample", pressure: null },
+		]);
+	});
 });

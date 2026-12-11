@@ -22,6 +22,8 @@ mod aimemory_os;
 mod bot_connectors;
 pub(crate) mod fs;
 mod preview;
+mod procs;
+mod profiles;
 pub(crate) mod resources;
 mod rpc;
 mod runtime;
@@ -64,6 +66,7 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 pub fn register(registry: &mut Registry) {
     registry.add("pool.spawnWindow", windows::spawn);
     resources::register(registry);
+    preview::register(registry);
     rpc::register(registry);
     runtime::register(registry);
     shell::register(registry);
@@ -300,7 +303,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "bots:command",
-        handler: crate::routines::ipc::ipc_bots_command,
+        handler: bot_connectors::ipc_bots_command,
     },
     Owned {
         channel: "bots:itemsChange",
@@ -496,7 +499,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "image:to-model",
-        handler: crate::fs::ipc::ipc_image_to_model,
+        handler: fs::image_to_model,
     },
     Owned {
         channel: "local-engines:get",
@@ -668,7 +671,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:page",
-        handler: crate::browsing::ipc_page,
+        handler: preview::ipc_page,
     },
     Owned {
         channel: "preview:profiles",
@@ -684,11 +687,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:stream-dialog",
-        handler: crate::browsing::ipc_stream_dialog,
+        handler: preview::ipc_stream_dialog,
     },
     Owned {
         channel: "preview:stream-input",
-        handler: crate::browsing::ipc_stream_input,
+        handler: preview::ipc_stream_input,
     },
     Owned {
         channel: "preview:stream-pdf",
@@ -696,7 +699,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:stream-poll",
-        handler: crate::browsing::ipc_stream_poll,
+        handler: preview::ipc_stream_poll,
     },
     Owned {
         channel: "preview:visuals",
@@ -928,7 +931,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "profiles:command",
-        handler: crate::profiles::ipc::ipc_profiles_command,
+        handler: profiles::command,
     },
     Owned {
         channel: "sidebar-projects:command",
@@ -956,7 +959,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "system:notify",
-        handler: crate::procs::ipc::ipc_system_notify,
+        handler: procs::notify,
     },
     Owned {
         channel: "system:open-path",

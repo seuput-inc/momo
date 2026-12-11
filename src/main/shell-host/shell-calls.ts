@@ -74,6 +74,47 @@ export interface PreviewProfileHost {
 	delete(id: string): Promise<{ deleted: string }>;
 }
 
+/**
+ * A paired viewer's page stream, which the shell runs (`previewStream.*`, `tauri-shell/src/preview/stream.rs`, B3-48
+ * #436). The app's viewers reach it through the core's `preview:stream-*` channels; only the standalone stream e2e
+ * fixture, which has no core, asks it from main. `page` is the offscreen page's contents id.
+ */
+export interface PreviewStreamHost {
+	poll(page: number, request: unknown): Promise<unknown>;
+	input(page: number, batch: unknown): Promise<unknown>;
+	dialog(page: number, answer: unknown): Promise<unknown>;
+}
+
+/**
+ * The shell's logical Preview tab table (`previewTabs.*`, `tauri-shell/src/preview/tabs`, B3-50 #439). The app's
+ * windows and viewers reach it through the core's `preview:*` channels; main calls it for Memory Saver's policy and
+ * clock, `gui_visualize`'s visuals, the agent relay's word, and (the stream e2e fixture, which has no core) commands.
+ * It asks main back for the agent relay (`previewAgent.start`/`stop`), a paired tab's port stand-ins
+ * (`previewTabs.tunnelled`), and, without a core, to deliver a viewer's state (`previewTabs.viewerState`).
+ */
+export interface PreviewTabsHost {
+	call<T = unknown>(method: string, params: Record<string, unknown>): Promise<T>;
+	/** A Preview page the table made, as main's `WebContents` while the agent relay holds it. */
+	adopt(wc: number, partition: string): electron.WebContents;
+	release(page: electron.WebContents): void;
+	serve(handlers: {
+		agentStart(request: unknown): Promise<void>;
+		agentStop(link: number): void;
+		tunnelled(url: string): boolean;
+		viewerState?(win: number, state: unknown): void;
+	}): void;
+}
+
+/** The shell's Preview tab table; null under a host without it (a test's fake `electron`). */
+export function previewTabsHost(): PreviewTabsHost | null {
+	return (electron as unknown as { previewTabsHost?: PreviewTabsHost }).previewTabsHost ?? null;
+}
+
+/** The shell's page streams; null under a host without them (a test's fake `electron`). */
+export function previewStreamHost(): PreviewStreamHost | null {
+	return (electron as unknown as { previewStreamHost?: PreviewStreamHost }).previewStreamHost ?? null;
+}
+
 /** The shell's profiles; null under a host without them (a test's fake `electron`). */
 export function previewProfileHost(): PreviewProfileHost | null {
 	return (electron as unknown as { previewProfileHost?: PreviewProfileHost }).previewProfileHost ?? null;

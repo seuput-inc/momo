@@ -7,6 +7,7 @@ import { hub } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { existingLocalPath, isLauncherPath, openLocalPath, type PathTabs } from "./open-path";
+import { DevicesRig } from "./remote/test-devices";
 import { itWithFileSymlinks } from "./test-symlinks";
 import { IPC_POLICY } from "./web/ipc-policy";
 import type { CoreIpcPortCall } from "./web/ipc-registry";
@@ -241,7 +242,7 @@ describe("existingLocalPath", () => {
 
 it("resolves the shown local tab from the restored pool and keeps another window and a paired tab separate", async () => {
 	const id = hub().nextId();
-	const asks = vi.fn(() => null);
+	const asks = vi.fn((method: string) => (method === "facts" ? { peer: { cwd: "/host/project" } } : null));
 	const remoteRead = vi.fn((call: CoreIpcPortCall) => call.args);
 	const watchMediaOwner = vi.fn();
 	const port = new CorePort({ remoteRead, watchMediaOwner });
@@ -291,8 +292,19 @@ it("resolves the shown local tab from the restored pool and keeps another window
 		expect(
 			await invoke(-7, "system:reveal-path", [path.join(own, "note"), THIS_COMPUTER_PATH_TAB], "web"),
 		).toMatchObject({ ok: false, code: "remote_path_native" });
-		await invoke(3, "fs:list", [{ path: "src", cwd: own }]);
-		expect(remoteRead.mock.calls[0][0].args?.slice(0, 4)).toEqual(["fs.list", { path: "src" }, "peer", "peer"]);
+		expect(await invoke(3, "fs:list", [{ path: "src", cwd: other }])).toMatchObject({
+			ok: false,
+			code: "remote_unknown_device",
+			entries: [],
+		});
+		expect(remoteRead).not.toHaveBeenCalled();
+		await invoke(3, "fs:read-image", [{ path: "photo.png", cwd: other }]);
+		expect(remoteRead.mock.calls[0][0].args?.slice(0, 4)).toEqual([
+			"fs.readImage",
+			{ path: "photo.png" },
+			"peer",
+			"peer",
+		]);
 		const media = await invoke(1, "fs:media-stream", [{ path: "clip.wav" }]);
 		expect(media).toMatchObject({ ok: true, mime: "audio/wav", url: expect.stringMatching(/^momo-media:\/\//) });
 		expect(media).not.toHaveProperty("abs");
@@ -303,9 +315,47 @@ it("resolves the shown local tab from the restored pool and keeps another window
 			dir: "send",
 			args: [media.url],
 		});
-		expect(asks).not.toHaveBeenCalled();
+		expect(asks.mock.calls.map(([method]) => method)).toEqual(["facts"]);
 	} finally {
 		hub().close(id);
 		port.close();
+	}
+});
+
+it("reads a paired tab through its host using the pool's directory", async () => {
+	const rig = new DevicesRig();
+	const pool = hub().nextId();
+	const cwd = "/host/project";
+	try {
+		const { b, hostId } = await rig.connected();
+		const reply = { ok: true, entries: [{ name: "note", dir: false }] };
+		b.services.call.mockImplementation(async (_peer, method) => (method === "fs.list" ? reply : null));
+		await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
+		hub().open(
+			pool,
+			"pool",
+			{},
+			{
+				ask: method => (method === "facts" ? { peer: { cwd } } : null),
+				item: () => {},
+				lost: () => {},
+			},
+		);
+		hub().call(pool, "seed", { tabs: [{ win: 1, tab: "peer", cwd, device: hostId }] });
+		const result = await core().call<{ value: unknown }>("ipc.call", {
+			caller: { key: "w1", window: 1 },
+			dir: "invoke",
+			channel: "fs:list",
+			args: [{ path: "src", cwd: "/unselected", device: "another", rtab: "other" }],
+		});
+		expect(result.result.value).toEqual(reply);
+		expect(b.services.call.mock.calls.find(([, method]) => method === "fs.list")?.[2]).toEqual({
+			path: "src",
+			cwd,
+			rtab: "peer",
+		});
+	} finally {
+		hub().close(pool);
+		await rig.dispose();
 	}
 });

@@ -5,8 +5,15 @@
  * computer's resume coordinator (turn-resume.ts).
  */
 import type { IpcRetrySaga, IpcTabRunOutcome } from "../shared/ipc-types";
-import { isBillingCap, retryAfterMs } from "../shared/quota-reset";
 import type { AgentMessage, AgentSessionEvent } from "../shared/rpc-types";
+
+import { hub, sharedInstance } from "./core/hub";
+
+const rules = sharedInstance("poolRules");
+
+function hostedRun<T>(input: object): T {
+	return hub().callOnce<T>(rules, "hostedRun", input);
+}
 
 export interface RunState {
 	/** agent_start seen, its run not yet over. */
@@ -65,120 +72,26 @@ export function runSettling(run: RunState): boolean {
  * turn's end (31 Oct 2026, a paired desktop showed the failure card for the whole retried request).
  */
 export function runReading(run: RunState, now = Date.now()): RunReading {
-	const { saga } = run;
-	return {
-		running: run.running,
-		turn: run.turn,
-		...(run.compacting !== undefined ? { compacting: run.compacting } : {}),
-		...(run.since !== undefined ? { elapsedMs: Math.max(0, now - run.since) } : {}),
-		...(saga
-			? {
-					saga: {
-						attempt: saga.attempt,
-						maxAttempts: saga.maxAttempts,
-						delayMs: saga.delayMs,
-						errorMessage: saga.errorMessage,
-						elapsedMs: Math.max(0, now - saga.startedAt),
-						ended: run.endedWhileRetrying,
-					},
-				}
-			: {}),
-	};
+	return hostedRun({ op: "read", run, now });
 }
 
-/** The run a {@link runReading} describes; `kept` is this side's own reading, whose pending settlement survives. */
 export function runFromReading(reading: RunReading, kept?: RunState, now = Date.now()): RunState {
-	const saga = reading.running ? reading.saga : undefined;
-	return {
-		running: reading.running,
-		turn: reading.turn,
-		awaitingSettled:
-			reading.running && (!reading.turn || (kept !== undefined && runBusy(kept) && kept.awaitingSettled)),
-		endedWhileRetrying: saga?.ended === true,
-		...(saga
-			? {
-					saga: {
-						attempt: saga.attempt,
-						maxAttempts: saga.maxAttempts,
-						delayMs: saga.delayMs,
-						errorMessage: saga.errorMessage,
-						startedAt: now - saga.elapsedMs,
-					},
-				}
-			: {}),
-		...(reading.compacting !== undefined ? { compacting: reading.compacting } : {}),
-		...(reading.running
-			? { since: reading.elapsedMs !== undefined ? now - reading.elapsedMs : (kept?.since ?? now) }
-			: {}),
-	};
+	return hostedRun({ op: "join", reading, kept, now });
 }
 
-/** `prompt_result.sessionSettled` / `session_settled`: background work keeps the run alive until settled. */
+/** Callers holding the run object observe settlement and events in the same listener. */
+function update(run: RunState, next: RunState): void {
+	delete run.saga;
+	delete run.since;
+	Object.assign(run, next);
+}
+
 export function settleRun(run: RunState, settled: boolean): void {
-	run.awaitingSettled = !settled;
-	run.running = !settled;
-	if (settled) {
-		run.turn = false;
-		delete run.since;
-	} else run.since ??= Date.now();
+	update(run, hostedRun({ op: "settle", run, settled, now: Date.now() }));
 }
 
-/**
- * Apply one agent event. True when it ended the run's last attempt — an
- * agent_end outside a retry saga, or a failed auto_retry_end after the saga's
- * agent_end; the session may still be awaiting settlement.
- */
 export function applyRunEvent(run: RunState, event: AgentSessionEvent, now = Date.now()): boolean {
-	switch (event.type) {
-		case "agent_start":
-			run.running = true;
-			run.turn = true;
-			run.since = now;
-			return false;
-		case "agent_end":
-			// The saga's coalesced agent_end can arrive before its auto_retry_end;
-			// only that end event says whether the run is over.
-			if (run.saga) {
-				run.endedWhileRetrying = true;
-				return false;
-			}
-			run.turn = false;
-			if (!run.awaitingSettled) {
-				run.running = false;
-				delete run.since;
-			}
-			return true;
-		case "auto_retry_start":
-			run.saga = {
-				attempt: event.attempt,
-				maxAttempts: event.maxAttempts,
-				delayMs: event.delayMs,
-				errorMessage: event.errorMessage,
-				startedAt: now,
-			};
-			return false;
-		case "auto_retry_end": {
-			const failedAfterEnd = !event.success && run.endedWhileRetrying;
-			delete run.saga;
-			run.endedWhileRetrying = false;
-			if (failedAfterEnd) run.turn = false;
-			if (failedAfterEnd && !run.awaitingSettled) {
-				run.running = false;
-				delete run.since;
-			}
-			return failedAfterEnd;
-		}
-		case "auto_compaction_start":
-		case "manual_compaction_start":
-			run.compacting = true;
-			return false;
-		case "auto_compaction_end":
-		case "manual_compaction_end":
-			run.compacting = false;
-			return false;
-		default:
-			return false;
-	}
+	return trackRunEvent({ run }, event, now);
 }
 
 /** A tab's run state plus what the resume rules read from it (turn-resume.ts `ResumeFact`). */
@@ -194,76 +107,69 @@ export interface RunTracking {
 	retryBlocked?: boolean;
 }
 
-/** {@link applyRunEvent} plus the run's outcome, Stop and pending auto-retry; true when it ended the run's last attempt. */
-export function trackRunEvent(tab: RunTracking, event: AgentSessionEvent): boolean {
-	const ended = applyRunEvent(tab.run, event);
-	if (event.type === "agent_start") {
-		tab.lastRun = undefined;
-		tab.stopped = false;
-		tab.retry = undefined;
-		if (!tab.run.saga) delete tab.retryBlocked;
-	} else if (event.type === "message_end" && event.message.role === "assistant" && claudeRetryBlocked(event.message)) {
-		tab.retryBlocked = true;
-	} else if (event.type === "auto_retry_start") {
-		// News for the resume rules: offline, the wait takes stock's retry over (turn-resume.ts).
-		tab.retry = { errorMessage: event.errorMessage };
-	} else if (event.type === "agent_end") {
-		if (ended && event.isTerminal !== false) {
-			tab.lastRun = runOutcome(event.messages);
-			if (tab.retryBlocked && tab.lastRun.stopReason === "error") tab.lastRun.retryBlocked = true;
-			delete tab.retryBlocked;
-		} else if (tab.run.saga) {
-			const last = event.messages?.findLast(message => message.role === "assistant");
-			if (last && claudeRetryBlocked(last)) tab.retryBlocked = true;
+/** The core needs only the final reply's text and evidence that a response began. Images and tool payloads stay here. */
+function messageFacts(message: AgentMessage) {
+	const { role, stopReason, api, provider, responseId, ttft, errorMessage, content } = message;
+	return {
+		role,
+		stopReason,
+		api,
+		provider,
+		responseId,
+		ttft,
+		errorMessage,
+		claudeApiRoute: !!message.claudeApiRoute,
+		content: Array.isArray(content)
+			? content.map(part => (part.type === "text" ? { type: "text", text: part.text } : {}))
+			: content,
+	};
+}
+
+/** Token deltas and tool progress never cross the hub for run tracking. */
+function runEvent(event: AgentSessionEvent): object | undefined {
+	switch (event.type) {
+		case "agent_start":
+		case "auto_compaction_start":
+		case "auto_compaction_end":
+		case "manual_compaction_start":
+		case "manual_compaction_end":
+			return { type: event.type };
+		case "auto_retry_start":
+		case "auto_retry_end":
+			return event;
+		case "message_end":
+			return event.message.role === "assistant" && event.message.stopReason === "error"
+				? { type: event.type, message: messageFacts(event.message) }
+				: undefined;
+		case "agent_end": {
+			const last = event.messages?.findLast(m => m.role === "assistant");
+			return { type: event.type, isTerminal: event.isTerminal, messages: last ? [messageFacts(last)] : [] };
 		}
-	} else if (event.type === "auto_retry_end") {
-		tab.retry = undefined;
-		if (ended) {
-			tab.lastRun = {
-				stopReason: "error",
-				errorMessage: event.finalError,
-				...(tab.retryBlocked && { retryBlocked: true }),
-			};
-			delete tab.retryBlocked;
-		}
+		default:
+			return undefined;
 	}
-	return ended;
 }
 
-/**
- * Characters of a finished reply's text kept for the completion banner, which reads only
- * its opening prose (renderer `notificationSummary`, 160 characters after Markdown and code
- * are dropped); the cap keeps a long reply out of every later TAB_STATUS.
- */
-const RUN_REPLY_PREVIEW_CHARS = 4000;
+export function trackRunEvent(tab: RunTracking, event: AgentSessionEvent, now = Date.now()): boolean {
+	const input = runEvent(event);
+	if (!input) return false;
+	const change = hostedRun<{
+		run: RunState;
+		ended: boolean;
+		retryBlocked: boolean;
+		lastRun?: IpcTabRunOutcome | null;
+		retry?: RunTracking["retry"] | null;
+		stopped?: boolean;
+	}>({ op: "event", event: input, now, run: tab.run, retryBlocked: tab.retryBlocked });
+	update(tab.run, change.run);
+	if (change.retryBlocked) tab.retryBlocked = true;
+	else delete tab.retryBlocked;
+	if ("lastRun" in change) tab.lastRun = change.lastRun ?? undefined;
+	if ("retry" in change) tab.retry = change.retry ?? undefined;
+	if ("stopped" in change) tab.stopped = change.stopped;
+	return change.ended;
+}
 
-/** Claude sets responseId at message_start and ttft at the first block, even before visible text. */
 export function claudeRetryBlocked(last: AgentMessage): boolean {
-	if (last.stopReason !== "error" || last.api !== "anthropic-messages") return false;
-	if (last.claudeApiRoute) return true;
-	if (last.responseId || typeof last.ttft === "number" || last.content?.length) return true;
-	if (/\bAnthropic stream (?:envelope )?error\b/i.test(last.errorMessage ?? "")) return true;
-	// A separately registered API key gets no automatic replay on an ambiguous transport failure.
-	if (!/^anthropic-api-key(?:-\d+)?$/.test(String(last.provider))) return false;
-	const message = last.errorMessage ?? "";
-	if (isBillingCap(message)) return true;
-	return !(/^429\b/.test(message) && retryAfterMs(message) !== undefined) && !/^529\b/.test(message);
-}
-
-/** A finished run's outcome, read from agent_end's own messages (the last assistant reply). */
-function runOutcome(messages: AgentMessage[] | undefined): IpcTabRunOutcome {
-	const last = messages?.findLast(message => message.role === "assistant");
-	const stopReason = typeof last?.stopReason === "string" ? last.stopReason : "stop";
-	if (last && claudeRetryBlocked(last)) return { stopReason, errorMessage: last.errorMessage, retryBlocked: true };
-	if (typeof last?.errorMessage === "string" && last.errorMessage)
-		return { stopReason, errorMessage: last.errorMessage };
-	const content = last?.content;
-	const text = (
-		typeof content === "string"
-			? content
-			: Array.isArray(content)
-				? content.flatMap(part => (part.type === "text" ? [part.text] : [])).join("\n")
-				: ""
-	).trim();
-	return text ? { stopReason, reply: text.slice(0, RUN_REPLY_PREVIEW_CHARS) } : { stopReason };
+	return hostedRun({ op: "retryBlocked", message: messageFacts(last) });
 }

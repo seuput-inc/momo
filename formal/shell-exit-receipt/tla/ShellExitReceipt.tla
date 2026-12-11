@@ -32,7 +32,7 @@ RequestExit(c) ==
   /\ s' = [s EXCEPT !.phase = "requested", !.code = c,
                     !.queue = Append(@, "exit")]
 
-\* @code native/momo/crates/tauri-shell/src/host.rs:250-273 The reader dispatches requests and events in FIFO order.
+\* @code native/momo/crates/tauri-shell/src/host.rs:304-321 The reader dispatches requests and events in FIFO order.
 \* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:177-191 The relaunch event stores the relaunch arguments on the reader thread.
 ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
@@ -44,7 +44,7 @@ AcceptExit ==
   /\ s.queue # <<>> /\ Head(s.queue) = "exit" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.accepted = TRUE, !.answer = "queued"]
 
-\* @code native/momo/crates/tauri-shell/src/host.rs:233-248 The writer may deliver the queued answer later.
+\* @code native/momo/crates/tauri-shell/src/host.rs:287-302 The writer may deliver the queued answer later.
 \* @code src/main/shell-host/client.ts:215-216 The dispatcher passes the answer to #answer.
 \* @code src/main/shell-host/client.ts:235-252 The answer settles the pending call.
 DeliverAnswer ==

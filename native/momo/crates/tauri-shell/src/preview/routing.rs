@@ -112,14 +112,6 @@ pub(crate) fn download(mut data: Value) -> EventRoute {
     EventRoute::Fallback(data)
 }
 
-pub(crate) fn dialog(mut p: Value, answer: Answer) -> RequestRoute {
-    if take(&mut p, "desktopPanel") == true && p["channel"] == super::dialogs::CHANNEL {
-        answer(Ok(json!({"value":null})));
-        return RequestRoute::Handled;
-    }
-    RequestRoute::Fallback(p, answer)
-}
-
 fn take(data: &mut Value, field: &str) -> Value {
     data.as_object_mut()
         .and_then(|obj| obj.remove(field))
@@ -203,18 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn only_managed_panels_skip_dialogs_auth_and_link_offers_without_a_consumer() {
-        let original = json!({"wcId":8,"channel":super::super::dialogs::CHANNEL,"args":[]});
-        for desktop in [true, false] {
-            let mut p = original.clone();
-            p["desktopPanel"] = json!(desktop);
-            let expected = if desktop {
-                Ok(json!({"value":null}))
-            } else {
-                Err(original.clone())
-            };
-            assert_eq!(route(dialog, p), expected);
-        }
+    fn only_managed_panels_skip_auth_and_link_offers_without_a_consumer() {
         for panel in [Value::Null, json!("web"), json!("visual")] {
             let original = json!({"wcId":2,"url":"file:///some-file"});
             let mut p = original.clone();
