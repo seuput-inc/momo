@@ -388,6 +388,47 @@ pub(super) const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(60);
 /// How long `interrupt` waits for `agy acp` to reply `cancelled` after `session/cancel`.
 const AGY_ACP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How many times one bot turn is resumed after agy ended it on a host guard refusal.
+const BOT_REFUSAL_RECOVERIES: usize = 2;
+
+/// agy answers ACP `reject_once` like a person pressing "no": it cancels the other tool calls issued in the
+/// same step and ends the prompt with `stopReason: "cancelled"`, so the model never reads the refusal and the
+/// bot's reply stops without a word. A host guard refusal is not that stop. The same turn goes on with a
+/// prompt that tells the model what was refused and what did not run.
+fn bot_refusal_recovery_prompt(refused: &[String]) -> String {
+    let mut prompt = String::from(
+        "[Momo] Momo's bot coordinator guard refused the tool call(s) below. Antigravity then cancelled \
+         the other tool calls of that step, so they did not run. The person did not stop this reply.\n",
+    );
+    for line in refused {
+        prompt.push_str("- ");
+        prompt.push_str(line);
+        prompt.push('\n');
+    }
+    prompt.push_str(
+        "Do not retry a refused call. Issue again, one at a time, any cancelled call that is still \
+         needed (for example momo_session_open), hand project code work to a worker with momo_item and \
+         momo_session_open, and finish your answer to the person.",
+    );
+    prompt
+}
+
+/// How a refused call reads in [`bot_refusal_recovery_prompt`]: its tool, its command when it has one, and why.
+fn refused_call_line(call: &Map<String, Value>, reason: &str) -> String {
+    let title = non_empty_str(call, "title").unwrap_or("tool");
+    let input = call.get("rawInput");
+    let command = ["CommandLine", "command", "cmd"]
+        .iter()
+        .find_map(|k| input.and_then(|i| i.get(*k)).and_then(Value::as_str));
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    match command {
+        Some(command) => {
+            let command: String = command.chars().take(200).collect();
+            format!("{title} `{command}`: {reason}")
+        }
+        None => format!("{title}: {reason}"),
+    }
+}
 
 /// Whether `native_id` is the Momo-named id a tab's conversation has before agy reports its own
 /// ([`crate::agent::journal::PENDING_NATIVE_PREFIX`]): it names the tab's journal so the first message is on disk
@@ -2465,6 +2506,8 @@ struct AntigravitySessionRuntime {
     active_acp_session_id: Arc<StdMutex<Option<(u64, String)>>>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
+    /// Bot coordinator calls the host guard refused during the running turn ([`bot_refusal_recovery_prompt`]).
+    guard_refusals: StdMutex<Vec<String>>,
 }
 
 impl AntigravitySessionRuntime {
@@ -3100,6 +3143,10 @@ async fn ensure_acp_session(
                                     } = decision
                                     && let Some(call) = params["toolCall"].as_object()
                                 {
+                                    runtime_sup
+                                        .guard_refusals
+                                        .relock()
+                                        .push(refused_call_line(call, &reason));
                                     let mut events = Vec::new();
                                     let id = non_empty_str(call, "toolCallId").unwrap_or(&req_key);
                                     parser.acp_tool_update(
@@ -3786,6 +3833,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 active_acp_lease: Arc::new(StdMutex::new(None)),
                 active_acp_session_id: Arc::new(StdMutex::new(None)),
                 pending_handoff_history: StdMutex::new(handoff_history),
+                guard_refusals: StdMutex::new(Vec::new()),
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             session.set_resume_handle(journal_handle);
@@ -3938,78 +3986,106 @@ impl AgentAdapter for AntigravityCliAdapter {
                 };
 
                 *runtime_bg.active_turn_child.relock() = Some(child_gen);
+                runtime_bg.guard_refusals.relock().clear();
 
-                let prompt_frame = acp_session_prompt_frame(
-                    lease.next_id(),
-                    &acp_session_id,
-                    &effective_prompt,
-                    &input.attachments,
-                );
-                let (prompt_id, mut prompt_rx) = match lease.start_rpc_call(&prompt_frame) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        *runtime_bg.active_turn_child.relock() = None;
-                        let (err_code, err_msg) = err.into_turn_error();
-                        let _ = send_tagged(&tx, my_gen, &runtime_bg, failure(&err_code, err_msg))
-                            .await;
-                        let _ =
-                            send_tagged(&tx, my_gen, &runtime_bg, finish(TurnFinishReason::Error))
-                                .await;
-                        runtime_bg.active_cancel.finish(turn_gen);
-                        return;
-                    }
-                };
-
+                let mut prompt_text = effective_prompt;
+                let mut attachments = input.attachments.as_slice();
+                let mut recoveries = 0;
                 let mut closing: Vec<AgentEvent> = Vec::new();
-                tokio::select! {
-                    answer = &mut prompt_rx => {
-                        match answer {
-                            Ok(Ok(result)) => {
-                                // Drain any `session/update` notifications that arrived on stdout
-                                // before the `session/prompt` response so the delivery task emits
-                                // them before `TurnCompleted`.
-                                lease.flush_delivery().await;
-                                if let Some(usage_obj) = result.get("usage").and_then(Value::as_object) {
-                                    let usage = parse_antigravity_usage(usage_obj);
-                                    if !usage.is_empty() {
-                                        closing.push(AgentEvent::Usage { usage });
+                loop {
+                    let prompt_frame = acp_session_prompt_frame(
+                        lease.next_id(),
+                        &acp_session_id,
+                        &prompt_text,
+                        attachments,
+                    );
+                    let (prompt_id, mut prompt_rx) = match lease.start_rpc_call(&prompt_frame) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            *runtime_bg.active_turn_child.relock() = None;
+                            let (err_code, err_msg) = err.into_turn_error();
+                            let _ =
+                                send_tagged(&tx, my_gen, &runtime_bg, failure(&err_code, err_msg))
+                                    .await;
+                            let _ = send_tagged(
+                                &tx,
+                                my_gen,
+                                &runtime_bg,
+                                finish(TurnFinishReason::Error),
+                            )
+                            .await;
+                            runtime_bg.active_cancel.finish(turn_gen);
+                            return;
+                        }
+                    };
+
+                    tokio::select! {
+                        answer = &mut prompt_rx => {
+                            match answer {
+                                Ok(Ok(result)) => {
+                                    // Drain any `session/update` notifications that arrived on stdout
+                                    // before the `session/prompt` response so the delivery task emits
+                                    // them before `TurnCompleted`.
+                                    lease.flush_delivery().await;
+                                    if let Some(usage_obj) = result.get("usage").and_then(Value::as_object) {
+                                        let usage = parse_antigravity_usage(usage_obj);
+                                        if !usage.is_empty() {
+                                            closing.push(AgentEvent::Usage { usage });
+                                        }
                                     }
+                                    let stop_reason = result
+                                        .get("stopReason")
+                                        .or_else(|| result.get("stop_reason"))
+                                        .and_then(Value::as_str);
+                                    let reason = map_antigravity_finish_reason(stop_reason);
+                                    let refused =
+                                        std::mem::take(&mut *runtime_bg.guard_refusals.relock());
+                                    if reason == TurnFinishReason::Interrupted
+                                        && runtime_bg.spec.bot_coordinator
+                                        && !refused.is_empty()
+                                        && recoveries < BOT_REFUSAL_RECOVERIES
+                                        && cancel_rx.try_recv().is_err()
+                                    {
+                                        // The interrupted step's usage is superseded by the next request's reading.
+                                        closing.clear();
+                                        recoveries += 1;
+                                        prompt_text = bot_refusal_recovery_prompt(&refused);
+                                        attachments = &[];
+                                        continue;
+                                    }
+                                    closing.push(finish(reason));
                                 }
-                                let stop_reason = result
-                                    .get("stopReason")
-                                    .or_else(|| result.get("stop_reason"))
-                                    .and_then(Value::as_str);
-                                closing.push(finish(map_antigravity_finish_reason(stop_reason)));
-                            }
-                            Ok(Err(rpc_err)) => {
-                                let (err_code, err_msg) = rpc_err.into_turn_error();
-                                closing.push(failure(&err_code, err_msg));
-                                closing.push(finish(TurnFinishReason::Error));
-                            }
-                            Err(_) => {
-                                closing.push(failure(
-                                    "cli_exit_error",
-                                    "agy acp exited before finishing the turn".to_owned(),
-                                ));
-                                closing.push(finish(TurnFinishReason::Error));
+                                Ok(Err(rpc_err)) => {
+                                    let (err_code, err_msg) = rpc_err.into_turn_error();
+                                    closing.push(failure(&err_code, err_msg));
+                                    closing.push(finish(TurnFinishReason::Error));
+                                }
+                                Err(_) => {
+                                    closing.push(failure(
+                                        "cli_exit_error",
+                                        "agy acp exited before finishing the turn".to_owned(),
+                                    ));
+                                    closing.push(finish(TurnFinishReason::Error));
+                                }
                             }
                         }
-                    }
-                    _ = &mut cancel_rx => {
-                        runtime_bg.cancel_pending_permissions();
-                        let _ = lease.send_frame(&acp_session_cancel_frame(&acp_session_id));
-                        let confirmed =
-                            tokio::time::timeout(AGY_ACP_CANCEL_GRACE, &mut prompt_rx).await;
-                        lease.remove_rpc_waiter(prompt_id);
-                        // Fence detachment by `child_gen`: if the server did not confirm cancel
-                        // within grace, drain the server and detach this session's lease (shuts
-                        // down immediately if this was the sole lease; leaves sibling leases
-                        // running undisturbed) before releasing `turn_gate` (B9 + #8).
-                        if !matches!(confirmed, Ok(Ok(_))) {
-                            runtime_bg.detach_acp_force_if_gen(child_gen, true).await;
+                        _ = &mut cancel_rx => {
+                            runtime_bg.cancel_pending_permissions();
+                            let _ = lease.send_frame(&acp_session_cancel_frame(&acp_session_id));
+                            let confirmed =
+                                tokio::time::timeout(AGY_ACP_CANCEL_GRACE, &mut prompt_rx).await;
+                            lease.remove_rpc_waiter(prompt_id);
+                            // Fence detachment by `child_gen`: if the server did not confirm cancel
+                            // within grace, drain the server and detach this session's lease (shuts
+                            // down immediately if this was the sole lease; leaves sibling leases
+                            // running undisturbed) before releasing `turn_gate` (B9 + #8).
+                            if !matches!(confirmed, Ok(Ok(_))) {
+                                runtime_bg.detach_acp_force_if_gen(child_gen, true).await;
+                            }
+                            closing.push(finish(TurnFinishReason::Interrupted));
                         }
-                        closing.push(finish(TurnFinishReason::Interrupted));
                     }
+                    break;
                 }
 
                 *runtime_bg.active_turn_child.relock() = None;
@@ -6086,6 +6162,115 @@ done"#,
             assert_eq!(dest.join("edited.txt").exists(), allowed);
             adapter.stop(&mut session).await.unwrap();
         }
+    }
+
+    /// agy ends the prompt `cancelled` after `reject_once` and cancels the call issued beside it. The bot's
+    /// turn goes on: the model hears what was refused and answers in the same turn.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bot_acp_turn_goes_on_after_agy_cancels_it_on_a_guard_refusal() {
+        let workspace = tempfile::tempdir().unwrap();
+        let rpc_log = workspace.path().join("rpc.log");
+        let script = format!(
+            r#"PROMPTS=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}"
+      ;;
+    *'"method":"session/new"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-bot\",\"modes\":{{\"currentModeId\":\"default\"}}}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      PROMPTS=$((PROMPTS + 1))
+      if [ "$PROMPTS" = "1" ]; then
+        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call","toolCallId":"tc-open","title":"MCP Tool momo_session_open","kind":"other"}}}}}}'
+        echo '{{"jsonrpc":"2.0","id":501,"method":"session/request_permission","params":{{"sessionId":"conv-bot","toolCall":{{"toolCallId":"tc-sh","title":"run_command","kind":"execute","rawInput":{{"CommandLine":"npm install left-pad"}}}},"options":[{{"optionId":"allow-once","name":"Allow once","kind":"allow_once"}},{{"optionId":"reject-once","name":"Reject","kind":"reject_once"}}]}}}}'
+        IFS= read -r reply || exit 0
+        printf '%s\n' "$reply" >> "{rpc_log}"
+        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call_update","toolCallId":"tc-open","status":"failed","rawOutput":"cancelled"}}}}}}'
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"cancelled\"}}}}"
+      else
+        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"handed to a worker"}}}}}}}}'
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      fi
+      ;;
+    *'"id":'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}"
+      ;;
+  esac
+done"#,
+            rpc_log = rpc_log.display(),
+        );
+        let adapter =
+            AntigravityCliAdapter::with_binary(fake_agy(workspace.path(), "1.5.23", &script));
+        let mut spec = SessionSpec::new("bot-refusal", workspace.path());
+        spec.bot_coordinator = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("install left-pad"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            seen.iter().any(|event| matches!(event,
+                AgentEvent::ToolCallFinished { call_id, is_error: true, .. } if call_id == "tc-sh")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|event| matches!(event,
+                AgentEvent::TextDelta { text, .. } if text == "handed to a worker")),
+            "{seen:?}"
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+                .count(),
+            1,
+            "{seen:?}"
+        );
+        assert!(
+            matches!(
+                seen.last(),
+                Some(AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                })
+            ),
+            "{seen:?}"
+        );
+        let frames = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(frames.contains(r#""optionId":"reject-once""#), "{frames}");
+        let prompts: Vec<_> = frames
+            .lines()
+            .filter(|l| l.contains(r#""method":"session/prompt""#))
+            .collect();
+        assert_eq!(prompts.len(), 2, "{frames}");
+        assert!(prompts[1].contains("npm install left-pad"), "{frames}");
+        assert!(prompts[1].contains("momo_session_open"), "{frames}");
+        assert!(!frames.contains("session/cancel"), "{frames}");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[test]
+    fn a_recovery_prompt_names_the_refused_command_and_why() {
+        let line = refused_call_line(
+            json!({"title":"run_command","rawInput":{"CommandLine":"git fetch origin main:main"}})
+                .as_object()
+                .unwrap(),
+            "  봇 채팅은\n오케스트레이터 전용입니다. ",
+        );
+        assert_eq!(
+            line,
+            "run_command `git fetch origin main:main`: 봇 채팅은 오케스트레이터 전용입니다."
+        );
+        let prompt = bot_refusal_recovery_prompt(std::slice::from_ref(&line));
+        assert!(prompt.contains(&format!("- {line}\n")), "{prompt}");
+        assert!(prompt.contains("did not stop"), "{prompt}");
     }
 
     #[cfg(unix)]
