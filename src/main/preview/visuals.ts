@@ -66,20 +66,25 @@ type VisualizeStep =
 	| { choose: string; timeoutMs: number };
 
 /** What main saw where a step asked it to look, or what the Preview check found on the page an `open` showed. */
-type VisualSeen =
-	| { page: ReturnType<VisualPages["inspect"]> }
-	| { choice: VisualChoice }
-	| { check: PreviewCheckOutcome };
+type VisualSeen = { page: VisualPage | null } | { choice: VisualChoice } | { check: PreviewCheckOutcome };
 
 /** The user's `data-choice` pick, or why there is none. */
 export type VisualChoice = { value: string; text: string } | "none" | "timeout" | "closed" | "agent";
 
-/** What the preview reports about the page that shows a visual (main/preview/host.ts). */
+/** The page that shows a visual, as the preview reports it. */
+export interface VisualPage {
+	title: string;
+	url: string;
+	loading: boolean;
+	problems: PreviewProblem[];
+}
+
+/** What the preview reports about the page that shows a visual (the shell's tab table, `preview/tabs.ts`). */
 export interface VisualPages {
 	/** Close every preview tab showing it. */
 	close(visualId: string): void;
 	/** The first page showing it, or null when none is on screen. */
-	inspect(visualId: string): { title: string; url: string; loading: boolean; problems: PreviewProblem[] } | null;
+	inspect(visualId: string): Promise<VisualPage | null>;
 	/**
 	 * Wait for a real click on one of its page's `data-choice` elements: the choice, or why there is none
 	 * (`none` = no page shows it, `agent` = the agent's browser drives that page).
@@ -124,7 +129,7 @@ export async function runVisualizeTool(
 	const looked = async (seen: VisualSeen) => (await store.tool(tabId, cwd, args, seen)) as VisualizeText;
 	try {
 		const step = await store.tool(tabId, cwd, args);
-		if ("inspect" in step) return await looked({ page: pages.inspect(step.inspect) });
+		if ("inspect" in step) return await looked({ page: await pages.inspect(step.inspect) });
 		if ("choose" in step) return await looked({ choice: await pages.choose(step.choose, step.timeoutMs) });
 		if (step.reveal) context.reveal(step.reveal);
 		if (step.close) pages.close(step.close);

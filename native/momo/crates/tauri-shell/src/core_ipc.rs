@@ -936,6 +936,10 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         method if crate::preview::profiles::core_asks(method) => {
             (AskThread::Blocking, crate::preview::profiles::core_ask)
         }
+        // The logical tab table's answers wait on its actor and on pages (`preview/tabs`): never the UI thread.
+        method if crate::preview::tabs::core_asks(method) => {
+            (AskThread::Blocking, crate::preview::tabs::core_ask)
+        }
         // A viewer's poll may wait up to 20 s for its next frame (`preview/stream.rs`): never the UI thread.
         method if crate::preview::stream::core_asks(method) => {
             (AskThread::Blocking, crate::preview::stream::core_ask)

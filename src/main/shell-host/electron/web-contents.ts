@@ -121,6 +121,8 @@ export interface WebContentsOptions {
 	windowId?: number;
 	offscreen?: boolean;
 	userAgent?: string;
+	/** Events the shell already reports for this page (a Preview page the shell's tab table made and watches). */
+	watching?: readonly string[];
 }
 
 /** Where `loadFile` finds the renderer the shell serves as `app://momo/`. */
@@ -163,6 +165,7 @@ export class WebContents extends EventEmitter implements PageRecord {
 			userAgent: options.userAgent ?? "",
 		};
 		this.debugger = new Debugger(this);
+		for (const name of options.watching ?? []) this.#watching.add(name);
 		host.pages.set(id, this);
 		this.on("newListener", name => {
 			if (typeof name !== "string" || !WATCHED_EVENTS.has(name) || this.#watching.has(name)) return;
@@ -289,6 +292,16 @@ export class WebContents extends EventEmitter implements PageRecord {
 			if (error) load.reject(error);
 			else load.resolve();
 		}
+	}
+
+	/**
+	 * Lets go of a page main only borrowed (a Preview page whose agent relay ended): main stops hearing it, the page
+	 * stays the shell's.
+	 */
+	release(): void {
+		if (this.#destroyed) return;
+		this.removeAllListeners();
+		if (this.#host.pages.get(this.id) === this) this.#host.pages.delete(this.id);
 	}
 
 	#destroy(): void {

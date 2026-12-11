@@ -109,32 +109,88 @@ pub fn forget_cancel(id: u64) {
 }
 
 /// A request from Node, answered once. Dropping it unanswered answers `failed`, so Node never waits for nothing.
+/// A `local` call is the shell's own (`Call::local`): the same work, answered to a closure instead of the wire.
 pub struct Call {
     pub method: String,
     pub params: Value,
     pub bin: Option<Vec<u8>>,
     id: u64,
     answered: bool,
+    local: Option<LocalReply>,
+    kept: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
+/// Where a local call's answer goes: the result, with its binary tail when it has one.
+pub type LocalReply = Box<dyn FnOnce(Result<(Value, Option<Vec<u8>>), WireError>) + Send + Sync>;
+
+/// The bit every local call's id carries: Node's ids count up from 1 and never reach it, nor do the native router's
+/// (`native_sink::NATIVE_ID`, bit 63).
+const LOCAL_ID: u64 = 1 << 62;
+static NEXT_LOCAL_ID: AtomicU64 = AtomicU64::new(1);
+
 impl Call {
+    fn wire(method: String, params: Value, bin: Option<Vec<u8>>, id: u64) -> Self {
+        Self {
+            method,
+            params,
+            bin,
+            id,
+            answered: false,
+            local: None,
+            kept: None,
+        }
+    }
+
+    /// A call the shell makes of its own services (the Preview's tab table driving its pages): it goes where Node's
+    /// would and `reply` gets its answer, once; dropped unanswered, `failed`.
+    pub fn local(
+        method: impl Into<String>,
+        params: Value,
+        reply: impl FnOnce(Result<(Value, Option<Vec<u8>>), WireError>) + Send + Sync + 'static,
+    ) -> Self {
+        let id = LOCAL_ID | NEXT_LOCAL_ID.fetch_add(1, Ordering::Relaxed);
+        let mut call = Self::wire(method.into(), params, None, id);
+        call.local = Some(Box::new(reply));
+        call
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.local.is_some()
+    }
+
+    /// Keeps `value` alive as long as the call is unanswered: what a local call's waiter holds open (its cancel), since
+    /// no Node cancel ever reaches a local id.
+    pub fn keep(&mut self, value: impl std::any::Any + Send + Sync) {
+        self.kept = Some(Box::new(value));
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    pub fn ok(mut self, result: Value) {
+    fn answer(&mut self, result: Result<(Value, Option<Vec<u8>>), WireError>) {
         self.answered = true;
-        send_bytes(wire::answer_ok(self.id, result, None));
+        self.kept = None;
+        if let Some(reply) = self.local.take() {
+            reply(result);
+            return;
+        }
+        send_bytes(match result {
+            Ok((value, bin)) => wire::answer_ok(self.id, value, bin.as_deref()),
+            Err(error) => wire::answer_err(self.id, &error),
+        });
+    }
+
+    pub fn ok(mut self, result: Value) {
+        self.answer(Ok((result, None)));
     }
 
     pub fn ok_bin(mut self, result: Value, bin: &[u8]) {
-        self.answered = true;
-        send_bytes(wire::answer_ok(self.id, result, Some(bin)));
+        self.answer(Ok((result, Some(bin.to_vec()))));
     }
 
     pub fn err(mut self, code: &str, message: impl Into<String>) {
-        self.answered = true;
-        send_bytes(wire::answer_err(self.id, &WireError::new(code, message)));
+        self.answer(Err(WireError::new(code, message)));
     }
 
     pub fn unsupported(self) {
@@ -154,13 +210,11 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         if !self.answered {
-            send_bytes(wire::answer_err(
-                self.id,
-                &WireError::new(
-                    "failed",
-                    format!("{} was dropped without an answer", self.method),
-                ),
-            ));
+            let error = WireError::new(
+                "failed",
+                format!("{} was dropped without an answer", self.method),
+            );
+            self.answer(Err(error));
         }
     }
 }
@@ -256,13 +310,7 @@ fn read_loop<R: Read + std::io::BufRead>(mut reader: R, handlers: Handlers) {
                 params,
                 bin,
             })) => {
-                (handlers.request)(Call {
-                    method,
-                    params,
-                    bin,
-                    id,
-                    answered: false,
-                });
+                (handlers.request)(Call::wire(method, params, bin, id));
             }
             Ok(Some(Incoming::Answer { id, result, .. })) => {
                 let callback = host().and_then(|h| h.pending.lock().unwrap().remove(&id));
