@@ -19,6 +19,7 @@
 pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, port};
 use momo_base::relock::Relock;
 mod aimemory_os;
+mod bot_connectors;
 pub(crate) mod fs;
 mod preview;
 pub(crate) mod resources;
@@ -295,7 +296,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "bot-connectors:command",
-        handler: crate::routines::ipc::ipc_bot_connectors_command,
+        handler: bot_connectors::ipc_command,
     },
     Owned {
         channel: "bots:command",
@@ -1275,6 +1276,8 @@ fn start(call: &Call) -> Result<Reply, Fault> {
         crate::agent::ipc::configure_profile_dir(&dir);
         crate::accounts::configure_profile_dir(&dir);
         crate::agent::cli_manager::configure_profile_dir(&dir);
+        // The routines' and bots' accounts read their secrets from the vault under it (`routines::accounts`).
+        crate::routines::accounts::configure_user_data(&dir);
         // Local VMs a previous run left in flight are resolved now (cleanup, status), not at the page's first look.
         crate::vms::ipc::resume_at_start(&dir);
         guard.user_data = Some(dir);

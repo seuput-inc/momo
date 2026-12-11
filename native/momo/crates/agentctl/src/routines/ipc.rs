@@ -1,12 +1,21 @@
 //! Direct core IPC handlers for schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar
-//! projects (10 channels, H(c), routed `tauri-shell -> momo-core`). Only `schedules:log` for this computer is answered
-//! here; every other channel asks main over `routines.ipcPort`, because what it answers is main's: the picked file's
-//! native dialog, the items feeds main pushes per window and page, the bot actions that read main's tabs, the
-//! keystore-sealed mail, tracker and connector secrets (`secret-files.ts`), the Slack mirror token, and the paired
-//! hosts main is connected to (`docs/rust-node-removal.md` › B3-11).
+//! projects (10 channels, H(c), routed `tauri-shell -> momo-core`).
+//!
+//! Answered here: `schedules:log` for this computer, and the accounts read with a secret (#408, `accounts/`): mail
+//! accounts, trackers and bot connectors, whose secrets are in the core's vault. A bot connector's credential file is
+//! still picked in main's native dialog (`pickConnectorFile`), the one thing the core asks main for them.
+//!
+//! Still asked of main over `routines.ipcPort`, because what they answer is main's: the bots' package picker and the
+//! bot actions that read main's tabs (`botsCommand`), the items feeds main pushes per window and page (`botsItemsV2`,
+//! `botsItemsChange`), the paired hosts main is connected to (`schedulesCommand` / `schedulesLog` for a device,
+//! `sidebarProjectsCommand`), this computer's schedules service (`schedulesCommand`, main's `ScheduleService` lane),
+//! and the sidebar's project list (`docs/rust-node-removal.md` › B3-11, B3-27).
+
+use std::path::PathBuf;
 
 use serde_json::Value;
 
+use super::accounts;
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry};
@@ -56,20 +65,82 @@ pub fn ipc_bots_items_v2(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("botsItemsV2", ctx, args)
 }
 
-pub fn ipc_bot_connectors_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("botConnectorsCommand", ctx, args)
+/// The `<userData>` an accounts channel answers from; refused until the shell named it.
+fn accounts_dir(ctx: &IpcContext, what: &str) -> Result<PathBuf, Fault> {
+    ctx.user_data.clone().ok_or_else(|| {
+        Fault::new(
+            "routines_unavailable",
+            format!("{what} are not available yet"),
+        )
+    })
 }
 
+/// This computer's own window: neither a paired page nor an agent's caller.
+fn native_window(ctx: &IpcContext) -> bool {
+    let caller = &ctx.caller;
+    caller.window.is_some_and(|window| window > 0)
+        && caller.conn_id.is_none()
+        && caller.device_id.is_none()
+        && caller.native_window != Some(false)
+}
+
+/// `bot-connectors:command(request)`. `open` opens Google's sign-in page in the person's browser (the shell's, which
+/// only `momo-core` reaches: `ipc/bot_connectors.rs`).
+pub fn ipc_bot_connectors_command_with(
+    ctx: IpcContext,
+    args: Vec<Value>,
+    open: fn(String) -> accounts::bot_connectors::Opened,
+) -> Handled {
+    Box::pin(async move {
+        let user_data = accounts_dir(&ctx, "Bot connectors")?;
+        let native = native_window(&ctx);
+        let request = args.into_iter().next().unwrap_or(Value::Null);
+        let pick = move || -> accounts::bot_connectors::Picked {
+            Box::pin(async move {
+                let picked = PORT.ask("pickConnectorFile", ctx, Vec::new()).await?;
+                Ok(picked
+                    .as_str()
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned))
+            })
+        };
+        accounts::bot_connectors::command(&user_data, &request, native, pick, open)
+            .await
+            .map(Some)
+    })
+}
+
+/// `mail-accounts:command(request)` (Settings › Schedules › Email accounts: a password goes in and never comes back).
 pub fn ipc_mail_accounts_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("mailAccountsCommand", ctx, args)
+    Box::pin(async move {
+        let user_data = accounts_dir(&ctx, "Mail accounts")?;
+        let request = args.into_iter().next().unwrap_or(Value::Null);
+        accounts::mail::command(&user_data, &request)
+            .await
+            .map(Some)
+    })
 }
 
+/// `trackers:command(request)` (Agents › GitHub's Linear and Jira sources).
 pub fn ipc_trackers_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("trackersCommand", ctx, args)
+    Box::pin(async move {
+        let user_data = accounts_dir(&ctx, "Trackers")?;
+        let request = args.into_iter().next().unwrap_or(Value::Null);
+        accounts::trackers::command(&user_data, &request)
+            .await
+            .map(Some)
+    })
 }
 
+/// `trackers:accounts(request)`: connect or remove an account (a token goes in and never comes back out).
 pub fn ipc_trackers_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("trackersAccounts", ctx, args)
+    Box::pin(async move {
+        let user_data = accounts_dir(&ctx, "Trackers")?;
+        let request = args.into_iter().next().unwrap_or(Value::Null);
+        accounts::trackers::accounts(&user_data, &request)
+            .await
+            .map(Some)
+    })
 }
 
 pub fn ipc_sidebar_projects_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -179,35 +250,31 @@ mod tests {
         );
         assert_eq!(bots.await.unwrap().unwrap(), Some(json!({"bots": []})));
 
-        let mail = tokio::spawn(ipc_mail_accounts_command(
-            ctx(Some(2), None),
-            vec![json!({"action": "list"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "mailAccountsCommand");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"accounts":[]}"#),
-        );
-        assert_eq!(mail.await.unwrap().unwrap(), Some(json!({"accounts": []})));
-
-        let trackers = tokio::spawn(ipc_trackers_accounts(
-            ctx(Some(2), None),
-            vec![json!({"action": "list"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "trackersAccounts");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"accounts":[]}"#),
+        // Mail accounts and trackers are the core's own (#408): never asked of main, refused until `<userData>` is known.
+        let mail = ipc_mail_accounts_command(ctx(Some(2), None), vec![json!({"action": "list"})])
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(mail.code, "routines_unavailable");
+        let trackers = ipc_trackers_command(ctx(Some(2), None), vec![json!({"action": "state"})])
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(trackers.code, "routines_unavailable");
+        let dir = tempfile::tempdir().unwrap();
+        let mut local = ctx(Some(2), None);
+        local.user_data = Some(dir.path().to_owned());
+        assert_eq!(
+            ipc_mail_accounts_command(local.clone(), vec![json!({"action": "list"})])
+                .await
+                .unwrap(),
+            Some(json!({"accounts": []}))
         );
         assert_eq!(
-            trackers.await.unwrap().unwrap(),
-            Some(json!({"accounts": []}))
+            ipc_trackers_command(local.clone(), vec![json!({"action": "state"})])
+                .await
+                .unwrap(),
+            Some(json!({"accounts": [], "selected": {"linear": null, "jira": null}}))
         );
 
         let projects = tokio::spawn(ipc_sidebar_projects_command(

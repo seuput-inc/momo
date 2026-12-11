@@ -1,5 +1,5 @@
 /**
- * Settings › Schedules › Email accounts: the list main keeps (src/main/mail-accounts.ts), the add/edit dialog with its
+ * Settings › Schedules › Email accounts: the list the core keeps (routines/accounts/mail.rs), the add/edit dialog with its
  * write-only password, Test on a row, Remove behind a confirmation, and the one line a paired host's tab gets instead.
  */
 

@@ -710,9 +710,12 @@ struct WebhookParams {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     body: String,
-    /// A bot's Slack connector's signing secret, from main's keystore; never kept or told.
+    /// A bot's Slack connector's signing secret; never kept or told.
     #[serde(default)]
     secret: Option<String>,
+    /// The bot's Slack app (`slack-…`), whose signing secret the core's vault keeps (#408).
+    #[serde(default, rename = "slackApp")]
+    slack_app: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -957,7 +960,10 @@ pub fn register(registry: &mut Registry) {
             bearer: params.bearer,
             headers: params.headers,
             body,
-            secret: params.secret,
+            secret: params.secret.or_else(|| {
+                crate::routines::accounts::slack_tokens(params.slack_app.as_deref()?)?
+                    .signing_secret
+            }),
         };
         let (answer, waiting) =
             service.with(|engine| match engine.webhook(&params.id, &hook, now) {
