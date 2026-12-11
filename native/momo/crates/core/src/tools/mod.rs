@@ -7,8 +7,7 @@
 //!
 //! Each part is a file of its own, the unit that ports it: `setup.rs` (T2.2, `src/main/setup/service.ts`), `omp.rs`
 //! (T2.3, `omp-updater.ts` with the takeover, the compat source and the hold notice), `cli.rs` (T2.4,
-//! `cli-tools/`), `ext.rs` (T2.5, `ext-update/`). This file holds what they share; T2.1 built it with each part's
-//! default state and its calls queuing a step whose work is the unit's to write ([`unported`]).
+//! `cli-tools/`), `ext.rs` (T2.5, `ext-update/`). This file holds the state and queue they share.
 //!
 //! **Open** `opts` ([`Opts`]): `platform` (`SetupPlatform`), `arch`, `toolsDir`, `userData`, `appVersion`, `testedOmp`,
 //! `automatic` (setup installs on its own), `scheduled {omp, cli, ext}` (each updater checks on a timer),
@@ -173,8 +172,8 @@ pub struct Opts {
     pub test_installer: Option<String>,
     #[serde(default)]
     pub test_download: Option<TestDownload>,
-    #[serde(default)]
-    pub test_omp_compat: Option<String>,
+    #[serde(default, rename = "testOmpCompat")]
+    pub _test_omp_compat: Option<String>,
     #[serde(default)]
     pub manual: bool,
     #[serde(default)]
@@ -286,11 +285,6 @@ pub struct Tools {
     rearm: [Rc<Notify>; 3],
 }
 
-/// The step work a unit has not written yet: it does nothing and answers null.
-pub fn unported(_: Ctx) -> LocalFuture<Answer> {
-    Box::pin(async { Ok(Value::Null) })
-}
-
 impl Tools {
     /// An instance over `main`; `spawn` runs its tasks (the hub's `spawn`, a test's `spawn_local`), the queue's worker
     /// first. Its steps are bound by `bound_ms`.
@@ -364,7 +358,7 @@ impl Tools {
     /// Tells main a part changed: `part` is `setup`, `omp`, `cli` or `ext`.
     pub fn changed(&self, part: &str) {
         let state = match part {
-            "setup" => setup::state(self),
+            "setup" => setup::push_state(self),
             "omp" => omp::state(self),
             "cli" => cli::state(self),
             _ => ext::state(self),
@@ -614,10 +608,12 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     );
     INSTANCES.with(|instances| instances.borrow_mut().insert(id, tools));
     ACTIVE.with(|active| active.set(Some(id)));
+    crate::stock::observe_install(crate::stock::Installation::Unknown);
     Ok(())
 }
 
 fn close(id: u64) {
+    let was_active = ACTIVE.with(Cell::get) == Some(id);
     let tools = INSTANCES.with(|instances| {
         let mut instances = instances.borrow_mut();
         let removed = instances.remove(&id);
@@ -627,6 +623,13 @@ fn close(id: u64) {
         }
         removed
     });
+    if was_active {
+        crate::stock::observe_install(
+            active_instance()
+                .as_deref()
+                .map_or(crate::stock::Installation::Unknown, setup::installation),
+        );
+    }
     if let Some(tools) = tools {
         tools.close();
     }

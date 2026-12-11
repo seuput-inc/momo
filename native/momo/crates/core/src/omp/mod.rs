@@ -717,31 +717,14 @@ mod tests {
         assert_eq!((kept, stopped), (vec![entry(1)], vec![10, 20]));
     }
 
-    fn hex(bytes: usize) -> String {
-        let mut random = vec![0; bytes];
-        crate::sys::random(&mut random).unwrap();
-        random.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
-    /// A folder of the test's own, removed with it.
-    struct Temp(PathBuf);
-
-    impl Temp {
-        fn new() -> Temp {
-            let dir = std::env::temp_dir().join(format!("momo-omp-{}", hex(6)));
-            std::fs::create_dir_all(&dir).unwrap();
-            Temp(dir)
-        }
-
-        fn file(&self) -> String {
-            self.0.join("omp-pids.json").to_string_lossy().into_owned()
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    fn temp_ledger() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir
+            .path()
+            .join("omp-pids.json")
+            .to_string_lossy()
+            .into_owned();
+        (dir, file)
     }
 
     /// Processes a test started; whatever of them still runs is ended when the test ends, failed or not.
@@ -820,8 +803,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_spawn_is_recorded_once_and_its_exit_takes_it_out() {
-        let temp = Temp::new();
-        let file = temp.file();
+        let (_temp, file) = temp_ledger();
         let mut started = Started::default();
         let pid = started.spawn(long());
 
@@ -853,8 +835,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_names_no_omp_is_left_as_it_is_by_a_reap() {
-        let temp = Temp::new();
-        let file = temp.file();
+        let (_temp, file) = temp_ledger();
         std::fs::write(&file, "not json").unwrap();
 
         let reaped = reap(reaping(&file, "/bridge", 100), Scope::detached())
@@ -892,8 +873,7 @@ mod tests {
     async fn a_launch_ends_the_leftover_with_its_tree_and_no_other_process() {
         use std::os::windows::process::CommandExt;
 
-        let temp = Temp::new();
-        let file = temp.file();
+        let (_temp, file) = temp_ledger();
         let mut started = Started::default();
         let mut shim = Command::new("cmd");
         shim.raw_arg("/d /c ping -n 120 127.0.0.1 >nul");
@@ -964,9 +944,12 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_launch_ends_the_omp_a_dead_shim_left_and_no_other_orphan() {
-        let temp = Temp::new();
-        let file = temp.file();
-        let bridge = temp.0.join("gui-bridge").to_string_lossy().into_owned();
+        let (temp, file) = temp_ledger();
+        let bridge = temp
+            .path()
+            .join("gui-bridge")
+            .to_string_lossy()
+            .into_owned();
         let mut started = Started::default();
         let ours = started.spawn(shim(&format!("{bridge}\\index.ts")));
         let other = started.spawn(shim("C:\\elsewhere\\gui-bridge\\index.ts"));
@@ -1052,9 +1035,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_launch_ends_the_leftovers_and_no_other_process() {
-        let temp = Temp::new();
-        let file = temp.file();
-        let bridge = temp.0.join("gui-bridge").to_string_lossy().into_owned();
+        let (temp, file) = temp_ledger();
+        let bridge = temp
+            .path()
+            .join("gui-bridge")
+            .to_string_lossy()
+            .into_owned();
         let index = format!("{bridge}/index.ts");
         let mut started = Started::default();
         let polite = looping(&mut started, &index, false);

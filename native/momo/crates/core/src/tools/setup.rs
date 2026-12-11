@@ -235,6 +235,7 @@ pub enum Presence {
 }
 
 impl Presence {
+    #[cfg(test)]
     pub fn present(version: &str) -> Presence {
         Presence::Present {
             version: Some(version.to_owned()),
@@ -245,7 +246,7 @@ impl Presence {
         }
     }
 
-    fn is_present(&self) -> bool {
+    pub(super) fn is_present(&self) -> bool {
         matches!(self, Presence::Present { .. })
     }
 
@@ -441,6 +442,26 @@ pub fn state(tools: &Tools) -> Value {
     Value::Object(obj)
 }
 
+pub(super) fn installation(tools: &Tools) -> crate::stock::Installation {
+    use crate::stock::Installation;
+    match presence(tools, "omp") {
+        Some(Presence::Present { path, .. }) => Installation::Present(path),
+        None => Installation::Unknown,
+        _ => Installation::Missing,
+    }
+}
+
+/// The setup push, unlike a snapshot read, advances the desktop stock gate exactly once.
+pub(super) fn push_state(tools: &Tools) -> Value {
+    let mut state = state(tools);
+    if super::active_instance().is_some_and(|active| std::ptr::eq(active.as_ref(), tools))
+        && let Some(refused) = crate::stock::observe_install(installation(tools))
+    {
+        state["ompUsableNow"] = json!({ "refused": refused });
+    }
+    state
+}
+
 /// JSON as `JSON.stringify(value, null, "\t")` writes it.
 pub(crate) fn tabbed(value: &Value) -> String {
     let mut out = Vec::new();
@@ -460,8 +481,15 @@ fn phase(tools: &Tools, id: &str) -> &'static str {
     with_item(tools, id, |item| item.phase)
 }
 
-fn presence(tools: &Tools, id: &str) -> Option<Presence> {
-    with_item(tools, id, |item| item.presence.clone())
+pub(super) fn presence(tools: &Tools, id: &str) -> Option<Presence> {
+    tools
+        .setup
+        .borrow()
+        .items
+        .iter()
+        .find(|item| item.id == id)?
+        .presence
+        .clone()
 }
 
 fn emit(tools: &Tools) {
@@ -931,6 +959,7 @@ async fn detect(tools: &Rc<Tools>) {
             *git_aslr_undoable = Some(true);
         }
     }
+    let omp_changed = presence(tools, "omp").as_ref() != Some(&detection.presence("omp"));
     let mut found = Vec::new();
     {
         let mut part = tools.setup.borrow_mut();
@@ -967,6 +996,9 @@ async fn detect(tools: &Rc<Tools>) {
         }
     }
     emit(tools);
+    if omp_changed {
+        tools.changed("omp");
+    }
 }
 
 fn required_items(tools: &Tools) -> Vec<&'static str> {
@@ -1839,6 +1871,7 @@ pub enum OmpUpdateOutcome {
     Skipped,
 }
 
+#[cfg(test)]
 impl OmpUpdateOutcome {
     /// The TypeScript's `OmpUpdateOutcome` (`{kind, version}`, `{kind, failure}`, `{kind}`).
     pub fn to_json(&self) -> Value {
@@ -1894,6 +1927,7 @@ pub enum ToolUpdateOutcome {
     Skipped,
 }
 
+#[cfg(test)]
 impl ToolUpdateOutcome {
     /// The TypeScript's `ToolUpdateOutcome` (`{kind, detail?}`).
     pub fn to_json(&self) -> Value {
@@ -1910,11 +1944,6 @@ impl ToolUpdateOutcome {
 /// The installed omp's version, as the omp part reads it (`installed`).
 pub fn installed_omp(tools: &Tools) -> Option<String> {
     presence(tools, "omp").and_then(|presence| presence.version().map(str::to_owned))
-}
-
-/// Whether omp is found and new enough (BridgeHealth's repair asks before an omp update).
-pub fn omp_present(tools: &Tools) -> bool {
-    omp_present_now(tools)
 }
 
 /// One vendor CLI's update inline in the caller's step (`runToolUpdate`).
@@ -2251,6 +2280,7 @@ pub async fn update_omp(
 
 /// `newestOmpIn`: the newest omp release of `major` in the registry the update installs from; none when nothing here
 /// can install a named version or the registry has none.
+#[cfg(test)]
 pub async fn newest_omp_in(tools: &Rc<Tools>, major: u64) -> Result<Option<String>, String> {
     let detection = tools.setup.borrow().detection.clone();
     let (Some(omp), Some(bun)) = (

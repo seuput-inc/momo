@@ -10,10 +10,15 @@ pub use momo_base::hub::*;
 mod bridge_health;
 mod desktop_slot;
 pub(crate) mod listen;
+mod notification_batch;
 mod preview_memory;
 mod probe;
+mod session_list;
+mod session_rows;
+mod session_summaries;
 #[cfg(test)]
 mod tests;
+mod worktree_removals;
 
 pub use listen::listen_from_env;
 
@@ -21,13 +26,21 @@ pub use listen::listen_from_env;
 pub fn kinds() -> &'static [Kind] {
     &[
         probe::KIND,
+        crate::agentctl::bot_folder::KIND,
+        crate::agentctl::target_answer::KIND,
+        crate::control::LAUNCH,
         momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
+        momo_base::disk::SCRATCH_OWNERS,
         momo_base::launch::KIND,
         momo_base::snowflake::KIND,
         bridge_health::KIND,
         desktop_slot::KIND,
+        notification_batch::KIND,
         preview_memory::KIND,
+        session_list::KIND,
+        session_summaries::KIND,
+        worktree_removals::KIND,
         crate::browsing::layout::KIND,
         crate::browsing::relay::KIND,
         crate::visuals::KIND,
@@ -41,7 +54,9 @@ pub fn kinds() -> &'static [Kind] {
         crate::tools::KIND,
         crate::sessions::deleted::KIND,
         crate::sessions::kinds::KIND,
+        crate::web::store::BLOCKS_KIND,
         crate::remote::quota::KIND,
+        crate::remote::host_runs::KIND,
         crate::usage::distribution::KIND,
     ]
 }

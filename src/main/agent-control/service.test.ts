@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutopilotStartOptions, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import {
@@ -30,6 +30,7 @@ import type {
 } from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
 import type { RpcTurnEdits } from "../../shared/turn-edits";
+import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
 import type { FileEdits } from "../web/file-edit-reports";
@@ -43,14 +44,13 @@ import {
 	type ControlAsk,
 	type ControlDevice,
 	type ControlTab,
-	type HostTab,
+	type ListedSession,
 	type OpenedChild,
 	type SchedulesHost,
 	type SentAnswer,
 	SessionFolderMissing,
 	type SpawnRequest,
 	type StoredSession,
-	type Tombstones,
 	type Tuning,
 } from "./service";
 
@@ -143,15 +143,18 @@ class FakeHost implements AgentControlHost {
 	}
 
 	enabled = () => true;
-	approveEnabled = () => this.approve;
-	manageEnabled = () => this.manage || this.full;
-	fullEnabled = () => this.full;
+	preferences = () => ({
+		enabled: this.enabled(),
+		fullEnabled: this.full,
+		manageEnabled: this.manage || this.full,
+		approveEnabled: this.approve,
+	});
 	/** What every row shows of the sessions this computer runs (`SessionSummaries`), by session file. */
 	localRows: SessionSummary[] = [];
 	summaries = (device?: string) => (device ? [] : this.localRows);
 	/** Every open tab once, with its window: the service's own fields, none of what the fake omp answers with. */
-	tabs = (): HostTab[] =>
-		[...this.tabsById.values()].map(tab => {
+	tabs = () => ({
+		hosted: [...this.tabsById.values()].map(tab => {
 			const {
 				here,
 				entry,
@@ -169,15 +172,19 @@ class FakeHost implements AgentControlHost {
 			} = tab;
 			const turn = own.lastRun ? own.lastRun.id : 0;
 			return {
-				...own,
-				...(entry !== undefined && turn !== undefined
-					? { closeTurn: { pool: 1, entry, turn, host: hostTurn } }
-					: {}),
+				tab: {
+					...own,
+					...(entry !== undefined && turn !== undefined
+						? { closeTurn: { pool: 1, entry, turn, host: hostTurn } }
+						: {}),
+				},
 				window: here ? "main" : "other",
-				...(this.parents.has(own.tabId) ? { opener: this.parents.get(own.tabId) } : {}),
+				opener: this.parents.get(own.tabId),
+				peers: this.checkoutPeers(own.tabId),
+				stopping: this.stopping.has(own.tabId),
 			};
-		});
-	isStopping = (callerTabId: string) => this.stopping.has(callerTabId);
+		}),
+	});
 	beforeFirstPrompt = async (child: OpenedChild) => {
 		this.first.push(child);
 		if (this.beforeFirstPromptError) throw this.beforeFirstPromptError;
@@ -305,16 +312,6 @@ class FakeHost implements AgentControlHost {
 	};
 	closed: ClosedChild[] = [];
 	closedChildren = () => this.closed;
-	/** Tombstones (`deleted-sessions.ts`): when a session file (a path), or a saved id, was deleted outside the control tools. */
-	tombstoneAt = new Map<string, number>();
-	tombstones = (): Tombstones => {
-		const tombstones: Tombstones = { byPath: [], byId: {} };
-		// The store keeps this computer's file as node's `path.resolve` spells it (`deleted-sessions.ts`).
-		for (const [key, at] of this.tombstoneAt)
-			if (key.startsWith("/")) tombstones.byPath.push({ path: resolve(key), at });
-			else tombstones.byId[key] = at;
-		return tombstones;
-	};
 	/** What opening a saved session fails with (the folder it worked in is gone). */
 	reopenError: Error | null = null;
 	/** Transcript cursors the session has outgrown (it wrote more since that page). */
@@ -434,9 +431,9 @@ class FakeHost implements AgentControlHost {
 	storedQueries: { device: string | undefined; query: string | undefined }[] = [];
 	stored = async (device: string | undefined, query?: string) => {
 		this.storedQueries.push({ device, query });
-		return this.storedRows.filter(
-			row => row.device === device && (!query || `${row.title} ${row.snippet ?? ""}`.includes(query)),
-		);
+		return this.storedRows
+			.filter(row => row.device === device && (!query || `${row.title} ${row.snippet ?? ""}`.includes(query)))
+			.map(listed);
 	};
 	storedTranscripts = new Map<string, AgentMessage[]>();
 	storedMessages = async (row: StoredSession) => this.storedTranscripts.get(row.path) ?? [];
@@ -4201,6 +4198,18 @@ describe("autoClose: opened sessions whose work landed", () => {
 
 const desktop: ControlDevice = { id: "dev-win-1", name: "DESKTOP-91ID999", state: "online" };
 
+/** A row as main's index lists it (`ListedSession`): the core says where it is open, from the summaries. */
+function listed({ messages, elsewhere, deviceName: _named, ...row }: StoredSession): ListedSession {
+	return {
+		...row,
+		status: row.status as ListedSession["status"],
+		created: row.modified,
+		size: 0,
+		messageCount: messages,
+		...(elsewhere ? { heldOnHost: true as const } : {}),
+	};
+}
+
 function storedRow(row: Partial<StoredSession>): StoredSession {
 	return {
 		id: "11111111-aaaa",
@@ -6627,8 +6636,11 @@ describe("an id keeps naming its session after its tab is gone, and says when th
 			cwd: "/repo",
 			formerIds: [],
 		});
-		host.tombstoneAt.set("/s/2026-11-04T10-00-00-000Z_01abc-kid.jsonl", Date.UTC(2026, 10, 9, 4, 12));
-		host.tombstoneAt.set("01abc-other", Date.UTC(2026, 10, 9, 4, 12));
+		// The core's own record (`sessions::deleted`): the service reads it with main's next snapshot.
+		initDeletedSessions(null);
+		deletedSessions().add("/s/2026-11-04T10-00-00-000Z_01abc-kid.jsonl", undefined, Date.UTC(2026, 10, 9, 4, 12));
+		deletedSessions().add("/s/2026-11-03T10-00-00-000Z_01abc-other.jsonl", undefined, Date.UTC(2026, 10, 9, 4, 12));
+		host.emit();
 		for (const session of ["kid00002", "01abc-kid", "01abc-other"]) {
 			const gone = await service.run("boss0001", T.read, { session });
 			expect(gone.isError, session).toBe(true);
@@ -6636,6 +6648,7 @@ describe("an id keeps naming its session after its tab is gone, and says when th
 		}
 		// An id nothing ever named is still unknown.
 		expect((await service.run("boss0001", T.read, { session: "nope9999" })).text).toContain('No session "nope9999"');
+		initDeletedSessions(null);
 	});
 
 	it("never shows a hidden session's title or transcript through the id its tab had", async () => {
@@ -6795,8 +6808,6 @@ describe("an app action on another computer", () => {
 			invoke: async () => undefined,
 			fire: () => {},
 			send: () => {},
-			manageEnabled: () => true,
-			fullEnabled: () => true,
 			note: async () => {},
 			localize: en => en,
 			sidebarView: () => ({ pinnedProjects: [], pinnedSessions: [], projectOrder: [], aliases: {} }) as never,

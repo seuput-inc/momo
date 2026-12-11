@@ -1,108 +1,93 @@
 /**
  * Agent browsing for a paired device's Preview page (`host.previewRelay.*`, app-protocol.ts). The tab's omp runs on this
  * computer, so stock's browser relay (`browser_relay_start`) listens on THIS computer's loopback, out of the device's
- * reach. The device's page is the one the agent drives, so the relay's extension socket is carried over the link: this
- * file remembers what each tab's bridge answered and dials exactly that, never an address a device names. The socket
- * itself is the core's (`remotebytes/relay.rs`); which tab holds which socket, and for which link connection, stays
- * here, because `RemoteHostServices` reads it in the same tick (`has`, `dropConnection`).
+ * reach. The device's page is the one the agent drives, so the relay's extension socket is carried over the link.
+ *
+ * The core holds it all (`remotebytes/relay.rs`, native-rust ledger R-H fourth unit): which tab's relay is where, the
+ * socket, and which device link its frames go to; the relay's frames go from the core straight onto that link, and a
+ * frame past the link's cap ends the tunnel there. This is its client for one host: it hands over what each tab's
+ * bridge answered (vetted here, `relayExtensionUrl`, never an address a device names) and the device's requests by
+ * the tab's key, and hears which tabs' tunnels a link's end dropped, so their relays stop.
  */
-import { codedError } from "../../shared/ipc-error-codes";
+import { codedError, type IpcErrorCode } from "../../shared/ipc-error-codes";
+import { CoreError, core } from "../core/process";
 import { relayExtensionUrl } from "../preview/agent-relay";
-import { CoreRelaySocket } from "../preview/relay-socket";
-import type { PreviewRelayEvent } from "./app-protocol";
 
-interface Tunnel {
-	/** The relay's extension endpoint (`ws://127.0.0.1:<port>/ext?token=…`), as the tab's own bridge answered it. */
-	target: string;
-	/** The core's socket to it, while one is open or opening. */
-	socket?: CoreRelaySocket;
-	/** The link connection the open socket's frames go to. */
-	owner?: object;
+/** Each host's number in the core's table (a test runs several hosts in one process). */
+let nextScope = 0;
+const dropListeners = new Map<number, (key: string) => void>();
+let routed = false;
+
+function route(): void {
+	if (routed) return;
+	routed = true;
+	core().on("remotebytes.tunnelDropped", data => {
+		const { scope, key } = data as { scope: number; key: string };
+		dropListeners.get(scope)?.(key);
+	});
 }
 
-/** Sends an event to the connection that opened the tunnel; false when it did not go out (a frame over the cap). */
-export type RelayPush = (event: PreviewRelayEvent) => boolean;
+/** The core's refusal as the device reads it (`[relay_unavailable] …`). */
+function refusal(error: unknown): Error {
+	if (error instanceof CoreError && error.code === "relay_unavailable")
+		return codedError(error.code as IpcErrorCode, error.message);
+	return error instanceof Error ? error : new Error(String(error));
+}
 
 export class PreviewRelayTunnels {
-	readonly #tunnels = new Map<string, Tunnel>();
+	readonly #scope = ++nextScope;
 
-	has(key: string): boolean {
-		return this.#tunnels.has(key);
+	/** `dropped` runs for each tab whose open tunnel ended with its link (closed by the core, its relay still to stop). */
+	constructor(dropped: (key: string) => void) {
+		route();
+		dropListeners.set(this.#scope, dropped);
 	}
 
 	/** `browser_relay_start` answered `data` on the tab `key`: what its bridge returned is what a later open dials. */
 	remember(key: string, data: unknown): void {
-		this.close(key);
 		const reply = data && typeof data === "object" ? data : {};
 		const url = "extensionUrl" in reply ? reply.extensionUrl : "url" in reply ? reply.url : undefined;
 		const target =
 			typeof url === "string" && "token" in reply && typeof reply.token === "string"
 				? relayExtensionUrl(url, reply.token)
 				: null;
-		if (target) this.#tunnels.set(key, { target });
-		else this.#tunnels.delete(key);
+		core().push("remotebytes.tunnelRemember", { scope: this.#scope, key, target });
 	}
 
-	/** The tab's relay stopped, or the tab went: close its socket and forget the endpoint. */
-	forget(key: string): void {
-		this.close(key);
-		this.#tunnels.delete(key);
+	/** The tab's relay stopped, or the tab went: close its socket and forget the endpoint; true when one was remembered. */
+	async forget(key: string): Promise<boolean> {
+		const answer = await core()
+			.call<{ had: boolean }>("remotebytes.tunnelForget", { scope: this.#scope, key })
+			.catch(() => null);
+		return answer?.result.had === true;
 	}
 
-	/** Dial the remembered relay for the tab `key`; resolves once its socket is open. */
-	async open(key: string, rtab: string, owner: object, push: RelayPush): Promise<void> {
-		const tunnel = this.#tunnels.get(key);
-		if (!tunnel) throw codedError("relay_unavailable", "This tab has no browser relay running");
-		this.close(key);
-		const socket = new CoreRelaySocket(tunnel.target);
-		tunnel.socket = socket;
-		tunnel.owner = owner;
-		// A frame the link cannot carry would leave the agent waiting for its answer: end the tunnel instead.
-		socket.onMessage(data => {
-			if (tunnel.socket === socket && !push({ kind: "message", rtab, data })) this.close(key, push, rtab);
-		});
-		socket.onClose(() => {
-			if (tunnel.socket !== socket) return;
-			tunnel.socket = tunnel.owner = undefined;
-			push({ kind: "close", rtab });
-		});
-		try {
-			await socket.ready;
-		} catch {
-			if (tunnel.socket === socket) tunnel.socket = tunnel.owner = undefined;
-			throw codedError("relay_unavailable", "The browser relay did not answer");
-		}
+	/** Dial the remembered relay for the tab `key`; its frames go to the device's `link`. Resolves once its socket is open. */
+	async open(key: string, rtab: string, link: number | undefined, signal?: AbortSignal): Promise<void> {
+		if (link === undefined) throw codedError("relay_unavailable", "The browser relay did not answer");
+		await core()
+			.call("remotebytes.tunnelOpen", { scope: this.#scope, key, link, rtab }, { signal })
+			.catch((error: unknown) => {
+				throw refusal(error);
+			});
 	}
 
-	/** One text frame from the device's extension to the relay. */
-	send(key: string, data: string): void {
-		const socket = this.#tunnels.get(key)?.socket;
-		if (!socket?.isOpen) throw codedError("relay_unavailable", "The browser relay is not open");
-		socket.send(data);
+	/** One text frame from the device's extension to the relay, in the order the device sent them. */
+	async send(key: string, data: string): Promise<void> {
+		await core()
+			.call("remotebytes.tunnelSend", { scope: this.#scope, key, data })
+			.catch((error: unknown) => {
+				throw refusal(error);
+			});
 	}
 
-	/** Close the open socket (the endpoint stays remembered while the tab's relay runs); `push` tells the device. */
-	close(key: string, push?: RelayPush, rtab?: string): void {
-		const tunnel = this.#tunnels.get(key);
-		const socket = tunnel?.socket;
-		if (!tunnel || !socket) return;
-		tunnel.socket = tunnel.owner = undefined;
-		socket.close();
-		if (push && rtab) push({ kind: "close", rtab });
+	/** The device closed its end (the endpoint stays remembered while the tab's relay runs). */
+	close(key: string): void {
+		core().push("remotebytes.tunnelClose", { scope: this.#scope, key });
 	}
 
-	/** A link connection ended: the keys of the tunnels it held open (closed here, their relays still to stop). */
-	dropConnection(owner: object): string[] {
-		const dropped: string[] = [];
-		for (const [key, tunnel] of this.#tunnels) {
-			if (tunnel.owner !== owner || !tunnel.socket) continue;
-			this.close(key);
-			dropped.push(key);
-		}
-		return dropped;
-	}
-
+	/** Every tunnel of this host ends and is forgotten (the host keeps serving: a later remember starts again). */
 	dispose(): void {
-		for (const key of [...this.#tunnels.keys()]) this.forget(key);
+		core().push("remotebytes.tunnelDispose", { scope: this.#scope });
 	}
 }

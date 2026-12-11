@@ -17,7 +17,6 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
@@ -33,10 +32,10 @@ use super::devices::{
     AuthResult, Blocks, DEFAULT_GRANTS, Device, Devices, NewDevice, PUSH_CATEGORIES, PushSettings,
     PushSubscription, Verdict,
 };
-use super::hex;
 use super::limits::{Pairing, PairingGuard, SlidingWindow, UnpairedThrottle};
 use super::refusal::{Refusal, RefusalKind, refusal_page};
 use super::ws;
+use crate::utf16_len;
 
 pub const SERVER_HOST: &str = "127.0.0.1";
 const JSON_BODY_MAX_BYTES: usize = 32 * 1024;
@@ -299,15 +298,11 @@ fn source_address(headers: &HeaderMap, remote: IpAddr) -> String {
 }
 
 fn ua_hash(headers: &HeaderMap) -> String {
-    hex(&Sha256::digest(
+    crate::sha256_hex(
         auth::single(headers, "user-agent")
             .unwrap_or_default()
             .as_bytes(),
-    ))
-}
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+    )
 }
 
 fn is_json_content_type(headers: &HeaderMap) -> bool {

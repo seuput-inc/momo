@@ -128,6 +128,7 @@ export interface MachineServices {
 	bridgeHealth(): Promise<BridgeHealthReport>;
 	/** That machine's provider CLIs (the core's `agent/cli_manager`). */
 	cliTools(): Promise<CliToolsState>;
+	setToolsAutoUpdate(enabled: boolean): Promise<void>;
 	/** Install, check or update them there; answers at once, the work goes on in the background. */
 	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
 }
@@ -142,7 +143,7 @@ export interface StatsUnavailable {
 	stopped: boolean;
 }
 
-function statsUnavailable(stopped: boolean, text: StatsText): StatsUnavailable {
+export function statsUnavailable(stopped: boolean, text: StatsText): StatsUnavailable {
 	return {
 		error: text(stopped ? "stats.notRunning" : "stats.notReady"),
 		unavailable: !stopped,
@@ -177,7 +178,11 @@ export interface LocalMachineDeps {
 	statsText: StatsText;
 	/** The system omp `omp bench` and the model setup research run. */
 	benchmarkOmp: () => Promise<OmpResolution>;
-	benchmarkEnv: () => Promise<NodeJS.ProcessEnv>;
+	/** The whole environment of `omp bench` (the core's `tools.ompRunEnv` over main's own variables and the proxy's). */
+	benchmarkEnv: (bin: string) => Promise<Record<string, string>>;
+	/** The model setup research run's own variables (main's since the core started, the proxy's): the core lays the
+	 * whole environment out (`models.setupRun`). */
+	modelSetupEnv: () => Promise<Record<string, string>>;
 	accountRotation: AccountRotationDeps;
 	creditSpend: {
 		/** The stored pref `CREDIT_SPEND_PREF`, unparsed. */
@@ -209,6 +214,7 @@ export interface LocalMachineDeps {
 	/** This computer's provider CLIs (the core's `cliTools.state` and `cliTools.install|check|update`). */
 	cliTools: {
 		state(): Promise<CliToolsState>;
+		setAutoUpdate(enabled: boolean): Promise<void>;
 		run(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
 	};
 }
@@ -294,7 +300,7 @@ export class LocalMachine implements MachineServices {
 		try {
 			const resolution = await this.#deps.benchmarkOmp();
 			const launch = resolution.ok
-				? { bin: resolution.runtime.bin, env: await this.#deps.benchmarkEnv() }
+				? { bin: resolution.runtime.bin, env: await this.#deps.benchmarkEnv(resolution.runtime.bin) }
 				: resolution;
 			// A disconnect can withdraw this reservation while either launch prerequisite is pending.
 			if (this.#benchmarks.get(caller) !== runner)
@@ -320,7 +326,7 @@ export class LocalMachine implements MachineServices {
 		const runner = this.#modelSetups.get(caller) ?? new ModelSetupRunner();
 		this.#modelSetups.set(caller, runner);
 		try {
-			return await runner.run(resolution.runtime.bin, request, await this.#deps.benchmarkEnv());
+			return await runner.run(resolution.runtime.bin, request, await this.#deps.modelSetupEnv());
 		} finally {
 			if (!runner.running && this.#modelSetups.get(caller) === runner) this.#modelSetups.delete(caller);
 		}
@@ -470,6 +476,10 @@ export class LocalMachine implements MachineServices {
 
 	cliTools(): Promise<CliToolsState> {
 		return this.#deps.cliTools.state();
+	}
+
+	setToolsAutoUpdate(enabled: boolean): Promise<void> {
+		return this.#deps.cliTools.setAutoUpdate(enabled);
 	}
 
 	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
@@ -642,6 +652,10 @@ export class RemoteMachine implements MachineServices {
 
 	async cliTools(): Promise<CliToolsState> {
 		return CliToolsStateSchema.parse(await this.#request<unknown>("host.cliTools.get", {}));
+	}
+
+	async setToolsAutoUpdate(enabled: boolean): Promise<void> {
+		await this.#request("host.cliTools.setAutoUpdate", { enabled });
 	}
 
 	async runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {

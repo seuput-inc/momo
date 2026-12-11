@@ -8,15 +8,46 @@ use super::split::{SplitNode, as_split_layout, map_split_leaves, read_remembered
 use super::state::{Ctx, R};
 
 impl Ctx {
+    /// The shell's ordered list omits a closing window before its pool close runs. Only registered desktop windows
+    /// from that list can contribute to the saved session. During quit we need no tab or window facts from main.
+    pub(super) async fn desktop_layouts_to_save(&self, params: Value) -> R<Value> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            windows: Vec<i64>,
+            quit_approved: bool,
+            stored: Value,
+        }
+        let p: Params =
+            serde_json::from_value(params).map_err(crate::server::Fault::invalid_params)?;
+        if p.quit_approved {
+            return Ok(Value::Null);
+        }
+        let mut live = Vec::new();
+        for win in p.windows {
+            if self.with(|pool| pool.windows.get(&win).is_some_and(|w| w.cwd.is_some())) {
+                let layout = self.tab_layout(win, false).await?;
+                if !layout.is_null() {
+                    live.push(layout);
+                }
+            }
+        }
+        Ok(super::layout::layouts_to_save(live, &p.stored).map_or(Value::Null, Value::Array))
+    }
+
     /// The serializable layout for the window, excluding transient run/status data. A paired device's window also
     /// names the stored sessions it views (another window owns them): after a relaunch it views them again.
     pub(super) async fn tab_layout_for_window(&self, win: i64) -> R<Value> {
         let (_, web) = self.window_facts(win).await?;
+        self.tab_layout(win, web).await
+    }
+
+    async fn tab_layout(&self, win: i64, web: bool) -> R<Value> {
         let tabs: Vec<String> = self.with(|pool| {
             pool.entries
                 .iter()
                 .filter(|entry| {
-                    (entry.win_id == win && !entry.hosted_view)
+                    (entry.win_id == win && !entry.hosted_view && !entry.preparing)
                         || (web && entry.session_file.is_some() && entry.shown_in(win))
                 })
                 .map(|entry| entry.tab_id.clone())

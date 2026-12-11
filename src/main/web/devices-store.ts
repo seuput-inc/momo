@@ -2,7 +2,7 @@
  * The paired web devices, as main reads and changes them. The list is the core's (`<userData>/web-devices.json`,
  * mode 0600, only each secret's SHA-256; `native/momo/crates/remote/src/web/store.rs`): the web edge pairs, checks
  * and expires devices there, and the same objects answer main's requests. `WebDevices` keeps a copy for the callers
- * that read in the same tick (the router's grants, the push notifier), changes it at once and sends each change to the
+ * that read in the same tick (window restoration, prompt attribution and UI preferences), changes it at once and sends each change to the
  * core as an ordered push (`web-stores-client.ts`). The core's answer replaces the copy, so a rule the copy applied
  * differently from the core is corrected as soon as the answer comes. A device's limits and counts are the core's
  * `quota` hub instance's (`remote/peer-quota.ts`), written in the core and told here with the list.

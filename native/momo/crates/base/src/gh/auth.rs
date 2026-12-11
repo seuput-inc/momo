@@ -15,6 +15,7 @@
 //! whether gh printed them on stderr or stdout.
 
 mod account;
+pub mod natives;
 mod service;
 mod transcript;
 
@@ -824,7 +825,8 @@ mod tests {
         );
 
         let (events, _tx, mut frames) = crate::server::Events::capture();
-        let config = json!({"port":91003,"repo":"example/project","install":false});
+        let config =
+            json!({"port":91003,"repo":"example/project","install":false,"mainTools":true});
         let current =
             service::connect(&events, serde_json::from_value(config.clone()).unwrap()).unwrap();
         bind(
@@ -865,5 +867,25 @@ mod tests {
         current.port.close();
         assert!(ipc_login_cancel(ctx(), vec![]).await.is_err());
         *PRIMARY.relock() = None;
+    }
+
+    #[tokio::test]
+    async fn without_main_tools_the_core_finds_gh_itself_and_asks_main_nothing() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (events, _tx, mut frames) = crate::server::Events::capture();
+        // No natives installed (this crate alone): no gh is found, and setup cannot install one.
+        let config = json!({"port":91004,"repo":"example/project","install":false});
+        let current = service::connect(&events, serde_json::from_value(config).unwrap()).unwrap();
+        let state = current.action("startLogin", Value::Null).await.unwrap();
+        assert_eq!(
+            state["flow"],
+            json!({"state":"failed","reason":"gh_missing"})
+        );
+        // Nothing went to main's port: no `resolveGh` ask, no `changed` tell (the state is the pages' push).
+        while let Ok(frame) = frames.try_recv() {
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_ne!(event["event"], "port", "{event}");
+        }
+        current.port.close();
     }
 }

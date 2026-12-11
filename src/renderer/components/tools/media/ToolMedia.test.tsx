@@ -456,4 +456,25 @@ describe("files a reply names", () => {
 			[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
 		).toEqual(["app.zip"]);
 	});
+	it("shows a picture the reply embeds once, in place, and keeps cards for files it only links", async () => {
+		install();
+		useSessionStore.setState({ cwd: "/w" });
+		const text = [
+			"![after](/shots/mail-attachments-top-after.png)",
+			"",
+			"[mail-attachments-top-after.png](file:///shots/mail-attachments-top-after.png)",
+			"[linked.png](file:///shots/linked.png) [report.pdf](file:///shots/report.pdf)",
+		].join("\n");
+		await mount(
+			<MessageBubble
+				message={{ role: "assistant", content: [{ type: "text", text }], timestamp: "2026-12-11T00:00:00Z" }}
+			/>,
+		);
+		await vi.waitFor(() =>
+			expect(
+				[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
+			).toEqual(["linked.png", "report.pdf"]),
+		);
+		expect(container.querySelector('img[alt="after"]')).not.toBeNull();
+	});
 });

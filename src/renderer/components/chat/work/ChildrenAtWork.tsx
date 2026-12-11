@@ -1,8 +1,8 @@
 /**
  * The sessions this one's agent opened that are still at work, in the transcript: one line each with the child's title,
  * what it does now (its step, the question it waits on) and its clock, so the main view says what is happening without
- * opening the work board, while the side panel is closed (beside the open panel they are drawn there alone, #71; on a
- * phone whose work rail names the workers, in the rail and its sheet alone, #72).
+ * opening the work board, while neither the side panel (#71) nor the composer's work rail lists them: a rail that counts
+ * the workers, at any width, says them with its sheet or panel alone (#72, #415).
  * The live work card shows them while the parent's agent waits on its children
  * (`momo_session_result`); between the parent's turns the transcript's status row does. Same rows and live steps as
  * the board's "Child sessions" (`useOpenedChildren`, main's review push); nothing polls beyond the board's own ask.
@@ -86,7 +86,7 @@ export function useHasChildrenAtWork(): boolean {
 /**
  * Whether the transcript draws its children-at-work lines: a child is at work and the side panel, which lists the
  * same sessions (the bot's Workers, the Work view), is not showing (#71: one fact, one place; 0 px beside the panel),
- * nor is a phone's work rail that names them, whose sheet lists the same sessions (#72).
+ * nor is the composer's work rail counting them, whose sheet or panel lists the same sessions (#72, #415).
  */
 export function useShowsChildrenAtWork(): boolean {
 	const runtimeTabId = useRuntimeTabId();

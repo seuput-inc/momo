@@ -6,40 +6,32 @@ use std::io::{self, BufReader, Cursor, Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use serde_json::Value;
+
+mod export;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Call, Fault, Registry, Reply, Scope};
+use crate::server::{Fault, Registry, Scope};
 
 const REPORT: &str = "momo-diagnostics.txt";
 
-static DIAGNOSTICS_PORT: IpcPort = IpcPort::new(
-    "diagnostics_unavailable",
-    "Diagnostics service is not connected",
-);
 static BUNDLE_PORT: IpcPort = IpcPort::new(
     "diagnostic_bundle_unavailable",
     "Diagnostic bundle service is not connected",
 );
 
-#[derive(Deserialize)]
 struct Params {
     source: Option<PathBuf>,
     file: PathBuf,
-    #[serde(default)]
     unique: bool,
     diagnostics: String,
 }
 
 pub(crate) fn register(registry: &mut Registry) {
-    registry.add("diagnosticBundle.save", |call| Box::pin(handle(call)));
-    registry.add("diagnostics.ipcPort", |call| {
-        DIAGNOSTICS_PORT.open_call(call)
-    });
+    crate::diagnostics::register(registry);
     registry.add("diagnosticBundle.ipcPort", |call| {
         BUNDLE_PORT.open_call(call)
     });
@@ -47,34 +39,35 @@ pub(crate) fn register(registry: &mut Registry) {
 
 /// Direct core IPC `diagnostics:build`.
 pub(crate) fn ipc_diagnostics_build(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    DIAGNOSTICS_PORT.ask_value("build", ctx, args)
+    crate::diagnostics::build(ctx, args)
 }
 
 /// Direct core IPC `sessions:dump-bundle`.
 pub(crate) fn ipc_sessions_dump_bundle(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    BUNDLE_PORT.ask_value("dumpBundle", ctx, args)
+    Box::pin(export::run(ctx, args))
 }
 
-async fn handle(call: Call) -> Result<Reply, Fault> {
-    let params: Params = call.params()?;
-    tokio::task::spawn_blocking(move || {
-        let file = match (&params.source, call.bin) {
-            (Some(path), None) => {
-                let input = File::open(path).map_err(|e| failed(path, e))?;
-                save(BufReader::new(input), &params, &call.scope)
-            }
-            (None, Some(bytes)) => save(Cursor::new(bytes), &params, &call.scope),
-            _ => {
-                return Err(Fault::new(
-                    "invalid_params",
-                    "Expected a local archive or host bytes",
-                ));
-            }
-        }?;
-        Reply::json(&file)
-    })
-    .await
-    .map_err(Fault::internal)?
+async fn publish(params: Params, bin: Option<Vec<u8>>) -> Result<PathBuf, Fault> {
+    let scope = Scope::detached();
+    let worker_scope = scope.clone();
+    let worker = tokio::task::spawn_blocking(move || match (&params.source, bin) {
+        (Some(path), None) => {
+            let input = File::open(path).map_err(|e| failed(path, e))?;
+            save(BufReader::new(input), &params, &worker_scope)
+        }
+        (None, Some(bytes)) => save(Cursor::new(bytes), &params, &worker_scope),
+        _ => Err(Fault::new(
+            "invalid_params",
+            "Expected a local archive or host bytes",
+        )),
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(120), worker).await {
+        Ok(result) => result.map_err(Fault::internal)?,
+        Err(_) => {
+            scope.cancel();
+            Err(Fault::new("timeout", "The bundle save timed out"))
+        }
+    }
 }
 
 fn failed(path: &Path, error: io::Error) -> Fault {
@@ -231,93 +224,5 @@ mod tests {
         assert!(save(Cursor::new(&input), &params, &scope).is_err());
         assert_eq!(std::fs::read(path).unwrap(), saved);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[tokio::test]
-    async fn forwards_diagnostics_and_bundle_channels_over_ports() {
-        use std::sync::Arc;
-
-        use serde_json::json;
-
-        use crate::ipc::Caller;
-        use crate::ports::{Port, apply_answer};
-        use crate::server::Events;
-
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        DIAGNOSTICS_PORT.replace(None);
-        BUNDLE_PORT.replace(None);
-
-        let ctx = IpcContext {
-            caller: Caller {
-                key: "w2".into(),
-                window: Some(2),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-
-        assert_eq!(
-            ipc_diagnostics_build(ctx.clone(), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "diagnostics_unavailable"
-        );
-        assert_eq!(
-            ipc_sessions_dump_bundle(ctx.clone(), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "diagnostic_bundle_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let diag_port = Port::open(&events, 93_103, Value::Null).unwrap();
-        let bundle_port = Port::open(&events, 93_104, Value::Null).unwrap();
-        DIAGNOSTICS_PORT.replace(Some(Arc::clone(&diag_port)));
-        BUNDLE_PORT.replace(Some(Arc::clone(&bundle_port)));
-
-        let build = tokio::spawn(ipc_diagnostics_build(ctx.clone(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "build");
-        apply_answer(
-            &diag_port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#""Momo diagnostics\n""#),
-        );
-        assert_eq!(
-            build.await.unwrap().unwrap(),
-            Some(json!("Momo diagnostics\n"))
-        );
-
-        let dump = tokio::spawn(ipc_sessions_dump_bundle(
-            ctx,
-            vec![json!({"tabId": "t1", "anonymized": true})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "dumpBundle");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"tabId": "t1", "anonymized": true}])
-        );
-        apply_answer(
-            &bundle_port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":false,"cancelled":true}"#),
-        );
-        assert_eq!(
-            dump.await.unwrap().unwrap(),
-            Some(json!({"ok": false, "cancelled": true}))
-        );
-
-        DIAGNOSTICS_PORT.replace(None);
-        BUNDLE_PORT.replace(None);
     }
 }

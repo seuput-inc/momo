@@ -5,6 +5,8 @@
 //! `show` and `close` belong to one thread (the UI thread, a COM apartment): the WinRT objects live in a
 //! thread-local. The toast's events arrive on other threads and only carry the id, so they go straight to `emit`.
 
+use super::wide;
+use crate::relock::Relock;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -40,7 +42,7 @@ thread_local! {
 static ENDED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 fn sweep() {
-    let ended = std::mem::take(&mut *ENDED.lock().unwrap_or_else(|e| e.into_inner()));
+    let ended = std::mem::take(&mut *ENDED.relock());
     if !ended.is_empty() {
         LIVE.with(|live| {
             let mut live = live.borrow_mut();
@@ -52,7 +54,7 @@ fn sweep() {
 }
 
 fn ended(id: u64) {
-    ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+    ENDED.relock().push(id);
 }
 
 /// This process's AppUserModelID, when it has a non-empty one.
@@ -196,10 +198,6 @@ pub fn release_all() -> usize {
         live.clear();
         held
     })
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// What the app's notification setting says for the popup: a setting the person or a policy turned off is a no. One

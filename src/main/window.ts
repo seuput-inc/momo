@@ -1,36 +1,12 @@
-/**
- * Multi-window management for momo: the record of each app window that the tabs, menus and entry points read.
- * The window itself is the shell's (`tauri-shell/src/app_window.rs`): where it opens and its saved geometry, its
- * chrome and Mica backdrop, its slot, how it first shows, its run progress, what closing the last one does
- * (`last_close.rs`) and what happens when its page crashes or stops answering, with the notice and the restart dialogs'
- * text (native_sink.rs), and the runtime log line about a window's page, with the cwd main tells it here
- * (`publishWindowCwd`).
- */
-
+/** Main's handles for desktop session windows. The shell owns their OS state and the pool owns their folders. */
 import { join } from "node:path";
 import { BrowserWindow, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
-import { publishWindowCwd } from "./shell-host/electron/index";
+import { createDesktopWindow } from "./shell-host/electron/index";
 import type { WindowPresence } from "./shell-host/shell-calls";
-import type { ClientWindow } from "./web/client-window";
+import type { SidecarPool, SpawnInputs, SpawnRequest } from "./sidecar-pool";
 
-export interface WindowRecord {
-	win: BrowserWindow;
-	/** Stable id for routing/logging; equals win.webContents.id. */
-	id: number;
-	cwd: string;
-}
-
-/**
- * Spawn a window with its own sidecar (index.ts's pool-backed helper). With no
- * target it restores the saved session, else opens the GUI-owned workspace; an
- * explicit but empty cwd falls back to resolveInitialCwd. Neither path can land
- * on a bare process.cwd(), which is "/" for Finder-launched apps. `kind` is the
- * target session file's stamped kind (OPEN_NEW_WINDOW resolves it from the
- * session index); omitted = agent. `device` opens the window's tab on a paired
- * host, where `cwd` and `pendingSessionPath` are that host's paths. A session's window starts its tab on that file.
- * `page`: the destination page the window opens on (`#/board`: the all-sessions board).
- */
+/** Open the saved desktop window or a specific local or paired session. The pool resolves its layout and folder. */
 export type SpawnWindow = (
 	cwd?: string,
 	pendingSessionPath?: string,
@@ -40,8 +16,9 @@ export type SpawnWindow = (
 ) => Promise<BrowserWindow | null>;
 
 export class WindowManager {
-	#records = new Map<number, WindowRecord>();
-	#windowClosedListeners = new Set<(record: WindowRecord) => void>();
+	// The shim's live list also contains offscreen Preview windows. Mark the ones that own desktop sessions.
+	readonly #windows = new WeakSet<BrowserWindow>();
+	#windowClosedListeners = new Set<(wcId: number) => void>();
 	/** How windows created now first show (an update's relaunch restoring its windows); null: in front, as always. */
 	launchPresence: WindowPresence | null = null;
 	/**
@@ -49,35 +26,55 @@ export class WindowManager {
 	 * A listener set rather than one slot because more than one consumer needs
 	 * it — returns the unsubscribe function.
 	 */
-	subscribeWindowClosed(listener: (record: WindowRecord) => void): () => void {
+	subscribeWindowClosed(listener: (wcId: number) => void): () => void {
 		this.#windowClosedListeners.add(listener);
 		return () => this.#windowClosedListeners.delete(listener);
 	}
 
-	createWindow(opts: { cwd: string; page?: "board" }): BrowserWindow {
-		const cwd = opts.cwd;
-		// The shell places, sizes and draws the window, and shows it as `presence` says at its first paint, or 500 ms
-		// after making it in the page's background when the paint is slower (a cold WebView2 start).
-		const win = new BrowserWindow({
-			show: false,
-			...(this.launchPresence ? { presence: this.launchPresence } : {}),
-			// The shell injects `window.omp` (out/preload/tauri.js) into every window of this session itself.
-			webPreferences: {
-				contextIsolation: true,
-				nodeIntegration: false,
-				sandbox: true,
-				spellcheck: true,
+	async createWindow(
+		pool: SidecarPool,
+		request: SpawnRequest & SpawnInputs,
+		quitting: () => boolean,
+	): Promise<BrowserWindow | null> {
+		if (quitting()) return null;
+		let retry = false;
+		const id = await createDesktopWindow(
+			{
+				show: false,
+				...(this.launchPresence ? { presence: this.launchPresence } : {}),
+				webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
 			},
-		});
-		// A page's own context menu is the system WebView's (WKWebView, WebView2: spelling suggestions, Copy Image): the
-		// shell serves no `context-menu` watch for an app window (PROTOCOL.md §4).
+			async shell => {
+				const win = BrowserWindow.fromId(shell.winId);
+				if (!win) throw new Error("The reserved window has no handle");
+				const wcId = win.webContents.id;
+				// The desktop list must lose the window before the pool releases its tabs and saves their layouts.
+				win.once("closed", () => {
+					if (this.#windows.delete(win)) {
+						for (const listener of this.#windowClosedListeners) listener(wcId);
+					}
+				});
+				const receipt = await pool.createDesktopWindow(win, shell, request);
+				retry = receipt.retryIfEmpty;
+				return receipt.created;
+			},
+			id => {
+				const win = BrowserWindow.fromId(id);
+				if (!win || quitting()) return false;
+				this.#loadPage(win, request.page);
+				return pool.attachDesktopWindow(win, request.device ? undefined : request.sessionPath);
+			},
+		);
+		const win = id === null ? null : BrowserWindow.fromId(id);
+		if (!win || win.isDestroyed())
+			return retry ? this.createWindow(pool, { ...request, skipLayout: true }, quitting) : null;
+		this.#windows.add(win);
+		return win;
+	}
 
-		const record: WindowRecord = { win, id: win.webContents.id, cwd };
-		this.#records.set(record.id, record);
-		publishWindowCwd(record.id, cwd);
-
+	#loadPage(win: BrowserWindow, page?: "board"): void {
 		// MOMO_STYLEGUIDE=1 opens the internal design style guide instead of the app; `page` a destination page.
-		const hash = process.env.MOMO_STYLEGUIDE === "1" ? "/styleguide" : opts.page ? `/${opts.page}` : undefined;
+		const hash = process.env.MOMO_STYLEGUIDE === "1" ? "/styleguide" : page ? `/${page}` : undefined;
 		if (process.env.ELECTRON_RENDERER_URL) {
 			const url = new URL(process.env.ELECTRON_RENDERER_URL);
 			if (hash) url.hash = hash;
@@ -96,17 +93,10 @@ export class WindowManager {
 		// Keep the privileged preload attached only to the desktop shell. Links
 		// and dropped documents must not replace it with arbitrary page content.
 		win.webContents.on("will-navigate", event => event.preventDefault());
-
-		win.on("closed", () => {
-			this.#records.delete(record.id);
-			for (const listener of this.#windowClosedListeners) listener(record);
-		});
-
-		return win;
 	}
 
-	recordFor(win: ClientWindow): WindowRecord | undefined {
-		return this.#records.get(win.webContents.id);
+	hasWindow(win: BrowserWindow): boolean {
+		return this.#windows.has(win);
 	}
 
 	/**
@@ -115,27 +105,16 @@ export class WindowManager {
 	 * instead of spawning a duplicate). False when unknown or destroyed.
 	 */
 	focusWindowById(id: number): boolean {
-		const record = this.#records.get(id);
-		if (!record || record.win.isDestroyed()) return false;
-		if (record.win.isMinimized()) record.win.restore();
-		record.win.show();
-		record.win.focus();
+		const win = this.getAllWindows().find(candidate => candidate.webContents.id === id);
+		if (!win) return false;
+		if (win.isMinimized()) win.restore();
+		win.show();
+		win.focus();
 		return true;
 	}
 
-	/** Update a window's project dir (called when its sidecar switches project). */
-	setRecordCwd(win: ClientWindow, cwd: string): void {
-		const record = this.#records.get(win.webContents.id);
-		if (!record) return;
-		record.cwd = cwd;
-		publishWindowCwd(record.id, cwd);
-	}
-
 	getMainWindow(): BrowserWindow | null {
-		for (const record of this.#records.values()) {
-			if (!record.win.isDestroyed()) return record.win;
-		}
-		return null;
+		return this.getAllWindows()[0] ?? null;
 	}
 
 	/**
@@ -144,11 +123,11 @@ export class WindowManager {
 	 */
 	getTargetWindow(): BrowserWindow | null {
 		const focused = BrowserWindow.getFocusedWindow();
-		if (focused && !focused.isDestroyed() && this.#records.has(focused.webContents.id)) return focused;
+		if (focused && !focused.isDestroyed() && this.hasWindow(focused)) return focused;
 		return this.getMainWindow();
 	}
 
 	getAllWindows(): BrowserWindow[] {
-		return [...this.#records.values()].map(r => r.win).filter(w => !w.isDestroyed());
+		return BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() && this.hasWindow(win));
 	}
 }

@@ -183,7 +183,8 @@ fn at_own_install(launch: &mut cli::Launch) {
 }
 
 pub(super) async fn check_update(call: Call) -> Result<Reply, Fault> {
-    let mut launch = call.params()?;
+    let mut launch: cli::Launch = call.params()?;
+    launch.env = crate::run::omp_run_env(&launch.bin, &launch.env).await;
     at_own_install(&mut launch);
     let output = cli::run(&launch, ["update", "--check"], call.scope, TIMEOUT).await?;
     if output.code == 0 {

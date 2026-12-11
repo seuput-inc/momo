@@ -498,6 +498,21 @@ describe("channel policy and grants", () => {
 		expect(holder.invoke).toHaveBeenCalledWith("fs:format", expect.anything(), request);
 	});
 
+	it("uses the core's current grants when an existing socket submits a plugin command", async () => {
+		const r = await rig();
+		const command = { type: "set_plugin_enabled", pluginId: "demo", enabled: true };
+		await r.host.device("dev1", ["workspace"]);
+		await r.frame({ t: "inv", id: 1, ch: IPC_COMMANDS.RPC_COMMAND, a: [{ command }] });
+		await r.settle();
+		expect(r.socket.frames("res").at(-1)).toMatchObject({ ok: false, e: { code: "web_forbidden" } });
+		expect(r.invoke).not.toHaveBeenCalled();
+		await r.host.device("dev1", ["workspace", "extensions-admin"]);
+		await r.frame({ t: "inv", id: 2, ch: IPC_COMMANDS.RPC_COMMAND, a: [{ command }] });
+		await r.settle();
+		expect(r.socket.frames("res").at(-1)).toMatchObject({ ok: true });
+		expect(r.invoke).toHaveBeenCalledOnce();
+	});
+
 	it("refuses installing, turning on or approving plugin panels and editors without extensions-admin", async () => {
 		const consent = { type: "plugin_ui_consent", plugin: "demo", contribution: "csvx", decision: "approve" };
 		const owner = [
@@ -1240,6 +1255,7 @@ describe("events", () => {
 	it("goes to every connection of the device, and not to another device's", async () => {
 		const r = await rig();
 		const second = await r.host.attach("dev1");
+		await r.host.device("dev2", []);
 		const stranger = await r.host.attach("dev2");
 		r.windows.windowFor("dev1").webContents.send(IPC_EVENTS.TAB_STATUS, { tabId: "a" });
 		await r.host.flush();
@@ -1427,6 +1443,8 @@ describe("limits", () => {
 		const r = await rig();
 		for (let i = 1; i < MAX_CONNECTIONS_PER_DEVICE; i++) expect(await r.host.attach("dev1")).not.toBeNull();
 		expect(await r.host.attach("dev1")).toBeNull();
+		expect(await r.host.attach("dev2")).toBeNull();
+		await r.host.device("dev2", []);
 		expect(await r.host.attach("dev2")).not.toBeNull();
 	});
 

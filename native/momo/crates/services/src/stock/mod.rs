@@ -13,10 +13,9 @@
 //!   `EXTENSIONS_IDLE_EXIT` after its last answer.
 //! - `stock`: everything else, one serial lane (the worker's own queue; a few read-only probes answer beside it).
 //!
-//! Main hands in how a worker starts, when one is needed: the core asks with the event `stock.launch`
-//! `{host, worker, launch}` and main answers `stock.launched` with the binary, arguments and environment, or why
-//! none can start. The core collects the install's stamp paths from the worker's `OMP_PACKAGE_ROOT` before telling
-//! the lane to start it. Omp is resolved only when a worker starts, and a request carries no environment.
+//! Machine setup admits the app's requests and names the installed omp. Before its first detection,
+//! `stock.launch` asks main for the shared profile-aware resolution. Isolated test hosts can supply
+//! their own launch. The core builds the app worker's environment and stamps the package at launch.
 //!
 //! Each request has its own timeout (main names it), armed before any worker starts. It fails only that request; the
 //! worker is told to skip it if it has not started it (a mutation never runs after its caller was told it failed) and
@@ -35,6 +34,8 @@
 //! core: their stdin is the core's pipe, the core's job object holds them on Windows and main kills its process
 //! group on POSIX.
 
+mod host;
+pub use host::{Installation, observe_install, set_package_env};
 mod install_stamp;
 mod lease;
 mod login_pty;
@@ -43,6 +44,7 @@ pub mod pty_registry;
 mod scrollback;
 mod search;
 mod shells;
+pub use shells::terminal_shells;
 mod terminal;
 
 use momo_base::handle;
@@ -80,6 +82,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const READ_BUFFER: usize = 64 * 1024;
 
 pub fn register(registry: &mut Registry) {
+    registry.add("stock.bind", |call| at_once(host::bind(&call)));
     registry.add("stock.mcpHold", mcp_refresh::open);
     login_pty::register(registry);
     shells::register(registry);
@@ -87,11 +90,9 @@ pub fn register(registry: &mut Registry) {
     registry.add("stock.request", enqueue);
     registry.add("terminal.viewerSeen", viewer_seen);
     handle!(registry, "stock.launched", |call| async move {
-        tokio::task::spawn_blocking(move || launched(&call))
-            .await
-            .map_err(Fault::internal)?
+        launched(&call).await
     });
-    registry.add("stock.stop", |call| Box::pin(stop(call)));
+    registry.add("stock.stop", stop);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -138,6 +139,8 @@ struct RequestParams {
     host: String,
     method: String,
     timeout_ms: u64,
+    /// Start of a session-open wait. Only a sessions.owned poll requests the next step.
+    poll_started_ms: Option<u64>,
     #[serde(default)]
     tuning: Tuning,
 }
@@ -169,6 +172,7 @@ struct LaunchedParams {
     worker: Worker,
     launch: u64,
     start: Option<Launch>,
+    installed: Option<host::Installed>,
     error: Option<LaunchFailure>,
 }
 
@@ -239,7 +243,7 @@ enum Msg {
 enum Input {
     Line(Vec<u8>),
     Create(Vec<u8>),
-    Viewer(Vec<u8>),
+    Viewer(Vec<u8>, Option<Viewer>),
     Dispose(Option<Vec<u8>>),
 }
 
@@ -247,7 +251,12 @@ impl Input {
     fn new(id: u64, method: &str, params: Option<Vec<u8>>) -> Result<Self, Fault> {
         Ok(match method {
             "terminal.create" => Self::Create(params.unwrap_or_default()),
-            "terminal.viewerRequest" => Self::Viewer(params.unwrap_or_default()),
+            "terminal.viewerRequest" => Self::Viewer(params.unwrap_or_default(), None),
+            "terminal.pageRequest" => {
+                let bytes = params.unwrap_or_default();
+                let viewer = serde_json::from_slice(&bytes).map_err(Fault::internal)?;
+                Self::Viewer(bytes, Some(viewer))
+            }
             "terminal.dispose" => Self::Dispose(params),
             "terminal.peerRequest" | "terminal.peerDispose" => Self::Line(terminal::frame(
                 id,
@@ -263,7 +272,12 @@ impl Input {
         })
     }
 
-    fn prepare(self, id: u64, lane: &mut Lane) -> Result<Option<Vec<u8>>, Fault> {
+    fn prepare(
+        self,
+        id: u64,
+        lane: &mut Lane,
+        receipt: &mut Option<Viewer>,
+    ) -> Result<Option<Vec<u8>>, Fault> {
         let create = match self {
             Self::Line(line) => return Ok(Some(line)),
             Self::Dispose(params) => {
@@ -284,7 +298,8 @@ impl Input {
                     params.as_deref(),
                 )));
             }
-            Self::Viewer(bytes) => {
+            Self::Viewer(bytes, viewer) => {
+                *receipt = viewer;
                 if let Some(line) = terminal::viewer_frame(id, &bytes, &mut lane.leases)? {
                     return Ok(Some(line));
                 }
@@ -325,16 +340,47 @@ struct Placed {
 /// ran before it (main's `stock-helper.test.ts`, "never runs a queued mutation", run 43357570260).
 fn enqueue(mut call: Call) -> crate::server::Answer {
     let placed = place(&mut call);
-    Box::pin(async move { wait(call, placed?).await })
+    Box::pin(async move {
+        let (placed, poll_started_ms) = placed?;
+        let mut reply = wait(call, placed).await?;
+        if let Some(started) = poll_started_ms {
+            let owned = reply
+                .bin
+                .as_deref()
+                .is_some_and(|raw| raw.trim_ascii() == b"true");
+            let elapsed = momo_base::clock::now_ms().saturating_sub(started);
+            reply.bin = Some(lease_poll(owned, elapsed).to_vec());
+        }
+        Ok(reply)
+    })
 }
 
-fn place(call: &mut Call) -> Result<Placed, Fault> {
+/// JSON result of stock's lease probe for a tab waiting to open. Each retry is admitted anew by
+/// main: an omp update may have replaced the helper while the tab was asleep.
+fn lease_poll(owned: bool, elapsed_ms: u64) -> &'static [u8] {
+    const SESSION_FREE_WAIT_MS: u64 = 60_000;
+    match (owned, elapsed_ms) {
+        (false, _) => br#""free""#,
+        (true, SESSION_FREE_WAIT_MS..) => br#""owned""#,
+        (true, 5_000..) => b"2000",
+        (true, _) => b"250",
+    }
+}
+
+fn place(call: &mut Call) -> Result<(Placed, Option<u64>), Fault> {
     let RequestParams {
         host,
         method,
         timeout_ms,
+        poll_started_ms,
         tuning,
     } = call.params()?;
+    if poll_started_ms.is_some() && method != "sessions.owned" {
+        return Err(Fault::new(
+            "invalid_params",
+            "Only sessions.owned can poll a session lease",
+        ));
+    }
     // One line per request: JSON text never holds a raw line break, and a worker must never read one as two.
     if call
         .bin
@@ -346,14 +392,15 @@ fn place(call: &mut Call) -> Result<Placed, Fault> {
             "stock.request's params hold a line break",
         ));
     }
-    place_request(
+    let placed = place_request(
         &call.events,
         host,
         method,
         Duration::from_millis(timeout_ms),
         tuning,
         call.bin.take(),
-    )
+    )?;
+    Ok((placed, poll_started_ms))
 }
 
 fn place_request(
@@ -364,6 +411,9 @@ fn place_request(
     tuning: Tuning,
     bytes: Option<Vec<u8>>,
 ) -> Result<Placed, Fault> {
+    host::admit(&host)?;
+    // A direct IPC caller borrows the desktop's lanes. Its disconnect must not end the desktop's PTYs.
+    let owner = host::output(&host).unwrap_or_else(|| events.clone());
     let worker = tuning.worker.unwrap_or_else(|| Worker::of(&method));
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let input = Input::new(id, &method, bytes)?;
@@ -374,17 +424,17 @@ fn place_request(
         let entry = lanes
             .entry((host.clone(), worker))
             .or_insert_with(|| Entry {
-                inbox: Lane::start(host, worker, events.clone()),
-                events: events.clone(),
+                inbox: Lane::start(host, worker, owner.clone()),
+                events: owner.clone(),
             });
-        entry.events = events.clone();
+        entry.events = owner.clone();
         let _ = entry.inbox.send(Msg::Request {
             id,
             input,
             method,
             timeout,
             tuning,
-            events: events.clone(),
+            events: owner.clone(),
             reply,
         });
         entry.inbox.clone()
@@ -465,30 +515,34 @@ async fn wait(call: Call, placed: Placed) -> Result<Reply, Fault> {
     }
 }
 
-fn launched(call: &Call) -> Result<Reply, Fault> {
+async fn launched(call: &Call) -> Result<Reply, Fault> {
     let LaunchedParams {
         host,
         worker,
         launch,
         start,
+        installed,
         error,
     } = call.params()?;
-    let how = match (start, error) {
-        (Some(mut start), None) => {
+    let how = match (start, installed, error) {
+        (Some(mut start), _, None) => tokio::task::spawn_blocking(move || {
             if worker != Worker::Terminals
                 && let Some(root) = start.env.get("OMP_PACKAGE_ROOT")
             {
                 start.stamp_files = install_stamp::files(root.as_ref());
             }
-            Ok(start)
-        }
-        (_, Some(failure)) if failure.unavailable => {
+            start
+        })
+        .await
+        .map_err(Fault::internal),
+        (None, Some(omp), None) => host::launch(omp, worker).await,
+        (_, _, Some(failure)) if failure.unavailable => {
             Err(Fault::new("omp_unavailable", failure.message))
         }
-        (_, Some(failure)) => Err(Fault::new("stock_launch", failure.message)),
-        (None, None) => Err(Fault::new(
+        (_, _, Some(failure)) => Err(Fault::new("stock_launch", failure.message)),
+        _ => Err(Fault::new(
             "invalid_params",
-            "stock.launched names neither a start nor an error",
+            "stock.launched requires a start, installation or error",
         )),
     };
     // A lane that was stopped since it asked has nobody left to tell.
@@ -498,22 +552,33 @@ fn launched(call: &Call) -> Result<Reply, Fault> {
     Reply::json(&Done {})
 }
 
-async fn stop(call: Call) -> Result<Reply, Fault> {
-    let StopParams { host } = call.params()?;
+fn stop(call: Call) -> crate::server::Answer {
+    let StopParams { host } = match call.params() {
+        Ok(params) => params,
+        Err(fault) => return at_once(Err(fault)),
+    };
     login_pty::forget(|pty_host, _| pty_host == host);
-    end_lanes(|(lane_host, _), _| *lane_host == host, STOP_WAIT).await;
-    Reply::json(&Done {})
+    // Detach the old lanes before reading another request for the same logical host.
+    let exits = end_lanes(move |(lane_host, _), _| *lane_host == host, STOP_WAIT);
+    Box::pin(async move {
+        exits.await;
+        Reply::json(&Done {})
+    })
 }
 
 /// Ends every lane whose last request came over the output `events` writes to (or over one that is gone): the
 /// connection ended, and what waited on its workers has nobody to answer.
 pub async fn close_all(events: &Events) {
+    host::close(events);
     login_pty::forget(|_, owner| !owner.reaches_another(events));
     end_lanes(|_, entry| !entry.events.reaches_another(events), CLOSE_WAIT).await;
 }
 
 /// Takes the chosen lanes out of the table, stops each and waits, at most `wait`, for their workers to exit.
-async fn end_lanes(chosen: impl Fn(&(String, Worker), &Entry) -> bool, wait: Duration) {
+fn end_lanes(
+    chosen: impl Fn(&(String, Worker), &Entry) -> bool,
+    wait: Duration,
+) -> impl Future<Output = ()> + Send {
     let stopping: Vec<_> = {
         let mut lanes = LANES.relock();
         let keys: Vec<_> = lanes
@@ -530,14 +595,16 @@ async fn end_lanes(chosen: impl Fn(&(String, Worker), &Entry) -> bool, wait: Dur
             })
             .collect()
     };
-    let exited = async {
-        for exits in stopping {
-            for mut exit in exits.await.unwrap_or_default() {
-                let _ = exit.wait_for(|exited| *exited).await;
+    async move {
+        let exited = async {
+            for exits in stopping {
+                for mut exit in exits.await.unwrap_or_default() {
+                    let _ = exit.wait_for(|exited| *exited).await;
+                }
             }
-        }
-    };
-    let _ = tokio::time::timeout(wait, exited).await;
+        };
+        let _ = tokio::time::timeout(wait, exited).await;
+    }
 }
 
 fn stopped() -> Fault {
@@ -614,7 +681,39 @@ fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
         .collect()
 }
 
+/// A page receipt samples the size lease on the lane, after earlier claims and disposals.
+#[derive(Deserialize)]
+struct Viewer {
+    owner: String,
+    viewer: i64,
+}
+
+impl Viewer {
+    fn stamp(&self, bytes: Vec<u8>, leases: &mut lease::Leases) -> Result<Vec<u8>, Fault> {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            #[serde(flatten)]
+            fields: BTreeMap<&'a str, &'a RawValue>,
+            lease: &'static str,
+        }
+        // Borrow the raw fields: scrollback can contain a lone UTF-16 surrogate.
+        let snapshots: Vec<BTreeMap<&str, &RawValue>> =
+            serde_json::from_slice(&bytes).map_err(Fault::internal)?;
+        let now = momo_base::clock::now_ms() as i64;
+        let mut rows = Vec::with_capacity(snapshots.len());
+        for fields in snapshots {
+            let id = fields
+                .get("id")
+                .ok_or_else(|| Fault::new("stock_invalid", "Missing terminal id"))?;
+            let lease = leases.seen(&self.owner, id.get(), self.viewer, now);
+            rows.push(Row { fields, lease });
+        }
+        serde_json::to_vec(&rows).map_err(Fault::internal)
+    }
+}
+
 struct Pending {
+    viewer: Option<Viewer>,
     method: String,
     /// Its line, until a worker was sent it.
     line: Option<Vec<u8>>,
@@ -692,7 +791,8 @@ impl Lane {
                         events,
                         reply,
                     } => {
-                        let line = match input.prepare(id, &mut lane) {
+                        let mut viewer = None;
+                        let line = match input.prepare(id, &mut lane, &mut viewer) {
                             Ok(line) => line,
                             Err(fault) => {
                                 let _ = reply.send(Err(fault));
@@ -702,6 +802,7 @@ impl Lane {
                         lane.tuning = tuning;
                         lane.events = events;
                         let pending = Pending {
+                            viewer,
                             method,
                             line,
                             timeout,
@@ -774,6 +875,10 @@ impl Lane {
             // never taken for the answer to this one.
             let launch = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             self.launching = Some(launch);
+            if let Some(omp) = host::detected(&self.host, false) {
+                self.start_installed(launch, omp);
+                return;
+            }
             let ask = LaunchAsk {
                 host: &self.host,
                 worker: self.worker,
@@ -834,13 +939,32 @@ impl Lane {
         self.waiting.clear();
     }
 
+    fn start_installed(&self, launch: u64, omp: host::Installed) {
+        let (inbox, worker) = (self.inbox.clone(), self.worker);
+        tokio::spawn(async move {
+            let how = host::launch(omp, worker).await;
+            let _ = inbox.send(Msg::Launched { launch, how });
+        });
+    }
+
     fn launched(&mut self, launch: u64, how: Result<Launch, Fault>) {
         // An answer to a start asked before a stop starts nothing.
         if self.launching != Some(launch) {
             return;
         }
+        if how
+            .as_ref()
+            .is_err_and(|fault| fault.code == "omp_unavailable")
+            && let Some(omp) = host::detected(&self.host, true)
+        {
+            self.start_installed(launch, omp);
+            return;
+        }
         self.launching = None;
-        match how.and_then(|launch| self.spawn(launch)) {
+        match how.and_then(|launch| {
+            host::admit(&self.host)?;
+            self.spawn(launch)
+        }) {
             Ok(running) => {
                 self.running = Some(running);
                 self.flush();
@@ -950,6 +1074,10 @@ impl Lane {
         running.unanswered.remove(&id);
         self.arm_idle_exit();
         if let Some(pending) = self.pending.remove(&id) {
+            let answer = match (pending.viewer, answer) {
+                (Some(viewer), Ok(Some(bytes))) => viewer.stamp(bytes, &mut self.leases).map(Some),
+                (_, answer) => answer,
+            };
             let _ = pending.reply.send(answer);
         }
     }
@@ -1190,6 +1318,20 @@ pub async fn request_in_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_lease_poll_waits_only_for_a_held_lease() {
+        for (elapsed, delay) in [
+            (0, "250"),
+            (4_999, "250"),
+            (5_000, "2000"),
+            (59_999, "2000"),
+            (60_000, r#""owned""#),
+        ] {
+            assert_eq!(lease_poll(true, elapsed), delay.as_bytes());
+            assert_eq!(lease_poll(false, elapsed), br#""free""#);
+        }
+    }
 
     /// The cases of `helperWorker` in `stock-helper.test.ts`, as they were before it moved here.
     #[test]

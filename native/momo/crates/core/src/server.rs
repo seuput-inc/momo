@@ -33,6 +33,13 @@ pub fn registry() -> Registry {
         crate::agent::registry::default_profile_journal_dir,
     );
     crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
+    crate::gh::auth::natives::install(crate::gh::auth::natives::Natives {
+        find_gh: || Box::pin(crate::tools::env::resolve_bin("gh")),
+        find_git: || Box::pin(crate::tools::env::usable_git()),
+        install_gh: || Box::pin(crate::tools::ipc::install_gh_for_connection()),
+    });
+    crate::run::set_shell_spawn_env(|| Box::pin(crate::tools::env::shell_spawn_env()));
+    crate::run::set_find_on_path(crate::tools::spawn::find_on_path);
     crate::hub::install();
     momo_remote::hooks::install(momo_remote::hooks::Hooks {
         feed_remote: crate::pool::feed_remote_hook,
@@ -98,9 +105,10 @@ pub fn registry() -> Registry {
     crate::tailscale::register(&mut registry);
     crate::termhistory::register(&mut registry);
     crate::trackers::register(&mut registry);
-    crate::transcription::register(&mut registry);
+    crate::transcription_target::register(&mut registry);
     crate::ssh::register(&mut registry);
     crate::stats::register(&mut registry);
+    crate::stock::set_package_env(crate::tools::env::stock_package);
     crate::stock::register(&mut registry);
     crate::update_feed::register(&mut registry);
     crate::upkeep::register(&mut registry);
@@ -111,6 +119,7 @@ pub fn registry() -> Registry {
     crate::visuals::register(&mut registry);
     crate::browsing::register(&mut registry);
     crate::web_peek::register(&mut registry);
+    crate::worktree_prompts::register(&mut registry);
     crate::web::bytes::register(&mut registry);
     crate::web::host::register(&mut registry);
     crate::web::ipc::register(&mut registry);
@@ -118,9 +127,22 @@ pub fn registry() -> Registry {
     crate::web::router::register(&mut registry);
     crate::web::store::register(&mut registry);
     crate::agentctl::register(&mut registry);
+    registry.add("agentControl.spawnFolder", |call| {
+        Box::pin(crate::agentctl::spawn_folder::handle(call, local_tab_cwd))
+    });
     crate::autopilot::register(&mut registry);
     crate::ports::register(&mut registry);
     registry
+}
+
+async fn local_tab_cwd(win: i64, tab: String) -> Result<Option<String>, Fault> {
+    match crate::pool::ipc_workspace(win, Some(tab)).await? {
+        crate::ipc::fs::Workspace::Local(cwd) => Ok(cwd),
+        crate::ipc::fs::Workspace::Remote { .. } => Err(Fault::new(
+            "spawn_folder",
+            "The caller's folder is on another device.",
+        )),
+    }
 }
 
 /// Serves requests from `input`, answering on `output`, until `input` ends ([`momo_base::server::serve`]): main's

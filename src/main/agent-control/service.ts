@@ -62,6 +62,7 @@ import type {
 	IpcScheduledRetry,
 	IpcTabRunOutcome,
 	IpcTabWorktree,
+	SessionInfo,
 	TabStatus,
 } from "../../shared/ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
@@ -92,6 +93,7 @@ import { GUI_TOOL_DEFINITIONS } from "../gui-tools";
 import type { PairedArtifactAsk, PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
+import type { ControlTabInfo } from "../sidecar-pool";
 import type { BotLaunch } from "../sidecar-types";
 import { stockHelperRequest } from "../stock-helper";
 import type { FileEdits } from "../web/file-edit-reports";
@@ -181,11 +183,6 @@ export interface ControlTab {
 	viewing?: true;
 	/** The tab's window's latest answer to an agent close (`AgentControlViewEvent.closeId`). */
 	closeAnswer?: { closeId: number; outcome: AgentCloseOutcome };
-	/**
-	 * A tab here not started since a relaunch (`asleep`) on a paired host's session a tab on that host holds: who holds
-	 * it there and what that tab does, from the host's summary every row reads. Its lines say that, never "not started".
-	 */
-	hostOpen?: OpenElsewhere;
 	/** Its turn ended and stock's background work (subagents, async jobs) still runs (`IpcTabInfo.settling`). */
 	settling?: true;
 	/** Stock's auto-retry saga its running turn is in (`IpcTabInfo.retrySaga`). */
@@ -230,6 +227,24 @@ export interface StoredSession {
 	elsewhere?: OpenElsewhere;
 	/** Text around a search hit. */
 	snippet?: string;
+}
+
+/**
+ * A saved session as main's index (or a paired host's) lists it, with main's reads of the same moment: `hidden` from
+ * agents there or by this computer's sidebar, the tab here holding it, a search's excerpt (`HostState::stored_rows`).
+ */
+export type ListedSession = SessionInfo & {
+	hidden: boolean;
+	/** A paired host's name as main names it on its tabs (`deviceName`). */
+	deviceName?: string;
+	tabId?: string;
+	snippet?: string;
+};
+
+/** What a process calling over the control socket is shown as (`HostState.outside_callers`). */
+export interface OutsideStandIn {
+	title: string;
+	cwd: string;
 }
 
 /** Where a saved session no tab of this app holds is open (`StoredSession.elsewhere`). */
@@ -307,7 +322,41 @@ export interface AutopilotSource {
 }
 
 /** An open tab and the window it is in (any stable key for the window: its id), and the session that opened it, if any. */
-export type HostTab = ControlTab & { window: string; opener?: string };
+interface TabPlacement {
+	window: string;
+	opener?: string;
+	tag?: string;
+	peers?: readonly string[];
+	stopping?: boolean;
+}
+
+export interface ObservedTab extends TabPlacement {
+	row: Omit<ControlTabInfo, "owner" | "resumeHandle" | "restart" | "split" | "rememberedSplit" | "accountId">;
+	asks: ControlAsk[];
+	deviceName?: string;
+	nativeHandle?: ControlTab["nativeHandle"];
+	parentKnown: boolean;
+	autopilot?: boolean;
+	prompted: boolean;
+	sessionHeld?: boolean;
+	viewing?: boolean;
+	reconnecting?: boolean;
+	laneTab?: string;
+	processTag?: string;
+	ompPid?: number;
+	webEdits?: FileEdits;
+	closeAnswer?: ControlTab["closeAnswer"];
+}
+
+type TabSnapshot = { observed: ObservedTab[] } | { hosted: (TabPlacement & { tab: ControlTab })[] };
+type ControlPreferences =
+	| { prefsFile: string }
+	| {
+			enabled: boolean;
+			fullEnabled: boolean;
+			approveEnabled: boolean;
+			manageEnabled: boolean;
+	  };
 
 /** What the receiver's bridge says of message markers (`agent_control_sent`): its instance and the marks its journal holds. */
 export interface SentAnswer {
@@ -321,14 +370,6 @@ export interface MailAnswer {
 	journaled?: boolean;
 	/** Items only: the intended journal path, returned after that file flushes. */
 	itemSession?: string;
-}
-
-/** The sessions deleted outside the control tools (`deleted-sessions.ts`), by file and computer and by saved id. */
-export interface Tombstones {
-	byPath: { path: string; device?: string; at: number }[];
-	byId: Record<string, number>;
-	/** Saved ids deleted on this computer only (excludes remote/paired host tombstones). */
-	localById?: Record<string, number>;
 }
 
 /** The Schedules service of one computer (`ScheduleService`'s `command` and `create`, or a paired host's over the link). */
@@ -408,23 +449,12 @@ export interface AgentControlHost {
 	botDeletionTabs?(): [string, string, string | null][];
 	closeUnwrittenBotTab?(id: string): Promise<void>;
 	forgetBotProject?(folder: string): Promise<void>;
-	/** Settings › Tools & extensions switch (this computer's). */
-	enabled(): boolean;
-	/** `agentControlFull` (default on): no card at all; implies `approveEnabled` and `manageEnabled`. */
-	fullEnabled(): boolean;
-	/** `agentControlApprove`, or full control: an agent may approve another session's tool approval. */
-	approveEnabled(): boolean;
+	preferences(): ControlPreferences;
 	/**
 	 * What every row shows of the sessions a computer runs (this one when `device` is undefined, else that paired host's
-	 * as this computer holds them): its windows' tabs and the ones it runs for paired devices. Empty while not known.
+	 * as this computer holds them): its windows' tabs and the ones it runs for paired devices. Null while not known.
 	 */
-	summaries(device?: string): readonly SessionSummary[];
-	/** `agentControlManage` (default on) or full control: an agent may stop or close sessions it did not open, merge, schedule and start Autopilot without a card; deleting a saved session it did not open asks unless full control is on. */
-	manageEnabled(): boolean;
-	/** The tag the open carried (Autopilot passes `autopilot-child`), if any. */
-	parentTag?(tabId: string): string | undefined;
-	/** The sessions working in `tabId`'s checkout or another worktree of its repository on this computer (`checkout-peers.ts`); `momo_report` may go to them. */
-	checkoutPeers?(tabId: string): readonly string[];
+	summaries(device?: string): readonly SessionSummary[] | null;
 	/**
 	 * Put one report into a session as a stock custom message (`momo.mail`), delivered per `delivery`, and answer what
 	 * the receiver's bridge said. A report to a caller outside Momo goes to its event stream instead.
@@ -444,18 +474,21 @@ export interface AgentControlHost {
 	/** A child's report changed what its opener's work board shows. */
 	reviewChanged?(parentTabId: string): void;
 	/** Every open tab of this app once, in the pool's order, with the window it is in (a tab of any window). */
-	tabs(): HostTab[];
+	tabs(): TabSnapshot;
 	/**
-	 * Processes outside Momo calling over the control socket (src/main/control-socket), by id: each has no tab, so it
-	 * is this stand-in, never listed among `tabs`.
+	 * Processes outside Momo calling over the control socket (src/main/control-socket), by id: each has no tab, so the
+	 * core stands in a ready, idle tab of this title and folder for it, never listed among `tabs`.
 	 */
-	outsideCallers?(): Record<string, ControlTab>;
+	outsideCallers?(): Record<string, OutsideStandIn>;
 	/** The window an outside caller acts through; undefined while the app has none open (its calls are refused). */
 	outsideWindow?(): string | undefined;
 	/** The paired hosts (Settings › Devices). */
 	devices(): ControlDevice[];
-	/** Saved sessions on this computer (device undefined) or a paired host; `query` searches titles and conversations. */
-	stored(device: string | undefined, query?: string): Promise<StoredSession[]>;
+	/**
+	 * Saved sessions on this computer (device undefined) or a paired host as its index lists them; `query` searches
+	 * conversations (`snippet`). The core keeps a search's hits and says where a row no tab here holds is open.
+	 */
+	stored(device: string | undefined, query?: string): Promise<ListedSession[]>;
 	/** A saved session's transcript, read-only (this computer's stock helper, or the paired host). */
 	storedMessages(session: StoredSession): Promise<AgentMessage[]>;
 	/** How a saved or open session spent its time (session-pace.ts); undefined when unreadable. Never blocks a caller. */
@@ -570,11 +603,6 @@ export interface AgentControlHost {
 	 * omp's `host_tool_call` runs (ipc.ts).
 	 */
 	guiTool?(tabId: string, tool: string, args: Record<string, unknown>): Promise<ToolOutcome>;
-	/**
-	 * Every tombstone (`deleted-sessions.ts`): when the session was deleted, from any path and any launch (the
-	 * sidebar's Delete, `/delete`, a paired device), by its file and computer, or by its saved id alone.
-	 */
-	tombstones?(): Tombstones;
 	/** Whether the Schedules service of this computer (no `device`) or of the paired host `device` exists. */
 	hasSchedules?(device?: string): boolean;
 	/** The Schedules service of this computer (no `device`) or of the paired host `device`, or null where there is none. */
@@ -583,8 +611,6 @@ export interface AgentControlHost {
 	sentMarks?(tabId: string, marks: string[]): Promise<SentAnswer | null>;
 	/** Be called whenever any tab's run, ask or status changes; returns the unsubscribe. */
 	observe(listener: () => void): () => void;
-	/** Autopilot: a stop of the caller's work is in flight; nothing new may start. */
-	isStopping?(callerTabId: string): boolean;
 	/** Autopilot: awaited after the child is ready and before its first prompt; a throw closes the child and fails the open. */
 	beforeFirstPrompt?(child: OpenedChild): Promise<void>;
 	/** Autopilot's coordinator (`momo_autopilot`); absent where there is none. */
@@ -595,7 +621,18 @@ export interface AgentControlHost {
 	 * What `momo_app` needs from the app (settings, panels, IPC handlers); absent = the tools answer that they are not
 	 * available.
 	 */
-	appPorts?: Omit<AppPorts, "autopilot" | "rpcOn" | "accounts" | "confirm" | "text" | "callerTitle" | "device">;
+	appPorts?: Omit<
+		AppPorts,
+		| "autopilot"
+		| "rpcOn"
+		| "accounts"
+		| "confirm"
+		| "text"
+		| "callerTitle"
+		| "device"
+		| "manageEnabled"
+		| "fullEnabled"
+	>;
 	/** The core's own runtime (sweeps, review pushes, redelivery); absent: the service alone, as a test of it runs. */
 	runtime?: HostRuntime;
 }
@@ -753,31 +790,22 @@ const REOPEN_MS = 1_000;
 const NO_DEADLINE = Number.POSITIVE_INFINITY;
 
 /** What main's snapshot holds (`HostState` in the core), as JSON. */
-interface HostSnapshot {
-	enabled: boolean;
-	fullEnabled: boolean;
-	approveEnabled: boolean;
-	manageEnabled: boolean;
-	devices: ControlDevice[];
-	closedChildren: ClosedChild[];
-	tabs: ControlTab[];
-	windowOf: Record<string, string>;
-	outsideCallers: Record<string, ControlTab>;
-	outsideWindow: string | null;
-	parents: Record<string, { callerTabId: string; tag?: string }>;
-	checkoutPeers: Record<string, string[]>;
-	summaries: Record<string, readonly SessionSummary[]>;
-	stopping: string[];
-	deleted: Tombstones;
-	scheduleDevices: string[];
-	texts: Record<string, string>;
-	app?: {
-		manage: boolean;
-		full: boolean;
-		korean: boolean;
-		sidebar: ReturnType<NonNullable<AppPortsLike["sidebarView"]>>;
+type HostSnapshot = TabSnapshot &
+	ControlPreferences & {
+		devices: ControlDevice[];
+		closedChildren: ClosedChild[];
+		outsideCallers: Record<string, OutsideStandIn>;
+		outsideWindow: string | null;
+		summaries: Record<string, readonly SessionSummary[]>;
+		scheduleDevices: string[];
+		texts: Record<string, string>;
+		app?: {
+			manage?: boolean;
+			full?: boolean;
+			korean: boolean;
+			sidebar: ReturnType<NonNullable<AppPortsLike["sidebarView"]>>;
+		};
 	};
-}
 
 type AppPortsLike = NonNullable<AgentControlHost["appPorts"]>;
 
@@ -1234,25 +1262,14 @@ export class AgentControl {
 
 	async #start(): Promise<void> {
 		const host = this.#host;
-		const files = this.#options.files ?? {};
-		const file = (path: string | null | undefined) => (path === undefined ? undefined : { file: path });
 		const sweepMs = host.runtime?.sweepMs;
 		await core().call("agentControl.open", {
 			hostTools: AGENT_CONTROL_DEFINITIONS,
+			itemsAudience: this.#itemsAudience,
 			guiTools: GUI_TOOL_DEFINITIONS,
 			port: this.#port.id,
 			...this.#port.first(),
-			files: {
-				...(files.fates ? { fates: files.fates } : {}),
-				...(files.cleanups ? { cleanups: files.cleanups } : {}),
-				...(files.calls !== undefined ? { calls: file(files.calls) } : {}),
-				...(files.sendOutbox !== undefined ? { sendOutbox: file(files.sendOutbox) } : {}),
-				...(files.mailOutbox !== undefined || host.runtime ? { mailOutbox: file(files.mailOutbox ?? null) } : {}),
-				...(files.attachments ? { attachments: files.attachments } : {}),
-				...(files.bots ? { bots: files.bots } : {}),
-				...(files.items ? { items: files.items } : {}),
-				...(files.botsRoot ? { botsRoot: files.botsRoot } : {}),
-			},
+			files: this.#options.files,
 			caps: {
 				reviewChanged: host.reviewChanged !== undefined,
 				sessionPace: host.sessionPace !== undefined,
@@ -1271,12 +1288,6 @@ export class AgentControl {
 			this.#opened = null;
 			if (this.#host.runtime) this.#retryOpen();
 		});
-		if (this.#itemsAudience.local || this.#itemsAudience.peer)
-			await core().call("agentControl.call", {
-				port: this.#port.id,
-				method: "itemsLegacyAudience",
-				args: this.#itemsAudience,
-			});
 	}
 
 	/** Main's synchronous reads, at this moment (`HostState`). A read that throws leaves the last good snapshot. */
@@ -1292,50 +1303,30 @@ export class AgentControl {
 
 	#build(): HostSnapshot {
 		const host = this.#host;
-		const hosted = host.tabs();
-		const tabs: ControlTab[] = [];
-		const windowOf: Record<string, string> = {};
-		const parents: HostSnapshot["parents"] = {};
-		for (const { window, opener, ...tab } of hosted) {
-			tabs.push(tab);
-			windowOf[tab.tabId] = window;
-			if (opener !== undefined) {
-				const tag = host.parentTag?.(tab.tabId);
-				parents[tab.tabId] = { callerTabId: opener, ...(tag === undefined ? {} : { tag }) };
-			}
-		}
+		const tabs = host.tabs();
+		const rows = "observed" in tabs ? tabs.observed.map(({ row }) => row) : tabs.hosted.map(({ tab }) => tab);
+		const preferences = host.preferences();
 		const devices = host.devices();
-		const checkoutPeers: HostSnapshot["checkoutPeers"] = {};
-		const stopping: string[] = [];
-		for (const tab of tabs) {
-			const peers = host.checkoutPeers?.(tab.tabId) ?? [];
-			if (peers.length > 0) checkoutPeers[tab.tabId] = [...peers];
-			if (host.isStopping?.(tab.tabId) === true) stopping.push(tab.tabId);
-		}
 		// This computer's rows, each paired host's, and a host a tab still runs on that is no longer paired.
 		const computers = new Set<string>(devices.map(device => device.id));
-		for (const tab of tabs) if (tab.device) computers.add(tab.device);
-		const summaries: HostSnapshot["summaries"] = { "": host.summaries() };
-		for (const device of computers) summaries[device] = host.summaries(device);
+		for (const tab of rows) if (tab.device) computers.add(tab.device);
+		// A computer whose summaries are not known is left out: the core tells it from one that runs nothing.
+		const summaries: HostSnapshot["summaries"] = {};
+		for (const device of [undefined, ...computers]) {
+			const rows = host.summaries(device);
+			if (rows) summaries[device ?? ""] = rows;
+		}
 		const texts: Record<string, string> = {};
 		for (const key of TEXT_KEYS) texts[key] = host.text(key, {});
 		const app = host.appPorts;
 		return {
-			enabled: host.enabled(),
-			fullEnabled: host.fullEnabled(),
-			approveEnabled: host.approveEnabled(),
-			manageEnabled: host.manageEnabled(),
+			...preferences,
 			devices,
 			closedChildren: [...(host.closedChildren?.() ?? [])],
-			tabs,
-			windowOf,
+			...tabs,
 			outsideCallers: host.outsideCallers?.() ?? {},
 			outsideWindow: host.outsideWindow?.() ?? null,
-			parents,
-			checkoutPeers,
 			summaries,
-			stopping,
-			deleted: host.tombstones?.() ?? { byPath: [], byId: {}, localById: {} },
 			scheduleDevices: ["", ...devices.map(device => device.id)].filter(
 				device => host.hasSchedules?.(device === "" ? undefined : device) === true,
 			),
@@ -1343,8 +1334,10 @@ export class AgentControl {
 			...(app
 				? {
 						app: {
-							manage: app.manageEnabled(),
-							full: app.fullEnabled(),
+							...("fullEnabled" in preferences && {
+								manage: preferences.manageEnabled,
+								full: preferences.fullEnabled,
+							}),
 							korean: app.localize("en", "ko") === "ko",
 							sidebar: app.sidebarView(),
 						},

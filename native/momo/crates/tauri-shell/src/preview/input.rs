@@ -9,12 +9,6 @@ use crate::wire::WireError;
 use serde_json::{Value, json};
 use shell_core::hotkey::Mods;
 
-fn invalid(message: &str) -> WireError {
-    WireError::new("invalid", message)
-}
-fn unsupported(message: &str) -> WireError {
-    WireError::new("unsupported", message)
-}
 fn mods(m: Mods) -> u32 {
     u32::from(m.alt)
         | (u32::from(m.ctrl) << 1)
@@ -23,18 +17,18 @@ fn mods(m: Mods) -> u32 {
 }
 fn scale(value: f64, zoom: f64) -> Result<f64, WireError> {
     if !value.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
-        return Err(invalid("invalid Preview coordinate or zoom"));
+        return Err(WireError::invalid("invalid Preview coordinate or zoom"));
     }
     let result = value / zoom;
     if !result.is_finite() {
-        return Err(invalid("invalid Preview coordinate"));
+        return Err(WireError::invalid("invalid Preview coordinate"));
     }
     Ok(result)
 }
 fn range_end(r: TextRange) -> Result<u32, WireError> {
     r.start
         .checked_add(r.length)
-        .ok_or_else(|| invalid("text range overflow"))
+        .ok_or_else(|| WireError::invalid("text range overflow"))
 }
 async fn command(page: &Target<'_>, method: &str, params: Value) -> Result<Value, WireError> {
     page.command(method, params).await
@@ -110,7 +104,7 @@ async fn select_replacement(page: &Target<'_>, range: TextRange) -> Result<(), W
     match result?.pointer("/result/value").and_then(Value::as_str) {
         Some("ok") => Ok(()),
         Some("gone") => Err(WireError::new("gone", "focused Preview element changed")),
-        _ => Err(unsupported(
+        _ => Err(WireError::unsupported(
             "replacement range is unavailable in the focused element",
         )),
     }
@@ -126,15 +120,15 @@ async fn wheel_unit_delta(
     let size = v
         .pointer("/result/value")
         .and_then(Value::as_array)
-        .ok_or_else(|| unsupported("actual wheel unit size is unavailable"))?;
+        .ok_or_else(|| WireError::unsupported("actual wheel unit size is unavailable"))?;
     let w = size
         .first()
         .and_then(Value::as_f64)
-        .ok_or_else(|| unsupported("actual wheel unit size is unavailable"))?;
+        .ok_or_else(|| WireError::unsupported("actual wheel unit size is unavailable"))?;
     let h = size
         .get(1)
         .and_then(Value::as_f64)
-        .ok_or_else(|| unsupported("actual wheel unit size is unavailable"))?;
+        .ok_or_else(|| WireError::unsupported("actual wheel unit size is unavailable"))?;
     Ok((delta_x * w, delta_y * h))
 }
 
@@ -238,7 +232,7 @@ pub async fn apply(page: &Target<'_>, input: Input, zoom: f64) -> Result<(), Wir
                 }
             };
             if !dx.is_finite() || !dy.is_finite() {
-                return Err(invalid("invalid wheel delta"));
+                return Err(WireError::invalid("invalid wheel delta"));
             }
             mutation(page,"Input.dispatchMouseEvent",json!({"type":"mouseWheel","x":scale(x,zoom)?,"y":scale(y,zoom)?,"deltaX":dx,"deltaY":dy,"modifiers":mods(modifiers)})).await?;
         }
@@ -286,10 +280,11 @@ pub async fn apply(page: &Target<'_>, input: Input, zoom: f64) -> Result<(), Wir
             selection_end,
             replacement,
         } => {
-            let text = String::from_utf16(&utf16text)
-                .map_err(|_| invalid("IME text contains an unpaired UTF-16 surrogate"))?;
+            let text = String::from_utf16(&utf16text).map_err(|_| {
+                WireError::invalid("IME text contains an unpaired UTF-16 surrogate")
+            })?;
             if selection_start > selection_end || selection_end as usize > utf16text.len() {
-                return Err(invalid("invalid IME selection"));
+                return Err(WireError::invalid("invalid IME selection"));
             }
             let mut p =
                 json!({"text":text,"selectionStart":selection_start,"selectionEnd":selection_end});
@@ -364,7 +359,7 @@ pub async fn text_state(
     let v = result
         .pointer("/result/value")
         .filter(|v| !v.is_null())
-        .ok_or_else(|| unsupported("focused frame or editable state is unavailable"))?;
+        .ok_or_else(|| WireError::unsupported("focused frame or editable state is unavailable"))?;
     if v.get("gone").and_then(Value::as_bool) == Some(true) {
         return Err(WireError::new("gone", "focused Preview element changed"));
     }
@@ -402,14 +397,14 @@ pub async fn text_state(
             let start = value["start"]
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| invalid("invalid composition start"))?;
+                .ok_or_else(|| WireError::invalid("invalid composition start"))?;
             let length = value["length"]
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| invalid("invalid composition length"))?;
+                .ok_or_else(|| WireError::invalid("invalid composition length"))?;
             let range = TextRange { start, length };
             if range_end(range)? > number("length")? {
-                return Err(invalid("composition exceeds actual text"));
+                return Err(WireError::invalid("composition exceeds actual text"));
             }
             Some(range)
         }

@@ -23,6 +23,7 @@
 
 mod activity;
 mod bot_chat;
+pub(crate) mod bot_cleanup;
 mod review;
 mod wake;
 

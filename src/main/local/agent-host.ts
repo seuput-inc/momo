@@ -207,9 +207,9 @@ const ROUTES: Record<string, Route> = {
 /** The omp CLI's own answers, which need no session: this computer's omp runs them in the tab's folder. */
 const CLI: Record<string, (omp: OmpRuntime | null, cwd: string) => Promise<unknown>> = {
 	get_agent_worktrees: async (omp, cwd) =>
-		omp ? listAgentWorktrees(ompLaunch({ omp }, "worktrees"), cwd) : ({ entries: [] } satisfies RpcAgentWorktreeList),
+		omp ? listAgentWorktrees(ompLaunch({ omp }), cwd) : ({ entries: [] } satisfies RpcAgentWorktreeList),
 	clear_agent_worktrees: async (omp, cwd) =>
-		omp ? clearAgentWorktrees(ompLaunch({ omp }, "worktrees"), cwd) : { removed: 0, failed: 0, results: [] },
+		omp ? clearAgentWorktrees(ompLaunch({ omp }), cwd) : { removed: 0, failed: 0, results: [] },
 	get_omp_update: async (omp, cwd) => (omp ? ompFact("omp.checkUpdate", { omp, cwd }) : ompNotInstalled()),
 };
 
