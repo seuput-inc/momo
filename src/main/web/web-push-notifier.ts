@@ -98,8 +98,6 @@ export class WebPushNotifier {
 		this.#batcher = new NotificationBatcher({
 			show: (key, notice, info) => this.#show(key, notice, info),
 			language: deps.language,
-			setTimer: deps.setTimer,
-			clearTimer: deps.clearTimer,
 		});
 	}
 

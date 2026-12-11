@@ -41,8 +41,8 @@ function rig(
 		sidecarPool: {
 			sidecarForTab: () => (options.owns === false ? null : (sidecar as never)),
 			isHostedView: () => options.hosted === true,
-			canReleaseTab: (_tabId, turn) => options.canRelease?.(turn) ?? true,
-			fileEdits: () => (page.dirty ? "dirty" : "clean"),
+			canReleaseTab: (_tabId, turn, guard) =>
+				(options.canRelease?.(turn) ?? true) && !(guard === PAGE && page.dirty),
 		},
 		worktreeLifecycle: {
 			refreshExitPolicy: async tabId => {

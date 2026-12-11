@@ -1,6 +1,8 @@
 import { CONTROL_DIR_ENV, CONTROL_SOCKET_ENV } from "../../shared/control-protocol";
 import { nativeBinPath } from "../native-bin";
 
+import { type ControlEndpoint, endpointCall, planControlEndpoint } from "./endpoint";
+
 const CONTROL_ENV = [
 	CONTROL_SOCKET_ENV,
 	CONTROL_DIR_ENV,
@@ -14,22 +16,27 @@ const CONTROL_ENV = [
 	"MOMO_SHELL_TOKEN",
 ] as const;
 
-/** Where this app's control socket listens while it runs (`startControlSocket`); null before and after. */
-let endpoint: { socket: string; dir: string } | null = null;
+// Node spawns can run synchronously while the core is binding or restarting. Keep the native projection
+// returned with the reservation; only the handle it belongs to can invalidate it.
+let projection: { server: number; env: Record<string, string> } | undefined;
 
-export function setControlEndpoint(next: { socket: string; dir: string } | null): void {
-	endpoint = next;
+export function reserveControlEndpoint(userData: string, platform: NodeJS.Platform, server: number): ControlEndpoint {
+	const { endpoint, env } = planControlEndpoint(userData, platform, server);
+	projection = { server, env };
+	return endpoint;
 }
 
-/**
- * What a process Momo spawns is told about the control socket. Never `process.env`: a dev run or a child that
- * outlives this launch would hand on a stale address, so each spawn reads it here. Every session gets the same: this
- * computer's own, and the ones it runs for a paired computer or the phone page and their terminals (item 216, the
- * owner's rule of 5 Dec 2026: an authenticated device of the owner's drives Momo with the `momo` CLI like a local one).
- */
+export function forgetControlEnv(server: number): void {
+	if (projection?.server === server) projection = undefined;
+}
+
+export function setControlEndpoint(next: { socket: string; dir: string } | null): void {
+	const env = endpointCall<Record<string, string>>("select", { endpoint: next, cli: nativeBinPath("momo") });
+	projection = next ? { server: 0, env } : undefined;
+}
+
 export function controlEnv(): Record<string, string> {
-	const cli = { MOMO_CLI_COMMAND: nativeBinPath("momo") };
-	return endpoint ? { ...cli, [CONTROL_SOCKET_ENV]: endpoint.socket, [CONTROL_DIR_ENV]: endpoint.dir } : cli;
+	return projection ? { ...projection.env } : { MOMO_CLI_COMMAND: nativeBinPath("momo") };
 }
 
 /**
