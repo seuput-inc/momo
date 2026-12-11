@@ -7,15 +7,14 @@ import {
 	firstPackageCandidate,
 	installedOmpPresence,
 	MIN_OMP_VERSION,
-	ompBunDefaults,
 	ompBunMinimum,
 	ompPackageRoot,
-	ompPathEnv,
 	parseOmpVersion,
 	parseUpdateCheck,
 	resolveOmp,
 	resolveOmpAmong,
 	setOmpAccountCheck,
+	spawnEnvOver,
 	systemOmp,
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
@@ -110,19 +109,16 @@ describe("parseUpdateCheck", () => {
 });
 
 describe("omp lookup", () => {
-	it("puts the omp directory and ~/.bun/bin on the spawn PATH (the CLI is a bun script)", () => {
-		const entries = ompPathEnv("/opt/tools/omp", "/usr/bin").split(path.delimiter);
-		expect(entries[0]).toBe("/usr/bin");
-		expect(entries).toContain("/opt/tools");
-		expect(entries).toContain(path.join(os.homedir(), ".bun", "bin"));
-	});
-
-	it("turns bun's transpiler cache off for a session's omp on Windows, where filling it dominates a cold start", () => {
-		// Measured on Windows: an empty cache made omp's start 4 s slower than none (thousands of small files behind
-		// Defender), and a warm one was still ~0.4 s slower. Elsewhere the default stands.
-		expect(ompBunDefaults("win32")).toEqual({ BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" });
-		expect(ompBunDefaults("darwin")).toEqual({});
-		expect(ompBunDefaults("linux")).toEqual({});
+	it("puts the omp directory and Bun's bin folder after the core's spawn PATH (the CLI is a bun script)", async () => {
+		// Was main's `ompPathEnv`; the stock helper's workers ask the core (`tools.spawnEnvOver` with `ompBin`), and a
+		// tab's lane lays its own PATH out (`tab_env`, `launch.rs`).
+		const bin = path.join(os.tmpdir(), "momo-omp-path", "omp");
+		const entries = (await spawnEnvOver({ BUN_INSTALL: path.join(os.tmpdir(), "momo-bun") }, false, bin)).PATH?.split(
+			path.delimiter,
+		);
+		expect(entries).toContain(path.dirname(bin));
+		expect(entries).toContain(path.join(os.tmpdir(), "momo-bun", "bin"));
+		expect(entries?.at(-1)).toBe(path.join(os.tmpdir(), "momo-bun", "bin"));
 	});
 
 	// Creating the symlink needs Developer Mode or admin rights on Windows.

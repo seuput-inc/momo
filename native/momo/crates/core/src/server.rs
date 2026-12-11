@@ -33,6 +33,7 @@ pub fn registry() -> Registry {
         crate::agent::registry::default_profile_journal_dir,
     );
     crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
+    crate::run::set_shell_spawn_env(|| Box::pin(crate::tools::env::shell_spawn_env()));
     crate::run::set_find_on_path(crate::tools::spawn::find_on_path);
     crate::hub::install();
     momo_remote::hooks::install(momo_remote::hooks::Hooks {
