@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { IPC_COMMANDS } from "../shared/ipc-types";
 import type {
 	CommandOutputFrame,
 	PromptResultFrame,
@@ -15,8 +16,10 @@ import { core } from "./core/process";
 import type { OmpResolution } from "./omp-runtime";
 import { PrefsStore } from "./prefs-store";
 import { type SidecarFailureReport, SidecarManager, type SidecarOptions, type SlowStartReport } from "./sidecar";
+import { SidecarPool } from "./sidecar-pool";
 import { ANSWERS_COMMANDS, isolatedOmpArgs, ompRuns, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import type { TurnFixture, TurnPageRequest } from "./test-turn-edits-omp";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 /** Temporary isolated OMP account registered in Rust Core for live sidecar lifecycle tests. */
 let testAccountsDir = "";
@@ -239,6 +242,66 @@ describe("get_turn_edits through a live sidecar", () => {
 });
 
 describe("SidecarManager", () => {
+	it("serves a window's active and addressed message reads from its live local lane", async () => {
+		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-pool-read-")));
+		const messages = [{ role: "user", content: "read from the local omp" }];
+		const bin = await writeFakeOmp(
+			cwd,
+			`
+			import { createInterface } from "node:readline";
+			console.log(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }));
+			createInterface({ input: process.stdin }).on("line", line => {
+				const { type, id } = JSON.parse(line);
+				const data = type === "get_messages" ? { messages: ${JSON.stringify(messages)} } : {};
+				console.log(JSON.stringify({ type: "response", id, command: type, success: true, data }));
+			});
+		`,
+		);
+		const sidecar = createSidecar({ cwd, omp: ompAt(bin), fresh: true });
+		const pool = new SidecarPool(() => sidecar);
+		const win = {
+			webContents: { id: 51, send: vi.fn() },
+			isDestroyed: () => false,
+			once: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		const invoke = async (channel: string, window: number, args: unknown[]) =>
+			(
+				await core().call<{ value: unknown }>("ipc.call", {
+					channel,
+					dir: "invoke",
+					caller: { key: `w${window}`, window, connId: null, deviceId: null },
+					args,
+				})
+			).result.value;
+		const tab = "local-read";
+		try {
+			// Bind only the shell IPC table. No rpc.ipcPort or sidecar.ipcPort answers these reads.
+			await core().call("ipc.start", { policy: IPC_POLICY });
+			const ready = waitForReady(sidecar);
+			expect(pool.acquire(cwd, win, tab)).toBe(sidecar);
+			await ready;
+			const command = { type: "get_messages", id: "page-read" };
+			const read = {
+				type: "response",
+				command: "get_messages",
+				success: true,
+				data: { messages },
+				id: expect.stringMatching(/^gui-\d+$/),
+			};
+			await expect(invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ tabId: "ignored", command }])).resolves.toEqual(read);
+			await expect(invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command }])).resolves.toEqual(read);
+			await expect(invoke(IPC_COMMANDS.SIDECAR_STATUS_GET, 51, [])).resolves.toMatchObject({ cwd, status: "ready" });
+			await expect(invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 52, [{ tabId: tab, command }])).rejects.toMatchObject({
+				code: "rpc_unavailable",
+			});
+		} finally {
+			pool.releaseTab(tab);
+			await pool.whenTabExited(tab);
+			await fs.rm(cwd, RM_TEMP);
+		}
+	});
+
 	it("passes the active session path on a manual restart", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-"));
 		const logPath = path.join(tempDir, "argv.json");

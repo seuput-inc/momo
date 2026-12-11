@@ -63,7 +63,7 @@ const START_SLOW: Duration = Duration::from_millis(20_000);
 const START_INPUT: Duration = Duration::from_millis(45_000);
 /// How long the lane's own protocol commands (`negotiate_protocol`, the filter) may wait for an answer
 /// (`RpcClient`'s default timeout).
-const COMMAND_TIMEOUT: Duration = Duration::from_millis(8_000);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_millis(8_000);
 const QUEUE_STOCK_TIMEOUT: Duration = Duration::from_secs(120);
 /// `--model` of a spawn that boots on the configured default model (`DEFAULT_ROLE_MODEL_SELECTOR`).
 const DEFAULT_MODEL_SELECTOR: &str = "@default";
@@ -111,7 +111,7 @@ const SESSION_CHANGING_COMMANDS: [&str; 6] = [
 /// Inputs that start an agent run and so carry the handoff.
 const INPUT_COMMANDS: [&str; 2] = ["prompt", "abort_and_prompt"];
 
-fn disconnected() -> Fault {
+pub(super) fn disconnected() -> Fault {
     Fault::new("sidecar_disconnected", "Sidecar disconnected")
 }
 
@@ -499,6 +499,12 @@ pub enum Msg {
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
     WorktreeLifecycleSettings(BridgeReply),
+    LocalRead {
+        command: Value,
+        timeout: Duration,
+        reply: oneshot::Sender<super::ReadResult>,
+    },
+    ForgetClosedReads,
     IsBusy(oneshot::Sender<bool>),
     LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
 }
@@ -862,10 +868,59 @@ pub enum GuestOutcome {
     Lost,
 }
 
+/// Where a correlated stock response goes after the lane observes it.
+enum StockCaller {
+    Main(u64, StockReply),
+    Local(oneshot::Sender<super::ReadResult>, Duration),
+}
+
+impl StockCaller {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Main(_, reply) => reply.is_closed(),
+            Self::Local(reply, _) => reply.is_closed(),
+        }
+    }
+
+    fn fail(self, fault: Fault) {
+        match self {
+            Self::Main(_, reply) => {
+                let _ = reply.send(Err(fault));
+            }
+            Self::Local(reply, _) => {
+                let _ = reply.send(Err(fault));
+            }
+        }
+    }
+
+    fn answer(self, lane: &Lane, bytes: Vec<u8>) {
+        match self {
+            Self::Main(seq, reply) => {
+                lane.answer_event(seq, Some(bytes));
+                let _ = reply.send(Ok(()));
+            }
+            Self::Local(reply, _) => {
+                let result = serde_json::from_slice(&super::stream::without_bookkeeping(bytes))
+                    .map(Some)
+                    .map_err(Fault::invalid_params);
+                if crate::hooks::routed(&lane.tab) {
+                    let id = lane.tab.clone();
+                    // The hub has the frames before this answer; close their batch first.
+                    crate::hub::post(move || {
+                        crate::hooks::flush_lane(&id);
+                        let _ = reply.send(result);
+                    });
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+        }
+    }
+}
+
 /// A command omp has not answered, and who waits for the answer.
 enum Waiter {
-    /// `sidecar.command`: main's call.
-    Caller(u64, StockReply),
+    Caller(StockCaller),
     Queue {
         generation: u64,
         next: Box<Continuation>,
@@ -2110,6 +2165,36 @@ impl Lane {
                 timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
                 reply,
             }),
+            Msg::LocalRead {
+                command,
+                timeout,
+                reply,
+            } => {
+                if self.disposed || self.quit {
+                    let _ = reply.send(Err(disconnected()));
+                } else if self.status != "ready"
+                    || self.after_checkpoint.is_some()
+                    || self.running.as_ref().is_none_or(|r| !r.proc.running())
+                    || !self.agent.is_omp()
+                    || self.wsl_active.is_some()
+                    || self.on_reserved_session()
+                {
+                    let _ = reply.send(Ok(None));
+                } else if !reply.is_closed() {
+                    self.internal(
+                        command,
+                        Waiter::Caller(StockCaller::Local(reply, timeout)),
+                        Some(timeout),
+                    );
+                }
+            }
+            Msg::ForgetClosedReads => {
+                if let Some(running) = self.running.as_mut() {
+                    running.pending.retain(|pending| !matches!(
+                        &pending.waiter, Waiter::Caller(StockCaller::Local(reply, _)) if reply.is_closed()
+                    ));
+                }
+            }
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
             }
@@ -4482,7 +4567,9 @@ impl Lane {
         if running.proc.stdin.try_send(StdinMsg::Line(line)).is_err()
             && matches!(waiter, Waiter::Caller(..) | Waiter::SetModel { .. })
         {
-            running.next_id -= 1;
+            if incremented {
+                running.next_id -= 1;
+            }
             return Err(waiter);
         }
         running.pending.push(Pending {
@@ -4926,7 +5013,12 @@ impl Lane {
             let _ = reply.send(Err(disconnected()));
             return;
         }
-        match self.send_command(map, info, Waiter::Caller(seq, reply), timeout) {
+        match self.send_command(
+            map,
+            info,
+            Waiter::Caller(StockCaller::Main(seq, reply)),
+            timeout,
+        ) {
             Ok(id) => {
                 if let (Some((history, sent)), Some(spawn)) =
                     (carried, self.running.as_ref().map(|r| r.spawn_id))
@@ -4935,11 +5027,11 @@ impl Lane {
                         .own(handoff::Key::Stock { spawn, id }, history, sent);
                 }
             }
-            Err(Waiter::Caller(_, reply)) => {
+            Err(Waiter::Caller(caller)) => {
                 if let Some((history, _)) = carried {
                     self.handoff.give_back(history);
                 }
-                let _ = reply.send(Err(disconnected()));
+                caller.fail(disconnected());
             }
             Err(_) => {}
         }
@@ -5054,6 +5146,9 @@ impl Lane {
 
     fn expire_pending(&mut self, pending: Pending) {
         match pending.waiter {
+            Waiter::Caller(StockCaller::Local(reply, timeout)) => {
+                let _ = reply.send(Err(super::read_timeout(timeout, &pending.command.ty)));
+            }
             Waiter::Queue { reply, .. } => {
                 let _ = reply.send(Err(Fault::new(
                     "queue_error",
@@ -5310,7 +5405,7 @@ impl Lane {
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline);
         let abandoned =
-            matches!(&running.pending[at].waiter, Waiter::Caller(_, reply) if reply.is_closed());
+            matches!(&running.pending[at].waiter, Waiter::Caller(caller) if caller.is_closed());
         if expired || abandoned {
             let removed = running.pending.remove(at);
             // R14: A late answer still moves the tab: its session identity is observed before the waiter expires.
@@ -5335,9 +5430,7 @@ impl Lane {
             Ok(state) => state,
             Err(fault) => {
                 match pending.waiter {
-                    Waiter::Caller(_, reply) => {
-                        let _ = reply.send(Err(fault.clone()));
-                    }
+                    Waiter::Caller(caller) => caller.fail(fault.clone()),
                     Waiter::Queue { reply, .. } => {
                         let _ = reply.send(Err(fault.clone()));
                     }
@@ -5371,7 +5464,7 @@ impl Lane {
             }
         }
         match pending.waiter {
-            Waiter::Caller(seq, reply) => {
+            Waiter::Caller(caller) => {
                 // R16 B7: A snapshot while the handoff is pending is A, then the session's own turns.
                 let text =
                     if pending.command.ty == "get_messages" && !self.handoff.pending().is_empty() {
@@ -5380,9 +5473,7 @@ impl Lane {
                     } else {
                         text.into_owned()
                     };
-                // The answer is an event, in the order omp wrote it among the frames; the request answers behind it.
-                self.answer_event(seq, Some(text.into_bytes()));
-                let _ = reply.send(Ok(()));
+                caller.answer(self, text.into_bytes());
             }
             Waiter::Queue {
                 generation,
@@ -6082,9 +6173,7 @@ impl Lane {
             );
             for pending in running.pending.drain(..) {
                 match pending.waiter {
-                    Waiter::Caller(_, reply) => {
-                        let _ = reply.send(Err(disconnected()));
-                    }
+                    Waiter::Caller(caller) => caller.fail(disconnected()),
                     Waiter::SetModel {
                         reply,
                         prev_model,
@@ -6691,6 +6780,60 @@ mod codex_r10_lane_tests {
             },
         ]);
         (lane, rx, frames_tx, frames_rx)
+    }
+
+    #[tokio::test]
+    async fn a_refused_host_id_keeps_the_counter_and_a_retiring_spawn_declines_native_reads() {
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("read-fences");
+        let (exit, exited) = watch::channel(false);
+        // A live child whose stdin has closed, before the lane receives its ChildExit.
+        let (stdin, closed) = mpsc::channel(1);
+        drop(closed);
+        let proc = Proc::new(
+            None,
+            exited.clone(),
+            stdin,
+            mpsc::channel(1).0,
+            Default::default(),
+        );
+        lane.running = Some(Running {
+            spawn_id: 1,
+            _cli_epoch: Arc::new(crate::control::session::Epoch::new(1)),
+            bot: None,
+            proc,
+            confirmed_exit: exited.clone(),
+            pending: vec![],
+            next_id: 0,
+            chips: Chips::default(),
+            bridge: Bridge::new(None, Arc::new(|_| {})),
+            bridge_address: None,
+            item_bridge_proof: None,
+            drained: exited,
+        });
+        let (reply, failed) = oneshot::channel();
+        let cmd =
+            serde_json::value::to_raw_value(&json!({"type":"get_state","id":"gui-m-1"})).unwrap();
+        lane.stock(1, &cmd, None, reply);
+        assert_eq!(
+            failed.await.unwrap().unwrap_err().code,
+            "sidecar_disconnected"
+        );
+        assert_eq!(lane.running.as_ref().unwrap().next_id, 0);
+
+        lane.status = "ready";
+        for checkpoint in [true, false] {
+            lane.after_checkpoint = checkpoint.then(Vec::new);
+            if !checkpoint {
+                exit.send_replace(true);
+            }
+            let (reply, answer) = oneshot::channel();
+            lane.handle(Msg::LocalRead {
+                command: json!({"type":"get_state"}),
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            assert_eq!(answer.await.unwrap().unwrap(), None);
+        }
     }
 
     #[tokio::test]
