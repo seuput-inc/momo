@@ -400,6 +400,9 @@ impl Ctx {
                                     || handle.compatible_with_account(entry.account_id.as_deref()))
                         })
                         .or_else(|| serde_json::from_value(spawned["resumeHandle"].clone()).ok());
+                    if spawned["openingRemote"] == true {
+                        entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
+                    }
                     entry.bot_chat_id = spawned["botChatId"].as_str().map(str::to_owned);
                 });
                 self.name_lane(&tab, spawned["lane"].as_str().map(str::to_owned));
