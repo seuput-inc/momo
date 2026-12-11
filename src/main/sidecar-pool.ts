@@ -65,12 +65,7 @@ import {
 	type RuntimeErrorSource,
 	type SessionKind,
 } from "../shared/ipc-types";
-import {
-	isOrchestrationRole,
-	type OrchestrationRoleKey,
-	type WorkerRoute,
-	WorkerRouteSchema,
-} from "../shared/orchestration";
+import { type OrchestrationRoleKey, type WorkerRoute, WorkerRouteSchema } from "../shared/orchestration";
 import {
 	type AgentSessionEvent,
 	BLOCKING_UI_METHODS,
@@ -1526,7 +1521,7 @@ export class SidecarPool {
 			opener: agent?.opener,
 			...(agent?.background ? { agentOpened: true } : {}),
 			...(route ? { workerRoute: route.data } : {}),
-			...(isOrchestrationRole(agent?.role) ? { role: agent.role } : {}),
+			...(agent?.role ? { role: agent.role } : {}),
 			formerIds,
 			...(backend ? { backend } : {}),
 			...(resumeHandle === undefined ? {} : { resumeHandle }),

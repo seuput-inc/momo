@@ -3188,8 +3188,8 @@ export class SidecarManager extends EventEmitter {
 
 	/** The pool captured this inbox before it asked. Only its own mirror can reserve a restart for it. */
 	restartForPool(lane: string, sessionPath?: string): number | undefined {
-		if (lane !== this.#tab || !this.#opened) return;
-		return this.#restart(undefined, sessionPath, true);
+		if (lane !== this.#tab) return;
+		return this.#restart(undefined, sessionPath, this.#opened);
 	}
 
 	#restart(cwd?: string, resumeSessionPath?: string, pooled = false): number | undefined {

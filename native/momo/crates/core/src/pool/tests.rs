@@ -3089,12 +3089,25 @@ async fn restore_and_seed_preserve_account_id_model_and_sub_provider() {
                     "backend": openrouter,
                     "accountId": "acc_restored_2",
                     "model": "openai/gpt-5.4",
-                    "subProvider": "openai"
+                    "subProvider": "openai",
+                    "role": "obsolete-role"
                 }]
             }
         }),
     )
     .await;
+    let (_, spawn) = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .unwrap();
+    assert_eq!(
+        spawn["restoredAccount"],
+        json!({
+            "accountId":"acc_restored_2","model":"openai/gpt-5.4","subProvider":"openai",
+        })
+    );
     let restored_layout = main.call("tabLayoutForWindow", json!({"win": 2})).await;
     assert_eq!(restored_layout["tabs"][0]["accountId"], "acc_restored_2");
     assert_eq!(restored_layout["tabs"][0]["modelId"], "openai/gpt-5.4");
