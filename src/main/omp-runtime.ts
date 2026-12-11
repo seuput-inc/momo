@@ -21,13 +21,11 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import ompMinimum from "../shared/omp-minimum.json";
 import ompTested from "../shared/omp-tested.json";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
-import { bunInstallDir } from "./setup/paths";
 import { launchSpec } from "./spawn";
 
 /**
@@ -101,24 +99,6 @@ export async function parseUpdateCheck(output: string): Promise<OmpUpdateCheck |
 }
 
 /**
- * `basePath` plus the omp directory and Bun's bin directory (`BUN_INSTALL` or `~/.bun`, the rule setup installs Bun
- * by), so the CLI's `env bun` shebang resolves, and any `extra` folder a session's tools need that the login shell's
- * PATH may lack (ego-browser's).
- */
-export function ompPathEnv(
-	bin: string,
-	basePath: string,
-	extra: readonly string[] = [],
-	env: NodeJS.ProcessEnv = process.env,
-): string {
-	const entries = basePath.split(delimiter).filter(Boolean);
-	for (const dir of [dirname(bin), join(bunInstallDir(env, homedir()), "bin"), ...extra]) {
-		if (!entries.includes(dir)) entries.push(dir);
-	}
-	return entries.join(delimiter);
-}
-
-/**
  * Added last to the env of every omp Momo runs a session in (tabs, hosted tabs, scheduled runs, benchmarks,
  * model setup, `omp` CLI calls): OTLP telemetry export stays off whatever `OTEL_*` endpoints the user's
  * environment names. Stock's only exporter, `initTelemetryExport` (telemetry-export.ts, called from main.ts
@@ -126,17 +106,6 @@ export function ompPathEnv(
  * `OTEL_SDK_DISABLED` is `true`; nothing else in stock exports telemetry.
  */
 export const OMP_TELEMETRY_OFF = { OTEL_SDK_DISABLED: "true" } as const;
-
-/**
- * Bun settings a session's omp starts with, under anything the user's own environment sets. On Windows bun's
- * transpiler cache is off: omp's start with an empty cache (right after `omp update`, or any bridge file change) took
- * about 4 s longer than with none while thousands of small cache files were written, and a warm cache was still
- * ~0.4 s slower than none (measured, omp 18.12.3 on bun 1.4.3, 16-thread Ryzen with Defender on). macOS keeps bun's
- * default: not measured there.
- */
-export function ompBunDefaults(platform: NodeJS.Platform = process.platform): Record<string, string> {
-	return platform === "win32" ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : {};
-}
 
 /**
  * The oldest Bun an omp package manifest names in `engines.bun` (stock publishes `>=X.Y.Z`, and its CLI exits
@@ -204,19 +173,26 @@ export async function ompRunEnv(bin: string, env?: Record<string, string>): Prom
 }
 
 /**
- * The whole spawn environment of a process main still starts itself (an omp tab, the stock helper's workers, the land
- * check's shell, memory's commands), laid out by the core (`tools.spawnEnvOver`, `crates/core/src/tools/env.rs`): `own`
+ * The whole spawn environment of a process main still starts itself (the stock helper's workers, the land check's
+ * shell, memory's commands; an omp tab's is its lane's, `tab_env`), laid out by the core (`tools.spawnEnvOver`, `crates/core/src/tools/env.rs`): `own`
  * (what main set since the core started, by default) over the core's spawn environment, which is main's variables at
  * the core's start with the managed tools' folders, the login shell's exports main lacks and the merged spawn PATH
  * (`momo-shellenv`, #189), ambient repository selectors and test switches dropped. `includeProxy`: the login shell's
- * proxy variables too, for an omp tab that applies Momo's proxy policy over them. Main computes no spawn environment
+ * proxy variables too; `ompBin`: that omp's folder and Bun's bin folder after the PATH (was main's `ompPathEnv`). Main computes no spawn environment
  * and reads no spawn PATH (the deleted `spawn-env.ts`).
  */
 export async function spawnEnvOver(
 	own: Record<string, string> = core().envSinceStart(),
 	includeProxy = false,
+	ompBin?: string,
 ): Promise<Record<string, string>> {
-	return (await core().call<Record<string, string>>("tools.spawnEnvOver", { env: own, includeProxy })).result;
+	return (
+		await core().call<Record<string, string>>("tools.spawnEnvOver", {
+			env: own,
+			includeProxy,
+			...(ompBin ? { ompBin } : {}),
+		})
+	).result;
 }
 
 async function runOmp(

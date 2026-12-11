@@ -1135,7 +1135,7 @@ describe("peer bot homes", () => {
 					omp: async () => omp,
 					bridgeDir,
 					controlEnv: () => ({ MOMO_CONTROL_DIR: join(workDir, "control") }),
-					shellEnv: async () => ({ PI_CODING_AGENT_DIR: workDir }),
+					ownEnv: () => ({ PI_CODING_AGENT_DIR: workDir }),
 				});
 				return lane;
 			},
