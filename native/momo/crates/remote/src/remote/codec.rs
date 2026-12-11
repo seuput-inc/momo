@@ -879,18 +879,12 @@ pub mod scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::crypto::tests::unhex;
     use base64::Engine;
     use serde_json::Value;
 
     fn captured() -> Value {
         serde_json::from_str(include_str!("codec-captured.json")).unwrap()
-    }
-
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
     }
 
     fn unb64(s: &str) -> Vec<u8> {

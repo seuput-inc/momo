@@ -14,7 +14,6 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 use p256::ecdsa::signature::Signer as _;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -26,7 +25,6 @@ use super::deps::{
     PairingOutcome, Peer, Router, Upload, UploadFailure, Uploads, Whois,
 };
 use super::devices::{DEFAULT_GRANTS, Device, MemoryBlocks, MemoryDevices};
-use super::hex;
 use super::server::{Deps, Edge};
 
 const MATRIX: &str = include_str!("matrix.json");
@@ -508,7 +506,7 @@ fn normalize(raw: Raw) -> AnswerRow {
         status: raw.status,
         headers,
         body_len: body.len(),
-        body_sha256: hex(&Sha256::digest(&body)),
+        body_sha256: crate::sha256_hex(&body),
     }
 }
 

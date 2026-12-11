@@ -18,7 +18,6 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use momo_base::relock::Relock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::client::Client;
 use super::tab::LinkError;
@@ -332,10 +331,7 @@ fn checked_artifact(id: &str, answer: &Value) -> Result<Value, Fault> {
         .ok_or_else(malformed)?;
     let corrupt = || Fault::new("artifact_corrupt", "The shared artifact arrived damaged");
     let bytes = BASE64.decode(data).map_err(|_| corrupt())?;
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = crate::sha256_hex(&bytes);
     if artifact["id"] != id || artifact["size"] != bytes.len() as u64 || digest != sha256 {
         return Err(corrupt());
     }
@@ -531,10 +527,7 @@ mod tests {
 
     fn artifact_answer(data: &[u8]) -> (String, Value) {
         let id = format!("art-{}", "c".repeat(32));
-        let sha256: String = Sha256::digest(data)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let sha256 = crate::sha256_hex(data);
         let answer = json!({
             "artifact": {"id": id, "name": "out/r.md", "sha256": sha256, "size": data.len(), "device": "w",
                 "item": "i", "generation": 1, "extra": true},
