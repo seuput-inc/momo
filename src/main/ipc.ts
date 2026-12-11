@@ -283,7 +283,6 @@ import {
 	registerTerminalIpc,
 } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
-import { transcriptionTargets } from "./transcription-target";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
@@ -3803,14 +3802,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// Settings › Dictation's transcription service: this computer's own (a key goes in and never comes back out).
-	bindCorePort("transcription.ipcPort", {
-		command: (call: CoreIpcPortCall) => {
-			const targets = transcriptionTargets();
-			if (!targets) throw new Error("Dictation settings are not available yet");
-			return targets.command(call.args?.[0]);
-		},
-	});
+	// `transcription-target:command` (Settings › Dictation's service and its key) is the core's
+	// (crates/core/src/transcription_target.rs).
 
 	// `models:config-open` is the shell's (`tauri-shell/src/native_sink.rs` `models_config_open`).
 
