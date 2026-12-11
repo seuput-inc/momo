@@ -272,10 +272,6 @@ pub fn ipc_web_push_test(ctx: IpcContext, _: Vec<Value>) -> Handled {
             return Ok(Some(json!("none")));
         };
         let settings = port.state();
-        let devices = &stores(&settings.user_data).devices;
-        let Some(sub) = devices.get(&id).and_then(|d| d.push?.subscription) else {
-            return Ok(Some(json!("none")));
-        };
         let labels = &settings.test_push;
         let file = settings.user_data.join("prefs.json");
         let pref = crate::hooks::pref(&file.to_string_lossy(), "language");
@@ -287,11 +283,7 @@ pub fn ipc_web_push_test(ctx: IpcContext, _: Vec<Value>) -> Handled {
         let payload = json!({
             "v": 1, "kind": "completion", "title": labels.title.in_language(lang), "body": labels.body.in_language(lang), "tag": "test"
         });
-        let endpoint = sub.endpoint.clone();
-        let outcome = super::push::test_push(&settings.user_data, sub, payload).await;
-        if outcome == "gone" {
-            devices.apply(None, |book| book.forget_push(&id, &endpoint));
-        }
+        let outcome = super::push::test_push(&settings.user_data, &id, payload).await;
         Ok(Some(json!(outcome)))
     })
 }
