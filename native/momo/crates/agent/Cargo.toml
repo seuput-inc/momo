@@ -60,6 +60,10 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tar = { version = "0.4", default-features = false }
 yaml-edit = { version = "=0.3.6", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# Check hard-link counts in the coordinator's write path before allowing a file tool.
+winapi-util = "0.1"
+
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false }
 # The test hooks and helpers of the lower layers this crate's own tests use.

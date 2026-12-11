@@ -280,3 +280,31 @@ async fn prepare_tells_target_from_html_and_holds_the_limits() {
     assert_eq!(file.entry, "site/index.html");
     assert_eq!(file.content.as_deref(), Some(&b"<p>"[..]));
 }
+
+#[tokio::test]
+async fn a_persons_open_is_the_agents_open_and_names_the_visual_to_reveal() {
+    let _catalog = CATALOG_TESTS.lock().await;
+    let mut nonce = [0; 8];
+    crate::sys::random(&mut nonce).unwrap();
+    let root = std::env::temp_dir().join(format!("omp-visual-person-{}", crate::hex(&nonce)));
+    let cwd = root.join("project");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(cwd.join("index.html"), "<p>hi</p>").unwrap();
+    let dir = root.join("visuals");
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let open = |file: &str| open_file(dir.clone(), "tab".into(), cwd_text.clone(), file);
+
+    let first = open("index.html").await.unwrap().unwrap();
+    assert!(valid_id(&first), "{first}");
+    // The same file again is the same visual, as the agent's second open of it is.
+    assert_eq!(open("index.html").await.unwrap().unwrap(), first);
+    let shown = with_catalog(dir.clone(), |c| Ok(c.shown("tab").to_vec()))
+        .await
+        .unwrap();
+    assert!(shown.contains(&first));
+    // An empty target is the tool's refusal, not a visual.
+    assert!(!matches!(open("").await, Ok(Ok(_))));
+    // A file outside the folder is refused by the open's own checks.
+    assert!(!matches!(open("../outside.html").await, Ok(Ok(_))));
+    let _ = fs::remove_dir_all(&root);
+}

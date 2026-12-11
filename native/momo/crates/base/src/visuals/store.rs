@@ -742,13 +742,25 @@ pub fn register(registry: &mut Registry) {
 /// Runs one open in its `turn` (`open_turn`, taken when the request came): waits for the open before it, reads the page
 /// and adds it to the catalog; the agent's text names the record it shows and whether its version is new.
 async fn open_in_turn(
+    turn: (
+        Option<tokio::sync::oneshot::Receiver<()>>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    dir: PathBuf,
+    open: Open,
+) -> Result<Reply, Fault> {
+    Reply::json(&opened_in_turn(turn, dir, open).await?)
+}
+
+/// `open_in_turn`'s step itself (`tool::opened`), for a caller that reads it instead of passing it on.
+async fn opened_in_turn(
     (before, _turn): (
         Option<tokio::sync::oneshot::Receiver<()>>,
         tokio::sync::oneshot::Sender<()>,
     ),
     dir: PathBuf,
     mut open: Open,
-) -> Result<Reply, Fault> {
+) -> Result<serde_json::Value, Fault> {
     if let Some(before) = before {
         let _ = before.await;
     }
@@ -757,9 +769,40 @@ async fn open_in_turn(
         let added = c.add(open, page, |file, bytes| {
             write_kept(file, bytes, None, 0o777)
         })?;
-        Reply::json(&tool::opened(&c.records[0], added))
+        Ok(tool::opened(&c.records[0], added))
     })
     .await
+}
+
+/// A person's "Open in Preview" on a page or picture of the Files viewer (`preview:open-file`, the core's
+/// `ipc/preview.rs`): `file` of tab `tab`'s folder `cwd` opened exactly as the agent's `visual.tool` `open` of it, with
+/// the same checks, limits and line of opens (its turn is taken here, when the request came). `Ok(visual)` is the
+/// visual the tab's window reveals; `Err(text)` the text that refused the arguments; a fault is the open's own.
+pub fn open_file(
+    dir: PathBuf,
+    tab: String,
+    cwd: String,
+    file: &str,
+) -> impl Future<Output = Result<Result<String, String>, Fault>> + Send + use<> {
+    let action = tool::Action::parse(&serde_json::json!({ "action": "open", "target": file }));
+    let turn = matches!(action, Ok(tool::Action::Open(_))).then(open_turn);
+    async move {
+        let input = match action {
+            Ok(tool::Action::Open(input)) => input,
+            Ok(_) => return Ok(Err("Invalid file".to_owned())),
+            Err(reason) => return Ok(Err(text_of(&tool::invalid(&reason)))),
+        };
+        let open = Open { cwd, tab, input };
+        let step = opened_in_turn(turn.unwrap_or_else(open_turn), dir, open).await?;
+        match step["reveal"].as_str() {
+            Some(visual) if step["isError"] != true => Ok(Ok(visual.to_owned())),
+            _ => Ok(Err(text_of(&step))),
+        }
+    }
+}
+
+fn text_of(step: &serde_json::Value) -> String {
+    step["text"].as_str().unwrap_or("Invalid file").to_owned()
 }
 
 /// Direct core IPC `preview:visuals`, the one way to list the visuals ("All visuals"): `PreviewVisualRecord[]` of

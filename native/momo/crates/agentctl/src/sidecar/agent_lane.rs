@@ -3545,9 +3545,15 @@ impl AgentBackend {
         spec.api_config = self.own_api_config();
         // The MCP servers the person installed and signed in to in omp (`agent::user_mcp`), in a bot's folder only the
         // ones its owner allows; each backend reads them when it launches, so a sign-in made since counts.
+        let bot_scope = crate::agentctl::service::bot_host_mcp(cwd);
+        spec.bot_coordinator = bot_scope.is_some()
+            || self
+                .bot
+                .as_ref()
+                .is_some_and(|bot| crate::agentctl::runtime::same_bot_cwd(&bot.folder, cwd));
         spec.user_mcp = self.agent_dir.clone().map(|agent_dir| UserMcpSource {
             agent_dir,
-            allowed: crate::agentctl::service::bot_host_mcp(cwd).flatten(),
+            allowed: bot_scope.flatten(),
         });
         spec
     }
@@ -7144,6 +7150,8 @@ mod tests {
         assert_eq!(told["data"]["ownerTurns"], 0);
         let spec = backend.build_spec("tab-bot", folder.to_str().unwrap());
         assert_eq!(spec.cwd, folder);
+        assert!(spec.bot_coordinator);
+        assert!(!backend.build_spec("worker", "/repo").bot_coordinator);
         assert!(!spec.env.contains_key("HOME") && !spec.env.contains_key("USERPROFILE"));
         assert!(spec.isolated_env.is_empty());
 
