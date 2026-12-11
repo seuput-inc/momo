@@ -1,7 +1,7 @@
 //! `/blob/<token>`: what a page fetches instead of receiving it in a WebSocket frame (a file the viewer shows, a
 //! recording a player streams, a download; unit 8b, was `src/main/web/blobs.ts`). Each token is random, belongs to
 //! one device (its cookie must match) and dies after 30 minutes without a request. The three sources: a file on disk,
-//! bytes main already holds, or a stream only main can open (`MediaStreams`, an `momo-media://` address). Answers
+//! bytes main already holds, or a stream only main can open (`openMedia`, an `momo-media://` address). Answers
 //! honour `Range`. A blob is never rendered as a page: HTML, SVG and scripts are served as attachments, everything
 //! carries `nosniff` and a sandboxing CSP.
 //!
@@ -40,6 +40,7 @@ use tokio::sync::mpsc;
 
 use super::body::Out;
 use super::deps::{Blobs, BoxFuture};
+use super::now_ms;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply as WireReply};
 
 pub const URL_PREFIX: &str = "/blob/";
@@ -214,7 +215,7 @@ pub struct MediaAnswer {
     pub body: mpsc::Receiver<Bytes>,
 }
 
-/// Opens the media stream behind a blob (the `MediaStreams.handle` of main).
+/// Opens the media stream behind a blob (main's `openMedia`).
 pub trait MediaOpener: Send + Sync {
     /// `None` when the stream cannot be opened (the page is told 404).
     fn open<'a>(
@@ -250,10 +251,6 @@ pub fn open(user_data: &Path) -> Arc<BlobStore> {
             IDLE_TTL_MS,
         ))
     }))
-}
-
-fn now_ms() -> i64 {
-    momo_base::clock::wall_ms() as i64
 }
 
 /// A header list in the order it is written; setting a name that is there keeps its place.
@@ -1074,12 +1071,11 @@ pub fn register(registry: &mut Registry) {
 
 /// A token minted the way main does (24 random bytes, base64url).
 pub(super) fn mint() -> String {
-    use base64::Engine as _;
     let mut bytes = [0; 24];
     // The OS's random source does not fail on the platforms Momo runs on; a zeroed token would still be unique enough
     // for one device's pictures but is never reached.
     let _ = crate::sys::random(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    super::auth::base64url(&bytes)
 }
 
 #[cfg(test)]

@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::disk::{
     saves::{Saves, waiting_content, write_kept},
@@ -334,10 +333,7 @@ impl Catalog {
             Selected::New(id) => (id, None),
         };
         let last = previous.and_then(|r| r.versions.last());
-        let digest = page
-            .content
-            .as_ref()
-            .map(|b| crate::hex(&Sha256::digest(b)));
+        let digest = page.content.as_ref().map(|b| crate::sha256_hex(b));
         let hash = digest.as_deref().unwrap_or(&page.target);
         let added = last.is_none_or(|v| v.hash != hash)
             || previous.is_some_and(|r| r.target != page.target);

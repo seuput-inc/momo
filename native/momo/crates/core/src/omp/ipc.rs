@@ -1,11 +1,13 @@
 //! Direct core IPC handlers for paired-host updates (`host-desktop:*`, `host-omp-update:*`) and bridge health
 //! (`bridge-health:get`, `bridge-health:take`) (6 channels, H(c), routed `tauri-shell -> momo-core`).
 
-use serde_json::Value;
+use crate::remote::devices::machine;
+use crate::tools::ipc as tools;
+use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry};
 
 static HOST_PORT: IpcPort = IpcPort::new(
     "host_ipc_unavailable",
@@ -23,24 +25,63 @@ pub(crate) fn register(registry: &mut Registry) {
     });
 }
 
+fn peer_or(
+    device: Option<&Value>,
+    method: &'static str,
+    params: Value,
+    local: impl FnOnce() -> Handled,
+) -> Handled {
+    match machine::device(device).map(str::to_owned) {
+        Some(host) => {
+            Box::pin(async move { machine::request(&host, method, params).await.map(Some) })
+        }
+        None => local(),
+    }
+}
+
 pub(crate) fn ipc_host_desktop_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    HOST_PORT.ask_value("getHostDesktop", ctx, args)
+    peer_or(args.first(), "host.desktop.get", json!({}), || {
+        HOST_PORT.ask_value("getHostDesktop", ctx, vec![])
+    })
 }
 
 pub(crate) fn ipc_host_desktop_update(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    HOST_PORT.ask_value("updateHostDesktop", ctx, args)
+    let action = args.first().and_then(Value::as_str);
+    if !matches!(
+        action,
+        Some("check" | "download" | "install" | "postpone" | "restart-now")
+    ) {
+        return Box::pin(async {
+            Err(Fault::new("invalid_preference_key", "Invalid update action").marked())
+        });
+    }
+    peer_or(
+        args.get(1),
+        "host.desktop.update",
+        json!({"action": action}),
+        || HOST_PORT.ask_value("updateHostDesktop", ctx, vec![json!(action)]),
+    )
 }
 
 pub(crate) fn ipc_host_omp_update_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    HOST_PORT.ask_value("getHostOmpUpdate", ctx, args)
+    peer_or(args.first(), "host.ompUpdate.get", json!({}), || {
+        tools::ipc_omp_update_get_state(ctx, vec![])
+    })
 }
 
 pub(crate) fn ipc_host_omp_update_now(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    HOST_PORT.ask_value("startHostOmpUpdate", ctx, args)
+    peer_or(args.first(), "host.ompUpdate.now", json!({}), || {
+        Box::pin(async move {
+            tools::ipc_omp_update_now(ctx.clone(), vec![]).await?;
+            tools::ipc_omp_update_get_state(ctx, vec![]).await
+        })
+    })
 }
 
 pub(crate) fn ipc_bridge_health_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    HOST_PORT.ask_value("getBridgeHealth", ctx, args)
+    peer_or(args.first(), "host.bridgeHealth.get", json!({}), || {
+        HOST_PORT.ask_value("getBridgeHealth", ctx, vec![])
+    })
 }
 
 pub(crate) fn ipc_bridge_health_take(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -101,14 +142,11 @@ mod tests {
         HOST_PORT.replace(Some(Arc::clone(&host_port)));
         BRIDGE_HEALTH_PORT.replace(Some(Arc::clone(&health_port)));
 
-        let desktop = tokio::spawn(ipc_host_desktop_update(
-            ctx(Some(3)),
-            vec![json!("check"), json!("studio")],
-        ));
+        let desktop = tokio::spawn(ipc_host_desktop_update(ctx(Some(3)), vec![json!("check")]));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "updateHostDesktop");
-        assert_eq!(parsed["data"]["args"]["args"], json!(["check", "studio"]));
+        assert_eq!(parsed["data"]["args"]["args"], json!(["check"]));
         apply_answer(
             &host_port,
             parsed["data"]["ask"].as_u64().unwrap(),
@@ -119,18 +157,12 @@ mod tests {
             Some(json!({"version": "0.132.0"}))
         );
 
-        let omp_now = tokio::spawn(ipc_host_omp_update_now(ctx(Some(3)), vec![json!("studio")]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "startHostOmpUpdate");
-        apply_answer(
-            &host_port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"status":"updating"}"#),
-        );
         assert_eq!(
-            omp_now.await.unwrap().unwrap(),
-            Some(json!({"status": "updating"}))
+            ipc_host_omp_update_now(ctx(Some(3)), vec![json!("unknown")])
+                .await
+                .unwrap_err()
+                .code,
+            "remote_unknown_device"
         );
 
         let get_health = tokio::spawn(ipc_bridge_health_get(ctx(Some(3)), vec![]));

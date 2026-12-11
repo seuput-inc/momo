@@ -27,20 +27,17 @@ export function searchPattern(request: IpcFsSearchRequest): string {
 	return request.wholeWord ? `\\b(?:${body})\\b` : body;
 }
 
-export async function searchWorkspace(
-	root: string | null,
-	request: unknown,
-	helper: (method: string, params: unknown) => Promise<unknown>,
-): Promise<IpcFsSearchResult> {
-	const fail = (error: string, code?: IpcErrorCode): IpcFsSearchResult => ({
-		ok: false,
-		matches: [],
-		files: 0,
-		limited: false,
-		error,
-		...(code ? { code } : {}),
-	});
-	if (!root) return fail("No workspace", "no_workspace");
+const fail = (error: string, code?: IpcErrorCode): IpcFsSearchResult & { ok: false } => ({
+	ok: false,
+	matches: [],
+	files: 0,
+	limited: false,
+	error,
+	...(code ? { code } : {}),
+});
+
+/** The V8-checked grep parameters shared by desktop IPC and the paired-host service. */
+export function prepareSearch(request: unknown) {
 	const parsed = SearchRequestSchema.safeParse(request);
 	if (!parsed.success) return fail("Invalid search", "invalid_path");
 	const pattern = searchPattern(parsed.data);
@@ -51,13 +48,22 @@ export async function searchWorkspace(
 			return fail(err instanceof Error ? err.message : String(err), "invalid_regex");
 		}
 	}
+	return {
+		ok: true as const,
+		params: { pattern, matchCase: parsed.data.matchCase, glob: parsed.data.glob.trim() || undefined },
+	};
+}
+
+export async function searchWorkspace(
+	root: string | null,
+	request: unknown,
+	helper: (method: string, params: unknown) => Promise<unknown>,
+): Promise<IpcFsSearchResult> {
+	if (!root) return fail("No workspace", "no_workspace");
+	const prepared = prepareSearch(request);
+	if (!prepared.ok) return prepared;
 	try {
-		const result = (await helper("search.text", {
-			root,
-			pattern,
-			matchCase: parsed.data.matchCase,
-			glob: parsed.data.glob.trim() || undefined,
-		})) as HelperResult;
+		const result = (await helper("search.text", { root, ...prepared.params })) as HelperResult;
 		return { ok: true, matches: result.matches, files: result.files, limited: result.limited };
 	} catch (err) {
 		return fail(err instanceof Error ? err.message : String(err));

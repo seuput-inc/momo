@@ -58,6 +58,7 @@ describe.skipIf(!available)("models.yml through installed stock", () => {
 	test("derives the full stock roster and option vocabularies", async () => {
 		const { options } = await modelsCatalog();
 		expect(options).toMatchObject({ builtinProviders: expect.arrayContaining(["openai-codex-device"]) });
+		expect(options.loginProviders).toContainEqual({ id: "anthropic", name: expect.any(String) });
 		expect(options.apis).toContain("anthropic-messages");
 		expect(options.apis).toContain("typesafe");
 		expect(options.auth).toContain("oauth");

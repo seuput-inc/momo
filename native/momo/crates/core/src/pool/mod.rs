@@ -2,8 +2,8 @@
 //!
 //! The core is the one writer of what the pool knows: which tabs there are, what each window shows of them, who owns
 //! which session file, which request came from which tab, each tab's run and its facts. Main's `SidecarPool` is the
-//! client with the same public methods. What stays in main are the handles (the sidecars, the windows, the hosted views
-//! of paired devices, the full-channel forwarders with their slimmers) and the collaborators, which the core asks.
+//! client with the same public methods. Local entries also hold their cwd and native lane inbox. Main supplies the
+//! sidecar factory and mirrors, windows, hosted views of paired devices and full-channel forwarders with their slimmers.
 //!
 //! Protocol (`src/main/sidecar-pool.ts` is the other end):
 //! - Calls: one method per public method of the pool, plus `feed`, which carries each sidecar event in the order the
@@ -21,7 +21,11 @@
 
 mod api;
 mod claims;
+mod close_tab;
+pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
+mod lane;
+pub(crate) use lane::open_local_lane;
 mod later;
 pub mod layout;
 mod listen;
@@ -92,6 +96,14 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
 /// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
 /// `tabInventory` through `rules::assess_quit_risk`. Read on the hub thread, where the pools live.
 pub fn register(registry: &mut crate::server::Registry) {
+    #[derive(serde::Deserialize)]
+    struct WindowCwds {
+        windows: Vec<i64>,
+    }
+    registry.add("pool.windowCwds", |call| {
+        let cwds = call.params::<WindowCwds>().map(|p| window_cwds(p.windows));
+        Box::pin(async move { crate::server::Reply::json(&cwds?.await?) })
+    });
     registry.add("pool.mcpChanged", |call| {
         Box::pin(async move {
             let change: Value = call.params()?;
@@ -111,6 +123,24 @@ pub fn register(registry: &mut crate::server::Registry) {
             crate::server::Reply::json(&risk)
         })
     });
+}
+
+/// The shell supplies its live page ids in window creation order. Queue the snapshot as the frame arrives, before
+/// the server schedules the wait, so a following close cannot overtake the read on the hub.
+pub(crate) fn window_cwds(
+    windows: Vec<i64>,
+) -> impl Future<Output = Result<Vec<Option<String>>, Fault>> + Send {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    crate::hub::post(move || {
+        let cwds = main_pool()
+            .map(|ctx| windows.into_iter().map(|win| ctx.window_cwd(win)).collect())
+            .ok_or_else(|| Fault::new("no_instance", "The desktop pool is not open"));
+        let _ = tx.send(cwds);
+    });
+    async move {
+        rx.await
+            .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?
+    }
 }
 
 /// `pool.mcpChanged` `{names, all?}` (main's local MCP handlers, once a change succeeded): every live session of this
@@ -149,6 +179,21 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     let opts: Value = serde_json::from_str(opts.get()).unwrap_or(Value::Null);
     let pool = Pool {
         epoch: id,
+        // Seed the windows before publishing a replacement pool: the shell can read them before the tabs are reseeded.
+        windows: opts["windowCwds"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, cwd)| {
+                Some((
+                    id.parse().ok()?,
+                    state::Window {
+                        cwd: Some(cwd.as_str()?.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect(),
         layout_version: opts["layoutVersion"].as_i64().unwrap_or(1),
         max_former_tab_ids: opts["maxFormerTabIds"]
             .as_u64()
@@ -186,7 +231,7 @@ fn ctx_of(id: u64) -> Option<Ctx> {
     POOLS.with(|pools| pools.borrow().get(&id).cloned())
 }
 
-pub(crate) use page::{lane_ended, lane_event, route, routed};
+pub(crate) use page::{flush_lane, lane_ended, lane_event, route, routed};
 
 /// A device's tab whose omp runs on a paired host feeds its pool from the core itself (R-D,
 /// `remote/devices/tabs.rs`), on the hub thread, each event after the last one's rules ran.
@@ -228,7 +273,14 @@ pub(crate) fn main_reads_whole(pool: u64, tab: &str) -> bool {
 }
 
 fn close(id: u64) {
-    POOLS.with(|pools| pools.borrow_mut().remove(&id));
+    if let Some(ctx) = POOLS.with(|pools| pools.borrow_mut().remove(&id)) {
+        // A close waiting for a remote handle holds this pool alive; wake it when its hub is gone.
+        ctx.with(|pool| {
+            for entry in &mut pool.entries {
+                entry.remote_handle = None;
+            }
+        });
+    }
 }
 
 /// The pool main's `SidecarPool` opened (one per main; the latest when a test opened several), on the hub thread.
@@ -259,11 +311,219 @@ async fn on_pool<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
 }
 
+/// Resolve the shown tab once. Only a tab whose cwd is external to the pool needs a live handle read.
+pub(crate) async fn ipc_workspace(
+    win: i64,
+    tab: Option<String>,
+) -> Result<crate::ipc::fs::Workspace, Fault> {
+    use crate::ipc::fs::Workspace;
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(Workspace::Local(None));
+            };
+            let tab = tab.as_deref().filter(|id| !id.is_empty());
+            let entry = ctx.with(|pool| {
+                Ctx::entry_for_window(pool, win, tab)
+                    .map(|e| (e.tab_id.clone(), e.device.clone(), e.cwd.clone()))
+            });
+            let Some((tab_id, device, cwd)) = entry else {
+                return Ok(Workspace::Local(
+                    tab.is_none().then(|| ctx.window_cwd(win)).flatten(),
+                ));
+            };
+            if let Some(device) = device {
+                return Ok(Workspace::Remote { device, tab_id });
+            }
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => ctx.cwd_of(&tab_id).await?,
+            };
+            Ok(Workspace::Local(Some(cwd)))
+        })
+    })
+    .await?
+}
+
 /// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun` over `tabs.ipcPort`): the tabs a person
 /// looked at after their last run ended. No pool yet: none.
 pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {
     on_pool(id, |ctx| {
         Box::pin(async move { ctx.map_or_else(|| json!([]), |ctx| json!(ctx.seen_since_run())) })
+    })
+    .await
+}
+
+/// These page reads and answers used to enter through SidecarPool, whose first call after core loss reseeded
+/// the pool. Pay for that recovery only while the pool is missing. Test callers may select an exact instance.
+async fn page_pool(ctx: Option<Ctx>, id: Option<u64>) -> R<Option<Ctx>> {
+    if ctx.is_some() || id.is_some() {
+        return Ok(ctx);
+    }
+    let Some(recovered) = crate::ipc::tabs::recover_pool().await? else {
+        return Ok(None);
+    };
+    ctx_of(recovered)
+        .map(Some)
+        .ok_or_else(|| Fault::new("no_instance", "The desktop pool could not be reopened"))
+}
+
+/// Read a local entry on the hub thread. The caller's window, not a tab id alone, grants access.
+/// While the pool is absent the existing IPC dispatcher still owns startup and recovery.
+async fn local_entry_for_window<T: Send + 'static>(
+    id: Option<u64>,
+    win: i64,
+    tab: Option<String>,
+    read: impl FnOnce(&state::Entry) -> Option<T> + Send + 'static,
+) -> R<Option<T>> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            ctx.and_then(|ctx| {
+                ctx.with(|pool| {
+                    Ctx::entry_for_window(pool, win, tab.as_deref())
+                        .filter(|entry| entry.device.is_none() && !entry.hosted_view)
+                        .and_then(read)
+                })
+            })
+        })
+    })
+    .await
+}
+
+pub(crate) async fn ipc_local_lane(
+    id: Option<u64>,
+    win: i64,
+    tab: Option<String>,
+) -> R<Option<crate::sidecar::LocalLane>> {
+    local_entry_for_window(id, win, tab, |entry| {
+        (entry.status == "ready")
+            .then(|| entry.local_lane.clone())
+            .flatten()
+    })
+    .await
+}
+
+pub(crate) async fn ipc_local_status(id: Option<u64>, win: i64) -> R<Option<Value>> {
+    local_entry_for_window(id, win, None, |entry| {
+        let mut status = entry.local_status.clone()?;
+        status["cwd"] = Value::from(entry.cwd.as_ref()?.as_str());
+        Some(status)
+    })
+    .await
+}
+
+/// Requests and sticky extension state are scoped to the caller's pool window (including a paired page).
+pub(crate) async fn ipc_extension_ui(
+    id: Option<u64>,
+    win: i64,
+    open_requests: bool,
+) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            Ok(page_pool(ctx, id).await?.map_or_else(
+                || json!([]),
+                |ctx| {
+                    if open_requests {
+                        ctx.open_requests(win)
+                    } else {
+                        ctx.extension_ui_state(win)
+                    }
+                },
+            ))
+        })
+    })
+    .await?
+}
+
+/// Admission and the claim of the question run on the pool thread before yielding to the lane.
+pub(crate) async fn ipc_answer(
+    id: Option<u64>,
+    win: Option<i64>,
+    tab: Option<String>,
+    frame: Value,
+    submitted: bool,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, id).await? else {
+                return Ok(false);
+            };
+            if let Some(tab) = tab.as_deref()
+                && !win.is_some_and(|win| ctx.tab_for_window_tab(win, tab).is_string())
+            {
+                return Ok(false);
+            }
+            if let Some(id) = frame["id"].as_str() {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                ctx.route_side_channel(
+                    move |_, result| {
+                        let _ = tx.send(result);
+                    },
+                    id,
+                    &frame,
+                    tab.as_deref(),
+                    win,
+                    None,
+                    None,
+                    submitted,
+                );
+                if rx
+                    .await
+                    .map_err(|_| Fault::new("internal", "The pool ended before answering"))??
+                {
+                    return Ok(true);
+                }
+            }
+
+            // Older untracked requests without a tab id go to the window's active lane, if it still exists.
+            if !submitted
+                && tab.is_none()
+                && let Some(win) = win
+                && let Value::String(active) = ctx.tab_for_window(win)
+            {
+                ctx.out
+                    .ask_later(
+                        "sideChannelLater",
+                        &json!({"tab":active, "frame":frame, "untracked":true}),
+                    )
+                    .await?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    })
+    .await?
+}
+
+pub(crate) async fn ipc_held_sessions(id: Option<u64>) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            Ok(page_pool(ctx, id)
+                .await?
+                .map_or_else(|| json!([]), |ctx| ctx.window_session_files()))
+        })
+    })
+    .await?
+}
+
+pub(crate) async fn ipc_remote_opened(id: Option<u64>) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match page_pool(ctx, id).await? {
+                Some(ctx) => ctx.remote_opened_tabs().await,
+                None => Ok(json!([])),
+            }
+        })
+    })
+    .await?
+}
+
+/// `wsl-host:project-get/set` served by the core itself (was main's `createWslProjectIpc` over
+/// `sidecar.wslProjectIpcPort`): whether window `win`'s active tab is this computer's own tab of that window. No pool
+/// yet: no.
+pub(crate) async fn ipc_window_has_own_tab(win: i64) -> Result<bool, Fault> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move { ctx.is_some_and(|ctx| ctx.window_has_own_tab(win)) })
     })
     .await
 }
@@ -362,86 +622,6 @@ pub(crate) async fn ipc_backend_plan(
                 api::BackendPlan::Unchanged => Some(true),
                 api::BackendPlan::Switch { .. } => None,
             })
-        })
-    })
-    .await?
-}
-
-/// How `tab:close` of `tab` from window `win` goes (`ipc_close_plan`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TabClose {
-    /// Not the window's tab (or, for an automatic close, not its owner's; or an `expectedTurn` the core cannot read).
-    Refused,
-    /// A viewer window left another window's tab: the tab and its sidecar stay for the others.
-    Left,
-    /// The owner closes it: main re-reads its exit policy, then the pool releases it.
-    Release,
-}
-
-/// `tab:close`'s first step: `expected_turn` (an automatic close's turn) is the owner's only, so a viewer never leaves
-/// on it; any other close from a viewer window only leaves the tab there. No pool yet: a refusal.
-pub(crate) async fn ipc_close_plan(
-    id: Option<u64>,
-    win: i64,
-    tab: String,
-    expected_turn: Option<Value>,
-) -> Result<TabClose, Fault> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else {
-                return Ok(TabClose::Refused);
-            };
-            let shown = ctx.with(|pool| {
-                pool.entry(&tab)
-                    .map(|entry| (entry.shown_in(win), entry.win_id))
-            });
-            let Some((true, owner)) = shown else {
-                return Ok(TabClose::Refused);
-            };
-            if let Some(expected) = expected_turn {
-                let owns = owner == win && AutoCloseTurn::parse(&expected).is_some();
-                return Ok(if owns {
-                    TabClose::Release
-                } else {
-                    TabClose::Refused
-                });
-            }
-            Ok(if ctx.detach_viewer(win, &tab).await? {
-                TabClose::Left
-            } else {
-                TabClose::Release
-            })
-        })
-    })
-    .await?
-}
-
-/// `tab:close`'s release: only the same idle entry and turn for an automatic close, refused atomically while a turn
-/// or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a paired page's tab): refused while a
-/// live connection of that page names the tab dirty, checked in the step that removes it. A turn or guard the core
-/// cannot read keeps the tab. No pool yet: false.
-pub(crate) async fn ipc_release_tab(
-    id: Option<u64>,
-    tab: String,
-    expected_turn: Option<Value>,
-    unless_dirty: Option<Value>,
-    reject_if_busy: bool,
-) -> Result<bool, Fault> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else {
-                return Ok(false);
-            };
-            let expected = match expected_turn.as_ref().map(AutoCloseTurn::parse) {
-                Some(None) => return Ok(false),
-                parsed => parsed.flatten(),
-            };
-            let guard = match unless_dirty.as_ref().map(FileEditGuard::parse) {
-                Some(None) => return Ok(false),
-                parsed => parsed.flatten(),
-            };
-            ctx.release_tab(&tab, expected, guard.as_ref(), reject_if_busy)
-                .await
         })
     })
     .await?
@@ -618,7 +798,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             Outcome::done()
         }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
-        "windowSpawnTarget" => Outcome::Now(windows::spawn_target(&p)),
+        "spawnPlan" => later(async move { windows::spawn_plan(&p).await }),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),
         "tabSeen" => {
@@ -729,20 +909,21 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             )
         }),
         "routeSideChannel" => later(async move {
-            done(
-                ctx.route_side_channel(
-                    token(&p)?,
-                    &p.s("id")?,
-                    &p.v("frame"),
-                    p.os("tab").as_deref(),
-                    p.oi("responder"),
-                    &p.os("choice").unwrap_or_default(),
-                    p.oi("claim").and_then(|c| u64::try_from(c).ok()),
-                    p.os("answerBot"),
-                    p.b("submitted"),
-                )
-                .await,
-            )
+            let token = token(&p)?;
+            ctx.route_side_channel(
+                move |ctx, result| match result {
+                    Ok(routed) => ctx.settle_ok(token, Value::Bool(routed)),
+                    Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
+                },
+                &p.s("id")?,
+                &p.v("frame"),
+                p.os("tab").as_deref(),
+                p.oi("responder"),
+                p.oi("claim").and_then(|c| u64::try_from(c).ok()),
+                p.os("answerBot"),
+                p.b("submitted"),
+            );
+            Ok(Value::Null)
         }),
         "releaseIdle" => {
             later(async move { done(ctx.release_idle(token(&p)?, &p.s("tab")?).await) })
@@ -783,6 +964,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .map_or(Value::Null, |owner| Value::from(owner.tab_id.clone()))
         })),
         // ---- windows ----
+        "setWindowCwd" => Outcome::Now(ctx.set_window_cwd(&p)),
+        "windowCwd" => Outcome::Now(p.i("win").map(|win| json!(ctx.window_cwd(win)))),
         "attachViewer" => later(async move {
             Ok(Value::from(
                 ctx.attach_viewer(p.i("win")?, &p.s("tab")?).await?,
@@ -808,13 +991,6 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await?,
             ))
         }),
-        "canReleaseTab" => now(Value::Bool(ctx.with(|pool| {
-            let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry(tab)) else {
-                return false;
-            };
-            AutoCloseTurn::parse(&p.0["expectedTurn"])
-                .is_some_and(|expected| pool.can_release(entry, &expected))
-        }))),
         // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {
             let released = ctx.release_tab(&p.s("tab")?, None, None, false).await?;
@@ -838,7 +1014,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         "bindWorktree" => later(async move {
             Ok(Value::from(
-                ctx.bind_worktree(&p.s("tab")?, p.v("worktree")).await?,
+                ctx.bind_worktree(&p.s("tab")?, p.v("worktree"), p.0["ownsWorktree"] == true)
+                    .await?,
             ))
         }),
         "activeTabForWindow" => now(ctx.active_tab_for_window(p.i("win").unwrap_or(0))),
@@ -1035,11 +1212,26 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             later(async move { Ok(Value::from(ctx.apply_extension_update(&p.v("plan")).await?)) })
         }
         "tabLayoutForWindow" => later(async move { ctx.tab_layout_for_window(p.i("win")?).await }),
+        "desktopLayoutsToSave" => later(async move { ctx.desktop_layouts_to_save(p.0).await }),
         "restoreLayout" => later(async move {
             Ok(Value::from(
                 ctx.restore_layout(p.i("win")?, &p.v("layout")).await?,
             ))
         }),
+        "remoteHandle" => {
+            ctx.with(|pool| {
+                if let Some(entry) = pool.entry_mut(p.0["tab"].as_str().unwrap_or_default()) {
+                    if let Some(handle) = p.0["handle"].as_u64() {
+                        if let Some(tx) = &entry.remote_handle {
+                            tx.send_replace(Some(handle));
+                        }
+                    } else {
+                        entry.remote_handle = None;
+                    }
+                }
+            });
+            Outcome::done()
+        }
         "seed" => {
             ctx.seed(p.v("tabs").as_array().map_or(&[][..], Vec::as_slice));
             Outcome::done()

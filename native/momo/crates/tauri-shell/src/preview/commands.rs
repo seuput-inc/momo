@@ -4,14 +4,6 @@ use crate::wire::WireError;
 use serde_json::{Value, json};
 use shell_preview::{Browser, CommandReply, Page};
 
-fn invalid(message: impl Into<String>) -> WireError {
-    WireError::new("invalid", message)
-}
-
-fn unsupported(message: impl Into<String>) -> WireError {
-    WireError::new("unsupported", message)
-}
-
 fn history_entry(history: &Value, offset: i64) -> Result<Option<i64>, WireError> {
     let index = history
         .get("currentIndex")
@@ -40,14 +32,16 @@ fn load_url(args: &Value) -> Result<&str, WireError> {
     for key in ["httpReferrer", "userAgent", "extraHeaders"] {
         if let Some(value) = args.get(key) {
             if !value.is_string() {
-                return Err(invalid(format!("{key} must be a string")));
+                return Err(WireError::invalid(format!("{key} must be a string")));
             }
-            return Err(unsupported(format!("loadURL {key} is not supported")));
+            return Err(WireError::unsupported(format!(
+                "loadURL {key} is not supported"
+            )));
         }
     }
     args.get("url")
         .and_then(Value::as_str)
-        .ok_or_else(|| invalid("loadURL requires a URL"))
+        .ok_or_else(|| WireError::invalid("loadURL requires a URL"))
 }
 
 /// Queues the page's navigation in order and returns its unawaited reply.
@@ -58,7 +52,9 @@ pub(super) fn submit_load(page: &Page, args: &Value) -> Result<CommandReply, Wir
 
 pub async fn operation(page: &Page, op: &str, args: &Value) -> Result<Value, WireError> {
     if !args.is_object() {
-        return Err(invalid("Preview operation arguments must be an object"));
+        return Err(WireError::invalid(
+            "Preview operation arguments must be an object",
+        ));
     }
     let result = match op {
         "goBack" | "goForward" => {
@@ -101,7 +97,7 @@ pub async fn operation(page: &Page, op: &str, args: &Value) -> Result<Value, Wir
             Value::Null
         }
         _ => {
-            return Err(unsupported(format!(
+            return Err(WireError::unsupported(format!(
                 "Preview operation {op} is not supported"
             )));
         }
@@ -142,8 +138,9 @@ pub(super) async fn edit(
     key: Option<SurfaceKey>,
     op: &str,
 ) -> Result<(), WireError> {
-    let command = edit_command(op)
-        .ok_or_else(|| unsupported(format!("Preview operation {op} is not supported")))?;
+    let command = edit_command(op).ok_or_else(|| {
+        WireError::unsupported(format!("Preview operation {op} is not supported"))
+    })?;
     let event = json!({"type":"rawKeyDown", "key":"Unidentified", "commands":[command]});
     let Some(key) = key else {
         Target::new(browser, session)

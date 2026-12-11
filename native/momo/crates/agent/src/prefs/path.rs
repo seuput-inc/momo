@@ -167,21 +167,22 @@ pub fn parts_of(key: &str) -> Result<Option<Vec<Part>>, Fault> {
     parse(key).map_err(|()| unreadable(key))
 }
 
-/// Whether `key` reaches conf's bookkeeping, which `set` and `delete` refuse.
-pub fn is_reserved(key: &str) -> bool {
-    if !key.contains(['.', '[', ']', '\\']) {
-        return key == INTERNAL_KEY;
-    }
-    matches!(parse(key), Ok(Some(parts)) if parts.first() == Some(&Part::Key(INTERNAL_KEY.to_string())))
+pub(super) fn is_reserved(parts: &[Part]) -> bool {
+    matches!(parts.first(), Some(Part::Key(top)) if top == INTERNAL_KEY)
 }
 
-pub fn reserved_fault() -> Fault {
-    Fault::new(
-        "reserved_key",
-        format!(
-            "Please don't use the {INTERNAL_KEY} key, as it's used to manage this module internal operations."
-        ),
-    )
+/// The parts a mutation may touch. Both set and delete refuse conf's bookkeeping.
+pub(super) fn writable_parts(key: &str) -> Result<Option<Vec<Part>>, Fault> {
+    let parts = parts_of(key)?;
+    if parts.as_deref().is_some_and(is_reserved) {
+        return Err(Fault::new(
+            "reserved_key",
+            format!(
+                "Please don't use the {INTERNAL_KEY} key, as it's used to manage this module internal operations."
+            ),
+        ));
+    }
+    Ok(parts)
 }
 
 /// The key a part names on an object.

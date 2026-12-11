@@ -248,6 +248,18 @@ pub fn find_binding(bindings: &[Binding], vk: u16, held: Mods) -> Option<usize> 
         .position(|b| b.enabled && b.accelerator.matches(vk, held))
 }
 
+/// Each item's label, `---` for a separator: what a test compares a built menu with.
+#[cfg(test)]
+pub fn labels(items: &[Item]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| match item.kind {
+            Kind::Separator => "---",
+            _ => item.label.as_str(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

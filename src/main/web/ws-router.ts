@@ -36,10 +36,10 @@ import { deliverOnce } from "../delivery-ledger";
 import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { machineModelNotStarted, type PeerQuota } from "../remote/peer-quota";
-import { commandUsesModel, isHostOnlyCommand } from "../remote/quota-commands";
+import { commandUsesModel, HOST_ONLY_COMMANDS } from "../remote/quota-commands";
 import type { BlobStore } from "./blobs";
 import type { WebDevice, WebDevices } from "./devices-store";
-import { IPC_POLICY, rpcCommandPermission } from "./ipc-policy";
+import { IPC_POLICY, RPC_COMMAND_PERMISSIONS } from "./ipc-policy";
 import type { IpcCaller } from "./ipc-registry";
 import { PageImages } from "./page-images";
 import type { UploadStore } from "./uploads";
@@ -138,7 +138,7 @@ export interface WsRouterDeps {
 	activeTab?: (win: WebClientWindow) => string | null;
 	/** `/blob` URLs for bytes and streams a reply carries. */
 	blobs: Pick<BlobStore, "addBytes" | "addMedia" | "mediaUrl" | "release">;
-	/** Opens an `momo-media://` stream for a range (MediaStreams.handle); without it a stream answer passes unchanged. */
+	/** Opens an `momo-media://` stream for a range (media-stream.ts `openMedia`); without it a stream answer passes unchanged. */
 	mediaOpen?: (url: string, range: string | undefined) => Promise<Response>;
 	/** The device's uploads: a picture a call names by upload (`WebUploadedImage`) is read back into the call. */
 	uploads: Pick<UploadStore, "take">;
@@ -160,12 +160,18 @@ export interface RouterConfig {
 		streams: string[];
 		heavy: readonly string[];
 		prefsSet: string;
+		spawnTab: string;
+		sidebarCommand: string;
+		sectionOrder: string;
+		rpc: readonly string[];
 		fileEditReport: string;
 		desktopOnly: readonly string[];
 		workspaceOnly: readonly string[];
 		tabList: string;
 		pictures: string[];
 	};
+	rpcPermissions: typeof RPC_COMMAND_PERMISSIONS;
+	hostOnly: string[];
 	protocol: number;
 	features: WebFeatures;
 	policy: Record<string, { dir: string; permission?: string; mode: string }>;
@@ -357,12 +363,18 @@ export class WsRouter {
 				streams: [...STREAM_CHANNELS],
 				heavy: HEAVY_CHANNELS,
 				prefsSet: IPC_COMMANDS.PREFS_SET,
+				spawnTab: IPC_COMMANDS.SPAWN_TAB,
+				sidebarCommand: SIDEBAR_PROJECTS_COMMAND,
+				sectionOrder: IPC_COMMANDS.REMOTE_SET_DEVICE_SECTION_ORDER,
+				rpc: [IPC_COMMANDS.RPC_COMMAND, IPC_COMMANDS.RPC_COMMAND_FOR_TAB],
 				fileEditReport: IPC_COMMANDS.FILE_EDIT_REPORT,
 				desktopOnly: DESKTOP_ONLY_PUSH,
 				workspaceOnly: [SIDEBAR_PROJECTS_STATE, IPC_EVENTS.REMOTE_STATE],
 				tabList: IPC_EVENTS.TAB_LIST_CHANGED,
 				pictures: Object.keys(PICTURE_CHANNELS),
 			},
+			rpcPermissions: RPC_COMMAND_PERMISSIONS,
+			hostOnly: [...HOST_ONLY_COMMANDS],
 			protocol: WEB_PROTOCOL_VERSION,
 			features: this.#deps.features(),
 			policy: routerPolicy(),
@@ -411,7 +423,7 @@ export class WsRouter {
 		for (const [deviceId, connections] of this.#connections) {
 			const page = connections.find(connection => connection.connId === connId);
 			if (!page) continue;
-			if (this.#deps.devices.get(deviceId)) this.#deliver(deviceId, channel, payload, page);
+			this.#deliver(deviceId, channel, payload, page);
 			return;
 		}
 	}
@@ -599,35 +611,14 @@ export class WsRouter {
 	async #dispatch(event: CallEvent, args: readonly unknown[]): Promise<unknown> {
 		const { devices, windows, webChannels } = this.#deps;
 		const { device: deviceId, ch: channel } = event;
-		const device = devices.get(deviceId);
-		if (!device) throw codedError("web_forbidden", "This device is no longer paired");
 		const request = args[0];
-		if (
-			channel === IPC_COMMANDS.SPAWN_TAB &&
-			request &&
-			typeof request === "object" &&
-			"botHome" in request &&
-			request.botHome &&
-			typeof request.botHome === "object" &&
-			"rotate" in request.botHome &&
-			request.botHome.rotate &&
-			!device.grants.includes("extensions-admin")
-		)
-			throw codedError("web_forbidden", "Starting a new bot chat requires bot management access.");
-		if (
-			channel === SIDEBAR_PROJECTS_COMMAND &&
-			request &&
-			typeof request === "object" &&
-			"action" in request &&
-			request.action === "layout" &&
-			!device.grants.includes("settings-write")
-		)
-			throw codedError("web_forbidden", "Changing sidebar preferences requires settings-write");
-		if (channel === IPC_COMMANDS.REMOTE_SET_DEVICE_SECTION_ORDER && !device.grants.includes("workspace"))
-			throw codedError("web_forbidden", "Moving device sections requires workspace access");
 		const win = windows.windowFor(deviceId);
 		const own = Object.hasOwn(webChannels, channel) ? webChannels[channel] : undefined;
-		if (own) return own.handler({ deviceId, device, win, connId: event.connId }, args);
+		if (own) {
+			const device = devices.get(deviceId);
+			if (!device) throw codedError("web_forbidden", "This device is no longer paired");
+			return own.handler({ deviceId, device, win, connId: event.connId }, args);
+		}
 
 		// A command of a removed mode is refused before it is counted against the device's quota (local/modes.ts).
 		const rpc =
@@ -635,14 +626,6 @@ export class WsRouter {
 				? rpcPayload(request)
 				: null;
 		if (rpc && isCommandWithType(rpc.command)) {
-			// Installing, turning on or approving plugin code and UI is the owner's (`RPC_COMMAND_PERMISSIONS`).
-			const needed = rpcCommandPermission(rpc.command);
-			if (needed && !device.grants.includes(needed))
-				throw codedError("web_forbidden", `${rpc.command.type} requires ${needed}`);
-			// Main's own prompt-suggestion plumbing to a tab on another backend (`HOST_ONLY_COMMANDS`).
-			if (isHostOnlyCommand(rpc.command.type))
-				throw codedError("web_forbidden", `${rpc.command.type} is set by this computer only`);
-			// A chat's turn scope is main's own host's alone (local/host-only.ts).
 			const hostOnly = hostOnlyCommandRefusal(rpc.command);
 			if (hostOnly) throw codedError("web_forbidden", hostOnly);
 			const refusal = removedModeRefusal(rpc.command);
@@ -794,7 +777,7 @@ export class WsRouter {
 		return { ...rest, blobUrl: this.#deps.blobs.addBytes(deviceId, data, mime) };
 	}
 
-	/** A player's stream: `MediaStreams` keeps serving it, behind this device's `/blob` URL. */
+	/** A player's stream: the core's registry keeps it, behind this device's `/blob` URL. */
 	#mediaResult(deviceId: string, result: unknown): unknown {
 		const { blobs, mediaOpen } = this.#deps;
 		if (!mediaOpen || typeof result !== "object" || result === null || !("ok" in result) || result.ok !== true) {

@@ -1175,8 +1175,83 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
     control.host.port().close();
 }
 
+/// #391 (P0-4): `momo_a2ui` is the chat's own UI, not a control action: it rides with the GUI tools, offered and run
+/// on every backend with the control tools' switch off, while the control tools stay refused.
+#[tokio::test]
+async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
+    let schema = |name: &str| crate::agent::ToolSchema {
+        name: name.to_owned(),
+        description: name.to_owned(),
+        input_schema: json!({ "type": "object" }),
+    };
+    let (host, gui) = super::split_host_tools(
+        vec![schema("momo_sessions"), super::a2ui::a2ui_tool_schema()],
+        vec![schema("gui_visualize")],
+    );
+    assert_eq!(
+        host.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["momo_sessions"]
+    );
+    assert_eq!(
+        gui.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["gui_visualize", "momo_a2ui"]
+    );
+
+    let mut main_tab = session_tab("main-tab", "/s/main.jsonl");
+    main_tab["backend"] = json!({ "kind": "provider_cli", "provider": "antigravity" });
+    let mut off = state_with(vec![main_tab], &[("main-tab", "win-1")]);
+    off["enabled"] = json!(false);
+    let (control, _asked) = rig(7_251, off, Files::default(), |method, args| {
+        if method == "command" && args["command"]["type"] == "get_messages" {
+            return Ok(json!({ "type": "response", "success": true, "data": { "messages": [] } }));
+        }
+        if method == "state" {
+            return Ok(Value::Null);
+        }
+        plain_main(method, args)
+    });
+    let _ = control.gui_tools.set(gui);
+    let display = json!({
+        "messages": [{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "off_1",
+                "components": [{ "id": "root", "component": "Text", "text": "Hi" }]
+            }
+        }]
+    });
+    let shown = control
+        .gui_tool_call("main-tab", "/s/main.jsonl", "momo_a2ui", display, None)
+        .await;
+    assert!(!shown.is_error, "{}", shown.text);
+    assert!(shown.text.contains("off_1"), "{}", shown.text);
+    let refused = control
+        .run("main-tab", "momo_sessions", json!({}), None)
+        .await;
+    assert!(
+        refused.is_error && refused.text.contains("turned off"),
+        "{}",
+        refused.text
+    );
+    control.host.port().close();
+}
+
+#[test]
+fn host_file_options_distinguish_an_absent_journal_from_an_in_memory_one() {
+    let files: Files = serde_json::from_value(json!({
+        "fates": "", "calls":null, "sendOutbox":"send.json", "items":null,
+    }))
+    .unwrap();
+    assert!(files.fates.is_none() && files.items.is_none() && files.mail_outbox.is_none());
+    assert!(files.calls.unwrap().file.is_none());
+    assert_eq!(
+        files.send_outbox.unwrap().file.unwrap(),
+        std::path::Path::new("send.json")
+    );
+}
+
 /// #254: main opens agent control again on the same port (an `agentControl.open` whose answer it never read, its
-/// `itemsLegacyAudience` step failing, a retry after `no_instance`). The open never fails with "port N is already open",
+/// retry after `no_instance`). The open never fails with "port N is already open",
 /// the new service answers on the port, and the stale one's end leaves it registered.
 #[tokio::test]
 async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
@@ -1185,6 +1260,7 @@ async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
     let open_call = || crate::server::Call {
         params: serde_json::value::to_raw_value(&json!({
             "port": 9_254,
+            "itemsAudience": {"local": true, "peer": false},
             "state": state_json(&[("a", "w1")]),
         }))
         .unwrap(),
@@ -1199,6 +1275,7 @@ async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
         .await
         .expect("the same port opens again");
     let fresh = super::instance(9_254).unwrap();
+    assert_eq!(fresh.mem().legacy_bot_audience, (true, false));
     assert!(stale.host.port().is_closed());
     assert!(!Arc::ptr_eq(stale.host.port(), fresh.host.port()));
     // The stale service's end ran (it waits on its port's close): the new one stays.

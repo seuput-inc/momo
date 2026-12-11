@@ -17,7 +17,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::store::{self, Store};
 use crate::hub::{Kind, Outcome, params};
@@ -248,9 +247,31 @@ impl Quota {
     }
 }
 
+/// Settings uses the same journal and day boundary as a web quota reservation.
+pub(crate) fn web_view(dir: &Path, id: &str) -> Result<Value, Fault> {
+    Quota::new(Which::Web, dir).run(id, Action::View, &today())
+}
+
+pub(crate) fn set_web_limits(
+    dir: &Path,
+    id: &str,
+    requests_per_day: Option<u64>,
+    tokens_per_day: Option<u64>,
+) -> Result<(), Fault> {
+    Quota::new(Which::Web, dir).run(
+        id,
+        Action::SetLimits(Limits {
+            requests_per_day,
+            tokens_per_day,
+        }),
+        &today(),
+    )?;
+    Ok(())
+}
+
 /// A device id is not a file name, even on a case-insensitive file system.
 fn ledger_path(dir: &Path, device: &str) -> PathBuf {
-    dir.join(crate::hex(&Sha256::digest(device.as_bytes())))
+    dir.join(crate::sha256_hex(device.as_bytes()))
         .with_extension("json")
 }
 

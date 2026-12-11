@@ -223,6 +223,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"get_plugins",
 	"get_prompt_templates",
 	"get_provider_accounts",
+	"pin_provider_account",
+	"set_claude_key_enabled",
 	"get_providers",
 	"get_queue",
 	"get_recent_models",

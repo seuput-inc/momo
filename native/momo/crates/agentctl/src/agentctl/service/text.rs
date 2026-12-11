@@ -7,10 +7,10 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::fail::{Fail, R, fail};
-use super::js::{self, cut, head, len16, number, one_line, slice16, tail16, trim, trim_end};
+use super::js::{cut, len16, number, one_line, slice16, tail16, trim, trim_end};
 use super::types::{
-    AgentMessage, AutopilotArgs, AutopilotStart, Block, ClosedChild, Content, ControlAsk,
-    ControlTab, MergePrediction, MessagesPage, OpenElsewhere, RunStatus, ScheduleRow, ScheduleRun,
+    AgentMessage, AutopilotArgs, AutopilotStart, Block, Content, ControlAsk, ControlTab,
+    MergePrediction, MessagesPage, OpenElsewhere, RunStatus, ScheduleRow, ScheduleRun,
     StoredSession, StoredWork, TabStatus, Tool, UiRequest, WorktreeSetupReport,
 };
 use super::wrap::{
@@ -1832,27 +1832,10 @@ pub fn error_text(error: &Fail) -> String {
     error.message()
 }
 
-/// `ClosedChild` that names `path` on `device` (the closed-children list's lookups).
-pub fn closed_child_of<'a>(
-    children: &'a [ClosedChild],
-    path: &str,
-    device: Option<&str>,
-) -> Option<&'a ClosedChild> {
-    children
-        .iter()
-        .rev()
-        .find(|child| child.path == path && child.device.as_deref() == device)
-}
-
 /// The `OpenElsewhere` of a summary's holder is built by the list; kept here so every reader names it one way.
 pub fn elsewhere(holder: Option<String>, work: Option<StoredWork>) -> OpenElsewhere {
     OpenElsewhere { holder, work }
 }
-
-#[allow(unused_imports)]
-use head as _;
-/// Re-export so the cut helper reads the same everywhere a family needs it.
-pub use js::head as head_text;
 
 #[cfg(test)]
 mod tests {

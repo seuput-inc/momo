@@ -8,7 +8,8 @@ use super::split::{
     SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
     split_tab_ids,
 };
-use super::state::{Closer, Ctx, Entry, P, Pool, R};
+use super::state::{Closer, Ctx, Entry, P, Pool, R, Window};
+use crate::server::Fault;
 use crate::web::router;
 
 /// The paired page an agent's release must not take a dirty tab from (`tabs.agentClose`'s `unlessDirty`): the router
@@ -62,19 +63,12 @@ enum AcquireSlot {
 impl Ctx {
     // ---- the window's "closed" listeners ----------------------------------------------------------------------
 
-    /// `#whenClosed`: one "closed" listener per window runs every tab's and viewer's closer (main registers it when
-    /// the first closer of a window is added).
-    pub(super) fn when_closed(&self, win: i64, closer: Closer) {
+    /// The first use registers the one close listener, including for a window waiting for its first tab.
+    fn with_window(&self, win: i64, update: impl FnOnce(&mut Window)) {
         let first = self.with(|pool| {
-            let first = !pool.closers.contains(&win);
-            if first {
-                pool.closers.insert(win, Vec::new());
-            }
-            if let Some(list) = pool.closers.get_mut(&win)
-                && !list.contains(&closer)
-            {
-                list.push(closer);
-            }
+            let entry = pool.windows.entry(win);
+            let first = matches!(entry, std::collections::hash_map::Entry::Vacant(_));
+            update(entry.or_default());
             first
         });
         if first {
@@ -82,20 +76,49 @@ impl Ctx {
         }
     }
 
+    /// Only creation registers a desktop window. A later project switch cannot recreate a closed window.
+    pub(super) fn set_window_cwd(&self, p: &P) -> R<Value> {
+        let win = p.i("win")?;
+        let cwd = p.s("cwd")?;
+        if p.b("register") && win > 0 {
+            self.with_window(win, |window| window.cwd = Some(cwd));
+            return Ok(Value::Bool(true));
+        }
+        Ok(Value::Bool(self.with(|pool| {
+            if let Some(existing) = pool.windows.get_mut(&win).and_then(|w| w.cwd.as_mut()) {
+                *existing = cwd;
+                return true;
+            }
+            false
+        })))
+    }
+
+    pub(super) fn window_cwd(&self, win: i64) -> Option<String> {
+        self.with(|pool| pool.windows.get(&win).and_then(|w| w.cwd.clone()))
+    }
+
+    pub(super) fn when_closed(&self, win: i64, closer: Closer) {
+        self.with_window(win, |window| {
+            if !window.closers.contains(&closer) {
+                window.closers.push(closer);
+            }
+        });
+    }
+
     pub(super) fn not_when_closed(&self, win: i64, closer: Closer) {
         self.with(|pool| {
-            if let Some(list) = pool.closers.get_mut(&win) {
-                list.retain(|candidate| *candidate != closer);
+            if let Some(window) = pool.windows.get_mut(&win) {
+                window.closers.retain(|candidate| *candidate != closer);
             }
         });
     }
 
     /// The window closed: every tab it owns is released and every tab it viewed is left, in the order they were added.
     pub(super) async fn window_closed(&self, win: i64) -> R<()> {
-        let list = self
-            .with(|pool| pool.closers.remove(&win))
-            .unwrap_or_default();
-        for closer in list {
+        let Some(window) = self.with(|pool| pool.windows.remove(&win)) else {
+            return Ok(());
+        };
+        for closer in window.closers {
             match closer {
                 Closer::Entry(seq) => {
                     let tab = self.with(|pool| pool.by_seq(seq).map(|entry| entry.tab_id.clone()));
@@ -118,8 +141,22 @@ impl Ctx {
 
     /// `#ensureStarted`: spawn a tab's sidecar unless one is already under way or it has already run.
     pub(super) async fn ensure_started(&self, tab: &str) -> R<()> {
-        let facts = self.facts(&[tab.to_string()]).await?;
-        if facts[tab]["status"].as_str() != Some("asleep") {
+        let Some((seq, asleep)) = self.with(|pool| {
+            let entry = pool.entry(tab).filter(|entry| !entry.preparing)?;
+            let asleep = entry
+                .local_status
+                .as_ref()
+                .and_then(|payload| payload["status"].as_str())
+                .map(|status| status == "asleep");
+            Some((entry.seq, asleep))
+        }) else {
+            return Ok(());
+        };
+        let asleep = match asleep {
+            Some(asleep) => asleep,
+            None => self.facts(&[tab.to_string()]).await?[tab]["status"].as_str() == Some("asleep"),
+        };
+        if !asleep || !self.with(|pool| pool.live(seq)) {
             return Ok(());
         }
         // Zero-auto-login guard: when the profile is configured and this local tab has no bound
@@ -198,13 +235,19 @@ impl Ctx {
         let deleted = query["sessionPath"].as_str().is_some_and(|path| {
             crate::sessions::deleted::has_of(path, if hosted { None } else { device }, backend)
         });
+        // Admission checks main's held handle and may reenter the pool. Only the recovery seed present when the
+        // check began can resume this acquire.
+        let expected = self.with(|pool| pool.entry_any(tab).map(|entry| entry.seq));
         let blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
         let slot = self.with(|pool| {
             let Some(at) = pool.index(tab) else {
-                return Some(AcquireSlot::New);
+                // Release still addresses this id while it retires the old mirror.
+                return (expected.is_none() && pool.entry_any(tab).is_none())
+                    .then_some(AcquireSlot::New);
             };
             let entry = &mut pool.entries[at];
-            if !entry.recovering_acquire
+            if expected != Some(entry.seq)
+                || !entry.recovering_acquire
                 || entry.win_id != win
                 || entry.device.as_deref() != device
                 || entry.hosted_view != hosted
@@ -232,8 +275,16 @@ impl Ctx {
         })
     }
 
-    /// `acquire`: true when the tab was created (main holds its sidecar then); `added` says whether the pool holds an
-    /// entry even though a step after it threw, as the TypeScript's `catch` left it.
+    /// A local failure rolls back only the entry that reserved the id. A close or a replacement can run during a
+    /// factory, start or window callback. A lost instance has nobody left to answer cleanup asks.
+    async fn cancel_local_acquire(&self, tab: &str, seq: u64) -> R<()> {
+        if self.out.open() && self.with(|pool| pool.live(seq)) {
+            self.release(tab).await?;
+        }
+        Ok(())
+    }
+
+    /// Creates a tab on its owning window and returns whether it was acquired and whether its id is still in use.
     pub(super) async fn acquire(&self, args: Acquire, restored: Option<&Value>) -> R<(bool, bool)> {
         let effective_backend = args.backend.or_else(|| {
             restored
@@ -344,11 +395,28 @@ impl Ctx {
                     .role
                     .clone()
                     .or_else(|| args.opener.as_ref().map(|_| "worker".to_owned()));
+                // Reserve the identity before the factory enters main. A reentrant open sees the reservation and a
+                // close can retire it even while the factory is assembling the mirror and launch inputs.
+                let reservation = args.device.is_none().then(|| {
+                    let at = self.new_acquire_entry(
+                        tab.clone(),
+                        args.win,
+                        args.kind.clone(),
+                        "asleep".into(),
+                    );
+                    let seq = self.with(|pool| {
+                        let entry = &mut pool.entries[at];
+                        entry.preparing = true;
+                        entry.seq
+                    });
+                    self.when_closed(args.win, Closer::Entry(seq));
+                    seq
+                });
                 let Ok(spawned) = self
                     .ask(
                         "spawn",
                         json!({
-                            "tab": tab, "win": args.win, "cwd": args.cwd, "kind": args.kind, "fresh": args.fresh,
+                            "tab": tab, "entry": reservation, "win": args.win, "cwd": args.cwd, "kind": args.kind, "fresh": args.fresh,
                             "device": args.device, "sessionPath": args.session_path, "worktree": args.worktree,
                             "parentUnknown": parent.is_none() && (args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
                             "restorePending": restored.is_some() && args.session_path.is_none(),
@@ -369,12 +437,32 @@ impl Ctx {
                     )
                     .await
                 else {
+                    if let Some(seq) = reservation {
+                        self.cancel_local_acquire(&tab, seq).await?;
+                    }
                     return Ok((false, self.with(|pool| pool.has(&tab))));
                 };
                 let status = spawned["status"].as_str().unwrap_or("asleep").to_string();
-                let at = self.new_acquire_entry(tab.clone(), args.win, args.kind, status);
+                let at = match reservation {
+                    Some(seq) => {
+                        self.with(|pool| pool.entries.iter().position(|entry| entry.seq == seq))
+                    }
+                    None => Some(self.new_acquire_entry(
+                        tab.clone(),
+                        args.win,
+                        args.kind,
+                        status.clone(),
+                    )),
+                };
+                let Some(at) = at else {
+                    return Ok((false, self.with(|pool| pool.has(&tab))));
+                };
                 self.with(|pool| {
                     let entry = &mut pool.entries[at];
+                    entry.preparing = false;
+                    entry.status = status;
+                    entry.device = args.device.clone();
+                    entry.sync_local_status(&spawned);
                     // Main resolved this local lane against the current account registry. The saved
                     // binding may name a removed account or a backend the user no longer has.
                     if args.device.is_none() && spawned.get("accountId").is_some() {
@@ -400,12 +488,16 @@ impl Ctx {
                                     || handle.compatible_with_account(entry.account_id.as_deref()))
                         })
                         .or_else(|| serde_json::from_value(spawned["resumeHandle"].clone()).ok());
+                    if spawned["openingRemote"] == true {
+                        entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
+                    }
                     entry.bot_chat_id = spawned["botChatId"].as_str().map(str::to_owned);
                 });
                 self.name_lane(&tab, spawned["lane"].as_str().map(str::to_owned));
                 at
             }
         };
+        let local = args.device.is_none();
         let (seq, needs_file, bound) = self.with(|pool| {
             let bound = args
                 .opener
@@ -442,7 +534,10 @@ impl Ctx {
                 args.defer_start,
             )
             .await;
-        Ok((outcome.is_ok(), self.with(|pool| pool.has(&tab))))
+        if local && outcome.is_err() {
+            self.cancel_local_acquire(&tab, seq).await?;
+        }
+        Ok(self.with(|pool| (outcome.is_ok() && pool.live(seq), pool.has(&tab))))
     }
 
     /// `acquireHostedView`: false when the session was deleted.
@@ -500,10 +595,17 @@ impl Ctx {
         session_path: Option<&str>,
         defer_start: bool,
     ) -> R<()> {
+        self.when_closed(win, Closer::Entry(seq));
         // On replay the handle can already have listeners, a newer file and a saved layout.
         let saved = self.ask("acquired", json!({"tab": tab})).await?.as_bool() == Some(true);
+        if !self.with(|pool| pool.live(seq)) {
+            return Ok(());
+        }
         if let Some(path) = session_path {
-            self.register_session_file(tab, path).await?;
+            self.register_session_file_of(seq, path).await?;
+            if !self.with(|pool| pool.live(seq)) {
+                return Ok(());
+            }
         }
         if !defer_start {
             let active = self.with(|pool| {
@@ -517,12 +619,11 @@ impl Ctx {
             if active {
                 self.sync_full_wiring(win).await?;
             }
+            if self.with(|pool| pool.live(seq)) {
+                self.ensure_started(tab).await?;
+            }
         }
-        self.when_closed(win, Closer::Entry(seq));
-        if !defer_start {
-            self.ensure_started(tab).await?;
-        }
-        if !saved {
+        if !saved && self.with(|pool| pool.live(seq)) {
             self.notify_layout(win, Some(tab)).await?;
         }
         Ok(())
@@ -560,12 +661,16 @@ impl Ctx {
     /// Full-channel wiring for window `win`, attached only while the tab is visible in it. Being wired is being shown,
     /// so this is where a deferred tab's process gets spawned.
     async fn wire_full(&self, tab: &str, win: i64) -> R<()> {
-        if self.with(|pool| pool.entry(tab).is_none_or(|entry| entry.wired_in(win))) {
+        let Some(seq) = self.with(|pool| {
+            pool.entry(tab)
+                .filter(|entry| !entry.preparing && !entry.wired_in(win))
+                .map(|entry| entry.seq)
+        }) else {
             return Ok(());
-        }
+        };
         self.ensure_started(tab).await?;
         let first = self.with(|pool| {
-            let entry = pool.entry_mut(tab)?;
+            let entry = pool.entry_mut(tab).filter(|entry| entry.seq == seq)?;
             entry.page.wired(win);
             match &mut entry.full {
                 Some(wins) => {
@@ -666,23 +771,67 @@ impl Ctx {
     async fn release_detached(&self, tab: &str, seq: u64) -> R<()> {
         self.model_wait_forget(tab);
         self.settle_watch_forget(tab);
-        self.on_running_change().await?;
-        let session_file = self.with(|pool| {
-            pool.by_seq(seq)
-                .and_then(|entry| entry.session_file.clone())
+        let (win, device, hosted, session_file) = self.with(|pool| {
+            let entry = pool.by_seq(seq).expect("a released entry is detached");
+            (
+                entry.win_id,
+                entry.device.clone(),
+                entry.hosted_view,
+                entry.session_file.clone(),
+            )
         });
-        self.unregister_session_file_of(seq).await?;
-        // Drop pending request-id routes pointing at the released entry: a late renderer response must fall back,
-        // never write to a dead sidecar.
+        let running = self.on_running_change().await;
+        let unregistered = self.unregister_session_file_of(seq).await;
         self.with(|pool| {
             pool.request_owners.retain(|_, owner| *owner != seq);
             pool.answered.retain(|_, answered| answered.seq != seq);
         });
-        let (device, hosted, title, task, former, win, devices) = self.with(|pool| {
+        let announced = self
+            .announce_release(tab, seq, session_file.as_deref())
+            .await;
+        self.not_when_closed(win, Closer::Entry(seq));
+        let stop = self.ask(
+            "dispose",
+            json!({
+                "tab": tab, "device": device, "hosted": hosted,
+                "sessionFile": session_file,
+                "ownerKey": session_file.as_ref().map(|file| super::state::owner_key(device.as_deref(), file)),
+            }),
+        )
+        .await;
+        self.with(|pool| {
+            if let Some(entry) = pool.by_seq_mut(seq) {
+                self.dispose_lane(entry, stop.as_ref().ok());
+            }
+        });
+        self.leave_window_view(tab, win).await?;
+        let viewers = self.with(|pool| {
+            pool.by_seq_mut(seq)
+                .map(|entry| std::mem::take(&mut entry.viewers))
+                .unwrap_or_default()
+        });
+        for viewer in viewers {
+            self.not_when_closed(viewer, Closer::Viewer(seq, viewer));
+            self.leave_window_view(tab, viewer).await?;
+            self.send_tab_list(viewer, None, None).await?;
+            let (destroyed, _) = self.window_facts(viewer).await?;
+            if !destroyed {
+                self.notify_window_tabs_changed(viewer).await?;
+            }
+        }
+        running
+            .and(unregistered)
+            .and(announced)
+            .and(stop.map(|_| ()))
+    }
+
+    async fn announce_release(&self, tab: &str, seq: u64, session_file: Option<&str>) -> R<()> {
+        let (device, hosted, cwd, title, task, former, devices) = self.with(|pool| {
             let entry = pool.by_seq(seq).expect("a released entry is detached");
             (
                 entry.device.clone(),
                 entry.hosted_view,
+                entry.cwd.clone(),
                 entry
                     .title
                     .clone()
@@ -690,15 +839,17 @@ impl Ctx {
                     .filter(|title| !title.is_empty()),
                 entry.task.clone(),
                 entry.former.clone(),
-                entry.win_id,
                 entry.device_views.clone(),
             )
         });
         let mut activity = json!({"type": "released", "tabId": tab});
-        if let Some(file) = session_file.as_ref().filter(|_| !hosted) {
-            let cwd = self.cwd_of(tab).await?;
+        if let Some(file) = session_file.filter(|_| !hosted) {
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => self.cwd_of(tab).await?,
+            };
             let mut session = Map::new();
-            session.insert("path".into(), Value::from(file.clone()));
+            session.insert("path".into(), Value::from(file));
             if let Some(device) = device.as_ref().filter(|device| !device.is_empty()) {
                 session.insert("device".into(), Value::from(device.clone()));
             }
@@ -719,35 +870,10 @@ impl Ctx {
             activity["session"] = Value::Object(session);
         }
         self.announce(activity).await?;
-        self.not_when_closed(win, Closer::Entry(seq));
         // The devices viewing it hear the tab is gone while its omp still runs.
         if !devices.is_empty() {
             self.ask("endViews", json!({"tab": tab, "views": devices}))
                 .await?;
-        }
-        self.ask(
-            "dispose",
-            json!({
-                "tab": tab, "device": device, "hosted": hosted,
-                "sessionFile": session_file,
-                "ownerKey": session_file.as_ref().map(|file| super::state::owner_key(device.as_deref(), file)),
-            }),
-        )
-        .await?;
-        self.leave_window_view(tab, win).await?;
-        let viewers = self.with(|pool| {
-            pool.by_seq_mut(seq)
-                .map(|entry| std::mem::take(&mut entry.viewers))
-                .unwrap_or_default()
-        });
-        for viewer in viewers {
-            self.not_when_closed(viewer, Closer::Viewer(seq, viewer));
-            self.leave_window_view(tab, viewer).await?;
-            self.send_tab_list(viewer, None, None).await?;
-            let (destroyed, _) = self.window_facts(viewer).await?;
-            if !destroyed {
-                self.notify_window_tabs_changed(viewer).await?;
-            }
         }
         Ok(())
     }
@@ -969,7 +1095,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect::<Vec<_>>()
         });
-        let facts = self.facts(&ids).await?;
+        let facts = self.location_facts(&ids).await?;
         Ok(self.with(|pool| {
             let active = pool.active_by_window.get(&win).cloned();
             let visible = pool.visible_by_window.get(&win).cloned();
@@ -1020,24 +1146,118 @@ impl Ctx {
     }
 }
 
-/// `windowSpawnTarget` (was `src/main/window-spawn-target.ts`): the tab a newly created window starts, from the window's
-/// request (`cwd`, `sessionPath`, `kind`) and main's two lookups (`fallback`: the initial cwd, `work`: the GUI-owned
-/// Work workspace). A window asked for with none of the three starts a full agent in the Work workspace, as a
-/// placeholder: it does not inherit the last Code project, and `fresh` keeps the CLI's auto-resume from attaching an
-/// unrelated transcript. Otherwise the asked cwd (an empty one is the fallback) with the asked kind (`agent` by default).
-pub(super) fn spawn_target(p: &P) -> R<Value> {
-    let cwd = p.os("cwd");
-    let kind = p.os("kind");
-    if cwd.is_none() && p.os("sessionPath").is_none() && kind.is_none() {
-        return Ok(
-            json!({"cwd": p.s("work")?, "kind": "agent", "fresh": true, "placeholder": true}),
-        );
+/// The tab a newly created window starts (was `windowSpawnTarget`, before that `src/main/window-spawn-target.ts`), from the
+/// window's request (`cwd`, `sessionPath`, `kind`) and two lookups (`fallback`: the startup folder, `work`: the GUI-owned
+/// Work workspace), each read only on the side that needs it. A window asked for with none of the three starts a full
+/// agent in the Work workspace, as a placeholder: it does not inherit the last Code project, and `fresh` keeps the CLI's
+/// auto-resume from attaching an unrelated transcript. Otherwise the asked cwd (an empty one is the fallback) with the
+/// asked kind (`agent` by default).
+fn target_of(
+    cwd: Option<String>,
+    session_path: Option<String>,
+    kind: Option<String>,
+    fallback: String,
+    work: String,
+) -> Value {
+    if cwd.is_none() && session_path.is_none() && kind.is_none() {
+        return json!({"cwd": work, "kind": "agent", "fresh": true, "placeholder": true});
     }
-    let cwd = match cwd.filter(|cwd| !cwd.is_empty()) {
-        Some(cwd) => cwd,
-        None => p.s("fallback")?,
+    let cwd = cwd.filter(|cwd| !cwd.is_empty()).unwrap_or(fallback);
+    json!({"cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": false, "placeholder": false})
+}
+
+/// `spawnPlan` (was main's `spawnWindow` and `spawnWindowWithLayout` decisions, `src/main/index.ts`): what a new
+/// desktop window opens, for main to create the window at `window` (the pool's folder of the window) and attach it.
+/// - A paired device's tab (`device` with `cwd`): the window keeps this computer's startup folder; its one tab runs on
+///   the device at `cwd`, on `sessionPath` (a new session when none).
+/// - No target at all (no `cwd`, `sessionPath`, `kind` or `page`) and no `skipLayout`: the first saved window of the
+///   desktop session (`tabLayouts`, else `tabLayout`, in `prefs`, sanitized with this disk's checks), at its active
+///   tab's folder (this computer's startup folder when that tab is a paired device's). Main asks again with
+///   `skipLayout` when the saved window restored nothing.
+/// - Otherwise [`target_of`]: a fresh Work placeholder, or the asked folder (the startup folder for an empty one).
+///
+/// The startup folder is `fs.initialCwd`'s rule over main's `argv`, `processCwd` and `home` and the `lastProject` pref;
+/// the Work workspace is the chats folder under `momoHome`, made when this plan needs it.
+pub(super) async fn spawn_plan(p: &P) -> R<Value> {
+    let prefs = p.s("prefs")?;
+    let pref = |key: &str| crate::prefs::get(&prefs, key).ok().flatten();
+    let startup = || {
+        let argv: Vec<String> = serde_json::from_value(p.v("argv")).unwrap_or_default();
+        let last = pref("lastProject");
+        momo_base::fs::startup_cwd(
+            &argv,
+            last.as_ref().and_then(Value::as_str),
+            &p.os("processCwd").unwrap_or_default(),
+            &p.os("home").unwrap_or_default(),
+        )
+        .0
     };
-    Ok(
-        json!({"cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": false, "placeholder": false}),
-    )
+    let (cwd, session_path, kind) = (p.os("cwd"), p.os("sessionPath"), p.os("kind"));
+    if let (Some(device), Some(cwd)) = (p.os("device"), cwd.clone()) {
+        let fresh = session_path.is_none();
+        let mut tab = json!({
+            "cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": fresh,
+            "placeholder": false, "device": device,
+        });
+        if let Some(path) = session_path {
+            tab["sessionPath"] = Value::from(path);
+        }
+        return Ok(json!({"window": startup(), "tab": tab}));
+    }
+    let restore = cwd.is_none()
+        && session_path.is_none()
+        && kind.is_none()
+        && !p.has("page")
+        && !p.b("skipLayout");
+    if restore {
+        let bots = serde_json::from_value(p.v("bots")).ok();
+        let layouts = super::layout::saved_layouts(
+            &pref("tabLayouts").unwrap_or(Value::Null),
+            &pref("tabLayout").unwrap_or(Value::Null),
+            bots,
+        )
+        .await?;
+        if let Some(layout) = layouts.into_iter().next() {
+            let tabs = layout["tabs"].as_array();
+            let active = layout["activeIndex"]
+                .as_u64()
+                .and_then(|index| tabs.and_then(|tabs| tabs.get(usize::try_from(index).ok()?)))
+                .or_else(|| tabs.and_then(|tabs| tabs.first()));
+            if let Some(active) = active {
+                let window = match active["device"]
+                    .as_str()
+                    .filter(|device| !device.is_empty())
+                {
+                    Some(_) => startup(),
+                    None => active["cwd"].as_str().unwrap_or_default().to_owned(),
+                };
+                return Ok(json!({"window": window, "layout": layout}));
+            }
+        }
+    }
+    let targeted = cwd.is_some() || session_path.is_some() || kind.is_some();
+    let target = if targeted {
+        target_of(cwd, session_path.clone(), kind, startup(), String::new())
+    } else {
+        let home = std::path::PathBuf::from(p.s("momoHome")?);
+        let dir = momo_base::paths::chats_dir(&home);
+        std::fs::create_dir_all(&dir).map_err(|err| {
+            Fault::new(
+                "io",
+                format!("Cannot make the Work folder {}: {err}", dir.display()),
+            )
+        })?;
+        target_of(
+            None,
+            None,
+            None,
+            String::new(),
+            dir.to_string_lossy().into_owned(),
+        )
+    };
+    let mut tab = target;
+    if let Some(path) = session_path {
+        tab["sessionPath"] = Value::from(path);
+    }
+    Ok(json!({"window": tab["cwd"].clone(), "tab": tab}))
 }

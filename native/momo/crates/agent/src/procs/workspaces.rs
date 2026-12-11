@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 use super::accounting::{
     OrphanGroup, SessionFootprint, SessionMeta, TrackedProcess, aggregate, sum_rates,
 };
-use super::{Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_tag, cpu_ns, scan};
+use super::{
+    Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_tag, children_by_parent,
+    cpu_ns, scan,
+};
 use crate::memory::series::series;
 use crate::server::{Call, Fault, Registry, Reply};
 
@@ -249,13 +252,10 @@ fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     let Some(root) = rows.iter().position(|row| row.pid == app_pid) else {
         return Vec::new();
     };
-    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        children.entry(row.ppid).or_default().push(index);
-    }
     if rows[root].tag.is_some() {
         return Vec::new();
     }
+    let children = children_by_parent(rows);
     let mut found = vec![root];
     let mut seen: HashSet<u32> = HashSet::from([app_pid]);
     for (index, row) in rows.iter().enumerate() {
@@ -266,11 +266,7 @@ fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     let mut queue: VecDeque<usize> = found.iter().copied().collect();
     while let Some(index) = queue.pop_front() {
         let parent = &rows[index];
-        for &child in children
-            .get(&parent.pid)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        for &child in children.get(&parent.pid).into_iter().flatten() {
             let row = &rows[child];
             if row.tag.is_some() || !begot(parent, row) || !seen.insert(row.pid) {
                 continue;
@@ -739,10 +735,7 @@ async fn footprints(
     .await?;
     // Follow parentage even when a child scrubbed its environment. Explicit PTY handles take
     // precedence over the app tree: these shells belong to the person using the terminal.
-    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (i, row) in rows.iter().enumerate() {
-        children.entry(row.ppid).or_default().push(i);
-    }
+    let children = children_by_parent(&rows);
     // A session is rooted at its omp (or the lane's process) and at every provider CLI its tab's lane runs right now:
     // a Claude Code or Antigravity tab starts its CLI per turn, after the lane reported no pid.
     let roots: HashMap<_, _> = params

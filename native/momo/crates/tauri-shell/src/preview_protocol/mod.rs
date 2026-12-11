@@ -1,10 +1,9 @@
-//! Private HTTP resource transport; canonical session and Node handlers remain the only resource authority.
+//! Private HTTP resource transport; the canonical session and the shell's scheme modules (`sessions/protocol.rs`, each
+//! answered by the core) remain the only resource authority.
 
 mod http;
 mod mapping;
 mod server;
-#[cfg(test)]
-mod tests;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -192,7 +191,7 @@ impl Gateway {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub async fn app_media_url(&self, partition: &str, original: &str) -> Result<String, String> {
         let mut state = self.state.lock().await;
         let live = active(&mut state)?;

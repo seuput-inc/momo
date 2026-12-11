@@ -380,46 +380,9 @@ fn config_dir(target: &Target) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Where the account's stored sign-in was looked for.
-#[derive(Debug, PartialEq)]
-pub(super) enum Stored {
-    #[allow(dead_code)]
-    Found(Credentials),
-    /// Nowhere: the account has no sign-in.
-    None,
-    /// Not in the file, and the Keychain did not answer: unknown, never taken for a lost sign-in.
-    Unknown,
-}
-
 /// The sign-in Claude Code keeps in `file` (`.credentials.json`), when it is a plain file of sane size holding one.
 pub fn credentials_file(file: &Path) -> Option<Credentials> {
     claude_oauth::read_raw_file(file).map(|raw| raw.credentials)
-}
-
-/// What a read finds when the stored sign-in is not there (`Stored::None`) or cannot be looked at (`Stored::Unknown`).
-pub(super) fn without_credentials(isolated: bool, stored: &Stored) -> Outcome {
-    match stored {
-        // This computer's own Claude may run on an API key: no plan to measure, not a lost sign-in.
-        _ if !isolated => Outcome::Skipped,
-        Stored::Unknown => Outcome::failed("credential"),
-        _ => Outcome::signed_out("signed_out"),
-    }
-}
-
-fn outcome_from_ensure(
-    isolated: bool,
-    outcome: EnsureOutcome,
-) -> Result<Credentials, Box<Outcome>> {
-    match outcome {
-        EnsureOutcome::Ready(credentials) => Ok(credentials),
-        EnsureOutcome::Missing => Err(Box::new(without_credentials(isolated, &Stored::None))),
-        EnsureOutcome::Unknown => Err(Box::new(without_credentials(isolated, &Stored::Unknown))),
-        EnsureOutcome::RateLimited(retry_after_ms) => {
-            Err(Box::new(Outcome::rate_limited_for(retry_after_ms)))
-        }
-        EnsureOutcome::Transient(code) => Err(Box::new(Outcome::failed(code))),
-        EnsureOutcome::AuthExpired(code) => Err(Box::new(Outcome::signed_out(code))),
-    }
 }
 
 /// Core Claude usage read with injectable credential refresh and HTTP GET (used by production and unit tests).
@@ -445,7 +408,7 @@ where
         classify_with_retry_after,
         |rejected| {
             let fut = ensure(rejected);
-            async move { outcome_from_ensure(isolated, fut.await) }
+            async move { fut.await.into_usage_credentials(isolated) }
         },
         |creds| get(creds.token),
     )

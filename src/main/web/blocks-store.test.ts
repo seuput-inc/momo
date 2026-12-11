@@ -2,7 +2,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loginBlockId, nodeBlockId, WebBlocks } from "./blocks-store";
+import { WebBlocks } from "./blocks-store";
 
 // The blocks are the core's (crates/remote/src/web/store.rs): these cases run against the real process.
 let dir: string;
@@ -32,7 +32,7 @@ describe("WebBlocks", () => {
 		const blocks = await store(() => 42);
 		const added = blocks.add({ scope: "node", key: "nPHONE1", name: "s25u", tailscaleLogin: "Me@Example.com" });
 		expect(added).toEqual({
-			id: nodeBlockId("nPHONE1"),
+			id: "node:nPHONE1",
 			scope: "node",
 			name: "s25u",
 			tailscaleLogin: "Me@Example.com",
@@ -61,7 +61,7 @@ describe("WebBlocks", () => {
 			name: "s25u",
 			tailscaleLogin: "Me@Example.com",
 		});
-		expect(added.id).toBe(loginBlockId("me@example.com"));
+		expect(added.id).toBe("login:me@example.com");
 		expect(blocks.check({ nodeId: "nANY", login: "me@example.com" })).toMatchObject({ scope: "login" });
 		expect(blocks.check({ nodeId: null, login: "ME@EXAMPLE.COM" })).toMatchObject({ scope: "login" });
 		expect(blocks.check({ nodeId: "nANY", login: "kim@example.com" })).toBeNull();

@@ -468,24 +468,12 @@ fn window_role(role: &'static str, win: u64, window: &tauri::WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu_model::labels;
 
     fn built(lang: Lang, mac: bool) -> (Vec<Item>, Vec<(&'static str, Option<Action>)>) {
         let mut choices = Vec::new();
         let items = build(lang, template(mac), &mut choices);
         (items, choices)
-    }
-
-    fn labels(items: &[Item]) -> Vec<&str> {
-        items
-            .iter()
-            .map(|item| {
-                if item.kind == Kind::Separator {
-                    "---"
-                } else {
-                    item.label.as_str()
-                }
-            })
-            .collect()
     }
 
     fn submenu<'a>(items: &'a [Item], label: &str) -> &'a [Item] {

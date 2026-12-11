@@ -36,6 +36,7 @@ use tokio::sync::watch;
 
 use super::client::LinkState;
 use crate::clock;
+use crate::remote::address::is_js_space;
 use crate::remote::events::decoder::Decoder;
 use crate::remote::events::delta::{ReadDecoder, encoded_read_key};
 
@@ -247,24 +248,9 @@ impl PendingTabCloses {
 /// A saved title as `tab.open` carries it: trimmed and cut to [`MAX_OPEN_TITLE_CHARS`] UTF-16 units without
 /// splitting a character (`openTitleText`).
 pub fn open_title_text(text: &str) -> String {
-    let trimmed = js_trim(text);
-    if trimmed.encode_utf16().count() <= MAX_OPEN_TITLE_CHARS {
-        return trimmed.into();
-    }
-    let mut cut = String::new();
-    let mut units = 0;
-    for ch in trimmed.chars() {
-        if units + ch.len_utf16() > MAX_OPEN_TITLE_CHARS {
-            break;
-        }
-        units += ch.len_utf16();
-        cut.push(ch);
-    }
-    cut.trim_end_matches(is_js_space).into()
-}
-
-fn is_js_space(ch: char) -> bool {
-    ch.is_whitespace() || ch == '\u{feff}'
+    crate::take_units(js_trim(text), MAX_OPEN_TITLE_CHARS)
+        .trim_end_matches(is_js_space)
+        .into()
 }
 
 fn js_trim(text: &str) -> &str {
@@ -1008,7 +994,11 @@ impl RemoteTab {
     }
 
     /// Close the host's tab only when its turn is the one the closer saw (`expectedTurn`); never queued.
-    pub async fn close_host_turn(self: &Arc<Self>, expected_turn: Option<Value>) -> bool {
+    /// Submit synchronously so the caller can guard the send under its Files-report lock, then await outside it.
+    pub fn close_host_turn(
+        self: &Arc<Self>,
+        expected_turn: Option<Value>,
+    ) -> BoxFuture<'static, bool> {
         let omp = expected_turn
             .as_ref()
             .and_then(|t| t.get("omp"))
@@ -1022,36 +1012,39 @@ impl RemoteTab {
                 || st.viewing
                 || st.closing_host.is_some()
             {
-                return false;
+                return Box::pin(std::future::ready(false));
             }
             if let Some(accepted) = &st.accepted_close
                 && accepted.current
             {
-                return omp == accepted.omp && turn == accepted.turn;
+                return Box::pin(std::future::ready(
+                    omp == accepted.omp && turn == accepted.turn,
+                ));
             }
             st.closes += 1;
             let attempt = st.closes;
             st.closing_host = Some(attempt);
             (attempt, opened_id(&st), st.link.clone())
         };
-        let reply = link
-            .request(
-                "tab.close",
-                json!({"rtab": self.rtab, "expectedTurn": expected_turn.unwrap_or(Value::Null)}),
-                None,
+        let reply = link.request(
+            "tab.close",
+            json!({"rtab": self.rtab, "expectedTurn": expected_turn.unwrap_or(Value::Null)}),
+            None,
+        );
+        let tab = self.clone();
+        Box::pin(async move {
+            tab.finish_close(
+                attempt,
+                opened,
+                reply.await,
+                AcceptedClose {
+                    omp,
+                    turn,
+                    current: true,
+                },
+                true,
             )
-            .await;
-        self.finish_close(
-            attempt,
-            opened,
-            reply,
-            AcceptedClose {
-                omp,
-                turn,
-                current: true,
-            },
-            true,
-        )
+        })
     }
 
     pub async fn close_host_if_idle(self: &Arc<Self>) -> bool {
