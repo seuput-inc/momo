@@ -4,17 +4,9 @@ import { BrowserWindow, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
 import { createDesktopWindow } from "./shell-host/electron/index";
 import type { WindowPresence } from "./shell-host/shell-calls";
+import type { SidecarPool, SpawnInputs, SpawnRequest } from "./sidecar-pool";
 
-/**
- * Spawn a window with its own sidecar (index.ts's pool-backed helper). With no
- * target it restores the saved session, else opens the GUI-owned workspace; an
- * explicit but empty cwd falls back to resolveInitialCwd. Neither path can land
- * on a bare process.cwd(), which is "/" for Finder-launched apps. `kind` is the
- * target session file's stamped kind (OPEN_NEW_WINDOW resolves it from the
- * session index); omitted = agent. `device` opens the window's tab on a paired
- * host, where `cwd` and `pendingSessionPath` are that host's paths. A session's window starts its tab on that file.
- * `page`: the destination page the window opens on (`#/board`: the all-sessions board).
- */
+/** Open the saved desktop window or a specific local or paired session. The pool resolves its layout and folder. */
 export type SpawnWindow = (
 	cwd?: string,
 	pendingSessionPath?: string,
@@ -40,18 +32,20 @@ export class WindowManager {
 	}
 
 	async createWindow(
-		register: (win: BrowserWindow) => void,
-		attach: (win: BrowserWindow) => boolean,
-		page?: "board",
+		pool: SidecarPool,
+		request: SpawnRequest & SpawnInputs,
+		quitting: () => boolean,
 	): Promise<BrowserWindow | null> {
+		if (quitting()) return null;
+		let retry = false;
 		const id = await createDesktopWindow(
 			{
 				show: false,
 				...(this.launchPresence ? { presence: this.launchPresence } : {}),
 				webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
 			},
-			reservedId => {
-				const win = BrowserWindow.fromId(reservedId);
+			async shell => {
+				const win = BrowserWindow.fromId(shell.winId);
 				if (!win) throw new Error("The reserved window has no handle");
 				const wcId = win.webContents.id;
 				// The desktop list must lose the window before the pool releases its tabs and saves their layouts.
@@ -60,17 +54,20 @@ export class WindowManager {
 						for (const listener of this.#windowClosedListeners) listener(wcId);
 					}
 				});
-				register(win);
+				const receipt = await pool.createDesktopWindow(win, shell, request);
+				retry = receipt.retryIfEmpty;
+				return receipt.created;
 			},
 			id => {
 				const win = BrowserWindow.fromId(id);
-				if (!win) return false;
-				this.#loadPage(win, page);
-				return attach(win);
+				if (!win || quitting()) return false;
+				this.#loadPage(win, request.page);
+				return pool.attachDesktopWindow(win, request.device ? undefined : request.sessionPath);
 			},
 		);
 		const win = id === null ? null : BrowserWindow.fromId(id);
-		if (!win || win.isDestroyed()) return null;
+		if (!win || win.isDestroyed())
+			return retry ? this.createWindow(pool, { ...request, skipLayout: true }, quitting) : null;
 		this.#windows.add(win);
 		return win;
 	}
