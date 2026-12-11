@@ -25,6 +25,7 @@ pub(crate) mod tabs;
 mod terminal;
 mod updater;
 mod windows;
+pub(crate) use windows::shell_request;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

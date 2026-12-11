@@ -4,12 +4,11 @@
  */
 
 import { existsSync, mkdirSync } from "node:fs";
-import { homedir, release } from "node:os";
+import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import {
 	app,
 	BrowserWindow,
-	dialog,
 	ipcMain,
 	Notification,
 	nativeImage,
@@ -157,7 +156,7 @@ import { defaultWorkspace } from "./default-workspace";
 import { initDeletedSessions } from "./deleted-sessions";
 import type { DesktopSlotHost } from "./desktop-slot-host";
 import { poolTabFor, registerDiagnosticBundleIpc } from "./diagnostic-bundle";
-import { currentDiagnosticsReport, type DiagnosticsDeps, registerDiagnosticsIpc } from "./diagnostics";
+import { registerDiagnosticsIpc } from "./diagnostics";
 import { systemCacheTools } from "./disk/caches";
 import { DiskCare, registerDiskCareIpc, volumeFreeBytes } from "./disk/care";
 import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
@@ -166,7 +165,7 @@ import { ScratchCare } from "./disk/scratch";
 import { DraftPictures } from "./draft-pictures";
 import { createGithubAuthService, registerGithubAuthIpc } from "./github-auth/ipc";
 import type { GithubAuthService } from "./github-auth/service";
-import { applyLaunchDecision, softwareCompositing } from "./gpu-fallback";
+import { applyLaunchDecision } from "./gpu-fallback";
 import { installHangWatchdog, markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
 import { canGiveBack } from "./idle-release";
@@ -241,17 +240,14 @@ import {
 	clipboard,
 	closeTabBanners,
 	consumeHangReports,
-	diagnosticBundleFileName,
 	onPairedPagePush,
 	openPageExternal,
 	postWatchdog,
 	publishDiskFull,
 	publishLanguage,
-	readDiagnosticLog,
 	readPreviousRunEnd,
 	serveSessions,
 	app as shellApp,
-	shellEngine,
 	shellIpc,
 	watchFolderPrompts,
 } from "./shell-host/electron/index";
@@ -259,7 +255,6 @@ import {
 	defaultSessionCachePath,
 	desktopAway,
 	onDesktopAwayChange,
-	prefersReducedMotion,
 	safeStorageUnavailableReason,
 	macPermissions as shellMacPermissions,
 	updateHost,
@@ -267,13 +262,7 @@ import {
 import { macBundlePath } from "./shell-host/update-bundle";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
-import {
-	deviceLanguage,
-	freshPeerTabBackend,
-	freshWorkerBackend,
-	type LocalSidecarDeps,
-	localSidecarFactory,
-} from "./sidecar-factory";
+import { freshPeerTabBackend, freshWorkerBackend, type LocalSidecarDeps, localSidecarFactory } from "./sidecar-factory";
 import { FORWARDED_TAB_EVENT_KEYS, SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
@@ -2203,41 +2192,21 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	const diagnostics: DiagnosticsDeps = {
-		system: () => ({
-			appVersion: appVersion(),
-			packaged: app.isPackaged,
-			electron: shellEngine,
-			chrome: process.versions.chrome ?? "?",
-			node: process.versions.node ?? "?",
-			platform: process.platform,
-			arch: process.arch,
-			osRelease: release(),
-			osVersion: process.getSystemVersion(),
-			language: deviceLanguage() ?? null,
-		}),
-		setupState: () => toolsClient.state().setup,
-		readLog: readDiagnosticLog,
-		pairedVersions: () => {
-			const state = devices.state();
-			return {
+	const diagnosticsIpc = registerDiagnosticsIpc(() => {
+		const state = devices.state();
+		return {
+			node: process.versions.node,
+			cutOffCallers: cutOffCallers(),
+			paired: {
 				hosts: state.hosts.flatMap(host => (host.state === "online" && host.appVersion ? [host.appVersion] : [])),
 				devices: state.host.peers.flatMap(peer => (peer.online && peer.appVersion ? [peer.appVersion] : [])),
-			};
-		},
-		display: async () => ({
-			rendering: (await softwareCompositing()) ? "software" : "hardware",
-			reducedMotion: await prefersReducedMotion().catch(() => null),
-		}),
-		cutOffCallers,
-	};
-	const diagnosticsIpc = registerDiagnosticsIpc(diagnostics);
+			},
+		};
+	});
 	app.once("will-quit", () => diagnosticsIpc.close());
 	const diagnosticBundleIpc = registerDiagnosticBundleIpc(
 		{
 			tabFor: poolTabFor(sidecarPool),
-			agentHidden: () => agentHiddenPaths(prefs.get(AGENT_HIDDEN_PREFS_KEY)),
-			diagnosticsText: () => currentDiagnosticsReport(diagnostics),
 			readHostFile: async (tab, file) =>
 				decodeBinaryRead(
 					await devices.request(
@@ -2247,16 +2216,6 @@ const appStartup = app.whenReady().then(async () => {
 						HOST_FS_READ_BINARY_TIMEOUT_MS,
 					),
 				),
-			fileName: diagnosticBundleFileName,
-			chooseFile: async (caller, defaultPath) => {
-				if (!caller.browserWindow) return null;
-				const chosen = await dialog.showSaveDialog(caller.browserWindow, {
-					defaultPath,
-					filters: [{ name: "Zip", extensions: ["zip"] }],
-				});
-				return chosen.canceled ? null : (chosen.filePath ?? null);
-			},
-			downloadsDir: () => app.getPath("downloads"),
 		},
 		call => callerFromCorePort(call, () => webHost?.windows.all() ?? []),
 	);

@@ -4,9 +4,9 @@
 //! socket reader delivers them. Only Node calls these; deleting `node_host` deletes them with it.
 
 use crate::{
-    LAUNCH, app_menu, diagnostic_bundle_name, entry, gpu, host, ipc_context, ipc_router, labels,
-    launch_protection, log, native_services, notification_popup, page_push, quit_chain, runtime,
-    tray, ui, update_commands, wall_clock_ms,
+    LAUNCH, app_menu, entry, gpu, host, ipc_context, ipc_router, labels, launch_protection, log,
+    native_services, notification_popup, page_push, quit_chain, runtime, tray, ui, update_commands,
+    wall_clock_ms,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -109,17 +109,6 @@ pub(super) fn request(call: host::Call) {
     let Some(call) = update_commands::dispatch(call) else {
         return;
     };
-    if call.method == "app.diagnosticBundleFileName" {
-        match diagnostic_bundle_name::file_name(&call.params) {
-            Ok(name) => call.ok(Value::String(name)),
-            Err(error) => call.err("invalid", error.to_string()),
-        }
-        return;
-    }
-    if call.method == "app.diagnosticLog" {
-        native_services::diagnostic_logs::handle(call, &runtime().user_data);
-        return;
-    }
     if call.method == "ipc.routes" {
         match ipc_router::hand_over(&call.params, &runtime().user_data) {
             Ok(()) => call.ok(json!({})),
