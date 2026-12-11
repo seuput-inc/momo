@@ -13,6 +13,7 @@ mod input_scale;
 #[cfg(any(windows, test))]
 pub(super) mod media;
 mod navigation;
+mod page_asks;
 pub(crate) mod profiles;
 pub(crate) mod routing;
 mod surface;

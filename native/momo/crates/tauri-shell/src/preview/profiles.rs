@@ -293,23 +293,28 @@ impl ProfileCall {
     }
 }
 
-/// The `previewProfile.*` asks the core sends on the shell's port (`crates/core/src/ipc/preview.rs`).
+/// The core's asks the Preview answers on the blocking pool (`core_ipc.rs` `port_ask`): a profile change here, a
+/// live page's PDF or selection in `page_asks`.
 pub(crate) fn core_asks(method: &str) -> bool {
-    matches!(
-        method,
-        "previewProfile.create"
-            | "previewProfile.delete"
-            | "previewProfile.pickExtension"
-            | "previewProfile.commitExtension"
-            | "previewProfile.discardExtension"
-            | "previewProfile.revokeExtension"
-    )
+    super::page_asks::core_asks(method)
+        || matches!(
+            method,
+            "previewProfile.create"
+                | "previewProfile.delete"
+                | "previewProfile.pickExtension"
+                | "previewProfile.commitExtension"
+                | "previewProfile.discardExtension"
+                | "previewProfile.revokeExtension"
+        )
 }
 
 /// Answers one core ask (`core_asks`) on the blocking pool: the call waits its turn on the Preview queue as main's do.
 /// `pickExtension {profile, wc}` is main's former pick: the folder dialog over the asking page's window, then the
 /// shell's `stageExtension` of the chosen folder; a cancelled dialog answers null, else the review.
 pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError> {
+    if super::page_asks::core_asks(method) {
+        return super::page_asks::core_ask(method, params);
+    }
     if method != "previewProfile.pickExtension" {
         return queued(method, params.clone());
     }
