@@ -34,16 +34,9 @@ import {
 	previewUrl,
 	VISUAL_SCHEME,
 } from "../../shared/preview";
-import {
-	type PreviewProfileRef,
-	type PreviewProfilesRequest,
-	type PreviewProfilesResults,
-	previewProfilePartition,
-} from "../../shared/preview-profiles";
-import { core } from "../core/process";
+import { type PreviewProfileRef, previewProfilePartition } from "../../shared/preview-profiles";
 import { tunnelledLoopback } from "../remote/port-tunnels";
 import { encodeImage, fitImage } from "../shell-host/image";
-import type { PreviewProfileHost } from "../shell-host/shell-calls";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { IpcCaller } from "../web/ipc-registry";
 import { DIALOG_CHANNEL, dialogChannel } from "../web/preview-dialog";
@@ -57,7 +50,7 @@ import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { withDeadline } from "./preview-check";
 import { CoreRelaySocket, type RelaySocket } from "./relay-socket";
 import { visualDestination } from "./visual-navigation";
-import type { VisualPages, VisualShown, VisualStore } from "./visuals";
+import type { VisualPages, VisualShown } from "./visuals";
 
 /** Activity marks and console problems reach the panel at most this often. */
 const AGENT_ACTIVITY_MS = 250;
@@ -195,8 +188,7 @@ interface PreviewPage {
 	/** Zoom factor last given to the page (user zoom × frame fit). */
 	factor: number;
 	/**
-	 * The agent's visual this page shows (`gui_visualize`), its version and the core's view of it when it was shown
-	 * (`VisualStore.forTab`): its label and version menu.
+	 * The agent's visual this page shows (`gui_visualize`), with the version, label and version menu from the core.
 	 */
 	visual: { id: string; version: number; view: PreviewVisualView } | null;
 	/** When the user last released a mouse button or key on this page (epoch ms; the C143 gesture). */
@@ -413,22 +405,6 @@ const DEFAULT_STREAM_GEOMETRY = {
 };
 
 /**
- * This computer's Preview browsing history (core `browsing.rs`), kept outside the Preview's browser. Main only records
- * the addresses its pages commit; the page lists, removes and clears through `preview:history`, served by the core.
- */
-interface BrowsingHistory {
-	add(url: string, title: string): Promise<unknown>;
-}
-
-/** The history in `<userData>/preview-history.json`, written by the core. */
-export function coreBrowsingHistory(userData: string): BrowsingHistory {
-	return {
-		add: async (url, title) =>
-			(await core().call("previewHistory.add", { userData, url, title }, { timeoutMs: 10_000 })).result,
-	};
-}
-
-/**
  * No preload, no shell IPC, and two fresh in-memory sessions for each window, shared by its tabs: `web` for
  * every page the user, a popup or the agent browses, `visual` for `omp-visual:` pages alone. A page stays in the
  * session it was made in; a visual never turns into a web page or back, its tab is replaced instead.
@@ -438,7 +414,6 @@ export function coreBrowsingHistory(userData: string): BrowsingHistory {
  * views, in sessions of their own (`preview-web-<n>`, `preview-visual-web-<n>`); their pages' JS dialogs wait for the
  * viewer (preview-dialog.ts).
  * Agent browsing on a paired host's tab runs over `tunnel` (the relay is on the host's loopback); without one it is refused.
- * Every web page a tab commits goes into `history` (address suggestions, recent sites), never a visual's.
  * Returns what the agent's `gui_visualize` reads and waits on.
  */
 /**
@@ -449,15 +424,8 @@ export type PreviewHostRequest =
 	| Exclude<PreviewRequest, { action: "newTab" }>
 	| { action: "newTab"; url?: string; profile?: PreviewProfileRef };
 
-/** Handlers for the 9 preview host/stream/profile channels, bound to `momo-core` via `preview.hostIpcPort`. */
-/**
- * The one `preview:profiles` request main answers: a `delete`, whose tabs close in main's Preview pages first. The
- * core answers `list` from the shell's list and asks the shell itself for every other change (`ipc/preview.rs`).
- */
-export type PreviewProfileChange = Extract<PreviewProfilesRequest, { action: "delete" }>;
-
 export interface PreviewHostHandlers {
-	command(caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState>;
+	command(caller: IpcCaller, request: PreviewHostRequest, views?: VisualShown[]): Promise<PreviewState>;
 	savePdf(caller: IpcCaller): Promise<string | null>;
 	page(caller: IpcCaller, raw: unknown): Promise<unknown>;
 	streamPoll(caller: IpcCaller, raw: unknown): Promise<PreviewStreamPoll>;
@@ -465,22 +433,21 @@ export interface PreviewHostHandlers {
 	streamDialog(caller: IpcCaller, raw: unknown): void;
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
-	/**
-	 * `preview:profiles` `delete`: the core (`ipc/preview.rs`, over `browsing.rs` `profiles_checked`) has already
-	 * refused every caller but this computer's own app window and checked the request. Its tabs close here, in every
-	 * window's Preview, before the shell removes the profile; every other request never reaches main.
-	 */
-	profiles(caller: IpcCaller, request: PreviewProfileChange): Promise<unknown>;
+	/** Close the profile's tabs across every window before the core asks the shell to delete it. */
+	closeProfileTabs(id: string): void;
 }
 
 export function registerPreviewHost(
 	bind: (handlers: PreviewHostHandlers) => void,
 	isRemote: (senderId: number, tabId?: string) => boolean,
-	visuals: Pick<VisualStore, "forTab">,
+	// The standalone stream fixture has no core catalog. The app always supplies the resolved views on its command.
+	fixtureCatalog?: {
+		forTab(
+			request: Extract<PreviewHostRequest, { action: "openVisual" | "showVisual" | "restoreVisuals" }>,
+		): Promise<VisualShown[]>;
+	},
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
-	history?: BrowsingHistory,
-	profileHost?: PreviewProfileHost | null,
 ): VisualPages {
 	const hosts = new Map<number, PreviewHost>();
 	/** One pair of sessions per window; Electron keeps a session for a name until the app quits, so hosts reuse it. */
@@ -842,7 +809,7 @@ export function registerPreviewHost(
 		loadInto(host, page, freed.freed?.url ?? freed.state.url);
 		return page;
 	};
-	/** Show `shown` (a visual's version and address, `VisualStore.forTab`) in `page`, which must be of its session. */
+	/** Show `shown` (a visual's version and address from the core visual catalog) in `page`, which must be of its session. */
 	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url, session }: VisualShown) => {
 		if (page.state.session !== session) throw new Error("Visual in the wrong session");
 		page.visual = { id: view.id, version: view.version, view };
@@ -1083,22 +1050,15 @@ export function registerPreviewHost(
 				...(page.state.notice?.kind === "check" ? { notice: null } : {}),
 			}),
 		);
-		// A web page the tab committed goes into this computer's history once it stops loading, with its title.
-		let visit: string | null = null;
 		contents.on("did-stop-loading", () => {
 			endStall();
 			update();
 			if (owner().active === page) page.watchHover();
 			// Memory Saver's edit watch starts with the page tools on each web document (page-scripts `memoryFacts`).
 			else if (kind === "web") void runOnPage(page, pageCall("watchEdits"));
-			const committed = visit;
-			visit = null;
-			if (committed && history && !page.state.error)
-				void history.add(committed, contents.getTitle()).catch(() => undefined);
 		});
 		contents.on("did-navigate", (_event, url) => {
 			page.backgroundActivity = false;
-			if (kind === "web") visit = url;
 			// The retried server answered: the page it committed replaces the failure. Chromium's own error page is no answer.
 			if (retry && !url.startsWith("chrome-error:")) {
 				clearTimeout(retry.timer);
@@ -1292,11 +1252,10 @@ export function registerPreviewHost(
 		return sessions;
 	};
 	/** Each persistent profile's session: one for every window (the profile is the person's), set up once. */
-	const profileSessions = new Map<string, Session>();
+	const profileSessions = new WeakSet<Session>();
 	const profileSession = (id: string): Session => {
-		const known = profileSessions.get(id);
-		if (known) return known;
 		const kept = session.fromPartition(previewProfilePartition(id));
+		if (profileSessions.has(kept)) return kept;
 		kept.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 		kept.setPermissionCheckHandler(() => false);
 		// It saves no file either: the page's tab may offer the address to the system browser, as a web tab does.
@@ -1308,25 +1267,12 @@ export function registerPreviewHost(
 				if (page && url) publish(host, page, { notice: { kind: "download", url, filename: item.getFilename() } });
 			}
 		});
-		profileSessions.set(id, kept);
+		profileSessions.add(kept);
 		return kept;
 	};
-	const shellProfiles = (): PreviewProfileHost => {
-		if (!profileHost) throw new Error("Persistent Preview profiles need Momo's shell");
-		return profileHost;
-	};
-	/** `preview:profiles` `delete`, its caller and request checked by the core (`ipc/preview.rs`). */
-	const profiles = async (_caller: IpcCaller, request: PreviewProfileChange): Promise<unknown> => {
-		if (request.action !== "delete") throw new Error("Invalid Preview profiles request");
-		const shell = shellProfiles();
-		// Its tabs close in every window first, each one's DevTools before its page (`closePage`); the shell then closes
-		// whatever is left the same way, ends the profile's browser and removes its folder for good.
-		for (const host of [...hosts.values()])
-			for (const page of host.pages.filter(candidate => candidate.profile?.id === request.id))
-				removePage(host, page);
-		profileSessions.delete(request.id);
-		await shell.delete(request.id);
-		return (await shell.list()).profiles satisfies PreviewProfilesResults["delete"];
+	const closeProfileTabs = (id: string): void => {
+		for (const host of hosts.values())
+			for (const page of host.pages.filter(candidate => candidate.profile?.id === id)) removePage(host, page);
 	};
 	/** Who a preview call is for: the app window that asked, or a paired viewer's virtual window. */
 	const previewOwner = (caller: IpcCaller): PreviewOwner => {
@@ -1358,7 +1304,11 @@ export function registerPreviewHost(
 			tunnel: tabId => tunnel?.(viewer, tabId) ?? null,
 		};
 	};
-	const command = async (caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState> => {
+	const command = async (
+		caller: IpcCaller,
+		request: PreviewHostRequest,
+		views?: VisualShown[],
+	): Promise<PreviewState> => {
 		const owner = previewOwner(caller);
 		const { sender } = owner;
 		let host = hosts.get(sender.id);
@@ -1518,10 +1468,16 @@ export function registerPreviewHost(
 			request.action === "openVisual" ||
 			request.action === "restoreVisuals"
 		) {
-			if (current.remote(request.tabId)) throw new Error("Visuals are for tabs on this computer");
+			const requireLocalTab = () => {
+				if (hosts.get(sender.id) !== current) throw new Error("Preview was closed");
+				if (current.remote(request.tabId)) throw new Error("Visuals are for tabs on this computer");
+			};
+			requireLocalTab();
 			await current.sessions.ready;
-			const views = await visuals.forTab(request);
-			for (const [index, view] of views.entries())
+			const resolved = views ?? (await fixtureCatalog?.forTab(request));
+			if (!Array.isArray(resolved)) throw new Error("Missing visual pages from the core");
+			requireLocalTab();
+			for (const [index, view] of resolved.entries())
 				showVisual(current, view, request.action !== "restoreVisuals" || (request.show && index === 0));
 		} else if (request.action === "layout") {
 			const dpr = Number.isFinite(request.dpr) ? Math.min(4, Math.max(0.5, request.dpr ?? 1)) : 1;
@@ -1723,7 +1679,7 @@ export function registerPreviewHost(
 		if (pdf.length > PDF_MAX_BYTES) throw new Error("The page's PDF is too large to send over this link");
 		return { name: `${pdfName(page.contents.getTitle())}.pdf`, base64: pdf.toString("base64") };
 	};
-	bind({ command, savePdf, page, streamPoll, streamInput, streamDialog, streamCopy, streamPdf, profiles });
+	bind({ command, savePdf, page, streamPoll, streamInput, streamDialog, streamCopy, streamPdf, closeProfileTabs });
 	if (viewers) {
 		// A viewer's page opens `alert`, `confirm` and `prompt` in the Preview browser, which blocks the page; its
 		// shell owner asks here (preview-dialog.ts) and answers the dialog with the viewer's answer. A sender that
