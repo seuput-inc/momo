@@ -15,9 +15,8 @@ describe("validPageOperation", () => {
 });
 
 it("routes validated terminal calls with the caller and local viewport defaults", async ({ onTestFinished }) => {
-	const tabDevice = vi.fn(() => null);
 	const bindLocal = vi.fn<() => string | unknown[]>(() => []);
-	const port = new CorePort({ tabDevice, bindLocal });
+	const port = new CorePort({ bindLocal });
 	onTestFinished(() => port.close());
 	await core().call("terminal.ipcPort", { port: port.id });
 	await core().call("ipc.start", { policy: IPC_POLICY });
@@ -30,10 +29,9 @@ it("routes validated terminal calls with the caller and local viewport defaults"
 				args,
 			})
 		).result.value;
-	await invoke("terminal:shells", 1);
-	expect(tabDevice).not.toHaveBeenCalled();
-	await invoke("terminal:shells", 1, "tab");
-	expect(tabDevice).toHaveBeenCalledWith(expect.objectContaining({ args: ["tab"] }));
+	// A tab's shells are the core's to answer: a tab its pool does not know is this computer's (B3-37).
+	expect(await invoke("terminal:shells", 1)).toEqual(expect.any(Array));
+	expect(await invoke("terminal:shells", 1, "tab")).toEqual(expect.any(Array));
 	await expect(invoke("terminal:request", 1, "tab", { action: "list", budget: 0 })).rejects.toThrow(
 		"Invalid terminal operation",
 	);

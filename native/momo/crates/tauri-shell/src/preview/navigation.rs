@@ -5,12 +5,22 @@ pub struct Pending {
     request: Option<String>,
     frame: Option<String>,
     url: Option<String>,
+    /// A full main-frame commit on a managed web page, waiting for its title at load stop.
+    visit: Option<String>,
 }
 pub struct Failure {
     pub error: String,
     pub url: String,
 }
 impl Pending {
+    pub(super) fn committed(&mut self, panel: Option<super::routing::Panel>, url: &str) {
+        self.visit = (panel == Some(super::routing::Panel::Web)).then(|| url.to_owned());
+    }
+
+    pub(super) fn stopped_visit(&mut self, failed: bool) -> Option<String> {
+        self.visit.take().filter(|_| !failed)
+    }
+
     pub fn observe(&mut self, method: &str, params: &Value, root: Option<&str>) -> Option<Failure> {
         match method {
             "Network.requestWillBeSent"
@@ -105,6 +115,28 @@ pub fn replaces_main_load(params: &Value, root: Option<&str>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_takes_the_latest_web_commit_once_at_stop_and_drops_a_failed_load() {
+        use super::super::routing::Panel;
+
+        let mut pending = Pending::default();
+        for panel in [None, Some(Panel::Visual)] {
+            pending.committed(panel, "https://example.org/");
+            assert!(pending.stopped_visit(false).is_none());
+        }
+        pending.committed(Some(Panel::Web), "https://first.example/");
+        pending.committed(Some(Panel::Web), "https://last.example/");
+        assert_eq!(
+            pending.stopped_visit(false).as_deref(),
+            Some("https://last.example/")
+        );
+        assert!(pending.stopped_visit(false).is_none());
+        pending.committed(Some(Panel::Web), "https://failed.example/");
+        assert!(pending.stopped_visit(true).is_none());
+        assert!(pending.stopped_visit(false).is_none());
+    }
+
     #[test]
     fn subresource_and_superseded_failures_cannot_fail_the_current_document() {
         let mut pending = Pending::default();

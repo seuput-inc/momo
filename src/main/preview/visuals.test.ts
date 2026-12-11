@@ -3,11 +3,18 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PREVIEW_VISUALS, type PreviewVisualRecord } from "../../shared/preview";
+import { PREVIEW_VISUALS, type PreviewRequest, type PreviewVisualRecord } from "../../shared/preview";
 import { core, stopCore } from "../core/process";
 import { itWithFileSymlinks } from "../test-symlinks";
 import { IPC_POLICY } from "../web/ipc-policy";
-import { runVisualizeTool, VISUALIZE_DEFINITION, type VisualChoice, type VisualPages, VisualStore } from "./visuals";
+import {
+	runVisualizeTool,
+	VISUALIZE_DEFINITION,
+	type VisualChoice,
+	type VisualPages,
+	type VisualShown,
+	VisualStore,
+} from "./visuals";
 
 let root: string;
 let project: string;
@@ -72,13 +79,15 @@ const open = async (
 	return { record, version, added: !step.text.includes("(unchanged)") };
 };
 
-const show = async (from: VisualStore, visualId: string, version?: number) =>
-	(await from.forTab({ action: "showVisual", tabId: "tab", visualId, version }))[0];
-const restore = async (from: VisualStore) =>
-	(await from.forTab({ action: "restoreVisuals", tabId: "tab", show: true })).map(shown => shown.view.id);
-const attach = (from: VisualStore, visualId: string) => from.forTab({ action: "openVisual", tabId: "tab", visualId });
-const view = async (from: VisualStore, id: string, version?: number) => (await show(from, id, version))?.view;
-const url = async (from: VisualStore, id: string, version?: number) => (await show(from, id, version))?.url ?? null;
+const forTab = async (request: Extract<PreviewRequest, { action: "openVisual" | "showVisual" | "restoreVisuals" }>) =>
+	(await core().call<VisualShown[]>("visual.tab", { dir: path.join(root, "visuals"), ...request })).result;
+const show = async (visualId: string, version?: number) =>
+	(await forTab({ action: "showVisual", tabId: "tab", visualId, version }))[0];
+const restore = async () =>
+	(await forTab({ action: "restoreVisuals", tabId: "tab", show: true })).map(shown => shown.view.id);
+const attach = (visualId: string, tabId = "tab") => forTab({ action: "openVisual", tabId, visualId });
+const view = async (id: string, version?: number) => (await show(id, version))?.view;
+const url = async (id: string, version?: number) => (await show(id, version))?.url ?? null;
 /**
  * The response to an `omp-visual:` request as the shell makes it from the core's `visual.file`
  * (`sessions/protocol_visual.rs`): its status, headers and `bin` body over `<root>/visuals`.
@@ -112,17 +121,17 @@ describe("VisualStore", () => {
 		expect(second).toMatchObject({ version: 2, added: true });
 
 		const id = first.record.id;
-		expect(await view(store, id)).toMatchObject({
+		expect(await view(id)).toMatchObject({
 			label: "index.html",
 			version: 2,
 			versions: [{ version: 1 }, { version: 2 }],
 		});
-		expect((await view(store, id, 1))?.version).toBe(1);
-		const v1 = await url(store, id, 1);
+		expect((await view(id, 1))?.version).toBe(1);
+		const v1 = await url(id, 1);
 		expect(v1).toBe(`omp-visual://v1-${id}/site/index.html`);
-		expect((await show(store, id, 1))?.session).toBe("visual");
+		expect((await show(id, 1))?.session).toBe("visual");
 		expect(await served(v1)).toEqual({ type: "text/html", text: "<title>One</title>" });
-		expect((await served(await url(store, id)))?.text).toBe("<title>Two</title>");
+		expect((await served(await url(id)))?.text).toBe("<title>Two</title>");
 		expect(await served(`omp-visual://v2-${id}/site/assets/app.css`)).toMatchObject({ type: "text/css" });
 	});
 
@@ -140,7 +149,7 @@ describe("VisualStore", () => {
 			const snapshot = path.join(root, "visuals", record.id, "v1.html");
 			await fs.rm(snapshot);
 			await fs.symlink(path.join(root, "outside.css"), snapshot);
-			const missing = await serve((await url(store, record.id)) ?? "");
+			const missing = await serve((await url(record.id)) ?? "");
 			expect(missing.status).toBe(404);
 			expect(await missing.text()).toBe("Not found");
 			expect(await served("omp-visual://v1-0000000000000000/site/index.html")).toBeNull();
@@ -207,7 +216,7 @@ describe("VisualStore", () => {
 		expect(moved.record.id).toBe(first.record.id);
 		expect(moved).toMatchObject({ version: 2, added: true });
 		expect(moved.record.target).toBe(await fs.realpath(path.join(project, "site", "two.html")));
-		expect(await url(store, first.record.id)).toBe(`omp-visual://v2-${first.record.id}/site/two.html`);
+		expect(await url(first.record.id)).toBe(`omp-visual://v2-${first.record.id}/site/two.html`);
 		// Opening the new path again finds the same visual instead of adding a second one.
 		const again = await open("tab", project, { target: "site/two.html" });
 		expect(again.record.id).toBe(first.record.id);
@@ -218,7 +227,7 @@ describe("VisualStore", () => {
 		const next = await open("tab", project, { target: "https://example.com/b", visual: web.record.id });
 		expect(next.record.id).toBe(web.record.id);
 		expect(next.added).toBe(true);
-		expect(await show(store, web.record.id)).toMatchObject({ url: "https://example.com/b", session: "web" });
+		expect(await show(web.record.id)).toMatchObject({ url: "https://example.com/b", session: "web" });
 		expect((await open("tab", project, { target: "https://example.com/b" })).record.id).toBe(web.record.id);
 		expect((await list()).length).toBe(2);
 	});
@@ -238,7 +247,7 @@ describe("VisualStore", () => {
 		const { record } = await open("tab", project, { target });
 		await fs.appendFile(file, "x");
 		await expect(open("tab", project, { target })).rejects.toThrow("is larger than 5 MB");
-		const address = (await url(store, record.id)) ?? "";
+		const address = (await url(record.id)) ?? "";
 		const response = await serve(address);
 		expect(response.headers.get("Content-Type")).toBe("image/png");
 		expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
@@ -281,25 +290,24 @@ describe("VisualStore", () => {
 		await fs.writeFile(path.join(dir, "history.json"), JSON.stringify([original]));
 		const prior = await serve(`omp-visual://v20-${id}/index.html`);
 		expect(await prior.text()).toBe(html(20));
-		await attach(store, id);
+		await attach(id);
 		expect(await open("tab", project, { label, html: html(20) })).toMatchObject({ added: false, version: 20 });
 		const referenced = await open("other", folder, { target: "v1.html", label: "사용자가 연 파일" });
 		const changed = await Promise.all([21, 22].map(n => open("tab", project, { visual: id, html: html(n) })));
 		expect(changed.map(opened => opened.version)).toEqual([21, 22]);
 		await expect(fs.stat(path.join(folder, "v2.html"))).rejects.toMatchObject({ code: "ENOENT" });
 		await stopCore();
-		const reopened = new VisualStore(dir);
 		expect((await serve(`omp-visual://v1-${id}/index.html`)).status).toBe(404);
 		expect(await fs.readFile(path.join(folder, "v1.html"), "utf8")).toBe(html(1));
 		expect(await list()).toEqual([
 			expect.objectContaining({ id, label, cwd: project, createdAt: 1, versions: 20 }),
 			expect.objectContaining({ id: referenced.record.id, label: "사용자가 연 파일" }),
 		]);
-		await attach(reopened, id);
-		expect((await view(reopened, id, 1))?.version).toBe(22);
-		expect((await view(reopened, id, 3))?.versions[0]).toEqual({ version: 3, createdAt: 3 });
+		await attach(id);
+		expect((await view(id, 1))?.version).toBe(22);
+		expect((await view(id, 3))?.versions[0]).toEqual({ version: 3, createdAt: 3 });
 		for (const version of [3, 20, 21, 22]) {
-			const response = await serve((await url(reopened, id, version)) ?? "");
+			const response = await serve((await url(id, version)) ?? "");
 			expect(await response.text()).toBe(html(version));
 		}
 	});
@@ -311,22 +319,20 @@ describe("VisualStore", () => {
 		expect(inline2.version).toBe(2);
 		expect(await served(`omp-visual://v2-${inline.record.id}/assets/x.css`)).toBeNull();
 		const web = await open("tab", project, { target: "https://example.com/a" });
-		expect(await url(store, web.record.id)).toBe("https://example.com/a");
-		expect((await view(store, web.record.id))?.versions).toEqual([]);
+		expect(await url(web.record.id)).toBe("https://example.com/a");
+		expect((await view(web.record.id))?.versions).toEqual([]);
 		await expect(open("tab", project, { target: "javascript:alert(1)" })).rejects.toThrow();
-		expect(await restore(store)).toEqual([inline.record.id, web.record.id]);
+		expect(await restore()).toEqual([inline.record.id, web.record.id]);
 
 		// The core keeps which tab shows which for this launch only.
 		await stopCore();
-		const reloaded = new VisualStore(path.join(root, "visuals"));
+
 		const listed = await list();
 		expect(listed.map(entry => entry.label)).toEqual(["example.com", "Chart"]);
 		expect(listed[0]).toMatchObject({ kind: "url", versions: 1 });
-		await expect(show(reloaded, web.record.id)).rejects.toThrow("Unknown visual");
-		await expect(attach(reloaded, "missing")).rejects.toThrow("Unknown visual");
-		expect(
-			(await reloaded.forTab({ action: "openVisual", tabId: "other", visualId: web.record.id }))[0]?.view,
-		).toEqual({
+		await expect(show(web.record.id)).rejects.toThrow("Unknown visual");
+		await expect(attach("missing")).rejects.toThrow("Unknown visual");
+		expect((await attach(web.record.id, "other"))[0]?.view).toEqual({
 			id: web.record.id,
 			label: "example.com",
 			version: 1,
@@ -334,9 +340,9 @@ describe("VisualStore", () => {
 		});
 		expect(listed[1]).toMatchObject({ kind: "inline", versions: 2 });
 		// A new launch knows the visuals but no tab shows them until one is opened again.
-		expect(await restore(reloaded)).toEqual([]);
-		await attach(reloaded, inline.record.id);
-		expect(await restore(reloaded)).toEqual([inline.record.id]);
+		expect(await restore()).toEqual([]);
+		await attach(inline.record.id);
+		expect(await restore()).toEqual([inline.record.id]);
 	});
 });
 
@@ -384,7 +390,7 @@ describe("gui_visualize", () => {
 			isError: false,
 		});
 		expect(closed).toEqual([id]);
-		expect(await restore(store)).toEqual([]);
+		expect(await restore()).toEqual([]);
 		expect((await runVisualizeTool(context, { action: "nope" })).isError).toBe(true);
 	});
 

@@ -60,9 +60,9 @@ describe("classifyImageSrc", () => {
 	});
 
 	it("reads file URIs on the session host and declines network file authorities", () => {
-		expect(classifyImageSrc("file://localhost/C:/My%20Images/shot.png")).toEqual({
+		expect(classifyImageSrc("file://localhost/c:/My%20Images/%ED%95%9C.png#L10-L20")).toEqual({
 			kind: "local",
-			path: "C:/My Images/shot.png",
+			path: "c:/My Images/한.png",
 		});
 		expect(classifyImageSrc("file://other-host/private.png")).toEqual({ kind: "none" });
 		expect(classifyImageSrc("file:////other-host/private.png")).toEqual({ kind: "none" });

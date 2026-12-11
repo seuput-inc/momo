@@ -36,6 +36,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
 			"native/momo/crates/shell/src/idle_time.rs",
+			"native/momo/crates/tauri-shell/src/native_labels.json",
 			"resources/momo-builtin/skills/momo/references/cli.md",
 			".cargo/config.toml",
 			"native/momo/Cargo.toml",
@@ -105,6 +106,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
 			"native/momo/crates/shell/src/idle_time.rs",
+			"native/momo/crates/tauri-shell/src/native_labels.json",
 		]) {
 			fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
 			fs.writeFileSync(path.join(root, name), "");

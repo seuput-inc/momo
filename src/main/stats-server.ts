@@ -27,17 +27,19 @@ export class StatsServerManager {
 		this.#launch = launch;
 	}
 
+	/** Recomputed for each core generation. Its first page read may need to reopen this manager. */
+	launchFacts() {
+		const { command, args, env, omp } = this.#launch;
+		return omp
+			? { id: this.#id, command, args, env: { ...core().envSinceStart(), ...env }, omp }
+			: { id: this.#id, command, args, env: { ...process.env, ...env } };
+	}
+
 	start(): Promise<void> {
 		if (this.#stopping) return this.#stopping;
 		const client = core();
 		if (this.#opened && this.#opened.generation === client.generation) return this.#opened.promise;
-		const { command, args, env, omp } = this.#launch;
-		const open = client.call(
-			"stats.start",
-			omp
-				? { id: this.#id, command, args, env: { ...client.envSinceStart(), ...env }, omp }
-				: { id: this.#id, command, args, env: { ...process.env, ...env } },
-		);
+		const open = client.call("stats.start", this.launchFacts());
 		const generation = client.generation;
 		const promise = open.then(
 			() => {},
@@ -68,13 +70,13 @@ export class StatsServerManager {
 
 	kill(): Promise<void> {
 		if (this.#stopping) return this.#stopping;
-		const generation = this.#opened?.generation;
-		this.#stopping =
-			generation && core().generation === generation
-				? core()
-						.call("stats.stop", { id: this.#id }, { generation })
-						.then(() => {})
-				: Promise.resolve();
+		// A configured dashboard may have been reopened by a page in the current core.
+		const generation = core().generation;
+		this.#stopping = generation
+			? core()
+					.call("stats.stop", { id: this.#id }, { generation })
+					.then(() => {})
+			: Promise.resolve();
 		return this.#stopping;
 	}
 }
