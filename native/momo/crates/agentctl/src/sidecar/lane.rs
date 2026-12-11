@@ -491,6 +491,7 @@ pub enum Msg {
         session: Option<String>,
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
+    WorktreeLifecycleSettings(BridgeReply),
     IsBusy(oneshot::Sender<bool>),
     LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
 }
@@ -2089,6 +2090,13 @@ impl Lane {
                     let _ = reply.send(None);
                 }
             }
+            Msg::WorktreeLifecycleSettings(reply) => self.command(Command::Bridge {
+                spawn_id: None,
+                method: "worktree_lifecycle_settings".into(),
+                params: None,
+                timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
+                reply,
+            }),
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
             }
