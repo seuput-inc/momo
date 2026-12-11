@@ -31,14 +31,6 @@ pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("removeFromComputer", ctx, args)
 }
 
-pub fn ipc_system_open_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openPath", ctx, args)
-}
-
-pub fn ipc_system_reveal_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("revealPath", ctx, args)
-}
-
 pub fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_optional_value("notify", ctx, args)
 }
