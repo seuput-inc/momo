@@ -2,6 +2,10 @@
 //! use the `momo_*` host tools.
 
 mod args;
+// Claude's local PreToolUse callback shares the native tool loop's exact target checks.
+// Keeping this small CLI independent of the agent runtime also keeps provider SDKs out of it.
+#[path = "../../agent/src/agent/bot_guard.rs"]
+mod bot_guard;
 mod conn;
 mod discovery;
 #[cfg(test)]
@@ -29,6 +33,38 @@ fn main() {
     // `momo -- sessions` ran `sessions` while Bun ran the CLI (it took the `--` for itself).
     if argv.first().is_some_and(|arg| arg == "--") {
         argv.remove(0);
+    }
+    if argv.as_slice() == ["bot-write-hook"] {
+        let request = serde_json::from_reader::<_, serde_json::Value>(io::stdin().lock());
+        let allowed = std::env::var_os("MOMO_BOT_WRITE_ROOT")
+            .zip(request.ok())
+            .is_some_and(|(root, req)| {
+                let Some(tool) = req["tool_name"].as_str() else {
+                    return false;
+                };
+                let root = std::path::Path::new(&root);
+                let mut input = req["tool_input"].clone();
+                for key in ["file_path", "notebook_path"] {
+                    if let Some(relative) = input[key]
+                        .as_str()
+                        .filter(|s| std::path::Path::new(s).is_relative())
+                    {
+                        let Some(cwd) = req["cwd"].as_str() else {
+                            return false;
+                        };
+                        if relative.starts_with('~') {
+                            return false;
+                        }
+                        input[key] = serde_json::json!(std::path::Path::new(cwd).join(relative));
+                    }
+                }
+                !bot_guard::refuses(root, tool, &input)
+            });
+        if !allowed {
+            eprintln!("{}", bot_guard::policy().refusal);
+            std::process::exit(2);
+        }
+        return;
     }
     if let Some(code) = momo_checks::cli::dispatch(&argv) {
         std::process::exit(code);
