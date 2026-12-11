@@ -9,6 +9,7 @@ use super::split::{
     split_tab_ids,
 };
 use super::state::{Closer, Ctx, Entry, P, Pool, R, Window};
+use crate::server::Fault;
 use crate::web::router;
 
 /// The paired page an agent's release must not take a dirty tab from (`tabs.agentClose`'s `unlessDirty`): the router
@@ -1045,24 +1046,118 @@ impl Ctx {
     }
 }
 
-/// `windowSpawnTarget` (was `src/main/window-spawn-target.ts`): the tab a newly created window starts, from the window's
-/// request (`cwd`, `sessionPath`, `kind`) and main's two lookups (`fallback`: the initial cwd, `work`: the GUI-owned
-/// Work workspace). A window asked for with none of the three starts a full agent in the Work workspace, as a
-/// placeholder: it does not inherit the last Code project, and `fresh` keeps the CLI's auto-resume from attaching an
-/// unrelated transcript. Otherwise the asked cwd (an empty one is the fallback) with the asked kind (`agent` by default).
-pub(super) fn spawn_target(p: &P) -> R<Value> {
-    let cwd = p.os("cwd");
-    let kind = p.os("kind");
-    if cwd.is_none() && p.os("sessionPath").is_none() && kind.is_none() {
-        return Ok(
-            json!({"cwd": p.s("work")?, "kind": "agent", "fresh": true, "placeholder": true}),
-        );
+/// The tab a newly created window starts (was `windowSpawnTarget`, before that `src/main/window-spawn-target.ts`), from the
+/// window's request (`cwd`, `sessionPath`, `kind`) and two lookups (`fallback`: the startup folder, `work`: the GUI-owned
+/// Work workspace), each read only on the side that needs it. A window asked for with none of the three starts a full
+/// agent in the Work workspace, as a placeholder: it does not inherit the last Code project, and `fresh` keeps the CLI's
+/// auto-resume from attaching an unrelated transcript. Otherwise the asked cwd (an empty one is the fallback) with the
+/// asked kind (`agent` by default).
+fn target_of(
+    cwd: Option<String>,
+    session_path: Option<String>,
+    kind: Option<String>,
+    fallback: String,
+    work: String,
+) -> Value {
+    if cwd.is_none() && session_path.is_none() && kind.is_none() {
+        return json!({"cwd": work, "kind": "agent", "fresh": true, "placeholder": true});
     }
-    let cwd = match cwd.filter(|cwd| !cwd.is_empty()) {
-        Some(cwd) => cwd,
-        None => p.s("fallback")?,
+    let cwd = cwd.filter(|cwd| !cwd.is_empty()).unwrap_or(fallback);
+    json!({"cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": false, "placeholder": false})
+}
+
+/// `spawnPlan` (was main's `spawnWindow` and `spawnWindowWithLayout` decisions, `src/main/index.ts`): what a new
+/// desktop window opens, for main to create the window at `window` (the pool's folder of the window) and attach it.
+/// - A paired device's tab (`device` with `cwd`): the window keeps this computer's startup folder; its one tab runs on
+///   the device at `cwd`, on `sessionPath` (a new session when none).
+/// - No target at all (no `cwd`, `sessionPath`, `kind` or `page`) and no `skipLayout`: the first saved window of the
+///   desktop session (`tabLayouts`, else `tabLayout`, in `prefs`, sanitized with this disk's checks), at its active
+///   tab's folder (this computer's startup folder when that tab is a paired device's). Main asks again with
+///   `skipLayout` when the saved window restored nothing.
+/// - Otherwise [`target_of`]: a fresh Work placeholder, or the asked folder (the startup folder for an empty one).
+///
+/// The startup folder is `fs.initialCwd`'s rule over main's `argv`, `processCwd` and `home` and the `lastProject` pref;
+/// the Work workspace is the chats folder under `momoHome`, made when this plan needs it.
+pub(super) async fn spawn_plan(p: &P) -> R<Value> {
+    let prefs = p.s("prefs")?;
+    let pref = |key: &str| crate::prefs::get(&prefs, key).ok().flatten();
+    let startup = || {
+        let argv: Vec<String> = serde_json::from_value(p.v("argv")).unwrap_or_default();
+        let last = pref("lastProject");
+        momo_base::fs::startup_cwd(
+            &argv,
+            last.as_ref().and_then(Value::as_str),
+            &p.os("processCwd").unwrap_or_default(),
+            &p.os("home").unwrap_or_default(),
+        )
+        .0
     };
-    Ok(
-        json!({"cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": false, "placeholder": false}),
-    )
+    let (cwd, session_path, kind) = (p.os("cwd"), p.os("sessionPath"), p.os("kind"));
+    if let (Some(device), Some(cwd)) = (p.os("device"), cwd.clone()) {
+        let fresh = session_path.is_none();
+        let mut tab = json!({
+            "cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": fresh,
+            "placeholder": false, "device": device,
+        });
+        if let Some(path) = session_path {
+            tab["sessionPath"] = Value::from(path);
+        }
+        return Ok(json!({"window": startup(), "tab": tab}));
+    }
+    let restore = cwd.is_none()
+        && session_path.is_none()
+        && kind.is_none()
+        && !p.has("page")
+        && !p.b("skipLayout");
+    if restore {
+        let bots = serde_json::from_value(p.v("bots")).ok();
+        let layouts = super::layout::saved_layouts(
+            &pref("tabLayouts").unwrap_or(Value::Null),
+            &pref("tabLayout").unwrap_or(Value::Null),
+            bots,
+        )
+        .await?;
+        if let Some(layout) = layouts.into_iter().next() {
+            let tabs = layout["tabs"].as_array();
+            let active = layout["activeIndex"]
+                .as_u64()
+                .and_then(|index| tabs.and_then(|tabs| tabs.get(usize::try_from(index).ok()?)))
+                .or_else(|| tabs.and_then(|tabs| tabs.first()));
+            if let Some(active) = active {
+                let window = match active["device"]
+                    .as_str()
+                    .filter(|device| !device.is_empty())
+                {
+                    Some(_) => startup(),
+                    None => active["cwd"].as_str().unwrap_or_default().to_owned(),
+                };
+                return Ok(json!({"window": window, "layout": layout}));
+            }
+        }
+    }
+    let targeted = cwd.is_some() || session_path.is_some() || kind.is_some();
+    let target = if targeted {
+        target_of(cwd, session_path.clone(), kind, startup(), String::new())
+    } else {
+        let home = std::path::PathBuf::from(p.s("momoHome")?);
+        let dir = momo_base::paths::chats_dir(&home);
+        std::fs::create_dir_all(&dir).map_err(|err| {
+            Fault::new(
+                "io",
+                format!("Cannot make the Work folder {}: {err}", dir.display()),
+            )
+        })?;
+        target_of(
+            None,
+            None,
+            None,
+            String::new(),
+            dir.to_string_lossy().into_owned(),
+        )
+    };
+    let mut tab = target;
+    if let Some(path) = session_path {
+        tab["sessionPath"] = Value::from(path);
+    }
+    Ok(json!({"window": tab["cwd"].clone(), "tab": tab}))
 }
