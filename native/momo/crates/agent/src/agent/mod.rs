@@ -11,6 +11,7 @@
 pub mod adapter;
 pub mod attachments;
 pub mod backends;
+pub mod bot_guard;
 pub mod cli_manager;
 pub mod default_backend;
 pub mod ipc;

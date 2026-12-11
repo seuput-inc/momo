@@ -46,7 +46,9 @@ describe("a bot chat's prompt section", () => {
 			const text = botSection(first, soul);
 			expect(text).toContain("First run");
 			expect(text).toContain("a greeting that ends with your one first question");
-			expect(text).toContain("do one small real piece of the work now, and show the result");
+			expect(text).toContain(
+				"registering an item with momo_item and delegating it to a worker with momo_session_open",
+			);
 			expect(text).toContain("Then write SOUL.md in your folder");
 		}
 		// Ended by the owner's first turn, not by SOUL.md: without the flag a missing SOUL.md only asks for one.
