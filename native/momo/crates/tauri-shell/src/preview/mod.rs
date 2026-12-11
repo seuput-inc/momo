@@ -107,9 +107,9 @@ struct Route {
     iframe: bool,
 }
 #[derive(Clone)]
-enum Relay {
-    Local(String),
-    Paired(u64),
+struct Relay {
+    attachment: u64,
+    local_binding: Option<String>,
 }
 #[derive(Default)]
 struct Pages {
@@ -947,9 +947,9 @@ async fn execute(
             let relay = params["previewRelay"]
                 .as_u64()
                 .filter(|_| entry.panel == Some(routing::Panel::Web))
-                .map(|attachment| match params["localRelay"].as_str() {
-                    Some(binding) => Relay::Local(binding.to_owned()),
-                    None => Relay::Paired(attachment),
+                .map(|attachment| Relay {
+                    attachment,
+                    local_binding: params["localRelay"].as_str().map(str::to_owned),
                 });
             pages.routes.lock().expect("Preview routes").insert(
                 session.clone(),
@@ -2254,10 +2254,11 @@ async fn observe(
                             .lock()
                             .expect("Preview routes")
                             .retain(|_, child| child.debugger.as_deref() != Some(session));
-                        crate::native_sink::emit(
-                            "wc.cdp.detached",
-                            json!({"wcId":route.wc,"reason":"target closed"}),
-                        );
+                        let mut detached = json!({"wcId":route.wc,"reason":"target closed"});
+                        if let Some(relay) = route.relay {
+                            detached["attachment"] = json!(relay.attachment);
+                        }
+                        crate::native_sink::emit("wc.cdp.detached", detached);
                     }
                     if route.iframe && route.debugger.is_none() {
                         entry
@@ -2364,26 +2365,20 @@ async fn observe(
             if let Some(nested) = nested {
                 message["sessionId"] = json!(nested);
             }
-            if let Some(Relay::Local(binding)) = route.relay {
-                message["binding"] = json!(binding);
-                message["persistentProfile"] =
-                    json!(shell_preview::profiles::profile_of(&entry.partition).is_some());
-            } else if let Some(Relay::Paired(attachment)) = route.relay
-                && !event.method.starts_with("Target.")
-            {
-                let frame = routing::relay_frame(route.wc, &entry.partition, &mut message).await;
-                // An answer from the preceding attachment cannot be posted to a replacement debugger.
-                if entry
-                    .document
-                    .lock()
-                    .expect("Preview document")
-                    .debugger
-                    .as_deref()
-                    != root
-                {
-                    continue;
+            if let Some(relay) = route.relay {
+                if let Some(binding) = relay.local_binding {
+                    message["binding"] = json!(binding);
+                    message["persistentProfile"] =
+                        json!(shell_preview::profiles::profile_of(&entry.partition).is_some());
+                } else {
+                    if !event.method.starts_with("Target.") {
+                        let frame =
+                            routing::relay_frame(route.wc, &entry.partition, &mut message).await;
+                        message = json!({"wcId":route.wc,"relayFrame":frame});
+                    }
+                    // Both a prepared frame and a change to the paired checkpoint belong to this attachment.
+                    message["attachment"] = json!(relay.attachment);
                 }
-                message = json!({"wcId":route.wc,"relayFrame":frame,"attachment":attachment});
             }
             crate::native_sink::emit("wc.cdp.message", message);
             continue;

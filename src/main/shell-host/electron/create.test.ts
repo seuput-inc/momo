@@ -1085,6 +1085,20 @@ describe("webContents", () => {
 			{ wcId: webContents.id, previewRelay: 1 },
 			{ wcId: webContents.id, previewRelay: 2, localRelay: "local-binding" },
 		]);
+		const messages = vi.fn();
+		webContents.debugger.on("message", messages);
+		for (const attachment of [1, 2]) {
+			await shell.event("wc.cdp.message", {
+				wcId: webContents.id,
+				attachment,
+				method: "Target.attachedToTarget",
+				params: { sessionId: "child" },
+			});
+		}
+		await shell.event("wc.cdp.detached", { wcId: webContents.id, attachment: 1, reason: "target closed" });
+		await settle();
+		expect(messages).toHaveBeenCalledTimes(1);
+		expect(webContents.debugger.isAttached()).toBe(true);
 		await deliver(1);
 		await deliver(2);
 		stop();
