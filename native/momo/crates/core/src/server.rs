@@ -111,6 +111,7 @@ pub fn registry() -> Registry {
     crate::visuals::register(&mut registry);
     crate::browsing::register(&mut registry);
     crate::web_peek::register(&mut registry);
+    crate::worktree_prompts::register(&mut registry);
     crate::web::bytes::register(&mut registry);
     crate::web::host::register(&mut registry);
     crate::web::ipc::register(&mut registry);

@@ -106,7 +106,6 @@ import type {
 	IpcSpawnTabPayload,
 	IpcStatsFetchPayload,
 	IpcUpdateLaunchProfilePayload,
-	IpcWorktreePromptAnswer,
 	NotificationClickPayload,
 	ResourcesAction,
 	ResourcesActionResult,
@@ -313,7 +312,7 @@ import {
 	statWorkspacePath,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
-import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
+import type { WorktreeLifecycle } from "./worktree-lifecycle";
 import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -393,8 +392,6 @@ export interface IpcDeps {
 	initialCwd: () => Promise<string>;
 	/** omp's `worktree.onStart` / `worktree.onExit` for this machine's tabs. */
 	worktreeLifecycle: WorktreeLifecycle;
-	/** The questions it asks in the windows. */
-	worktreePrompts: WorktreePrompts;
 	/** `momo-media://` URLs handed to players (registered as a protocol in index.ts). */
 	mediaStreams: MediaStreams;
 	/**
@@ -3161,20 +3158,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// (`crates/core/src/ipc/tabs.rs`).
 	// ========================================================================
 
-	// The calling window's open `worktree.onStart` / `worktree.onExit` questions route directly from tauri-shell to
-	// momo-core (`crates/base/src/git/project.rs`).
-	bindCorePort("git.worktreePromptsIpcPort", {
-		promptsGet: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? deps.worktreePrompts.forWindow(win.webContents.id) : [];
-		},
-		answer: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			const payload = call.args?.[0] as IpcWorktreePromptAnswer | undefined;
-			if (!win || typeof payload?.id !== "string") return false;
-			return deps.worktreePrompts.answer(win.webContents.id, payload.id, payload.accept === true);
-		},
-	});
+	// The calling window's open `worktree.onStart` / `worktree.onExit` questions (`worktree-lifecycle:prompts-get` and
+	// `worktree-lifecycle:answer`) are the core's own (`crates/core/src/worktree_prompts.rs`).
 
 	// `project-origin:get` routes directly from tauri-shell to momo-core (`crates/base/src/git/project.rs`).
 

@@ -27,7 +27,7 @@
  * Electron-free: windows are webContents ids and the IPC send is injected.
  */
 import { z } from "zod";
-import type { IpcTabWorktree, IpcWorktreeNotice, IpcWorktreePrompt } from "../shared/ipc-types";
+import type { IpcTabWorktree, IpcWorktreeNotice } from "../shared/ipc-types";
 import { IPC_EVENTS } from "../shared/ipc-types";
 import {
 	type ExitPin,
@@ -145,75 +145,49 @@ type PromptBody =
 	| { kind: "start"; cwd: string }
 	| { kind: "exit"; path: string; branch: string; dirty: boolean; moved: boolean; offBranch: boolean };
 
-interface OpenPrompt {
-	winId: number;
-	prompt: IpcWorktreePrompt;
-	/** The tab a start question is about; withdrawn when that tab goes away. */
-	tabId?: string;
-	resolve(accept: boolean): void;
-}
+/** A call to momo-core (`core().call(...)`'s result), injected so this module stays Electron-free. */
+export type WorktreePromptCall = (
+	method: "worktree.promptAsk" | "worktree.promptWithdraw",
+	params: Record<string, unknown>,
+) => Promise<unknown>;
 
 /**
- * The questions the lifecycle asks in a window's renderer (WorktreeLifecycleDialog):
- * the whole open list is pushed on every change, so a reloaded renderer, a
- * withdrawn question or a second window never sees a stale one.
+ * The questions the lifecycle asks in a window's renderer (WorktreeLifecycleDialog). The open questions live in
+ * momo-core (`crates/core/src/worktree_prompts.rs`), which pushes a window its whole open list on every change and
+ * answers the page's `worktree-lifecycle:prompts-get` / `worktree-lifecycle:answer` itself, so a reloaded renderer, a
+ * withdrawn question or a second window never sees a stale one. Main picks the asking window (it alone knows focus).
  */
 export class WorktreePrompts {
-	readonly #windows: WorktreeWindows;
-	#open: OpenPrompt[] = [];
-	#nextId = 0;
+	readonly #windows: Pick<WorktreeWindows, "live">;
+	readonly #call: WorktreePromptCall;
 
-	constructor(windows: WorktreeWindows) {
+	constructor(windows: Pick<WorktreeWindows, "live">, call: WorktreePromptCall) {
 		this.#windows = windows;
+		this.#call = call;
 	}
 
 	/**
-	 * Ask in `winId`, else the preferred live window. False without asking when
-	 * no window is left: an unanswerable question never deletes or creates anything.
+	 * Ask in `winId`, else the preferred live window. False without asking when no window is left, and when the core
+	 * ends before an answer: an unanswerable question never deletes or creates anything.
 	 */
 	ask(winId: number, body: PromptBody, tabId?: string): Promise<boolean> {
 		const live = this.#windows.live();
 		const target = live.includes(winId) ? winId : live[0];
 		if (target === undefined) return Promise.resolve(false);
-		const { promise, resolve } = Promise.withResolvers<boolean>();
-		const prompt: IpcWorktreePrompt = { id: `wt-${++this.#nextId}`, ...body };
-		this.#open.push({ winId: target, prompt, tabId, resolve });
-		this.#push(target);
-		return promise;
-	}
-
-	/** Settle `id` when `winId` owns it. */
-	answer(winId: number, id: string, accept: boolean): boolean {
-		const open = this.#open.find(entry => entry.prompt.id === id && entry.winId === winId);
-		if (!open) return false;
-		this.#settle(open, accept);
-		return true;
-	}
-
-	forWindow(winId: number): IpcWorktreePrompt[] {
-		return this.#open.filter(entry => entry.winId === winId).map(entry => entry.prompt);
+		return this.#call("worktree.promptAsk", { win: target, prompt: body, ...(tabId ? { tab: tabId } : {}) }).then(
+			accept => accept === true,
+			() => false,
+		);
 	}
 
 	/** A closed tab's start question has nobody to start for. */
 	withdrawTab(tabId: string): void {
-		for (const open of this.#open.filter(entry => entry.tabId === tabId)) this.#settle(open, false);
+		this.#call("worktree.promptWithdraw", { tab: tabId }).catch(() => {});
 	}
 
 	/** A closed window cannot answer: its questions settle as no. */
 	windowClosed(winId: number): void {
-		for (const open of this.#open.filter(entry => entry.winId === winId)) this.#settle(open, false);
-	}
-
-	#settle(open: OpenPrompt, accept: boolean): void {
-		this.#open = this.#open.filter(entry => entry !== open);
-		open.resolve(accept);
-		this.#push(open.winId);
-	}
-
-	#push(winId: number): void {
-		if (this.#windows.live().includes(winId)) {
-			this.#windows.send(winId, IPC_EVENTS.WORKTREE_PROMPTS, this.forWindow(winId));
-		}
+		this.#call("worktree.promptWithdraw", { win: winId }).catch(() => {});
 	}
 }
 

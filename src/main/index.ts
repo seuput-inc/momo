@@ -1455,7 +1455,12 @@ const appStartup = app.whenReady().then(async () => {
 			win?.webContents.send(channel, payload);
 		},
 	};
-	const prompts = new WorktreePrompts(worktreeWindows);
+	// The questions live in momo-core (`worktree_prompts.rs`): an ask is held until its window answers.
+	const prompts = new WorktreePrompts(worktreeWindows, async (method, params) =>
+		method === "worktree.promptAsk"
+			? (await core().call<boolean>(method, params, { timeoutMs: Infinity })).result
+			: (await core().call(method, params)).result,
+	);
 	const lifecycle = new WorktreeLifecycle(
 		{
 			bind: (tabId, worktree) => {
@@ -3106,7 +3111,6 @@ const appStartup = app.whenReady().then(async () => {
 		spawnWindow,
 		initialCwd: resolveInitialCwd,
 		worktreeLifecycle: lifecycle,
-		worktreePrompts: prompts,
 		autopilotRef,
 		desktopSlotRef,
 		checkoutFilesRef,
