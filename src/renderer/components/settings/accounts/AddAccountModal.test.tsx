@@ -8,6 +8,7 @@ import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n
 import { createAccountsStore } from "../../../stores/accounts";
 import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../../stores/tabs";
+import { useProviderConnection } from "../providers/ClaudeConnection";
 import type { ProviderLogin } from "../providers/ProviderLogin";
 import { AddAccountModal } from "./AddAccountModal";
 
@@ -17,28 +18,28 @@ const signIn = vi.hoisted(() => ({
 	start: null as unknown as ReturnType<typeof import("vitest").vi.fn<(id: string) => Promise<boolean>>>,
 	connected: null as null | ((id: string) => Promise<void>),
 }));
-vi.mock("../providers/ClaudeConnection", () => ({
-	useProviderConnection: (onConnected: (id: string) => Promise<void>) => {
-		signIn.connected = onConnected;
-		const login: ProviderLogin = {
-			state: {
-				providerId: null,
-				running: false,
-				since: 0,
-				link: null,
-				prompt: null,
-				progress: null,
-				error: null,
-				resumed: false,
-			},
-			busy: false,
-			start: signIn.start,
-			submit: () => {},
-			cancel: () => {},
-		};
-		return { login, claudePanel: null, retryLogin: () => {} };
-	},
-}));
+vi.mock("../providers/ClaudeConnection", () => ({ useProviderConnection: vi.fn() }));
+
+function stubConnection(onConnected: (id: string) => Promise<void>) {
+	signIn.connected = onConnected;
+	const login: ProviderLogin = {
+		state: {
+			providerId: null,
+			running: false,
+			since: 0,
+			link: null,
+			prompt: null,
+			progress: null,
+			error: null,
+			resumed: false,
+		},
+		busy: false,
+		start: signIn.start,
+		submit: () => {},
+		cancel: () => {},
+	};
+	return { login, claudePanel: null, retryLogin: () => {} };
+}
 const runtimeCommand = vi.hoisted(() => ({ fn: null as unknown as ReturnType<typeof import("vitest").vi.fn> }));
 vi.mock("../../../stores/tab-runtime", () => ({
 	ensureTabRuntime: (tabId: string) => ({ tabId, command: runtimeCommand.fn, stores: new Map() }),
@@ -135,6 +136,7 @@ const click = async (selector: string) => {
 const dialogText = () => document.body.querySelector('[role="dialog"]')?.textContent ?? "";
 
 beforeEach(() => {
+	vi.mocked(useProviderConnection).mockImplementation(stubConnection);
 	signIn.start = vi.fn(async () => true);
 	signIn.connected = null;
 	runtimeCommand.fn = vi.fn(async command => ({
@@ -288,24 +290,43 @@ describe("AddAccountModal › OMP", () => {
 	it.each([undefined, "mini"])(
 		"forwards every audited stock login ID to the selected session on %s",
 		async device => {
-			const audit = readFileSync("docs/design/settings-account-login-roster.csv", "utf8");
-			const ids = audit
+			const actual = await vi.importActual<typeof import("../providers/ClaudeConnection")>(
+				"../providers/ClaudeConnection",
+			);
+			vi.mocked(useProviderConnection).mockImplementation(actual.useProviderConnection);
+			const audit = readFileSync("docs/design/settings-account-login-roster.csv", "utf8")
 				.trim()
 				.split("\n")
 				.slice(1)
-				.map(row => row.split(",")[0]);
-			const providers = ids.map(id => ({ id, name: id, available: true }));
+				.map(row => {
+					const [ui, helper, localLogin, pairedLogin] = row.split(",");
+					return { ui, helper, localLogin, pairedLogin };
+				});
+			const providers = audit.map(({ helper }) => ({ id: helper, name: helper, available: true }));
 			const host = fakeHost(providers);
-			runtimeCommand.fn.mockResolvedValue({ type: "response", success: true, data: { providers } });
+			runtimeCommand.fn.mockImplementation(async command => ({
+				type: "response",
+				// End the simulated login without a credential so the next provider can be exercised in the same dialog.
+				success: command.type !== "login",
+				data: { providers },
+			}));
 			await mount(host, { device });
 			await click('[data-wizard-category="omp"]');
 			expect(
 				Array.from(document.querySelectorAll("[data-provider-connect]"), row =>
 					row.getAttribute("data-provider-connect"),
 				).sort(),
-			).toEqual(ids);
-			for (const id of ids) await click(`[data-provider-connect="${id}"]`);
-			expect(signIn.start.mock.calls.map(([id]) => id)).toEqual(ids);
+			).toEqual(audit.map(row => row.ui));
+			for (const { ui } of audit) {
+				await click(`[data-provider-connect="${ui}"]`);
+				if (ui === "anthropic") await click("[data-claude-connect] button");
+			}
+			const commands = runtimeCommand.fn.mock.calls
+				.map(([command]) => command)
+				.filter(command => command.type === "login");
+			expect(commands).toEqual(
+				audit.map(row => ({ type: "login", providerId: device ? row.pairedLogin : row.localLogin })),
+			);
 			expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true, ...(device && { device }) });
 		},
 		45_000,
