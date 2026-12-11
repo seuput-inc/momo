@@ -18,6 +18,7 @@ mod session_rows;
 mod session_summaries;
 #[cfg(test)]
 mod tests;
+mod worktree_removals;
 
 pub use listen::listen_from_env;
 
@@ -36,6 +37,7 @@ pub fn kinds() -> &'static [Kind] {
         preview_memory::KIND,
         session_list::KIND,
         session_summaries::KIND,
+        worktree_removals::KIND,
         crate::browsing::layout::KIND,
         crate::browsing::relay::KIND,
         crate::visuals::KIND,
