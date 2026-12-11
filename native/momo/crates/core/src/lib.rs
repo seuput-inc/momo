@@ -21,6 +21,7 @@ mod restart;
 pub mod server;
 pub mod setup;
 mod stats;
+pub mod transcription_target;
 // shortcut: the contract the units T2.2-T2.5 fill is unused until they land; drop this allow with the last of them.
 mod app_update;
 #[allow(dead_code)]

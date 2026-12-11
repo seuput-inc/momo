@@ -2560,14 +2560,13 @@ const appStartup = app.whenReady().then(async () => {
 		plainLoopback: Boolean(process.env.MOMO_TEST_IMAP_PLAIN),
 		box: secretBox,
 	});
-	// Where dictation is transcribed (Settings › Dictation): this computer by default; a service's key is kept encrypted
-	// by the OS keystore and handed to the core per take (transcription-target.ts).
+	// Where dictation is transcribed (Settings › Dictation): this computer by default; the core keeps the choice and a
+	// service's key and sends each take (transcription-target.ts). The keystore only opens a key Electron kept before.
 	setTranscriptionTargets(
 		new TranscriptionTargets({
 			dir: app.getPath("userData"),
 			box: secretBox,
-			...(keychainWouldAskForTests ? { rememberSaved: false } : {}),
-			core: async (params, options) => (await core().call("transcription.send", params, options)).result,
+			core: async (method, params, options) => (await core().call(method, params, options)).result,
 			proxyPref: () => prefsStore().get("proxyUrl"),
 		}),
 	);

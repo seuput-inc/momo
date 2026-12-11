@@ -1,38 +1,23 @@
 //! A dictation take sent to the OpenAI-compatible service the person chose (Settings › Dictation; Orca's cloud
-//! transcription target, `src/main/speech/cloud-transcription-target.ts`, MIT, commit d75eb51c). Main keeps the choice
-//! and the API key (`src/main/transcription-target.ts`, the OS keystore through `SecretBox`) and hands this side one take
-//! at a time with its ready `authorization` header; nothing of it is kept past the request. Takes stay on the computer
-//! (stock's speech model, through the bridge) unless the person chose a service: main never calls this then.
+//! transcription target, `src/main/speech/cloud-transcription-target.ts`, MIT, commit d75eb51c). The core keeps the
+//! choice and the API key itself (`momo-core`'s `transcription_target.rs`, the key in the accounts' secret vault) and
+//! hands this side one take at a time with its ready `authorization` header; nothing of it is kept past the request.
+//! Takes stay on the computer (stock's speech model, through the bridge) unless the person chose a service.
 //!
-//! `transcription.send {id, url, model, mimeType, authorization?, timeoutMs, proxyPref}` with the audio as the call's
-//! `bin` posts one `multipart/form-data` request (`file`, `model`, `response_format=json`) and answers `{text}`. The
-//! request is bounded by `timeoutMs` (5 s to 11 minutes) and ends at once when its caller cancels it (`{"cancel": id}`,
-//! main's AbortSignal). A failure is a `transcription_*` code the composer words: `auth` (401, 403), `rate_limited`
+//! [`send_take`] posts one `multipart/form-data` request (`file`, `model`, `response_format=json`) and answers the
+//! words. The request is bounded by `timeout_ms` (5 s to 11 minutes); its caller ends it at once on a cancel by
+//! dropping the future. A failure is a `transcription_*` code the composer words: `auth` (401, 403), `rate_limited`
 //! (429), `unavailable` (5xx), `refused` (another status), `network`, `timeout`, `malformed` (no JSON `text`), `empty`
 //! (no words). No message holds the key: the service's own words are cut short and the key is masked in them.
 
-use momo_base::handle;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
 use crate::http::{self, Failure, Request};
-use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry, Reply};
-
-/// `transcription-target:command` (Settings › Dictation's service): main answers it, where the key is kept.
-static PORT: IpcPort = IpcPort::new(
-    "transcription_unavailable",
-    "The dictation service settings are not connected",
-);
-
-pub fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("command", ctx, args)
-}
+use crate::server::Fault;
 
 const MIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TIMEOUT: Duration = Duration::from_secs(11 * 60);
@@ -42,18 +27,15 @@ const ANSWER_LIMIT: usize = 4 * 1024 * 1024;
 const SERVICE_WORDS: usize = 300;
 const BOUNDARY: &str = "momo-transcription-7d1f3a9c5e2b";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Send {
-    url: String,
-    model: String,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    authorization: Option<String>,
-    timeout_ms: u64,
-    #[serde(default)]
-    proxy_pref: Value,
+/// One take for the service: where it goes, its model and type, the ready header, its deadline and the app's proxy
+/// preference (`proxyUrl`).
+pub struct Take {
+    pub url: String,
+    pub model: String,
+    pub mime_type: Option<String>,
+    pub authorization: Option<String>,
+    pub timeout_ms: u64,
+    pub proxy_pref: Value,
 }
 
 /// The service's URL, if it is one a take may go to: `http` or `https` with a host and without credentials.
@@ -243,7 +225,7 @@ async fn exchange(
 
 /// One take to the service, its words or why there are none. The caller bounds nothing: the deadline is `timeout`.
 async fn send(
-    ask: &Send,
+    ask: &Take,
     audio: &[u8],
     timeout: Duration,
     proxy: Option<&str>,
@@ -287,19 +269,11 @@ async fn send(
     transcript(&answer, &host)
 }
 
-pub fn register(registry: &mut Registry) {
-    registry.add("transcription.ipcPort", |call| PORT.open_call(call));
-    handle!(registry, "transcription.send", |call| async move {
-        let ask: Send = call.params()?;
-        let audio = call.bin.as_deref().unwrap_or_default();
-        let timeout = Duration::from_millis(ask.timeout_ms).clamp(MIN_TIMEOUT, MAX_TIMEOUT);
-        let proxy = crate::trackers::proxy(&ask.proxy_pref).await;
-        let text = tokio::select! {
-            outcome = send(&ask, audio, timeout, proxy.as_deref()) => outcome?,
-            () = call.scope.on_cancel() => return Err(Fault::new("transcription_cancelled", "The transcription was cancelled")),
-        };
-        Reply::json(&serde_json::json!({ "text": text }))
-    });
+/// Sends `audio` to the service `ask` names under its deadline (clamped to 5 s – 11 minutes) and answers its words.
+pub async fn send_take(ask: &Take, audio: &[u8]) -> Result<String, Fault> {
+    let timeout = Duration::from_millis(ask.timeout_ms).clamp(MIN_TIMEOUT, MAX_TIMEOUT);
+    let proxy = crate::trackers::proxy(&ask.proxy_pref).await;
+    send(ask, audio, timeout, proxy.as_deref()).await
 }
 
 #[cfg(test)]
@@ -330,8 +304,8 @@ mod tests {
         (format!("http://{address}/v1/audio/transcriptions"), seen)
     }
 
-    fn ask(url: &str, authorization: Option<&str>) -> Send {
-        Send {
+    fn ask(url: &str, authorization: Option<&str>) -> Take {
+        Take {
             url: url.to_owned(),
             model: "whisper-1".into(),
             mime_type: Some("audio/wav".into()),

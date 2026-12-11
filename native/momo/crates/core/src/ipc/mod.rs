@@ -1001,7 +1001,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "transcription-target:command",
-        handler: crate::transcription::ipc_command,
+        handler: crate::transcription_target::ipc_command,
     },
     Owned {
         channel: "updater:apply",
