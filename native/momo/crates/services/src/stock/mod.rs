@@ -138,6 +138,8 @@ struct RequestParams {
     host: String,
     method: String,
     timeout_ms: u64,
+    /// Start of a session-open wait. Only a sessions.owned poll requests the next step.
+    poll_started_ms: Option<u64>,
     #[serde(default)]
     tuning: Tuning,
 }
@@ -325,16 +327,47 @@ struct Placed {
 /// ran before it (main's `stock-helper.test.ts`, "never runs a queued mutation", run 43357570260).
 fn enqueue(mut call: Call) -> crate::server::Answer {
     let placed = place(&mut call);
-    Box::pin(async move { wait(call, placed?).await })
+    Box::pin(async move {
+        let (placed, poll_started_ms) = placed?;
+        let mut reply = wait(call, placed).await?;
+        if let Some(started) = poll_started_ms {
+            let owned = reply
+                .bin
+                .as_deref()
+                .is_some_and(|raw| raw.trim_ascii() == b"true");
+            let elapsed = momo_base::clock::now_ms().saturating_sub(started);
+            reply.bin = Some(lease_poll(owned, elapsed).to_vec());
+        }
+        Ok(reply)
+    })
 }
 
-fn place(call: &mut Call) -> Result<Placed, Fault> {
+/// JSON result of stock's lease probe for a tab waiting to open. Each retry is admitted anew by
+/// main: an omp update may have replaced the helper while the tab was asleep.
+fn lease_poll(owned: bool, elapsed_ms: u64) -> &'static [u8] {
+    const SESSION_FREE_WAIT_MS: u64 = 60_000;
+    match (owned, elapsed_ms) {
+        (false, _) => br#""free""#,
+        (true, SESSION_FREE_WAIT_MS..) => br#""owned""#,
+        (true, 5_000..) => b"2000",
+        (true, _) => b"250",
+    }
+}
+
+fn place(call: &mut Call) -> Result<(Placed, Option<u64>), Fault> {
     let RequestParams {
         host,
         method,
         timeout_ms,
+        poll_started_ms,
         tuning,
     } = call.params()?;
+    if poll_started_ms.is_some() && method != "sessions.owned" {
+        return Err(Fault::new(
+            "invalid_params",
+            "Only sessions.owned can poll a session lease",
+        ));
+    }
     // One line per request: JSON text never holds a raw line break, and a worker must never read one as two.
     if call
         .bin
@@ -346,14 +379,15 @@ fn place(call: &mut Call) -> Result<Placed, Fault> {
             "stock.request's params hold a line break",
         ));
     }
-    place_request(
+    let placed = place_request(
         &call.events,
         host,
         method,
         Duration::from_millis(timeout_ms),
         tuning,
         call.bin.take(),
-    )
+    )?;
+    Ok((placed, poll_started_ms))
 }
 
 fn place_request(
@@ -1190,6 +1224,20 @@ pub async fn request_in_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_lease_poll_waits_only_for_a_held_lease() {
+        for (elapsed, delay) in [
+            (0, "250"),
+            (4_999, "250"),
+            (5_000, "2000"),
+            (59_999, "2000"),
+            (60_000, r#""owned""#),
+        ] {
+            assert_eq!(lease_poll(true, elapsed), delay.as_bytes());
+            assert_eq!(lease_poll(false, elapsed), br#""free""#);
+        }
+    }
 
     /// The cases of `helperWorker` in `stock-helper.test.ts`, as they were before it moved here.
     #[test]

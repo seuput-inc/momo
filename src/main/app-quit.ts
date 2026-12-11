@@ -3,13 +3,14 @@
  * `will-quit`, settle, exit) and calls the effects registered here through `app.quitHook`. Every quit main starts goes
  * through `requestQuit()` (already approved); the quits a person asks for in the shell (⌘Q, the app menu, the tray, the
  * last window) reach the shell's `confirm` first. The shell logs the asks it starts itself (the app menu, the tray, the
- * last window, a restart dialog, a signal) and says so on the quit's next step (`asked`). Without the ask, ⌘Q SIGTERMs
+ * last window, a restart dialog, a signal) and says so on the quit's next step (`asked`); it also logs a quit the system
+ * asks for that nobody logged (⌘Q handled by macOS, the Dock's Quit, a logout: the `shell` asker), and marks the hang
+ * watchdog's teardown and settle steps as it sends them and as they answer. Without the ask, ⌘Q SIGTERMs
  * every in-flight agent run with no word to the user; with Continue interrupted work on, those runs continue after the
  * next launch and the quit asks nothing.
  */
 import { app, BrowserWindow, dialog, type MessageBoxOptions } from "electron";
 import { type BackgroundWork, backgroundWorkSentence, hasBackgroundWork } from "./background-work";
-import { markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
 import { type QuitRisk, quitCheck, type WindowTabFact } from "./quit-guard";
 import { exitReport, type QuitAsk, type QuitAsker, quitAskedReport } from "./quit-log";
@@ -32,15 +33,8 @@ export function onQuitForcedExit(hook: () => void): void {
 	forcedExitHooks.push(hook);
 }
 
-/**
- * A named ask is logged and its `before-quit` is still to come: that one is not the shell's. Every quit main starts
- * names itself, so a `before-quit` that starts a quit without one came from the shell (⌘Q, the Dock, a logout).
- */
-let askPending = false;
-
 /** Write who asked to end the app, before the quit work starts; for an end that never reaches `before-quit` too. */
 export function logQuitAsked(asker: QuitAsker, ask?: QuitAsk): void {
-	askPending = true;
 	writeRuntimeLog(quitAskedReport(asker, ask));
 }
 
@@ -163,14 +157,9 @@ export function installQuitGuard(
 	settled: () => Promise<void>,
 ): void {
 	inventory = tabInventory;
-	app.on("before-quit", () => {
-		if (!askPending && !frozen) writeRuntimeLog(quitAskedReport("shell"));
-		askPending = false;
-	});
 	shellApp.setQuitEffects({
-		asked(before, approved) {
-			// The shell wrote who asked: this `before-quit` is not the shell's own.
-			if (before) askPending = true;
+		asked(approved) {
+			// The shell wrote who asked; an approved ask freezes before the step's listeners run.
 			if (approved) frozen = true;
 		},
 		async confirm() {
@@ -182,11 +171,10 @@ export function installQuitGuard(
 			frozen = true;
 			await finalize().catch((err: unknown) => console.warn(`[quit] finalize failed: ${String(err)}`));
 		},
-		teardown(update) {
+		teardown() {
+			// The shell marks the watchdog's step before it sends this and its end when this returns.
 			frozen = true;
-			markMainStep(update ? "update" : "quit", update ? "installer started: teardown" : "teardown");
 			teardown();
-			if (update) markMainStep("update", "teardown-done: closing windows for the installer");
 		},
 		forcedExit() {
 			// The shell wrote the forced line; the shim calls `app.exit(0)` after this.
@@ -199,14 +187,12 @@ export function installQuitGuard(
 			}
 		},
 		async settle() {
-			markMainStep("quit", "will-quit: waiting for omps, schedules and core");
+			// The shell marks the watchdog's wait and, from this answer, how the last stops went.
 			try {
 				await settled();
-				markMainStep("quit", "omps exited, schedules saved, core stopped");
 				return 0;
 			} catch (err) {
 				console.warn(`[quit] the last stops failed: ${String(err)}`);
-				markMainStep("quit", "last stops failed");
 				return 1;
 			}
 		},

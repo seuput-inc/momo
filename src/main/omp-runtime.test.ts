@@ -9,7 +9,6 @@ import {
 	MIN_OMP_VERSION,
 	ompBunDefaults,
 	ompBunMinimum,
-	ompCandidates,
 	ompPackageRoot,
 	ompPathEnv,
 	parseOmpVersion,
@@ -35,9 +34,6 @@ async function fakeOmp(versionLine: string): Promise<{ bin: string; dir: string 
 	const bin = await writeFakeOmp(dir, `console.log(${JSON.stringify(versionLine)});\n`);
 	return { bin, dir };
 }
-
-/** The PATH a fake omp's `env bun` shebang resolves on. */
-const LOOKUP_PATH = process.env.PATH ?? "";
 
 /** The first bytes of a Mach-O 64-bit executable (`MH_MAGIC_64`, little-endian on disk). */
 const MACHO = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]);
@@ -114,17 +110,6 @@ describe("parseUpdateCheck", () => {
 });
 
 describe("omp lookup", () => {
-	it("searches PATH before the well-known install locations", () => {
-		const candidates = ompCandidates(["/a", "/b"].join(path.delimiter), "/home/u", "darwin");
-		expect(candidates).toEqual([
-			path.join("/a", "omp"),
-			path.join("/b", "omp"),
-			path.join("/home/u", ".bun", "bin", "omp"),
-			"/opt/homebrew/bin/omp",
-			"/usr/local/bin/omp",
-		]);
-	});
-
 	it("puts the omp directory and ~/.bun/bin on the spawn PATH (the CLI is a bun script)", () => {
 		const entries = ompPathEnv("/opt/tools/omp", "/usr/bin").split(path.delimiter);
 		expect(entries[0]).toBe("/usr/bin");
@@ -210,16 +195,16 @@ describe("omp lookup", () => {
 			await fs.writeFile(compiled, compiledOmpBytes());
 			const second = path.join(dir, "second-compiled-omp");
 			await fs.writeFile(second, compiledOmpBytes());
-			expect(await resolveOmpAmong([compiled, second, usable.bin], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([compiled, second, usable.bin])).toMatchObject({
 				ok: true,
 				runtime: { bin: usable.bin, version: MIN_OMP_VERSION },
 			});
 			expect(calls.mock.calls.filter(([method]) => method === "setup.firstPackageCandidate")).toHaveLength(1);
-			expect(await resolveOmpAmong([compiled], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([compiled])).toMatchObject({
 				ok: false,
 				reason: { kind: "compiled", bin: compiled },
 			});
-			expect(await resolveOmpAmong([], LOOKUP_PATH)).toBeNull();
+			expect(await resolveOmpAmong([])).toBeNull();
 		} finally {
 			calls.mockRestore();
 			await fs.rm(dir, RM_TEMP);
@@ -233,21 +218,21 @@ describe("omp lookup", () => {
 		const tested = await fakeOmp(`omp/${TESTED_OMP_VERSION}`);
 		const broken = await fakeOmp("no version here");
 		try {
-			expect(await resolveOmpAmong([old.bin, older.bin, old.bin, tested.bin], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([old.bin, older.bin, old.bin, tested.bin])).toMatchObject({
 				ok: true,
 				runtime: { bin: tested.bin, version: TESTED_OMP_VERSION },
 			});
 			// With no usable omp behind it, the refusal is the first one's: that is the omp setup calls outdated.
-			expect(await resolveOmpAmong([old.bin, older.bin], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([old.bin, older.bin])).toMatchObject({
 				ok: false,
 				reason: { kind: "too-old", version: "18.0.0", minimum: MIN_OMP_VERSION, bin: old.bin },
 			});
 			// Only a too-old omp is passed over: one that does not run ends the lookup, as before.
-			expect(await resolveOmpAmong([broken.bin, tested.bin], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([broken.bin, tested.bin])).toMatchObject({
 				ok: false,
 				reason: { kind: "cannot-run", bin: broken.bin },
 			});
-			expect(await resolveOmpAmong([old.bin, broken.bin, tested.bin], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([old.bin, broken.bin, tested.bin])).toMatchObject({
 				ok: false,
 				reason: { kind: "too-old", version: "18.0.0", bin: old.bin },
 			});
@@ -369,7 +354,7 @@ describe("resolveOmp", () => {
 		}
 	});
 
-	it("probes with --version on the session's PATH and with telemetry off", async () => {
+	it("probes with --version on the core's spawn PATH with omp's folder and with telemetry off", async () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-probe-"));
 		try {
 			const record = path.join(dir, "probe.json");
@@ -390,9 +375,12 @@ describe("resolveOmp", () => {
 				setOmpAccountCheck(() => true);
 			}
 			await expect(fs.stat(record)).rejects.toMatchObject({ code: "ENOENT" });
-			const base = [dir, LOOKUP_PATH].join(path.delimiter);
-			expect(await resolveOmpAmong([bin], base)).toMatchObject({ ok: true, runtime: { bin } });
-			expect(JSON.parse(await fs.readFile(record, "utf8"))).toEqual([["--version"], ompPathEnv(bin, base), "true"]);
+			expect(await resolveOmpAmong([bin])).toMatchObject({ ok: true, runtime: { bin } });
+			// The core gives the probe its spawn PATH with omp's folder after it (`setup/runtime.rs`): main names none.
+			const [args, probePath, telemetry] = JSON.parse(await fs.readFile(record, "utf8"));
+			expect(args).toEqual(["--version"]);
+			expect(String(probePath).split(path.delimiter)).toContain(path.dirname(bin));
+			expect(telemetry).toBe("true");
 		} finally {
 			await fs.rm(dir, RM_TEMP);
 		}
@@ -408,7 +396,7 @@ describe("resolveOmp", () => {
 				JSON.stringify({ name: "@oh-my-pi/pi-coding-agent", version: "1.2.3" }),
 			);
 			expect(ompPackageRoot(bin)).toBe(pkg);
-			expect(await resolveOmpAmong([bin], LOOKUP_PATH)).toMatchObject({
+			expect(await resolveOmpAmong([bin])).toMatchObject({
 				ok: true,
 				runtime: { bin, version: MIN_OMP_VERSION },
 			});

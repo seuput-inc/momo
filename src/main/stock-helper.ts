@@ -10,9 +10,8 @@ import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
-import { installedOmpForProfile, ompPackageRoot, ompPathEnv } from "./omp-runtime";
+import { installedOmpForProfile, ompPackageRoot, ompPathEnv, spawnEnvOver } from "./omp-runtime";
 import { tookStep } from "./slow-steps";
-import { shellSpawnEnv } from "./spawn-env";
 
 /** How long one request may wait (queued behind others included) before only that request fails. */
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -25,6 +24,8 @@ export type HelperWorker = "stock" | "terminals" | "extensions";
 
 /** Per-request options; `timeoutMs` replaces the 30 s default for calls that legitimately run long. */
 export interface StockHelperRequestOptions {
+	/** For sessions.owned, ask the core for the open decision or the delay until a fresh probe. */
+	pollStartedMs?: number;
 	timeoutMs?: number;
 }
 
@@ -76,8 +77,9 @@ function answerLaunches(): void {
 }
 
 async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise<WorkerLaunch> {
-	const [omp, shell] = await Promise.all([installedOmpForProfile(), shellSpawnEnv()]);
-	const host = { ...process.env, ...shell };
+	// The whole spawn environment is the core's (`spawnEnvOver`). Not `ompRunEnv`: the terminals worker's shells are the
+	// person's own, and keep whatever telemetry setting the person's environment has.
+	const [omp, host] = await Promise.all([installedOmpForProfile(), spawnEnvOver()]);
 	if (!omp.ok) throw refuseWithoutOmp(omp.error);
 	const root = ompPackageRoot(omp.runtime.bin);
 	if (!root) throw new Error("Cannot locate omp package");
@@ -87,7 +89,7 @@ async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise
 		// The control socket's variables reach a terminal only per request (`terminalRequest`), never from here.
 		env: {
 			...withoutControlEnv(withoutTestEnv(host)),
-			PATH: ompPathEnv(omp.runtime.bin, host.PATH ?? ""),
+			PATH: ompPathEnv(omp.runtime.bin, host.PATH ?? process.env.PATH ?? ""),
 			OMP_PACKAGE_ROOT: root,
 			PI_NOTIFICATIONS: "off",
 		},
@@ -124,7 +126,7 @@ export class StockHelper {
 		try {
 			const { bin } = await core().call(
 				"stock.request",
-				{ host: this.#host, method, timeoutMs, tuning: this.#tuning },
+				{ host: this.#host, method, timeoutMs, tuning: this.#tuning, pollStartedMs: options.pollStartedMs },
 				{ bin: text === undefined ? undefined : Buffer.from(text), timeoutMs: timeoutMs + CORE_ANSWER_SLACK_MS },
 			);
 			return (bin ? JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString()) : undefined) as T;

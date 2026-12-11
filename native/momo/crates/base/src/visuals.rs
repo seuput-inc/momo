@@ -1,16 +1,22 @@
 //! `gui_visualize` file admission, snapshot history and `omp-visual:` serving.
 
+mod check;
 mod store;
 
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-pub use store::{ipc_visuals, register, saved_after_retry};
+pub use store::{ipc_visuals, saved_after_retry};
 use tokio::io::AsyncReadExt;
 
 use crate::fs::{disk, error::NodeError};
 use crate::hub::{Kind, Outcome, params};
 use crate::server::{Fault, Reply};
+
+pub fn register(registry: &mut crate::server::Registry) {
+    store::register(registry);
+    check::register(registry);
+}
 
 const MAX_FILE: u64 = 5 * 1024 * 1024;
 /// The most bytes of inline HTML a `gui_visualize` open takes.

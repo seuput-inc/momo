@@ -20,7 +20,7 @@ export function createWslProjectIpc(
 ): WslProjectIpcHandlers {
 	const knownProject = (caller: IpcCaller, requested: unknown) => {
 		const win = caller.browserWindow;
-		if (!profile || !win || caller.connId !== undefined || !windowManager.recordFor(win))
+		if (!profile || !win || caller.connId !== undefined || !windowManager.hasWindow(win))
 			throw codedError("wsl_host_local_only", "Choose the execution host on this Windows computer.");
 		const target = sidecarPool.tabTarget(win);
 		if (

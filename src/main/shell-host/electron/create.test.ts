@@ -4,7 +4,6 @@
  */
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcRegistry } from "../../web/ipc-registry";
@@ -77,6 +76,12 @@ const FACTS: HostFacts = {
 	os: { release: "24.5.0", version: "15.5.0" },
 	safeStorage: { unavailable: "test" },
 	ompAgentDir: "/test/agent",
+	momoPaths: {
+		home: "/test",
+		botsRoot: "/test/.momo/bots",
+		workspacesRoot: "/test/momo/workspaces",
+		legacyWorktreesRoot: "/test/.omp/wt",
+	},
 	nativeIpc: [],
 	coreOwner: "",
 };
@@ -103,6 +108,8 @@ function fakeShell(shell: ShellClient) {
 		"app.quit",
 		"app.getGPUInfo",
 		"win.create",
+		"win.reserveCreate",
+		"win.abandonCreate",
 		"win.op",
 		"view.create",
 		"view.op",
@@ -133,7 +140,7 @@ function fakeShell(shell: ShellClient) {
 			return answer instanceof Answered ? answer : (answer ?? {});
 		});
 	}
-	for (const name of ["app.relaunch", "wc.send", "protocol.chunk", "protocol.end"]) {
+	for (const name of ["app.relaunch", "wc.send"]) {
 		shell.on(name, (data: Record<string, unknown>, bin) => events.push({ name, data, bin }));
 	}
 	return {
@@ -338,7 +345,7 @@ describe("the quit hooks the shell calls", () => {
 		const order: string[] = [];
 		electron.app.on("before-quit", () => order.push("before-quit"));
 		electron.app.setQuitEffects({
-			asked: (before, approved) => order.push(`asked:${String(before)}:${String(approved)}`),
+			asked: approved => order.push(`asked:${String(approved)}`),
 			confirm: async () => true,
 			finalize: async () => {
 				order.push("finalize");
@@ -350,7 +357,7 @@ describe("the quit hooks the shell calls", () => {
 		expect(await hook("before", { asked: { approved: false } })).toBe(true);
 		expect(await hook("before")).toBe(true);
 		expect(await hook("finalize", { asked: { approved: true } })).toBeNull();
-		expect(order).toEqual(["asked:true:false", "before-quit", "before-quit", "asked:false:true", "finalize"]);
+		expect(order).toEqual(["asked:false", "before-quit", "before-quit", "asked:true", "finalize"]);
 	});
 
 	it("runs main's effects: confirm, finalize, teardown (named for an update) and settle's code", async () => {
@@ -534,6 +541,90 @@ describe("BrowserWindow", () => {
 		expect(BrowserWindow.getAllWindows()).toHaveLength(2);
 		expect(BrowserWindow.fromWebContents(win.webContents)).toBe(win);
 		expect(win.getBounds()).toEqual(RECT);
+	});
+
+	it("publishes the desktop mirror only after the core confirms the shell created its reserved ids", async () => {
+		const { BrowserWindow, app } = electron;
+		const created = vi.fn();
+		app.on("browser-window-created", created);
+		const result = Promise.withResolvers<boolean>();
+		const called = Promise.withResolvers<void>();
+		const opening = BrowserWindow.createDesktop(
+			{ show: false },
+			async params => {
+				expect(params).toEqual({ winId: 1, wcId: 1, options: { show: false, webPreferences: { session: "app" } } });
+				expect(fake.callsOf("win.reserveCreate")).toHaveLength(1);
+				called.resolve();
+				return result.promise;
+			},
+			() => true,
+		);
+		await called.promise;
+		expect(BrowserWindow.getAllWindows()).toEqual([]);
+		expect(BrowserWindow.fromId(1)).toBeDefined();
+		expect(created).not.toHaveBeenCalled();
+		result.resolve(true);
+		expect(await opening).toBe(BrowserWindow.fromId(1));
+		expect(created).toHaveBeenCalledTimes(1);
+		expect(fake.callsOf("win.create")).toEqual([]);
+	});
+
+	it("drops a refused or disconnected create and withdraws a lost request without closing the app", async () => {
+		const { BrowserWindow, app } = electron;
+		const closed = vi.fn();
+		app.on("window-all-closed", closed);
+		const ended = vi.fn();
+		const refused = await BrowserWindow.createDesktop(
+			{},
+			async ({ winId }) => {
+				BrowserWindow.fromId(winId)?.on("closed", ended);
+				return false;
+			},
+			() => true,
+		);
+		expect(refused).toBeNull();
+		await expect(
+			BrowserWindow.createDesktop(
+				{},
+				async () => {
+					throw new Error("core exited");
+				},
+				() => true,
+			),
+		).rejects.toThrow("core exited");
+		expect(fake.callsOf("win.abandonCreate").map(call => call.params)).toEqual([{ winId: 2, wcId: 2 }]);
+		expect(BrowserWindow.fromId(1)).toBeNull();
+		expect(BrowserWindow.fromId(2)).toBeNull();
+		expect(electron.webContents.getAllWebContents()).toEqual([]);
+		expect(ended).toHaveBeenCalledOnce();
+		expect(closed).not.toHaveBeenCalled();
+	});
+
+	it("withdraws a created window with no tab and lets its replacement become the first live window", async () => {
+		const { BrowserWindow, app } = electron;
+		const closed = vi.fn();
+		const created = vi.fn();
+		app.on("window-all-closed", closed);
+		app.on("browser-window-created", created);
+		const first = await BrowserWindow.createDesktop(
+			{},
+			async () => true,
+			win => {
+				expect(BrowserWindow.fromId(win.id)).toBe(win);
+				expect(BrowserWindow.getAllWindows()).toEqual([]);
+				return false;
+			},
+		);
+		expect(first).toBeNull();
+		expect(fake.callsOf("win.abandonCreate").map(call => call.params)).toEqual([{ winId: 1, wcId: 1 }]);
+		const replacement = await BrowserWindow.createDesktop(
+			{},
+			async () => true,
+			() => true,
+		);
+		expect(BrowserWindow.getAllWindows()).toEqual([replacement]);
+		expect(created).toHaveBeenCalledOnce();
+		expect(closed).not.toHaveBeenCalled();
 	});
 
 	it("answers getBounds, isMaximized, … from the shell's pushes, and its own calls show at once", async () => {
@@ -1136,159 +1227,40 @@ describe("session and protocol", () => {
 		await ready();
 	});
 
-	it("serves a scheme through the partition's handler: head as the answer, the body as chunks, then the end", async () => {
-		const { session } = electron;
-		const visual = session.fromPartition("preview-visual-1");
-		visual.protocol.handle("omp-visual", request => {
-			expect(request.url).toBe("omp-visual://v/1");
-			return new Response(new Blob(["ab", "cd"]).stream(), {
-				status: 206,
-				headers: { "content-range": "bytes 0-3/10" },
-			});
-		});
+	it("opts a partition in to a scheme the shell serves itself, keeping no handler in main for it", async () => {
+		const visual = electron.session.fromPartition("preview-visual-1");
+		visual.protocol.handleNative("omp-visual");
+		const media = electron.protocol as unknown as { handleNative(scheme: string): void };
+		media.handleNative("momo-media");
 		await settle();
-		expect(fake.callsOf("session.op").map(call => [call.params.partition, call.params.op])).toContainEqual([
-			"preview-visual-1",
-			"handleScheme",
-		]);
-		const ended = Promise.withResolvers<void>();
-		shell.on("protocol.end", () => ended.resolve());
-		const head = await shell.call<{ status: number; headers: Array<[string, string]>; streamId: number }>(
-			"protocol.request",
-			{
-				scheme: "omp-visual",
-				partition: "preview-visual-1",
-				url: "omp-visual://v/1",
-				method: "GET",
-				headers: [["range", "bytes=0-3"]],
-				window: { bytes: 4, chunks: 2, chunkBytes: 2 },
-			},
+		expect(fake.callsOf("session.op").map(call => [call.params.partition, call.params.op, call.params.args])).toEqual(
+			expect.arrayContaining([
+				["preview-visual-1", "handleScheme", { scheme: "omp-visual" }],
+				["app", "handleScheme", { scheme: "momo-media" }],
+			]),
 		);
-		expect(head.status).toBe(206);
-		expect(head.headers).toContainEqual(["content-range", "bytes 0-3/10"]);
-		await ended.promise;
-		expect(Buffer.concat(fake.eventsOf("protocol.chunk").map(event => event.bin ?? Buffer.alloc(0))).toString()).toBe(
-			"abcd",
-		);
-		expect(fake.eventsOf("protocol.end")[0].data).toEqual({ streamId: head.streamId });
+		expect(visual.protocol.isProtocolHandled("OMP-VISUAL")).toBe(true);
+		expect(electron.protocol.isProtocolHandled("momo-media")).toBe(true);
+		expect(() => visual.protocol.handleNative("omp-visual")).toThrow(/has been registered/);
+		// The shell asks the core for both (`sessions/protocol.rs`); main answers no scheme request.
 		await expect(
 			shell.call("protocol.request", {
 				scheme: "omp-visual",
-				partition: "app",
-				url: "omp-visual://v/1",
+				partition: "preview-visual-1",
+				url: "omp-visual://v1-0123456789abcdef/index.html",
 				method: "GET",
 				headers: [],
-				window: { bytes: 4, chunks: 2, chunkBytes: 2 },
 			}),
-		).rejects.toThrow(/No handler/);
-	});
-
-	it("waits for actual consumption credit, including partial native reads, before sending beyond the window", async () => {
-		const chunks: Buffer[] = [];
-		const full = Promise.withResolvers<void>();
-		const resumed = Promise.withResolvers<void>();
-		const ended = Promise.withResolvers<void>();
-		electron.session.fromPartition("credit").protocol.handle("momo-media", request => {
-			expect(request.headers.get("range")).toBe("bytes=2-7");
-			return new Response(Uint8Array.from([2, 3, 4, 5, 6, 7]), {
-				status: 206,
-				headers: { "content-range": "bytes 2-7/10" },
-			});
-		});
-		shell.on("protocol.chunk", (_data, bin) => {
-			if (bin) chunks.push(bin);
-			if (chunks.length === 2) full.resolve();
-			if (chunks.length === 3) resumed.resolve();
-		});
-		shell.on("protocol.end", () => ended.resolve());
-		const head = await shell.call<{ streamId: number; status: number }>("protocol.request", {
-			partition: "credit",
-			scheme: "momo-media",
-			url: "momo-media://stream/range",
-			method: "GET",
-			headers: [["Range", "bytes=2-7"]],
-			window: { bytes: 4, chunks: 2, chunkBytes: 2 },
-		});
-		await full.promise;
-		await nextTurn();
-		expect(chunks.map(chunk => [...chunk])).toEqual([
-			[2, 3],
-			[4, 5],
-		]);
-		await shell.event("protocol.ack", { streamId: head.streamId, bytes: 1, chunks: 0 });
-		await nextTurn();
-		expect(chunks).toHaveLength(2);
-		await shell.event("protocol.ack", { streamId: head.streamId, bytes: 1, chunks: 1 });
-		await resumed.promise;
-		await ended.promise;
-		expect(head.status).toBe(206);
-		expect([...Buffer.concat(chunks)]).toEqual([2, 3, 4, 5, 6, 7]);
-	});
-
-	it.each(["cancel", "disconnect"] as const)("releases a producer waiting for credit on %s", async how => {
-		const full = Promise.withResolvers<void>();
-		const cancelled = Promise.withResolvers<void>();
-		let chunks = 0;
-		let ends = 0;
-		electron.session.fromPartition("blocked").protocol.handle(
-			"momo-media",
-			() =>
-				new Response(
-					new ReadableStream({
-						start(controller) {
-							controller.enqueue(new Uint8Array(8));
-						},
-						cancel() {
-							cancelled.resolve();
-						},
-					}),
-				),
-		);
-		shell.on("protocol.chunk", () => {
-			if (++chunks === 2) full.resolve();
-		});
-		shell.on("protocol.end", () => {
-			ends += 1;
-		});
-		const head = await shell.call<{ streamId: number }>("protocol.request", {
-			partition: "blocked",
-			scheme: "momo-media",
-			url: "momo-media://stream/blocked",
-			method: "GET",
-			headers: [],
-			window: { bytes: 4, chunks: 2, chunkBytes: 2 },
-		});
-		await full.promise;
-		if (how === "cancel") await shell.event("protocol.cancel", { streamId: head.streamId });
-		else node.close();
-		await cancelled.promise;
-		await nextTurn();
-		expect(chunks).toBe(2);
-		expect(ends).toBe(0);
-	});
-
-	it("fails rather than silently ending when a consumer acknowledges bytes never sent", async () => {
-		const full = Promise.withResolvers<void>();
-		const ended = Promise.withResolvers<{ error?: string }>();
-		let chunks = 0;
-		electron.session
-			.fromPartition("invalid-credit")
-			.protocol.handle("momo-media", () => new Response(new Uint8Array(8)));
-		shell.on("protocol.chunk", () => {
-			if (++chunks === 2) full.resolve();
-		});
-		shell.on("protocol.end", (data: { error?: string }) => ended.resolve(data));
-		const head = await shell.call<{ streamId: number }>("protocol.request", {
-			partition: "invalid-credit",
-			scheme: "momo-media",
-			url: "momo-media://stream/invalid",
-			method: "GET",
-			headers: [],
-			window: { bytes: 4, chunks: 2, chunkBytes: 2 },
-		});
-		await full.promise;
-		await shell.event("protocol.ack", { streamId: head.streamId, bytes: 5, chunks: 1 });
-		expect((await ended.promise).error).toBe("invalid protocol consumption credit");
+		).rejects.toThrow();
+		visual.protocol.unhandle("omp-visual");
+		await settle();
+		expect(visual.protocol.isProtocolHandled("omp-visual")).toBe(false);
+		expect(
+			fake
+				.callsOf("session.op")
+				.filter(call => call.params.partition === "preview-visual-1")
+				.map(call => call.params.op),
+		).toContain("unhandleScheme");
 	});
 
 	it("probes a permission handler: deny-all is a policy, anything that grants is refused", async () => {
