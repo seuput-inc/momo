@@ -64,7 +64,7 @@ export const TERMINAL_SHELL_PREF = "terminalShell";
 /** The quick terminal's stand-in tab id: a window's own terminals in the home folder, kept by no session. */
 export const SCRATCH_TERMINAL_TAB = "~scratch";
 /**
- * The key main keeps a tab's terminals under (`terminal/ipc.ts`; the core's resource read matches it): the owner window's
+ * The key a tab's terminals are kept under (the core's `ipc/terminal.rs`; its resource read matches it): the owner window's
  * webContents id and the tab id, `SCRATCH_TERMINAL_TAB` for that window's quick terminal. A paired device's terminals
  * are keyed `peer:<deviceId>:<tabId>` instead.
  */
