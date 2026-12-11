@@ -248,7 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn dashboard_reads_only_its_registered_manager_and_localizes_without_main() {
-        use super::super::{Endpoint, HOSTS, Host, PageConfig, Phase, Running};
+        use super::super::{Endpoint, HOSTS, Host, PageHost, Phase, Running};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::TcpListener;
         use tokio::sync::{mpsc, watch};
@@ -262,14 +262,20 @@ mod tests {
         let mut caller = ctx(Some(5));
         caller.user_data = Some(temp.path().to_owned());
         let fetch = |path| ipc_stats_fetch(caller.clone(), vec![json!({"path":path})]);
+        let mut registry = Registry::default();
+        super::super::register(&mut registry);
+        let configure = |params: Value| {
+            registry.get("stats.configurePage").unwrap()(crate::server::Call {
+                params: serde_json::value::to_raw_value(&params).unwrap(),
+                scope: crate::server::Scope::detached(),
+                bin: None,
+                events: owner.clone(),
+            })
+        };
         // Main has settled its omp account check with no installation.
-        HOSTS.lock().unwrap().page = Some((
-            owner.clone(),
-            PageConfig {
-                launch: None,
-                stopped: true,
-            },
-        ));
+        configure(json!({"launch":null,"stopped":true}))
+            .await
+            .unwrap();
         assert_eq!(
             fetch("/api/status").await.unwrap(),
             Some(json!({
@@ -278,19 +284,15 @@ mod tests {
         );
 
         let id = 92_106;
-        let launch =
-            serde_json::from_value(json!({"id":id,"command":"unused","args":[],"env":{}})).unwrap();
+        let launch = json!({"id":id,"command":"unused","args":[],"env":{}});
+        configure(json!({"launch":launch,"stopped":true}))
+            .await
+            .unwrap();
         let manager = Arc::new(Host::default());
         let (stop, _) = watch::channel(false);
         {
             let mut hosts = HOSTS.lock().unwrap();
-            hosts.page = Some((
-                owner.clone(),
-                PageConfig {
-                    launch: Some(launch),
-                    stopped: true,
-                },
-            ));
+            assert!(!hosts.running.contains_key(&id));
             hosts.running.insert(
                 id,
                 Running {
@@ -342,6 +344,20 @@ mod tests {
             fetch("/api/status").await.unwrap().unwrap()["stopped"],
             true
         );
+        // The replacement core receives only facts. Its first read opens the worker;
+        // a stop before its task is polled leaves the executable unstarted.
+        configure(json!({"launch":launch,"stopped":true}))
+            .await
+            .unwrap();
+        let stopped = {
+            let mut hosts = HOSTS.lock().unwrap();
+            assert!(!hosts.running.contains_key(&id));
+            assert!(matches!(hosts.page_host().unwrap(), PageHost::Manager(open,_) if open == id));
+            let running = hosts.stop(id).unwrap();
+            running.stop.send_replace(true);
+            running.task
+        };
+        stopped.await.unwrap();
         super::super::close_all(&owner).await;
         crate::prefs::flush(std::time::Duration::from_secs(5));
         assert!(frames.try_recv().is_err());

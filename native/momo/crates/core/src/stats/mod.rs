@@ -451,15 +451,15 @@ struct Id {
     id: u64,
 }
 
+fn configure_page(call: Call) -> Result<Reply, Fault> {
+    let config = call.params()?;
+    HOSTS.lock().unwrap().page = Some((call.events, config));
+    Reply::json(&())
+}
+
 pub(super) fn register(registry: &mut Registry) {
     ipc::register(registry);
-    registry.add("stats.configurePage", |call| {
-        at_once((|| {
-            let config = call.params()?;
-            HOSTS.lock().unwrap().page = Some((call.events, config));
-            Reply::json(&())
-        })())
-    });
+    registry.add("stats.configurePage", |call| at_once(configure_page(call)));
     registry.add("stats.start", |c| at_once(start(c)));
     registry.add("stats.fetch", |c| Box::pin(fetch(c)));
     registry.add("stats.stop", |c| {
