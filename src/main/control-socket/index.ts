@@ -1,15 +1,6 @@
-/**
- * Starts the core's local control socket. A failed start is one log line, a null handle, the reason kept for
- * Settings (`controlSocketFailure`) and written to `start-failure.txt` in the control folder, which the `momo`
- * command prints with its "not running" exit 3; a start that succeeds removes the file.
- */
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { CONTROL_PROTOCOL_VERSION, START_FAILURE_FILE } from "../../shared/control-protocol";
 import { core } from "../core/process";
 import type { ControlBackend } from "./backend";
-import { controlEndpoint, prepareControlDir, readOrCreateToken } from "./endpoint";
-import { setControlEndpoint } from "./env";
+import { reserveControlEndpoint } from "./env";
 import { ControlServer, type ControlTuning } from "./server";
 
 export interface ControlSocketOptions {
@@ -27,27 +18,9 @@ export interface ControlSocketHandle {
 	close(): Promise<void>;
 }
 
-let failure: string | null = null;
-let failureSyncRegistered = false;
-
-function syncFailure(): void {
-	if (!failureSyncRegistered) {
-		failureSyncRegistered = true;
-		core().on("ready", () => {
-			void core()
-				.call("control.setFailure", { failure })
-				.catch(() => {});
-		});
-	}
-	void core()
-		.call("control.setFailure", { failure })
-		.catch(() => {});
-}
-
-/** Why this launch's control socket did not start, or null. */
-export function controlSocketFailure(): string | null {
-	return failure;
-}
+// A start that failed (even before the core was available) stays visible in Settings for this app launch.
+let latestStart = 0;
+let forgetFailure: (() => void) | undefined;
 
 export async function startControlSocket({
 	userData,
@@ -56,43 +29,27 @@ export async function startControlSocket({
 	log = () => undefined,
 	tuning,
 }: ControlSocketOptions): Promise<ControlSocketHandle | null> {
-	const { dir, socket, socketDir } = controlEndpoint(userData, platform);
-	// Known before the first await: a session spawned while the socket comes up can still find it.
-	setControlEndpoint({ socket, dir });
-	let server: ControlServer | undefined;
+	forgetFailure?.();
+	forgetFailure = undefined;
+	const server = new ControlServer({ backend, tuning, log });
+	latestStart = server.number;
 	try {
-		const exposed = await prepareControlDir(dir);
-		if (socketDir) await prepareControlDir(socketDir);
-		const token = await readOrCreateToken(dir, { exposed });
-		server = new ControlServer({
-			token,
-			backend,
-			tuning,
-			log,
-			publish: { dir, endpoint: { version: CONTROL_PROTOCOL_VERSION, socket, pid: process.pid } },
-		});
-		await server.listen(socket);
+		const endpoint = reserveControlEndpoint(userData, platform, server.number);
+		await server.listen(endpoint);
+		return { dir: endpoint.dir, socket: endpoint.socket, close: () => server.close() };
 	} catch (error) {
-		await server?.close();
-		setControlEndpoint(null);
-		failure = error instanceof Error ? error.message : String(error);
-		syncFailure();
+		await server.close();
+		const failure = error instanceof Error ? error.message : String(error);
+		const restore = (generation: number) => {
+			void core()
+				.call("control.setFailure", { failure }, { generation })
+				.catch(() => {});
+		};
+		if (latestStart === server.number) {
+			forgetFailure = core().on("ready", (_data, _bin, generation) => restore(generation));
+			if (core().generation) restore(core().generation);
+		}
 		log(`Control socket not started: ${failure}`);
-		await mkdir(dir, { recursive: true })
-			.then(() => writeFile(join(dir, START_FAILURE_FILE), `${failure}\n`, { mode: 0o600 }))
-			.catch(() => undefined);
 		return null;
 	}
-	failure = null;
-	syncFailure();
-	await rm(join(dir, START_FAILURE_FILE), { force: true }).catch(() => undefined);
-	const running = server;
-	return {
-		socket,
-		dir,
-		async close() {
-			await running.close();
-			setControlEndpoint(null);
-		},
-	};
 }

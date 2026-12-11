@@ -4,6 +4,7 @@
 
 pub mod clients;
 mod diagnostic_bundle;
+mod diagnostics;
 pub mod draft_pictures;
 pub mod emulator;
 pub mod ext;

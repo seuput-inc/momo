@@ -68,6 +68,35 @@ export function endedWithoutMessage(text: string | undefined): boolean {
 	);
 }
 
+/** Facts read from one stock message by the transcript and the core's live summary roster.
+ * Text blocks, multi-job envelopes and stock's empty-message warning are decoded here only. */
+export function restartEvidence(message: AgentMessage) {
+	if (message.role !== "custom") return undefined;
+	if (RESTART_NOTES.has(message.customType)) {
+		const subagents = asRecord(message.details)?.subagents;
+		const named = (Array.isArray(subagents) ? subagents : []).flatMap(item => {
+			const row = asRecord(item);
+			if (typeof row?.id !== "string") return [];
+			const intent = typeof row.intent === "string" ? row.intent.trim() : "";
+			const doing = typeof row.doing === "string" ? row.doing.trim() : "";
+			return [{ id: row.id, ...(intent && { intent }), ...(doing && { doing }) }];
+		});
+		return { named };
+	}
+	if (message.customType !== "async-result") return undefined;
+	const jobs = asyncResultJobs(message);
+	const texts = asyncJobResults(noticeText(message.content), jobs);
+	return {
+		jobs: jobs.map(({ agentId, jobId, type, status }) => ({
+			agentId,
+			jobId,
+			task: type === "task",
+			emptyFailure:
+				type === "task" && status === "failed" && endedWithoutMessage(jobId ? texts.get(jobId) : undefined),
+		})),
+	};
+}
+
 export interface RestartCuts {
 	/** Per `async-result` message: each task job a restart cut, by job id. */
 	deliveries: ReadonlyMap<AgentMessage, ReadonlyMap<string, RestartCut>>;
@@ -94,33 +123,20 @@ export function restartCuts(messages: readonly AgentMessage[]): RestartCuts {
 	const agents = new Map<string, RestartCut>();
 	const deliveredBy = new Map<string, AgentMessage>();
 	for (const message of messages) {
-		if (message.role !== "custom") continue;
-		if (RESTART_NOTES.has(message.customType)) {
-			const subagents = asRecord(message.details)?.subagents;
-			for (const item of Array.isArray(subagents) ? subagents : []) {
-				const row = asRecord(item);
-				if (typeof row?.id !== "string") continue;
-				const intent = typeof row.intent === "string" && row.intent.trim() ? row.intent.trim() : undefined;
-				const doing = typeof row.doing === "string" && row.doing.trim() ? row.doing.trim() : undefined;
-				named.set(row.id, { ...(intent ? { intent } : {}), ...(doing ? { doing } : {}) });
-			}
+		const evidence = restartEvidence(message);
+		if (!evidence) continue;
+		if (evidence.named) {
+			for (const { id, ...cut } of evidence.named) named.set(id, cut);
 			continue;
 		}
-		if (message.customType !== "async-result") continue;
-		const jobs = asyncResultJobs(message);
-		const texts = asyncJobResults(noticeText(message.content), jobs);
 		const cut = new Map<string, RestartCut>();
-		for (const job of jobs) {
+		for (const job of evidence.jobs) {
 			const id = [job.agentId, job.jobId].find(candidate => candidate !== undefined && named.has(candidate));
 			const was = id === undefined ? undefined : named.get(id);
 			if (id !== undefined && was) {
 				// A delivery settles the name: a later one for the same id needs a later note.
 				named.delete(id);
-				if (
-					job.type === "task" &&
-					job.status === "failed" &&
-					endedWithoutMessage(job.jobId ? texts.get(job.jobId) : undefined)
-				) {
+				if (job.emptyFailure) {
 					cut.set(job.jobId ?? id, was);
 					agents.set(id, was);
 					deliveredBy.set(id, message);
@@ -128,7 +144,7 @@ export function restartCuts(messages: readonly AgentMessage[]): RestartCuts {
 				}
 			}
 			// Any other end of a task run is the agent's newest: it is no longer the cut one.
-			if (job.type !== "task") continue;
+			if (!job.task) continue;
 			for (const key of [job.agentId, job.jobId]) {
 				if (key === undefined) continue;
 				agents.delete(key);

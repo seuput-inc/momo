@@ -314,11 +314,18 @@ export class WorktreeLifecycle {
 		const owned = this.#owned.get(tabId);
 		if (!owned) return;
 		try {
-			const settings = parseLifecycleSettings(await withTimeout(read(), EXIT_SETTINGS_TIMEOUT_MS));
-			if (settings) owned.onExit = settings.onExit;
+			const value = await withTimeout(read(), EXIT_SETTINGS_TIMEOUT_MS);
+			if (this.#owned.get(tabId) === owned) this.applyExitSettings(tabId, value);
 		} catch {
 			// Closing must never wait on a hung session.
 		}
+	}
+
+	/** The core read the closing tab's live policy on its lane before releasing its sidecar. */
+	applyExitSettings(tabId: string, value: unknown): void {
+		const owned = this.#owned.get(tabId);
+		const settings = parseLifecycleSettings(value);
+		if (owned && settings) owned.onExit = settings.onExit;
 	}
 
 	/** The pool released the tab: its session has exited, so `onExit` applies once its omp is gone. */

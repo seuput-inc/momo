@@ -43,10 +43,6 @@ vi.mock("electron", () => ({
 		return holder.safeStorage;
 	},
 }));
-vi.mock("./spawn-env", () => ({
-	shellSpawnEnv: async () => ({}),
-	spawnPath: async () => "",
-}));
 const WORKING_KEY = { kind: "mac-v10", password: Buffer.from("test-password").toString("base64") } as const;
 
 let fetches: number;

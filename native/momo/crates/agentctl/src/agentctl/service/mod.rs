@@ -358,23 +358,51 @@ pub struct JournalFile {
     pub file: Option<PathBuf>,
 }
 
+// A present null selects an in-memory journal. An absent key leaves that journal disabled.
+// Also accept the {file} shape used by an earlier host.
+fn journal_file<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<JournalFile>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum File {
+        Wrapped(JournalFile),
+        Path(Option<PathBuf>),
+    }
+    Ok(Some(match File::deserialize(d)? {
+        File::Wrapped(journal) => journal,
+        File::Path(file) => JournalFile { file },
+    }))
+}
+
+fn optional_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+    Ok(Option::<PathBuf>::deserialize(d)?.filter(|p| !p.as_os_str().is_empty()))
+}
+
 /// The files the journals live in (`<userData>/agent-*.json`): absent `fates` and `cleanups` mean memory only, as the
 /// TypeScript's `new SessionFates(null)`; absent `calls` and `sendOutbox` mean main keeps none.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Files {
+    #[serde(deserialize_with = "optional_path")]
     pub fates: Option<PathBuf>,
+    #[serde(deserialize_with = "optional_path")]
     pub cleanups: Option<PathBuf>,
+    #[serde(deserialize_with = "journal_file")]
     pub calls: Option<JournalFile>,
+    #[serde(deserialize_with = "journal_file")]
     pub send_outbox: Option<JournalFile>,
     /// Where accepted reports wait for their receiver's journal (`mail-outbox.json`); absent: none are kept.
+    #[serde(deserialize_with = "journal_file")]
     pub mail_outbox: Option<JournalFile>,
     /// Where the bytes of the attachments an outbox entry still owes are kept, by content; absent: in memory only.
+    #[serde(deserialize_with = "optional_path")]
     pub attachments: Option<PathBuf>,
     /// The bots registry and the legacy items import path; absent: in memory only.
+    #[serde(deserialize_with = "optional_path")]
     pub bots: Option<PathBuf>,
+    #[serde(deserialize_with = "optional_path")]
     pub items: Option<PathBuf>,
     /// Where a new bot's folder goes (`~/.momo/bots`, `paths::bots_root`).
+    #[serde(deserialize_with = "optional_path")]
     pub bots_root: Option<PathBuf>,
 }
 
@@ -1806,8 +1834,17 @@ pub fn test_unregister(port: u64) {
     INSTANCES.relock().remove(&port);
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Audience {
+    local: bool,
+    peer: bool,
+}
+
 #[derive(Deserialize)]
 struct OpenParams {
+    #[serde(default, rename = "itemsAudience")]
+    items_audience: Audience,
     #[serde(default, rename = "hostTools")]
     host_tools: Vec<crate::agent::ToolSchema>,
     #[serde(default, rename = "guiTools")]
@@ -1826,7 +1863,13 @@ struct OpenParams {
 }
 
 async fn open(call: Call) -> Result<Reply, Fault> {
-    let params: OpenParams = call.params()?;
+    let mut params: OpenParams = call.params()?;
+    if params.runtime.is_some() {
+        params
+            .files
+            .mail_outbox
+            .get_or_insert_with(JournalFile::default);
+    }
     let port = Port::<HostState>::open_raw(&call.events, params.port, &params.state)?;
     let control = AgentControl::new(
         port.clone(),
@@ -1842,6 +1885,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             format!("Could not open the items store: {error}"),
         )
     })?;
+    control.items_legacy_audience(params.items_audience.local, params.items_audience.peer);
     let mut host_tools = params.host_tools;
     if !host_tools
         .iter()
@@ -2187,12 +2231,6 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             Reply::json(&control.across().copies.cached(&device, legacy))
         }
         "itemsLegacyAudience" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Audience {
-                local: bool,
-                peer: bool,
-            }
             let Audience { local, peer } = args_of(args, method)?;
             control.items_legacy_audience(local, peer);
             Reply::json(&serde_json::json!({}))

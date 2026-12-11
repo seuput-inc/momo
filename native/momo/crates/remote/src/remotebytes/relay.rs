@@ -125,8 +125,13 @@ pub fn send(push: PushCall) {
     let Ok(params) = serde_json::from_str::<SendParams>(push.params.get()) else {
         return;
     };
-    if let Some(socket) = sockets().get(&params.socket) {
-        let _ = socket.send(Command::Send(params.data));
+    send_frame(params.socket, params.data);
+}
+
+/// Queues a local Preview relay frame on its open socket, in the same FIFO as main's replies.
+pub fn send_frame(id: u64, data: String) {
+    if let Some(socket) = sockets().get(&id) {
+        let _ = socket.send(Command::Send(data));
     }
 }
 
