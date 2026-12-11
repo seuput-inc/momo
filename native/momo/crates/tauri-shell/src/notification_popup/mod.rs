@@ -2,6 +2,7 @@
 //! corner of the screen, shown instead of the OS banner. This module holds the rules (which route a notification
 //! takes, the stack, where the window goes, the mute, what the page may ask); `window.rs` holds the window and its page.
 
+use crate::relock::Relock;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, mpsc};
@@ -159,9 +160,7 @@ static WAITING: Mutex<Vec<(u64, mpsc::Sender<bool>)>> = Mutex::new(Vec::new());
 pub const TEST_WAIT_MS: u64 = 1_500;
 
 fn waiting() -> MutexGuard<'static, Vec<(u64, mpsc::Sender<bool>)>> {
-    WAITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    WAITING.relock()
 }
 
 /// Whether the last banner the system answered was refused. Any thread.

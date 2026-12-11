@@ -11,6 +11,7 @@
 //! (`window.log`, written by the core with the window's id and cwd); the dialogs' and the notice's text is
 //! `window.notice`'s, in the app's language (both answered in the shell, `native_sink.rs`).
 
+use crate::relock::Relock;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -232,7 +233,7 @@ static HANGS: AtomicU64 = AtomicU64::new(0);
 static RESOURCES_PROMPTED: AtomicBool = AtomicBool::new(false);
 
 fn records() -> MutexGuard<'static, HashMap<u64, Record>> {
-    RECORDS.lock().unwrap_or_else(|e| e.into_inner())
+    RECORDS.relock()
 }
 
 fn with<T>(wc: u64, f: impl FnOnce(&mut Record) -> T) -> Option<T> {

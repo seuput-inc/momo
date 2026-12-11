@@ -7,10 +7,6 @@ use crate::wire::WireError;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-fn error(code: &str, message: &str) -> WireError {
-    WireError::new(code, message)
-}
-
 fn property<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
     node.get("properties")?
         .as_array()?
@@ -41,7 +37,7 @@ pub(super) fn convert(
     let raw_id = node
         .get("nodeId")
         .and_then(Value::as_str)
-        .ok_or_else(|| error("cdp", "AX node has no nodeId"))?;
+        .ok_or_else(|| WireError::new("cdp", "AX node has no nodeId"))?;
     let node_id = scoped_id(frame, raw_id);
     let role = text(node, "role").unwrap_or_default();
     let secure = password
@@ -111,11 +107,11 @@ fn bounds(snapshot: &Value, frame: &str, zoom: f64) -> Result<HashMap<i64, Rect>
     let strings = snapshot
         .get("strings")
         .and_then(Value::as_array)
-        .ok_or_else(|| error("cdp", "DOM snapshot has no strings"))?;
+        .ok_or_else(|| WireError::new("cdp", "DOM snapshot has no strings"))?;
     let documents = snapshot
         .get("documents")
         .and_then(Value::as_array)
-        .ok_or_else(|| error("cdp", "DOM snapshot has no documents"))?;
+        .ok_or_else(|| WireError::new("cdp", "DOM snapshot has no documents"))?;
     let document = documents
         .iter()
         .find(|d| {
@@ -125,7 +121,7 @@ fn bounds(snapshot: &Value, frame: &str, zoom: f64) -> Result<HashMap<i64, Rect>
                 .and_then(Value::as_str)
                 == Some(frame)
         })
-        .ok_or_else(|| error("cdp", "DOM snapshot has no main frame"))?;
+        .ok_or_else(|| WireError::new("cdp", "DOM snapshot has no main frame"))?;
     let x = document
         .get("scrollOffsetX")
         .and_then(Value::as_f64)
@@ -137,17 +133,17 @@ fn bounds(snapshot: &Value, frame: &str, zoom: f64) -> Result<HashMap<i64, Rect>
     let ids = document
         .pointer("/nodes/backendNodeId")
         .and_then(Value::as_array)
-        .ok_or_else(|| error("cdp", "DOM snapshot has no node IDs"))?;
+        .ok_or_else(|| WireError::new("cdp", "DOM snapshot has no node IDs"))?;
     let indices = document
         .pointer("/layout/nodeIndex")
         .and_then(Value::as_array)
-        .ok_or_else(|| error("cdp", "DOM snapshot has no layout indices"))?;
+        .ok_or_else(|| WireError::new("cdp", "DOM snapshot has no layout indices"))?;
     let boxes = document
         .pointer("/layout/bounds")
         .and_then(Value::as_array)
-        .ok_or_else(|| error("cdp", "DOM snapshot has no layout bounds"))?;
+        .ok_or_else(|| WireError::new("cdp", "DOM snapshot has no layout bounds"))?;
     if indices.len() != boxes.len() {
-        return Err(error("cdp", "DOM snapshot layout is inconsistent"));
+        return Err(WireError::new("cdp", "DOM snapshot layout is inconsistent"));
     }
     let mut result = HashMap::new();
     for (index, rect) in indices.iter().zip(boxes) {
@@ -155,15 +151,15 @@ fn bounds(snapshot: &Value, frame: &str, zoom: f64) -> Result<HashMap<i64, Rect>
             .as_u64()
             .and_then(|i| ids.get(i as usize))
             .and_then(Value::as_i64)
-            .ok_or_else(|| error("cdp", "DOM snapshot layout node is invalid"))?;
+            .ok_or_else(|| WireError::new("cdp", "DOM snapshot layout node is invalid"))?;
         let rect = rect
             .as_array()
             .filter(|r| r.len() == 4)
-            .ok_or_else(|| error("cdp", "DOM snapshot bounds are invalid"))?;
+            .ok_or_else(|| WireError::new("cdp", "DOM snapshot bounds are invalid"))?;
         let number = |i: usize| {
             rect[i]
                 .as_f64()
-                .ok_or_else(|| error("cdp", "DOM snapshot bounds are invalid"))
+                .ok_or_else(|| WireError::new("cdp", "DOM snapshot bounds are invalid"))
         };
         result.insert(
             id,
@@ -188,7 +184,7 @@ pub async fn snapshot(
     let frame = frame_tree
         .pointer("/frameTree/frame/id")
         .and_then(Value::as_str)
-        .ok_or_else(|| error("cdp", "Chromium returned no main frame"))?;
+        .ok_or_else(|| WireError::new("cdp", "Chromium returned no main frame"))?;
     snapshot_frame(target, frame, key, zoom).await
 }
 
@@ -199,7 +195,7 @@ pub(super) async fn snapshot_frame(
     zoom: f64,
 ) -> Result<AxSnapshot, WireError> {
     if !zoom.is_finite() || zoom <= 0.0 {
-        return Err(error("invalid", "Invalid accessibility zoom"));
+        return Err(WireError::new("invalid", "Invalid accessibility zoom"));
     }
     target.command("Accessibility.enable", json!({})).await?;
     let tree = target
@@ -208,7 +204,7 @@ pub(super) async fn snapshot_frame(
     let raw = tree
         .get("nodes")
         .and_then(Value::as_array)
-        .ok_or_else(|| error("cdp", "Chromium returned no AX nodes"))?;
+        .ok_or_else(|| WireError::new("cdp", "Chromium returned no AX nodes"))?;
     let layout = target
         .command(
             "DOMSnapshot.captureSnapshot",
@@ -223,7 +219,10 @@ pub(super) async fn snapshot_frame(
             .and_then(Value::as_str)
             .is_some_and(|id| id != frame)
         {
-            return Err(error("cdp", "AX node belongs to a different frame"));
+            return Err(WireError::new(
+                "cdp",
+                "AX node belongs to a different frame",
+            ));
         }
         let id = node.get("backendDOMNodeId").and_then(Value::as_i64);
         let described = if let Some(id) = id {
@@ -323,7 +322,7 @@ async fn selection(
         .pointer("/object/objectId")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            error(
+            WireError::new(
                 "cdp",
                 "Chromium could not resolve focused accessibility node",
             )
@@ -334,7 +333,10 @@ async fn selection(
         .await;
     let response = response?;
     if response.get("exceptionDetails").is_some() {
-        return Err(error("cdp", "Could not read accessibility selection"));
+        return Err(WireError::new(
+            "cdp",
+            "Could not read accessibility selection",
+        ));
     }
     let Some(values) = response.pointer("/result/value").and_then(Value::as_array) else {
         return Ok(None);
@@ -363,19 +365,22 @@ async fn isolated_world(target: &Target<'_>, frame: &str) -> Result<i64, WireErr
     world
         .get("executionContextId")
         .and_then(Value::as_i64)
-        .ok_or_else(|| error("cdp", "Chromium returned no isolated world"))
+        .ok_or_else(|| WireError::new("cdp", "Chromium returned no isolated world"))
 }
 
 fn validate_target(snapshot: &AxSnapshot, target: &AxTarget) -> Result<(), WireError> {
     if snapshot.generation != snapshot.key.generation {
-        return Err(error("stale", "Accessibility snapshot generation is stale"));
+        return Err(WireError::new(
+            "stale",
+            "Accessibility snapshot generation is stale",
+        ));
     }
     if !snapshot.nodes.iter().any(|n| {
         n.node_id == target.node_id
             && n.frame_id == target.frame_id
             && n.backend_dom_node_id == Some(target.backend_dom_node_id)
     }) {
-        return Err(error(
+        return Err(WireError::new(
             "invalid",
             "Accessibility target does not belong to snapshot",
         ));
@@ -388,7 +393,7 @@ async fn ensure_focused(page: &Target<'_>, object: &str) -> Result<(), WireError
     if response.get("exceptionDetails").is_some()
         || response.pointer("/result/value").and_then(Value::as_bool) != Some(true)
     {
-        return Err(error("stale", "Accessibility target lost focus"));
+        return Err(WireError::new("stale", "Accessibility target lost focus"));
     }
     Ok(())
 }
@@ -402,7 +407,7 @@ pub async fn action(
     validate_target(snapshot, &target)?;
     #[cfg(target_os = "macos")]
     if matches!(action, AxAction::ShowMenu) {
-        return Err(error(
+        return Err(WireError::new(
             "unsupported",
             "Chromium exposes no accessibility show-menu primitive",
         ));
@@ -428,13 +433,13 @@ pub async fn action(
                 && n.backend_dom_node_id == Some(target.backend_dom_node_id)
         })
         .ok_or_else(|| {
-            error(
+            WireError::new(
                 "invalid",
                 "Accessibility target does not belong to snapshot",
             )
         })?;
     if !node.actions.contains(&kind) {
-        return Err(error(
+        return Err(WireError::new(
             "unsupported",
             "Accessibility action is not available for this target",
         ));
@@ -463,7 +468,7 @@ pub async fn action(
     let frame = target
         .frame_id
         .as_deref()
-        .ok_or_else(|| error("invalid", "Accessibility target has no frame"))?;
+        .ok_or_else(|| WireError::new("invalid", "Accessibility target has no frame"))?;
     let context = isolated_world(page, frame).await?;
     let resolved = page
         .command(
@@ -474,7 +479,7 @@ pub async fn action(
     let object = resolved
         .pointer("/object/objectId")
         .and_then(Value::as_str)
-        .ok_or_else(|| error("cdp", "Chromium could not resolve accessibility target"))?;
+        .ok_or_else(|| WireError::new("cdp", "Chromium could not resolve accessibility target"))?;
     let (function, args) = match &action {
         AxAction::Default => (
             "function(){return this.ownerDocument.activeElement===this}",
@@ -511,7 +516,7 @@ pub async fn action(
         let _ = page
             .command("Runtime.releaseObject", json!({"objectId":object}))
             .await;
-        return Err(error(
+        return Err(WireError::new(
             "unsupported",
             "Accessibility action failed on this element",
         ));
@@ -520,7 +525,7 @@ pub async fn action(
         let _ = page
             .command("Runtime.releaseObject", json!({"objectId":object}))
             .await;
-        return Err(error(
+        return Err(WireError::new(
             "unsupported",
             "Accessibility action is not supported by this element",
         ));

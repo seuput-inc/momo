@@ -86,7 +86,7 @@ pub fn write_text(text: &str) -> Result<(), String> {
 }
 
 fn store_text(text: &str, owner: HWND) -> Result<(), String> {
-    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let units = super::wide(text);
     let bytes = units.len() * 2;
     let _open = Open::new(owner)?;
     // SAFETY: the clipboard is open; EmptyClipboard takes ownership for this task.

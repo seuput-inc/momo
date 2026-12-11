@@ -20,6 +20,7 @@ mod rules;
 pub use rules::{Activity, Step, Watch};
 
 use crate::registry::Identity;
+use crate::relock::Relock;
 use crate::runtime;
 use crate::wire::WireError;
 use rules::Clock;
@@ -59,10 +60,7 @@ pub fn run() {
 }
 
 fn turn() {
-    let step = CLOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .step(Instant::now());
+    let step = CLOCK.relock().step(Instant::now());
     let pages = runtime()
         .registry
         .lock()

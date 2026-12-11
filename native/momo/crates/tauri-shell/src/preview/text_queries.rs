@@ -6,16 +6,15 @@ use serde_json::{Value, json};
 
 use super::target::Target;
 
-fn error(code: &str, message: &str) -> WireError {
-    WireError::new(code, message)
-}
-
 fn validate_target<'a>(
     snapshot: &'a AxSnapshot,
     target: &AxTarget,
 ) -> Result<&'a crate::preview_surface::AxNode, WireError> {
     if snapshot.generation != snapshot.key.generation {
-        return Err(error("stale", "Accessibility snapshot generation is stale"));
+        return Err(WireError::new(
+            "stale",
+            "Accessibility snapshot generation is stale",
+        ));
     }
     snapshot
         .nodes
@@ -26,7 +25,7 @@ fn validate_target<'a>(
                 && node.backend_dom_node_id == Some(target.backend_dom_node_id)
         })
         .ok_or_else(|| {
-            error(
+            WireError::new(
                 "invalid",
                 "Accessibility target does not belong to snapshot",
             )
@@ -37,7 +36,7 @@ fn number(value: &Value) -> Result<f64, WireError> {
     value
         .as_f64()
         .filter(|v| v.is_finite())
-        .ok_or_else(|| error("cdp", "Invalid text geometry"))
+        .ok_or_else(|| WireError::new("cdp", "Invalid text geometry"))
 }
 
 fn scaled(value: &Value, zoom: f64) -> Result<f64, WireError> {
@@ -45,7 +44,7 @@ fn scaled(value: &Value, zoom: f64) -> Result<f64, WireError> {
     if result.is_finite() {
         Ok(result)
     } else {
-        Err(error("cdp", "Invalid scaled text geometry"))
+        Err(WireError::new("cdp", "Invalid scaled text geometry"))
     }
 }
 
@@ -53,7 +52,7 @@ fn offset(value: &Value) -> Result<u32, WireError> {
     value
         .as_u64()
         .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| error("cdp", "Invalid text offset"))
+        .ok_or_else(|| WireError::new("cdp", "Invalid text offset"))
 }
 
 fn contains_frame(tree: &Value, id: &str) -> bool {
@@ -72,7 +71,7 @@ fn range(value: &Value) -> Result<TextRange, WireError> {
         start,
         length: end
             .checked_sub(start)
-            .ok_or_else(|| error("cdp", "Invalid text range"))?,
+            .ok_or_else(|| WireError::new("cdp", "Invalid text range"))?,
     })
 }
 
@@ -84,11 +83,14 @@ pub(super) async fn query(
     zoom: f64,
 ) -> Result<TextReply, WireError> {
     if !zoom.is_finite() || zoom <= 0.0 {
-        return Err(error("invalid", "Invalid text zoom"));
+        return Err(WireError::new("invalid", "Invalid text zoom"));
     }
     let ax = validate_target(snapshot, &node)?;
     if ax.secure || matches!(ax.value, AxValue::Protected) {
-        return Err(error("protected", "Protected text cannot be queried"));
+        return Err(WireError::new(
+            "protected",
+            "Protected text cannot be queried",
+        ));
     }
     let mutates = query.mutates_page();
     let (request, child): (Value, Option<AxTarget>) = match query {
@@ -102,7 +104,7 @@ pub(super) async fn query(
                 || !(x / zoom).is_finite()
                 || !(y / zoom).is_finite()
             {
-                return Err(error("invalid", "Invalid text point"));
+                return Err(WireError::new("invalid", "Invalid text point"));
             }
             (json!({"op":"point","x":x / zoom,"y":y / zoom}), None)
         }
@@ -112,10 +114,16 @@ pub(super) async fn query(
         TextQuery::RangeFromChild { child } => {
             let child_ax = validate_target(snapshot, &child)?;
             if child_ax.secure || matches!(child_ax.value, AxValue::Protected) {
-                return Err(error("protected", "Protected text cannot be queried"));
+                return Err(WireError::new(
+                    "protected",
+                    "Protected text cannot be queried",
+                ));
             }
             if child.frame_id != node.frame_id {
-                return Err(error("invalid", "Text child belongs to another frame"));
+                return Err(WireError::new(
+                    "invalid",
+                    "Text child belongs to another frame",
+                ));
             }
             (json!({"op":"child"}), Some(child))
         }
@@ -140,9 +148,9 @@ pub(super) async fn query(
     let frame = node
         .frame_id
         .as_deref()
-        .ok_or_else(|| error("invalid", "Accessibility target has no frame"))?;
+        .ok_or_else(|| WireError::new("invalid", "Accessibility target has no frame"))?;
     if !contains_frame(&frame_tree["frameTree"], frame) {
-        return Err(error(
+        return Err(WireError::new(
             "stale",
             "Accessibility target belongs to another frame",
         ));
@@ -156,7 +164,7 @@ pub(super) async fn query(
     let world = world
         .get("executionContextId")
         .and_then(Value::as_i64)
-        .ok_or_else(|| error("cdp", "Actual Preview isolated world missing"))?;
+        .ok_or_else(|| WireError::new("cdp", "Actual Preview isolated world missing"))?;
     let resolved = target
         .command(
             "DOM.resolveNode",
@@ -166,13 +174,13 @@ pub(super) async fn query(
     let object = resolved
         .pointer("/object/objectId")
         .and_then(Value::as_str)
-        .ok_or_else(|| error("cdp", "Chromium could not resolve text target"))?;
+        .ok_or_else(|| WireError::new("cdp", "Chromium could not resolve text target"))?;
     let mut child_object = None;
     let result = async {
         let mut args = vec![json!({"value":request})];
         if let Some(child) = child {
             let resolved_child = target.command("DOM.resolveNode", json!({"backendNodeId":child.backend_dom_node_id,"executionContextId":world})).await?;
-            let id = resolved_child.pointer("/object/objectId").and_then(Value::as_str).ok_or_else(|| error("cdp", "Chromium could not resolve text child"))?.to_owned();
+            let id = resolved_child.pointer("/object/objectId").and_then(Value::as_str).ok_or_else(|| WireError::new("cdp", "Chromium could not resolve text child"))?.to_owned();
             args.push(json!({"objectId":id}));
             child_object = Some(id);
         }
@@ -198,26 +206,26 @@ pub(super) async fn query(
     child_release?;
     root_release?;
     if result.get("exceptionDetails").is_some() {
-        return Err(error("cdp", "Chromium text query failed"));
+        return Err(WireError::new("cdp", "Chromium text query failed"));
     }
     let value = result
         .pointer("/result/value")
-        .ok_or_else(|| error("cdp", "Chromium returned no text query result"))?;
+        .ok_or_else(|| WireError::new("cdp", "Chromium returned no text query result"))?;
     if let Some(code) = value.get("error").and_then(Value::as_str) {
-        return Err(error(code, "Chromium rejected text query"));
+        return Err(WireError::new(code, "Chromium rejected text query"));
     }
     let data = &value["value"];
     match value["kind"].as_str() {
         Some("rects") => {
             let rects = data
                 .as_array()
-                .ok_or_else(|| error("cdp", "Invalid text rectangles"))?
+                .ok_or_else(|| WireError::new("cdp", "Invalid text rectangles"))?
                 .iter()
                 .map(|r| {
                     let width = scaled(&r[2], zoom)?;
                     let height = scaled(&r[3], zoom)?;
                     if width < 0.0 || height < 0.0 {
-                        return Err(error("cdp", "Invalid text rectangle size"));
+                        return Err(WireError::new("cdp", "Invalid text rectangle size"));
                     }
                     Ok(Rect {
                         x: scaled(&r[0], zoom)?,
@@ -237,7 +245,7 @@ pub(super) async fn query(
         #[cfg(windows)]
         Some("visible") => Ok(TextReply::Ranges(
             data.as_array()
-                .ok_or_else(|| error("cdp", "Invalid visible ranges"))?
+                .ok_or_else(|| WireError::new("cdp", "Invalid visible ranges"))?
                 .iter()
                 .map(range)
                 .collect::<Result<Vec<_>, _>>()?,
@@ -251,14 +259,14 @@ pub(super) async fn query(
         #[cfg(windows)]
         Some("unit") => Ok(TextReply::Boundaries(
             data.as_array()
-                .ok_or_else(|| error("cdp", "Invalid text boundaries"))?
+                .ok_or_else(|| WireError::new("cdp", "Invalid text boundaries"))?
                 .iter()
                 .map(offset)
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         #[cfg(windows)]
         Some("scroll") if data.as_bool() == Some(true) => Ok(TextReply::Scrolled),
-        _ => Err(error("cdp", "Invalid text query result")),
+        _ => Err(WireError::new("cdp", "Invalid text query result")),
     }
 }
 
