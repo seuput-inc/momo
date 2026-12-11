@@ -1397,6 +1397,7 @@ mod tests {
             "diagnosticBundle.destination",
             "botConnectors.pickFile",
             "previewProfile.create",
+            "previewProfile.delete",
             "previewProfile.pickExtension",
             "previewProfile.commitExtension",
             "previewProfile.discardExtension",
@@ -1407,8 +1408,6 @@ mod tests {
             assert_eq!(thread(method), Some(AskThread::Blocking), "{method}");
         }
         assert_eq!(thread("shell.trashItem"), None);
-        // main's alone: its Preview pages close first.
-        assert_eq!(thread("previewProfile.delete"), None);
         assert_eq!(thread(""), None);
     }
 
