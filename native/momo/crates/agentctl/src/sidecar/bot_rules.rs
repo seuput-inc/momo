@@ -475,7 +475,13 @@ pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
     format!(
         "{}\n{}\n{A2UI_HINT}\n\n{}",
         section(bot, bot.soul().as_deref()),
-        fill(&words.other_backend, &[("backend", backend)]),
+        fill(
+            &words.other_backend,
+            &[
+                ("backend", backend),
+                ("refusal", &crate::agent::bot_guard::policy().refusal)
+            ]
+        ),
         quoted_memory(bot.memory().as_deref())
     )
 }
@@ -586,6 +592,8 @@ mod tests {
 
     #[test]
     fn the_section_enforces_coordinator_only_and_momo_session_open_priority() {
+        let first = section(&ada("/x/ada", true), None);
+        assert!(first.contains("registering an item with momo_item and delegating it to a worker with momo_session_open"));
         let text = section(&ada("/x/ada", false), Some("I build."));
         for required in [
             "coordinator-only",

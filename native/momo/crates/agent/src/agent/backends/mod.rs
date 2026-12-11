@@ -10,6 +10,7 @@ pub mod antigravity;
 pub mod claude_cli;
 #[cfg(test)]
 mod cli_probe;
+mod codex_bot;
 pub mod codex_cli;
 mod codex_config;
 pub mod codex_shared;

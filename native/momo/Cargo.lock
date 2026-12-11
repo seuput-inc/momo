@@ -1360,6 +1360,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
+ "winapi-util",
  "yaml-edit",
 ]
 
@@ -1464,6 +1465,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "winapi-util",
 ]
 
 [[package]]
