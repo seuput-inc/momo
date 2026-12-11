@@ -318,6 +318,126 @@ pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> 
     .await
 }
 
+/// These page reads and answers used to enter through SidecarPool, whose first call after core loss reseeded
+/// the pool. Pay for that recovery only while the pool is missing. Test callers may select an exact instance.
+async fn page_pool(ctx: Option<Ctx>, id: Option<u64>) -> R<Option<Ctx>> {
+    if ctx.is_some() || id.is_some() {
+        return Ok(ctx);
+    }
+    let Some(recovered) = crate::ipc::tabs::recover_pool().await? else {
+        return Ok(None);
+    };
+    ctx_of(recovered)
+        .map(Some)
+        .ok_or_else(|| Fault::new("no_instance", "The desktop pool could not be reopened"))
+}
+
+/// Requests and sticky extension state are scoped to the caller's pool window (including a paired page).
+pub(crate) async fn ipc_extension_ui(
+    id: Option<u64>,
+    win: i64,
+    open_requests: bool,
+) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            Ok(page_pool(ctx, id).await?.map_or_else(
+                || json!([]),
+                |ctx| {
+                    if open_requests {
+                        ctx.open_requests(win)
+                    } else {
+                        ctx.extension_ui_state(win)
+                    }
+                },
+            ))
+        })
+    })
+    .await?
+}
+
+/// Admission and the claim of the question run on the pool thread before yielding to the lane.
+pub(crate) async fn ipc_answer(
+    id: Option<u64>,
+    win: Option<i64>,
+    tab: Option<String>,
+    frame: Value,
+    submitted: bool,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, id).await? else {
+                return Ok(false);
+            };
+            if let Some(tab) = tab.as_deref()
+                && !win.is_some_and(|win| ctx.tab_for_window_tab(win, tab).is_string())
+            {
+                return Ok(false);
+            }
+            if let Some(id) = frame["id"].as_str() {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                ctx.route_side_channel(
+                    move |_, result| {
+                        let _ = tx.send(result);
+                    },
+                    id,
+                    &frame,
+                    tab.as_deref(),
+                    win,
+                    None,
+                    None,
+                    submitted,
+                );
+                if rx
+                    .await
+                    .map_err(|_| Fault::new("internal", "The pool ended before answering"))??
+                {
+                    return Ok(true);
+                }
+            }
+
+            // Older untracked requests without a tab id go to the window's active lane, if it still exists.
+            if !submitted
+                && tab.is_none()
+                && let Some(win) = win
+                && let Value::String(active) = ctx.tab_for_window(win)
+            {
+                ctx.out
+                    .ask_later(
+                        "sideChannelLater",
+                        &json!({"tab":active, "frame":frame, "untracked":true}),
+                    )
+                    .await?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    })
+    .await?
+}
+
+pub(crate) async fn ipc_held_sessions(id: Option<u64>) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            Ok(page_pool(ctx, id)
+                .await?
+                .map_or_else(|| json!([]), |ctx| ctx.window_session_files()))
+        })
+    })
+    .await?
+}
+
+pub(crate) async fn ipc_remote_opened(id: Option<u64>) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match page_pool(ctx, id).await? {
+                Some(ctx) => ctx.remote_opened_tabs().await,
+                None => Ok(json!([])),
+            }
+        })
+    })
+    .await?
+}
+
 /// `wsl-host:project-get/set` served by the core itself (was main's `createWslProjectIpc` over
 /// `sidecar.wslProjectIpcPort`): whether window `win`'s active tab is this computer's own tab of that window. No pool
 /// yet: no.
@@ -709,20 +829,21 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             )
         }),
         "routeSideChannel" => later(async move {
-            done(
-                ctx.route_side_channel(
-                    token(&p)?,
-                    &p.s("id")?,
-                    &p.v("frame"),
-                    p.os("tab").as_deref(),
-                    p.oi("responder"),
-                    &p.os("choice").unwrap_or_default(),
-                    p.oi("claim").and_then(|c| u64::try_from(c).ok()),
-                    p.os("answerBot"),
-                    p.b("submitted"),
-                )
-                .await,
-            )
+            let token = token(&p)?;
+            ctx.route_side_channel(
+                move |ctx, result| match result {
+                    Ok(routed) => ctx.settle_ok(token, Value::Bool(routed)),
+                    Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
+                },
+                &p.s("id")?,
+                &p.v("frame"),
+                p.os("tab").as_deref(),
+                p.oi("responder"),
+                p.oi("claim").and_then(|c| u64::try_from(c).ok()),
+                p.os("answerBot"),
+                p.b("submitted"),
+            );
+            Ok(Value::Null)
         }),
         "releaseIdle" => {
             later(async move { done(ctx.release_idle(token(&p)?, &p.s("tab")?).await) })

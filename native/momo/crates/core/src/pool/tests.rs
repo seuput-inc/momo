@@ -631,6 +631,16 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
         main.call("openRequests", json!({"win": 2})).await,
         json!([{"tabId": "a", "request": request}])
     );
+    let id = Some(main.instance);
+    assert_eq!(
+        super::ipc_extension_ui(id, 2, true).await.unwrap(),
+        json!([{"tabId": "a", "request": request}])
+    );
+    assert_eq!(
+        super::ipc_extension_ui(id, -1, true).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(super::ipc_remote_opened(id).await.unwrap(), json!([]));
     main.call("attachViewer", json!({"win": -1, "tab": "b"}))
         .await;
     assert_eq!(main.sends("EXTENSION_UI").len(), 1);
@@ -654,7 +664,7 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     // The late viewer answers first.
     main.call(
         "routeSideChannel",
-        json!({"token": 1, "id": "r1", "tab": "a", "frame": {"type": "extension_ui_response", "id": "r1", "confirmed": true}, "responder": -1, "choice": "yes"}),
+        json!({"token": 1, "id": "r1", "tab": "a", "frame": {"type": "extension_ui_response", "id": "r1", "confirmed": true}, "responder": -1}),
     )
     .await;
     let settled = |main: &Main, token: u64| {
@@ -682,7 +692,7 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     for (token, tab) in [(2, None), (3, Some("a"))] {
         main.call(
             "routeSideChannel",
-            json!({"token": token, "id": "r1", "tab": tab, "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
+            json!({"token": token, "id": "r1", "tab": tab, "frame": {"id": "r1"}, "responder": 1}),
         )
         .await;
         main.call("size", json!({})).await;
@@ -693,6 +703,91 @@ async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of
     assert_eq!(main.asks("sideChannelLater"), 1);
     assert_eq!(
         main.call("openRequests", json!({"win": 1})).await,
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn a_submitted_work_question_requires_its_tab_in_the_calling_window_and_waits_for_delivery() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("agent", 1, None, false).await;
+    main.call("attachViewer", json!({"win": -4, "tab": "agent"}))
+        .await;
+    let id = Some(main.instance);
+    let question = json!({"type":"extension_ui_request", "id":"pick", "method":"ask", "questions":[{"question":"Choose"}]});
+    main.call("feed", ask_feed("agent", &question)).await;
+    let response = json!({"type":"extension_ui_response", "id":"pick", "answers":[{"selectedOptions":["first",2], "customInput":"other"}]});
+    assert!(
+        !super::ipc_answer(id, Some(3), Some("agent".into()), response.clone(), true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !super::ipc_answer(
+            id,
+            Some(1),
+            Some("agent".into()),
+            json!({"type":"extension_ui_response","id":"pick","confirmed":true}),
+            true
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(main.asks("sideChannelLater"), 0);
+    let answer = tokio::spawn(super::ipc_answer(
+        id,
+        Some(-4),
+        Some("agent".into()),
+        response,
+        true,
+    ));
+    while !answer.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(answer.await.unwrap().unwrap());
+    assert_eq!(main.asks("sideChannelLater"), 1);
+    assert_eq!(
+        activities(&main, "askClosed")[0]["answered"]["choice"],
+        "first, 2, other"
+    );
+    assert_eq!(
+        super::ipc_extension_ui(id, 1, true).await.unwrap(),
+        json!([])
+    );
+
+    // With no route or explicit tab the ordinary response uses the current live tab, including an old frame without an id.
+    let legacy = json!({"type":"extension_ui_response","value":"old"});
+    let answer = tokio::spawn(super::ipc_answer(id, Some(1), None, legacy.clone(), false));
+    while !answer.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(answer.await.unwrap().unwrap());
+    let (_, sent) = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, _)| q == "sideChannelLater")
+        .unwrap();
+    assert_eq!(sent["tab"], "agent");
+    assert_eq!(sent["frame"], legacy);
+    assert_eq!(sent["untracked"], true);
+    assert!(sent.get("actor").is_none());
+
+    let notice = json!({"type":"extension_ui_request", "id":"indexed", "method":"setStatus", "statusKey":"index", "statusText":"Indexed"});
+    main.feed(
+        "agent",
+        "extensionUi",
+        json!({"request": notice, "kinds": ask_kinds(false)}),
+    )
+    .await;
+    assert_eq!(
+        super::ipc_extension_ui(id, -4, false).await.unwrap(),
+        json!([{"tabId":"agent", "request":notice}])
+    );
+    assert_eq!(
+        super::ipc_extension_ui(id, 3, false).await.unwrap(),
         json!([])
     );
 }
@@ -1631,6 +1726,10 @@ async fn a_remote_session_report_moves_only_that_devices_ownership() {
     assert_eq!(main.owner(path, None).await, local);
     assert_eq!(main.owner(path, Some(host)).await, remote);
     assert_eq!(main.owner(path, Some("host-c")).await, Value::Null);
+    assert_eq!(
+        super::ipc_held_sessions(Some(main.instance)).await.unwrap(),
+        json!([path])
+    );
     for tab in ["local", "remote"] {
         assert_eq!(main.foreign_owner(Some(tab), path).await, Value::Null);
     }
@@ -1787,7 +1886,7 @@ async fn a_bot_s_question_waits_off_the_owner_s_windows_and_shows_in_its_chat_on
         json!([{"tabId": "chat", "request": shown_request}])
     );
     // The owner answers it there: the answer goes to the tab that asked, once.
-    let answer = json!({"token": 1, "id": shown_request["id"], "tab": "chat", "frame": {"type": "extension_ui_response", "id": shown_request["id"], "data": {}}, "responder": 2, "choice": "sent"});
+    let answer = json!({"token": 1, "id": shown_request["id"], "tab": "chat", "frame": {"type": "extension_ui_response", "id": shown_request["id"], "data": {}}, "responder": 2});
     main.call("routeSideChannel", answer.clone()).await;
     for _ in 0..10 {
         main.call("size", json!({})).await;
