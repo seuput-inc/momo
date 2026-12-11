@@ -67,6 +67,22 @@ describe("terminal viewer size through the stock lane", () => {
 		expect(await seen(PHONE)).toBe("other");
 	});
 
+	it("returns the size lease and preserves raw scrollback on a page receipt", async () => {
+		now = Date.now();
+		await request(DESKTOP, { action: "write", id, data: "a\ud800" });
+		const poll = (viewer: number) =>
+			helper.request<TerminalSnapshot[]>("terminal.pageRequest", {
+				owner,
+				viewer,
+				now,
+				cwd: dir,
+				env: {},
+				operation: { action: "list" },
+			});
+		expect(await poll(PHONE)).toMatchObject([{ id, output: "a\ud800", lease: "other" }]);
+		expect(await poll(DESKTOP)).toMatchObject([{ id, lease: "you" }]);
+	});
+
 	it("an absent holder gives way at ten seconds; an idle but present holder gives way to a typist at fifteen", async () => {
 		await resize(DESKTOP, 100);
 		now += 9999;
