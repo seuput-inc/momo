@@ -17,6 +17,22 @@ fn ctx(profile: &std::path::Path) -> IpcContext {
 }
 
 #[tokio::test]
+async fn image_conversion_rejects_an_incomplete_attachment_before_starting_a_worker() {
+    let profile = tempdir().unwrap();
+    for image in [
+        Value::Null,
+        json!({"data":"a"}),
+        json!({"mimeType":"image/png"}),
+    ] {
+        let fault = image_to_model(ctx(profile.path()), vec![image])
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, "invalid_path");
+        assert!(fault.message.contains("No picture to convert"));
+    }
+}
+
+#[tokio::test]
 async fn local_fs_channels_need_no_main_port_and_use_the_resolved_workspace() {
     let profile = tempdir().unwrap();
     let ctx = ctx(profile.path());

@@ -22,6 +22,8 @@ mod aimemory_os;
 mod bot_connectors;
 pub(crate) mod fs;
 mod preview;
+mod procs;
+mod profiles;
 pub(crate) mod resources;
 mod rpc;
 mod runtime;
@@ -496,7 +498,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "image:to-model",
-        handler: crate::fs::ipc::ipc_image_to_model,
+        handler: fs::image_to_model,
     },
     Owned {
         channel: "local-engines:get",
@@ -928,7 +930,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "profiles:command",
-        handler: crate::profiles::ipc::ipc_profiles_command,
+        handler: profiles::command,
     },
     Owned {
         channel: "sidebar-projects:command",
@@ -956,7 +958,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "system:notify",
-        handler: crate::procs::ipc::ipc_system_notify,
+        handler: procs::notify,
     },
     Owned {
         channel: "system:open-path",

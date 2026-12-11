@@ -13,6 +13,8 @@ pub(super) enum Shape {
     True,
     Number,
     Integer,
+    NonnegativeInteger,
+    Catch(&'static Shape, &'static [u8]),
     Choice(&'static [&'static str]),
     Nullable(&'static Shape),
     Array(&'static Shape, usize),
@@ -46,11 +48,22 @@ impl Shape {
             Bool if bytes == b"true" || bytes == b"false" => {}
             Self::True if bytes == b"true" => {}
             Number if raw.number()?.is_finite() => {}
-            Integer => {
+            Integer | NonnegativeInteger => {
                 let n = raw.number()?;
+                if matches!(self, NonnegativeInteger) && n < 0.0 {
+                    return None;
+                }
                 if n.fract() != 0.0 || n.abs() > 9_007_199_254_740_991.0 {
                     return None;
                 }
+            }
+            Catch(shape, fallback) => {
+                let offset = out.len();
+                if shape.project(raw, out).is_none() {
+                    out.truncate(offset);
+                    out.extend_from_slice(fallback);
+                }
+                return Some(());
             }
             Choice(names) if names.iter().any(|name| string_is(raw, name)) => {}
             Nullable(_) if bytes == b"null" => {}
@@ -118,6 +131,9 @@ impl Shape {
                     if let Some(value) = value {
                         member(out, key.as_bytes());
                         shape.project(value, out)?;
+                    } else if let Catch(_, fallback) = shape {
+                        member(out, key.as_bytes());
+                        out.extend_from_slice(fallback);
                     } else if !matches!(shape, Optional(_)) {
                         return None;
                     }
