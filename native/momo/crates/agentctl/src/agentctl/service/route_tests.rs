@@ -391,6 +391,13 @@ async fn the_card_stays_with_the_owner_when_the_bot_is_paused_deleted_or_unreach
         "{text}"
     );
     control.host.port().close();
+    // An A2UI card's marker form is the card in that session's own chat, never a question for the bot.
+    let marker = json!({ "id": "r1", "request": { "id": "r1", "method": "form", "html": crate::agentctl::service::a2ui::a2ui_marker_form("toolu_1") } });
+    let (control, asked) = rig(9_912, world(json!([marker])), main_replies);
+    ada(&control, false);
+    assert_eq!(control.route_ask("work", "r1", &origin()).await, None);
+    assert!(asked_with(&asked, "mail").is_empty());
+    control.host.port().close();
     // A tool approval is never routed.
     let approval = json!({ "id": "r1", "request": { "id": "r1", "method": "select", "title": "Allow tool: bash", "options": ["Approve", "Deny"] } });
     let (control, asked) = rig(9_906, world(json!([approval])), main_replies);

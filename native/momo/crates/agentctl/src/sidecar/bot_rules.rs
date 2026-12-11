@@ -71,8 +71,14 @@ pub(super) fn worker_contract() -> &'static str {
         .text
 }
 
+/// When to draw an inline card instead of a markdown table, for chats on a backend other than omp (whose bridge says it
+/// in the `a2ui` tool's description, `modes/a2ui-core.ts` `A2UI_USE_HINT`): part of a chat's Tools section and of a
+/// bot's section, so every main and bot chat gets it.
+pub(super) const A2UI_HINT: &str = "Use momo_a2ui unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go in momo_a2ui.";
+
 pub(super) fn discovery_tools() -> &'static str {
-    &section_text().tools
+    static TOOLS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| format!("{}\n{A2UI_HINT}", section_text().tools))
 }
 
 fn section_text() -> &'static Section {
@@ -467,7 +473,7 @@ pub(super) fn refusal(backend: &str) -> String {
 pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
     let words = section_text();
     format!(
-        "{}\n{}\n\n{}",
+        "{}\n{}\n{A2UI_HINT}\n\n{}",
         section(bot, bot.soul().as_deref()),
         fill(&words.other_backend, &[("backend", backend)]),
         quoted_memory(bot.memory().as_deref())
@@ -638,6 +644,21 @@ mod tests {
         let said = format!("hi there\n\n{}", note("No open items."));
         assert!(owner_typed(&said));
         assert_eq!(typed_words(&said), "hi there");
+    }
+
+    #[test]
+    fn every_chat_on_another_backend_is_told_when_to_draw_an_a2ui_card() {
+        for text in [
+            discovery_tools().to_owned(),
+            instructions(&ada("/x/ada", false), "Claude Code"),
+        ] {
+            assert_eq!(text.matches(A2UI_HINT).count(), 1, "{text}");
+        }
+        for name in ["Progress", "Stat", "Table", "Chart", "Card", "ChoicePicker"] {
+            assert!(A2UI_HINT.contains(&format!("({name}")), "{name}");
+        }
+        assert!(A2UI_HINT.contains("momo_item"));
+        assert!(discovery_tools().starts_with(&section_text().tools));
     }
 
     #[test]

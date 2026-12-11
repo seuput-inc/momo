@@ -28,7 +28,7 @@ function service(
 		userData: w.userData,
 		ompSessions: () => path.join(w.root, "sessions"),
 		sessions: () => [],
-		tabs: () => [],
+		hostedTabs: () => [],
 		projects: () => [],
 		spaceTargets: async () => [
 			{ id: w.repo, path: w.repo, repo: w.repo, repoName: "repo", main: true },

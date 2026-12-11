@@ -1156,8 +1156,16 @@ impl Ctx {
 
     // ---- window routing -----------------------------------------------------------------------------------------
 
-    /// `entryForWindow`: the window's active tab (the first as a fallback, e.g. mid-teardown).
-    fn entry_for_window(pool: &Pool, win: i64) -> Option<&Entry> {
+    /// An explicitly addressed tab must be shown in the window. With no tab id, use the active
+    /// tab, or the first shown there if the window is between active tabs.
+    pub(super) fn entry_for_window<'a>(
+        pool: &'a Pool,
+        win: i64,
+        tab: Option<&str>,
+    ) -> Option<&'a Entry> {
+        if let Some(tab) = tab {
+            return pool.entry(tab).filter(|entry| entry.shown_in(win));
+        }
         let active = pool
             .active_by_window
             .get(&win)
@@ -1167,26 +1175,22 @@ impl Ctx {
     }
 
     pub(super) fn tab_for_window(&self, win: i64) -> Value {
-        self.with(|pool| opt(Ctx::entry_for_window(pool, win).map(|entry| entry.tab_id.clone())))
+        self.with(|pool| {
+            opt(Ctx::entry_for_window(pool, win, None).map(|entry| entry.tab_id.clone()))
+        })
     }
 
     pub(super) fn tab_for_window_tab(&self, win: i64, tab: &str) -> Value {
         self.with(|pool| {
-            opt(pool
-                .entry(tab)
-                .filter(|entry| entry.shown_in(win))
-                .map(|entry| entry.tab_id.clone()))
+            opt(Ctx::entry_for_window(pool, win, Some(tab)).map(|entry| entry.tab_id.clone()))
         })
     }
 
     /// `tabTarget`: one tab of `win` (`tab`, or its active tab) with what a handler routes it by.
     pub(super) fn tab_target(&self, win: i64, tab: Option<&str>) -> Value {
         self.with(|pool| {
-            let entry = match tab {
-                Some(tab) if !tab.is_empty() => pool.entry(tab),
-                _ => Ctx::entry_for_window(pool, win),
-            };
-            let Some(entry) = entry.filter(|entry| entry.shown_in(win)) else {
+            let Some(entry) = Ctx::entry_for_window(pool, win, tab.filter(|tab| !tab.is_empty()))
+            else {
                 return Value::Null;
             };
             let mut target = Map::new();
@@ -1197,6 +1201,16 @@ impl Ctx {
             target.insert("winId".into(), Value::from(entry.win_id));
             target.insert("sessionFile".into(), opt(entry.session_file.clone()));
             Value::Object(target)
+        })
+    }
+
+    /// Whether window `win`'s active tab is this computer's own: shown and owned by `win`, no paired device's and no
+    /// paired device's view of it (main's `tabTarget` and `isHostedView` checks in the former `wsl-project-ipc.ts`).
+    pub(super) fn window_has_own_tab(&self, win: i64) -> bool {
+        self.with(|pool| {
+            Ctx::entry_for_window(pool, win, None).is_some_and(|entry| {
+                entry.device.is_none() && entry.win_id == win && !entry.hosted_view
+            })
         })
     }
 
@@ -1341,7 +1355,10 @@ impl Ctx {
 
     /// Re-root a tab to its live session's cwd; true when the cwd changed.
     pub(super) async fn adopt_session_cwd(&self, tab: &str, cwd: &str) -> R<bool> {
-        let Some(win) = self.with(|pool| pool.entry(tab).map(|entry| entry.win_id)) else {
+        let Some((seq, win, previous)) = self.with(|pool| {
+            pool.entry(tab)
+                .map(|entry| (entry.seq, entry.win_id, entry.cwd.clone()))
+        }) else {
             return Ok(false);
         };
         if cwd.is_empty() {
@@ -1351,6 +1368,21 @@ impl Ctx {
             .ask("adoptCwd", json!({"tab": tab, "cwd": cwd}))
             .await?;
         if changed.as_bool() != Some(true) {
+            return Ok(false);
+        }
+        let current = self.with(|pool| {
+            let Some(entry) = pool.entry_mut(tab).filter(|entry| entry.seq == seq) else {
+                return false;
+            };
+            if entry.device.is_none() && !entry.hosted_view {
+                if entry.cwd == previous {
+                    entry.cwd = Some(cwd.to_owned());
+                }
+                return entry.cwd.as_deref() == Some(cwd);
+            }
+            true
+        });
+        if !current {
             return Ok(false);
         }
         self.forward_status(tab).await?;
@@ -1496,7 +1528,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        let facts = self.facts(&tabs).await?;
+        let facts = self.location_facts(&tabs).await?;
         Ok(self.with(|pool| {
             let asking: HashSet<u64> = pool.request_owners.values().copied().collect();
             let list: Vec<Value> = pool
@@ -1691,11 +1723,7 @@ impl Ctx {
                 .map(|(tab, _)| tab.clone())
                 .collect()
         });
-        let facts = if live.is_empty() {
-            Value::Null
-        } else {
-            self.facts(&live).await?
-        };
+        let facts = self.location_facts(&live).await?;
         Ok(Value::Array(
             sources
                 .iter()
@@ -1811,6 +1839,9 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
+        if tabs.is_empty() {
+            return Ok(json!([]));
+        }
         let facts = self.facts(&tabs).await?;
         Ok(self.with(|pool| {
             let list: Vec<Value> = tabs
@@ -2066,14 +2097,6 @@ impl Ctx {
             list.push(Value::Object(item));
         }
         Ok(Value::Array(list))
-    }
-
-    /// Nothing in the tab is live as the pool sees it (`idle-release.ts`): this computer's own ready tab on a saved
-    /// session, shown in no window, split pane or device, opened by the person, with no turn, compaction, ask,
-    /// draft, retry, continuation, sign-in or pending restart.
-    pub(super) async fn quiet(&self, tab: &str) -> R<bool> {
-        let facts = self.facts(&[tab.to_string()]).await?;
-        Ok(self.with(|pool| pool.is_quiet(tab, &facts[tab])))
     }
 
     // ---- changes ----------------------------------------------------------------------------------------------
@@ -2467,10 +2490,16 @@ impl Ctx {
         }
     }
 
-    pub(super) async fn bind_worktree(&self, tab: &str, worktree: Value) -> R<bool> {
+    pub(super) async fn bind_worktree(
+        &self,
+        tab: &str,
+        worktree: Value,
+        owns_worktree: bool,
+    ) -> R<bool> {
         let win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             entry.worktree = Some(worktree);
+            entry.owns_worktree = owns_worktree;
             Some(entry.win_id)
         });
         let Some(win) = win else {
@@ -2619,8 +2648,7 @@ impl Ctx {
                             entry.session_file.clone()
                         })
                     });
-                    self.ask("restart", json!({"tab": tab, "sessionFile": file}))
-                        .await?;
+                    self.start_or_restart(&tab, "restart", file).await?;
                 }
             }
         }
@@ -2677,7 +2705,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        let facts = self.facts(&tabs).await?;
+        let facts = self.location_facts(&tabs).await?;
         let mut dirs: Vec<String> = Vec::new();
         for tab in &tabs {
             if let Some(cwd) = facts[tab.as_str()]["cwd"].as_str()
@@ -2698,9 +2726,23 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        self.ask("disposeSidecars", json!({"tabs": tabs})).await?;
+        let released = self.ask("disposeSidecars", json!({"tabs": tabs})).await;
+        let stops: std::collections::HashMap<_, _> = released
+            .as_ref()
+            .ok()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|stop| Some((stop["tab"].as_str()?, stop)))
+            .collect();
         self.with(|pool| {
-            pool.entries.clear();
+            for mut entry in pool.entries.drain(..) {
+                let stop = stops
+                    .get(entry.tab_id.as_str())
+                    .copied()
+                    .unwrap_or(&Value::Null);
+                self.dispose_lane(&mut entry, released.as_ref().ok().map(|_| stop));
+            }
             pool.active_by_window.clear();
             pool.visible_by_window.clear();
             pool.split_by_window.clear();
@@ -2711,7 +2753,7 @@ impl Ctx {
             pool.routed.clear();
             pool.restoring.clear();
         });
-        Ok(())
+        released.map(|_| ())
     }
 
     // ---- devices' views of a tab ----------------------------------------------------------------------------------
@@ -3130,6 +3172,10 @@ impl Ctx {
                     tab["kind"].as_str().unwrap_or("agent").to_string(),
                     tab["status"].as_str().unwrap_or("asleep").to_string(),
                 );
+                if tab["openingRemote"] == true {
+                    entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
+                }
+                entry.owns_worktree = tab["ownsWorktree"] == true;
                 entry.device = tab["device"].as_str().map(str::to_string);
                 entry.backend = tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                     serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
@@ -3163,6 +3209,9 @@ impl Ctx {
                 entry.agent_opened = tab["agentOpened"].as_bool() == Some(true);
                 // The file the tab held: it owns it again (F-OWN), as at its acquire. Tabs come in acquisition order.
                 if let Some(file) = tab["sessionFile"].as_str().filter(|file| !file.is_empty()) {
+                    if entry.device.is_none() && tab["hosted"] != true {
+                        crate::agent::ipc::keep_saved_session(file.to_string());
+                    }
                     entry.session_file = Some(file.to_string());
                     let key = super::state::owner_key(entry.device.as_deref(), file);
                     pool.session_owners.insert(
@@ -3174,6 +3223,7 @@ impl Ctx {
                     );
                 }
                 entry.hosted_view = tab["hosted"].as_bool() == Some(true);
+                entry.sync_local_status(tab);
                 entry.recovering_acquire = tab["acquiring"].as_bool() == Some(true);
                 let wired: Vec<i64> = tab["full"]
                     .as_array()

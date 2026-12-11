@@ -1,5 +1,6 @@
-//! Momo's own folders, in one place. Main mirrors the names it needs before the core answers
-//! (`src/main/momo-paths.ts`, `src/shared/momo-paths.ts`); this file is their source.
+//! Momo's own folders, in one place. The shell resolves the roots main needs before the core answers
+//! (`roots.rs` `momo_roots`, handed to main as its `momoPaths` launch fact for `src/main/momo-paths.ts`); the page's matchers
+//! (`src/shared/momo-paths.ts`) mirror the names. This file is their source.
 //!
 //! - Bots: `~/.momo/bots/<slug>` (`%USERPROFILE%\.momo\bots\<slug>`). A bot made before this layout stays in
 //!   `~/.omp/bots/<slug>`: both are managed bots folders (moved on rename, cleaned on delete, its chats grouped under
@@ -18,18 +19,17 @@
 
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+// The roots main needs before the core answers, in a file the shell also compiles (`node_host.rs`).
+mod roots;
+use roots::{BOTS, below};
+pub use roots::{
+    MomoRoots, bots_root, legacy_worktrees_root, momo_home, momo_roots, workspaces_root,
+};
 
-/// The bots folder below the home folder.
-const BOTS: [&str; 2] = [".momo", "bots"];
 /// The bots folder an older Momo made bots in.
 const LEGACY_BOTS: [&str; 2] = [".omp", "bots"];
 /// The projectless chats folder below the home folder.
 const CHATS: [&str; 2] = ["momo", "chats"];
-/// The worktrees folder below the home folder.
-const WORKSPACES: [&str; 2] = ["momo", "workspaces"];
-/// Where an older Momo's worktrees went (stock omp's default `worktree.base`), below the home folder.
-const LEGACY_WORKTREES: [&str; 2] = [".omp", "wt"];
 /// The name an older Momo's worktree folders start with (`gui-<name>-<hash7>`).
 pub const LEGACY_WORKTREE_PREFIX: &str = "gui-";
 /// The file in a repository's worktrees folder naming the main checkout it holds worktrees of.
@@ -42,17 +42,6 @@ const LEGACY_BOT_SKILLS: [&str; 2] = [".omp", "skills"];
 pub const BRIDGE_PREFIX: &str = "momo-bridge";
 /// The `prefs.json` key holding the approval mode of chats on a backend other than omp.
 pub const APPROVAL_MODE_PREF: &str = "agentApprovalMode";
-
-fn below(base: &Path, parts: &[&str]) -> PathBuf {
-    parts
-        .iter()
-        .fold(base.to_path_buf(), |path, part| path.join(part))
-}
-
-/// `~/.momo/bots`: where a new bot's folder goes.
-pub fn bots_root(home: &Path) -> PathBuf {
-    below(home, &BOTS)
-}
 
 /// `~/.omp/bots`: where an older Momo made bots.
 pub fn legacy_bots_root(home: &Path) -> PathBuf {
@@ -222,26 +211,10 @@ pub fn chats_dir(home: &Path) -> PathBuf {
     below(home, &CHATS)
 }
 
-/// `~/momo/workspaces`: where Momo's worktrees go, one folder per repository.
-pub fn workspaces_root(home: &Path) -> PathBuf {
-    below(home, &WORKSPACES)
-}
-
-/// `~/.omp/wt`: where an older Momo's worktrees are (`gui-<name>-<hash7>`).
-pub fn legacy_worktrees_root(home: &Path) -> PathBuf {
-    below(home, &LEGACY_WORKTREES)
-}
-
 /// Momo's own 7-hex hash of a main checkout's path, which tells two repositories with one folder name apart
 /// (`<repo>-<hash7>`): the start of the SHA-256 of the path as given, the same on every computer and runtime.
 pub fn repo_hash(primary: &str) -> String {
-    let digest = Sha256::digest(primary.as_bytes());
-    digest
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>()[..7]
-        .to_owned()
+    crate::sha256_hex(primary.as_bytes())[..7].to_owned()
 }
 
 /// The two names a repository's worktrees folder may have below `~/momo/workspaces`: its main checkout's folder name,

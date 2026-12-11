@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { WebPushPayload, WebPushSubscriptionJson } from "../../shared/web-push";
 import { CoreError } from "../core/process";
-import { coreTransport, type PushDelivery, type PushOptions, PushSender, type PushTransport } from "./push";
+import { coreTransport, type PushOptions, PushSender, type PushTransport } from "./push";
 import { loadVapid } from "./vapid-store";
 
 const require = createRequire(import.meta.url);
@@ -52,7 +52,7 @@ describe("PushSender", () => {
 			},
 		};
 		return {
-			push: new PushSender({ userData: dir, transport, log: message => log.push(message), wait: async () => {} }),
+			push: new PushSender(transport, message => log.push(message)),
 			calls,
 		};
 	}
@@ -64,7 +64,7 @@ describe("PushSender", () => {
 		const [sentTo, body, sentOptions] = calls[0] ?? [];
 		expect(sentTo).toEqual(subscription);
 		expect(JSON.parse(body ?? "")).toEqual(payload);
-		expect(sentOptions).toEqual({ ttl: 21600, urgency: "high", timeoutMs: 10_000 });
+		expect(sentOptions).toEqual({ ttl: 21600, urgency: "high", tag: "tab:t1", timeoutMs: 10_000 });
 	});
 
 	it("says `gone` for 404 and 410 so the caller forgets the subscription, and logs nothing", async () => {
@@ -72,7 +72,7 @@ describe("PushSender", () => {
 		for (const status of [404, 410]) {
 			const log: string[] = [];
 			const { endpoint } = await pushService(status);
-			const push = new PushSender({ userData: dir, log: message => log.push(message) });
+			const push = new PushSender(coreTransport(dir), message => log.push(message));
 			expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("gone");
 			expect(log).toEqual([]);
 		}
@@ -83,77 +83,73 @@ describe("PushSender", () => {
 		for (const status of [300, 400, 401, 413]) {
 			const log: string[] = [];
 			const { endpoint, seen } = await pushService(status);
-			const push = new PushSender({ userData: dir, log: message => log.push(message), wait: async () => {} });
+			const push = new PushSender(coreTransport(dir), message => log.push(message));
 			expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("failed");
 			expect(seen.requests).toBe(1);
 			expect(log).toEqual([`web push refused with status ${status}`]);
 		}
 	});
 
-	it("tries once more, 2 s later, when the push service faulted or rate limited", async () => {
+	it.each([429, 500, 503])("tries a %i once more after the delay", async status => {
 		await loadVapid(dir);
-		for (const status of [429, 500, 503]) {
-			const log: string[] = [];
-			const waits: number[] = [];
-			const { endpoint, seen } = await pushService(status);
-			const wait = async (ms: number) => {
-				waits.push(ms);
-			};
-			const push = new PushSender({ userData: dir, log: message => log.push(message), wait });
-			expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("failed");
-			expect(seen.requests).toBe(2);
-			expect(waits).toEqual([2000]);
-			expect(log).toEqual([`web push refused with status ${status}`]);
-		}
-	});
-
-	it("delivers on the retry when the second attempt goes through", async () => {
-		const answers: PushDelivery[] = [
-			{ outcome: "failed", message: "web push refused with status 502", retry: true },
-			{ outcome: "sent" },
-		];
-		const transport: PushTransport = { send: async () => answers.shift() ?? { outcome: "sent" } };
-		const push = new PushSender({ userData: dir, transport, wait: async () => {} });
-		expect(await push.send(browser().subscription, payload, options)).toBe("sent");
-		expect(answers).toEqual([]);
-	});
-
-	it("drops the retry when a newer push with the same tag went out meanwhile (a clear stays a clear)", async () => {
+		const { endpoint, seen } = await pushService(status);
 		const log: string[] = [];
-		const bodies: string[] = [];
-		const gate = Promise.withResolvers<void>();
-		const transport: PushTransport = {
-			send: async (_subscription, body) => {
-				bodies.push(body);
-				return bodies.length === 1 ? { outcome: "failed", message: "boom", retry: true } : { outcome: "sent" };
-			},
-		};
-		const wait = () => gate.promise;
-		const push = new PushSender({ userData: dir, transport, wait, log: message => log.push(message) });
-		const { subscription } = browser();
+		const push = new PushSender(coreTransport(dir), message => log.push(message));
+		const started = performance.now();
+		expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("failed");
+		expect(performance.now() - started).toBeGreaterThanOrEqual(1950);
+		expect(seen.requests).toBe(2);
+		expect(log).toEqual([`web push refused with status ${status}`]);
+	});
+
+	it("delivers when the second attempt succeeds", async () => {
+		await loadVapid(dir);
+		const { endpoint, seen } = await pushService(n => (n === 1 ? 502 : 201));
+		expect(await new PushSender(coreTransport(dir)).send(browser(endpoint).subscription, payload, options)).toBe(
+			"sent",
+		);
+		expect(seen.requests).toBe(2);
+	});
+
+	it("retries a push service that closed without an HTTP reply", async () => {
+		await loadVapid(dir);
+		const { endpoint, seen } = await pushService(n => (n === 1 ? "disconnect" : 201));
+		expect(await new PushSender(coreTransport(dir)).send(browser(endpoint).subscription, payload, options)).toBe(
+			"sent",
+		);
+		expect(seen.requests).toBe(2);
+	});
+
+	it("drops the retry of an older push when a clear has taken its tag", async () => {
+		await loadVapid(dir);
+		const firstReceived = Promise.withResolvers<void>();
+		const { endpoint, seen } = await pushService(n => {
+			if (n === 1) firstReceived.resolve();
+			return n === 1 ? 502 : 201;
+		});
+		const log: string[] = [];
+		const push = new PushSender(coreTransport(dir), message => log.push(message));
+		const { subscription } = browser(endpoint);
 		const first = push.send(subscription, payload, options);
-		await new Promise(resolve => setImmediate(resolve));
-		const clear: WebPushPayload = { ...payload, kind: "clear", title: "", body: "", silent: true };
-		expect(await push.send(subscription, clear, options)).toBe("sent");
-		gate.resolve();
+		await firstReceived.promise;
+		expect(await push.send(subscription, { ...payload, kind: "clear", silent: true }, options)).toBe("sent");
 		expect(await first).toBe("failed");
-		expect(bodies.map(body => (JSON.parse(body) as WebPushPayload).kind)).toEqual(["completion", "clear"]);
-		expect(log).toEqual(["boom; not retried: a newer push with its tag went out"]);
+		expect(seen.requests).toBe(2);
+		expect(log).toEqual(["web push refused with status 502; not retried: a newer push with its tag went out"]);
 	});
 
-	it("logs a network failure instead of throwing, after one retry", async () => {
+	it("returns a logged failure when the transport cannot answer", async () => {
 		const log: string[] = [];
-		const { push, calls } = sender(new Error("getaddrinfo ENOTFOUND push.example.com"), log);
+		const { push } = sender(new Error("core unavailable"), log);
 		expect(await push.send(browser().subscription, payload, options)).toBe("failed");
-		expect(calls).toHaveLength(2);
-		expect(log).toEqual(["web push failed: getaddrinfo ENOTFOUND push.example.com"]);
+		expect(log).toEqual(["web push failed: core unavailable"]);
 	});
 
 	it("does not send a payload a push service would refuse", async () => {
 		const log: string[] = [];
 		const { endpoint, seen } = await pushService(201);
 		const { subscription } = browser(endpoint);
-		const push = new PushSender({ userData: dir, log: message => log.push(message) });
+		const push = new PushSender(coreTransport(dir), message => log.push(message));
 		const exact = { ...payload, body: '가𝄞\n"' };
 		exact.body += "x".repeat(3800 - Buffer.byteLength(JSON.stringify(exact)));
 		expect(await push.send(subscription, { ...exact, body: `${exact.body}x` }, options)).toBe("failed");
@@ -171,7 +167,7 @@ afterEach(() => {
 	for (const server of services.splice(0)) server.close();
 });
 
-async function pushService(statusCode: number) {
+async function pushService(statusCode: number | ((request: number) => number | "disconnect")) {
 	const seen = { requests: 0, headers: {} as http.IncomingHttpHeaders, body: Buffer.alloc(0) };
 	const server = http.createServer((request, response) => {
 		seen.requests++;
@@ -180,7 +176,9 @@ async function pushService(statusCode: number) {
 		request.on("end", () => {
 			Object.assign(seen, { method: request.method, url: request.url, headers: request.headers });
 			seen.body = Buffer.concat(chunks);
-			response.writeHead(statusCode).end();
+			const status = typeof statusCode === "number" ? statusCode : statusCode(seen.requests);
+			if (status === "disconnect") response.destroy();
+			else response.writeHead(status).end();
 		});
 	});
 	services.push(server);

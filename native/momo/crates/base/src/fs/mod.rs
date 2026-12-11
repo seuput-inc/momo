@@ -10,11 +10,15 @@ pub mod bot_package_pick;
 pub mod disk;
 pub mod error;
 mod format;
+pub use format::workspace_format;
 mod ignore;
 pub mod ipc;
 mod launch;
+pub use launch::{default_workspace, startup_cwd};
 mod launcher_path;
+pub use launcher_path::is_launcher;
 mod list;
+pub mod media;
 pub mod mime;
 mod mutate;
 pub mod order;
@@ -22,6 +26,7 @@ pub mod path;
 mod read;
 pub mod save_copy;
 mod sidebar;
+pub mod workspace;
 
 use serde_json::Value;
 
@@ -40,6 +45,7 @@ pub fn register(registry: &mut Registry) {
         "fs.agentFile" => |call| agent_files::run(call),
         "fs.initialCwd" => |call| launch::initial_cwd(call.params()?),
         "fs.defaultWorkspace" => |call| launch::workspace(call.params()?),
+        "fs.existingLocalPath" => |call| workspace::existing_path_reply(call.params()?),
         "fs.isLauncherPath" => |call| launcher_path::classify(call.params()?),
         "fs.list" => |call| list::list(&call.params()?),
         "fs.listDirs" => |call| list::list_dirs(&call.params()?),
@@ -51,12 +57,31 @@ pub fn register(registry: &mut Registry) {
         "fs.stat" => |call| read::stat(&call.params()?),
         "fs.directory" => |call| read::directory(&call.params()?),
         "fs.mutate" => |call| mutate::mutate(call),
-        "fs.formatInspect" => |call| format::inspect(call),
-        "fs.formatTrust" => |call| format::trust(call),
         "fs.saveCopy" => |call| save_copy::save(call.params()?),
         "fs.sidebarFolder" => |call| sidebar::folder(call.params()?),
+        "fs.media.open" => |call| media::open_reply(&call.params()?),
+        "fs.media.releaseOwner" => |call| media::release_owner_reply(&call.params()?),
     );
-    registry.add("fs.formatRun", |call| Box::pin(format::run(call)));
+    registry.add("fs.workspaceFormat", |call| {
+        Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            struct Input {
+                root: Option<String>,
+                #[serde(default)]
+                request: Value,
+                store: std::path::PathBuf,
+                #[serde(default)]
+                env: std::collections::BTreeMap<String, String>,
+            }
+            let Input {
+                root,
+                request,
+                store,
+                env,
+            } = call.params()?;
+            Reply::json(&workspace_format(root, request, store, async { Ok(env) }).await)
+        })
+    });
     ipc::register(registry);
 }
 

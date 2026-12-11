@@ -18,11 +18,18 @@
 
 pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, port};
 use momo_base::relock::Relock;
+mod aimemory_os;
+pub(crate) mod fs;
+pub(crate) mod resources;
 mod rpc;
 mod runtime;
+mod shell;
 mod sidecar;
 pub(crate) mod tabs;
+mod terminal;
 mod updater;
+mod windows;
+pub(crate) use windows::shell_request;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,11 +41,33 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::server::{Answer, Call, Fault, Registry, Reply};
 
+/// Main's callerFromCorePort resolves live windows for the remaining port-backed calls. The shell supplies a desktop
+/// page's id; WebWindows registers its negative id with the router for the lifetime of a paired device's window.
+fn local_read_window(ctx: &IpcContext) -> Option<i64> {
+    let caller = &ctx.caller;
+    let win = caller.window?;
+    let page = if win > 0 {
+        caller.conn_id.is_none()
+            && caller.device_id.is_none()
+            && caller.native_window != Some(false)
+    } else {
+        win < 0
+            && caller.conn_id.as_deref().is_some_and(|id| !id.is_empty())
+            && caller.device_id.as_deref().is_some_and(|id| !id.is_empty())
+            && crate::web::router::names(win)
+    };
+    page.then_some(win)
+}
+
 pub fn register(registry: &mut Registry) {
+    registry.add("pool.spawnWindow", windows::spawn);
+    resources::register(registry);
     rpc::register(registry);
     runtime::register(registry);
+    shell::register(registry);
     sidecar::register(registry);
     tabs::register(registry);
+    terminal::register(registry);
     // Taken in the read loop, as `ipc.call` is: a call whose line follows the start's finds the table.
     registry.add("ipc.start", |call| {
         let started = start(&call);
@@ -153,7 +182,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "ai-memory:copy-web-password",
-        handler: crate::aimemory::ipc::ipc_copy_web_password,
+        handler: aimemory_os::ipc_copy_web_password,
     },
     Owned {
         channel: "ai-memory:delete-page",
@@ -181,7 +210,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "ai-memory:open-web",
-        handler: crate::aimemory::ipc::ipc_open_web,
+        handler: aimemory_os::ipc_open_web,
     },
     Owned {
         channel: "ai-memory:overview",
@@ -221,7 +250,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "ai-memory:reveal-data",
-        handler: crate::aimemory::ipc::ipc_reveal_data,
+        handler: aimemory_os::ipc_reveal_data,
     },
     Owned {
         channel: "ai-memory:search",
@@ -377,7 +406,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:list",
-        handler: crate::fs::ipc::ipc_list,
+        handler: fs::list,
     },
     Owned {
         channel: "fs:media-release",
@@ -385,23 +414,23 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:media-stream",
-        handler: crate::fs::ipc::ipc_media_stream,
+        handler: fs::media_stream,
     },
     Owned {
         channel: "fs:mutate",
-        handler: crate::fs::ipc::ipc_mutate,
+        handler: fs::mutate,
     },
     Owned {
         channel: "fs:format",
-        handler: crate::fs::ipc::ipc_format,
+        handler: fs::format,
     },
     Owned {
         channel: "fs:read",
-        handler: crate::fs::ipc::ipc_read,
+        handler: fs::read,
     },
     Owned {
         channel: "fs:read-image",
-        handler: crate::fs::ipc::ipc_read_image,
+        handler: fs::read_image,
     },
     Owned {
         channel: "fs:reveal-copy",
@@ -409,11 +438,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:search",
-        handler: crate::fs::ipc::ipc_search,
+        handler: fs::search,
     },
     Owned {
         channel: "fs:stat",
-        handler: crate::fs::ipc::ipc_stat,
+        handler: fs::stat,
     },
     Owned {
         channel: "github-auth:fill-identity",
@@ -565,7 +594,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "notebook:request",
-        handler: crate::fs::ipc::ipc_notebook,
+        handler: fs::notebook,
     },
     Owned {
         channel: "omp-update:get-state",
@@ -749,11 +778,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "resources:give-back",
-        handler: crate::procs::ipc::ipc_resources_give_back,
+        handler: resources::give_back,
     },
     Owned {
         channel: "resources:read",
-        handler: crate::procs::ipc::ipc_resources_read,
+        handler: resources::read,
     },
     Owned {
         channel: "resume:cancel-wait",
@@ -813,7 +842,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "sessions:held",
-        handler: crate::sessions::ipc::ipc_sessions_held,
+        handler: tabs::ipc_sessions_held,
     },
     Owned {
         channel: "sessions:links",
@@ -837,7 +866,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "sessions:remote-opened",
-        handler: crate::sessions::ipc::ipc_sessions_remote_opened,
+        handler: tabs::ipc_sessions_remote_opened,
     },
     Owned {
         channel: "sessions:rename",
@@ -929,11 +958,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "system:open-path",
-        handler: crate::procs::ipc::ipc_system_open_path,
+        handler: fs::open_path,
     },
     Owned {
         channel: "system:reveal-path",
-        handler: crate::procs::ipc::ipc_system_reveal_path,
+        handler: fs::reveal_path,
     },
     Owned {
         channel: "tab:agent-close-answer",
@@ -985,11 +1014,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "terminal:request",
-        handler: crate::termhistory::ipc_request,
+        handler: terminal::request,
     },
     Owned {
         channel: "terminal:shells",
-        handler: crate::termhistory::ipc_shells,
+        handler: terminal::shells,
     },
     Owned {
         channel: "trackers:accounts",
@@ -1001,7 +1030,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "transcription-target:command",
-        handler: crate::transcription::ipc_command,
+        handler: crate::transcription_target::ipc_command,
     },
     Owned {
         channel: "updater:apply",
@@ -1065,11 +1094,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "worktree-lifecycle:answer",
-        handler: crate::git::project::ipc_worktree_prompt_answer,
+        handler: crate::worktree_prompts::ipc_answer,
     },
     Owned {
         channel: "worktree-lifecycle:prompts-get",
-        handler: crate::git::project::ipc_worktree_prompts_get,
+        handler: crate::worktree_prompts::ipc_prompts_get,
     },
     Owned {
         channel: "wsl-host:project-get",
@@ -1085,11 +1114,11 @@ const OWNED: &[Owned] = &[
 const OWNED_BIN: &[OwnedBin] = &[
     OwnedBin {
         channel: "fs:read-binary",
-        handler: crate::fs::ipc::ipc_read_binary,
+        handler: fs::read_binary,
     },
     OwnedBin {
         channel: "fs:save-copy",
-        handler: crate::fs::ipc::ipc_save_copy,
+        handler: fs::save_copy,
     },
     OwnedBin {
         channel: "fs:upload-to-host",
@@ -1161,6 +1190,8 @@ struct StartParams {
     user_data: Option<String>,
     #[serde(default)]
     test_channels: bool,
+    #[serde(default)]
+    window_creates: bool,
 }
 
 #[derive(Serialize)]
@@ -1229,6 +1260,9 @@ fn start(call: &Call) -> Result<Reply, Fault> {
         .collect();
     channels.sort_by_key(|served| served.channel);
     let mut guard = state();
+    if params.window_creates {
+        windows::attach(&call.events)?;
+    }
     guard.table = Some(table);
     // The connection that started the IPC is the shell's: the core's pushes to every desktop window go on it.
     momo_base::ipc::pages::attach(call.events.clone());

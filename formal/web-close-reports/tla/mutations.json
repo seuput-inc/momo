@@ -11,7 +11,8 @@
 		"StoreOnlyLive",
 		"QuiescentAgreement",
 		"NoReleaseOfKnownDirty",
-		"NoLateDirtyRelease"
+		"NoLateDirtyRelease",
+		"NoDirtyHostRequest"
 	],
 	"waive": {
 		"TypeOK": "Shape check only: no behaviour change breaks it without also breaking a property above it."
@@ -97,6 +98,15 @@
 			"replace": "SplitRelease == TRUE",
 			"breaks": "NoLateDirtyRelease",
 			"config": "MC_p4.cfg"
+		},
+		{
+			"name": "host-request-ignores-report",
+			"why": "A Files report delivered after the close decision must still stop submission to the paired host.",
+			"file": "WebCloseReports.tla",
+			"search": "    /\\ IF Edits(t) # \"dirty\"",
+			"replace": "    /\\ IF TRUE",
+			"breaks": "NoDirtyHostRequest",
+			"isolate": true
 		}
 	]
 }

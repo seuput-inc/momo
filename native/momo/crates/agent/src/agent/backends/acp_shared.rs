@@ -41,8 +41,8 @@ use super::detect::{
     spawn_cli_child,
 };
 use super::shared_server::{
-    LeaseQueue, Lifecycle, PooledServer, SharedPool, account_revision, register_profile_evict_hook,
-    sanitize_shared_env, session_lease_fingerprint,
+    LeaseQueue, Lifecycle, PooledServer, ServerHandshake, SharedPool, account_revision,
+    register_profile_evict_hook, sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::non_empty_str;
 use crate::agent::types::{
@@ -130,13 +130,6 @@ pub enum AcpLeaseEvent {
     Barrier(oneshot::Sender<()>),
 }
 
-#[derive(Clone)]
-enum AcpInitState {
-    Pending,
-    Ready(AcpServerCaps),
-    Failed(AgentError),
-}
-
 struct HeldAcpPermReq {
     lease_id: u64,
     id: Value,
@@ -160,8 +153,7 @@ pub struct AcpSharedServer {
     rpc_waiters: StdMutex<HashMap<u64, AcpRpcWaiter>>,
     routes: StdMutex<AcpRoutes>,
     lifecycle: StdMutex<Lifecycle>,
-    init_tx: watch::Sender<AcpInitState>,
-    init_rx: watch::Receiver<AcpInitState>,
+    handshake: ServerHandshake<AcpServerCaps>,
     exited_tx: watch::Sender<bool>,
     exited_rx: watch::Receiver<bool>,
 }
@@ -188,17 +180,16 @@ impl PooledServer for AcpSharedServer {
         &self.exited_rx
     }
     fn initializing(&self) -> bool {
-        matches!(*self.init_rx.borrow(), AcpInitState::Pending)
+        self.handshake.pending()
     }
     fn fail_init(&self, err: AgentError) {
-        let _ = self.init_tx.send(AcpInitState::Failed(err));
+        self.handshake.finish(Err(err));
         let _ = self.exited_tx.send(true);
     }
 }
 
 impl AcpSharedServer {
     fn new(key: AcpServerKey) -> Arc<Self> {
-        let (init_tx, init_rx) = watch::channel(AcpInitState::Pending);
         let (exited_tx, exited_rx) = watch::channel(false);
         Arc::new(Self {
             server_id: NEXT_ACP_SERVER_ID.fetch_add(1, Ordering::Relaxed),
@@ -209,8 +200,7 @@ impl AcpSharedServer {
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(AcpRoutes::default()),
             lifecycle: Lifecycle::new(),
-            init_tx,
-            init_rx,
+            handshake: ServerHandshake::new(),
             exited_tx,
             exited_rx,
         })
@@ -226,24 +216,6 @@ impl AcpSharedServer {
 
     pub fn next_id(&self) -> u64 {
         self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    async fn wait_initialized(&self) -> Result<AcpServerCaps, AgentError> {
-        let mut rx = self.init_rx.clone();
-        loop {
-            let state = rx.borrow().clone();
-            match state {
-                AcpInitState::Ready(caps) => return Ok(caps),
-                AcpInitState::Failed(err) => return Err(err),
-                AcpInitState::Pending => {
-                    if rx.changed().await.is_err() {
-                        return Err(AgentError::Transport {
-                            message: "agy acp ended during initialization".to_owned(),
-                        });
-                    }
-                }
-            }
-        }
     }
 
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
@@ -470,14 +442,7 @@ impl AcpSharedServer {
             let err = AgentError::Transport {
                 message: exit_msg.clone(),
             };
-            server.init_tx.send_if_modified(|state| {
-                if matches!(state, AcpInitState::Pending) {
-                    *state = AcpInitState::Failed(err.clone());
-                    true
-                } else {
-                    false
-                }
-            });
+            server.handshake.fail_if_pending(&err);
 
             let waiters: Vec<AcpRpcWaiter> = server
                 .rpc_waiters
@@ -528,11 +493,11 @@ impl AcpSharedServer {
                     mcp_sse: result.pointer("/agentCapabilities/mcpCapabilities/sse")
                         == Some(&Value::Bool(true)),
                 };
-                let _ = self.init_tx.send(AcpInitState::Ready(caps));
+                self.handshake.finish(Ok(caps));
                 Ok(caps)
             }
             Err(err) => {
-                let _ = self.init_tx.send(AcpInitState::Failed(err.clone()));
+                self.handshake.finish(Err(err.clone()));
                 Err(err)
             }
         }
@@ -733,7 +698,6 @@ pub struct AcpServerLease {
 
 impl AcpServerLease {
     #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
     pub fn server_id(&self) -> u64 {
         self.server.server_id()
     }
@@ -898,7 +862,7 @@ impl SharedPool<AcpSharedServer> {
             })?;
         }
 
-        let caps = server.wait_initialized().await?;
+        let caps = server.handshake.wait("agy acp").await?;
         guard.armed = false;
         Ok(Arc::new(AcpServerLease {
             lease_id,

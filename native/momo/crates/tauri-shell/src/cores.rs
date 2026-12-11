@@ -4,11 +4,20 @@
 //! are logged, its end reaches `core_ipc`, and its page pushes go into the windows' outboxes (`core_pages`). Whoever
 //! asks for the cores (today main over `node_host::core_owner`) hears their events through `forward_events` and sends its
 //! requests through `handle`, whose `core.start` is `start`, a Rust call that needs no Node; the rest of the shell only
-//! ends them (`end_all`). Deleting `node_host` leaves this module whole.
+//! ends them (`end_all`). Deleting `node_host` leaves this module whole. `start_own` is the Node-free start B4 (#361)
+//! calls once `node_host` is gone: the shell mints the generation, the clients endpoint and the environment main mints
+//! today (`CoreProcess.#start`, `src/main/core/process.ts`), and the same `start` hands the endpoint to `core_ipc`.
+//! It also keeps main's two other start rules: where the binary is (`core_binary`, `src/main/native-bin.ts`) and when
+//! a core that keeps dying is not started again (`Restarts`, `CoreProcess`'s failed-start rest).
 
 use crate::{core_ipc, core_pages, log};
-use serde_json::Value;
-use std::sync::{Arc, LazyLock, OnceLock};
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 // The owner of the momo-core processes (the same file `momo-core --own` runs; its stdio server is that binary's only).
 #[allow(dead_code)]
@@ -40,6 +49,8 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
                     && let Some(generation) = data["generation"].as_u64()
                 {
                     core_ipc::ended(generation);
+                    forget_place(generation);
+                    own_ended(generation);
                 }
                 if let Some(forward) = FORWARD.get() {
                     forward(event, data);
@@ -97,4 +108,453 @@ pub(crate) fn start(params: &Value, reply: owner::Reply) -> bool {
 /// Ends every core and waits until they and what they run are gone (the quit's last step, or a forced end).
 pub(crate) fn end_all() {
     owner().end_all();
+}
+
+/// The generations the shell mints itself (`start_own`) count from here: main's count from 1, one per start, so while
+/// `node_host` still exists the two never name the same core.
+const OWN_GENERATIONS: u64 = 1 << 32;
+// Above main's (counted in u32 in any real run), and exact as a JavaScript number, which main and the page read.
+const _: () = assert!(OWN_GENERATIONS > u32::MAX as u64 && OWN_GENERATIONS < 1 << 53);
+static NEXT_OWN: AtomicU64 = AtomicU64::new(OWN_GENERATIONS);
+
+/// What no core inherits from the shell's environment: a Momo session's control endpoints the app may have been launched
+/// from (`withoutControlEnv`, `src/main/control-socket/env.ts`) and the endpoints and profile each start names afresh.
+/// The comparison ignores case, as Windows' variables do.
+const NOT_INHERITED: [&str; 11] = [
+    "MOMO_SOCKET",
+    "MOMO_CONTROL_DIR",
+    "MOMO_CONTROL_OFF",
+    "MOMO_CLI_COMMAND",
+    "MOMO_SESSION_LEASE",
+    "MOMO_HUB",
+    "MOMO_HUB_TOKEN",
+    "MOMO_CLIENTS",
+    "MOMO_CLIENTS_TOKEN",
+    "MOMO_SHELL_TOKEN",
+    "MOMO_LEFT_BEHIND",
+];
+
+/// A new private place for a core's clients listener, as main's `place("clients")`: on POSIX a socket `s` in a folder
+/// only this user may open (0700), on Windows a pipe whose name nobody can guess; the token proves a connection either way.
+struct Place {
+    address: String,
+    token: String,
+    folder: Option<PathBuf>,
+}
+
+fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut random = vec![0u8; bytes];
+    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn place(name: &str, tmp: &Path) -> io::Result<Place> {
+    let token = random_hex(24)?;
+    if cfg!(windows) {
+        let _ = tmp;
+        return Ok(Place {
+            address: format!(r"\\.\pipe\momo-{name}-{}", random_hex(16)?),
+            token,
+            folder: None,
+        });
+    }
+    let folder = tmp.join(format!("momo-{name}-{}", random_hex(6)?));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder)?;
+    Ok(Place {
+        address: folder.join("s").to_string_lossy().into_owned(),
+        token,
+        folder: Some(folder),
+    })
+}
+
+/// Socket folders of the shell's own cores, removed when their core ends.
+static OWN_PLACES: Mutex<Option<HashMap<u64, PathBuf>>> = Mutex::new(None);
+
+fn forget_place(generation: u64) {
+    let folder = OWN_PLACES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+        .and_then(|places| places.remove(&generation));
+    if let Some(folder) = folder {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// `core.start`'s params for a core the shell starts: the shell's own environment less `NOT_INHERITED`, then the
+/// clients endpoint (`core_ipc` connects there once the core is ready), `MOMO_LEFT_BEHIND` and `MOMO_USER_DATA` under
+/// `user_data`, as main names them. No hub: its only client is main, and the core listens there only when named.
+fn own_start_params(
+    generation: u64,
+    binary: &Path,
+    cwd: &Path,
+    user_data: &Path,
+    inherited: impl IntoIterator<Item = (String, String)>,
+    clients: &Place,
+) -> Value {
+    let mut env: Map<String, Value> = inherited
+        .into_iter()
+        .filter(|(key, _)| {
+            !NOT_INHERITED
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(key))
+                && !key.eq_ignore_ascii_case("MOMO_USER_DATA")
+        })
+        .map(|(key, value)| (key, Value::String(value)))
+        .collect();
+    let path = |path: &Path| Value::String(path.to_string_lossy().into_owned());
+    env.insert("MOMO_CLIENTS".into(), clients.address.clone().into());
+    env.insert("MOMO_CLIENTS_TOKEN".into(), clients.token.clone().into());
+    env.insert(
+        "MOMO_LEFT_BEHIND".into(),
+        path(&user_data.join("left-behind-worktrees.json")),
+    );
+    env.insert("MOMO_USER_DATA".into(), path(user_data));
+    json!({
+        "generation": generation,
+        "binary": path(binary),
+        "cwd": path(cwd),
+        "env": env,
+    })
+}
+
+/// Where the app's `momo-core` is (`nativeBinPath("momo-core")`, `src/main/native-bin.ts`): a packaged app's
+/// `<resources>/momo-bin/`, a checkout's `.cache/momo-bin/<platform>-<arch>/` beside its `resources` (where
+/// `bun run build:native` stages it), with Node's platform and arch names.
+#[allow(dead_code)] // B4 (#361) passes it to `start_own`.
+pub(crate) fn core_binary(resources: &Path, packaged: bool) -> PathBuf {
+    core_binary_for(resources, packaged, node_platform(), node_arch())
+}
+
+fn core_binary_for(resources: &Path, packaged: bool, platform: &str, arch: &str) -> PathBuf {
+    let file = if platform == "win32" {
+        "momo-core.exe"
+    } else {
+        "momo-core"
+    };
+    if packaged {
+        return resources.join("momo-bin").join(file);
+    }
+    resources
+        .join("..")
+        .join(".cache")
+        .join("momo-bin")
+        .join(format!("{platform}-{arch}"))
+        .join(file)
+}
+
+/// `process.platform` of this build.
+fn node_platform() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+/// `process.arch` of this build.
+fn node_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+/// Starts in a row that end before the core answered anything, after which no core starts for `REST`.
+const MAX_FAILED_STARTS: u32 = 3;
+const REST: Duration = Duration::from_secs(30);
+
+/// When a core may start again (`CoreProcess`: `MAX_FAILED_STARTS`, `FAILED_START_REST_MS`): a start is refused while
+/// resting; a core that answers resets the count; one that ends (or never ran) without answering counts one, and the
+/// third in a row rests the starts for 30 s, so a broken binary is never spawned per request. Only the latest start
+/// counts: an older generation's end or answer changes nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Restarts {
+    failed: u32,
+    rest_until: Option<Instant>,
+    current: Option<(u64, bool)>,
+}
+
+impl Restarts {
+    /// Whether a core may start at `now`; the refusal's text is main's.
+    fn may_start(&self, now: Instant) -> Result<(), String> {
+        match self.rest_until {
+            Some(until) if now < until => Err(format!(
+                "momo-core ended {MAX_FAILED_STARTS} times in a row before answering; it is not started again for {} s",
+                REST.as_secs()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn starting(&mut self, generation: u64) {
+        self.current = Some((generation, false));
+    }
+
+    fn answered(&mut self, generation: u64) {
+        if let Some((current, answered)) = &mut self.current
+            && *current == generation
+        {
+            *answered = true;
+            self.failed = 0;
+        }
+    }
+
+    /// `generation` ended at `now`: true when this end starts a rest.
+    fn ended(&mut self, generation: u64, now: Instant) -> bool {
+        let Some((current, answered)) = self.current else {
+            return false;
+        };
+        if current != generation {
+            return false;
+        }
+        self.current = None;
+        if answered {
+            return false;
+        }
+        self.failed += 1;
+        if self.failed < MAX_FAILED_STARTS {
+            return false;
+        }
+        self.failed = 0;
+        self.rest_until = Some(now + REST);
+        true
+    }
+}
+
+/// The restart rule of the cores the shell starts itself (`start_own`).
+static OWN_RESTARTS: Mutex<Restarts> = Mutex::new(Restarts {
+    failed: 0,
+    rest_until: None,
+    current: None,
+});
+
+fn own_restarts() -> std::sync::MutexGuard<'static, Restarts> {
+    OWN_RESTARTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `core_ipc` reached `generation` (its `ipc.start` answered): the core answered.
+pub(crate) fn answered(generation: u64) {
+    own_restarts().answered(generation);
+}
+
+fn own_ended(generation: u64) {
+    if own_restarts().ended(generation, Instant::now()) {
+        log::log(
+            "core.rest",
+            json!({ "failedStarts": MAX_FAILED_STARTS, "restMs": REST.as_millis() as u64 }),
+        );
+    }
+}
+
+/// Starts a core without Node: `binary` (the app's `momo-bin/momo-core`, `core_binary`) in `cwd`, for the profile at
+/// `user_data`, with the shell's environment. `core_ipc` connects once the owner answers; `reply` gets the owner's
+/// answer. The generation it started, or why no start was asked: resting after failed starts (`Restarts`), or no
+/// private place for the endpoint.
+#[allow(dead_code)] // B4 (#361) calls it when it deletes node_host.
+pub(crate) fn start_own(
+    binary: &Path,
+    cwd: &Path,
+    user_data: &Path,
+    reply: owner::Reply,
+) -> io::Result<u64> {
+    own_restarts()
+        .may_start(Instant::now())
+        .map_err(io::Error::other)?;
+    let clients = place("clients", &std::env::temp_dir())?;
+    let generation = NEXT_OWN.fetch_add(1, Ordering::Relaxed);
+    own_restarts().starting(generation);
+    let params = own_start_params(
+        generation,
+        binary,
+        cwd,
+        user_data,
+        std::env::vars_os()
+            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))),
+        &clients,
+    );
+    if let Some(folder) = clients.folder {
+        OWN_PLACES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .insert(generation, folder);
+    }
+    // A start that never ran is an end without an answer, as main's `#start` counts it.
+    let reply: owner::Reply = Box::new(move |result| {
+        if result.is_err() {
+            forget_place(generation);
+            own_ended(generation);
+        }
+        reply(result);
+    });
+    if !start(&params, reply) {
+        forget_place(generation);
+        own_ended(generation);
+    }
+    Ok(generation)
+}
+
+/// The real `momo-core` started without Node (`start_own`) and ended (`end_all`).
+#[cfg(test)]
+#[path = "cores_native_boot.rs"]
+mod native_core_boot;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clients() -> Place {
+        Place {
+            address: "/tmp/momo-clients-x/s".into(),
+            token: "t0k".into(),
+            folder: None,
+        }
+    }
+
+    #[test]
+    fn a_core_the_shell_starts_gets_main_s_environment_without_node() {
+        let inherited = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/Users/a"),
+            ("momo_socket", "/tmp/session.sock"),
+            ("MOMO_SESSION_LEASE", "lease"),
+            ("MOMO_HUB", "/tmp/old-hub"),
+            ("MOMO_HUB_TOKEN", "old"),
+            ("MOMO_CLIENTS", "/tmp/old-clients"),
+            ("MOMO_USER_DATA", "/elsewhere"),
+            ("MOMO_SHELL_TOKEN", "shell"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let params = own_start_params(
+            OWN_GENERATIONS,
+            Path::new("/app/momo-bin/momo-core"),
+            Path::new("/"),
+            Path::new("/profile"),
+            inherited,
+            &clients(),
+        );
+        assert_eq!(
+            params,
+            json!({
+                "generation": OWN_GENERATIONS,
+                "binary": "/app/momo-bin/momo-core",
+                "cwd": "/",
+                "env": {
+                    "PATH": "/usr/bin",
+                    "HOME": "/Users/a",
+                    "MOMO_CLIENTS": "/tmp/momo-clients-x/s",
+                    "MOMO_CLIENTS_TOKEN": "t0k",
+                    "MOMO_LEFT_BEHIND": Path::new("/profile").join("left-behind-worktrees.json").to_string_lossy(),
+                    "MOMO_USER_DATA": "/profile",
+                },
+            })
+        );
+        // The same fields `start` reads to hand the endpoint to core_ipc and the owner reads to spawn.
+        assert_eq!(params["env"]["MOMO_CLIENTS"], "/tmp/momo-clients-x/s");
+        assert_eq!(params["env"]["MOMO_CLIENTS_TOKEN"], "t0k");
+    }
+
+    #[test]
+    fn the_core_binary_is_where_main_looks_for_it() {
+        let resources = Path::new("/app/Contents/Resources");
+        assert_eq!(
+            core_binary_for(resources, true, "darwin", "arm64"),
+            resources.join("momo-bin").join("momo-core")
+        );
+        assert_eq!(
+            core_binary_for(resources, true, "win32", "x64"),
+            resources.join("momo-bin").join("momo-core.exe")
+        );
+        let checkout = Path::new("/src/momo/resources");
+        assert_eq!(
+            core_binary_for(checkout, false, "darwin", "x64"),
+            checkout.join("../.cache/momo-bin/darwin-x64/momo-core")
+        );
+        assert_eq!(
+            core_binary_for(checkout, false, "win32", "arm64"),
+            checkout
+                .join("..")
+                .join(".cache")
+                .join("momo-bin")
+                .join("win32-arm64")
+                .join("momo-core.exe")
+        );
+        assert_eq!(
+            core_binary(checkout, false),
+            core_binary_for(checkout, false, node_platform(), node_arch())
+        );
+    }
+
+    #[test]
+    fn three_starts_that_never_answer_rest_the_next_for_30_s() {
+        let t0 = Instant::now();
+        let mut restarts = Restarts::default();
+        assert!(restarts.may_start(t0).is_ok());
+        // Two failed starts, then one that answers: the count starts over.
+        for generation in [1, 2] {
+            restarts.starting(generation);
+            assert!(!restarts.ended(generation, t0));
+        }
+        restarts.starting(3);
+        restarts.answered(3);
+        assert!(!restarts.ended(3, t0));
+        for generation in [4, 5] {
+            restarts.starting(generation);
+            assert!(!restarts.ended(generation, t0));
+        }
+        // An older generation's answer or second end changes nothing.
+        restarts.answered(4);
+        assert!(!restarts.ended(5, t0));
+        restarts.starting(6);
+        assert!(restarts.ended(6, t0));
+        assert_eq!(
+            restarts.may_start(t0 + Duration::from_secs(29)),
+            Err(
+                "momo-core ended 3 times in a row before answering; it is not started again for 30 s"
+                    .into()
+            )
+        );
+        assert!(restarts.may_start(t0 + REST).is_ok());
+        // The rest reset the count: the next failure is the first of three again.
+        restarts.starting(7);
+        assert!(!restarts.ended(7, t0 + REST));
+        assert!(restarts.may_start(t0 + REST).is_ok());
+    }
+
+    #[test]
+    fn a_clients_place_is_private_and_new_each_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = place("clients", tmp.path()).unwrap();
+        let b = place("clients", tmp.path()).unwrap();
+        assert_ne!(a.address, b.address);
+        assert_ne!(a.token, b.token);
+        assert_eq!(a.token.len(), 48);
+        if cfg!(windows) {
+            assert!(a.address.starts_with(r"\\.\pipe\momo-clients-"));
+            assert!(a.folder.is_none());
+        } else {
+            let folder = a.folder.unwrap();
+            assert_eq!(Path::new(&a.address), folder.join("s"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700);
+            }
+            OWN_PLACES
+                .lock()
+                .unwrap()
+                .get_or_insert_with(HashMap::new)
+                .insert(u64::MAX, folder.clone());
+            forget_place(u64::MAX);
+            assert!(!folder.exists());
+        }
+    }
 }

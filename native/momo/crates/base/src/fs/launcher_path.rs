@@ -111,25 +111,27 @@ fn launcher_name(path: &Path, windows: bool) -> bool {
 }
 
 pub(super) fn classify(input: Input) -> Result<Reply, Fault> {
-    if launcher_name(&input.file, input.windows) {
-        return Reply::json(&true);
+    Reply::json(&is_launcher(&input.file, input.windows))
+}
+
+pub fn is_launcher(file: &Path, windows: bool) -> bool {
+    if launcher_name(file, windows) {
+        return true;
     }
-    let Ok(real) = input.file.canonicalize() else {
-        return Reply::json(&false);
+    let Ok(real) = file.canonicalize() else {
+        return false;
     };
-    if launcher_name(&real, input.windows) {
-        return Reply::json(&true);
+    if launcher_name(&real, windows) {
+        return true;
     }
     #[cfg(unix)]
-    if !input.windows {
+    if !windows {
         use std::os::unix::fs::PermissionsExt;
-        return Reply::json(
-            &real
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0),
-        );
+        return real
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     }
-    Reply::json(&false)
+    false
 }
 
 #[cfg(test)]

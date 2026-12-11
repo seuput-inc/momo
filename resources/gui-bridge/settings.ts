@@ -7,6 +7,7 @@
  * Stock modules load where an action uses them: this module serves many capabilities (capabilities.ts), and a
  * vanished stock export must cost only the actions that call it.
  */
+
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
@@ -21,10 +22,12 @@ import {
 	keyDiscoveryStates,
 	keyOffer,
 } from "./claude-key-catalog";
+import { isClaudeKeyProvider } from "./claude-key-id";
 import { pickerAccounts, refreshForeignCatalog, wireModel } from "./codex-picker";
 import { creditSpendEnabled } from "./credit-spend-core";
 import { guard, probe } from "./health";
 import { lastFetchedCredits, lastReports, showReport } from "./last-reports";
+import { availableLoginProviders } from "./login-providers";
 import { compactModelRoles } from "./model-role-contracts";
 import { releaseDelegationForWrite } from "./modes/delegation";
 import { MOMO_ROLES } from "./momo-role-contracts";
@@ -208,14 +211,24 @@ async function getSettings(session: AgentSession, paths: string[] | undefined) {
 	};
 }
 
-async function setSetting(env: BridgeEnv, session: AgentSession, id: string, value: unknown) {
+async function setSetting(
+	env: BridgeEnv,
+	session: AgentSession,
+	id: string,
+	value: unknown,
+	update?: (current: unknown) => unknown,
+) {
 	const { lookup } = await import("./omp/pi-coding-agent/config/registry");
 	const setting = lookup(id) as unknown as SettingLike | undefined;
 	if (!setting) throw new Error(`Unknown setting path: ${id}`);
 	// `undefined` removes the global override (stock `Setting.set` unsets it); stock
 	// `assertWritable` rejects it as a value, so only a real value is validated.
-	if (value !== undefined) setting.assertWritable?.(value);
+	if (!update && value !== undefined) setting.assertWritable?.(value);
 	await releaseAutoOverride(session, setting);
+	if (update) {
+		value = update(setting.get(session.settings));
+		setting.assertWritable?.(value);
+	}
 	setting.set(session.settings, value);
 	const settings = session.settings as unknown as SettingsLike;
 	const intended = settings.overlayLayers && byPath(settings.overlayLayers().global, setting.segments);
@@ -306,13 +319,13 @@ async function catalogSnapshot(session: AgentSession, refreshPending: boolean) {
 }
 
 async function buildProviders(session: AgentSession) {
-	const [{ getOAuthProviders }, { isManagedMCPOAuthCredentialId }, { lookup }] = await Promise.all([
+	const [oauth, { isManagedMCPOAuthCredentialId }, { lookup }] = await Promise.all([
 		import("./omp/pi-ai/oauth"),
 		import("./omp/pi-coding-agent/mcp/oauth-flow"),
 		import("./omp/pi-coding-agent/config/registry"),
 	]);
 	const authStorage = session.modelRegistry.authStorage;
-	const loginProviders = getOAuthProviders();
+	const loginProviders = availableLoginProviders(oauth, authStorage.credentials);
 	const loginIds = new Set(loginProviders.map(provider => provider.id));
 	const loginNameById = new Map(loginProviders.map(provider => [provider.id, provider.name]));
 	const modelCount = new Map<string, number>();
@@ -321,15 +334,19 @@ async function buildProviders(session: AgentSession) {
 		modelCount.set(model.provider, (modelCount.get(model.provider) ?? 0) + (available ? 1 : 0));
 	}
 	const ids = new Set<string>([...modelCount.keys(), ...loginIds]);
+	const stored = new Set<string>();
 	try {
 		// An MCP server's sign-in shares the store (its provider column is the credential id): no model provider.
 		for (const credential of authStorage.credentials.list()) {
-			if (!isManagedMCPOAuthCredentialId(credential.provider)) ids.add(credential.provider);
+			if (isManagedMCPOAuthCredentialId(credential.provider)) continue;
+			ids.add(credential.provider);
+			stored.add(credential.provider);
 		}
 	} catch {
 		// Credential listing is best-effort; providers with models still show.
 	}
 	const disabled = new Set((lookup("disabledProviders")?.get(session.settings) as string[] | undefined) ?? []);
+	for (const id of disabled) if (isClaudeKeyProvider(id)) ids.add(id);
 	const providers = [...ids].map(id => {
 		const authenticated = authStorage.keys.source(id) !== undefined;
 		const identity = authenticated ? authStorage.oauth.identity(id, session.sessionId) : undefined;
@@ -340,6 +357,7 @@ async function buildProviders(session: AgentSession) {
 			authKind: authenticated ? (identity ? "oauth" : "apikey") : undefined,
 			account: identity?.email ?? identity?.accountId,
 			loginAvailable: loginIds.has(id),
+			storedCredentials: stored.has(id),
 			disabled: disabled.has(id),
 			baseUrl: session.modelRegistry.getProviderBaseUrl(id),
 			modelCount: modelCount.get(id) ?? 0,
@@ -927,6 +945,26 @@ export const methods: BridgeMethods = {
 				Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string") : undefined,
 			);
 		},
+		claude_key_enabled: async (params, env) => {
+			const id = requiredString(params, "providerId");
+			const enabled = asRecord(params).enabled;
+			if (!isClaudeKeyProvider(id) || typeof enabled !== "boolean")
+				throw new Error("Expected a saved Claude key and an enabled flag");
+			const session = env.session();
+			const { lookup } = await import("./omp/pi-coding-agent/config/registry");
+			const setting = lookup("disabledProviders");
+			const layer = setting && session.settings.getProvenance?.(setting);
+			if (layer === "project" || layer === "overlay" || layer === "runtime")
+				throw new Error("Disabled providers are overridden in this session");
+			// Merge with the current value in the same synchronous step as the settings write.
+			return setSetting(env, session, "disabledProviders", undefined, current => {
+				if (!Array.isArray(current)) throw new Error("Expected a list of disabled providers");
+				const ids = new Set(current);
+				if (enabled) ids.delete(id);
+				else ids.add(id);
+				return [...ids];
+			});
+		},
 		settings_set: async (params, env) =>
 			setSetting(env, env.session(), requiredString(params, "path"), asRecord(params).value),
 	}),
@@ -965,6 +1003,24 @@ export const methods: BridgeMethods = {
 			}
 			await emitCatalogUpdate(env, session);
 			return { providerId };
+		},
+	}),
+	...guard("providerAccountPin", {
+		provider_account_pin: async (params, env) => {
+			const { getOAuthCredentialProvider } = await import("./omp/pi-ai/oauth");
+			const provider = getOAuthCredentialProvider(requiredString(params, "providerId"));
+			const id = asRecord(params).credentialId;
+			const session = env.session();
+			const storage = session.modelRegistry.authStorage;
+			await storage.credentials.reload();
+			if (
+				session.isStreaming ||
+				typeof id !== "number" ||
+				!Number.isInteger(id) ||
+				!storage.sessions.pin(provider, session.sessionId, id)
+			)
+				throw new Error("Cannot pin this account to the session");
+			return { credentialId: id };
 		},
 	}),
 	...guard("providerAccounts", {

@@ -6,6 +6,7 @@
 //! (`base/src/disk/full.rs`, told on main's own core connection), so the shell never tells Node of it. Without a running core the file is written
 //! here.
 
+use crate::relock::Relock;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -118,7 +119,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
 });
 
 fn store() -> MutexGuard<'static, Store> {
-    STORE.lock().unwrap_or_else(|e| e.into_inner())
+    STORE.relock()
 }
 
 pub fn read() -> Saved {
@@ -140,7 +141,7 @@ static OUTBOX: Mutex<Outbox> = Mutex::new(Outbox {
 static SETTLED: Condvar = Condvar::new();
 
 fn outbox() -> MutexGuard<'static, Outbox> {
-    OUTBOX.lock().unwrap_or_else(|e| e.into_inner())
+    OUTBOX.relock()
 }
 
 /// Saves the geometry of an app window that closes: handed to the core off the caller's (UI) thread.

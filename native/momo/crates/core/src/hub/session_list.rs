@@ -1,0 +1,333 @@
+//! A numbered catalog and the version of its remote source. Admitting a host delta, replacing its rows and publishing
+//! the local version are one hub job. Main joins the asynchronous scans and mirrors these publications for held().
+
+use super::{Kind, Out, Outcome, params, session_rows};
+use crate::remote::devices::notices::older_version;
+use crate::server::Fault;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+pub(super) const KIND: Kind = Kind {
+    name: "sessionList",
+    open,
+    call,
+    close: |id| LISTS.with_borrow_mut(|lists| drop(lists.remove(&id))),
+};
+
+thread_local! {
+    static LISTS: RefCell<HashMap<u64, List>> = RefCell::default();
+}
+
+#[derive(Default, Deserialize)]
+struct Catalog {
+    sessions: Vec<Value>,
+    sources: Option<Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Checkpoint {
+    generation: i64,
+    fresh: i64,
+    serial: u64,
+    host_version: Option<String>,
+    announced: Option<String>,
+    invalidated: bool,
+}
+
+impl Default for Checkpoint {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            fresh: -1,
+            serial: 0,
+            host_version: None,
+            announced: None,
+            invalidated: false,
+        }
+    }
+}
+
+struct List {
+    out: Out,
+    epoch: String,
+    state: Checkpoint,
+    copy: Catalog,
+    // V8's Date.parse of the host's modified strings. A legacy host may use a non-ISO spelling.
+    dates: HashMap<String, i64>,
+}
+
+#[derive(Deserialize)]
+struct Open {
+    epoch: String,
+    checkpoint: Option<Checkpoint>,
+    copy: Option<Catalog>,
+    dates: Option<Vec<i64>>,
+}
+
+fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
+    let args: Open = params(raw)?;
+    let copy = args.copy.unwrap_or_default();
+    let dates = date_map(&copy.sessions, args.dates);
+    let list = List {
+        out,
+        epoch: args.epoch,
+        state: args.checkpoint.unwrap_or_default(),
+        copy,
+        dates,
+    };
+    LISTS.with_borrow_mut(|lists| lists.insert(id, list));
+    Ok(())
+}
+
+fn date_map(rows: &[Value], dates: Option<Vec<i64>>) -> HashMap<String, i64> {
+    rows.iter()
+        .zip(dates.unwrap_or_default())
+        .filter_map(|(row, date)| Some((row["modified"].as_str()?.to_owned(), date)))
+        .collect()
+}
+
+fn sort(rows: &mut [Value], dates: &HashMap<String, i64>) {
+    rows.sort_by(|a, b| {
+        let modified = |row: &Value| {
+            dates
+                .get(row["modified"].as_str().unwrap_or(""))
+                .copied()
+                .unwrap_or(0)
+        };
+        modified(b)
+            .cmp(&modified(a))
+            .then_with(|| path(a).encode_utf16().cmp(path(b).encode_utf16()))
+    });
+}
+
+fn path(row: &Value) -> &str {
+    row["path"].as_str().unwrap_or("")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Publish {
+    #[serde(flatten)]
+    catalog: Catalog,
+    dates: Option<Vec<i64>>,
+    host: bool,
+    host_version: Option<String>,
+    generation: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    base: String,
+    version: String,
+    set: Vec<Value>,
+    remove: Vec<String>,
+    sources: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Change {
+    delta: Option<Delta>,
+    dates: Option<Vec<i64>>,
+    reading: bool,
+}
+
+fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
+    LISTS.with_borrow_mut(|lists| {
+        let Some(list) = lists.get_mut(&id) else {
+            return Outcome::fault("no_instance", "No session list");
+        };
+        Outcome::Now(list.step(method, raw))
+    })
+}
+
+impl List {
+    fn step(&mut self, method: &str, raw: &RawValue) -> Result<Value, Fault> {
+        match method {
+            "stale" => {
+                #[derive(Deserialize)]
+                struct Stale {
+                    disconnected: bool,
+                    notify: bool,
+                }
+                let args: Stale = params(raw)?;
+                if args.disconnected {
+                    self.state.host_version = None;
+                    self.state.announced = None;
+                    self.state.invalidated = false;
+                }
+                self.stale(args.notify);
+                Ok(Value::Null)
+            }
+            "hostChanged" => {
+                self.host_changed(params(raw)?);
+                Ok(Value::Null)
+            }
+            "publish" => self.read(params(raw)?).map(Value::Bool),
+            "readFailed" => {
+                #[derive(Deserialize)]
+                struct Failed {
+                    generation: i64,
+                }
+                let stale = self.finish_read(params::<Failed>(raw)?.generation);
+                self.tell(None);
+                Ok(json!(stale))
+            }
+            _ => Err(Fault::new("no_method", method)),
+        }
+    }
+
+    fn stale(&mut self, notify: bool) {
+        self.state.generation += 1;
+        self.out
+            .push(&json!({"k": "state", "checkpoint": self.state, "gap": notify}));
+    }
+
+    fn tell(&self, publication: Option<Value>) {
+        self.out
+            .push(&json!({"k":"state", "checkpoint":self.state, "publication":publication}));
+    }
+
+    fn version(&self) -> String {
+        format!("{}.{}", self.epoch, self.state.serial)
+    }
+
+    /// The paired read may have been overtaken by frames from the same drain. Keep an applied later version.
+    fn read(&mut self, input: Publish) -> Result<bool, Fault> {
+        let Publish {
+            mut catalog,
+            dates,
+            host,
+            host_version,
+            generation,
+        } = input;
+        if host && generation.is_some_and(|generation| generation != self.state.generation) {
+            return Err(Fault::new(
+                "connection_changed",
+                "Session list connection changed",
+            ));
+        }
+        if let Some(generation) = generation {
+            self.state.fresh = self.state.fresh.max(generation);
+        }
+        let late = host
+            && host_version
+                .as_ref()
+                .zip(self.state.host_version.as_ref())
+                .is_some_and(|(answer, held)| older_version(answer, held));
+        let publication = if late {
+            None
+        } else {
+            if host {
+                self.state.host_version = host_version;
+                self.dates = date_map(&catalog.sessions, dates);
+                sort(&mut catalog.sessions, &self.dates);
+            }
+            self.publish(catalog)
+        };
+        let stale = host && generation.is_some_and(|generation| self.finish_read(generation));
+        self.tell(publication);
+        Ok(stale)
+    }
+
+    fn finish_read(&mut self, generation: i64) -> bool {
+        let announced = self.state.announced.take();
+        let invalidated = std::mem::take(&mut self.state.invalidated);
+        generation == self.state.generation
+            && (invalidated
+                || announced.is_some_and(|announced| {
+                    self.state
+                        .host_version
+                        .as_ref()
+                        .is_none_or(|held| announced != *held && !older_version(&announced, held))
+                }))
+    }
+
+    fn host_changed(&mut self, change: Change) {
+        if let Some(delta) = change.delta {
+            if self.state.serial > 0 && self.state.host_version.as_ref() == Some(&delta.base) {
+                self.state.host_version = Some(delta.version);
+                let mut by_path: HashMap<_, _> =
+                    self.copy.sessions.iter().map(|r| (path(r), r)).collect();
+                for removed in &delta.remove {
+                    by_path.remove(removed.as_str());
+                }
+                self.dates.extend(date_map(&delta.set, change.dates));
+                for row in &delta.set {
+                    by_path.insert(path(row), row);
+                }
+                let mut sessions: Vec<_> = by_path.into_values().cloned().collect();
+                sort(&mut sessions, &self.dates);
+                let live_dates: HashSet<_> = sessions
+                    .iter()
+                    .filter_map(|r| r["modified"].as_str())
+                    .collect();
+                self.dates
+                    .retain(|date, _| live_dates.contains(date.as_str()));
+                let sources = delta.sources.or_else(|| self.copy.sources.clone());
+                // An applied delta inherits the copy's freshness: a stale() still needs its scan (F4).
+                let publication = self.publish(Catalog { sessions, sources });
+                self.tell(publication);
+                return;
+            }
+            if self.state.host_version.as_ref() == Some(&delta.version) {
+                return;
+            }
+            if change.reading {
+                self.state.announced = Some(delta.version);
+            }
+        } else if change.reading {
+            self.state.invalidated = true;
+        }
+        if change.reading {
+            self.tell(None);
+        } else {
+            self.stale(true);
+        }
+    }
+
+    fn publish(&mut self, next: Catalog) -> Option<Value> {
+        let before = &self.copy;
+        let base = (self.state.serial > 0).then(|| self.version());
+        let delta = session_rows::diff(&before.sessions, &next.sessions, "path");
+        if base.is_some() && delta.is_empty() && before.sources == next.sources {
+            return None;
+        }
+        // Unchanged rows cross as indexes so main keeps their objects. A rename only sends one row body.
+        let rows: Vec<_> = next
+            .sessions
+            .iter()
+            .zip(delta.prior)
+            .map(|(row, prior)| prior.map_or_else(|| row.clone(), Value::from))
+            .collect();
+        self.state.serial += 1;
+        let publication = json!({
+            "base": base, "version": self.version(), "rows":rows, "set":delta.set, "remove":delta.remove, "sources":next.sources,
+        });
+        self.copy = next;
+        Some(publication)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_rows_use_the_pages_date_values_and_utf16_path_order() {
+        let mut rows = vec![
+            json!({"path":"\u{e000}","modified":"invalid"}),
+            json!({"path":"😀","modified":"1970-01-01"}),
+            json!({"path":"new","modified":"December 3, 2026"}),
+        ];
+        let dates = date_map(&rows, Some(vec![0, 0, 1_796_256_000_000]));
+        sort(&mut rows, &dates);
+        assert_eq!(
+            rows.iter().map(path).collect::<Vec<_>>(),
+            ["new", "😀", "\u{e000}"]
+        );
+    }
+}

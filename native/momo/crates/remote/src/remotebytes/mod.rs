@@ -11,19 +11,26 @@
 //! itself, asking its host over the link it holds.
 //!
 //! Methods: `remotebytes.signInReplay`, `remotebytes.signInCancel`, `remotebytes.relayOpen`,
-//! `remotebytes.portListen`, `remotebytes.portDial`. Pushes: `remotebytes.relaySend`, `remotebytes.relayClose`,
-//! `remotebytes.portUnlisten`, `remotebytes.portSend`, `remotebytes.portClose`. Events: `remotebytes.relay`,
-//! `remotebytes.port`.
+//! `remotebytes.tunnelOpen`, `remotebytes.tunnelSend`, `remotebytes.tunnelForget`, `remotebytes.portListen`,
+//! `remotebytes.portDial`. Pushes: `remotebytes.relaySend`, `remotebytes.relayClose`, `remotebytes.tunnelRemember`,
+//! `remotebytes.tunnelClose`, `remotebytes.tunnelDispose`, `remotebytes.portUnlisten`, `remotebytes.portSend`,
+//! `remotebytes.portClose`. Events: `remotebytes.relay`, `remotebytes.tunnelDropped`, `remotebytes.port`.
 
 pub mod artifact;
 pub mod blobs;
 mod folder;
 mod ports;
 mod relay;
+pub use relay::send_frame as send_relay_frame;
 pub mod signin;
 pub mod transcripts;
 
 use crate::server::{Fault, Registry};
+
+/// A device link ended: the browser relay tunnels it carried close (`relay::link_ended`).
+pub fn link_ended(link: u64) {
+    relay::link_ended(link);
+}
 
 pub fn register(registry: &mut Registry) {
     registry.add("remotebytes.signInReplay", |call| {
@@ -32,9 +39,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("remotebytes.signInCancel", |call| {
         Box::pin(signin::cancel(call))
     });
-    registry.add("remotebytes.relayOpen", |call| Box::pin(relay::open(call)));
-    registry.add_push("remotebytes.relaySend", relay::send);
-    registry.add_push("remotebytes.relayClose", relay::close);
+    relay::register(registry);
     registry.add("remotebytes.portListen", |call| {
         Box::pin(ports::listen(call))
     });

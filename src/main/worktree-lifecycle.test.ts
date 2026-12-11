@@ -13,6 +13,7 @@ import {
 	type TabSpawnFacts,
 	WorktreeLifecycle,
 	type WorktreeLifecycleOptions,
+	type WorktreePromptCall,
 	WorktreePrompts,
 	type WorktreeWindows,
 } from "./worktree-lifecycle";
@@ -40,6 +41,45 @@ function fakeWindows(live: number[] = [WIN]) {
 			.filter(entry => entry.channel === IPC_EVENTS.WORKTREE_NOTICE)
 			.map(entry => entry.payload as IpcWorktreeNotice);
 	return { windows, sent, prompts, notices, live };
+}
+
+/**
+ * momo-core's question list (`crates/core/src/worktree_prompts.rs`, which has its own tests), reduced to what the
+ * lifecycle hears: an ask held until `answer` or a withdrawal, the window's open list pushed on every change.
+ */
+function fakePromptCore(windows: WorktreeWindows) {
+	const open: Array<{ win: number; prompt: IpcWorktreePrompt; tab?: string; resolve(accept: boolean): void }> = [];
+	let next = 0;
+	const push = (win: number) =>
+		windows.send(
+			win,
+			IPC_EVENTS.WORKTREE_PROMPTS,
+			open.filter(entry => entry.win === win).map(entry => entry.prompt),
+		);
+	const settle = (accept: boolean, matches: (entry: (typeof open)[number]) => boolean) => {
+		for (const entry of open.filter(matches)) {
+			open.splice(open.indexOf(entry), 1);
+			entry.resolve(accept);
+			push(entry.win);
+		}
+	};
+	const call: WorktreePromptCall = (method, params) => {
+		if (method === "worktree.promptWithdraw") {
+			settle(false, entry => entry.tab === params.tab || entry.win === params.win);
+			return Promise.resolve(null);
+		}
+		const { promise, resolve } = Promise.withResolvers<boolean>();
+		const win = params.win as number;
+		const prompt = { id: `wt-${++next}`, ...(params.prompt as object) } as IpcWorktreePrompt;
+		open.push({ win, prompt, tab: params.tab as string | undefined, resolve });
+		push(win);
+		return promise;
+	};
+	return {
+		call,
+		answer: (win: number, id: string, accept: boolean) =>
+			settle(accept, entry => entry.win === win && entry.prompt.id === id),
+	};
 }
 
 function fakeBridge(handlers: Record<string, () => unknown>) {
@@ -110,35 +150,41 @@ describe("isWorktreeStartCandidate", () => {
 });
 
 describe("WorktreePrompts", () => {
-	it("pushes the window's open questions and settles them by answer, tab withdrawal or window close", async () => {
-		const ui = fakeWindows([WIN, 2]);
-		const prompts = new WorktreePrompts(ui.windows);
-		const start = prompts.ask(WIN, { kind: "start", cwd: "/repo" }, "tab-1");
-		const other = prompts.ask(2, { kind: "start", cwd: "/repo" }, "tab-2");
-		const closing = prompts.ask(WIN, { kind: "start", cwd: "/repo" }, "tab-3");
-		expect(prompts.forWindow(WIN).map(prompt => prompt.kind)).toEqual(["start", "start"]);
-		const [first] = ui.prompts();
-		expect(first).toMatchObject({ kind: "start", cwd: "/repo" });
+	function recording(answer: () => Promise<unknown> = () => Promise.resolve(true)) {
+		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+		const call: WorktreePromptCall = (method, params) => {
+			calls.push({ method, params });
+			return answer();
+		};
+		return { calls, call };
+	}
 
-		// Another window cannot answer it.
-		expect(prompts.answer(2, first?.id ?? "", true)).toBe(false);
-		expect(prompts.answer(WIN, first?.id ?? "", true)).toBe(true);
-		expect(await start).toBe(true);
-
-		prompts.withdrawTab("tab-3");
-		expect(await closing).toBe(false);
+	it("asks the core in the window, holds the answer, and withdraws a tab's or a window's questions", async () => {
+		const core = recording();
+		const prompts = new WorktreePrompts(fakeWindows([WIN, 2]).windows, core.call);
+		expect(await prompts.ask(2, { kind: "start", cwd: "/repo" }, "tab-2")).toBe(true);
+		prompts.withdrawTab("tab-2");
 		prompts.windowClosed(2);
-		expect(await other).toBe(false);
-		expect(prompts.forWindow(WIN)).toEqual([]);
+		expect(core.calls).toEqual([
+			{ method: "worktree.promptAsk", params: { win: 2, prompt: { kind: "start", cwd: "/repo" }, tab: "tab-2" } },
+			{ method: "worktree.promptWithdraw", params: { tab: "tab-2" } },
+			{ method: "worktree.promptWithdraw", params: { win: 2 } },
+		]);
 	});
 
-	it("falls back to another live window, and says no when none is left", async () => {
-		const ui = fakeWindows([2]);
-		const prompts = new WorktreePrompts(ui.windows);
-		void prompts.ask(WIN, { kind: "start", cwd: "/repo" });
-		expect(prompts.forWindow(2)).toHaveLength(1);
-		const nobody = new WorktreePrompts(fakeWindows([]).windows);
-		expect(await nobody.ask(WIN, { kind: "start", cwd: "/repo" })).toBe(false);
+	it("falls back to another live window, and says no when none is left or the core ends first", async () => {
+		const core = recording();
+		void new WorktreePrompts(fakeWindows([2]).windows, core.call).ask(WIN, { kind: "start", cwd: "/repo" });
+		expect(core.calls[0]?.params.win).toBe(2);
+		const nobody = recording();
+		expect(
+			await new WorktreePrompts(fakeWindows([]).windows, nobody.call).ask(WIN, { kind: "start", cwd: "/r" }),
+		).toBe(false);
+		expect(nobody.calls).toEqual([]);
+		const gone = recording(() => Promise.reject(new Error("core exited")));
+		expect(await new WorktreePrompts(fakeWindows().windows, gone.call).ask(WIN, { kind: "start", cwd: "/r" })).toBe(
+			false,
+		);
 	});
 });
 
@@ -164,7 +210,7 @@ describe("WorktreeLifecycle", () => {
 
 	function setup(live: number[] = [WIN], options: WorktreeLifecycleOptions = {}) {
 		const ui = fakeWindows(live);
-		const prompts = new WorktreePrompts(ui.windows);
+		const core = fakePromptCore(ui.windows);
 		const lifecycle = new WorktreeLifecycle(
 			{
 				bind: (tabId, worktree) => {
@@ -173,13 +219,13 @@ describe("WorktreeLifecycle", () => {
 					return true;
 				},
 			},
-			prompts,
+			new WorktreePrompts(ui.windows, core.call),
 			ui.windows,
 			options,
 		);
 		/** Waits for every exit under way. */
 		const settle = () => lifecycle.finalize({ prepare: async () => {}, release: async () => {} });
-		return { ui, prompts, lifecycle, settle };
+		return { ui, core, lifecycle, settle };
 	}
 
 	/** A bridge whose create step makes a stock-shaped worktree in the temp repo. */
@@ -238,18 +284,18 @@ describe("WorktreeLifecycle", () => {
 	});
 
 	it("asks under onStart=ask and creates nothing on no", async () => {
-		const { lifecycle, prompts, ui } = setup();
+		const { lifecycle, core, ui } = setup();
 		const fake = creatingBridge(settings({ onStart: "ask" }));
 		const gate = lifecycle.startGate("tab", WIN)(fake.bridge, repo);
 		await expect.poll(() => ui.prompts(), ASKED).toEqual([expect.objectContaining({ kind: "start", cwd: repo })]);
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", false);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", false);
 		expect(await gate).toBeNull();
 		expect(fake.calls).toEqual(["worktree_lifecycle_settings"]);
 
 		const yes = creatingBridge(settings({ onStart: "ask" }), "20261009-120001");
 		const accepted = lifecycle.startGate("tab", WIN)(yes.bridge, repo);
 		await expect.poll(() => ui.prompts(), ASKED).toHaveLength(1);
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", true);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", true);
 		expect(await accepted).toBe(yes.created()?.path);
 	});
 
@@ -311,7 +357,7 @@ describe("WorktreeLifecycle", () => {
 	});
 
 	it("asks before removing a dirty worktree under onExit=remove and keeps it on no", async () => {
-		const { lifecycle, prompts, settle, ui } = setup();
+		const { lifecycle, core, settle, ui } = setup();
 		const wt = await startOwned(lifecycle, "remove");
 		await fs.writeFile(path.join(wt.path, "work.txt"), "unsaved");
 		lifecycle.released("tab", Promise.resolve());
@@ -327,42 +373,42 @@ describe("WorktreeLifecycle", () => {
 					offBranch: false,
 				}),
 			]);
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", false);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", false);
 		await settle();
 		expect(await fs.readFile(path.join(wt.path, "work.txt"), "utf8")).toBe("unsaved");
 	});
 
 	it("removes a worktree with new commits on yes but keeps its branch", async () => {
-		const { lifecycle, prompts, settle, ui } = setup();
+		const { lifecycle, core, settle, ui } = setup();
 		const wt = await startOwned(lifecycle, "remove");
 		await fs.writeFile(path.join(wt.path, "work.txt"), "done");
 		gitSync(wt.path, "add", ".");
 		gitSync(wt.path, "commit", "-q", "-m", "work");
 		lifecycle.released("tab", Promise.resolve());
 		await expect.poll(() => ui.prompts(), ASKED).toEqual([expect.objectContaining({ moved: true, dirty: false })]);
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", true);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", true);
 		await settle();
 		expect(await pathExists(wt.path)).toBe(false);
 		expect(gitSync(repo, "branch", "--list", wt.branch)).toContain(wt.branch);
 	});
 
 	it("asks for every worktree under onExit=ask, clean ones included", async () => {
-		const { lifecycle, prompts, settle, ui } = setup();
+		const { lifecycle, core, settle, ui } = setup();
 		const wt = await startOwned(lifecycle, "ask");
 		lifecycle.released("tab", Promise.resolve());
 		await expect.poll(() => ui.prompts(), ASKED).toEqual([expect.objectContaining({ kind: "exit", dirty: false })]);
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", true);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", true);
 		await settle();
 		expect(await pathExists(wt.path)).toBe(false);
 	});
 
 	it("keeps a worktree that changed after removal was approved", async () => {
-		const { lifecycle, prompts, settle, ui } = setup();
+		const { lifecycle, core, settle, ui } = setup();
 		const wt = await startOwned(lifecycle, "ask");
 		lifecycle.released("tab", Promise.resolve());
 		await expect.poll(() => ui.prompts(), ASKED).toHaveLength(1);
 		await fs.writeFile(path.join(wt.path, "late.txt"), "written while the question was open");
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", true);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", true);
 		await settle();
 		expect(await pathExists(path.join(wt.path, "late.txt"))).toBe(true);
 		expect(ui.notices()).toEqual([{ kind: "kept-changed", path: wt.path }]);
@@ -409,7 +455,7 @@ describe("WorktreeLifecycle", () => {
 	});
 
 	it("on quit stops each owner's run, asks while windows are up, and releases only the tabs it removes", async () => {
-		const { lifecycle, prompts, ui } = setup();
+		const { lifecycle, core, ui } = setup();
 		const kept = await startOwned(lifecycle, "remove");
 		liveTabs.add("other");
 		const removed = await lifecycle.startGate("other", WIN)(
@@ -428,7 +474,7 @@ describe("WorktreeLifecycle", () => {
 			},
 		});
 		await expect.poll(() => ui.prompts(), ASKED).toHaveLength(1);
-		prompts.answer(WIN, ui.prompts()[0]?.id ?? "", false);
+		core.answer(WIN, ui.prompts()[0]?.id ?? "", false);
 		await done;
 		expect(prepared.sort()).toEqual(["other", "tab"]);
 		expect(released).toEqual(["other"]);

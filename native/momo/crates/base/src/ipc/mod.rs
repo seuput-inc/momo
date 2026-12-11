@@ -21,10 +21,8 @@ pub struct Caller {
     /// One per page that calls (`w<webContents id>`, `c<connId>`): the lane its calls are ordered in.
     pub key: String,
     /// The calling window's routing id; null when the page has none.
-    #[allow(dead_code)]
     pub window: Option<i64>,
     /// A paired page's connection.
-    #[allow(dead_code)]
     pub conn_id: Option<String>,
     /// A paired web device's id; None for this computer's own desktop windows.
     #[serde(default)]

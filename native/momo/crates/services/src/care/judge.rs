@@ -38,8 +38,6 @@ pub const PAGE_CHARS: usize = 600;
 /// The probability Jev's top relation needs before it is a verdict.
 pub const JEV_MIN_CONFIDENCE: f64 = 0.6;
 
-pub const JEV_PURPOSE: &str = "momo-memory-curate";
-
 /// What the cheap model is told (verbatim from the TypeScript).
 pub const SMOL_SYSTEM: &str = r#"You compare notes from one person's memory about their software project. Each pair has an older note A and a newer note B. For every pair, say how they relate:
 - "duplicate": they state the same decision or rule in other words; dropping one loses nothing.
