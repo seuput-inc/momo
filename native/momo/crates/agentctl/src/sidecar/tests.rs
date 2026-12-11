@@ -1500,6 +1500,18 @@ async fn a_started_tab_negotiates_answers_get_state_and_reads_ready() {
 #[test]
 fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
     use super::LocalCommand;
+    let stop = json!({"id":"from-page","type":"abort","origin":{"surface":"esc"}});
+    assert_eq!(
+        LocalCommand::page_abort(&stop).unwrap().0,
+        json!({"id":"from-page","type":"abort"})
+    );
+    for malformed in [
+        json!({"type":"abort","sessionPath":"/other"}),
+        json!({"type":"abort","id":"gui-m-0"}),
+        json!({"type":"abort","origin":{"surface":false}}),
+    ] {
+        assert!(LocalCommand::page_abort(&malformed).is_none());
+    }
     for command in [
         json!({"type":"get_messages"}),
         json!({"type":"get_last_assistant_text"}),

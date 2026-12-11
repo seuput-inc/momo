@@ -29,6 +29,7 @@ impl FileEditGuard {
 }
 
 /// What a tab acquired for a window needs from main's side (`acquire`'s arguments).
+#[derive(Default)]
 pub(super) struct Acquire {
     pub cwd: String,
     pub win: i64,
@@ -53,6 +54,44 @@ pub(super) struct Acquire {
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     pub role: Option<String>,
     pub worker_route: Option<Value>,
+}
+
+/// Simple New Tab in a registered desktop window. The mirror supplies the canonical cwd on creation.
+pub(crate) async fn spawn_fresh_tab(
+    win: i64,
+    cwd: Option<String>,
+    placeholder: bool,
+) -> R<Option<Value>> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return Ok(None) };
+            let Some(window_cwd) = ctx.window_cwd(win) else {
+                return Ok(None);
+            };
+            let cwd = cwd.or_else(|| {
+                ctx.with(|pool| match Ctx::entry_for_window(pool, win, None) {
+                    // A hosted view can have a local folder known only to its mirror.
+                    Some(entry) if entry.device.is_none() => entry.cwd.clone(),
+                    _ => Some(window_cwd),
+                })
+            });
+            let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
+                return Ok(None);
+            };
+            let id = ctx
+                .open_window_tab(Acquire {
+                    win,
+                    cwd,
+                    kind: "agent".into(),
+                    fresh: true,
+                    placeholder,
+                    ..Default::default()
+                })
+                .await?;
+            Ok(Some(id.map_or(Value::Null, |id| json!({"tabId": id}))))
+        })
+    })
+    .await?
 }
 
 enum AcquireSlot {
@@ -91,6 +130,67 @@ impl Ctx {
             }
             false
         })))
+    }
+
+    pub(super) async fn prepare_desktop_window(&self, win: i64, request: P) -> R<Value> {
+        let plan = spawn_plan(&request).await?;
+        let cwd = plan["window"]
+            .as_str()
+            .expect("spawn plan includes the window cwd");
+        let closed = || {
+            Fault::new(
+                "window_closed",
+                "The desktop window reservation is no longer available",
+            )
+        };
+        if win <= 0 || self.with(|pool| pool.windows.contains_key(&win)) {
+            return Err(closed());
+        }
+        self.with_window(win, |_| {});
+        if self.window_facts(win).await?.0 {
+            self.window_closed(win).await?;
+            return Err(closed());
+        }
+        // The close listener can remove a window while its handle answers. Never recreate it here.
+        self.with(|pool| {
+            pool.windows.get_mut(&win).ok_or_else(closed)?.cwd = Some(cwd.to_owned());
+            Ok::<_, Fault>(())
+        })?;
+        self.push(&json!({"k": "desktopWindowCwd", "win": win, "cwd": cwd}));
+        Ok(plan)
+    }
+
+    /// The shim still owns the quit gate and provisional handle. It calls synchronously after the shell's receipt.
+    pub(super) async fn attach_desktop_window(&self, win: i64, tab_id: Option<String>) -> R<bool> {
+        let Some(plan) = self.with(|pool| pool.windows.get_mut(&win)?.spawn.take()) else {
+            return Ok(false);
+        };
+        if let Some(layout) = plan.get("layout") {
+            return Ok(self.restore_layout(win, layout).await? > 0);
+        }
+        let tab = &plan["tab"];
+        Ok(self
+            .open_window_tab(Acquire {
+                win,
+                tab: tab_id.unwrap_or_default(),
+                cwd: tab["cwd"].as_str().unwrap_or_default().to_owned(),
+                kind: tab["kind"].as_str().unwrap_or("agent").to_owned(),
+                session_path: tab["sessionPath"].as_str().map(str::to_owned),
+                device: tab["device"].as_str().map(str::to_owned),
+                fresh: tab["fresh"] == true,
+                placeholder: tab["placeholder"] == true,
+                ..Default::default()
+            })
+            .await?
+            .is_some())
+    }
+
+    async fn open_window_tab(&self, mut args: Acquire) -> R<Option<String>> {
+        if args.tab.is_empty() {
+            args.tab = self.with(Pool::mint_tab_id);
+        }
+        let id = args.tab.clone();
+        Ok(self.acquire(args, None).await?.0.then_some(id))
     }
 
     pub(super) fn window_cwd(&self, win: i64) -> Option<String> {
@@ -1227,36 +1327,41 @@ pub(super) async fn spawn_plan(p: &P) -> R<Value> {
         }
         return Ok(json!({"window": startup(), "tab": tab}));
     }
-    let restore = cwd.is_none()
+    let layout = if let Some(layout) = p.0.get("layout") {
+        Some(layout.clone())
+    } else if cwd.is_none()
         && session_path.is_none()
         && kind.is_none()
         && !p.has("page")
-        && !p.b("skipLayout");
-    if restore {
+        && !p.b("skipLayout")
+    {
         let bots = serde_json::from_value(p.v("bots")).ok();
-        let layouts = super::layout::saved_layouts(
+        super::layout::saved_layouts(
             &pref("tabLayouts").unwrap_or(Value::Null),
             &pref("tabLayout").unwrap_or(Value::Null),
             bots,
         )
-        .await?;
-        if let Some(layout) = layouts.into_iter().next() {
-            let tabs = layout["tabs"].as_array();
-            let active = layout["activeIndex"]
-                .as_u64()
-                .and_then(|index| tabs.and_then(|tabs| tabs.get(usize::try_from(index).ok()?)))
-                .or_else(|| tabs.and_then(|tabs| tabs.first()));
-            if let Some(active) = active {
-                let window = match active["device"]
-                    .as_str()
-                    .filter(|device| !device.is_empty())
-                {
-                    Some(_) => startup(),
-                    None => active["cwd"].as_str().unwrap_or_default().to_owned(),
-                };
-                return Ok(json!({"window": window, "layout": layout}));
-            }
-        }
+        .await?
+        .into_iter()
+        .next()
+    } else {
+        None
+    };
+    if let Some(layout) = layout {
+        let tabs = layout["tabs"].as_array();
+        let active = layout["activeIndex"]
+            .as_u64()
+            .and_then(|index| tabs.and_then(|tabs| tabs.get(usize::try_from(index).ok()?)))
+            .or_else(|| tabs.and_then(|tabs| tabs.first()))
+            .ok_or_else(|| Fault::new("invalid_params", "The window layout has no tabs"))?;
+        let window = match active["device"]
+            .as_str()
+            .filter(|device| !device.is_empty())
+        {
+            Some(_) => startup(),
+            None => active["cwd"].as_str().unwrap_or_default().to_owned(),
+        };
+        return Ok(json!({"window": window, "layout": layout}));
     }
     let targeted = cwd.is_some() || session_path.is_some() || kind.is_some();
     let target = if targeted {

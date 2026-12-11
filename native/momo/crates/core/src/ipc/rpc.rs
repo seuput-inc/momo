@@ -33,15 +33,27 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     // Only the channel selects the explicit-tab dispatcher, regardless of extra page arguments.
     let payload = args.into_iter().next().unwrap_or(Value::Null);
     Box::pin(async move {
-        if let Some(command) = LocalCommand::from_page(&payload["command"])
-            && let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab)
-            && let Some(lane) =
-                crate::pool::ipc_local_lane(None, win, tab.map(str::to_owned)).await?
-        {
-            match lane.command(command, timeout).await {
+        if let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) {
+            let tab = tab.map(str::to_owned);
+            let requested = &payload["command"];
+            let result = if let Some(command) = LocalCommand::page_abort(requested) {
+                let stop = json!({
+                    "command":"abort", "origin": requested["origin"], "window":win,
+                    "webDevice": ctx.caller.device_id,
+                    "channel": if for_tab { "rpc:command-for-tab" } else { "rpc:command" }
+                });
+                crate::pool::ipc_abort(win, tab, stop, command, timeout).await
+            } else if let Some(command) = LocalCommand::from_page(requested)
+                && let Some(lane) = crate::pool::ipc_local_lane(None, win, tab).await?
+            {
+                lane.command(command, timeout).await
+            } else {
+                Ok(None)
+            };
+            match result {
                 Ok(Some(response)) => return Ok(Some(response)),
-                Err(fault) => return Ok(Some(delivery_failure(&payload["command"], fault))),
-                Ok(None) => {} // The lane declined before dispatch (e.g. it was starting).
+                Err(fault) => return Ok(Some(delivery_failure(requested, fault))),
+                Ok(None) => {}
             }
         }
         PORT.ask_value("command", ctx, vec![payload, Value::Bool(for_tab)])
