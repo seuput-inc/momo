@@ -22,6 +22,7 @@ mod order;
 pub mod routes;
 mod schedules;
 pub mod section_order;
+mod settings_state;
 mod shape;
 pub mod tab;
 pub mod tabs;
@@ -79,13 +80,25 @@ struct HostRole {
     listen_error: Option<Value>,
     /// What the last `listening`/`not-listening` line said.
     logged: Option<String>,
-    /// Device links open: link → device id.
-    links: HashMap<u64, String>,
+    /// Authenticated links in hello order, so the newest live connection supplies its version.
+    links: Vec<PeerLink>,
     /// Connections in their handshake: link → when taken in, and the device record bound.
     arriving: HashMap<u64, (u64, Option<Map<String, Value>>)>,
 }
 
+struct PeerLink {
+    id: u64,
+    device: String,
+    version: String,
+}
+
 impl HostRole {
+    fn peer(&self, link: u64) -> Option<String> {
+        self.links
+            .iter()
+            .find(|peer| peer.id == link)
+            .map(|peer| peer.device.clone())
+    }
     /// The `host:port` addresses it listens on now.
     fn addresses(&self) -> Vec<String> {
         match self.port {
@@ -108,8 +121,8 @@ struct Inner {
     forgotten: Vec<String>,
     loopback: bool,
     keep_awake_enabled: bool,
-    running_tabs: bool,
-    /// Pref `remote.hostEnabled`: sharing is on (main starts its host from it at launch and after a core exit).
+    running_peers: HashSet<String>,
+    /// Pref `remote.hostEnabled`: the host starts from it at launch and after a core exit.
     host_enabled: bool,
     migrated_at: Option<f64>,
     disposed: bool,
@@ -142,6 +155,8 @@ pub struct Devices {
     prefs_file: Option<String>,
     /// The computer's host name without `.local`: its name while it has neither a stored nor a tailnet one.
     host_name: String,
+    /// Serialize first-contact commits, launching pinned clients and draining a removed host's feed.
+    paired_hosts_change: tokio::sync::Mutex<()>,
     source: Source,
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
@@ -158,6 +173,8 @@ pub struct Devices {
     inner: Mutex<Inner>,
     /// One rebind, migration and scan pass at a time; a call during one waits for it (false: none running).
     binding: Pass,
+    /// Serialize the switch, its restoration and disposal so that an earlier stop cannot close a later listener.
+    host_change: tokio::sync::Mutex<()>,
     migrating: Pass,
     scanning: Pass,
     me: Weak<Devices>,
@@ -312,16 +329,12 @@ impl Devices {
         let hosts = self.hosts.relock().list();
         let order = self.order.relock().view(&host_ids(&hosts));
         let inner = self.inner();
-        let addresses = inner.host.addresses();
+        let host_state = settings_state::host_state(&inner, &peers, self.keep_awake);
         json!({
                 "devices": self.id,
                 "phase": inner.phase,
                 "tailnetName": inner.tailnet_name,
-                "host": {
-                    "port": inner.host.port,
-                    "addresses": addresses,
-                    "listenError": inner.host.listen_error,
-                },
+                "host": host_state,
                 "peers": peers,
                 "hosts": hosts,
                 "deviceSectionOrder": order,
@@ -341,7 +354,7 @@ impl Devices {
             crate::keepawake::Input {
                 enabled: !inner.disposed && inner.host.running && inner.keep_awake_enabled,
                 connected: !inner.host.links.is_empty(),
-                running: inner.running_tabs,
+                running: !inner.running_peers.is_empty(),
             }
         };
         crate::keepawake::update(policy, input);
@@ -558,6 +571,35 @@ impl Devices {
             .collect()
     }
 
+    /// Apply the person's switch. A failed preference write leaves the listener and its tabs alone.
+    pub(super) async fn set_host_enabled(&self, enabled: bool) -> Result<(), Fault> {
+        let _change = self.host_change.lock().await;
+        if self.inner().disposed {
+            return Err(Fault::new("no_devices", "No such devices instance"));
+        }
+        self.set_pref(HOST_ENABLED_KEY, Value::Bool(enabled))?;
+        if enabled {
+            self.inner().host_enabled = true;
+            // Install main's request adapter before a new listener can give it a device's hello.
+            self.tell();
+            self.start_host().await;
+        } else {
+            self.stop_host().await;
+            // Main drops its hosted tabs on this transition, after the last connection ended.
+            self.inner().host_enabled = false;
+            self.tell();
+        }
+        Ok(())
+    }
+
+    /// Restore the saved switch without writing it. A concurrent change owns the same lock.
+    async fn restore_host(&self) {
+        let _change = self.host_change.lock().await;
+        if self.inner().host_enabled {
+            self.start_host().await;
+        }
+    }
+
     async fn start_host(&self) {
         {
             let mut inner = self.inner();
@@ -572,9 +614,13 @@ impl Devices {
     }
 
     async fn stop_host(&self) {
-        self.inner().host.running = false;
+        {
+            let mut inner = self.inner();
+            inner.host.running = false;
+            inner.running_peers.clear();
+        }
         self.binding.wait().await;
-        host::stop(self.id).await;
+        host::stop(self.id, &self.events).await;
         {
             let mut inner = self.inner();
             let role = &mut inner.host;
@@ -863,6 +909,54 @@ impl Devices {
         addresses
     }
 
+    /// Starts a pinned host's reconnecting client. On a second Connect the same client (including
+    /// its tabs and deferred closes) takes the fresh record. Its number is published before its first event.
+    fn link_host(&self, host: Map<String, Value>, capabilities: &Map<String, Value>, paired: bool) {
+        let Some(device) = text(&host, "deviceId") else {
+            return;
+        };
+        let mut inner = self.inner();
+        if inner.disposed {
+            return;
+        }
+        if let Some(client) = inner.clients.get(&device).cloned() {
+            drop(inner);
+            if paired {
+                client.paired(host);
+            }
+            return;
+        }
+        let client = Client::new(ClientOptions {
+            events: self.events.clone(),
+            identity: Arc::clone(&self.identity),
+            host: host.clone(),
+            name: inner.name.clone(),
+            app_version: self.app_version.clone(),
+            capabilities: capabilities.clone(),
+            liveness: self.liveness.unwrap_or_default(),
+            store: Some(Arc::clone(&self.hosts)),
+            addresses: Box::new(AtNode(self.me.clone())),
+            devices: Some(self.me.clone()),
+        });
+        inner.clients.insert(device, Arc::clone(&client));
+        drop(inner);
+        CLIENTS.relock().insert(client.id, Arc::clone(&client));
+        self.events.send(
+            "remote.devices.hostClient",
+            &json!({"devices": self.id, "client":client.id, "host":host}),
+        );
+        client.connect();
+    }
+
+    async fn start_links(&self) {
+        let _changes = self.paired_hosts_change.lock().await;
+        let hosts = self.hosts.relock().list();
+        let capabilities = commands::hello_capabilities();
+        for host in hosts {
+            self.link_host(host, &capabilities, false);
+        }
+    }
+
     /// Connect to a computer of the tailnet by its node; pins its key (`key_mismatch` for another one).
     async fn connect(
         &self,
@@ -899,6 +993,10 @@ impl Devices {
         if let Probe::Refused(code) = probe {
             return Err(Failure::new(&code, code.clone()));
         }
+        let _changes = self.paired_hosts_change.lock().await;
+        if self.inner().disposed {
+            return Err(Failure::unreachable("Device sharing was closed"));
+        }
         let name = self.name();
         let record = client::connect_first(
             &self.hosts,
@@ -911,12 +1009,14 @@ impl Devices {
         )
         .await?;
         self.inner().found.insert(node_id.to_owned(), address);
+        self.link_host(record.clone(), capabilities, true);
         self.mark_computers();
         self.tell();
         Ok(record)
     }
 
     async fn dispose(&self) {
+        let _changes = self.paired_hosts_change.lock().await;
         let clients: Vec<Arc<Client>> = {
             let mut inner = self.inner();
             inner.disposed = true;
@@ -932,6 +1032,7 @@ impl Devices {
             CLIENTS.relock().remove(&client.id);
             client.close();
         }
+        let _change = self.host_change.lock().await;
         self.stop_host().await;
         INSTANCES.relock().remove(&self.id);
         // Stopping here is the app quitting or updating, not the user turning sharing off: `remote.hostEnabled` is
@@ -1045,37 +1146,50 @@ pub fn arriving(devices: u64, link: u64) -> Option<(Map<String, Value>, u64)> {
     Some((current, clock::now_ms().saturating_sub(at)))
 }
 
-/// Main took the device's link (`open` answered with its hello): its record names it and says when it was seen.
-pub fn opened(devices: u64, link: u64, name: Option<&str>) {
-    let Some(devices) = instance(devices) else {
-        return;
+/// Main attached its request adapter. Publish the authenticated link only if its pairing still exists.
+pub fn opened(devices: u64, link: u64, name: &str, app_version: &str) -> Option<String> {
+    let devices = instance(devices)?;
+    let mut peers = devices.peers.relock();
+    let (device, host_name) = {
+        let mut inner = devices.inner();
+        let (_, peer) = inner.host.arriving.remove(&link)?;
+        let peer = peer?;
+        let device = text(&peer, "deviceId")?;
+        let current = peers.get(&device)?;
+        if ["staticPub", "nodeId", "pairedAt"]
+            .iter()
+            .any(|key| current.get(*key) != peer.get(*key))
+        {
+            return None;
+        }
+        // Revoking the device takes the same lock: the link is either still arriving or already in its live set.
+        inner.host.links.push(PeerLink {
+            id: link,
+            device: device.clone(),
+            version: app_version.into(),
+        });
+        (device, inner.name.clone())
     };
-    let Some((_, Some(peer))) = devices.inner().host.arriving.remove(&link) else {
-        return;
-    };
-    let Some(device) = text(&peer, "deviceId") else {
-        return;
-    };
-    let mut patch = Vec::new();
-    if let Some(name) = name {
-        patch.push(("name".into(), Some(Value::from(name))));
-    }
-    patch.push(("lastSeenAt".into(), Some(Value::from(clock::now_ms()))));
-    let _ = devices.peers.relock().update(&device, patch);
-    devices.inner().host.links.insert(link, device.clone());
+    let patch = vec![
+        ("name".into(), Some(Value::from(name))),
+        ("lastSeenAt".into(), Some(Value::from(clock::now_ms()))),
+    ];
+    let _ = peers.update(&device, patch);
+    drop(peers);
     let weak = Arc::downgrade(&devices);
     super::on_link_end(link, move |_| {
         if let Some(devices) = weak.upgrade() {
             devices.link_closed(link);
         }
     });
-    devices.tell();
     devices.keep_awake();
+    devices.tell();
     // The computer that just connected may be one this device uses as a host: it is up, so dial it now.
     let client = devices.inner().clients.get(&device).cloned();
     if let Some(client) = client {
         client.wake("peer");
     }
+    Some(host_name)
 }
 
 /// A connection ended before main took it.
@@ -1087,15 +1201,20 @@ pub fn dropped(devices: u64, link: u64) {
 
 impl Devices {
     fn link_closed(&self, link: u64) {
-        let Some(device) = self.inner().host.links.remove(&link) else {
-            return;
+        let device = {
+            let mut inner = self.inner();
+            let links = &mut inner.host.links;
+            let Some(at) = links.iter().position(|peer| peer.id == link) else {
+                return;
+            };
+            links.remove(at).device
         };
         let _ = self.peers.relock().update(
             &device,
             vec![("lastSeenAt".into(), Some(Value::from(clock::now_ms())))],
         );
-        self.tell();
         self.keep_awake();
+        self.tell();
     }
 }
 
@@ -1157,6 +1276,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         traffic_ms: params.traffic_ms,
         prefs_file: params.prefs_file,
         host_name: params.host_name,
+        paired_hosts_change: tokio::sync::Mutex::const_new(()),
         source: params.tailnet.map_or(Source::Main, Source::Core),
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
@@ -1172,7 +1292,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             forgotten: Vec::new(),
             loopback: params.loopback,
             keep_awake_enabled: params.keep_awake_enabled,
-            running_tabs: false,
+            running_peers: HashSet::new(),
             host_enabled: false,
             migrated_at: None,
             disposed: false,
@@ -1188,6 +1308,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             scan_timer: None,
         }),
         binding: Pass::default(),
+        host_change: tokio::sync::Mutex::const_new(()),
         migrating: Pass::default(),
         scanning: Pass::default(),
         me: me.clone(),
@@ -1212,10 +1333,24 @@ struct DevicesParams {
     devices: u64,
 }
 
-/// Launch: forget stale code-paired devices, read Tailscale now and every `TAILNET_POLL_MS`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartParams {
+    devices: u64,
+    /// An instance opened again before main started its Tailscale poll. Restore the roles without starting the poll.
+    #[serde(default)]
+    restore_only: bool,
+}
+
+/// Launch: restore sharing, forget stale code-paired devices, read Tailscale now and every `TAILNET_POLL_MS`.
 async fn start(call: Call) -> Result<Reply, Fault> {
-    let params: DevicesParams = call.params()?;
+    let params: StartParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
+    devices.start_links().await;
+    if params.restore_only {
+        devices.restore_host().await;
+        return Reply::json(&Value::Null);
+    }
     devices.forget_stale_legacy_peers();
     let weak = Arc::downgrade(&devices);
     let timer = tokio::spawn(async move {
@@ -1232,6 +1367,7 @@ async fn start(call: Call) -> Result<Reply, Fault> {
     }
     let polling = Arc::clone(&devices);
     tokio::spawn(async move { polling.poll().await });
+    devices.restore_host().await;
     devices.tell();
     Reply::json(&Value::Null)
 }
@@ -1249,18 +1385,12 @@ struct SetHostParams {
     enabled: bool,
 }
 
-/// Sharing on or off (`remote:set-host-enabled`, after main made or dropped its host): pref `remote.hostEnabled` is
-/// stored first (a write that fails changes nothing), then the host listens or stops.
+/// Instance-addressed form of `remote:set-host-enabled`.
 async fn set_host(call: Call) -> Result<Reply, Fault> {
     let params: SetHostParams = call.params()?;
-    let devices = instance_or_fault(params.devices)?;
-    devices.set_pref(HOST_ENABLED_KEY, Value::Bool(params.enabled))?;
-    devices.inner().host_enabled = params.enabled;
-    if params.enabled {
-        devices.start_host().await;
-    } else {
-        devices.stop_host().await;
-    }
+    instance_or_fault(params.devices)?
+        .set_host_enabled(params.enabled)
+        .await?;
     Reply::json(&Value::Null)
 }
 
@@ -1301,7 +1431,7 @@ async fn connect(call: Call) -> Result<Reply, Fault> {
         .capabilities
         .unwrap_or_else(commands::hello_capabilities);
     match devices.connect(&params.node_id, &capabilities).await {
-        Ok(host) => Reply::json(&json!({"host": host})),
+        Ok(host) => Reply::json(&json!({"host": devices.settings_host(&host)})),
         Err(failure) => {
             let fault = commands::connect_fault(failure);
             Reply::json(&json!({"failed": {"code": fault.code, "message": fault.message}}))
@@ -1320,31 +1450,47 @@ impl Devices {
     /// Forget a device and drop its connections; it may come back while its login is allowed. True when it was known.
     pub fn revoke(&self, device: &str) -> Result<bool, Fault> {
         let removed = self.peers.relock().remove(device).map_err(Fault::io)?;
-        let links: Vec<u64> = self
-            .inner()
-            .host
-            .links
-            .iter()
-            .filter(|(_, linked)| *linked == device)
-            .map(|(link, _)| *link)
-            .collect();
+        let links: Vec<u64> = {
+            let mut inner = self.inner();
+            let host = &mut inner.host;
+            host.arriving.retain(|_, (_, peer)| {
+                peer.as_ref()
+                    .and_then(|record| record.get("deviceId"))
+                    .and_then(Value::as_str)
+                    != Some(device)
+            });
+            host.links
+                .iter()
+                .filter(|peer| peer.device == device)
+                .map(|peer| peer.id)
+                .collect()
+        };
         for link in links {
             if let Some(handle) = super::state().links.get(&link) {
                 handle.command(super::link::Command::Destroy(super::link::Reason::Local));
             }
         }
+        self.events.send(
+            "remote.devices.peerRevoked",
+            &json!({"devices": self.id, "device": device}),
+        );
         self.tell();
         Ok(removed)
     }
 
-    /// A device's daily model-use limits (`quota::set_peer_limits` on this instance's records); its id. Main's state
-    /// reads them from the quota, so nothing is told here.
-    pub fn set_peer_limits(&self, payload: &Value) -> Result<String, Fault> {
-        super::quota::set_peer_limits(&self.peers, payload)
+    /// Commit the limits and ask the hosted sessions to recheck their bot homes.
+    pub fn set_peer_limits(&self, payload: &Value) -> Result<(), Fault> {
+        let device = super::quota::set_peer_limits(&self.peers, payload)?;
+        self.events.send(
+            "remote.devices.peerLimitsSet",
+            &json!({"devices": self.id, "device": device}),
+        );
+        self.tell();
+        Ok(())
     }
 }
 
-/// `remote.devices.revoke`: [`Devices::revoke`] (main's `blockPeer`, after it blocked the device).
+/// Forget a device on the specific instance (also used by the loopback transport fixture).
 async fn revoke(call: Call) -> Result<Reply, Fault> {
     let params: DeviceParams = call.params()?;
     Reply::json(&instance_or_fault(params.devices)?.revoke(&params.device_id)?)
@@ -1358,20 +1504,13 @@ async fn block(call: Call) -> Result<Reply, Fault> {
     Reply::json(&Value::Null)
 }
 
-/// A known host removed here: its link ends and its record goes.
-async fn remove_host(call: Call) -> Result<Reply, Fault> {
-    let params: DeviceParams = call.params()?;
-    instance_or_fault(params.devices)?.remove_host(&params.device_id)?;
-    Reply::json(&Value::Null)
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConfigureParams {
     devices: u64,
     loopback: Option<bool>,
     keep_awake_enabled: Option<bool>,
-    running: Option<bool>,
+    running_peers: Option<HashSet<String>>,
 }
 
 fn configure(push: PushCall) {
@@ -1389,11 +1528,12 @@ fn configure(push: PushCall) {
         if let Some(enabled) = params.keep_awake_enabled {
             inner.keep_awake_enabled = enabled;
         }
-        if let Some(running) = params.running {
-            inner.running_tabs = running;
+        if let Some(peers) = params.running_peers {
+            inner.running_peers = peers;
         }
     }
     devices.keep_awake();
+    devices.tell();
 }
 
 fn wake_push(push: PushCall) {
@@ -1422,7 +1562,6 @@ async fn dispose(call: Call) -> Result<Reply, Fault> {
 struct ClientOpenParams {
     /// A devices instance's client finds its host on the tailnet and is woken with it; without, it dials the
     /// record's stored addresses (the transport tests).
-    devices: Option<u64>,
     identity: String,
     /// Where `remote-hosts.json` is (a devices instance's own when absent).
     user_data: Option<PathBuf>,
@@ -1437,16 +1576,10 @@ struct ClientOpenParams {
 async fn client_open(call: Call) -> Result<Reply, Fault> {
     let params: ClientOpenParams = call.params()?;
     let identity = super::identity(&params.identity)?;
-    let devices = params.devices.map(instance_or_fault).transpose()?;
-    let store = match (&params.user_data, &devices) {
-        (Some(user_data), _) => Some(store::open(user_data, Kind::Hosts)),
-        (None, Some(devices)) => Some(Arc::clone(&devices.hosts)),
-        (None, None) => None,
-    };
-    let addresses: Box<dyn Addresses> = match &devices {
-        Some(devices) => Box::new(AtNode(Arc::downgrade(devices))),
-        None => Box::new(Stored),
-    };
+    let store = params
+        .user_data
+        .as_ref()
+        .map(|dir| store::open(dir, Kind::Hosts));
     let client = Client::new(ClientOptions {
         events: call.events.clone(),
         identity,
@@ -1456,20 +1589,10 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
         capabilities: params.capabilities,
         liveness: params.liveness.unwrap_or_default(),
         store,
-        addresses,
-        devices: devices.as_ref().map(Arc::downgrade),
+        addresses: Box::new(Stored),
+        devices: None,
     });
     CLIENTS.relock().insert(client.id, Arc::clone(&client));
-    if let Some(devices) = devices {
-        let old = devices
-            .inner()
-            .clients
-            .insert(client.device_id.clone(), Arc::clone(&client));
-        if let Some(old) = old {
-            CLIENTS.relock().remove(&old.id);
-            old.close();
-        }
-    }
     Reply::json(&json!({"client": client.id}))
 }
 
@@ -1492,16 +1615,6 @@ fn on_client(push: &PushCall, act: impl FnOnce(&Arc<Client>, &ClientPush)) {
 fn client_close(push: PushCall) {
     on_client(&push, |client, _| {
         CLIENTS.relock().remove(&client.id);
-        for devices in INSTANCES.relock().values() {
-            let mut inner = devices.inner();
-            if inner
-                .clients
-                .get(&client.device_id)
-                .is_some_and(|held| held.id == client.id)
-            {
-                inner.clients.remove(&client.device_id);
-            }
-        }
         client.close();
     });
 }
@@ -1553,9 +1666,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("remote.devices.connect", |call| Box::pin(connect(call)));
     registry.add("remote.devices.revoke", |call| Box::pin(revoke(call)));
     registry.add("remote.devices.block", |call| Box::pin(block(call)));
-    registry.add("remote.devices.removeHost", |call| {
-        Box::pin(remove_host(call))
-    });
+
     naming::register(registry);
     section_order::register(registry);
     registry.add("remote.devices.dispose", |call| Box::pin(dispose(call)));
@@ -1650,6 +1761,34 @@ mod tests {
         let (third, enabled) = launch(dir.path(), &prefs, &events).await;
         assert!(!enabled, "turned off by the user stays off");
         result(dispose(call(json!({"devices": third}), &events)).await);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_pending_link_cannot_attach_to_a_later_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
+        let (events, _keep, _frames) = Events::capture();
+        let (id, _) = launch(dir.path(), &prefs, &events).await;
+        let devices = instance(id).unwrap();
+        let peer = json!({"deviceId": "laptop", "name": "Laptop", "staticPub": "key", "nodeId": "node", "pairedAt": 1});
+        let peer = peer.as_object().unwrap().clone();
+        devices.peers.relock().put(peer.clone()).unwrap();
+        let link = super::super::next_id();
+        devices
+            .inner()
+            .host
+            .arriving
+            .insert(link, (0, Some(peer.clone())));
+        assert!(arriving(id, link).is_some());
+        assert!(devices.revoke("laptop").unwrap());
+        devices.peers.relock().put(peer).unwrap();
+        assert!(opened(id, link, "Old link", "1.0").is_none());
+        assert!(devices.inner().host.links.is_empty());
+        assert_eq!(
+            devices.peers.relock().get("laptop").unwrap()["name"],
+            "Laptop"
+        );
+        devices.dispose().await;
     }
 
     #[tokio::test]
