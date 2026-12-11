@@ -315,6 +315,8 @@ describe("SidecarManager", () => {
 		const bin = await writeFakeOmp(
 			cwd,
 			`
+			import { writeFileSync } from "node:fs";
+			writeFileSync(${JSON.stringify(path.join(cwd, "argv.json"))}, JSON.stringify(process.argv.slice(2)));
 			import { createInterface } from "node:readline";
 			console.log(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }));
 			let cycles = 0;
@@ -366,6 +368,18 @@ describe("SidecarManager", () => {
 			};
 			await expect(invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ tabId: "ignored", command }])).resolves.toEqual(read);
 			await expect(invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command }])).resolves.toEqual(read);
+			for (const command of [
+				{ type: "get_subagents" },
+				{ type: "set_todos", phases: [] },
+				{ type: "export_html" },
+			]) {
+				await expect(
+					invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command }]),
+				).resolves.toMatchObject({
+					success: true,
+					command: command.type,
+				});
+			}
 			const set = { type: "set_auto_retry", enabled: false };
 			await expect(
 				invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command: set }]),
@@ -404,9 +418,89 @@ describe("SidecarManager", () => {
 				data: { text: "false/1" },
 			});
 			await expect(invoke(IPC_COMMANDS.SIDECAR_STATUS_GET, 51, [])).resolves.toMatchObject({ cwd, status: "ready" });
+			const previousSpawn = sidecar.stockSpawn;
+			const restart = vi.spyOn(core(), "call");
+			try {
+				const file = path.join(cwd, "saved.jsonl");
+				await fs.writeFile(file, "");
+				await invoke(IPC_COMMANDS.SIDECAR_RESTART, 51, [{ tabId: tab, sessionPath: file }]);
+				await vi.waitFor(
+					() => {
+						expect(sidecar.status).toBe("ready");
+						expect(sidecar.stockSpawn).toBeDefined();
+						expect(sidecar.stockSpawn).not.toBe(previousSpawn);
+					},
+					{ timeout: 10_000 },
+				);
+				const args = JSON.parse(await fs.readFile(path.join(cwd, "argv.json"), "utf8"));
+				expect(isolatedOmpArgs(args)).toEqual(["--mode", "rpc-ui", "--session", file]);
+				expect(restart.mock.calls.some(([method]) => method === "sidecar.restart")).toBe(false);
+			} finally {
+				restart.mockRestore();
+			}
 		} finally {
 			pool.releaseTab(tab);
 			await pool.whenTabExited(tab);
+			await fs.rm(cwd, RM_TEMP);
+		}
+	});
+
+	it("sleeps a hidden stock lane through the pool and reopens its saved file when shown", async () => {
+		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-pool-sleep-")));
+		const file = path.join(cwd, "hidden.jsonl");
+		await fs.writeFile(file, "");
+		const bin = await writeFakeOmp(
+			cwd,
+			`
+			import { createInterface } from "node:readline";
+			const i = process.argv.indexOf("--session");
+			const file = i < 0 ? undefined : process.argv[i + 1];
+			console.log(JSON.stringify({type:"ready", protocolVersion:1, supportedProtocolVersions:[1]}));
+			createInterface({input:process.stdin}).on("line", line => {
+				const {id,type} = JSON.parse(line);
+				const data = type === "get_state" ? { sessionFile:file, sessionId:file ? "hidden" : "shown", isSettled:true } : {};
+				console.log(JSON.stringify({type:"response", id, command:type, success:true, data}));
+			});
+		`,
+		);
+		const create = () => createSidecar({ cwd, omp: ompAt(bin) });
+		const shown = create();
+		const hidden = create();
+		const pool = new SidecarPool((_cwd, _kind, _fresh, _device, id) => (id === "shown" ? shown : hidden));
+		const win = {
+			webContents: { id: 52, send: vi.fn() },
+			isDestroyed: () => false,
+			once: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		try {
+			const ready = Promise.all([waitForReady(shown), waitForReady(hidden)]);
+			expect(pool.acquire(cwd, win, "shown")).toBe(shown);
+			expect(pool.acquire(cwd, win, "hidden", file)).toBe(hidden);
+			await ready;
+			expect(await pool.releaseIdle("shown")).toBe(false);
+			const sleep = vi.spyOn(hidden, "sleep");
+			expect(await pool.releaseIdle("hidden")).toBe(true);
+			expect(sleep).not.toHaveBeenCalled();
+			expect(hidden.status).toBe("asleep");
+			expect(hidden.rpcClient).toBeNull();
+			const woke = waitForReady(hidden);
+			await core().call("ipc.start", { policy: IPC_POLICY });
+			await core().call("ipc.call", {
+				channel: IPC_COMMANDS.SET_ACTIVE_TAB,
+				dir: "invoke",
+				caller: { key: "w52", window: 52, connId: null, deviceId: null },
+				args: [{ tabId: "hidden" }],
+			});
+			await woke;
+			await expect(hidden.rpcClient?.command({ type: "get_state" })).resolves.toMatchObject({
+				success: true,
+				data: { sessionFile: file },
+			});
+		} finally {
+			pool.releaseTab("hidden");
+			pool.releaseTab("shown");
+			await Promise.all([pool.whenTabExited("hidden"), pool.whenTabExited("shown")]);
 			await fs.rm(cwd, RM_TEMP);
 		}
 	});

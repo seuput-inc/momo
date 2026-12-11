@@ -193,8 +193,7 @@ impl Ctx {
         }
         let session_file =
             self.with(|pool| pool.entry(tab).and_then(|entry| entry.session_file.clone()));
-        self.ask("start", json!({"tab": tab, "sessionFile": session_file}))
-            .await?;
+        self.start_or_restart(tab, "start", session_file).await?;
         Ok(())
     }
 
@@ -412,6 +411,32 @@ impl Ctx {
                     self.when_closed(args.win, Closer::Entry(seq));
                     seq
                 });
+                if args.device.is_none()
+                    && let Some(path) = &args.session_path
+                {
+                    crate::agent::ipc::keep_saved_session(path.clone());
+                }
+                // The factory receives the binding that this layout will actually reopen.
+                let mut binding = Map::new();
+                for (key, value) in [
+                    ("accountId", effective_account_id.as_ref()),
+                    ("model", effective_model_id.as_ref()),
+                    ("subProvider", effective_sub_provider.as_ref()),
+                    ("role", effective_role.as_ref()),
+                ] {
+                    if let Some(value) = value {
+                        binding.insert(key.into(), json!(value));
+                    }
+                }
+                if let Some((text, source)) = &saved_title {
+                    binding.insert("sessionTitle".into(), json!({"text":text,"source":source}));
+                }
+                let restored_account = (!binding.is_empty()).then(|| {
+                    if let Some(route) = args.worker_route {
+                        binding.insert("workerRoute".into(), route);
+                    }
+                    binding
+                });
                 let Ok(spawned) = self
                     .ask(
                         "spawn",
@@ -424,15 +449,8 @@ impl Ctx {
                             "wslTabTag": restored.and_then(|r| r.get("wslTabTag")),
                             "placeholder": args.placeholder, "deferStart": args.defer_start,
                             "backend": effective_backend,
-                            "accountId": effective_account_id,
-                            "modelId": effective_model_id,
-                            "model": effective_model_id,
-                            "subProvider": effective_sub_provider,
                             "resumeHandle": effective_resume_handle,
-                            "role": effective_role,
-                            "workerRoute": args.worker_route,
-                            "sessionTitle": saved_title.as_ref().map(|(text, _)| text),
-                            "sessionTitleSource": saved_title.as_ref().map(|(_, source)| source),
+                            "restoredAccount": restored_account,
                         }),
                     )
                     .await
