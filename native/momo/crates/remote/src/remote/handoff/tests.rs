@@ -74,7 +74,7 @@ fn header_of(journal: &[u8]) -> Value {
 const PICTURE: &[u8] = b"a picture";
 
 fn picture_hash() -> String {
-    crate::hex(&Sha256::digest(PICTURE))
+    crate::sha256_hex(PICTURE)
 }
 
 /// Every part of one session: the journal in two parts, one artifact, one picture.

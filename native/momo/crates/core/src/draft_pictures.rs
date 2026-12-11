@@ -23,7 +23,6 @@ use base64::alphabet::STANDARD as BASE64_STANDARD;
 use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::disk::tree::{fault as io_fault, remove as remove_tree, write_atomic_if};
@@ -117,7 +116,7 @@ fn owner_dir(root: &Path, owner: Option<&str>) -> PathBuf {
     let folder = match owner {
         None => "desktop".to_owned(),
         Some(device_id) => {
-            let digest = crate::hex(&Sha256::digest(device_id.as_bytes()));
+            let digest = crate::sha256_hex(device_id.as_bytes());
             format!("device-{}", &digest[..32])
         }
     };

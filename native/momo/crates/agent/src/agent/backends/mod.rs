@@ -1,5 +1,10 @@
 //! Concrete backend adapters for Momo's agent-neutral Rust runtime (Stage 2A + 2C).
 
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::sync::mpsc;
+
+use super::types::{AgentError, AgentEvent};
+
 pub mod acp_shared;
 pub mod antigravity;
 pub mod claude_cli;
@@ -43,3 +48,30 @@ pub use direct_api::{
     ToolSchema, build_http_request, default_api_key_env, default_model, drive_sse_byte_chunks,
     drive_sse_round, resolve_endpoint_url,
 };
+
+/// Forwards the events from each JSON line, reporting malformed input and continuing with the next line.
+async fn pump_cli_lines(
+    mut reader: impl AsyncBufRead + Unpin,
+    tx: &mpsc::Sender<AgentEvent>,
+    mut parse: impl FnMut(&str) -> Result<Vec<AgentEvent>, AgentError>,
+) -> Result<(), AgentError> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 {
+            return Ok(());
+        }
+        match parse(&line) {
+            Ok(events) => {
+                for event in events {
+                    if tx.send(event).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = tx.send(AgentEvent::failed(&error)).await;
+            }
+        }
+    }
+}

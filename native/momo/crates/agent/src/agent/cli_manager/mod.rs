@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use self::io::{CliIo, SystemIo};
 use self::layout::{Layout, dir_writable, make_executable};
 use self::recipes::{Payload, Platform, Release};
+use self::versions::is_newer;
 use crate::agent::backends::detect::{DiscoveryEnv, cli_descriptor, detect_cli_in};
 use crate::agent::types::{BackendId, ProviderCliKind};
 
@@ -231,10 +232,6 @@ pub struct CliManager {
 
 fn binary_of(kind: ProviderCliKind) -> &'static str {
     cli_descriptor(BackendId::ProviderCli(kind)).map_or("", |d| d.binary_name)
-}
-
-fn newer(latest: &str, installed: Option<&str>) -> bool {
-    self::versions::is_newer(latest, installed)
 }
 
 impl CliManager {
@@ -489,7 +486,7 @@ impl CliManager {
                 } else if s
                     .latest
                     .as_deref()
-                    .is_some_and(|l| newer(l, s.version.as_deref()))
+                    .is_some_and(|l| is_newer(l, s.version.as_deref()))
                 {
                     Phase::UpdateAvailable
                 } else if s.latest.is_some() {
@@ -883,12 +880,12 @@ impl CliManager {
             s.latest = Some(latest.clone());
             s.checked_at = Some(now);
         });
-        if !newer(&latest, status.version.as_deref()) {
+        if !is_newer(&latest, status.version.as_deref()) {
             // The person's copy caught up with (or passed) Momo's: theirs runs again.
             if status.source == Some(Source::Managed)
                 && let Some(system) = self.system_copy(kind)
                 && let Some(version) = self.io.probe_version(&system).await
-                && !newer(&latest, Some(&version))
+                && !is_newer(&latest, Some(&version))
             {
                 self.save(kind, |t| t.prefer_managed = false);
                 self.publish_overlay();
@@ -950,7 +947,9 @@ impl CliManager {
             }
             let latest = self.status(kind).and_then(|s| s.latest);
             let now = self.io.probe_version(&system).await;
-            let caught_up = latest.as_deref().is_some_and(|l| !newer(l, now.as_deref()));
+            let caught_up = latest
+                .as_deref()
+                .is_some_and(|l| !is_newer(l, now.as_deref()));
             let turned_off = origin == Origin::Auto && !self.auto_update();
             let ran = if caught_up || turned_off {
                 None
@@ -976,7 +975,7 @@ impl CliManager {
             if ran.is_ok()
                 && latest
                     .as_deref()
-                    .is_some_and(|l| !newer(l, version.as_deref()))
+                    .is_some_and(|l| !is_newer(l, version.as_deref()))
             {
                 self.refresh(kind).await;
                 self.set_phase(kind, Phase::UpToDate, None);

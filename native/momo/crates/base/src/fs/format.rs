@@ -1,10 +1,10 @@
-//! `fs.formatInspect`, `fs.formatTrust`, `fs.formatRun` (#77 unit 11, F05): the Files editor formats its text with
+//! `fs:format` and `fs.workspaceFormat` (#77 unit 11, F05): the Files editor formats its text with
 //! the formatter the workspace's `.momo/formatters.json` names for the file's extension.
 //!
 //! A repository's command is the repository's code, so it never runs before the person allowed it: the allowance is
 //! the config file's SHA-256 recorded for the workspace's real path in `<userData>/formatter-trust.json` (main hands
 //! its path), and any change of the file (another command, another argument) needs a new one. Every check is here,
-//! where the command runs; main only resolves the tab's folder and the file in it.
+//! where the command runs; the core pool supplies the calling tab's folder.
 //!
 //! A run formats text, never a file: the editor's buffer goes in on stdin and the formatted text comes back for the
 //! editor to show (and undo). It runs without a shell, in the workspace, for at most `TIMEOUT_MS`, its stdout capped
@@ -18,11 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 
 use super::disk;
 use crate::run::{Exec, Opts, Runner};
-use crate::server::{Call, Fault, Reply, Scope};
+use crate::server::{Fault, Scope};
 
 /// The repository's declaration, relative to the workspace.
 pub const CONFIG: &str = ".momo/formatters.json";
@@ -137,7 +137,7 @@ fn parse(bytes: &[u8]) -> Result<Config, Fault> {
         }
     }
     Ok(Config {
-        digest: crate::hex(&Sha256::digest(bytes)),
+        digest: crate::sha256_hex(bytes),
         entries: parsed.formatters,
     })
 }
@@ -259,10 +259,6 @@ struct Inspected {
 }
 
 /// Which formatter the workspace names for the file, and whether the person allowed it.
-pub(super) fn inspect(call: Call) -> Result<Reply, Fault> {
-    Reply::json(&inspected(call.params()?)?)
-}
-
 fn inspected(params: InspectParams) -> Result<Inspected, Fault> {
     let (real, key) = real_root(&params.root)?;
     let file = params.resolved.ok_or_else(escapes)?;
@@ -300,11 +296,6 @@ struct TrustParams {
 }
 
 /// The person allowed the workspace's formatters as `digest` says they read; a config changed since is refused.
-pub(super) fn trust(call: Call) -> Result<Reply, Fault> {
-    allow(call.params()?)?;
-    Reply::json(&serde_json::json!({ "trusted": true }))
-}
-
 fn allow(params: TrustParams) -> Result<(), Fault> {
     let (real, key) = real_root(&params.root)?;
     let config = load(&real)?.ok_or_else(not_configured)?;
@@ -457,15 +448,6 @@ fn tail(text: &str) -> String {
     format!("…{}", text.chars().skip(skip).collect::<String>())
 }
 
-/// Formats the call's `bin` (the editor's text) and answers the formatted text as `bin`.
-pub(super) async fn run(call: Call) -> Result<Reply, Fault> {
-    let mut params: RunParams = call.params()?;
-    params.env = crate::run::over_spawn_env(&params.env).await;
-    let input = call.bin.unwrap_or_default();
-    let (formatted, text) = format_text(params, input, call.scope, TIMEOUT_MS).await?;
-    Ok(Reply::json(&formatted)?.with_bin(text))
-}
-
 async fn format_text(
     params: RunParams,
     input: Vec<u8>,
@@ -590,6 +572,110 @@ fn prepare(
     }
     let relative = confined(&real, &resolved)?;
     Ok((real, entry, relative))
+}
+
+/// One Files editor request after the caller's machine and workspace have been selected.
+pub async fn workspace_format(
+    root: Option<String>,
+    request: Value,
+    store: PathBuf,
+    env: impl Future<Output = Result<BTreeMap<String, String>, Fault>>,
+) -> Value {
+    let answer = workspace_format_result(root, request, store, env).await;
+    answer.unwrap_or_else(|fault| {
+        let code = match fault.code.as_ref() {
+            "invalid_params" => "invalid",
+            "no_workspace" => "no_workspace",
+            "format_output_too_large" => "too_large",
+            name => name.strip_prefix("format_").unwrap_or("failed"),
+        };
+        serde_json::json!({"ok":false, "code":code, "error":fault.message})
+    })
+}
+
+async fn workspace_format_result(
+    root: Option<String>,
+    mut request: Value,
+    store: PathBuf,
+    env: impl Future<Output = Result<BTreeMap<String, String>, Fault>>,
+) -> Result<Value, Fault> {
+    use serde_json::json;
+    let invalid = || Fault::invalid_params("Invalid format request");
+    let action = request["action"].as_str().ok_or_else(invalid)?;
+    let file = request["path"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 4096)
+        .ok_or_else(invalid)?;
+    let digest = request["digest"].as_str().unwrap_or("");
+    if !matches!(action, "inspect" | "trust" | "format")
+        || (action != "inspect"
+            && (digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
+        || (action == "format"
+            && !request["content"]
+                .as_str()
+                .is_some_and(|s| s.len() <= super::workspace::WRITE_MAX))
+    {
+        return Err(invalid());
+    }
+    let root = root
+        .filter(|s| !s.is_empty())
+        .ok_or_else(super::workspace::no_workspace)?;
+    let file = if super::path::is_absolute(cfg!(windows), file) {
+        file.to_owned()
+    } else {
+        file.replace('\\', "/")
+    };
+    let resolved = super::workspace::within(&root, &file).ok();
+    match action {
+        "inspect" => {
+            let result = crate::server::on_pool(
+                move || {
+                    inspected(InspectParams {
+                        root,
+                        resolved,
+                        store,
+                    })
+                },
+                "Formatter inspection panicked",
+            )
+            .await??;
+            let mut value = json!(result);
+            value["action"] = "inspect".into();
+            value["ok"] = true.into();
+            Ok(value)
+        }
+        "trust" => {
+            let params = TrustParams {
+                root,
+                store,
+                digest: digest.into(),
+            };
+            crate::server::on_pool(move || allow(params), "Recording formatter trust panicked")
+                .await??;
+            Ok(json!({"ok":true,"action":"trust"}))
+        }
+        _ => {
+            let params = RunParams {
+                root,
+                store,
+                resolved,
+                digest: digest.into(),
+                env: crate::run::over_spawn_env(&env.await?).await,
+                max_bytes: super::workspace::WRITE_MAX,
+            };
+            let Value::String(content) = request["content"].take() else {
+                return Err(invalid());
+            };
+            let (formatted, bytes) =
+                format_text(params, content.into_bytes(), Scope::detached(), TIMEOUT_MS).await?;
+            Ok(
+                json!({"ok":true,"action":"format","changed":formatted.changed,"formatter":formatted.formatter,"content":String::from_utf8(bytes).map_err(Fault::internal)?}),
+            )
+        }
+    }
 }
 
 #[cfg(test)]

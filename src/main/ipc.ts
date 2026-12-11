@@ -25,7 +25,7 @@ import {
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
-import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
+import { ACCOUNT_ROTATION_PREF, type AccountRotationMode, isAccountRotationMode } from "../shared/account-rotation";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
 	AGENT_CONTROL_PREF,
@@ -40,7 +40,6 @@ import {
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
-import { CLI_TOOL_ACTIONS, type CliToolAction, isCliToolKind } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -49,42 +48,26 @@ import {
 	DEFAULT_BROWSER_PREF,
 	isDefaultBrowserPref,
 } from "../shared/default-browser";
+import { TOOLS_AUTO_UPDATE_PREF } from "../shared/desktop-prefs";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
 	CustomProviderInput,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
-	IpcCloseTabPayload,
-	IpcExtensionUiRespondPayload,
 	IpcFsChanged,
-	IpcFsFormatResult,
-	IpcFsListPayload,
-	IpcFsListResult,
-	IpcFsMediaStreamPayload,
-	IpcFsMediaStreamResult,
-	IpcFsMutateResult,
 	IpcFsMutation,
-	IpcFsReadBinaryPayload,
 	IpcFsReadBinaryResult,
-	IpcFsReadImagePayload,
 	IpcFsReadImageResult,
-	IpcFsReadPayload,
-	IpcFsReadResult,
-	IpcFsSaveCopyPayload,
 	IpcFsSaveCopyResult,
-	IpcFsSearchResult,
-	IpcFsStatResult,
 	IpcFsUploadToHostPayload,
 	IpcFsUploadToHostResult,
-	IpcGetLaunchProfilePayload,
 	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
 	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
 	IpcPrefsSetPayload,
-	IpcPushTestResult,
 	IpcRemoveFromComputerResult,
 	IpcRpcCommandForTabPayload,
 	IpcRpcCommandPayload,
@@ -106,7 +89,6 @@ import type {
 	IpcSpawnTabPayload,
 	IpcStatsFetchPayload,
 	IpcUpdateLaunchProfilePayload,
-	IpcWorktreePromptAnswer,
 	NotificationClickPayload,
 	ResourcesAction,
 	ResourcesActionResult,
@@ -118,7 +100,6 @@ import type {
 	SpaceState,
 } from "../shared/ipc-types";
 import {
-	HOST_UPDATE_ACTIONS,
 	type HostUpdateAction,
 	IPC_COMMANDS,
 	IPC_EVENTS,
@@ -138,7 +119,7 @@ import {
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { MailAccountDraft } from "../shared/mail-accounts";
-import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
+import type { ModelSetupRequest } from "../shared/model-setup";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
@@ -197,7 +178,7 @@ import { worktreeProvenance } from "./disk/cleanup-runner";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
 import { getMainLanguage, mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
-import { ghRunner, resolveBin } from "./local/git/exec";
+import { ghRunner, ownEnv, resolveBin } from "./local/git/exec";
 import { WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktree-seed";
 import { HOST_ISSUED, hostIssued, hostOnlyCommandRefusal } from "./local/host-only";
 import { removedModeRefusal } from "./local/modes";
@@ -205,17 +186,22 @@ import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
-import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
+import {
+	type LocalMachine,
+	type MachineServices,
+	machineFor as pickMachine,
+	statsUnavailable,
+} from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
-import type { MediaStreams } from "./media-stream";
+import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
+import { ompAvailability, refuseWithoutOmp } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
-import { existingLocalPath, openLocalPath } from "./open-path";
-import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
+import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
@@ -224,7 +210,6 @@ import {
 	HOST_FS_READ_BINARY_TIMEOUT_MS,
 	HOST_RESOURCES_TIMEOUT_MS,
 	MachineResourcesSchema,
-	ModelOverrideInputSchema,
 	ProjectsCommandParams,
 } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
@@ -263,10 +248,9 @@ import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls"
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
-import { shellSpawnEnv } from "./spawn-env";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
-import { stockHelperRequest } from "./stock-helper";
+import { stockHelperHost, stockHelperRequest } from "./stock-helper";
 import {
 	applyTabAccountSelection,
 	applyTabBackend,
@@ -276,7 +260,6 @@ import {
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
-import { prepareTabClose, type TabClosePrep, type TabReleaseDeps } from "./tab-release";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import {
@@ -287,7 +270,6 @@ import {
 	registerTerminalIpc,
 } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
-import { transcriptionTargets } from "./transcription-target";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
@@ -295,26 +277,17 @@ import type { FileEditReports } from "./web/file-edit-reports";
 import { IPC_POLICY } from "./web/ipc-policy";
 import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegistry } from "./web/ipc-registry";
 import type { UploadStore } from "./web/uploads";
-import { WebClientWindow } from "./web/web-client-window";
 import type { WsRouter } from "./web/ws-router";
 import type { SpawnWindow, WindowManager } from "./window";
-import { failure as formatFailure, formatWorkspace } from "./workspace-format";
 import {
 	FS_BINARY_LOCAL_MAX_BYTES,
 	fsChangeGone,
-	listWorkspace,
 	mutateLinkFailure,
 	mutateWorkspace,
 	readWorkspaceBinary,
-	readWorkspaceFile,
-	readWorkspaceImage,
 	resolveWorkspaceFile,
-	resolveWorkspaceMedia,
-	statWorkspacePath,
 } from "./workspace-fs";
-import { searchWorkspace } from "./workspace-search";
-import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
-import { createWslProjectIpc } from "./wsl-project-ipc";
+import { prepareSearch } from "./workspace-search";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
 function agentCaller(win: ClientWindow): IpcCaller {
@@ -391,12 +364,6 @@ export interface IpcDeps {
 	/** Where to start when the caller has no cwd. Never the volume root: a
 	 * Finder-launched app's `process.cwd()` is "/", which no session belongs in. */
 	initialCwd: () => Promise<string>;
-	/** omp's `worktree.onStart` / `worktree.onExit` for this machine's tabs. */
-	worktreeLifecycle: WorktreeLifecycle;
-	/** The questions it asks in the windows. */
-	worktreePrompts: WorktreePrompts;
-	/** `momo-media://` URLs handed to players (registered as a protocol in index.ts). */
-	mediaStreams: MediaStreams;
 	/**
 	 * Where a file attached to a prompt of this computer's own tab lands when it has no path here (pasted, dragged out
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
@@ -469,8 +436,6 @@ export interface IpcDeps {
 	closeTabBanners?: (tabId: string) => void;
 	/** A paired page's window is in the foreground (`WebHost.pageVisible`). */
 	pageVisible?: (win: ClientWindow) => boolean;
-	/** One test push to a paired device's own subscription (`WebHost.testPush`); undefined while there is no web host. */
-	testPush?: (deviceId: string) => Promise<IpcPushTestResult> | undefined;
 }
 
 /**
@@ -503,7 +468,7 @@ function cwdFor(deps: IpcDeps, caller: IpcCaller, tabId?: string): string | null
 	const target = deps.sidecarPool.tabTarget(win, tabId);
 	if (tabId) return target && !target.device ? target.sidecar.cwd : null;
 	if (target && !target.device) return target.sidecar.cwd;
-	return deps.windowManager.recordFor(win)?.cwd ?? null;
+	return win.isDestroyed() ? null : deps.sidecarPool.windowCwd(win.webContents.id);
 }
 
 /** The quick terminal's files are its scratch notes, `<userData>/notes` (made at first use, this user's alone). */
@@ -523,20 +488,6 @@ function cwdOnDevice(deps: IpcDeps, caller: IpcCaller, device: string | undefine
 	return target?.device === device ? target.sidecar.cwd : null;
 }
 
-/** `existingLocalPath` (open-path.ts) for the calling window's tabs. */
-function existingLocalPathFor(
-	deps: IpcDeps,
-	caller: IpcCaller,
-	target: unknown,
-	tabId?: string,
-): Promise<{ ok: true; path: string } | IpcOpenPathResult> {
-	return existingLocalPath(target, tabId, {
-		deviceOf: tab => targetFor(deps, caller, tab)?.device,
-		workspaceOf: tab => cwdFor(deps, caller, tab),
-		nativeWindow: caller.browserWindow !== null && caller.connId === undefined,
-	});
-}
-
 /** A payload's paired-host deviceId; anything else means this machine. */
 function deviceOf(value: unknown): string | undefined {
 	return typeof value === "string" && value ? value : undefined;
@@ -551,8 +502,6 @@ interface PrefsSchema {
 	[key: string]: unknown;
 }
 
-/** The first-run credential check is only worth it while it beats omp's boot; past this it says "cannot tell". */
-const SIGNED_IN_TIMEOUT_MS = 10_000;
 /**
  * Longest a command waits for its tab's omp to finish starting before it is answered `sidecar_not_ready`. The omp is
  * not stopped then: a slow one keeps starting (sidecar.ts `START_SLOW_MS`) and the command can be sent again.
@@ -617,8 +566,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 const notificationBatcher = new NotificationBatcher({
 	show: showNotification,
 	language: () => getMainLanguage(),
-	setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
 });
 app.once("will-quit", () => notificationBatcher.dispose());
 
@@ -668,7 +615,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return port;
 	};
 
-	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
+	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool);
 	registerSshToolsIpc();
 
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
@@ -694,19 +641,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (hosted.device === undefined) hosted.invalidateAccount?.(accountId);
 		}
 	});
-	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
-	// (`crates/core/src/ipc/sidecar.rs`).
-	const wslProjectIpc = createWslProjectIpc(deps, process.platform === "win32" ? app.getPath("userData") : null);
-	bindCorePort("sidecar.wslProjectIpcPort", {
-		get: (call: CoreIpcPortCall) => {
-			const [cwd, ...extra] = call.args ?? [];
-			return wslProjectIpc.get(callerFromPort(call), cwd, ...extra);
-		},
-		set: (call: CoreIpcPortCall) => {
-			const [cwd, id, ...extra] = call.args ?? [];
-			return wslProjectIpc.set(callerFromPort(call), cwd, id, ...extra);
-		},
-	});
+	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
+	// main's pool and the project list from prefs, and keeps the choice itself.
 	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
 	// All 9 preview host/stream/profile channels route directly from tauri-shell to momo-core (`browsing.rs`).
 	const visualPages = registerPreviewHost(
@@ -911,18 +847,18 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	};
 
 	// A closed window's benchmark and model setup stop with it.
-	windowManager.subscribeWindowClosed(record => {
-		const caller = benchCaller(record.id);
+	windowManager.subscribeWindowClosed(wcId => {
+		const caller = benchCaller(wcId);
 		void deps.machine.abortBenchmark(caller);
-		const device = remoteBenchmarks.get(record.id);
-		remoteBenchmarks.delete(record.id);
+		const device = remoteBenchmarks.get(wcId);
+		remoteBenchmarks.delete(wcId);
 		if (device)
 			void pickMachine(device, deps.machine, remoteMachine)
 				.abortBenchmark(caller)
 				.catch(() => false);
 		void deps.machine.abortModelSetup(caller);
-		const setupDevice = remoteModelSetups.get(record.id);
-		remoteModelSetups.delete(record.id);
+		const setupDevice = remoteModelSetups.get(wcId);
+		remoteModelSetups.delete(wcId);
 		if (setupDevice)
 			void pickMachine(setupDevice, deps.machine, remoteMachine)
 				.abortModelSetup(caller)
@@ -1685,12 +1621,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						sidecarPool.noteSessionFile(issuerTabId, state?.sessionFile ?? null);
 						// switch_session re-roots the agent with no main-observable
 						// event; get_state (run by every hydrate) carries the live
-						// cwd. Adopt it so the tab chip tracks the session, and sync
-						// the window record (menu "New Window" reads cwd from it) —
-						// the same tail as a project switch, minus the respawn. The
-						// record keeps local paths: a host's cwd means nothing here.
+						// cwd. Update the tab chip and, for a local tab, the desktop
+						// folder that New Window opens.
 						if (state?.cwd && sidecarPool.adoptSessionCwd(issuerTabId, state.cwd) && !sidecar.device) {
-							windowManager.setRecordCwd(win, state.cwd);
+							sidecarPool.setWindowCwd(win, state.cwd);
 						}
 					}
 				}
@@ -2539,15 +2473,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		if (activity.type === "busy" || activity.type === "idle" || activity.type === "released") refreshCheckoutPeers();
 	});
 
-	// Main's step of closing a tab (`tabs.ipcPort.prepareClose` below), for the window's own close and an agent's.
-	const tabRelease: TabReleaseDeps = {
-		sidecarPool: deps.sidecarPool,
-		worktreeLifecycle: deps.worktreeLifecycle,
-	};
-	// An agent's close in flight in the core (`tabs.agentClose`): its "still wanted" test, asked after the exit-policy
-	// read by `prepareClose` under the `check` it was sent with.
-	const agentCloseChecks = new Map<number, () => boolean>();
-	let nextAgentCloseCheck = 0;
 	const fileEditReports = deps.fileEditReports;
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
@@ -2561,23 +2486,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				released: (owner: string) => ledger.released(owner),
 			};
 		})(),
-		// The core closes the tab as the window's own close does (`crates/core/src/ipc/tabs.rs`): it asks `prepareClose`
-		// and `closed` below, keeps a tab the page names dirty in the step that removes it, and tells the window.
+		// The unsaved-worker cleanup's predicate is also enforced in the core when removing the entry.
 		releaseTab: async (win, tabId, unlessDirty, expectedTurn, stillUnsaved) => {
-			const check = stillUnsaved ? ++nextAgentCloseCheck : undefined;
-			if (check !== undefined && stillUnsaved) agentCloseChecks.set(check, stillUnsaved);
-			try {
-				const closed = await core().call<boolean>("tabs.agentClose", {
-					win: win.webContents.id,
-					tab: tabId,
-					...(unlessDirty ? { unlessDirty } : {}),
-					...(expectedTurn !== undefined ? { expectedTurn } : {}),
-					...(check !== undefined ? { check } : {}),
-				});
-				return closed.result === true;
-			} finally {
-				if (check !== undefined) agentCloseChecks.delete(check);
-			}
+			if (stillUnsaved && !stillUnsaved()) return false;
+			const closed = await core().call<boolean>("tabs.agentClose", {
+				win: win.webContents.id,
+				tab: tabId,
+				unlessDirty,
+				expectedTurn,
+				requireUnsaved: !!stillUnsaved,
+			});
+			return closed.result === true;
 		},
 		isStopping: callerTabId => autopilot.isStopping(callerTabId),
 		beforeFirstPrompt: child => autopilot.beforeFirstPrompt(child),
@@ -2817,34 +2736,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `extension-ui:open`, `extension-ui:state`) route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/rpc.rs`).
 	bindCorePort("rpc.ipcPort", {
-		command: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcRpcCommandPayload;
-			const win = caller.win;
-			if (!win)
-				return modelNotStarted({
-					id: payload.command.id,
-					type: "response",
-					success: false,
-					error: "No window",
-					code: "no_window",
-				});
-			const issuerTabId = sidecarPool.activeTabForWindow(win);
-			return dispatchRpcCommand(
-				win,
-				sidecarPool.sidecarForWindow(win),
-				issuerTabId,
-				payload,
-				IPC_COMMANDS.RPC_COMMAND,
-			);
-		},
-		// RPC addressed at a specific tab. Split panes use this for every command;
-		// the shared dispatcher preserves the same ownership/cwd bookkeeping as the
-		// focused-tab path.
-		commandForTab: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
+		command: (call: CoreIpcPortCall) => {
+			const win = callerFromPort(call).win;
 			const payload = call.args?.[0] as IpcRpcCommandForTabPayload;
-			const win = caller.win;
 			if (!win)
 				return modelNotStarted({
 					id: payload?.command?.id,
@@ -2853,58 +2747,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					error: "No window",
 					code: "no_window",
 				});
-			const sidecar = sidecarPool.sidecarForTab(win, payload.tabId);
-			return dispatchRpcCommand(win, sidecar, payload.tabId, payload, IPC_COMMANDS.RPC_COMMAND_FOR_TAB);
-		},
-		// Extension UI respond — F-UI-ORIGIN: route to the sidecar that RAISED the
-		// request (tracked by request id), not the window's active tab; the user
-		// may have switched tabs while the dialog was open. Unknown ids (raised
-		// before tracking, or after a restart) fall back to the active sidecar.
-		// Resolves once the omp took the answer; a paired host's tab that did not
-		// rejects, and the renderer keeps the card open. Another window that shows
-		// the tab may have answered first: that rejects with `already_answered`.
-		extensionUiRespond: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = (call.args?.[0] ?? {}) as IpcExtensionUiRespondPayload;
-			const { response, tabId } = payload;
-			// An answer to an ask, nothing else: a paired page reaches this too, and any other frame would go to the
-			// tab's omp or lane as a command of this computer's own (as a device's `tab.sideChannel`, host-services.ts).
-			if (response?.type !== "extension_ui_response")
-				throw codedError("invalid_content", "Only an answer to the tab's request can be sent here.");
-			const win = caller.win ?? undefined;
-			if (typeof tabId === "string") {
-				if (!win || !sidecarPool.sidecarForTab(win, tabId)) return;
-				if (typeof response?.id === "string") await sidecarPool.routeSideChannel(response.id, response, tabId, win);
-				return;
-			}
-			if (
-				typeof response?.id === "string" &&
-				(await sidecarPool.routeSideChannel(response.id, response, undefined, win))
-			)
-				return;
-			await sidecarFor(deps, caller)?.sendSideChannel(response);
-		},
-		extensionUiOpen: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? sidecarPool.openRequests(win) : [];
-		},
-		extensionUiState: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? sidecarPool.extensionUiState(win) : [];
-		},
-		workQuestionSubmit: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const { response, tabId } = (call.args?.[0] ?? {}) as IpcExtensionUiRespondPayload;
-			const win = caller.win;
-			if (
-				(!caller.browserWindow && !caller.connId) ||
-				!win ||
-				typeof tabId !== "string" ||
-				!sidecarPool.sidecarForTab(win, tabId) ||
-				typeof response?.id !== "string" ||
-				!(await sidecarPool.routeSideChannel(response.id, response, tabId, win, undefined, true))
-			)
-				throw new Error("That work question is not open.");
+			if (call.args?.[1] === true)
+				return dispatchRpcCommand(
+					win,
+					sidecarPool.sidecarForTab(win, payload.tabId),
+					payload.tabId,
+					payload,
+					IPC_COMMANDS.RPC_COMMAND_FOR_TAB,
+				);
+			const active = sidecarPool.activeTabForWindow(win);
+			return dispatchRpcCommand(win, sidecarPool.sidecarForWindow(win), active, payload, IPC_COMMANDS.RPC_COMMAND);
 		},
 	});
 
@@ -2927,17 +2779,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// or tab this computer runs for a paired device (or, with `device`, on that host), and answer once they ended.
 		stop: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
-			const device = deviceOf(payload.device);
-			await stopSessionTurns(payload.sessionPath, device);
+			await deps.hostedTabs.stopSessionTurns(payload.sessionPath);
 		},
 		delete: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
 			const nativeTarget =
 				payload.backend !== undefined || payload.resumeHandle !== undefined
 					? { backend: payload.backend, resumeHandle: payload.resumeHandle }
@@ -2948,9 +2793,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).
 		rename: async (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcSessionsRenamePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
 			const device = deviceOf(payload.device);
 			// This computer's own session goes the way a device's rename of it does: a device's tab may hold it here.
 			if (!device) {
@@ -2968,14 +2810,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// Only an omp file moves; another backend's conversation id is refused as that (`native_session_unsupported`).
 		move: async (call: CoreIpcPortCall): Promise<string> => {
 			const payload = call.args?.[0] as IpcSessionsMovePayload;
-			if (!isDeletableSessionPath(payload.sessionPath)) {
-				throw codedError("invalid_session_path", "Invalid session path");
-			}
 			const device = deviceOf(payload.device);
-			// The host validates its own absolute paths; a Windows target need not be absolute on the viewing Mac.
-			if (typeof payload.cwd !== "string" || (!device && !path.isAbsolute(payload.cwd))) {
-				throw codedError("not_absolute_path", "Not an absolute path");
-			}
 			return moveSession(sidecarPool, payload.sessionPath, device, async () => {
 				if (!device) return sessionIndex.moveSession(payload.sessionPath, payload.cwd);
 				const moved = await remoteDevices.request<string>(device, "sessions.move", {
@@ -3069,8 +2904,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const device = call.args?.[0];
 			return typeof device === "string" ? remoteDevices.summaries(device) : deps.summaries.current();
 		},
-		remoteOpened: () => deps.hostedTabs.remoteOpened(),
-		held: () => [...deps.hostedTabs.windowHeldSessions()],
 		// Full-content search over session files (raw JSONL grep on the machine
 		// holding them, scoped to the same candidate set the list view would show).
 		search: async (call: CoreIpcPortCall): Promise<SessionContentMatch[]> => {
@@ -3097,13 +2930,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		// One stored session's transcript with no omp: this computer's journal, or the paired host's (`sessions.messages`).
 		messages: async (call: CoreIpcPortCall): Promise<AgentMessage[]> => {
-			const payload = call.args?.[0] as IpcSessionsMessagesPayload | undefined;
-			if (typeof payload?.sessionPath !== "string") throw new Error("A session path is required.");
-			const device = deviceOf(payload.device);
-			if (device)
-				return remoteDevices.request<AgentMessage[]>(device, "sessions.messages", {
-					sessionPath: payload.sessionPath,
-				});
+			const payload = call.args?.[0] as IpcSessionsMessagesPayload;
 			return sessionIndex.readMessages(
 				payload.sessionPath.startsWith("momo-live:")
 					? (await deps.hostedTabs.catalogLane(payload.sessionPath)).path
@@ -3161,20 +2988,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// (`crates/core/src/ipc/tabs.rs`).
 	// ========================================================================
 
-	// The calling window's open `worktree.onStart` / `worktree.onExit` questions route directly from tauri-shell to
-	// momo-core (`crates/base/src/git/project.rs`).
-	bindCorePort("git.worktreePromptsIpcPort", {
-		promptsGet: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? deps.worktreePrompts.forWindow(win.webContents.id) : [];
-		},
-		answer: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			const payload = call.args?.[0] as IpcWorktreePromptAnswer | undefined;
-			if (!win || typeof payload?.id !== "string") return false;
-			return deps.worktreePrompts.answer(win.webContents.id, payload.id, payload.accept === true);
-		},
-	});
+	// The calling window's open `worktree.onStart` / `worktree.onExit` questions (`worktree-lifecycle:prompts-get` and
+	// `worktree-lifecycle:answer`) are the core's own (`crates/core/src/worktree_prompts.rs`).
 
 	// `project-origin:get` routes directly from tauri-shell to momo-core (`crates/base/src/git/project.rs`).
 
@@ -3249,6 +3064,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	}
 
 	bindCorePort("tabs.ipcPort", {
+		recoverPool: () => {
+			// A synchronous hub read detects a stale generation and retries after reseeding.
+			void sidecarPool.size;
+			return sidecarPool.coreInstance();
+		},
 		// Spawn a background tab. Null when its sidecar cannot be created; the renderer decides
 		// whether to activate it (SET_ACTIVE_TAB) — spawn itself never switches.
 		// F-OWN: a sessionPath already attached to a tab returns
@@ -3263,39 +3083,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcSpawnTabPayload;
 			const win = caller.win;
 			if (!win) return null;
-			if (payload?.botHome) {
-				const { id, rotate } = payload.botHome;
-				if (typeof id !== "string" || typeof rotate !== "boolean") return null;
-				return openHome(win, id, rotate, deviceOf(payload.device), false, payload.sessionPath);
-			}
 			return spawnTabForWindow(
 				{
-					sidecarPool: deps.sidecarPool,
-					sessionIndex,
+					...agentSpawnDeps,
 					fallbackCwd: device => cwdOnDevice(deps, caller, device),
-					initialCwd: deps.initialCwd,
-					defaultWorkspace,
-					remote: spawnRemote,
-					hosted: deps.hostedTabs,
-					savedWorktrees: savedWorktreesForSpawn,
 					anyWindowViews: process.env.MOMO_TEST_VIEWER_WINDOWS === "1",
 				},
 				win,
-				// The person's own open from a window: never an agent's background tab.
-				payload?.background ? { ...payload, background: undefined } : payload,
+				payload,
 			);
-		},
-		// `tab:close` and an agent's close (`tabs.agentClose`) are the core pool's (`crates/core/src/ipc/tabs.rs`): a
-		// viewer window's close and every refusal end there, and so does the release. The owner's close asks here first
-		// for what only main holds (`prepareTabClose`: the `worktree.onExit` re-read, a paired host's close; an agent's
-		// close adds its page's guard and its "still wanted" test). False refuses the close.
-		prepareClose: (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
-			const win = callerFromPort(call).win;
-			const { tabId, expectedTurn, rejectIfBusy, unlessDirty, check } = (call.args?.[0] ??
-				{}) as Partial<IpcCloseTabPayload> & Pick<TabClosePrep, "unlessDirty"> & { check?: number };
-			if (!win || typeof tabId !== "string") return Promise.resolve(false);
-			const stillUnsaved = check === undefined ? undefined : (agentCloseChecks.get(check) ?? (() => false));
-			return prepareTabClose(tabRelease, win, tabId, { expectedTurn, rejectIfBusy, unlessDirty, stillUnsaved });
 		},
 		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
 		closed: (call: CoreIpcPortCall) => {
@@ -3344,43 +3140,26 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return typeof path === "string" && hostedSessions().some(session => session.sessionPath === path);
 		},
 		openBotChat: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).browserWindow;
-			const payload = call.args?.[0];
-			if (
-				win &&
-				payload &&
-				typeof payload === "object" &&
-				"home" in payload &&
-				(payload.home === "home" || payload.home === "new") &&
-				"botId" in payload &&
-				typeof payload.botId === "string"
-			)
-				return openHome(win, payload.botId, payload.home === "new", undefined, true);
-			if (
-				win &&
-				payload &&
-				typeof payload === "object" &&
-				"botId" in payload &&
-				typeof payload.botId === "string" &&
-				"sessionPath" in payload &&
-				typeof payload.sessionPath === "string" &&
-				isNativeSessionId(payload.sessionPath)
-			)
-				return openHome(win, payload.botId, false, undefined, true, payload.sessionPath);
-			return openBotChat(win, payload);
+			const chat = call.args![0] as
+				| { request: unknown }
+				| { id: string; rotate: boolean; device: string | null; dedicated: boolean; session: string | null };
+			const caller = callerFromPort(call);
+			if ("request" in chat) return openBotChat(caller.browserWindow, chat.request);
+			const win = chat.dedicated ? caller.browserWindow : caller.win;
+			return win
+				? openHome(win, chat.id, chat.rotate, chat.device ?? undefined, chat.dedicated, chat.session ?? undefined)
+				: null;
 		},
 	});
-
-	// `sessions:summaries`, `sessions:remote-opened`, `sessions:held`, `sessions:search`, and `sessions:messages`
-	// are bound on `sessions.ipcPort` above (`crates/agentctl/src/sessions/ipc.rs`).
 
 	// Stats, `omp bench`, and model-setup research route directly from tauri-shell to momo-core
 	// (`crates/core/src/stats/ipc.rs`).
 	bindCorePort("stats.ipcPort", {
 		fetchStats: (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcStatsFetchPayload;
-			return machineFor(callerFromPort(call), payload?.device).fetchStats(payload.path, payload.params);
+			return deps.machine.fetchStats(payload.path, payload.params);
 		},
+		statsDown: (call: CoreIpcPortCall) => statsUnavailable(call.args?.[0] === true, mainT),
 		runBenchmark: async (call: CoreIpcPortCall): Promise<IpcBenchmarkRunResult> => {
 			const caller = callerFromPort(call);
 			const [options, device] = (call.args ?? []) as [IpcBenchmarkRunOptions, unknown];
@@ -3393,7 +3172,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		abortBenchmark: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			return machineFor(caller, call.args?.[0]).abortBenchmark(benchCaller(caller.sender.id));
+			return deps.machine.abortBenchmark(benchCaller(caller.sender.id));
 		},
 		runModelSetup: async (call: CoreIpcPortCall): Promise<IpcModelSetupRunResult> => {
 			const caller = callerFromPort(call);
@@ -3407,21 +3186,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		getModelSetupStatus: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			return machineFor(caller, call.args?.[0]).modelSetupStatus(benchCaller(caller.sender.id));
+			return deps.machine.modelSetupStatus(benchCaller(caller.sender.id));
 		},
 		abortModelSetup: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			return machineFor(caller, call.args?.[0]).abortModelSetup(benchCaller(caller.sender.id));
-		},
-		// The research pick lives on the machine the research runs on, so every view of that machine reads the one value.
-		getModelSetupPick: (call: CoreIpcPortCall) =>
-			machineFor(callerFromPort(call), call.args?.[0]).modelSetupResearchPick(),
-		setModelSetupPick: (call: CoreIpcPortCall) => {
-			const [pick, device] = call.args ?? [];
-			if (pick !== null && parseResearchPick(pick) === null) {
-				throw codedError("invalid_preference_key", "Invalid research model");
-			}
-			return machineFor(callerFromPort(call), device).setModelSetupResearchPick(pick as string | null);
+			return deps.machine.abortModelSetup(benchCaller(caller.sender.id));
 		},
 	});
 
@@ -3487,36 +3256,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			});
 			return wrapOptionalValue(result);
 		},
-		// Tool-card and reply path links: open in the system editor, or reveal the
-		// file in the file manager when no editor association exists.
-		openPath: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
-			const caller = callerFromPort(call);
-			const [target, tabId] = (call.args ?? []) as [string, string | undefined];
-			const local = await existingLocalPathFor(deps, caller, target, tabId);
-			if (!("path" in local)) return local;
-			await openLocalPath(local.path, shell);
-			return { ok: true };
-		},
-		// "Show in Finder" for a path the renderer knows (agent definition files, reply links).
-		revealPath: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
-			const caller = callerFromPort(call);
-			const [target, tabId] = (call.args ?? []) as [string, string | undefined];
-			const local = await existingLocalPathFor(deps, caller, target, tabId);
-			if (!("path" in local)) return local;
-			shell.showItemInFolder(local.path);
-			return { ok: true };
-		},
 	});
-	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/remote/src/web/ipc.rs`).
-	bindCorePort("web.pushIpcPort", {
-		testPush: async (call: CoreIpcPortCall): Promise<IpcPushTestResult> => {
-			const caller = callerFromPort(call);
-			return caller.win instanceof WebClientWindow
-				? ((await deps.testPush?.(caller.win.deviceId)) ?? "none")
-				: "none";
-		},
-	});
-
 	// Preferences
 	/** `PREFS_CHANGED` to every window and paired page but the one that wrote the key, so the others' settings follow it. */
 	const prefChanged = (writer: ClientWindow | null, key: string): void => {
@@ -3550,6 +3290,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const setPreference = (caller: IpcCaller, payload: IpcPrefsSetPayload): undefined | Promise<void> => {
 		if (typeof payload.key !== "string") {
 			throw codedError("invalid_preference_key", "Invalid preference key");
+		}
+		if (payload.device !== undefined) {
+			const device = deviceOf(payload.device);
+			if (!device || payload.key !== TOOLS_AUTO_UPDATE_PREF || typeof payload.value !== "boolean") {
+				throw codedError("invalid_preference_key", "Invalid paired computer preference");
+			}
+			return machineFor(caller, device).setToolsAutoUpdate(payload.value);
 		}
 		// The stored `sidebar` blob has one owner (`PREFS_UPDATE_SIDEBAR`): a whole blob from a page's own copy would
 		// put an older order back over a newer one.
@@ -3679,10 +3426,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				setPreference(caller, args[0] as IpcPrefsSetPayload),
 			);
 		},
-		updateSidebar: (call: CoreIpcPortCall) => {
+		prefsFile: () => prefsStore.path,
+		sidebarChanged: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const from = caller.win && isWebWindow(caller.win.webContents.id) ? "web" : "window";
-			const { change, log } = prefsStore.updateSidebar(call.args?.[0], from);
+			const applied = call.args?.[0] as SidebarApplied | undefined;
+			if (!applied) throw new Error("Missing applied sidebar change");
+			const { change, log } = applied;
 			if (log) writeRuntimeLog(log);
 			if (
 				change &&
@@ -3692,14 +3441,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			)
 				deps.sidebarProjects?.layoutChanged();
 			prefChanged(caller.win, SIDEBAR_PREFS_KEY);
-		},
-		// Launch profiles live with the machine that spawns omp: a tab's paired host keeps its own.
-		getLaunchProfile: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcGetLaunchProfilePayload | undefined;
-			const device = deviceOf(payload?.device);
-			return device
-				? remoteDevices.request(device, "launchProfile.get", { cwd: payload?.cwd })
-				: prefsStore.launchProfile(payload?.cwd);
 		},
 		updateLaunchProfile: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -3732,18 +3473,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			await openExtensionsPage(browser);
 			return { dir };
 		},
-		macPermissionsStatus: (call: CoreIpcPortCall) => {
-			const device = deviceOf((call.args?.[0] as { device?: string } | undefined)?.device);
-			return device ? remoteDevices.request(device, "macPermissions.status", {}) : deps.macPermissions.status();
-		},
+		macPermissionsStatus: () => deps.macPermissions.status(),
 		requestMacPermission: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as { permission?: unknown; paneOnly?: boolean; device?: string } | undefined;
+			const payload = call.args?.[0] as { permission?: unknown; paneOnly?: boolean } | undefined;
 			if (!isMacPermission(payload?.permission)) throw new Error("Unknown macOS permission");
-			const device = deviceOf(payload.device);
-			const paneOnly = payload.paneOnly === true;
-			return device
-				? remoteDevices.request(device, "macPermissions.request", { permission: payload.permission, paneOnly })
-				: deps.macPermissions.request(payload.permission, paneOnly);
+			return deps.macPermissions.request(payload.permission, payload.paneOnly === true);
 		},
 	});
 
@@ -3795,8 +3529,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const cwd = canonicalCwd(result.filePaths[0]);
 			prefsStore.set("lastProject", cwd);
 			// Per-window project switch: restart only this window's sidecar and keep
-			// the window record in sync (menu "New Window" reads cwd from it).
-			windowManager.setRecordCwd(win, cwd);
+			// the pool's local folder for New Window in sync.
+			sidecarPool.setWindowCwd(win, cwd);
 			sidecar.restart(cwd);
 			// The folder the person picked is a project of the sidebar from now on (src/main/sidebar-projects.ts).
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
@@ -3806,7 +3540,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// workspace manager to jump to a recent project. Validates the directory
 		// exists, then restarts the sidecar there (same tail as select-project).
 		// On a paired host the directory is checked there, and this machine's
-		// last-project pref and window record keep local paths only.
+		// last-project pref and window folder keep local paths only.
 		setProject: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { cwd?: string } | undefined;
@@ -3835,113 +3569,40 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 			prefsStore.set("lastProject", cwd);
 			const win = caller.win;
-			if (win) windowManager.setRecordCwd(win, cwd);
+			if (win) sidecarPool.setWindowCwd(win, cwd);
 			target.sidecar.restart(cwd);
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
 			return true;
-		},
-		defaultWorkspace: (call: CoreIpcPortCall) => {
-			const host = deviceOf(call.args?.[0]);
-			return host ? remoteDefaultWorkspace(host) : defaultWorkspace();
 		},
 	});
 
 	// models.yml custom providers, account rotation, local engines, and credit spend route directly from
 	// tauri-shell to momo-core (`crates/core/src/models/ipc.rs`).
 	bindCorePort("models.ipcPort", {
-		listProviders: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).listProviders(),
-		// A true first run, known before omp boots (the first-run provider step opens at once): stock's own
-		// credential store and env-key map in the stock helper, under the environment omp itself gets. Anything
-		// that cannot answer (no omp yet, an old omp, a broker that is down) is "cannot tell".
-		signedIn: async () => {
-			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return false;
-			try {
-				const env = await shellSpawnEnv();
-				const result = await stockHelperRequest<{ signedIn: boolean }>(
-					"accounts.signedIn",
-					{ env },
-					{ timeoutMs: SIGNED_IN_TIMEOUT_MS },
-				);
-				return result.signedIn;
-			} catch {
-				return null;
-			}
+		stockHost: () => stockHelperHost(),
+		signInProbe: () => {
+			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return null;
+			if (ompAvailability() === "missing") throw refuseWithoutOmp("omp is not installed yet");
+			return { host: stockHelperHost(), env: core().envSinceStart() };
 		},
-		upsertProvider: (call: CoreIpcPortCall) =>
-			machineFor(callerFromPort(call), call.args?.[1]).upsertProvider(call.args?.[0] as CustomProviderInput),
-		deleteProvider: (call: CoreIpcPortCall) =>
-			machineFor(callerFromPort(call), call.args?.[1]).deleteProvider(call.args?.[0] as string),
-		setModelOverride: (call: CoreIpcPortCall) => {
-			const [provider, modelId, override, device] = call.args ?? [];
-			if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) {
-				throw codedError("invalid_preference_key", "Invalid model override target");
-			}
-			return machineFor(callerFromPort(call), device).setModelOverride(
-				provider,
-				modelId,
-				ModelOverrideInputSchema.nullable().parse(override),
-			);
-		},
-		// Account rotation is per machine: a paired host's tabs follow the host's own pref.
-		getAccountRotation: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).accountRotation(),
-		setAccountRotation: (call: CoreIpcPortCall) => {
-			const [mode, device] = call.args ?? [];
-			if (!isAccountRotationMode(mode)) throw codedError("invalid_preference_key", "Invalid account rotation");
-			return machineFor(callerFromPort(call), device).setAccountRotation(mode);
-		},
-		getLocalEngines: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).localEngineDetect(),
-		setLocalEngines: (call: CoreIpcPortCall) => {
-			const [enabled, device] = call.args ?? [];
-			if (typeof enabled !== "boolean") {
-				throw codedError("invalid_preference_key", "Invalid local engine detection preference");
-			}
-			return machineFor(callerFromPort(call), device).setLocalEngineDetect(enabled);
-		},
-		getCreditSpend: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).creditSpend(),
-		setCreditSpend: (call: CoreIpcPortCall) => {
-			const [enabled, device] = call.args ?? [];
-			if (typeof enabled !== "boolean") throw codedError("invalid_preference_key", "Invalid credit use preference");
-			return machineFor(callerFromPort(call), device).setCreditSpend(enabled);
-		},
+		// Claude key edits share the receipt and intent queue with account registration in main.
+		upsertProvider: (call: CoreIpcPortCall) => deps.machine.upsertProvider(call.args?.[0] as CustomProviderInput),
+		deleteProvider: (call: CoreIpcPortCall) => deps.machine.deleteProvider(call.args?.[0] as string),
+		getAccountRotation: () => deps.machine.accountRotation(),
+		setAccountRotation: (call: CoreIpcPortCall) =>
+			deps.machine.setAccountRotation(call.args?.[0] as AccountRotationMode),
+		setCreditSpend: (call: CoreIpcPortCall) => deps.machine.setCreditSpend(call.args?.[0] as boolean),
 	});
 	// Paired-host desktop/omp updates and bridge-health read route directly from tauri-shell to momo-core
 	// (`crates/core/src/omp/ipc.rs`).
 	bindCorePort("omp.hostIpcPort", {
-		getHostDesktop: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).desktop(),
-		updateHostDesktop: (call: CoreIpcPortCall) => {
-			const [action, device] = call.args ?? [];
-			if (!HOST_UPDATE_ACTIONS.includes(action as HostUpdateAction)) {
-				throw codedError("invalid_preference_key", "Invalid update action");
-			}
-			return machineFor(callerFromPort(call), device).desktopUpdate(action as HostUpdateAction);
-		},
-		// omp's own update on a paired host: that host's OmpUpdater runs it; its state changes come back as pushed events.
-		getHostOmpUpdate: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).ompUpdate(),
-		startHostOmpUpdate: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).startOmpUpdate(),
-		// The bridge self-check's latest result per omp version: this computer's, or the paired host's own (omp.bridge_health).
-		getBridgeHealth: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).bridgeHealth(),
-	});
-	// A paired computer's provider CLIs (`cli-tools:*` with a device id last, `agent/cli_manager/ipc.rs`): that computer
-	// answers from its own manager (`host.cliTools.*`); this computer's own CLIs never come through here.
-	bindCorePort("cliTools.hostIpcPort", {
-		getHostCliTools: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).cliTools(),
-		runHostCliTools: (call: CoreIpcPortCall) => {
-			const [action, cli, device] = call.args ?? [];
-			if (!CLI_TOOL_ACTIONS.includes(action as CliToolAction)) {
-				throw codedError("invalid_preference_key", "Invalid CLI tools action");
-			}
-			if (cli !== null && cli !== undefined && !isCliToolKind(cli)) {
-				throw codedError("invalid_preference_key", "Unknown CLI");
-			}
-			if (!deviceOf(device)) throw codedError("invalid_preference_key", "No paired computer named");
-			return machineFor(callerFromPort(call), device).runCliTools(
-				action as CliToolAction,
-				isCliToolKind(cli) ? cli : undefined,
-			);
-		},
+		getHostDesktop: () => deps.machine.desktop(),
+		updateHostDesktop: (call: CoreIpcPortCall) => deps.machine.desktopUpdate(call.args?.[0] as HostUpdateAction),
+		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
 	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
-	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`).
+	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`), which reads this computer's run log itself; the
+	// rest is main's to answer (docs/rust-node-removal.md › B3-11).
 	bindCorePort("routines.ipcPort", {
 		botsItemsChange: async (call: CoreIpcPortCall) => {
 			const [source, raw] = call.args ?? [];
@@ -3981,6 +3642,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				caller.scheduleReservationId,
 			);
 		},
+		// Only a paired host's run log reaches here: the core reads this computer's (`schedules::local_log`).
 		schedulesLog: (call: CoreIpcPortCall) => {
 			const [runId, device] = call.args ?? [];
 			if (typeof runId !== "string") throw new Error("Invalid run id");
@@ -4087,14 +3749,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// Settings › Dictation's transcription service: this computer's own (a key goes in and never comes back out).
-	bindCorePort("transcription.ipcPort", {
-		command: (call: CoreIpcPortCall) => {
-			const targets = transcriptionTargets();
-			if (!targets) throw new Error("Dictation settings are not available yet");
-			return targets.command(call.args?.[0]);
-		},
-	});
+	// `transcription-target:command` (Settings › Dictation's service and its key) is the core's
+	// (crates/core/src/transcription_target.rs).
 
 	// `models:config-open` is the shell's (`tauri-shell/src/native_sink.rs` `models_config_open`).
 
@@ -4128,10 +3784,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `vms:command` and its `vms:changed` to every desktop window are the core's and the shell's
 	// (crates/services/src/vms/ipc.rs, tauri-shell page_push.rs `core_broadcast`).
 
-	// Workspace filesystem — node:fs against the tab's cwd (src/main/workspace-fs.ts);
-	// works without a live sidecar session and never throws (renderer reads
-	// ok/error). A tab on a paired host reads that host's disk, with the same
-	// confinement and caps.
+	// A paired tab reads its host’s files through the link. The core selects the device and tab.
 	const remoteFs = async <T>(
 		target: { tabId: string; sidecar: SidecarLike; device: string },
 		method: string,
@@ -4160,148 +3813,89 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const streamOwners = new Set<number>();
 	const notebooks = createNotebookIpc(deps.sidecarPool);
 
-	// All 13 workspace filesystem channels (including binary `Uint8Array` channels `fs:read-binary`, `fs:save-copy`,
-	// `fs:upload-to-host`), `image:to-model` and `notebook:request` route directly from tauri-shell to momo-core
-	// (`crates/base/src/fs/ipc.rs`).
+	// The core owns local file IPC. Main supplies live page services and the paired-host transport.
 	bindCorePort("fs.ipcPort", {
 		notebook: async (call: CoreIpcPortCall): Promise<NotebookResult> => {
 			const caller = callerFromPort(call);
-			const [tabId, operation] = call.args ?? [];
-			const target = targetFor(deps, caller, typeof tabId === "string" ? tabId : undefined);
-			return notebooks.request(caller.sender, tabId, operation, {
-				root: typeof tabId === "string" ? cwdFor(deps, caller, tabId) : null,
-				remote: Boolean(target?.device),
-			});
+			const [tabId, operation, target] = call.args as [unknown, unknown, { root: string | null; remote: boolean }];
+			return notebooks.request(caller.sender, tabId, operation, target);
 		},
-		list: async (call: CoreIpcPortCall): Promise<IpcFsListResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsListPayload;
-			const target = targetFor(deps, caller, payload?.tabId);
-			const request = {
-				path: payload?.path,
-				maxDepth: payload?.maxDepth,
-				maxEntries: payload?.maxEntries,
-				filters: payload?.filters,
-			};
-			if (target?.device) {
-				return remoteFs({ ...target, device: target.device }, "fs.list", request, (error, code) => ({
-					ok: false,
-					entries: [],
-					truncated: false,
-					error,
-					...(code ? { code } : {}),
-				}));
-			}
-			return listWorkspace(cwdFor(deps, caller, payload?.tabId), request);
-		},
-		read: async (call: CoreIpcPortCall): Promise<IpcFsReadResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsReadPayload;
-			const target = targetFor(deps, caller, payload?.tabId);
-			const request = { path: payload?.path, maxBytes: payload?.maxBytes };
-			if (target?.device) {
-				return remoteFs({ ...target, device: target.device }, "fs.read", request, (error, code) => ({
-					ok: false,
-					content: "",
-					truncated: false,
-					binary: false,
-					size: 0,
-					error,
-					...(code ? { code } : {}),
-				}));
-			}
-			return readWorkspaceFile(cwdFor(deps, caller, payload?.tabId), request);
-		},
-		stat: async (call: CoreIpcPortCall): Promise<IpcFsStatResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { path?: unknown; tabId?: string } | undefined;
-			const target = targetFor(deps, caller, payload?.tabId);
-			if (target?.device) {
-				return remoteFs(
-					{ ...target, device: target.device },
-					"fs.stat",
-					{ path: payload?.path },
-					(error, code) => ({ ok: false, mtimeMs: 0, size: 0, error, ...(code ? { code } : {}) }),
-				);
-			}
-			return statWorkspacePath(cwdFor(deps, caller, payload?.tabId), payload?.path);
-		},
-		// Files panel writes; a paired host's tab writes on that host (which trashes through its own shell). A lost answer
-		// (the link dropped, the host did not answer in time) is `uncertain`, never a refusal: the host may have done it.
-		// One that changed entries tells every other window and page (`fs:changed`), whose Files panel showing the same
-		// folder lets go of what left and reads it again (blocker 1 of the F02 delta review 3).
-		mutate: async (call: CoreIpcPortCall): Promise<IpcFsMutateResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { mutation: IpcFsMutation; tabId?: string; origin?: string } | undefined;
-			const target = targetFor(deps, caller, payload?.tabId);
-			const mutation = payload?.mutation as IpcFsMutation;
-			const cwd = target?.device ? target.sidecar.cwd : cwdFor(deps, caller, payload?.tabId);
-			const result = target?.device
-				? await remoteFs({ ...target, device: target.device }, "fs.mutate", { mutation }, mutateLinkFailure)
-				: await mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
-			const gone = fsChangeGone(mutation, result);
-			if (gone && cwd)
-				everywhere(IPC_EVENTS.FS_CHANGED, {
-					...(target?.device ? { device: target.device } : {}),
-					cwd,
-					gone,
-					...(typeof payload?.origin === "string" ? { origin: payload.origin } : {}),
-				} satisfies IpcFsChanged);
-			return result;
-		},
-		// The editor's formatter (#77 unit 11): this computer's tabs only; the core decides whether the repository's
-		// command may run and bounds it (workspace-format.ts, crates/base/src/fs/format.rs).
-		format: async (call: CoreIpcPortCall): Promise<IpcFsFormatResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { request?: unknown; tabId?: string } | undefined;
-			const target = targetFor(deps, caller, payload?.tabId);
-			if (target?.device) return formatFailure("remote", "Formatting runs only on this computer's tabs");
-			return formatWorkspace(
-				cwdFor(deps, caller, payload?.tabId),
-				payload?.request,
-				path.join(app.getPath("userData"), "formatter-trust.json"),
-			);
-		},
-		search: async (call: CoreIpcPortCall): Promise<IpcFsSearchResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { request: unknown; tabId?: string } | undefined;
-			const target = targetFor(deps, caller, payload?.tabId);
-			if (target?.device) {
-				return remoteFs(
-					{ ...target, device: target.device },
-					"fs.search",
-					{ request: payload?.request },
-					(error, code) => ({
-						ok: false,
-						matches: [],
-						files: 0,
-						limited: false,
-						error,
-						...(code ? { code } : {}),
-					}),
-				);
-			}
-			return searchWorkspace(cwdFor(deps, caller, payload?.tabId), payload?.request, stockHelperRequest);
-		},
-		readImage: async (call: CoreIpcPortCall): Promise<IpcFsReadImageResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsReadImagePayload;
-			const target = targetFor(deps, caller, payload?.tabId);
-			const request = { path: payload?.path };
-			if (target?.device) {
-				const remote = { ...target, device: target.device };
-				return imageReads.read(`${remote.device}\0${remote.sidecar.cwd}\0${String(request.path)}`, known =>
-					remoteFs(remote, "fs.readImage", known ? { ...request, known } : request, (error, code) => ({
+		remoteRead: (call: CoreIpcPortCall) => {
+			const [method, params, device, tabId, missing] = call.args as [
+				string,
+				Record<string, unknown>,
+				string,
+				string,
+				{ ok: false; code?: IpcErrorCode; error: string },
+			];
+			const target = targetFor(deps, callerFromPort(call), tabId);
+			const binary = method === "host.fs.readBinary";
+			const empty = binary ? { ...missing, data: new Uint8Array(0) } : missing;
+			if (!target || target.device !== device) return empty;
+			const remote = { ...target, device };
+			const failed = (error: string, code?: IpcErrorCode) => ({ ...empty, code, error });
+			if (method === "fs.readImage")
+				return imageReads.read(`${device}\0${target.sidecar.cwd}\0${String(params.path)}`, known =>
+					remoteFs<IpcFsReadImageResult>(remote, method, { ...params, known }, (error, code) => ({
 						ok: false,
 						dataUrl: null,
 						mime: null,
 						size: 0,
 						error,
-						...(code ? { code } : {}),
+						code,
 					})),
 				);
-			}
-			return readWorkspaceImage(cwdFor(deps, caller, payload?.tabId), request);
+			return remoteFs<unknown>(
+				remote,
+				method,
+				params,
+				failed,
+				binary ? { timeoutMs: HOST_FS_READ_BINARY_TIMEOUT_MS, decode: decodeBinaryRead } : {},
+			);
+		},
+		remoteMutate: async (call: CoreIpcPortCall) => {
+			const [device, tabId, mutation, origin] = call.args as [string, string, IpcFsMutation, string | null];
+			const target = targetFor(deps, callerFromPort(call), tabId);
+			if (!target || target.device !== device) return { ok: false, code: "unknown_tab", error: "Tab not found" };
+			const cwd = target.sidecar.cwd;
+			const result = await remoteFs({ ...target, device }, "fs.mutate", { mutation }, mutateLinkFailure);
+			const gone = fsChangeGone(mutation, result);
+			if (gone && cwd)
+				everywhere(IPC_EVENTS.FS_CHANGED, {
+					device,
+					cwd,
+					gone,
+					...(origin !== null ? { origin } : {}),
+				} satisfies IpcFsChanged);
+			return result;
+		},
+		localMoveOrTrash: async (call: CoreIpcPortCall) => {
+			const [cwd, mutation, origin] = call.args as [string, IpcFsMutation, string | null];
+			const result = await mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
+			const gone = fsChangeGone(mutation, result);
+			if (gone)
+				everywhere(IPC_EVENTS.FS_CHANGED, {
+					cwd,
+					gone,
+					...(origin !== null ? { origin } : {}),
+				} satisfies IpcFsChanged);
+			return result;
+		},
+		changed: (call: CoreIpcPortCall) => everywhere(IPC_EVENTS.FS_CHANGED, call.args?.[0] as IpcFsChanged),
+		listLocale: () => new Intl.Collator().resolvedOptions().locale,
+		formatEnv: () => ownEnv(),
+		prepareSearch: (request: unknown) => {
+			const prepared = prepareSearch(request);
+			if (!prepared.ok) return prepared;
+			if (ompAvailability() === "missing")
+				return {
+					ok: false,
+					matches: [],
+					files: 0,
+					limited: false,
+					error: refuseWithoutOmp("omp is not installed yet").message,
+				};
+			return { host: stockHelperHost(), params: prepared.params };
 		},
 		revealCopy: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
 			const savedTo = call.args?.[0];
@@ -4310,36 +3904,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			shell.showItemInFolder(savedTo);
 			return { ok: true };
 		},
-		// A player's stream URL: same resolution and roots as FS_READ_BINARY, audio/video only.
-		// A paired host's tab has none (`remote_path_native`): the renderer reads it through
-		// `host.fs.readBinary` under the host's cap instead.
-		mediaStream: async (call: CoreIpcPortCall): Promise<IpcFsMediaStreamResult> => {
+		watchMediaOwner: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsMediaStreamPayload;
-			const target = targetFor(deps, caller, payload?.tabId);
-			if (target?.device) {
-				return { ok: false, error: "This file is on a paired device", code: "remote_path_native" };
-			}
-			const media = await resolveWorkspaceMedia(cwdFor(deps, caller, payload?.tabId), payload?.path);
-			if (!media.ok) return media;
+			if (!caller.win || caller.win.isDestroyed()) throw new Error("The media window closed");
 			const owner = caller.sender.id;
 			if (!streamOwners.has(owner)) {
 				streamOwners.add(owner);
 				caller.sender.once("destroyed", () => {
 					streamOwners.delete(owner);
-					deps.mediaStreams.releaseOwner(owner);
+					releaseMediaOwner(owner);
 				});
 			}
-			return {
-				ok: true,
-				url: deps.mediaStreams.open(media.abs, media.mime, owner),
-				mime: media.mime,
-				size: media.size,
-			};
-		},
-		mediaRelease: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			deps.mediaStreams.release(call.args?.[0], caller.sender.id);
 		},
 		// A picture models refuse (HEIC, TIFF, BMP, ...) converted by stock's own image path, as a phone's photo is.
 		imageToModel: async (call: CoreIpcPortCall) => {
@@ -4352,38 +3927,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				mimeType: image.mimeType,
 			});
 		},
-		readBinary: async (call: CoreIpcPortCall): Promise<IpcFsReadBinaryResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsReadBinaryPayload;
-			const target = targetFor(deps, caller, payload?.tabId);
-			const request = { path: payload?.path, maxBytes: payload?.maxBytes };
-			if (target?.device) {
-				return remoteFs(
-					{ ...target, device: target.device },
-					"host.fs.readBinary",
-					request,
-					(error, code) => ({
-						ok: false,
-						data: new Uint8Array(0),
-						mime: "application/octet-stream",
-						size: 0,
-						truncated: false,
-						error,
-						...(code ? { code } : {}),
-					}),
-					{ timeoutMs: HOST_FS_READ_BINARY_TIMEOUT_MS, decode: decodeBinaryRead },
-				);
-			}
-			return readWorkspaceBinary(cwdFor(deps, caller, payload?.tabId), request);
-		},
 		// "Save a copy" of a file a transcript names: this window's save dialog, then the bytes from the computer the tab
 		// runs on (copied here, or streamed part by part from a paired host). A web page's phone saves its own copy.
 		saveCopy: async (call: CoreIpcPortCall): Promise<IpcFsSaveCopyResult | IpcFsReadBinaryResult> => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsSaveCopyPayload;
-			if (typeof payload?.path !== "string" || payload.path.length === 0)
-				return { ok: false, error: "Invalid path", code: "invalid_path" };
-			const target = targetFor(deps, caller, payload.tabId);
+			const [filePath, source] = call.args as [string, { root?: string | null; device?: string; tabId?: string }];
+			const target = source.device ? targetFor(deps, caller, source.tabId) : null;
+			if (source.device && (!target || target.device !== source.device))
+				return { ok: false, code: "unknown_tab", error: "Tab not found" };
 			const hostRequest = (device: string, method: string, params: object) =>
 				remoteDevices.request(
 					device,
@@ -4394,21 +3945,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const hostFile = (device: string): SaveCopyRemote => ({
 				readRange: async (offset, length) =>
 					decodeBinaryRead(
-						await hostRequest(device, "host.fs.readRange", { path: payload.path, offset, length }),
+						await hostRequest(device, "host.fs.readRange", { path: filePath, offset, length }),
 						"host.fs.readRange",
 					),
 				readWhole: async () =>
-					decodeBinaryRead(await hostRequest(device, "host.fs.readBinary", { path: payload.path })),
+					decodeBinaryRead(await hostRequest(device, "host.fs.readBinary", { path: filePath })),
 			});
 			// A phone's page saves in its own browser: it gets the file's bytes (ws-router puts them behind a `/blob`
 			// URL), a paired host's file in parts as a save here reads it, up to what a page holds.
 			if (caller.win && isWebWindow(caller.win.webContents.id)) {
 				if (target?.device) return readRemoteFile(hostFile(target.device), FS_BINARY_LOCAL_MAX_BYTES);
-				return readWorkspaceBinary(cwdFor(deps, caller, payload.tabId), { path: payload.path });
+				return readWorkspaceBinary(source.root ?? null, { path: filePath });
 			}
 			const win = caller.browserWindow;
 			if (!win) return { ok: false, error: "Only an Momo window on this computer can save a file" };
-			const name = fileNameOf(payload.path) || "file";
+			const name = fileNameOf(filePath) || "file";
 			const remember = (result: IpcFsSaveCopyResult): IpcFsSaveCopyResult => {
 				if (result.ok && result.savedTo) savedCopies.add(result.savedTo);
 				return result;
@@ -4422,7 +3973,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				return remember(
 					await saveCopy({ name, pickDestination, source: { kind: "remote", remote: hostFile(target.device) } }),
 				);
-			const file = await resolveWorkspaceFile(cwdFor(deps, caller, payload.tabId), payload.path);
+			const file = await resolveWorkspaceFile(source.root ?? null, filePath);
 			if (!file.ok) return file;
 			return remember(await saveCopy({ name, pickDestination, source: { kind: "local", abs: file.abs } }));
 		},

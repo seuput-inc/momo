@@ -823,19 +823,26 @@ fn an_expired_claude_access_token_with_a_live_refresh_token_is_still_usable() {
 
 #[test]
 fn a_keychain_that_does_not_answer_is_not_a_lost_claude_sign_in() {
+    use super::claude_oauth::EnsureOutcome;
     // An isolated account whose Keychain is locked or timed out: unknown, never marked signed out.
     assert_eq!(
-        claude::without_credentials(true, &claude::Stored::Unknown),
+        *EnsureOutcome::Unknown
+            .into_usage_credentials(true)
+            .unwrap_err(),
         Outcome::failed("credential")
     );
     // Looked everywhere and found nothing: the sign-in is gone.
     assert_eq!(
-        claude::without_credentials(true, &claude::Stored::None),
+        *EnsureOutcome::Missing
+            .into_usage_credentials(true)
+            .unwrap_err(),
         Outcome::signed_out("signed_out")
     );
     // This computer's own Claude may run on an API key.
     assert_eq!(
-        claude::without_credentials(false, &claude::Stored::None),
+        *EnsureOutcome::Missing
+            .into_usage_credentials(false)
+            .unwrap_err(),
         Outcome::Skipped
     );
 }
@@ -1784,7 +1791,7 @@ async fn codex_oauth_refresh_dedupes_recovers_rotations_and_blocks_false_sign_ou
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&auth_file).unwrap()).unwrap();
     assert_eq!(saved["tokens"]["refresh_token"], "codex-rt-2");
     assert_eq!(saved["tokens"]["account_id"], "acct-org-1");
-    assert!(saved["last_refresh"].as_str().is_some());
+    assert_eq!(saved["last_refresh"], "2027-01-15T08:00:00Z");
 
     // 2. Mid-refresh `invalid_grant` race: external `codex` CLI rotates `auth.json` while POST runs.
     let expired_jwt = fake_jwt(NOW_SECS - 60);

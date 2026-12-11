@@ -64,6 +64,14 @@ impl WireError {
             after: None,
         }
     }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid", message)
+    }
+
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::new("unsupported", message)
+    }
 }
 
 /// The largest `bin` tail a peer may announce: a screenshot or a media chunk, never a file.

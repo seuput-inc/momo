@@ -100,6 +100,13 @@ thread_local! {
 /// Lane `lane` sends every event through the hub from now (main opened it with `route`).
 pub(crate) fn route(lane: &str) {
     ROUTED.relock().insert(lane.to_owned());
+    // A deferred tab can name its lane before sidecar.open registers its inbox.
+    let lane = lane.to_owned();
+    crate::hub::post(move || {
+        if let Some((ctx, tab)) = owner_of(&lane) {
+            ctx.bind_local_lane(&tab, Some(&lane));
+        }
+    });
 }
 
 /// Whether lane `lane`'s events go through the hub.
@@ -115,6 +122,9 @@ pub(crate) fn lane_ended(lane: &str) {
     let lane = lane.to_owned();
     crate::hub::post(move || {
         flush_lane(&lane);
+        if let Some((ctx, tab)) = owner_of(&lane) {
+            ctx.bind_local_lane(&tab, None);
+        }
         LANES.with(|lanes| lanes.borrow_mut().remove(&lane));
         STREAMS.with(|streams| streams.borrow_mut().remove(&lane));
     });
@@ -122,6 +132,18 @@ pub(crate) fn lane_ended(lane: &str) {
 
 fn with_stream<T>(lane: &str, work: impl FnOnce(&mut LaneStream) -> T) -> T {
     STREAMS.with(|streams| work(streams.borrow_mut().entry(lane.to_owned()).or_default()))
+}
+
+pub(super) fn forget_lane(pool: u64, tab: &str, lane: &str) {
+    LANES.with(|lanes| {
+        let mut lanes = lanes.borrow_mut();
+        if lanes
+            .get(lane)
+            .is_some_and(|(id, owner)| *id == pool && owner == tab)
+        {
+            lanes.remove(lane);
+        }
+    });
 }
 
 /// The pool and tab that named the lane, while that tab still has it.
@@ -244,7 +266,7 @@ fn arm_lane(lane: &str) {
 }
 
 /// The lane's batch goes now.
-fn flush_lane(lane: &str) {
+pub(crate) fn flush_lane(lane: &str) {
     let batches = STREAMS.with(|streams| {
         let mut streams = streams.borrow_mut();
         let stream = streams.get_mut(lane)?;
@@ -294,6 +316,17 @@ pub(super) fn main_reads_whole(entry: &super::state::Entry) -> bool {
 // ---- the pool's side ----------------------------------------------------------------------------------------------
 
 impl Ctx {
+    fn bind_local_lane(&self, tab: &str, lane: Option<&str>) {
+        self.with(|pool| {
+            if let Some(entry) = pool.entry_mut(tab)
+                && entry.device.is_none()
+                && !entry.hosted_view
+            {
+                entry.local_lane = lane.and_then(crate::sidecar::local_lane);
+            }
+        });
+    }
+
     /// Main named the tab's lane (its `spawn` answer, or a lane it opened again). None: the tab has none.
     pub(super) fn name_lane(&self, tab: &str, lane: Option<String>) {
         let Some(previous) = self.with(|pool| {
@@ -302,6 +335,7 @@ impl Ctx {
         }) else {
             return;
         };
+        self.bind_local_lane(tab, lane.as_deref());
         LANES.with(|lanes| {
             let mut lanes = lanes.borrow_mut();
             if let Some(previous) = previous.filter(|previous| Some(previous) != lane.as_ref()) {

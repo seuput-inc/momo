@@ -841,6 +841,44 @@ async fn an_interrupted_routine_install_replays_from_both_real_journals() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `schedules:log` for this computer reads the service main opened over `<userData>/schedules.json` in the core
+/// (`local_log`), and only that one: another folder's journal is not this computer's schedules.
+#[test]
+fn the_local_run_log_is_read_from_the_service_over_user_datas_journal() {
+    use crate::server::{Call, Scope};
+    use serde_json::json;
+    let dir = crate::fs::disk::make_temp_dir("momo-local-log-").unwrap();
+    let elsewhere = crate::fs::disk::make_temp_dir("momo-local-log-other-").unwrap();
+    let name = super::uuid();
+    let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+    super::open(&Call {
+        params: serde_json::value::to_raw_value(&json!({
+            "service":name,"file":dir.join("schedules.json"),"logDir":dir.join("schedule-runs"),"tickMs":30000,
+            "minuteMs":60000,"manual":true,"charges":false,"wakes":false,"now":0,
+            "limits":{"runsKept":200,"runsPerSchedule":20,"onceDoneKept":20,"chainLimit":10,"agentPrefix":"[agent] "}
+        }))
+        .unwrap(),
+        bin: None,
+        scope: Scope::detached(),
+        events: crate::server::test_events(&frames),
+    })
+    .unwrap();
+    assert_eq!(
+        super::local_log(&dir, "no-such-run").unwrap_err().code,
+        "schedule_error"
+    );
+    assert_eq!(
+        super::local_log(&elsewhere, "no-such-run")
+            .unwrap_err()
+            .code,
+        "schedules_closed"
+    );
+    let service = super::SERVICES.relock().remove(&name).unwrap();
+    drop(service);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(elsewhere);
+}
+
 /// The journal's writer thread can be holding an older state when the quit's close writes the last one; nothing of
 /// it may land after the close, not even its temp file, or the folder cannot be removed (`ENOTEMPTY` on Windows).
 #[test]

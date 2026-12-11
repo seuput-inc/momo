@@ -14,12 +14,14 @@ pub mod client;
 pub mod gate;
 pub mod host_call;
 pub mod host_view;
+pub mod machine;
 pub mod naming;
 pub mod notices;
 mod order;
 pub mod routes;
 mod schedules;
 pub mod section_order;
+mod shape;
 pub mod tab;
 pub mod tabs;
 

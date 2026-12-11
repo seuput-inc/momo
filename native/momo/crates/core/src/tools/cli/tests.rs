@@ -197,10 +197,6 @@ struct H {
     _dir: TempDir,
 }
 
-fn spawn_local(task: LocalFuture<()>) {
-    tokio::task::spawn_local(task);
-}
-
 fn harness_with(scheduled: bool, platform: &str, installer: Option<&str>, bound_ms: u64) -> H {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
@@ -224,7 +220,7 @@ fn harness_with(scheduled: bool, platform: &str, installer: Option<&str>, bound_
     let tools = Tools::new(
         opts,
         host.clone(),
-        spawn_local,
+        crate::tools::tests::spawn_local,
         Supervisor::this_binary(),
         bound_ms,
     );

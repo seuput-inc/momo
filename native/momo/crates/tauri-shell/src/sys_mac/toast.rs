@@ -22,10 +22,6 @@ static EMIT: OnceLock<Emit> = OnceLock::new();
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
 
-fn ns(text: &str) -> Retained<NSString> {
-    NSString::from_str(text)
-}
-
 fn center() -> Retained<AnyObject> {
     // SAFETY: the class method of UNUserNotificationCenter (valid only with a bundle: `show` checks that first).
     unsafe { msg_send![class!(UNUserNotificationCenter), currentNotificationCenter] }
@@ -139,14 +135,14 @@ pub fn show(spec: &ToastSpec, emit: Emit) -> Result<(), String> {
     // SAFETY: UNMutableNotificationContent / UNNotificationRequest messages with NSString arguments, on the main thread.
     let request: Retained<AnyObject> = unsafe {
         let content: Retained<AnyObject> = msg_send![class!(UNMutableNotificationContent), new];
-        let _: () = msg_send![&*content, setTitle: &*ns(&spec.title)];
-        let _: () = msg_send![&*content, setBody: &*ns(&spec.body)];
+        let _: () = msg_send![&*content, setTitle: &*NSString::from_str(&spec.title)];
+        let _: () = msg_send![&*content, setBody: &*NSString::from_str(&spec.body)];
         if !spec.silent {
             let sound: Retained<AnyObject> = msg_send![class!(UNNotificationSound), defaultSound];
             let _: () = msg_send![&*content, setSound: &*sound];
         }
         let none: *mut AnyObject = std::ptr::null_mut();
-        msg_send![class!(UNNotificationRequest), requestWithIdentifier: &*ns(&spec.id.to_string()), content: &*content, trigger: none]
+        msg_send![class!(UNNotificationRequest), requestWithIdentifier: &*NSString::from_str(&spec.id.to_string()), content: &*content, trigger: none]
     };
 
     let id = spec.id;
@@ -221,7 +217,7 @@ pub fn close(id: u64) {
     if !bundled() {
         return;
     }
-    let ids = NSArray::from_retained_slice(&[ns(&id.to_string())]);
+    let ids = NSArray::from_retained_slice(&[NSString::from_str(&id.to_string())]);
     let center = center();
     // SAFETY: both messages take an NSArray of identifier strings.
     unsafe {

@@ -185,7 +185,7 @@ fn room_post(data: &Value) -> Option<Value> {
 }
 
 /// `OmpUpdateState` (`OmpUpdateStateSchema`), only those fields.
-fn omp_update(data: &Value) -> Option<Value> {
+pub(super) fn omp_update(data: &Value) -> Option<Value> {
     let obj = data.as_object()?;
     let nullable_str = |key: &str| {
         obj.get(key)
@@ -415,7 +415,7 @@ impl Summaries {
         if self
             .version
             .as_deref()
-            .is_some_and(|held| older(version, held))
+            .is_some_and(|held| older_version(version, held))
         {
             return Change::Nothing;
         }
@@ -424,8 +424,8 @@ impl Summaries {
     }
 }
 
-/// `olderSummaryVersion` (session-summary.ts): whether `a` comes before `b` of the same run (`epoch.n`).
-fn older(a: &str, b: &str) -> bool {
+/// Session list and summary versions (`epoch.n`) are ordered only within the same run.
+pub fn older_version(a: &str, b: &str) -> bool {
     let (epoch_a, n_a) = split(a);
     let (epoch_b, n_b) = split(b);
     epoch_a == epoch_b && matches!((n_a, n_b), (Some(x), Some(y)) if x < y)
@@ -970,10 +970,10 @@ mod tests {
 
     #[test]
     fn compares_versions_of_one_run_only() {
-        assert!(older("e.2", "e.10"));
-        assert!(!older("e.10", "e.2"));
-        assert!(!older("e.1", "f.2"));
-        assert!(!older("e", "e.2"));
-        assert!(older("e.", "e.1"));
+        assert!(older_version("e.2", "e.10"));
+        assert!(!older_version("e.10", "e.2"));
+        assert!(!older_version("e.1", "f.2"));
+        assert!(!older_version("e", "e.2"));
+        assert!(older_version("e.", "e.1"));
     }
 }

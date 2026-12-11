@@ -6,20 +6,20 @@
 import type { RpcOmpUpdateResult, RpcPluginDoctorResult, RpcWebPeek } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees, type OmpCliLaunch } from "../agent-worktrees";
 import { CoreError, core } from "../core/process";
-import { ompRunEnv } from "../omp-runtime";
+import { ompOwnEnv } from "../omp-runtime";
 import { TranscriptionError, transcriptionTargets } from "../transcription-target";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
-export function ompLaunch({ omp }: Pick<LocalCommandContext, "omp">, action: string): OmpCliLaunch {
-	if (omp.basePath === undefined) throw new Error(`No resolved omp launcher for ${action}`);
-	return { bin: omp.bin, env: ompRunEnv(omp.bin, omp.basePath) };
+/** The omp's own variables only: the core lays them out over its spawn environment (`omp/cli.rs`). */
+export function ompLaunch({ omp }: Pick<LocalCommandContext, "omp">): OmpCliLaunch {
+	return { bin: omp.bin, env: ompOwnEnv() };
 }
 
 export async function ompFact(
 	method: "omp.pluginDoctor" | "omp.checkUpdate",
 	ctx: Pick<LocalCommandContext, "omp" | "cwd">,
 ) {
-	const launch = ompLaunch(ctx, method);
+	const launch = ompLaunch(ctx);
 	try {
 		// Stock has 60 seconds. Leave the core time to return its own timeout.
 		const { result } = await core().call<RpcOmpUpdateResult | RpcPluginDoctorResult>(
@@ -43,13 +43,14 @@ function viaBridge(method: string): LocalHandler {
 
 /**
  * A dictation command: the bridge's (stock's speech model on this computer, the default), or, while the person chose
- * an OpenAI-compatible service (`transcription-target.ts`), its answer (`EXTERNAL_DICTATION`). Nothing leaves the
+ * an OpenAI-compatible service (the core's choice, `transcription-target.ts`), its answer (`EXTERNAL_DICTATION`). Nothing leaves the
  * computer otherwise.
  */
 function dictation(method: keyof typeof EXTERNAL_DICTATION): LocalHandler {
 	const local = viaBridge(method);
 	const external = EXTERNAL_DICTATION[method];
-	return (command, ctx) => (transcriptionTargets()?.external() ? external(command) : local(command, ctx));
+	return async (command, ctx) =>
+		(await transcriptionTargets()?.external()) ? external(command) : local(command, ctx);
 }
 
 /** A take sent whole to the service; its failures keep their `transcription_*` code for the composer. */
@@ -102,7 +103,7 @@ export async function speechWithoutOmp(command: Parameters<LocalHandler>[0]): Pr
 	const external = Object.hasOwn(EXTERNAL_DICTATION, command.type)
 		? EXTERNAL_DICTATION[command.type as keyof typeof EXTERNAL_DICTATION]
 		: undefined;
-	if (external && transcriptionTargets()?.external()) return external(command);
+	if (external && (await transcriptionTargets()?.external())) return external(command);
 	throw new LocalCommandError(
 		"Voice runs on omp's speech model, and no omp session runs on this computer. Open an omp session, or choose a speech service in Settings.",
 		"omp_required",
@@ -158,7 +159,7 @@ export const handlers: Record<string, LocalHandler> = {
 	get_omp_update: (_command, ctx) => ompFact("omp.checkUpdate", ctx),
 	get_plugin_doctor: (_command, ctx) => ompFact("omp.pluginDoctor", ctx),
 	// Agent-managed worktrees under ~/.omp/wt (stock `omp worktree list|clear --json`, orphaned only).
-	get_agent_worktrees: (_command, ctx) => listAgentWorktrees(ompLaunch(ctx, "worktrees"), ctx.cwd),
-	clear_agent_worktrees: (_command, ctx) => clearAgentWorktrees(ompLaunch(ctx, "worktrees"), ctx.cwd),
+	get_agent_worktrees: (_command, ctx) => listAgentWorktrees(ompLaunch(ctx), ctx.cwd),
+	clear_agent_worktrees: (_command, ctx) => clearAgentWorktrees(ompLaunch(ctx), ctx.cwd),
 	web_peek: async command => webPeek(command),
 };

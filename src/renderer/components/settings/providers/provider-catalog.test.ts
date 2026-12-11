@@ -68,12 +68,11 @@ describe("FEATURED_PROVIDERS", () => {
 		});
 	});
 
-	it("lists every featured login among the starter rows, so the cards show before omp answers", () => {
-		const starters = new Set(STARTER_PROVIDERS.map(row => row.id));
-		for (const def of FEATURED_PROVIDERS) {
-			expect(starters, def.id).toContain(def.id);
-			if (def.apiKeyId) expect(starters, def.apiKeyId).toContain(def.apiKeyId);
-		}
+	it("waits for the target roster before offering either version-dependent Google login", () => {
+		const starters = STARTER_PROVIDERS.map(row => row.id);
+		expect(starters).not.toContain("google-ai-ultra");
+		expect(starters).not.toContain("google");
+		expect(starters).toEqual(expect.arrayContaining(["anthropic", "openai-codex", "xai-oauth", "xai"]));
 	});
 });
 

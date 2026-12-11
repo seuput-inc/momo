@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { formatWorkspace, parseFormatRequest } from "./workspace-format";
+import { formatWorkspace } from "./workspace-format";
 
 let dir: string;
 let root: string;
@@ -49,18 +49,22 @@ async function inspect(path = "README.md") {
 }
 
 describe("the Files editor's formatter", () => {
-	it("refuses a request that is not one", () => {
-		expect(parseFormatRequest({ action: "inspect", path: "" })).toBeNull();
-		expect(parseFormatRequest({ action: "trust", path: "a.md", digest: "x" })).toBeNull();
-		expect(parseFormatRequest({ action: "format", path: "a.md", digest: "a".repeat(64) })).toBeNull();
-		expect(parseFormatRequest({ action: "run", path: "a.md" })).toBeNull();
-		expect(parseFormatRequest({ action: "trust", path: "a.md", digest: "A".repeat(64) })).toBeNull();
-		expect(parseFormatRequest({ action: "format", path: "a.md", digest: "a".repeat(64), content: "x" })).toEqual({
-			action: "format",
-			path: "a.md",
-			digest: "a".repeat(64),
-			content: "x",
-		});
+	it("refuses an invalid action, digest, path or missing content", async () => {
+		for (const request of [
+			{ action: "inspect", path: "" },
+			{ action: "trust", path: "a.md", digest: "x" },
+			{ action: "format", path: "a.md", digest: "a".repeat(64) },
+			{ action: "run", path: "a.md" },
+			{ action: "trust", path: "a.md", digest: "A".repeat(64) },
+		])
+			expect(await formatWorkspace(root, request, store)).toEqual({
+				ok: false,
+				code: "invalid",
+				error: "Invalid format request",
+			});
+		expect(
+			await formatWorkspace(root, { action: "format", path: "a.md", digest: "a".repeat(64), content: "x" }, store),
+		).toMatchObject({ code: "not_configured" });
 	});
 
 	it("runs a repository's command only after the person allowed exactly that config here", async () => {

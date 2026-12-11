@@ -31,14 +31,6 @@ pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("removeFromComputer", ctx, args)
 }
 
-pub fn ipc_system_open_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openPath", ctx, args)
-}
-
-pub fn ipc_system_reveal_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("revealPath", ctx, args)
-}
-
 pub fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_optional_value("notify", ctx, args)
 }
@@ -67,26 +59,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ipc::Caller;
     use crate::ports::{Port, apply_answer};
     use crate::server::Events;
-
-    fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
-        IpcContext {
-            caller: Caller {
-                key: match conn_id {
-                    Some(id) => format!("c{id}"),
-                    None => format!("w{}", window.unwrap_or(0)),
-                },
-                window,
-                conn_id: conn_id.map(str::to_owned),
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        }
-    }
+    use crate::test_ipc_context as ctx;
 
     #[tokio::test]
     async fn forwards_system_and_app_remove_channels_over_port() {

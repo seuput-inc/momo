@@ -133,7 +133,8 @@ import { PeerQuota } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
 import { tabHolderOf } from "./protocol";
 import { DevicesRig } from "./test-devices";
-import { FrameTooLargeError } from "./wire";
+import { Link as LegacyLink, type WireMessage as LegacyMessage } from "./test-legacy-peer";
+import { MAX_FRAME_BYTES } from "./wire";
 
 /** A SidecarManager stand-in for the host side. */
 class FakeHostSidecar extends EventEmitter {
@@ -244,6 +245,8 @@ class FakeHostSidecar extends EventEmitter {
 
 class FakeConnection implements HostConnection {
 	readonly events: Array<{ event: string; data: unknown }> = [];
+	/** A real core link, for what the core sends there itself (agent browsing's tunnel). */
+	link?: { id: number };
 	constructor(readonly peer: PeerInfo) {}
 	emit(event: string, data: unknown): void {
 		this.events.push({ event, data });
@@ -443,6 +446,7 @@ function fakeMachine() {
 		),
 		bridgeHealth: vi.fn(async () => ({ results: [] })),
 		cliTools: vi.fn(async (): Promise<CliToolsState> => CLI_TOOLS),
+		setToolsAutoUpdate: vi.fn(async (_enabled: boolean) => {}),
 		runCliTools: vi.fn(async (_action: CliToolAction, _cli?: CliToolKind): Promise<CliToolsState> => CLI_TOOLS),
 	} satisfies MachineServices;
 }
@@ -1091,7 +1095,7 @@ describe("peer bot homes", () => {
 		const accountId = await testOmpAccount();
 		await writeFixtureSettings(workDir, { MOMO_TEST_SESSION_FILES: "1" });
 		const bin = await fixtureOmp(workDir);
-		const omp = await resolveOmpAmong([bin], process.env.PATH ?? "");
+		const omp = await resolveOmpAmong([bin]);
 		const root = ompPackageRoot(bin);
 		if (!omp?.ok || !root) throw new Error("Could not resolve the fixture omp");
 		const bridgeDir = resolve("resources/gui-bridge");
@@ -1135,7 +1139,7 @@ describe("peer bot homes", () => {
 					omp: async () => omp,
 					bridgeDir,
 					controlEnv: () => ({ MOMO_CONTROL_DIR: join(workDir, "control") }),
-					shellEnv: async () => ({ PI_CODING_AGENT_DIR: workDir }),
+					ownEnv: () => ({ PI_CODING_AGENT_DIR: workDir }),
 				});
 				return lane;
 			},
@@ -6603,6 +6607,12 @@ describe("LocalHostServices host.* calls", () => {
 		const { services, machine } = setup();
 		const x = new FakeConnection(peer("device-x"));
 		await expect(services.call(x.peer, "host.cliTools.get", {}, x)).resolves.toEqual(CLI_TOOLS);
+		await services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: false }, x);
+		expect(machine.setToolsAutoUpdate).toHaveBeenCalledWith(false);
+		await expect(services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: 1 }, x)).rejects.toThrow(
+			/Invalid host.cliTools.setAutoUpdate/,
+		);
+		expect(machine.setToolsAutoUpdate).toHaveBeenCalledTimes(1);
 		await services.call(x.peer, "host.cliTools.run", { action: "install", cli: "codex" }, x);
 		expect(machine.runCliTools).toHaveBeenLastCalledWith("install", "codex");
 		await services.call(x.peer, "host.cliTools.run", { action: "check" }, x);
@@ -7789,8 +7799,10 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 describe("LocalHostServices agent browsing tunnel (host.previewRelay.*)", () => {
 	const TOKEN = "relay-token-0123456789abcdef";
 	const servers: WebSocketServer[] = [];
+	const devices: LegacyLink[] = [];
 
 	afterEach(async () => {
+		for (const device of devices.splice(0)) device.destroy();
 		for (const server of servers.splice(0)) {
 			for (const client of server.clients) client.terminate();
 			const closing = Promise.withResolvers<void>();
@@ -7817,10 +7829,31 @@ describe("LocalHostServices agent browsing tunnel (host.previewRelay.*)", () => 
 		return { port: (wss.address() as AddressInfo).port, dialed, received, sockets };
 	}
 
+	/**
+	 * `conn`'s link in the core (`remote.testLink`, no handshake) and the device at its other end: the core sends the
+	 * relay's frames there itself (`remotebytes/relay.rs`); `heard` is what the device read.
+	 */
+	async function linkFor(conn: FakeConnection) {
+		const accepted = Promise.withResolvers<Socket>();
+		const server = createNetServer(socket => accepted.resolve(socket));
+		await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+		const { result } = await core().call<{ link: number }>("remote.testLink", {
+			address: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+		});
+		const device = new LegacyLink(await accepted.promise);
+		server.close();
+		devices.push(device);
+		const heard: LegacyMessage[] = [];
+		device.listen(message => heard.push(message));
+		conn.link = { id: result.link };
+		return { device, heard };
+	}
+
 	/** A device's tab whose omp answers `browser_relay_start` with `relay` (nothing when omitted). */
 	async function tabWith(relay?: { port: number; extensionPort?: number }) {
 		const context = setup();
 		const x = new FakeConnection(peer("device-x"));
+		const { device, heard } = await linkFor(x);
 		await context.services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
 		await context.services.call(x.peer, "tab.start", { rtab: "t1" }, x);
 		const sidecar = context.sidecars[0];
@@ -7839,8 +7872,11 @@ describe("LocalHostServices agent browsing tunnel (host.previewRelay.*)", () => 
 		};
 		const command = (type: "browser_relay_start" | "browser_relay_stop") =>
 			context.services.call(x.peer, "tab.command", { rtab: "t1", command: { type } }, x);
-		const relayEvents = () => x.events.filter(entry => entry.event === PREVIEW_RELAY_EVENT).map(entry => entry.data);
-		return { ...context, x, sidecar, command, relayEvents };
+		const relayEvents = () =>
+			heard
+				.filter(message => message.t === "evt" && message.event === PREVIEW_RELAY_EVENT)
+				.map(message => message.data);
+		return { ...context, x, sidecar, command, relayEvents, device };
 	}
 
 	it("refuses to open without a relay its tab's omp started, and never dials an address the device names", async () => {
@@ -7922,26 +7958,28 @@ describe("LocalHostServices agent browsing tunnel (host.previewRelay.*)", () => 
 
 	it("stops the tab's relay when the link that carried it drops", async () => {
 		const server = await relayServer();
-		const { services, x, command, sidecar } = await tabWith(server);
+		const { services, x, command, sidecar, device } = await tabWith(server);
 		await command("browser_relay_start");
 		await services.call(x.peer, PREVIEW_RELAY_METHODS.open, { rtab: "t1" }, x);
 		sidecar.commands.length = 0;
 
-		services.disconnected(x.peer, x);
+		// The core ends the socket with the link and tells main which tab's relay to stop.
+		device.destroy();
 		await vi.waitFor(() => expect(server.sockets[0]?.readyState).toBe(WebSocket.CLOSED));
+		await vi.waitFor(() => expect(sidecar.commands.map(entry => entry.type)).toEqual(["browser_relay_stop"]));
+		services.disconnected(x.peer, x);
 		expect(sidecar.commands.map(entry => entry.type)).toEqual(["browser_relay_stop"]);
 	});
 
 	it("ends the tunnel when a frame from the relay does not fit the link", async () => {
 		const server = await relayServer();
-		const { services, x, command } = await tabWith(server);
-		x.emit = () => {
-			throw new FrameTooLargeError(1);
-		};
+		const { services, x, command, relayEvents } = await tabWith(server);
 		await command("browser_relay_start");
 		await services.call(x.peer, PREVIEW_RELAY_METHODS.open, { rtab: "t1" }, x);
-		server.sockets[0]?.send("a screenshot that does not fit");
-		await vi.waitFor(() => expect(server.sockets[0]?.readyState).toBe(WebSocket.CLOSED));
+		// Within the relay socket's own limit, past the link's once enveloped.
+		server.sockets[0]?.send("x".repeat(MAX_FRAME_BYTES - 16));
+		await vi.waitFor(() => expect(server.sockets[0]?.readyState).toBe(WebSocket.CLOSED), { timeout: 10_000 });
+		await vi.waitFor(() => expect(relayEvents()).toEqual([{ kind: "close", rtab: "t1" }]));
 	});
 });
 

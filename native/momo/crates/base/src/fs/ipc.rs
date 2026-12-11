@@ -8,7 +8,7 @@ use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, HandledBin, IpcContext};
 use crate::server::Registry;
 
-static PORT: IpcPort = IpcPort::new(
+pub static PORT: IpcPort = IpcPort::new(
     "fs_unavailable",
     "Workspace filesystem service is not connected",
 );
@@ -17,48 +17,19 @@ pub fn register(registry: &mut Registry) {
     registry.add("fs.ipcPort", |call| PORT.open_call(call));
 }
 
-pub fn ipc_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("list", ctx, args)
-}
-
-pub fn ipc_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("read", ctx, args)
-}
-
-pub fn ipc_stat(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("stat", ctx, args)
-}
-
-pub fn ipc_mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("mutate", ctx, args)
-}
-
-/// `notebook:request (tabId, operation)` (unit 5): main resolves the notebook in the tab's folder and asks
-/// `notebook.*` (`crate::notebook`), so a kernel only ever runs a file of the calling tab.
-pub fn ipc_notebook(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("notebook", ctx, args)
-}
-
-/// `fs:format ({request, tabId})` (#77 unit 11): main resolves the file in the tab's folder and asks `fs.format*`
-/// (`format.rs`), where the repository's formatter is allowed, run and bounded.
-pub fn ipc_format(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("format", ctx, args)
-}
-
-pub fn ipc_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("search", ctx, args)
-}
-
-pub fn ipc_read_image(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("readImage", ctx, args)
-}
-
-pub fn ipc_read_binary(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
-    PORT.ask_value_bin("readBinary", ctx, args, bin)
-}
-
-pub fn ipc_save_copy(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
-    PORT.ask_value_bin("saveCopy", ctx, args, bin)
+/// The same ICU locale used by Node's default Intl.Collator. Resolve once for this core process.
+pub async fn list_locale() -> Result<String, crate::server::Fault> {
+    static LOCALE: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    let locale = LOCALE
+        .get_or_try_init(|| async {
+            Ok::<_, crate::server::Fault>(
+                PORT.connected()?
+                    .ask("listLocale", &serde_json::json!({}))
+                    .await?,
+            )
+        })
+        .await?;
+    Ok(locale.clone())
 }
 
 pub fn ipc_upload_to_host(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
@@ -69,12 +40,10 @@ pub fn ipc_reveal_copy(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("revealCopy", ctx, args)
 }
 
-pub fn ipc_media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("mediaStream", ctx, args)
-}
-
+/// `fs:media-release`: the registry forgets the page's URL at once; main is not asked.
 pub fn ipc_media_release(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("mediaRelease", ctx, args)
+    super::media::release(args.first(), super::media::owner(&ctx));
+    Box::pin(async { Ok(None) })
 }
 
 pub fn ipc_image_to_model(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -89,7 +58,7 @@ mod tests {
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer, apply_answer_bin};
+    use crate::ports::{Port, apply_answer};
     use crate::server::Events;
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
@@ -115,7 +84,7 @@ mod tests {
         PORT.replace(None);
 
         assert_eq!(
-            ipc_list(ctx(Some(1), None), vec![])
+            ipc_image_to_model(ctx(Some(1), None), vec![])
                 .await
                 .err()
                 .unwrap()
@@ -126,41 +95,6 @@ mod tests {
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 93_001, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
-
-        let list = tokio::spawn(ipc_list(
-            ctx(Some(4), None),
-            vec![json!({"path": "src", "tabId": "t1"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "list");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"path": "src", "tabId": "t1"}])
-        );
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 4);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true,"entries":[],"truncated":false}"#),
-        );
-        assert_eq!(
-            list.await.unwrap().unwrap(),
-            Some(json!({"ok": true, "entries": [], "truncated": false}))
-        );
-
-        let release = tokio::spawn(ipc_media_release(
-            ctx(Some(-2), Some("conn-fs")),
-            vec![json!("momo-media://token-1")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "mediaRelease");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], -2);
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-fs");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(release.await.unwrap().unwrap(), None);
 
         let img = tokio::spawn(ipc_image_to_model(
             ctx(Some(4), None),
@@ -178,51 +112,6 @@ mod tests {
             img.await.unwrap().unwrap(),
             Some(json!({"data": "xyz", "mimeType": "image/png"}))
         );
-
-        let read_bin = tokio::spawn(ipc_read_binary(
-            ctx(Some(4), None),
-            vec![json!({"path": "photo.png"})],
-            None,
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "readBinary");
-        assert_eq!(frame.parts().1, None);
-        apply_answer_bin(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok((
-                r#"{"ok":true,"data":{"$binRef":[0,4]},"mime":"image/png","size":4,"truncated":false}"#,
-                Some(vec![0x89, 0x50, 0x4e, 0x47]),
-            )),
-        );
-        assert_eq!(
-            read_bin.await.unwrap().unwrap(),
-            (
-                Some(
-                    json!({"ok": true, "data": {"$binRef": [0, 4]}, "mime": "image/png", "size": 4, "truncated": false})
-                ),
-                Some(vec![0x89, 0x50, 0x4e, 0x47])
-            )
-        );
-
-        let save_copy = tokio::spawn(ipc_save_copy(
-            ctx(Some(-2), Some("conn-fs")),
-            vec![json!({"path": "out.bin"})],
-            None,
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "saveCopy");
-        apply_answer_bin(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok((
-                r#"{"ok":false,"data":{"$binRef":[0,0]},"mime":"application/octet-stream","size":0,"truncated":false}"#,
-                Some(Vec::new()),
-            )),
-        );
-        assert_eq!(save_copy.await.unwrap().unwrap().1, Some(Vec::new()));
 
         let upload = tokio::spawn(ipc_upload_to_host(
             ctx(Some(4), None),

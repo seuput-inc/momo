@@ -27,7 +27,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::disk::tree::write_atomic_if;
 use crate::server::{Call, Events, Fault, Registry, Reply};
@@ -216,8 +215,8 @@ pub(super) trait Stock: Sync {
 }
 
 pub(super) struct StockLane {
-    events: Events,
-    host: String,
+    pub(super) events: Events,
+    pub(super) host: String,
 }
 
 impl Stock for StockLane {
@@ -311,10 +310,7 @@ fn read(file: &Path) -> Result<Option<Vec<u8>>, Fault> {
 fn stamp(bytes: Option<&[u8]>) -> String {
     match bytes {
         None => "missing".into(),
-        Some(bytes) => Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        Some(bytes) => crate::sha256_hex(bytes),
     }
 }
 
@@ -439,7 +435,7 @@ pub(super) async fn delete(stock: &impl Stock, dir: &Path, id: &str) -> Result<(
 
 /// One model's `modelOverrides` entry under any provider, built-in ones included; a built-in provider's entry left
 /// with nothing is removed, so resetting the last override leaves models.yml as it was.
-async fn set_override(
+pub(super) async fn set_override(
     stock: &impl Stock,
     dir: &Path,
     provider: &str,

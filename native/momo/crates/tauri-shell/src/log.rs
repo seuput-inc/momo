@@ -16,6 +16,13 @@ pub fn start_clock() {
     let _ = START.set(Instant::now());
 }
 
+/// Milliseconds since the Unix epoch (0 on a clock before it).
+pub fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 pub fn now_ms() -> u64 {
     START
         .get()

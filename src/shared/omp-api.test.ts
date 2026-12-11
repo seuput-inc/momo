@@ -35,6 +35,16 @@ function recording() {
 describe("createOmpApi", () => {
 	const preview = { chats: 1, workers: 0, kept: 2, digest: "a".repeat(64) };
 
+	it("targets only the selected computer when writing the tools update switch", async () => {
+		const { api, invoked } = recording();
+		await api.prefs.set("toolsAutoUpdate", false);
+		await api.prefs.set("toolsAutoUpdate", true, "mini");
+		expect(invoked).toEqual([
+			{ channel: IPC_COMMANDS.PREFS_SET, args: [{ key: "toolsAutoUpdate", value: false }] },
+			{ channel: IPC_COMMANDS.PREFS_SET, args: [{ key: "toolsAutoUpdate", value: true, device: "mini" }] },
+		]);
+	});
+
 	it("reads and changes a project's host without sending a profile or a remote device", async () => {
 		const { api, invoked, answers } = recording();
 		const state = { selected: null, distributions: [] };

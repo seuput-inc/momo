@@ -69,6 +69,11 @@ pub fn is_js_space(c: char) -> bool {
     )
 }
 
+/// JavaScript's LineTerminator as a UTF-16 unit: what ends a line for a regular expression's `.`.
+pub fn is_js_line_terminator(unit: u16) -> bool {
+    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
+}
+
 pub fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
 }

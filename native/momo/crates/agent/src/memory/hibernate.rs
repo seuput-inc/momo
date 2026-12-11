@@ -986,7 +986,7 @@ pub(super) fn momo_bridges(rows: &[ProcessRow], servers: &HashSet<u32>) -> Vec<u
 }
 
 /// `<…/momo[.exe]> mcp …`: the program Momo hands the provider CLI as its `momo` MCP server.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 fn is_momo_bridge(arguments: &[String]) -> bool {
     let [program, command, ..] = arguments else {
         return false;

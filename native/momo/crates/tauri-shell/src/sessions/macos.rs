@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use crate::relock::Relock;
 use std::ffi::{CStr, c_char};
 use std::sync::Mutex;
 
@@ -84,7 +85,7 @@ pub fn describe(view: tauri::webview::PlatformWebview, done: Done<Snapshot>) {
         };
         let done = Mutex::new(Some(done));
         let callback = RcBlock::new(move |value: *mut AnyObject, error: *mut AnyObject| {
-            let Some(done) = done.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            let Some(done) = done.relock().take() else {
                 return;
             };
             if !error.is_null() {
@@ -169,7 +170,7 @@ pub fn apply(view: tauri::webview::PlatformWebview, op: Operation, done: Done<()
                     msg_send![class!(NSDate), dateWithTimeIntervalSince1970: 0.0f64];
                 let done = Mutex::new(Some(done));
                 let callback = RcBlock::new(move || {
-                    if let Some(done) = done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    if let Some(done) = done.relock().take() {
                         done(Ok(()));
                     }
                 });
