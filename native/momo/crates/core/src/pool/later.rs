@@ -457,7 +457,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        let facts = self.facts(&tabs).await?;
+        let facts = self.location_facts(&tabs).await?;
         let inside: Vec<String> = tabs
             .into_iter()
             .filter(|tab| {
@@ -521,13 +521,7 @@ impl Ctx {
             return Ok(Err("in-use"));
         }
         if omp {
-            let response = self
-                .out
-                .ask_later(
-                    "rpc",
-                    &json!({"tab": tab, "command": {"type": "get_state"}}),
-                )
-                .await;
+            let response = self.stock_state(tab).await;
             let settled = response
                 .ok()
                 .filter(|response| response["success"].as_bool() == Some(true))
@@ -562,19 +556,29 @@ impl Ctx {
         Ok(())
     }
 
+    /// The settle checks read only stock fields. The page's get_state also needs composer and bridge state.
+    async fn stock_state(&self, tab: &str) -> R<Value> {
+        let command = json!({"type": "get_state"});
+        let local = self.with(|pool| pool.entry(tab).and_then(|entry| entry.local_lane.clone()));
+        if let Some(lane) = local
+            && let Some(state) = lane
+                .read(command.clone(), crate::sidecar::READ_TIMEOUT)
+                .await?
+        {
+            return Ok(state);
+        }
+        self.out
+            .ask_later("rpc", &json!({"tab": tab, "command": command}))
+            .await
+    }
+
     /// Stock's own settle predicate inputs (`get_state`) and the pool's run flags for the tab; `{gone: true}` for a tab
     /// the pool no longer holds. A failed `get_state` is the error.
     pub(super) async fn settle_facts_of(&self, tab: &str) -> R<Value> {
         if !self.with(|pool| pool.has(tab)) {
             return Ok(json!({"gone": true}));
         }
-        let response = self
-            .out
-            .ask_later(
-                "rpc",
-                &json!({"tab": tab, "command": {"type": "get_state"}}),
-            )
-            .await?;
+        let response = self.stock_state(tab).await?;
         let data = response.get("data").cloned().unwrap_or(Value::Null);
         let count = |key: &str| data["queuedMessages"][key].as_array().map_or(0, Vec::len);
         let mut stock = Map::new();

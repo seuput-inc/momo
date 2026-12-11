@@ -3031,6 +3031,7 @@ export class SidecarManager extends EventEmitter {
 		this.#botLaunch = undefined;
 		this.#options = { ...this.#options, cwd };
 		if (this.#opened) this.#tell("sidecar.cwd", { cwd }, { cwd: true });
+		this.emit("cwd", cwd);
 		return true;
 	}
 
@@ -3148,7 +3149,10 @@ export class SidecarManager extends EventEmitter {
 			this.start();
 			return;
 		}
-		if (cwd) this.#options = { ...this.#options, cwd };
+		if (cwd && cwd !== this.#options.cwd) {
+			this.#options = { ...this.#options, cwd };
+			if (!this.#disposed) this.emit("cwd", cwd);
+		}
 		if (this.#disposed) return;
 		if (resumeSessionPath) {
 			this.#savedSessionFile = resumeSessionPath;
