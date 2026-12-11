@@ -41,6 +41,21 @@ describe("chat media kinds", () => {
 	});
 });
 
+it.each([
+	["file:///C:/Users/test/shot.png", "C:/Users/test/shot.png"],
+	["file://localhost/c:/My%20Files/%ED%95%9C.png#L10-L20", "c:/My Files/한.png"],
+	["file:///Users/test/My%20shot.png", "/Users/test/My shot.png"],
+])("uses the same path for a link and its file card: %s", (href, path) => {
+	expect(localFilePath(href)).toBe(path);
+	expect(referencedFiles(`[shot](${href})`)).toEqual([{ path, kind: "image" }]);
+});
+
+it("preserves a UNC link's authority and waits for a click to read it", () => {
+	const href = "file://server/share/a%20b.png";
+	expect(localFilePath(href)).toBe("//server/share/a b.png");
+	expect(referencedFiles(`[shot](${href})`)).toEqual([]);
+});
+
 describe("tool result media", () => {
 	it("takes stock read's mediaPath for a video or a sound, not for a picture", () => {
 		const read = (mediaPath: string) => ({

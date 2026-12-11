@@ -28,6 +28,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sy
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
 sha2 = "0.11"
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 
 [dev-dependencies]
 # The test hooks and helpers of the lower layer this crate's own tests use.
