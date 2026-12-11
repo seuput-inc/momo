@@ -1,9 +1,8 @@
 //! Direct core IPC handlers for all `prefs:*` channels (9 channels, H(c), routed
 //! `tauri-shell -> momo-core`).
 //!
-//! Local `prefs:get-launch-profile` reads `prefs.json` directly in Rust via `prefs::launch_profile::get`
-//! (zero Node round-trip); remote-device launch profiles and preference writes/side-effects forward over
-//! `prefs.ipcPort` (preserving runtime e2e `ipcMain` override hooks via `IpcRegistry.runOrOverride`).
+//! Preference reads and launch profiles use the profile file or the paired host link. The inspector
+//! retains main's runtime overrides for prefs:get and prefs:update-launch-profile.
 //!
 //! Preference mutations (`prefs:set`, `prefs:update-launch-profile`, `prefs:update-sidebar`) enqueue
 //! synchronously onto a per-caller FIFO write lane before returning their async future, guaranteeing that
@@ -15,7 +14,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use serde_json::Value;
+use momo_remote::remote::devices::host_call;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::ipc::port::IpcPort;
@@ -95,11 +95,11 @@ async fn drain_write_lane(key: String, mut queue: mpsc::UnboundedReceiver<WriteJ
 }
 
 fn coded_fault(fault: Fault) -> Fault {
-    if fault.code == "invalid_launch_profile" && !fault.message.starts_with('[') {
-        Fault::new(
-            fault.code.clone(),
-            format!("[{}] {}", fault.code, fault.message),
-        )
+    if matches!(
+        fault.code.as_ref(),
+        "invalid_preference_key" | "invalid_launch_profile"
+    ) {
+        fault.marked()
     } else {
         fault
     }
@@ -121,8 +121,48 @@ fn resolve_prefs_file(user_data: &Path) -> Result<String, Fault> {
     Ok(dir.join("prefs.json").to_string_lossy().into_owned())
 }
 
+/// Run a file operation on the blocking pool against the same in-memory prefs owner as the hub.
+pub fn with_file<T: Send + 'static>(
+    ctx: IpcContext,
+    work: impl FnOnce(&str) -> Result<T, Fault> + Send + 'static,
+) -> std::pin::Pin<Box<dyn Future<Output = Result<T, Fault>> + Send>> {
+    Box::pin(async move {
+        // ipc.start without userData uses the prefs store main opened for this profile.
+        let file = match ctx.user_data {
+            Some(dir) => resolve_prefs_file(&dir)?,
+            None => PORT.connected()?.ask::<String, _>("prefsFile", &()).await?,
+        };
+        crate::server::on_pool(move || work(&file), "Preference file operation panicked")
+            .await?
+            .map_err(coded_fault)
+    })
+}
+
+fn inspector_overrides() -> bool {
+    std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1")
+}
+
 pub fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_optional_value("get", ctx, args)
+    if inspector_overrides() {
+        return PORT.ask_optional_value("get", ctx, args);
+    }
+    with_file(ctx, move |file| {
+        let payload = args
+            .first()
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fault::new("invalid_preference_key", "Invalid preference request"))?;
+        match payload.get("key") {
+            None => super::store(file).map(|map| Some(Value::Object(map))),
+            Some(Value::String(key)) if key.is_empty() => {
+                super::store(file).map(|map| Some(Value::Object(map)))
+            }
+            Some(Value::String(key)) => super::get(file, key),
+            _ => Err(Fault::new(
+                "invalid_preference_key",
+                "Invalid preference key",
+            )),
+        }
+    })
 }
 
 pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
@@ -132,48 +172,73 @@ pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> Handl
 
 pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
     let key = ctx.caller.key.clone();
-    enqueue_write(key, PORT.ask_void("updateSidebar", ctx, args))
+    enqueue_write(
+        key,
+        Box::pin(async move {
+            let from = if ctx.caller.window.is_some_and(|win| win < 0) {
+                "web"
+            } else {
+                "window"
+            };
+            let applied = with_file(ctx.clone(), move |file| {
+                let change =
+                    super::sidebar::update(file, args.first().unwrap_or(&Value::Null), from)?;
+                serde_json::to_value(change)
+                    .map(Some)
+                    .map_err(Fault::internal)
+            })
+            .await?;
+            PORT.ask_void("sidebarChanged", ctx, applied.into_iter().collect())
+                .await
+        }),
+    )
+}
+
+fn device(payload: &Value) -> Option<&str> {
+    momo_remote::remote::devices::machine::device(payload.get("device"))
+}
+
+fn launch_profile(ctx: IpcContext, args: Vec<Value>, write: bool) -> Handled {
+    if write && inspector_overrides() {
+        return PORT.ask_optional_value("updateLaunchProfile", ctx, args);
+    }
+    let payload = args.first().cloned().unwrap_or(Value::Null);
+    if let Some(device) = device(&payload).map(str::to_owned) {
+        return Box::pin(async move {
+            let mut params = json!({});
+            for key in ["cwd", "patch"] {
+                if (write || key == "cwd")
+                    && let Some(value) = payload.get(key)
+                {
+                    params[key] = value.clone();
+                }
+            }
+            let method = if write {
+                "launchProfile.update"
+            } else {
+                "launchProfile.get"
+            };
+            host_call::page_request(&device, method, params, None)
+                .await
+                .map(Some)
+        });
+    }
+    with_file(ctx, move |file| {
+        let profile = if write {
+            super::launch_profile::update(file, &payload["cwd"], &payload["patch"])
+        } else {
+            super::launch_profile::get(file, &payload["cwd"])
+        };
+        profile.map(|map| Some(Value::Object(map)))
+    })
 }
 
 pub fn ipc_get_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let device = args
-        .first()
-        .and_then(|v| v.get("device"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    if device.is_none()
-        && let Some(user_data) = ctx.user_data.clone()
-    {
-        let cwd = args
-            .first()
-            .and_then(|v| v.get("cwd"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        return Box::pin(async move {
-            let map = tokio::task::spawn_blocking(move || {
-                let file = resolve_prefs_file(&user_data)?;
-                super::launch_profile::get(&file, &cwd)
-            })
-            .await
-            .map_err(|error| {
-                Fault::new(
-                    "internal",
-                    format!("prefs launchProfile task failed: {error}"),
-                )
-            })?
-            .map_err(coded_fault)?;
-            Ok(Some(Value::Object(map)))
-        });
-    }
-    PORT.ask_value("getLaunchProfile", ctx, args)
+    launch_profile(ctx, args, false)
 }
 
 pub fn ipc_update_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let key = ctx.caller.key.clone();
-    enqueue_write(
-        key,
-        PORT.ask_optional_value("updateLaunchProfile", ctx, args),
-    )
+    enqueue_write(ctx.caller.key.clone(), launch_profile(ctx, args, true))
 }
 
 pub fn ipc_default_browser_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -185,10 +250,42 @@ pub fn ipc_default_browser_install_relay(ctx: IpcContext, args: Vec<Value>) -> H
 }
 
 pub fn ipc_mac_permissions_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if let Some(host) = args.first().and_then(device).map(str::to_owned) {
+        return Box::pin(async move {
+            host_call::page_request(&host, "macPermissions.status", json!({}), None)
+                .await
+                .map(Some)
+        });
+    }
     PORT.ask_value("macPermissionsStatus", ctx, args)
 }
 
 pub fn ipc_mac_permissions_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if let Some(payload) = args.first()
+        && let Some(host) = device(payload).map(str::to_owned)
+    {
+        let params =
+            json!({"permission": payload["permission"], "paneOnly": payload["paneOnly"] == true});
+        return Box::pin(async move {
+            if !matches!(
+                params["permission"].as_str(),
+                Some(
+                    "accessibility"
+                        | "screen"
+                        | "notifications"
+                        | "microphone"
+                        | "automation"
+                        | "files_and_folders"
+                        | "full_disk_access"
+                )
+            ) {
+                return Err(Fault::new("port_error", "Unknown macOS permission"));
+            }
+            host_call::page_request(&host, "macPermissions.request", params, None)
+                .await
+                .map(Some)
+        });
+    }
     PORT.ask_value("requestMacPermission", ctx, args)
 }
 
@@ -239,30 +336,40 @@ mod tests {
         let port = Port::open(&events, 93_002, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
 
-        let get_missing =
-            tokio::spawn(ipc_get(ctx(Some(2), None), vec![json!({"key": "missing"})]));
+        let dir = tempfile::tempdir().unwrap();
+        let file = resolve_prefs_file(dir.path()).unwrap();
+        super::super::set(&file, "fontSize", json!(16)).unwrap();
+        let local = IpcContext {
+            user_data: Some(dir.path().to_owned()),
+            ..ctx(Some(2), None)
+        };
+        let get_missing = tokio::spawn(ipc_get(ctx(Some(2), None), vec![json!({"key":"missing"})]));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "get");
+        assert_eq!(parsed["data"]["method"], "prefsFile");
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"defined":false}"#),
+            Ok(&json!(file).to_string()),
         );
         assert_eq!(get_missing.await.unwrap().unwrap(), None);
-
-        let get_val = tokio::spawn(ipc_get(
-            ctx(Some(2), None),
-            vec![json!({"key": "fontSize"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"defined":true,"value":16}"#),
+        assert_eq!(
+            ipc_get(local.clone(), vec![json!({"key":"fontSize"})])
+                .await
+                .unwrap(),
+            Some(json!(16))
         );
-        assert_eq!(get_val.await.unwrap().unwrap(), Some(json!(16)));
+        assert_eq!(
+            ipc_get(local.clone(), vec![]).await.unwrap_err().code,
+            "invalid_preference_key"
+        );
+        assert_eq!(
+            ipc_get(local.clone(), vec![json!({"key":null})])
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_preference_key"
+        );
 
         let set_val = tokio::spawn(ipc_set(
             ctx(Some(2), None),
@@ -276,49 +383,41 @@ mod tests {
         assert_eq!(set_val.await.unwrap().unwrap(), (None, None));
 
         let sidebar = tokio::spawn(ipc_update_sidebar(
-            ctx(Some(-4), Some("conn-p")),
-            vec![json!({"op": "touch-workspace", "cwd": "/repo"})],
+            IpcContext {
+                user_data: local.user_data.clone(),
+                ..ctx(Some(-4), Some("conn-p"))
+            },
+            vec![json!({"op": "touch-workspace", "cwd": dir.path()})],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "updateSidebar");
+        assert_eq!(parsed["data"]["method"], "sidebarChanged");
+        assert_eq!(
+            parsed["data"]["args"]["args"][0]["change"]["op"],
+            "touch-workspace"
+        );
         assert_eq!(parsed["data"]["args"]["caller"]["window"], -4);
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-p");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(sidebar.await.unwrap().unwrap(), None);
 
-        let profile = tokio::spawn(ipc_get_launch_profile(
-            ctx(Some(2), None),
-            vec![json!({"cwd": "/repo"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "getLaunchProfile");
-        assert_eq!(parsed["data"]["args"]["args"], json!([{"cwd": "/repo"}]));
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"flags":[]}"#),
-        );
-        assert_eq!(profile.await.unwrap().unwrap(), Some(json!({"flags": []})));
-
-        let update_profile = tokio::spawn(ipc_update_launch_profile(
-            ctx(Some(2), None),
-            vec![json!({"cwd": "/repo", "patch": {"noRules": true}})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "updateLaunchProfile");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"defined":true,"value":{"noRules":true}}"#),
+        assert_eq!(
+            ipc_update_launch_profile(
+                local.clone(),
+                vec![json!({"cwd":dir.path(),"patch":{"noRules":true}})]
+            )
+            .await
+            .unwrap(),
+            Some(json!({"noRules":true}))
         );
         assert_eq!(
-            update_profile.await.unwrap().unwrap(),
-            Some(json!({"noRules": true}))
+            ipc_get_launch_profile(local, vec![json!({"cwd":dir.path()})])
+                .await
+                .unwrap(),
+            Some(json!({"noRules":true}))
         );
+        super::super::flush(std::time::Duration::from_secs(5));
 
         let perms = tokio::spawn(ipc_mac_permissions_request(
             ctx(Some(2), None),
@@ -355,9 +454,13 @@ mod tests {
             vec![json!({"key": "blob", "value": {"$binRef": [0, 3]}})],
             Some(vec![7, 8, 9]),
         );
+        let dir = tempfile::tempdir().unwrap();
         let third = ipc_update_launch_profile(
-            ctx(Some(9), None),
-            vec![json!({"cwd": "/repo", "patch": {"noRules": true}})],
+            IpcContext {
+                user_data: Some(dir.path().to_owned()),
+                ..ctx(Some(9), None)
+            },
+            vec![json!({"cwd": dir.path(), "patch": {"noRules": true}})],
         );
         let other_win = ipc_set(
             ctx(Some(10), None),
@@ -410,19 +513,14 @@ mod tests {
         assert_eq!(parsed2["data"]["method"], "set");
         assert_eq!(parsed2["data"]["args"]["args"][0]["key"], "blob");
         assert_eq!(bin2, Some(&[7u8, 8, 9][..]));
+        assert!(!h3.is_finished());
         apply_answer(&port, parsed2["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(h2.await.unwrap().unwrap(), (None, None));
 
         // Settling `second` releases `third`.
-        let frame3 = frames.recv().await.unwrap();
-        let parsed3: Value = serde_json::from_slice(frame3.parts().0).unwrap();
-        assert_eq!(parsed3["data"]["method"], "updateLaunchProfile");
-        apply_answer(
-            &port,
-            parsed3["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"defined":true,"value":{"noRules":true}}"#),
-        );
         assert_eq!(h3.await.unwrap().unwrap(), Some(json!({"noRules": true})));
+        assert!(frames.try_recv().is_err());
+        super::super::flush(std::time::Duration::from_secs(5));
 
         PORT.replace(None);
     }
@@ -489,14 +587,14 @@ mod tests {
         assert_eq!(err.code, "invalid_launch_profile");
         assert!(err.message.starts_with("[invalid_launch_profile] "));
 
-        // Remote device still routes over `prefs.ipcPort`.
+        // An unknown paired host fails on the link without consulting main.
         let err = ipc_get_launch_profile(
             local_ctx,
             vec![json!({ "cwd": cwd, "device": "studio-mac" })],
         )
         .await
         .unwrap_err();
-        assert_eq!(err.code, "prefs_unavailable");
+        assert_eq!(err.code, "remote_unknown_device");
     }
 
     #[test]

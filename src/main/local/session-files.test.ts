@@ -37,8 +37,7 @@ process.exitCode = 1;`,
 				.split("\n")
 				.filter(Boolean)
 				.map(line => JSON.parse(line)),
-		rename: (name: string, target = file) =>
-			renameStoredSession({ bin, basePath: process.env.PATH ?? "" }, target, name),
+		rename: (name: string, target = file) => renameStoredSession({ bin }, target, name),
 	};
 }
 
