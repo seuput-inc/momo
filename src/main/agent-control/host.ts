@@ -79,7 +79,7 @@ import {
 	type TextContent,
 } from "../../shared/rpc-types";
 import type { ScheduleCreated, SchedulesState } from "../../shared/schedules";
-import type { SessionSummary, VersionedSummaries } from "../../shared/session-summary";
+import type { VersionedSummaries } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import { agentDir } from "../agent-paths";
 import type { HostBotsRoomPost, HostBotsUpdate } from "../bots";
@@ -130,7 +130,6 @@ import {
 	type HostTab,
 	type Landing,
 	type MailAnswer,
-	type OpenElsewhere,
 	type OpenedChild,
 	type ReleasedSession,
 	type RuntimeTuning,
@@ -138,8 +137,6 @@ import {
 	type SentAnswer,
 	SessionFolderMissing,
 	type SpawnRequest,
-	type StoredWork,
-	type Tombstones,
 	type ToolOutcome,
 	type Tuning,
 } from "./service";
@@ -178,20 +175,6 @@ async function localPathIs(path: string, kind: "file" | "directory"): Promise<bo
 		if (error instanceof CoreError && ["file_not_found", "io", "exists"].includes(error.code)) return false;
 		throw error;
 	}
-}
-
-/** Every tombstone, by file and computer and by saved id (stock names a session file `<time>_<session id>.jsonl`). */
-function tombstones(): Tombstones {
-	const byPath: Tombstones["byPath"] = [];
-	const byId: Tombstones["byId"] = {};
-	const localById: NonNullable<Tombstones["localById"]> = {};
-	for (const entry of deletedSessions().list()) {
-		byPath.push(entry);
-		const id = /_([^_/\\]+)\.jsonl$/.exec(entry.path)?.[1];
-		if (id && byId[id] === undefined) byId[id] = entry.at;
-		if (!entry.device && id && localById[id] === undefined) localById[id] = entry.at;
-	}
-	return { byPath, byId, localById };
 }
 
 /** Local tabs using this directory or a descendant. Paired views may report the same tab more than once. */
@@ -269,13 +252,6 @@ export async function relocateBot(
 	// A new chat there nobody wrote to yet holds no session: it starts again in `to`.
 	for (const row of rows) if (!row.sessionPath) deps.pool.sidecarOf(row.tabId)?.restart(to);
 	return moved;
-}
-
-/** What a session does now, by its summary (the one rows read); unknown before its omp is up. */
-function summaryWork(summary: SessionSummary): StoredWork | undefined {
-	if (summary.ask) return "waiting";
-	if (summary.status === "running") return summary.settling ? "background" : "turn";
-	return summary.status === "ready" ? "idle" : undefined;
 }
 
 export interface AgentControlHostDeps {
@@ -1211,7 +1187,6 @@ export class AgentControlRuntime {
 			...(formerIds.length > 0 ? { formerIds: [...formerIds] } : {}),
 			...(webEdits ? { webEdits } : {}),
 			...(this.#closeAnswers.has(info.tabId) ? { closeAnswer: this.#closeAnswers.get(info.tabId) } : {}),
-			...this.#hostOpen(info),
 			...(info.settling ? { settling: true } : {}),
 			...(info.retrySaga
 				? {
@@ -1225,18 +1200,6 @@ export class AgentControlRuntime {
 			...(info.scheduledRetry ? { scheduledRetry: info.scheduledRetry } : {}),
 			...(info.awaitingConnection ? { awaitingConnection: true } : {}),
 		};
-	}
-
-	/**
-	 * A tab here a relaunch restored and nobody showed since (`asleep`) runs no omp, yet its paired host may run the
-	 * session in a tab of its own: who holds it there and what that tab does, from the host's summary every row reads.
-	 */
-	#hostOpen(info: IpcTabInfo): { hostOpen: OpenElsewhere } | undefined {
-		if (info.status !== "asleep" || !info.device || !info.sessionPath) return undefined;
-		const summary = this.#deps.summaries?.(info.device)?.sessions.find(row => row.sessionPath === info.sessionPath);
-		const work = summary ? summaryWork(summary) : undefined;
-		if (!summary || !work) return undefined;
-		return { hostOpen: { ...(summary.openFor ? { holder: summary.openFor } : {}), work } };
 	}
 
 	/** A paired host's folder as typed, or this computer's resolved against the caller's. */
@@ -1599,7 +1562,7 @@ export class AgentControlRuntime {
 			enabled: () => this.#controlEnabled(),
 			fullEnabled: () => agentControlFullEnabled(deps.prefs.get(AGENT_CONTROL_FULL_PREF)),
 			approveEnabled: () => this.#approveEnabled(),
-			summaries: device => deps.summaries?.(device)?.sessions ?? [],
+			summaries: device => deps.summaries?.(device)?.sessions ?? null,
 			manageEnabled: () =>
 				agentControlFullEnabled(deps.prefs.get(AGENT_CONTROL_FULL_PREF)) ||
 				agentControlManageEnabled(deps.prefs.get(AGENT_CONTROL_MANAGE_PREF)),
@@ -1634,20 +1597,7 @@ export class AgentControlRuntime {
 			reviewChanged: parentTabId => void this.control.runtime.pushReview(parentTabId).catch(() => undefined),
 			tabs: () => this.#hostTabs(),
 			outsideCallers: () =>
-				Object.fromEntries(
-					[...this.#outside].map(([id, caller]) => [
-						id,
-						{
-							tabId: caller.id,
-							title: caller.title,
-							cwd: caller.cwd,
-							status: "ready",
-							busy: false,
-							asks: [],
-							hidden: false,
-						} satisfies ControlTab,
-					]),
-				),
+				Object.fromEntries([...this.#outside].map(([id, { title, cwd }]) => [id, { title, cwd }])),
 			outsideWindow: () => {
 				const win = deps.outsideWindow?.();
 				return win && !win.isDestroyed() ? String(win.webContents.id) : undefined;
@@ -1666,7 +1616,8 @@ export class AgentControlRuntime {
 						scope: "global",
 						forAgents: true,
 					});
-					rows = agentSessionRows(answer, deps.deviceName(device)).map(row => ({ ...row, device }));
+					const deviceName = deps.deviceName(device);
+					rows = agentSessionRows(answer, deviceName).map(row => ({ ...row, device, deviceName }));
 					if (query)
 						matches = await remote.request<SessionContentMatch[]>(device, "sessions.search", {
 							query,
@@ -1688,51 +1639,14 @@ export class AgentControlRuntime {
 							hidden,
 						);
 				}
+				// The core keeps a search's hits and says where a row no tab here holds is open (`HostState::stored_rows`).
 				const snippets = new Map((matches ?? []).map(match => [match.path, match.snippet]));
-				const needle = query?.toLowerCase();
-				// Where a row no tab here holds is open, who holds it and what that tab does, from the summaries of the
-				// computer it runs on: on the paired host, its own list (`heldOnHost`) and its summaries (unknown from an
-				// older host or offline); here, a tab this computer runs for a paired device.
-				const summaries = deps.summaries?.(device) ?? null;
-				const summaryOf = new Map(summaries?.sessions.map(session => [session.sessionPath, session]));
-				const elsewhere = (row: SessionInfo): OpenElsewhere | undefined => {
-					const summary = summaryOf.get(row.path);
-					if (device) {
-						if (!row.heldOnHost && !summary) return undefined;
-						const work = summary ? summaryWork(summary) : summaries ? "idle" : undefined;
-						return { ...(summary?.openFor ? { holder: summary.openFor } : {}), ...(work ? { work } : {}) };
-					}
-					if (!summary?.openFor) return undefined;
-					const work = summaryWork(summary);
-					return { holder: summary.openFor, ...(work ? { work } : {}) };
-				};
-				return rows.flatMap(row => {
-					const named =
-						needle !== undefined && `${row.title ?? ""} ${row.firstMessage}`.toLowerCase().includes(needle);
-					// A row its host hid from agents never matches a search: a hit would tell what it holds.
-					const isHidden = row.agentHidden === true || (!device && hidden.has(row.path));
-					if (matches && (isHidden || (!snippets.has(row.path) && !named))) return [];
-					const tab = deps.pool.sessionOwner(row.path, device)?.tabId;
-					const open = tab ? undefined : elsewhere(row);
-					const snippet = snippets.get(row.path);
-					return [
-						{
-							id: row.id,
-							path: row.path,
-							title: row.title ?? "",
-							firstMessage: row.firstMessage,
-							cwd: row.cwd,
-							...(row.botChatId ? { botChatId: row.botChatId } : {}),
-							modified: row.modified,
-							messages: row.messageCount,
-							status: row.status,
-							hidden: isHidden,
-							...(device ? { device, deviceName: deps.deviceName(device) } : {}),
-							...(tab ? { tabId: tab } : open ? { elsewhere: open } : {}),
-							...(snippet ? { snippet } : {}),
-						},
-					];
-				});
+				return rows.map(row => ({
+					...row,
+					hidden: row.agentHidden === true || (!device && hidden.has(row.path)),
+					tabId: deps.pool.sessionOwner(row.path, device)?.tabId,
+					snippet: snippets.get(row.path),
+				}));
 			},
 			storedMessages: session => {
 				if (session.device) {
@@ -2038,7 +1952,6 @@ export class AgentControlRuntime {
 					throw new Error("The paired computer did not name the bot's home chat.");
 				return { path: answer.path };
 			},
-			tombstones: () => tombstones(),
 			hasSchedules: device => (device ? deps.remote !== undefined : deps.schedules?.() != null),
 			schedules: device => {
 				// The machine that runs the schedules: this computer's service, or a paired host's own over the link

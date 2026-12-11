@@ -62,10 +62,10 @@ mod wsl_transport;
 
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
 pub use frames::strip_vt_control_characters;
-pub use lane::stock_session_tail;
+pub use lane::{COMMAND_TIMEOUT as READ_TIMEOUT, stock_session_tail};
 use lane::{Command, Msg, OpenParams, Plan, StockReply};
+use launch::LaunchInputs;
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
-use process::Start;
 pub use process::omp_command;
 
 /// How long a request about a tab whose `sidecar.open` has not come waits for it.
@@ -105,6 +105,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("sidecar.queue", queue_command);
     registry.add("sidecar.guiBridge", bridge_request::<GuiBridgeParams>);
     registry.add("sidecar.turnEdits", turn_edits);
+    registry.add("sidecar.transcript", transcript);
     registry.add("sidecar.desktopProcess", desktop_process);
     registry.add("sidecar.barrier", |call| waited(call, Command::Barrier));
     registry.add("sidecar.whenExited", |call| {
@@ -183,6 +184,7 @@ fn subscribe_with_capacity(tab: &str, capacity: usize) -> mpsc::Receiver<LaneEve
     receiver
 }
 
+#[cfg(test)]
 /// Cumulative count of tap events dropped because a subscriber's bounded queue was full.
 pub fn tap_dropped_count() -> u64 {
     TAP_DROPPED.load(std::sync::atomic::Ordering::Relaxed)
@@ -308,6 +310,81 @@ fn inbox_of(tab: &str) -> Option<mpsc::UnboundedSender<Msg>> {
         .and_then(|entry| entry.inbox.clone())
 }
 
+/// The mailbox of one local sidecar. A retained handle cannot reach a replacement lane.
+#[derive(Clone)]
+pub struct LocalLane {
+    inbox: mpsc::UnboundedSender<Msg>,
+}
+
+pub fn local_lane(id: &str) -> Option<LocalLane> {
+    inbox_of(id).map(|inbox| LocalLane { inbox })
+}
+
+type ReadResult = Result<Option<Value>, Fault>;
+
+/// If the caller drops a read or its deadline passes, remove its waiter even when omp never answers.
+struct WaitingRead<'a> {
+    answer: oneshot::Receiver<ReadResult>,
+    cancel: Option<&'a mpsc::UnboundedSender<Msg>>,
+}
+
+impl Drop for WaitingRead<'_> {
+    fn drop(&mut self) {
+        if let Some(inbox) = self.cancel {
+            self.answer.close();
+            let _ = inbox.send(Msg::ForgetClosedReads);
+        }
+    }
+}
+
+fn read_timeout(timeout: Duration, kind: &str) -> Fault {
+    Fault::new(
+        "timeout",
+        format!("RPC timeout ({}ms): {kind}", timeout.as_millis()),
+    )
+}
+
+impl LocalLane {
+    /// Read a ready native omp directly. `None` leaves unsupported commands and execution hosts
+    /// to their dispatcher. A request sent to omp always ends in its own response or a fault.
+    pub async fn read(&self, command: Value, timeout: Duration) -> ReadResult {
+        let Some(kind @ ("get_messages" | "get_state")) = command["type"].as_str() else {
+            return Ok(None);
+        };
+        // A host-issued gui-m id belongs to its issuing dispatcher. Only lane-allocated ids
+        // are safe to forget on cancellation: no later read may reuse one for a late answer.
+        if command
+            .get("id")
+            .is_some_and(|id| id.as_str().is_none_or(|id| id.starts_with("gui-m-")))
+            || !command.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "type" | "id"))
+            })
+        {
+            return Ok(None);
+        }
+        let timeout_fault = read_timeout(timeout, kind);
+        let (reply, answer) = oneshot::channel();
+        self.inbox
+            .send(Msg::LocalRead {
+                command,
+                timeout,
+                reply,
+            })
+            .map_err(|_| lane::disconnected())?;
+        let mut waiting = WaitingRead {
+            answer,
+            cancel: Some(&self.inbox),
+        };
+        let result = tokio::time::timeout(timeout, &mut waiting.answer)
+            .await
+            .map_err(|_| timeout_fault)?;
+        waiting.cancel = None;
+        result.map_err(|_| lane::disconnected())?
+    }
+}
+
 /// Revocation is a board operation. The lane checks its own assignment before acting on a queued stop.
 pub async fn revoke_item_worker(
     tab: &str,
@@ -333,6 +410,23 @@ pub async fn revoke_item_worker(
         .ok()?
         .ok()?
 }
+
+/// Stock reads worktree.onExit at shutdown. Give the pool the settings of this live lane's bridge,
+/// bounded even if the lane itself cannot service its inbox. A missed read keeps the last policy.
+pub async fn worktree_lifecycle_settings(tab: &str) -> Option<Value> {
+    let (reply, answer) = oneshot::channel();
+    inbox_of(tab)?
+        .send(Msg::WorktreeLifecycleSettings(reply))
+        .ok()?;
+    let raw = tokio::time::timeout(WORKTREE_EXIT_TIMEOUT, answer)
+        .await
+        .ok()?
+        .ok()?
+        .ok()??;
+    serde_json::from_str(raw.get()).ok()
+}
+
+const WORKTREE_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Returns `true` when `tab` has a live sidecar lane registered in this core.
 pub fn has_live_lane(tab: &str) -> bool {
@@ -632,30 +726,78 @@ fn command(call: Call) -> Answer {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TurnEditsParams {
+struct SpawnRead {
     tab: String,
     seq: u64,
     spawn_id: u64,
 }
 
-fn turn_edits(call: Call) -> Answer {
-    let params: TurnEditsParams = match call.params() {
-        Ok(params) => params,
+impl SpawnRead {
+    fn bridge(&self) -> oneshot::Receiver<(bridge::Bridge, String)> {
+        let (reply, target) = oneshot::channel();
+        deliver(
+            &self.tab,
+            self.seq,
+            Command::SpawnBridge {
+                spawn_id: self.spawn_id,
+                reply,
+            },
+        );
+        target
+    }
+}
+
+#[derive(Serialize)]
+struct ReadAnswer<T> {
+    result: T,
+}
+
+fn transcript(call: Call) -> Answer {
+    use crate::sessions::transcript::{Cached, read};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Transcript {
+        tab: String,
+        seq: u64,
+        spawn_id: u64,
+        command: Value,
+        cached: Option<Cached>,
+    }
+    let Transcript {
+        tab,
+        seq,
+        spawn_id,
+        command,
+        cached,
+    } = match call.params() {
+        Ok(p) => p,
         Err(fault) => return failed(fault),
     };
-    let (reply, target) = oneshot::channel();
-    deliver(
-        &params.tab,
-        params.seq,
-        Command::TurnEdits {
-            spawn_id: params.spawn_id,
-            reply,
-        },
-    );
-    #[derive(Serialize)]
-    struct TurnAnswer<T> {
-        result: T,
-    }
+    let target = SpawnRead { tab, seq, spawn_id }.bridge();
+    Box::pin(async move {
+        tokio::select! {
+            biased;
+            () = call.scope.on_cancel() => Err(Fault::cancelled()),
+            result = async {
+                let (bridge, _) = target.await.map_err(|_| lane::no_bridge())?;
+                let bridge = &bridge;
+                let result = read(&command, cached.as_ref(), |params| async move {
+                    let raw = serde_json::value::to_raw_value(&params).map_err(Fault::internal)?;
+                    bridge.request("sessions.transcript", Some(raw), None).await?
+                        .ok_or_else(|| Fault::internal("Empty stock transcript page"))
+                }).await?;
+                Reply::json(&ReadAnswer { result })
+            } => result,
+        }
+    })
+}
+
+fn turn_edits(call: Call) -> Answer {
+    let params: SpawnRead = match call.params() {
+        Ok(p) => p,
+        Err(fault) => return failed(fault),
+    };
+    let target = params.bridge();
     Box::pin(async move {
         tokio::select! {
             biased;
@@ -663,7 +805,7 @@ fn turn_edits(call: Call) -> Answer {
             read = async {
                 let (bridge, cwd) = target.await.map_err(|_| lane::no_bridge())?;
                 let result = crate::turn_edits::live(&bridge, cwd).await?;
-                Reply::json(&TurnAnswer { result })
+                Reply::json(&ReadAnswer { result })
             } => read,
         }
     })
@@ -1040,7 +1182,7 @@ fn resolved(call: Call) -> Answer {
 struct LaunchedParams {
     tab: String,
     ask: u64,
-    start: Option<Start>,
+    start: Option<LaunchInputs>,
     #[serde(rename = "hostTools")]
     host_tools: Option<serde_json::Value>,
     error: Option<String>,

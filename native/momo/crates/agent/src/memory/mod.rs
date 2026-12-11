@@ -401,17 +401,23 @@ fn meminfo_in_use(text: &str) -> Option<u64> {
     Some(total.saturating_sub(available).saturating_mul(1024))
 }
 
-/// Every process with its parent and resident bytes (on macOS its footprint, `with_footprints`).
+/// The system process listing with the columns each sampler reads.
 #[cfg(unix)]
-async fn processes(timeout_ms: u64, scope: Scope) -> Result<Vec<ProcessRow>, Fault> {
-    let text = program(
+pub(super) async fn ps(columns: &str, timeout_ms: u64, scope: Scope) -> Result<String, Fault> {
+    program(
         "/bin/ps",
-        &["-axo", "pid=,ppid=,rss=,time="],
+        &["-axo", columns],
         8 * 1024 * 1024,
         timeout_ms,
         scope,
     )
-    .await?;
+    .await
+}
+
+/// Every process with its parent and resident bytes (on macOS its footprint, `with_footprints`).
+#[cfg(unix)]
+async fn processes(timeout_ms: u64, scope: Scope) -> Result<Vec<ProcessRow>, Fault> {
+    let text = ps("pid=,ppid=,rss=,time=", timeout_ms, scope).await?;
     Ok(with_footprints(parse_ps(&text)))
 }
 

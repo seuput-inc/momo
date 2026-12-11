@@ -227,10 +227,6 @@ impl Main for Fake {
     }
 }
 
-fn spawn_local(task: LocalFuture<()>) {
-    tokio::task::spawn_local(task);
-}
-
 fn inventory() -> Value {
     json!({"marketplaces": [], "plugins": [], "registrySkills": [], "pluginSkills": 0, "localSkills": 0, "mcpServers": []})
 }
@@ -355,7 +351,7 @@ fn harness_with_builtin(
     let tools = Tools::new(
         opts,
         fake.clone(),
-        spawn_local,
+        crate::tools::tests::spawn_local,
         Supervisor::this_binary(),
         STEP_MAX_MS,
     );

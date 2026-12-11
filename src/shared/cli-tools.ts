@@ -7,8 +7,7 @@
  * person's copy waits until its sessions end.
  *
  * The page shows this state and asks for actions by CLI id; it never names a command or a path. A paired computer's
- * CLIs are read and driven the same way with its device id after the CLI (Settings › Updates & about lists every
- * computer). Kept dependency-free.
+ * CLIs are read and driven the same way with the selected device's id after the CLI. Kept dependency-free.
  */
 
 /** Display order (the core's `MANAGED`). */

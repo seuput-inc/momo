@@ -20,16 +20,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::disk::saves::{remove_kept, write_kept};
-use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Reply};
-
-static TERMINAL_PORT: IpcPort =
-    IpcPort::new("terminal_unavailable", "Terminal service is not connected");
 
 pub const FOLDER: &str = "terminal-history";
 /// Saves and the sweep take turns: the sweep never removes a file a checkpoint is replacing.
@@ -60,7 +53,7 @@ pub struct Record {
 }
 
 fn session_key(session: &str) -> String {
-    crate::hex(&Sha256::digest(session.as_bytes()))[..16].to_owned()
+    crate::sha256_hex(session.as_bytes())[..16].to_owned()
 }
 
 /// A terminal id is the worker's UUID; anything else could name a path outside the folder.
@@ -247,7 +240,6 @@ struct ListParams {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("terminal.ipcPort", |call| TERMINAL_PORT.open_call(call));
     handle!(registry, "terminalHistory.sweep", |call| async move {
         tokio::task::spawn_blocking(move || {
             let params: SweepParams = call.params()?;
@@ -269,16 +261,6 @@ pub fn register(registry: &mut Registry) {
             .map_err(|_| Fault::new("internal", "The terminal history call panicked"))?
         })
     });
-}
-
-/// Direct core IPC `terminal:shells`.
-pub fn ipc_shells(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    TERMINAL_PORT.ask_value("shells", ctx, args)
-}
-
-/// Direct core IPC `terminal:request`.
-pub fn ipc_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    TERMINAL_PORT.ask_value("request", ctx, args)
 }
 
 #[cfg(test)]
@@ -461,73 +443,5 @@ mod tests {
             0o700
         );
         let _ = fs::remove_dir_all(dir.parent().unwrap());
-    }
-
-    #[tokio::test]
-    async fn forwards_terminal_channels_over_port() {
-        use std::sync::Arc;
-
-        use serde_json::json;
-
-        use crate::ipc::Caller;
-        use crate::ports::{Port, apply_answer};
-        use crate::server::Events;
-
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        TERMINAL_PORT.replace(None);
-
-        let ctx = |window: Option<i64>| IpcContext {
-            caller: Caller {
-                key: format!("w{}", window.unwrap_or(0)),
-                window,
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-
-        assert_eq!(
-            ipc_shells(ctx(Some(1)), vec![]).await.err().unwrap().code,
-            "terminal_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_004, Value::Null).unwrap();
-        TERMINAL_PORT.replace(Some(Arc::clone(&port)));
-
-        let shells = tokio::spawn(ipc_shells(ctx(Some(5)), vec![json!("tab-1")]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "shells");
-        assert_eq!(parsed["data"]["args"]["args"], json!(["tab-1"]));
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 5);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"[{"id":"pwsh","label":"PowerShell"}]"#),
-        );
-        assert_eq!(
-            shells.await.unwrap().unwrap(),
-            Some(json!([{"id": "pwsh", "label": "PowerShell"}]))
-        );
-
-        let req = tokio::spawn(ipc_request(
-            ctx(Some(-2)),
-            vec![json!("tab-1"), json!({"action": "list"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "request");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!(["tab-1", {"action": "list"}])
-        );
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(req.await.unwrap().unwrap(), Some(json!([])));
-
-        TERMINAL_PORT.replace(None);
     }
 }

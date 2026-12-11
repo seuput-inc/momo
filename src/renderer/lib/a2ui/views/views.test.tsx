@@ -4,96 +4,10 @@
  */
 
 import { getValue, NodeResolver } from "@a2ui/web_core";
-import { parseHTML } from "linkedom";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
-import catalogDocument from "../../../../../resources/gui-bridge/modes/a2ui-catalog.json";
-import { I18nProvider } from "../../i18n";
-import { A2uiSession } from "../session";
 import { chartSeries } from "./Chart";
-import { SurfaceView } from "./SurfaceView";
-
-const v = (body: Record<string, unknown>) => ({ version: "1.0", ...body });
-
-function sessionOf(components: Record<string, unknown>[], data: Record<string, unknown> = {}): A2uiSession {
-	const session = new A2uiSession("en-US");
-	session.sync([
-		{
-			id: "c",
-			key: "c",
-			streaming: false,
-			refused: false,
-			messages: [
-				v({ createSurface: { surfaceId: "s", catalogId: catalogDocument.catalogId } }),
-				v({ updateComponents: { surfaceId: "s", components } }),
-				v({ updateDataModel: { surfaceId: "s", value: data } }),
-			],
-		},
-	]);
-	return session;
-}
-
-async function mounted(
-	session: A2uiSession,
-	inert: boolean,
-	check: (document: Document) => void | Promise<void>,
-): Promise<void> {
-	const { document, window } = parseHTML("<html><body></body></html>");
-	// chart.js reads the theme's tokens; linkedom computes no style, so the chart falls back to the scheme's own.
-	const getComputedStyle = () => ({ getPropertyValue: () => "", fontSize: "15px" });
-	Object.assign(globalThis, { document, window, getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true });
-	const surface = session.surface("s");
-	if (!surface) throw new Error("no surface");
-	const root = createRoot(document.body as unknown as Element);
-	try {
-		await act(async () =>
-			root.render(
-				<I18nProvider>
-					<SurfaceView inert={inert} surface={surface} />
-				</I18nProvider>,
-			),
-		);
-		await check(document as unknown as Document);
-	} finally {
-		await act(async () => root.unmount());
-	}
-}
-
-/** What typing does to a field: its value set through the prototype setter (React's tracker) and an input event. */
-async function type(input: Element | null, value: string): Promise<void> {
-	if (!input) throw new Error("no field");
-	await act(async () => {
-		Object.assign(input, { attachEvent() {}, detachEvent() {} });
-		input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
-		let proto: object | null = Object.getPrototypeOf(input);
-		let setter: ((next: string) => void) | undefined;
-		while (proto && !setter) {
-			setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-			proto = Object.getPrototypeOf(proto);
-		}
-		setter?.call(input, value);
-		input.dispatchEvent(new window.Event("input", { bubbles: true }));
-		input.dispatchEvent(new window.Event("keyup", { bubbles: true }));
-	});
-}
-
-async function click(element: Element | null, checked?: boolean): Promise<void> {
-	if (!element) throw new Error("nothing to click");
-	await act(async () => {
-		if (checked !== undefined) Object.assign(element, { checked });
-		element.dispatchEvent(new window.Event("click", { bubbles: true }));
-	});
-}
-
-/** The kit's Button keeps a disabled one focusable for its reason (`aria-disabled`); a field is plainly disabled. */
-const off = (element: Element | undefined) =>
-	(element as HTMLInputElement | undefined)?.disabled === true || element?.getAttribute("aria-disabled") === "true";
-const labelled = (document: Document, text: string) => {
-	const label = [...document.querySelectorAll("label")].find(l => l.textContent === text);
-	const id = label?.getAttribute("for");
-	return id ? document.getElementById(id) : null;
-};
+import { click, labelled, mounted, off, sessionOf, type as typeValue } from "./views-test-kit";
 
 const FORM = [
 	{ id: "root", component: "Column", children: ["email", "agree", "size", "volume", "send"] },
@@ -102,7 +16,9 @@ const FORM = [
 		component: "TextField",
 		label: "Email",
 		value: { "@path": "/email" },
-		checks: [{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" }],
+		"@checks": [
+			{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" },
+		],
 	},
 	{ id: "agree", component: "CheckBox", label: "I agree", value: { "@path": "/agree" } },
 	{
@@ -123,7 +39,9 @@ const FORM = [
 		variant: "primary",
 		child: "send_label",
 		action: { event: { name: "send", context: { email: { "@path": "/email" } } } },
-		checks: [{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" }],
+		"@checks": [
+			{ condition: { "@call": "email", args: { value: { "@path": "/email" } } }, message: "Enter an email" },
+		],
 	},
 	{ id: "send_label", component: "Text", text: "Send" },
 ];
@@ -137,11 +55,11 @@ describe("A2UI views", () => {
 		await mounted(session, false, async document => {
 			const send = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Send");
 			expect(off(send())).toBe(true);
-			await type(labelled(document, "Email"), "ann@example.com");
+			await typeValue(labelled(document, "Email"), "ann@example.com");
 			await click(labelled(document, "I agree") ?? document.querySelector('input[type="checkbox"]'), true);
 			const radios = document.querySelectorAll('[role="radiogroup"] input[type="radio"]');
 			await click(radios[1] ?? null, true);
-			await type(labelled(document, "Volume"), "7");
+			await typeValue(labelled(document, "Volume"), "7");
 			expect(model()).toEqual({ email: "ann@example.com", agree: true, size: ["l"], volume: 7 });
 			// The disabled Button was a Tooltip's anchor; enabled, it is a plain button again.
 			expect(off(send())).toBe(false);

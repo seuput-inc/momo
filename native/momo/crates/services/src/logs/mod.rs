@@ -88,7 +88,6 @@ fn closed() -> Fault {
 }
 
 pub fn register(registry: &mut Registry) {
-    runtime::register(registry);
     turn_stop::register(registry);
     registry.add("logs.start", |call| ask(|reply| start(call, reply)));
     registry.add("logs.snapshot", |call| {

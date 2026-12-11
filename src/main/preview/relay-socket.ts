@@ -37,7 +37,7 @@ function route(): void {
 /** The core's socket to a relay endpoint this computer vetted (`relayExtensionUrl`), never one a device names. */
 export class CoreRelaySocket implements RelaySocket {
 	readonly ready: Promise<void>;
-	readonly #socket = ++nextSocket;
+	readonly id = ++nextSocket;
 	readonly #opened = Promise.withResolvers<void>();
 	/** Stops the core's open while it dials: the core names no socket before it answers, so a close cannot reach it. */
 	readonly #opening = new AbortController();
@@ -53,13 +53,13 @@ export class CoreRelaySocket implements RelaySocket {
 		this.ready = this.#opened.promise;
 		this.ready.catch(() => {});
 		route();
-		sockets.set(this.#socket, event => (this.#early ? this.#early.push(event) : this.#receive(event)));
+		sockets.set(this.id, event => (this.#early ? this.#early.push(event) : this.#receive(event)));
 		core()
-			.call("remotebytes.relayOpen", { socket: this.#socket, target }, { signal: this.#opening.signal })
+			.call("remotebytes.relayOpen", { socket: this.id, target }, { signal: this.#opening.signal })
 			.then(
 				() => {
 					// Closed while the core's answer was on its way: the socket it opened ends here.
-					if (this.#closed) return core().push("remotebytes.relayClose", { socket: this.#socket });
+					if (this.#closed) return core().push("remotebytes.relayClose", { socket: this.id });
 					this.#open = true;
 					this.#opened.resolve();
 					for (const event of this.#early?.splice(0) ?? []) this.#receive(event);
@@ -75,12 +75,12 @@ export class CoreRelaySocket implements RelaySocket {
 
 	send(data: string): void {
 		if (!this.#open) throw new Error("The browser relay is not open");
-		core().push("remotebytes.relaySend", { socket: this.#socket, data });
+		core().push("remotebytes.relaySend", { socket: this.id, data });
 	}
 
 	close(): void {
 		if (this.#closed) return;
-		if (this.#open) core().push("remotebytes.relayClose", { socket: this.#socket });
+		if (this.#open) core().push("remotebytes.relayClose", { socket: this.id });
 		else this.#opening.abort();
 		this.#end(new Error("The browser relay closed"));
 	}
@@ -103,7 +103,7 @@ export class CoreRelaySocket implements RelaySocket {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#open = false;
-		sockets.delete(this.#socket);
+		sockets.delete(this.id);
 		this.#opened.reject(reason);
 		for (const listener of this.#closeListeners) listener(false);
 	}

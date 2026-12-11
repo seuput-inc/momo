@@ -36,15 +36,8 @@ use super::types::{
 
 fn test_ctx(user_data: PathBuf) -> IpcContext {
     IpcContext {
-        caller: Caller {
-            key: "w1".to_owned(),
-            window: Some(1),
-            conn_id: None,
-            device_id: None,
-            schedule_reservation_id: None,
-            native_window: None,
-        },
         user_data: Some(user_data),
+        ..crate::test_ipc_context(Some(1), None)
     }
 }
 
