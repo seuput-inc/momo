@@ -345,6 +345,49 @@ pub(crate) async fn ipc_workspace(
     .await?
 }
 
+/// Run a Resources request on the same hub as memoryTabs and releaseIdle, including pool recovery.
+pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -> R<Value> {
+    use crate::ipc::resources::PoolRequest;
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(match request {
+                    PoolRequest::MemoryTabs => json!([]),
+                    PoolRequest::GiveBack(_) => json!("busy"),
+                });
+            };
+            match request {
+                PoolRequest::MemoryTabs => ctx.memory_tabs().await,
+                PoolRequest::GiveBack(tab) => {
+                    let identity = || {
+                        ctx.with(|pool| {
+                            pool.entry(&tab)
+                                .filter(|entry| !entry.hosted_view && entry.device.is_none())
+                                .map(|entry| entry.seq)
+                        })
+                    };
+                    let Some(seq) = identity() else {
+                        return Ok(json!("busy"));
+                    };
+                    let tabs = ctx.memory_tabs().await?;
+                    let row = tabs
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|row| row["tabId"] == tab));
+                    if let Some(row) = row
+                        && crate::ipc::resources::can_give_back(row).await
+                        && identity() == Some(seq)
+                        && ctx.try_sleep(&tab).await?.is_ok()
+                    {
+                        return Ok(json!("released"));
+                    }
+                    Ok(json!("busy"))
+                }
+            }
+        })
+    })
+    .await?
+}
+
 /// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun` over `tabs.ipcPort`): the tabs a person
 /// looked at after their last run ended. No pool yet: none.
 pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {
