@@ -528,6 +528,14 @@ The agent-control service builds its control tabs from the pool’s window rows 
 
 For a bot move, the core identifies sessions and unwritten tabs, refuses running chats or descendants before release, checks again after process exit and verifies an already-moved journal by its identity and destination. For bot deletion or release it matches device, current and former tab ids, saved family and tombstone before selecting an action. Main performs live sidecar actions, the stock journal move and the final guarded tab close. A local spawn resolves default and relative folders against the caller's current core pool cwd when available. Paired paths stay on their destination computer.
 
+### Stage 2 B3-31 · Desktop window reservations and local Stop (#412)
+
+`pool.spawnWindow` takes the shim's reserved window and contents IDs. The pool selects the saved layout or requested tab, registers the local window folder, and asks the shell to create that reservation. The shell receives only its window options and IDs. Its positive receipt makes the plan available once on that pool window. After the quit check, the pool restores the saved view or mints and acquires the first tab. Closing a provisional window drops its plan. An empty primary restore can retry with a fresh Work window. Secondary layouts use the same transaction. Main supplies launch inputs, maintains the shell handle, loads the page and publishes a successful window before saving desktop layouts.
+
+A ready local stock lane admits an ordinary page `abort` against its process ID. The pool records the stop in the resume state and the existing turn-stop log, and the running-change callback cancels main's pending account failover and notifies Autopilot. Only then does the lane send the command, with the page's origin removed. A changed process after admission returns a delivery error. Startup waits, other backends, the queue-restoring stop and external tabs retain their dispatchers.
+
+Simple fresh agent tabs in registered desktop windows acquire directly in the pool. Stored sessions, bot opens, account and worktree inputs still reach the tab spawn dispatcher. An empty registered window answers its initial sidecar status from its folder. The tab release hook already closes its terminals, so an owner close no longer issues a second `tabs.ipcPort.closed` callback.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

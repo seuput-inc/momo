@@ -5,7 +5,7 @@
 //! are the pool's too: main is asked only what it alone knows, after the pool answered (`lookedAt`: whether the window
 //! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file).
 //! `tab:set-backend` and `tab:close` (#208) are judged by the pool too; main is asked only for its sidecar's part (the
-//! switch itself: `switchSidecar`; after a release, the tab's terminals: `closed`). Both `tab:close` and an agent's
+//! switch itself: `switchSidecar`). Both `tab:close` and an agent's
 //! `tabs.agentClose` run the same pool transaction, including the live lane's exit policy and a paired host's close.
 //! The rest still ask main over
 //! `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat, a window's answer to an agent's close).
@@ -13,7 +13,7 @@
 use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
-use crate::ipc::{Caller, Handled, IpcContext};
+use crate::ipc::{Handled, IpcContext};
 use crate::server::{Answer, Call, Registry, Reply};
 
 static PORT: IpcPort = IpcPort::new("tabs_unavailable", "Tab IPC service is not connected");
@@ -45,7 +45,7 @@ pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
             reject_if_busy: payload.get("rejectIfBusy") == Some(&Value::Bool(true)),
             agent: None,
         };
-        Ok(Some(Value::Bool(close.run(ctx, win, tab).await?)))
+        Ok(Some(Value::Bool(close.run(win, tab).await?)))
     })
 }
 
@@ -60,17 +60,6 @@ fn agent_close(call: Call) -> Answer {
         ) else {
             return Reply::json(&false);
         };
-        let ctx = IpcContext {
-            caller: Caller {
-                key: format!("w{win}"),
-                window: Some(win),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
         let close = Close {
             expected: params.get("expectedTurn").cloned(),
             reject_if_busy: false,
@@ -79,7 +68,7 @@ fn agent_close(call: Call) -> Answer {
                 require_unsaved: params["requireUnsaved"] == true,
             }),
         };
-        Reply::json(&close.run(ctx, win, tab).await?)
+        Reply::json(&close.run(win, tab).await?)
     })
 }
 
@@ -102,12 +91,7 @@ struct AgentClose {
 }
 
 impl Close {
-    async fn run(
-        self,
-        ctx: IpcContext,
-        win: i64,
-        tab: String,
-    ) -> Result<bool, crate::server::Fault> {
+    async fn run(self, win: i64, tab: String) -> Result<bool, crate::server::Fault> {
         let Close {
             expected,
             reject_if_busy,
@@ -134,15 +118,6 @@ impl Close {
                 return Ok(true);
             }
             crate::pool::TabClose::Released => {}
-        }
-        if let Err(fault) = PORT
-            .ask_void("closed", ctx, vec![json!({"tabId": tab})])
-            .await
-        {
-            eprintln!(
-                "momo-core: tab released but main did not close its terminals: {} {}",
-                fault.code, fault.message
-            );
         }
         if agent.is_some() {
             crate::pool::ipc_announce_closed(None, win, tab).await?;
@@ -368,7 +343,27 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
     {
         fields.remove("background");
     }
-    PORT.ask_value("spawn", ctx, vec![payload])
+    Box::pin(async move {
+        if let Some(win) = super::local_read_window(&ctx).filter(|win| *win > 0)
+            && let Some(fields) = payload.as_object()
+            && fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "cwd" | "kind" | "placeholder"))
+            && payload.get("kind").is_none_or(|kind| kind == "agent")
+            && let Some(result) = crate::pool::spawn_fresh_tab(
+                win,
+                payload["cwd"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                payload["placeholder"] == true,
+            )
+            .await?
+        {
+            return Ok(Some(result));
+        }
+        PORT.ask_value("spawn", ctx, vec![payload]).await
+    })
 }
 
 fn open_home(
