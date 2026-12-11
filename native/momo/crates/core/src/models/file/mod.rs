@@ -216,8 +216,8 @@ pub(super) trait Stock: Sync {
 }
 
 pub(super) struct StockLane {
-    events: Events,
-    host: String,
+    pub(super) events: Events,
+    pub(super) host: String,
 }
 
 impl Stock for StockLane {
@@ -439,7 +439,7 @@ pub(super) async fn delete(stock: &impl Stock, dir: &Path, id: &str) -> Result<(
 
 /// One model's `modelOverrides` entry under any provider, built-in ones included; a built-in provider's entry left
 /// with nothing is removed, so resetting the last override leaves models.yml as it was.
-async fn set_override(
+pub(super) async fn set_override(
     stock: &impl Stock,
     dir: &Path,
     provider: &str,
