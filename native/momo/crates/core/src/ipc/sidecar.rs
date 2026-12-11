@@ -79,6 +79,9 @@ pub(super) fn ipc_set_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub(super) fn ipc_status_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
+        if ctx.caller.window.is_none() {
+            return Ok(Some(serde_json::json!({"status":"starting", "cwd":""})));
+        }
         if let Some(win) = super::local_read_window(&ctx)
             && let Some(status) = crate::pool::ipc_local_status(None, win).await?
         {

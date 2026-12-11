@@ -376,6 +376,8 @@ pub(super) enum Closer {
 /// Lives from the desktop window's registration (a paired page's first tab) until that window closes.
 #[derive(Default)]
 pub(super) struct Window {
+    /// Consumed once, after the shell acknowledged creation and main checked the quit gate.
+    pub spawn: Option<Value>,
     pub cwd: Option<String>,
     pub closers: Vec<Closer>,
 }
@@ -402,6 +404,7 @@ pub(super) struct StopWait {
 
 #[derive(Default)]
 pub(super) struct Pool {
+    pub stop_log: Option<crate::logs::StopLog>,
     pub epoch: u64,
     /// The clock of the call being served: main's `Date.now()`.
     pub now: i64,
