@@ -25,7 +25,6 @@ import { cliToolForBackend } from "../../../../shared/cli-tools";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
-import { useFocusedTabDevice } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
@@ -44,6 +43,7 @@ interface PendingCliLoginState {
 export interface AddAccountModalProps {
 	accountsStore?: typeof localAccountsStore;
 	deviceName?: string;
+	device?: string;
 	renew?: RegisteredAccount | null;
 	open: boolean;
 	onClose: () => void;
@@ -70,6 +70,7 @@ export function AddAccountModal({
 	onAdded,
 	accountsStore: useAccountsStore = localAccountsStore,
 	deviceName,
+	device,
 	renew,
 }: AddAccountModalProps) {
 	const t = useT();
@@ -81,10 +82,6 @@ export function AddAccountModal({
 	const cliLoginStatus = useAccountsStore(state => state.cliLoginStatus);
 	const updateAccount = useAccountsStore(state => state.updateAccount);
 	const addApi = useAccountsStore(state => state.addApi);
-	// Settings shows the focused tab's computer: a paired host's dialog (`deviceName`) adds on that tab's device.
-	const focusedDevice = useFocusedTabDevice();
-	const device = deviceName ? focusedDevice : undefined;
-
 	const codeInput = useRef<HTMLInputElement>(null);
 	/** Where a failed or cancelled sign-in returns: the renewed account's form, else the first pick. */
 	const startStep = renew ? "configure" : "category";
