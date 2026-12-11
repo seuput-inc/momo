@@ -3,6 +3,7 @@ mod engine;
 mod marker;
 mod sample;
 
+use crate::log::epoch_ms;
 use crate::{lifecycle::EXITING, node_host::Call};
 use engine::Engine;
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 const MARKER: &str = "main-thread-hang.json";
@@ -62,11 +63,16 @@ pub(crate) fn handle(mut call: Call, profile: &Path) {
     call.ok(Value::Null);
 }
 
-fn epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+/// A step of main's the shell itself knows is starting or done (the quit chain's `teardown` and `settle`, `quit_chain.rs`):
+/// the same marker line Node's `markMainStep` writes, in the same order, since the shell marks a step before it sends
+/// it and its end when its answer arrives. A no-op until Node started the watchdog, as `markMainStep` is.
+pub(crate) fn mark(phase: &str, step: &str) {
+    if let Some(tx) = SENDER.get() {
+        let _ = tx.send(Signal::Step {
+            phase: phase.into(),
+            step: step.into(),
+        });
+    }
 }
 
 fn record(engine: &Engine, path: &Path) -> io::Result<()> {

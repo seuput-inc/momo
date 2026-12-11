@@ -9,30 +9,51 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { BrowserWindow } from "electron";
 import JSZip from "jszip";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redactedDumpMembers } from "../../resources/gui-bridge/session-dump-core";
 import { bundleFileName, DIAGNOSTICS_MEMBER, type DiagnosticBundleResult } from "../shared/diagnostic-bundle";
 import type { IpcFsReadBinaryResult } from "../shared/ipc-types";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
-import { type BundleTab, type DiagnosticBundleDeps, poolTabFor, saveDiagnosticBundle } from "./diagnostic-bundle";
+import { CorePort } from "./core/ports";
+import { CORE_EXITED, core } from "./core/process";
+import {
+	type BundleTab,
+	type DiagnosticBundleDeps,
+	poolTabFor,
+	registerDiagnosticBundleIpc,
+} from "./diagnostic-bundle";
 import { runLocalCommand } from "./local";
 import { handlers } from "./local/session-dump";
 import type { LocalCommandContext } from "./local/types";
 import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "./shell-policy-test-rig";
 import type { ClientWindow } from "./web/client-window";
+import { IPC_POLICY } from "./web/ipc-policy";
 import type { IpcCaller } from "./web/ipc-registry";
 
 const DIAGNOSTICS = "Momo diagnostics\nversion 0.35.1\n";
-const NOW = new Date(2026, 9, 19, 12, 0, 0);
+const NOW = new Date();
+const DAY = [
+	NOW.getFullYear(),
+	String(NOW.getMonth() + 1).padStart(2, "0"),
+	String(NOW.getDate()).padStart(2, "0"),
+].join("-");
 
+let profile: string;
 const roots: string[] = [];
 let fixture: ShellPolicyFixture;
 beforeAll(prepareShellPolicyFixture, 180_000);
 beforeAll(async () => {
 	fixture = await shellPolicyFixture();
+	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bundle-profile-"));
+	await fs.writeFile(
+		path.join(profile, "prefs.json"),
+		JSON.stringify({ sidebar: { agentHidden: ["/s/hidden.jsonl"] } }),
+	);
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: profile, windowCreates: true });
 });
 afterAll(async () => {
 	await fixture?.close();
+	if (profile) await fs.rm(profile, { recursive: true, force: true });
 });
 
 async function tmp(): Promise<string> {
@@ -131,6 +152,75 @@ const caller = (browserWindow: boolean): IpcCaller => ({
 	sender: { id: 1, once: () => undefined },
 });
 
+interface BundleFixture extends DiagnosticBundleDeps {
+	diagnosticsText(): Promise<string>;
+	chooseFile(defaultPath: string): Promise<string | null>;
+	downloadsDir(): string;
+}
+
+/** Exercise the real IPC and live-tab port. Only the shell's UI, redactor and host link are substituted. */
+async function saveDiagnosticBundle(
+	deps: BundleFixture,
+	caller: IpcCaller,
+	raw: Record<string, unknown>,
+): Promise<DiagnosticBundleResult> {
+	const binding = registerDiagnosticBundleIpc(deps, () => caller);
+	const diagnostics = new CorePort({
+		hostFacts: () => ({ node: "test", paired: { hosts: [], devices: [] }, cutOffCallers: 0 }),
+		redact: () => deps.diagnosticsText(),
+	});
+	const off = core().on("port", (data, _bin, generation) => {
+		const { port, ask, method, args } = data as {
+			port: number;
+			ask: number;
+			method: string;
+			args: { dialog: boolean; localDate: number[]; title: string; anonymized: boolean };
+		};
+		if (port !== 0) return;
+		async function answer() {
+			if (method === "diagnostics.facts")
+				return {
+					system: {
+						appVersion: "test",
+						packaged: true,
+						electron: "shell",
+						chrome: "?",
+						platform: "test",
+						arch: "test",
+						osRelease: "test",
+						osVersion: "test",
+						language: "en",
+					},
+					display: { rendering: "hardware", reducedMotion: false },
+					logLines: [],
+					probeLines: [],
+				};
+			if (method !== "diagnosticBundle.destination") throw new Error(`unexpected shell request ${method}`);
+			const name = await fixture.call<string>("app.diagnosticBundleFileName", args);
+			const file = path.join(deps.downloadsDir(), name);
+			return args.dialog ? deps.chooseFile(file) : file;
+		}
+		void answer().then(
+			value => core().call("ports.answer", { port, ask, ok: true, value }, { generation }),
+			err => core().call("ports.answer", { port, ask, ok: false, message: String(err) }, { generation }),
+		);
+	});
+	try {
+		await core().call("diagnostics.ipcPort", { port: diagnostics.id });
+		const response = await core().call<{ value: DiagnosticBundleResult }>("ipc.call", {
+			caller: { key: "w1", window: 1, connId: null, deviceId: null, nativeWindow: !!caller.browserWindow },
+			channel: "sessions:dump-bundle",
+			dir: "invoke",
+			args: [raw],
+		});
+		return response.result.value;
+	} finally {
+		off();
+		diagnostics.close();
+		binding.close();
+	}
+}
+
 function setup(options: {
 	dumpDir: string;
 	messages?: boolean;
@@ -141,22 +231,19 @@ function setup(options: {
 	const fake = fakeTab(options);
 	const dialogs: string[] = [];
 	const remoteReads: string[] = [];
-	const deps: DiagnosticBundleDeps = {
+	const deps: BundleFixture = {
 		tabFor: (_caller, request) => (request.tabId === "tab-1" ? fake.tab : null),
-		agentHidden: () => new Set(["/s/hidden.jsonl"]),
 		diagnosticsText: async () => DIAGNOSTICS,
 		readHostFile: async (_tab, file): Promise<IpcFsReadBinaryResult> => {
 			remoteReads.push(file);
 			const data = await fs.readFile(file);
 			return { ok: true, data, mime: "application/zip", size: data.length, truncated: false };
 		},
-		fileName: params => fixture.call("app.diagnosticBundleFileName", params),
-		chooseFile: async (_caller, defaultPath) => {
+		chooseFile: async defaultPath => {
 			dialogs.push(defaultPath);
 			return options.chosen ?? null;
 		},
 		downloadsDir: () => path.join(options.dumpDir, "Downloads"),
-		now: () => NOW,
 	};
 	return { ...fake, deps, dialogs, remoteReads };
 }
@@ -183,7 +270,7 @@ describe("saving through the dialog", () => {
 			"llm-request.json": "{}\n",
 			[DIAGNOSTICS_MEMBER]: DIAGNOSTICS,
 		});
-		expect(dialogs).toEqual([path.join(root, "Downloads", "omp-dump-Fix-login-2026-10-19.zip")]);
+		expect(dialogs).toEqual([path.join(root, "Downloads", `omp-dump-Fix-login-${DAY}.zip`)]);
 		expect(commands.map(command => command.type)).toEqual(["dump_session_archive", "discard_session_archive"]);
 		expect(await fs.readdir(root)).toEqual(["chosen.zip"]);
 	});
@@ -198,14 +285,12 @@ describe("saving through the dialog", () => {
 		expect(asked).toEqual([{ anonymized: true }]);
 		expect(result.anonymized).toBe(true);
 		expect(Object.keys(await membersOf(target)).sort()).toEqual([DIAGNOSTICS_MEMBER, "session.jsonl"]);
-		expect(dialogs).toEqual([path.join(root, "Downloads", "omp-dump-2026-10-19-anon.zip")]);
+		expect(dialogs).toEqual([path.join(root, "Downloads", `omp-dump-${DAY}-anon.zip`)]);
 	});
 
-	it("offers the paired page's name on the caller's local day, without splitting a letter at the UTF-16 cap", async () => {
+	it("uses the paired page's filename for the core caller's local date through IPC", async () => {
 		const root = await tmp();
 		const { deps, dialogs } = setup({ dumpDir: root });
-		const now = new Date(2026, 8, 30, 0, 15);
-		deps.now = () => now;
 		const letter = "\u{10400}";
 		const prefix = "x".repeat(38);
 		for (const [title, slug] of [
@@ -215,11 +300,37 @@ describe("saving through the dialog", () => {
 			[`${prefix}x${letter}z`, `${prefix}x`],
 			[`${prefix}_${letter}`, prefix],
 		] as const) {
-			const expected = `omp-dump-${slug}-2026-09-30-anon.zip`;
-			expect(bundleFileName(title, now, true)).toBe(expected);
+			const expected = `omp-dump-${slug}-${DAY}-anon.zip`;
+			expect(bundleFileName(title, NOW, true)).toBe(expected);
 			const result = await saveDiagnosticBundle(deps, caller(true), { tabId: "tab-1", title, anonymized: true });
 			expect(result).toEqual({ ok: false, cancelled: true });
 			expect(dialogs.pop()).toBe(path.join(root, "Downloads", expected));
+		}
+	});
+
+	it("keeps the pinned tab when an older core exits while the save dialog is open", async () => {
+		const root = await tmp();
+		const { deps, commands } = setup({ dumpDir: root });
+		const proc = core();
+		const on = proc.on.bind(proc);
+		let exited: Parameters<typeof on>[1] | undefined;
+		const observer = vi.spyOn(proc, "on").mockImplementation((event, listener) => {
+			if (event === CORE_EXITED) exited = listener;
+			return on(event, listener);
+		});
+		try {
+			const target = path.join(root, "bundle.zip");
+			deps.chooseFile = async () => {
+				expect(exited).toBeDefined();
+				exited?.(null, null, proc.generation - 1);
+				return target;
+			};
+			expect(ok(await saveDiagnosticBundle(deps, caller(true), { tabId: "tab-1", anonymized: false })).path).toBe(
+				target,
+			);
+			expect(commands.map(command => command.type)).toEqual(["dump_session_archive", "discard_session_archive"]);
+		} finally {
+			observer.mockRestore();
 		}
 	});
 
@@ -262,7 +373,7 @@ describe("a session with nothing to dump", () => {
 describe("a failure after stock wrote the archive", () => {
 	it("still deletes the temp archive", async () => {
 		const root = await tmp();
-		const { deps } = setup({ dumpDir: root, chosen: path.join(root, "x.zip") });
+		const { deps, commands } = setup({ dumpDir: root, chosen: path.join(root, "x.zip") });
 		deps.diagnosticsText = async () => {
 			throw new Error("log unreadable");
 		};
@@ -270,6 +381,7 @@ describe("a failure after stock wrote the archive", () => {
 		await expect(
 			saveDiagnosticBundle(deps, caller(true), { tabId: "tab-1", anonymized: false }),
 		).resolves.toMatchObject({ ok: false, error: "log unreadable" });
+		expect(commands.map(command => command.type)).toEqual(["dump_session_archive", "discard_session_archive"]);
 		expect(await fs.readdir(root)).toEqual([]);
 	});
 });
@@ -279,7 +391,7 @@ describe("saving for an agent", () => {
 		const root = await tmp();
 		const downloads = path.join(root, "Downloads");
 		await fs.mkdir(downloads);
-		await fs.writeFile(path.join(downloads, "omp-dump-2026-10-19-anon.zip"), "a person's file");
+		await fs.writeFile(path.join(downloads, `omp-dump-${DAY}-anon.zip`), "a person's file");
 		const { deps, dialogs } = setup({ dumpDir: root });
 
 		const result = ok(
@@ -291,8 +403,8 @@ describe("saving for an agent", () => {
 			}),
 		);
 
-		expect(result.path).toBe(path.join(downloads, "omp-dump-2026-10-19-anon (2).zip"));
-		expect(await fs.readFile(path.join(downloads, "omp-dump-2026-10-19-anon.zip"), "utf8")).toBe("a person's file");
+		expect(result.path).toBe(path.join(downloads, `omp-dump-${DAY}-anon (2).zip`));
+		expect(await fs.readFile(path.join(downloads, `omp-dump-${DAY}-anon.zip`), "utf8")).toBe("a person's file");
 		expect(Object.keys(await membersOf(result.path))).toContain(DIAGNOSTICS_MEMBER);
 		expect(dialogs).toEqual([]);
 	});
@@ -419,6 +531,23 @@ describe("a tab on a paired host", () => {
 		expect(result.path).toBe(target);
 		expect(dialogs).toHaveLength(1);
 		expect(await fs.readdir(root)).toEqual(["from-host.zip"]);
+	});
+
+	it("keeps the link failure code and discards the archive when the host disconnects during the read", async () => {
+		const root = await tmp();
+		const { deps, commands } = setup({ dumpDir: root, device: "host-1", chosen: path.join(root, "chosen.zip") });
+		deps.readHostFile = async () => {
+			throw new Error("[remote_offline] disconnected");
+		};
+		await expect(
+			saveDiagnosticBundle(deps, caller(true), { tabId: "tab-1", anonymized: false }),
+		).resolves.toMatchObject({
+			ok: false,
+			code: "remote_offline",
+			error: "[remote_offline] disconnected",
+		});
+		expect(commands.map(command => command.type)).toEqual(["dump_session_archive", "discard_session_archive"]);
+		expect(await fs.readdir(root)).toEqual([]);
 	});
 
 	it("refuses a truncated host response even when its prefix parses as a ZIP", async () => {

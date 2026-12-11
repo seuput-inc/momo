@@ -8,6 +8,7 @@ import {
 } from "../../resources/gui-bridge/modes/a2ui-contracts";
 import {
 	A2UI_COMPONENT_NAMES,
+	A2UI_USE_HINT,
 	a2uiAnswer,
 	a2uiPriorCalls,
 	a2uiToolDescription,
@@ -120,6 +121,19 @@ describe("an a2ui call", () => {
 		expect(first([create("s", [text("root")], { catalogId: "https://example.com/other" })]).path).toBe(
 			"/messages/0/createSurface/catalogId",
 		);
+		// A function the catalog does not have is named, with what Momo runs.
+		const unknownCall = {
+			...button("root", "l"),
+			action: { functionCall: { "@call": "launchRockets", args: {} } },
+		};
+		const unknown = first([create("s", [unknownCall, text("l")])]);
+		expect(unknown.path).toBe("/messages/0/createSurface/components/0/action/functionCall/@call");
+		expect(unknown.message).toContain('Unknown function "launchRockets"');
+		expect(unknown.message).toContain("openUrl");
+		// Surface metadata is pointed at once, under the message's kind.
+		expect(first([create("s", [text("root")], { metadata: { extensions: { "not-an-id": {} } } })]).path).toBe(
+			"/messages/0/createSurface/metadata/extensions/not-an-id",
+		);
 	});
 
 	it("refuses renderer functions for the agent, v0.8 and unversioned messages", () => {
@@ -214,6 +228,21 @@ describe("the tool description", () => {
 		const description = a2uiToolDescription();
 		for (const name of A2UI_COMPONENT_NAMES) expect(description).toContain(`${name}(`);
 		expect(description.length).toBeLessThanOrEqual(4_800);
+	});
+
+	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {
+		const description = a2uiToolDescription();
+		expect(description).toContain(A2UI_USE_HINT);
+		for (const name of ["Progress", "Stat", "Table", "Chart", "Card", "ChoicePicker"]) {
+			expect(A2UI_USE_HINT).toContain(`(${name}`);
+			expect(A2UI_COMPONENT_NAMES).toContain(name);
+		}
+		expect(A2UI_USE_HINT).toContain("momo_item");
+	});
+
+	it("is the same hint momo_a2ui gives chats on other backends (agentctl service/a2ui.rs)", () => {
+		const rust = readFileSync("native/momo/crates/agentctl/src/agentctl/service/a2ui.rs", "utf8");
+		expect(rust).toContain(`pub const A2UI_USE_HINT: &str = ${JSON.stringify(A2UI_USE_HINT)};`);
 	});
 });
 

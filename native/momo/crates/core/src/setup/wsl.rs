@@ -226,7 +226,6 @@ pub async fn admissible(id: &str, scope: &Scope) -> Result<Distribution, Fault> 
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    project::register(registry);
     registry.add("setup.wslInventory", |call| {
         Box::pin(async move {
             let _: Empty = call.params()?;

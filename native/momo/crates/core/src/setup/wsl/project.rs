@@ -1,29 +1,12 @@
 //! Explicit project choices in this host's profile, separate from the generic desktop preferences IPC.
 use std::path::Path;
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Distribution, RegisteredV2, Scope, admissible, guid, inventory, no_input};
+use super::{Distribution, RegisteredV2, Scope, admissible, guid, inventory};
 use crate::prefs;
-use crate::server::{Fault, Registry, Reply};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Get {
-    profile: String,
-    cwd: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Set {
-    profile: String,
-    cwd: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    id: Option<String>,
-}
+use crate::server::Fault;
 
 struct Choice {
     file: String,
@@ -41,7 +24,8 @@ impl Choice {
                 "Expected the host profile and project folder",
             ));
         }
-        // Main supplies canonicalCwd on both paths. Never case-fold a case-sensitive guest directory or parse a project name as a prefs key.
+        // The IPC handler supplies the listed project path as stored (Windows keeps its spelling). Never case-fold a
+        // case-sensitive guest directory or parse a project name as a prefs key.
         let key = crate::hex(&Sha256::digest(cwd.as_bytes()));
         let file = profile
             .join("wsl-project-hosts.json")
@@ -78,31 +62,29 @@ pub(crate) async fn target(
     }
 }
 
-pub(super) fn register(registry: &mut Registry) {
-    registry.add("setup.wslProjectGet", |call| {
-        Box::pin(async move {
-            no_input(&call)?;
-            let Get { profile, cwd } = call.params()?;
-            let selected = Choice::new(Path::new(&profile), &cwd)?.selected()?;
-            let mut inv = inventory(&call.scope).await?;
-            inv.distributions.retain(|d| d.version == 2);
-            Reply::json(&json!({"selected": selected, "distributions": inv.distributions}))
-        })
-    });
-    registry.add("setup.wslProjectSet", |call| {
-        Box::pin(async move {
-            no_input(&call)?;
-            let Set { profile, cwd, id } = call.params()?;
-            let choice = Choice::new(Path::new(&profile), &cwd)?;
-            // Clearing never requires the removed or unregistered guest to answer.
-            let distro = match id {
-                Some(id) => Some(inventory(&call.scope).await?.registered_v2(&id)?),
-                None => None,
-            };
-            choice.save(distro)?;
-            Reply::json(&())
-        })
-    });
+/// `wsl-host:project-get` once the core's IPC handler has admitted the caller and the project (`ipc/sidecar.rs`):
+/// the folder's saved host and the registered WSL 2 distributions to choose from.
+pub(crate) async fn host(profile: &Path, cwd: &str, scope: &Scope) -> Result<Value, Fault> {
+    let selected = Choice::new(profile, cwd)?.selected()?;
+    let mut inv = inventory(scope).await?;
+    inv.distributions.retain(|d| d.version == 2);
+    Ok(json!({"selected": selected, "distributions": inv.distributions}))
+}
+
+/// `wsl-host:project-set` once admitted (`ipc/sidecar.rs`): `id` a registered WSL 2 distribution, or none for Windows.
+pub(crate) async fn choose(
+    profile: &Path,
+    cwd: &str,
+    id: Option<String>,
+    scope: &Scope,
+) -> Result<(), Fault> {
+    let choice = Choice::new(profile, cwd)?;
+    // Clearing never requires the removed or unregistered guest to answer.
+    let distro = match id {
+        Some(id) => Some(inventory(scope).await?.registered_v2(&id)?),
+        None => None,
+    };
+    choice.save(distro)
 }
 
 #[cfg(test)]

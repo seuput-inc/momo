@@ -7,7 +7,7 @@
 //! in `<userData>/git-aslr.json`; detection audits actual OS IFEO mitigations against `<git>\usr\**\*.exe` rather than
 //! trusting `git-aslr.json` or `sh.exe` alone. Undo puts back only recorded images while they still say off.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -95,18 +95,22 @@ fn image_filename(path: &str) -> &str {
 }
 
 /// Bits 8–11 of `MitigationOptions` (byte 1 low nibble): `0` notset, `1` on, `2` off, `3` on-require-relocs.
+#[cfg(windows)]
 pub fn force_relocate_nibble(options: &[u8]) -> Option<u8> {
     options.get(1).map(|byte| byte & 0x0f)
 }
 
+#[cfg(windows)]
 pub fn is_force_relocate_on(options: &[u8]) -> bool {
     matches!(force_relocate_nibble(options), Some(1 | 3))
 }
 
+#[cfg(windows)]
 pub fn is_force_relocate_off(options: &[u8]) -> bool {
     force_relocate_nibble(options) == Some(2)
 }
 
+#[cfg(test)]
 fn force_relocate_nibble_hex(hex: &str) -> Option<u8> {
     if hex.len() < 4 {
         return None;
@@ -484,6 +488,7 @@ pub fn spawn(system_root: &str, root: &str, action: &str, input: &str, output: &
     powershell_script(system_root, &outer)
 }
 
+#[cfg(test)]
 fn reg_field(block: &str, name: &str, kind: &str) -> Option<String> {
     block.lines().find_map(|line| {
         let rest = line.trim_start().strip_prefix(name)?;
@@ -499,6 +504,7 @@ fn reg_field(block: &str, name: &str, kind: &str) -> Option<String> {
     })
 }
 
+#[cfg(test)]
 fn reg_hex(block: &str, name: &str) -> Option<String> {
     reg_field(block, name, "REG_BINARY").map(|hex| {
         hex.chars()
@@ -507,6 +513,7 @@ fn reg_hex(block: &str, name: &str) -> Option<String> {
     })
 }
 
+#[cfg(test)]
 fn reg_dword(block: &str, name: &str) -> Option<u32> {
     let raw = reg_field(block, name, "REG_DWORD")?;
     let token = raw.split_whitespace().next()?;
@@ -522,6 +529,7 @@ fn reg_dword(block: &str, name: &str) -> Option<u32> {
 
 /// Whether `reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" /v MitigationOptions` reports
 /// system-wide Mandatory ASLR (`ForceRelocateImages` ON = nibble 1 or 3).
+#[cfg(test)]
 pub fn system_mandatory_aslr(query: &str) -> bool {
     let normalized = query.replace("\r\n", "\n");
     for block in split_blocks(&normalized) {
@@ -534,6 +542,7 @@ pub fn system_mandatory_aslr(query: &str) -> bool {
 
 /// Parses `reg query <IFEO>[\<exe>] /s` output into [`IfeoState`], enforcing `UseFilter != 0` on parent keys for
 /// path-filtered subkeys and recognizing direct basename overrides when `UseFilter` is absent or zero.
+#[cfg(test)]
 pub fn parse_ifeo(query: &str) -> IfeoState {
     const LONG: &str = r"hkey_local_machine\software\microsoft\windows nt\currentversion\image file execution options\";
     const SHORT: &str =
@@ -541,7 +550,7 @@ pub fn parse_ifeo(query: &str) -> IfeoState {
 
     let normalized = query.replace("\r\n", "\n");
     // exe_lower -> (use_filter_enabled, parent_direct_off)
-    let mut parents: HashMap<String, (bool, bool)> = HashMap::new();
+    let mut parents = std::collections::HashMap::<String, (bool, bool)>::new();
     // (exe_lower, normalized_full_path_lower)
     let mut filtered_children: Vec<(String, String)> = Vec::new();
 
@@ -598,6 +607,7 @@ pub fn parse_ifeo(query: &str) -> IfeoState {
 
 /// Whether `reg query <IFEO>\sh.exe /s` output holds an active path-filtered override for `<root>\usr\bin\sh.exe`
 /// with Force randomization always off (`gitAslrOverridden`).
+#[cfg(test)]
 pub fn overridden(query: &str, root: &str) -> bool {
     parse_ifeo(query).has_filtered_override(&join(true, &[root, "usr", "bin", "sh.exe"]))
 }
@@ -647,6 +657,7 @@ pub fn read_os_state(_images: &[String]) -> OsState {
 }
 
 /// `query.split(/\r?\n\s*\r?\n/)` over a text whose line ends are `\n`.
+#[cfg(test)]
 fn split_blocks(text: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut start = 0;

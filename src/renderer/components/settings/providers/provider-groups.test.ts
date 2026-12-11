@@ -18,6 +18,13 @@ describe("provider names and groups", () => {
 	const stock = (id: string, name: string, extra: Partial<ProviderInfo> = {}) =>
 		provider({ id, name, authenticated: true, ...extra });
 
+	it("lists stored key accounts individually even if stock has no OAuth login for their provider", () => {
+		const [group] = buildProviderGroups([
+			stock("custom", "Custom", { storedCredentials: true, authKind: "apikey", loginAvailable: false }),
+		]);
+		expect(group.kind).toBe("accounts");
+	});
+
 	it("names every featured provider by brand, never by plan", () => {
 		for (const { id } of FEATURED_PROVIDERS) expect(shortProviderName({ id, name: "x" })).not.toBe("x");
 		expect(shortProviderName({ id: "anthropic", name: "Anthropic (Claude Pro/Max)" })).toBe("Claude");

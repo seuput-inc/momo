@@ -24,14 +24,14 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::io::AsyncBufRead;
 use tokio::sync::{mpsc, oneshot};
 
 use super::acp_shared::{
     AcpLeaseEvent, AcpServerCaps, AcpServerKey, AcpServerLease, AcpSharedServerPool,
 };
 use super::detect::{
-    CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
+    CliBinary, CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command,
     resolve_effective_cli_env, spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
@@ -42,8 +42,8 @@ use crate::agent::journal::{
 use crate::agent::parsers::{extract_text_content, non_empty_str, value_as_u32, value_as_u64};
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
-    BackendId, DiscoverySource, InstalledBackend, ProviderCliKind, ResumeHandle,
-    SessionLifecycleState, SessionSpec, TokenUsage, TurnFinishReason, TurnInput,
+    BackendId, InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec,
+    TokenUsage, TurnFinishReason, TurnInput,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -1758,27 +1758,7 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
     parser: &mut AntigravityStreamParser,
     tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<Option<ResumeHandle>, AgentError> {
-    let mut reader = reader;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).await?;
-        if read == 0 {
-            break;
-        }
-        match parser.parse_line(&line) {
-            Ok(events) => {
-                for event in events {
-                    if tx.send(event).await.is_err() {
-                        return Ok(parser.resume_handle());
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = tx.send(AgentEvent::failed(&error)).await;
-            }
-        }
-    }
+    super::pump_cli_lines(reader, tx, |line| parser.parse_line(line)).await?;
     Ok(parser.resume_handle())
 }
 
@@ -3316,10 +3296,8 @@ pub fn materialize_antigravity_auth(
 /// Concrete [`AgentAdapter`] driving Google Antigravity CLI (`agy acp`) over a shared
 /// multiplexed ACP server pool.
 pub struct AntigravityCliAdapter {
-    binary_override: Option<PathBuf>,
-    discovery_env: Option<DiscoveryEnv>,
+    binary: CliBinary,
     journal_store: Option<Arc<JournalStore>>,
-    idle_timeout: Duration,
     shared_pool: Arc<AcpSharedServerPool>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<AntigravitySessionRuntime>>>>,
 }
@@ -3334,10 +3312,8 @@ impl AntigravityCliAdapter {
     pub fn new() -> Self {
         let idle_timeout = super::shared_server::DEFAULT_SHARED_SERVER_IDLE_TIMEOUT;
         Self {
-            binary_override: None,
-            discovery_env: None,
+            binary: CliBinary::Host,
             journal_store: None,
-            idle_timeout,
             shared_pool: AcpSharedServerPool::new(idle_timeout),
             sessions: Arc::new(StdMutex::new(HashMap::new())),
         }
@@ -3346,7 +3322,6 @@ impl AntigravityCliAdapter {
     /// Configures the idle auto-shutdown timeout for shared `agy acp` processes after their last
     /// lease is released (defaults to 60 s; injectable for deterministic tests).
     pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
-        self.idle_timeout = timeout;
         self.shared_pool = AcpSharedServerPool::new(timeout);
         self
     }
@@ -3362,13 +3337,11 @@ impl AntigravityCliAdapter {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
     pub fn shared_pool_stats(&self) -> (usize, usize) {
         self.shared_pool.stats()
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
     pub async fn session_server_id(&self, session: &AgentSession) -> Option<u64> {
         let rt = self.lookup_session(session.instance_id()).ok()?;
         let guard = rt.acp.lock().await;
@@ -3378,7 +3351,7 @@ impl AntigravityCliAdapter {
     /// Pins an explicit `agy` binary path (useful for tests and custom installs).
     pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
         Self {
-            binary_override: Some(binary.into()),
+            binary: CliBinary::Path(binary.into()),
             ..Self::new()
         }
     }
@@ -3386,7 +3359,7 @@ impl AntigravityCliAdapter {
     /// Uses a custom [`DiscoveryEnv`] instead of reading the host environment.
     pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
         Self {
-            discovery_env: Some(env),
+            binary: CliBinary::Environment(env),
             ..Self::new()
         }
     }
@@ -3395,28 +3368,6 @@ impl AntigravityCliAdapter {
     pub fn with_journal_store(mut self, store: Arc<JournalStore>) -> Self {
         self.journal_store = Some(store);
         self
-    }
-
-    fn resolve_binary(&self) -> Result<(PathBuf, bool), AgentError> {
-        let is_windows = self
-            .discovery_env
-            .as_ref()
-            .map_or(cfg!(windows), |env| env.is_windows);
-        if let Some(path) = &self.binary_override {
-            return Ok((path.clone(), is_windows));
-        }
-        let info = match &self.discovery_env {
-            Some(env) => detect_cli_in(self.id(), env),
-            None => detect_cli(self.id()),
-        };
-        info.binary_path
-            .map(|path| (path, is_windows))
-            .ok_or_else(|| AgentError::NotInstalled {
-                backend: self.id(),
-                detail: info
-                    .detail
-                    .unwrap_or_else(|| "agy CLI binary not found on PATH".to_owned()),
-            })
     }
 
     fn lookup_session(
@@ -3443,24 +3394,13 @@ impl AgentAdapter for AntigravityCliAdapter {
     }
 
     fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-        let report = if let Some(path) = &self.binary_override {
-            let mut installed =
-                InstalledBackend::available(self.id(), DiscoverySource::UserInstall);
-            installed.executable_path = Some(path.clone());
-            installed
-        } else {
-            let info = match &self.discovery_env {
-                Some(env) => detect_cli_in(self.id(), env),
-                None => detect_cli(self.id()),
-            };
-            info.to_installed_backend()
-        };
+        let report = self.binary.installed(self.id());
         Box::pin(async move { report })
     }
 
     fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        let resolved = self.resolve_binary();
-        let injected = self.binary_override.is_some() || self.discovery_env.is_some();
+        let resolved = self.binary.resolve(self.id());
+        let injected = !matches!(self.binary, CliBinary::Host);
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);

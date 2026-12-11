@@ -207,12 +207,25 @@ fn outside_callers<'de, D: Deserializer<'de>>(
         .collect()
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Hosted {
+    tab: ControlTab,
+    window: String,
+    opener: Option<String>,
+    tag: Option<String>,
+    #[serde(default)]
+    peers: Vec<String>,
+    #[serde(default)]
+    stopping: bool,
+}
+
 /// What main's synchronous reads came to at the moment it pushed (`AgentControlHost`'s sync methods), completed by
 /// the core with what it owns or derives (`Deserialize` below): the tombstones, and where an asleep tab's session runs
 /// on its paired host.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase", default)]
 pub struct HostState {
+    pub(crate) hosted: Option<Vec<Hosted>>,
     /// `enabled()`: Settings › Tools & extensions switch.
     pub enabled: bool,
     /// `fullEnabled()`.
@@ -256,9 +269,39 @@ pub struct HostState {
     pub app: AppState,
 }
 
+/// Collect the per-tab facts once when a snapshot arrives. Every reader of this revision gets the
+/// same window, opener, peer and stopping indexes. Older snapshots already carry those indexes.
 impl<'de> Deserialize<'de> for HostState {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut state = HostState::deserialize(deserializer)?;
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut state = Self::deserialize(deserializer)?;
+        if let Some(rows) = state.hosted.take() {
+            state.tabs.clear();
+            state.parents.clear();
+            state.stopping.clear();
+            state.window_of.clear();
+            state.checkout_peers.clear();
+            for row in rows {
+                let id = &row.tab.tab_id;
+                state.window_of.insert(id.clone(), row.window);
+                if let Some(caller_tab_id) = row.opener {
+                    state.parents.insert(
+                        id.clone(),
+                        Parent {
+                            caller_tab_id,
+                            tag: row.tag,
+                        },
+                    );
+                }
+                if !row.peers.is_empty() {
+                    state.checkout_peers.insert(id.clone(), row.peers);
+                }
+                if row.stopping {
+                    state.stopping.insert(id.clone());
+                }
+                state.tabs.push(row.tab);
+            }
+        }
+        // Where an asleep tab's session runs on its paired host, from that host's summaries in the same snapshot.
         let opens: Vec<Option<OpenElsewhere>> = state
             .tabs
             .iter()
