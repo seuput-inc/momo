@@ -1,18 +1,18 @@
-//! The Preview channels the core answers without main (B3-33, #414): a person's "Open in Preview" (`preview:open-file`)
-//! and the persistent profiles' changes that need only the shell (`preview:profiles`).
+//! Preview IPC checks the caller's window and tab before opening a local file, resolving visual views,
+//! or forwarding a port on the tab's paired computer. The shell owns profile mutations.
 //!
 //! - **`preview:open-file`.** The calling window (`local_read_window`, main's `callerFromCorePort` window) must show the
 //!   tab, and the tab must be this computer's (`pool::ipc_workspace`, the pool's own cwd since #400). The file opens as
 //!   a visual of the tab through the agent's own `open` (`momo_base::visuals::open_file`, `visual.tool`'s checks,
 //!   limits and line of opens), and the window hears `preview:visual` through the core's page pushes
 //!   (`crate::pages::send`: a desktop window's outbox in the shell, a paired page through the router), as main's
-//!   `webContents.send` did. Was main's `preview.ipcPort` `openFile`.
+//!   `webContents.send` did.
 //! - **`preview:profiles`.** The service checks the caller and the request (`browsing::profiles_checked`) and a `list`
-//!   is its read of the shell's list. `create`, `pickExtension` (the folder dialog over the asking window, then the
+//!   is its read of the shell's list. `create`, `delete`, `pickExtension` (the folder dialog over the asking window, then the
 //!   shell's check and copy), `addExtension`, `discardExtension` and `revokeExtension` are one ask each on the shell's
 //!   port (`tauri-shell/src/preview/profiles.rs` `core_ask`), answered on the shell's Preview queue as main's
 //!   `previewProfile.*` calls are; the changed list is then read as a `list` is (the shell writes it before it
-//!   answers). Only `delete` still goes to main, which closes the profile's tabs in its Preview pages first.
+//!   answers). Before deletion the core also asks main to close its logical tabs in the profile.
 
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ use super::{Handled, IpcContext, local_read_window, shell_request};
 use crate::browsing;
 use crate::ipc::fs::Workspace;
 use crate::server::Fault;
+use momo_base::visuals::{TabRequest, tab_views};
 
 /// `PREVIEW_VISUAL` (`src/shared/preview.ts`): the tab's window opens the visual (it shows when the tab is in front).
 const PREVIEW_VISUAL: &str = "preview:visual";
@@ -33,6 +34,82 @@ fn user_data(ctx: &IpcContext) -> Result<std::path::PathBuf, Fault> {
     ctx.user_data
         .clone()
         .ok_or_else(|| Fault::new("internal", "momo-core IPC started without userData"))
+}
+
+/// The page supplies only a command. A second argument on the host wire is exclusively the
+/// core's ordered visual views. No renderer-supplied arguments can supply a page URL or partition.
+async fn command_args<F>(
+    ctx: &IpcContext,
+    mut args: Vec<Value>,
+    workspace: impl FnOnce(i64, Option<String>) -> F,
+) -> Result<Vec<Value>, Fault>
+where
+    F: Future<Output = Result<Workspace, Fault>>,
+{
+    args.truncate(1);
+    let Some(request) = args.first().filter(|request| {
+        matches!(
+            request["action"].as_str(),
+            Some("openVisual" | "showVisual" | "restoreVisuals")
+        )
+    }) else {
+        return Ok(args);
+    };
+    let refused = || Fault::new("forbidden", "Visuals are for tabs on this computer");
+    let win = local_read_window(ctx).ok_or_else(refused)?;
+    let request: TabRequest =
+        serde_json::from_value(request.clone()).map_err(Fault::invalid_params)?;
+    if request.tab_id.is_empty()
+        || !matches!(
+            workspace(win, Some(request.tab_id.clone())).await?,
+            Workspace::Local(Some(_))
+        )
+    {
+        return Err(refused());
+    }
+    browsing::require_page_host()?;
+    args.push(tab_views(user_data(ctx)?.join("visuals"), request).await?);
+    Ok(args)
+}
+
+pub(super) fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let args = command_args(&ctx, args, crate::pool::ipc_workspace).await?;
+        browsing::ipc_command(ctx, args).await
+    })
+}
+
+/// A delegated caller retains its selected window, including a paired window registered on the router.
+fn host_port_window(ctx: &IpcContext) -> Option<i64> {
+    if ctx.caller.native_window == Some(false) && ctx.caller.conn_id.is_none() {
+        return ctx.caller.window.filter(|win| {
+            (*win > 0 && ctx.caller.device_id.is_none())
+                || (*win < 0 && crate::web::router::names(*win))
+        });
+    }
+    local_read_window(ctx)
+}
+
+/// Direct core IPC `preview:host-port`. As with the former pool tabTarget call, an empty tab selects the active tab.
+pub(super) fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let (tab, port) = browsing::host_port_args(&args)?;
+        let not_remote = || {
+            Fault::new(
+                "port_error",
+                "Only a tab on a paired computer needs its server brought here",
+            )
+        };
+        let win = host_port_window(&ctx).ok_or_else(not_remote)?;
+        let Workspace::Remote { device, tab_id } =
+            crate::pool::ipc_workspace(win, Some(tab)).await?
+        else {
+            return Err(not_remote());
+        };
+        Ok(Some(Value::String(
+            browsing::open_host_port(&device, &tab_id, port).await?,
+        )))
+    })
 }
 
 /// Direct core IPC `preview:open-file` `[tabId, file]`.
@@ -59,11 +136,12 @@ pub(super) fn ipc_open_file(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// The shell's ask for a checked change other than `delete`: its method and arguments.
+/// The shell's ask for a checked profile change: its method and arguments.
 fn shell_change(request: &Value, wc: i64) -> Option<(&'static str, Value)> {
     let field = |key: &str| request[key].clone();
     Some(match request["action"].as_str()? {
         "create" => ("previewProfile.create", json!({ "name": field("name") })),
+        "delete" => ("previewProfile.delete", json!({ "id": field("id") })),
         "pickExtension" => (
             "previewProfile.pickExtension",
             json!({ "profile": field("profile"), "wc": wc }),
@@ -94,8 +172,14 @@ pub(super) fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
         }
         // `profiles_checked` held the caller to this computer's own window: a positive webContents id.
         let wc = ctx.caller.window.unwrap_or_default();
-        let Some((method, ask)) = shell_change(&request, wc) else {
-            return browsing::profiles_delete_on_main(ctx, request).await;
+        let (method, ask) = shell_change(&request, wc)
+            .ok_or_else(|| Fault::new("invalid_params", "Invalid Preview profiles request"))?;
+        let _deleting = if request["action"] == "delete" {
+            let guard = browsing::PROFILE_TABS.write().await;
+            browsing::close_profile_tabs(ctx.clone(), request["id"].clone()).await?;
+            Some(guard)
+        } else {
+            None
         };
         if request["action"] == "pickExtension" {
             // No folder dialog for a profile that is not there; a cancelled dialog is null, else the review.
@@ -130,8 +214,104 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn visual_commands_only_send_catalog_views_after_the_window_owns_the_local_tab() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = own_window(Some(dir.path()));
+        let mut methods = crate::server::Registry::default();
+        browsing::register(&mut methods);
+        let (main, _out, _frames) = Events::capture();
+        methods.get("preview.hostIpcPort").unwrap()(crate::server::Call {
+            params: serde_json::value::to_raw_value(&json!({"port": 93_105})).unwrap(),
+            bin: None,
+            scope: crate::server::Scope::detached(),
+            events: main.clone(),
+        })
+        .await
+        .unwrap();
+
+        let cwd = dir.path().to_str().unwrap().to_owned();
+        std::fs::write(dir.path().join("page.html"), "Visual").unwrap();
+        let visual = momo_base::visuals::open_file(
+            dir.path().join("visuals"),
+            "source".into(),
+            cwd.clone(),
+            "page.html",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let open = json!({"action":"openVisual","tabId":"dest","visualId":visual, "dir":"/unused"});
+        let restore = json!({"action":"restoreVisuals","tabId":"dest"});
+        let forged = json!([{"url": "file:///unused", "session": "web"}]);
+        let local = |win, tab: Option<String>| {
+            assert_eq!(win, 5);
+            assert_eq!(tab.as_deref(), Some("dest"));
+            std::future::ready(Ok(Workspace::Local(Some(cwd.clone()))))
+        };
+
+        // A missing tab (including one in a different window) or a paired host tab cannot change membership.
+        for target in [
+            Workspace::Local(None),
+            Workspace::Remote {
+                device: "host".into(),
+                tab_id: "dest".into(),
+            },
+        ] {
+            let fault = command_args(&ctx, vec![open.clone(), forged.clone()], |_, _| {
+                std::future::ready(Ok(target))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(fault.code, "forbidden");
+        }
+        let mut paired_as_desktop = ctx.clone();
+        paired_as_desktop.caller.conn_id = Some("peer".into());
+        let fault = command_args(&paired_as_desktop, vec![open.clone()], |_, _| async {
+            panic!("foreign caller reached the pool")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(fault.code, "forbidden");
+        let empty = command_args(&ctx, vec![restore.clone(), forged.clone()], local)
+            .await
+            .unwrap();
+        assert_eq!(empty, vec![restore.clone(), json!([])]);
+
+        let shown = command_args(&ctx, vec![open.clone(), forged.clone()], local)
+            .await
+            .unwrap();
+        assert_eq!(shown[0], open);
+        assert_eq!(shown[1][0]["view"]["id"], visual);
+        assert_eq!(shown[1][0]["session"], "visual");
+        assert!(
+            shown[1][0]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("omp-visual://")
+        );
+        assert_eq!(
+            command_args(&ctx, vec![restore], local).await.unwrap()[1],
+            shown[1]
+        );
+
+        let ordinary = json!({"action":"reload"});
+        assert_eq!(
+            command_args(&ctx, vec![ordinary.clone(), forged], |_, _| async {
+                panic!("ordinary command read the pool")
+            })
+            .await
+            .unwrap(),
+            vec![ordinary]
+        );
+        crate::ports::close_all(&main);
+        let fault = command_args(&ctx, vec![open], local).await.unwrap_err();
+        assert_eq!(fault.code, "port_closed");
+    }
+
     #[test]
-    fn each_change_but_delete_is_the_shells_own_call() {
+    fn each_change_is_the_shells_own_call() {
         let cases = [
             (
                 json!({"action": "create", "name": "Work"}),
@@ -165,7 +345,10 @@ mod tests {
                     json!({"profile": WORK, "key": TOKEN}),
                 )),
             ),
-            (json!({"action": "delete", "id": WORK}), None),
+            (
+                json!({"action": "delete", "id": WORK}),
+                Some(("previewProfile.delete", json!({"id": WORK}))),
+            ),
             (json!({"action": "list"}), None),
         ];
         for (request, expected) in cases {
@@ -201,21 +384,30 @@ mod tests {
 
         crate::ipc::windows::attach(&shell).unwrap();
         let port = crate::ipc::windows::SHELL.borrow().clone().unwrap();
-        let mut next_ask = async |method: &str, args: Value| {
+        async fn next_ask(
+            frames: &mut tokio::sync::mpsc::UnboundedReceiver<crate::wire::Frame>,
+            method: &str,
+            args: Value,
+        ) -> u64 {
             let frame = frames.recv().await.unwrap();
             let request: Value = serde_json::from_slice(frame.parts().0).unwrap();
             assert_eq!(request["event"], "port");
             assert_eq!(request["data"]["method"], method);
             assert_eq!(request["data"]["args"], args);
             request["data"]["ask"].as_u64().unwrap()
-        };
+        }
 
         // A create: the shell's call, then the list the shell wrote.
         let created = tokio::spawn(ipc_profiles(
             own_window(Some(user_data.path())),
             vec![json!({"action": "create", "name": " Home "})],
         ));
-        let ask = next_ask("previewProfile.create", json!({"name": "Home"})).await;
+        let ask = next_ask(
+            &mut frames,
+            "previewProfile.create",
+            json!({"name": "Home"}),
+        )
+        .await;
         std::fs::write(
             &registry,
             json!({"version": 1, "profiles": [
@@ -235,6 +427,7 @@ mod tests {
             vec![json!({"action": "pickExtension", "profile": WORK})],
         ));
         let ask = next_ask(
+            &mut frames,
             "previewProfile.pickExtension",
             json!({"profile": WORK, "wc": 5}),
         )
@@ -251,12 +444,70 @@ mod tests {
         .unwrap_err();
         assert_eq!(fault.message, "Unknown Preview profile");
 
+        // Both owners take part in deletion. A failed close must end the request before any shell mutation.
+        let (main, _main_out, mut main_frames) = Events::capture();
+        let mut methods = crate::server::Registry::default();
+        browsing::register(&mut methods);
+        crate::ports::register(&mut methods);
+        let main_call = |method, params: Value| {
+            methods.get(method).unwrap()(crate::server::Call {
+                params: serde_json::value::to_raw_value(&params).unwrap(),
+                bin: None,
+                scope: crate::server::Scope::detached(),
+                events: main.clone(),
+            })
+        };
+        let main_port = 93_104;
+        main_call("preview.hostIpcPort", json!({"port": main_port}))
+            .await
+            .unwrap();
+        for closed in [false, true] {
+            let deleting = tokio::spawn(ipc_profiles(
+                own_window(Some(user_data.path())),
+                vec![json!({"action": "delete", "id": WORK})],
+            ));
+            let frame = main_frames.recv().await.unwrap();
+            let close: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(close["data"]["method"], "closeProfileTabs");
+            assert_eq!(close["data"]["args"]["args"], json!([WORK]));
+            assert!(frames.try_recv().is_err());
+            main_call(
+                "ports.answer",
+                json!({"port": main_port, "ask": close["data"]["ask"], "ok": closed, "message": "close failed"}),
+            )
+            .await
+            .unwrap();
+            if !closed {
+                assert_eq!(deleting.await.unwrap().unwrap_err().message, "close failed");
+                assert!(frames.try_recv().is_err());
+                continue;
+            }
+            let ask = next_ask(&mut frames, "previewProfile.delete", json!({"id": WORK})).await;
+            assert!(browsing::PROFILE_TABS.try_read().is_err());
+            let opening = tokio::spawn(browsing::ipc_command(
+                own_window(Some(user_data.path())),
+                vec![json!({"action": "newTab", "profile": WORK})],
+            ));
+            std::fs::write(&registry, r#"{"version":1,"profiles":[]}"#).unwrap();
+            crate::ports::apply_answer(&port, ask, Ok("{}"));
+            assert_eq!(deleting.await.unwrap().unwrap(), Some(json!([])));
+            assert_eq!(
+                opening.await.unwrap().unwrap_err().message,
+                "Unknown Preview profile"
+            );
+            assert!(main_frames.try_recv().is_err());
+        }
+        main_call("ports.close", json!({"port": main_port}))
+            .await
+            .unwrap();
+
         // The shell's refusal is the page's.
         let revoked = tokio::spawn(ipc_profiles(
             own_window(Some(user_data.path())),
             vec![json!({"action": "revokeExtension", "profile": WORK, "key": TOKEN})],
         ));
         let ask = next_ask(
+            &mut frames,
             "previewProfile.revokeExtension",
             json!({"profile": WORK, "key": TOKEN}),
         )
@@ -273,6 +524,26 @@ mod tests {
         assert_eq!(fault.code, "forbidden");
         assert!(frames.try_recv().is_err());
         crate::ipc::windows::SHELL.send_replace(None);
+    }
+
+    #[tokio::test]
+    async fn host_port_requires_the_callers_window_before_resolving_the_tab() {
+        let mut ctx = own_window(None);
+        assert_eq!(host_port_window(&ctx), Some(5));
+        ctx.caller.native_window = Some(false);
+        assert_eq!(host_port_window(&ctx), Some(5));
+        ctx.caller.device_id = Some("paired".into());
+        assert_eq!(host_port_window(&ctx), None);
+        ctx.caller.conn_id = Some("phone".into());
+        ctx.caller.native_window = None;
+        assert_eq!(host_port_window(&ctx), None);
+        let error = ipc_host_port(ctx, vec![json!("tab"), json!(3000)])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "Only a tab on a paired computer needs its server brought here"
+        );
     }
 
     #[tokio::test]
