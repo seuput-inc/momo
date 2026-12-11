@@ -88,7 +88,7 @@ import { answeringBot, hostedAnswerActor, recordWorkAnswer, TargetAnswer } from 
 import type { BackgroundWorkMember } from "./background-work";
 import { canonicalCwd } from "./canonical-cwd";
 import { type Hub, type HubItem, hub } from "./core/hub";
-import { CoreError, isCoreShutdown, isHubGivenUp } from "./core/process";
+import { CoreError, core, isCoreShutdown, isHubGivenUp } from "./core/process";
 import { deletedSessionsOpen } from "./deleted-sessions";
 import type { ExtensionApplyPlan } from "./extension-reload";
 import { noteOmpExit } from "./omp-exits";
@@ -98,7 +98,9 @@ import { HostedTabView } from "./remote/hosted-view";
 import type { TabHolder } from "./remote/protocol";
 import { type PendingStartGuard, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
+import type { RuntimeLogContext } from "./runtime-log-core";
 import type { SessionSummaries, SummaryFacts, SummarySource } from "./session-summaries";
+import type { DesktopWindowRequest } from "./shell-host/electron/browser-window";
 import {
 	type BotCallSource,
 	frameTypesOf,
@@ -338,7 +340,7 @@ function poolError(error: unknown): unknown {
 	return error;
 }
 
-/** What a new window is asked to open (`SidecarPool.spawnPlan`); none of it: the saved session, else Work. */
+/** What a new window is asked to open (`pool.spawnWindow`); none of it: the saved session, else Work. */
 export interface SpawnRequest {
 	cwd?: string;
 	sessionPath?: string;
@@ -348,6 +350,7 @@ export interface SpawnRequest {
 	page?: "board";
 	/** The saved window restored nothing: plan the window as if there were none. */
 	skipLayout?: boolean;
+	layout?: PersistedTabLayout;
 }
 
 /** Main's facts the plan reads: the preference file, the bots registry, and the startup folder's inputs. */
@@ -359,19 +362,6 @@ export interface SpawnInputs {
 	home: string;
 	momoHome: string;
 }
-
-/** The tab a planned window starts (`acquire`'s inputs). */
-export interface SpawnTab {
-	cwd: string;
-	kind: SessionKind;
-	fresh: boolean;
-	placeholder: boolean;
-	sessionPath?: string;
-	device?: string;
-}
-
-/** A new window's folder and either the saved layout it restores or the one tab it starts. */
-export type SpawnPlan = { window: string; layout: PersistedTabLayout } | { window: string; tab: SpawnTab };
 
 export class SidecarPool {
 	readonly #hub: Hub = hub();
@@ -426,6 +416,8 @@ export class SidecarPool {
 	controlPort?: number;
 	/** Main-process persistence hook. The primary window installs this at startup. */
 	onWindowTabsChanged: ((win: ClientWindow, layout: PersistedTabLayout | null) => void) | null = null;
+	/** The pool recorded a page Stop. Cancel the live failover and notify its Autopilot run before sending it. */
+	onPageAbort?: (tab: string) => void;
 	/** Some tab may have started or finished running a turn (keep-awake while working). */
 	onRunningChange: (() => void) | null = null;
 	/** Whether the tab's relaunch continuation is still owed (`TurnResume.relaunchContinuation`): an omp update waits. */
@@ -469,7 +461,9 @@ export class SidecarPool {
 	 */
 	onPagedEvents: ((wins: number[], tabId: string, events: AgentSessionEvent[]) => void) | null = null;
 
-	constructor(factory: SidecarFactory) {
+	readonly #stopLog?: { file: string; context: RuntimeLogContext };
+	constructor(factory: SidecarFactory, stopLog?: { file: string; context: RuntimeLogContext }) {
+		this.#stopLog = stopLog;
 		this.#factory = factory;
 	}
 
@@ -516,6 +510,7 @@ export class SidecarPool {
 				this.#id,
 				"pool",
 				{
+					stopLog: this.#stopLog,
 					windowCwds: Object.fromEntries(this.#windowCwdSeeds),
 					layoutVersion: TAB_LAYOUT_VERSION,
 					maxFormerTabIds: MAX_FORMER_TAB_IDS,
@@ -688,11 +683,12 @@ export class SidecarPool {
 			}
 			case "listenClosed": {
 				const id = item.win as number;
-				const win = this.#windows.get(id);
-				if (win && !this.#listeningForClose.has(win)) {
-					this.#listeningForClose.add(win);
-					win.once("closed", () => this.#windowClosed(id));
-				}
+				this.#listenWindowClose(id);
+				return;
+			}
+			case "desktopWindowCwd": {
+				const id = item.win as number;
+				if (this.#windows.has(id)) this.#windowCwdSeeds.set(id, item.cwd as string);
 				return;
 			}
 			case "command":
@@ -996,6 +992,7 @@ export class SidecarPool {
 			case "selfDevice":
 				return this.selfDeviceId?.() ?? null;
 			case "onRunningChange":
+				if (typeof item.aborted === "string") this.onPageAbort?.(item.aborted);
 				this.onRunningChange?.();
 				return null;
 			case "onSessionFilesChanged":
@@ -1123,6 +1120,14 @@ export class SidecarPool {
 			},
 			() => undefined,
 		);
+	}
+
+	#listenWindowClose(id: number): void {
+		const win = this.#windows.get(id);
+		if (win && !this.#listeningForClose.has(win)) {
+			this.#listeningForClose.add(win);
+			win.once("closed", () => this.#windowClosed(id));
+		}
 	}
 
 	/** The window's one "closed" listener (registered at the core's word): every tab it owned or viewed goes. */
@@ -1355,14 +1360,24 @@ export class SidecarPool {
 		return this.#call("windowCwd", { win: wcId });
 	}
 
-	/**
-	 * What a new desktop window opens, decided by the core (`spawnPlan`, `crates/core/src/pool/windows.rs`): the first saved
-	 * window of the desktop session when nothing is asked, a paired device's tab, the asked folder, or a fresh Work
-	 * placeholder. The pool reads the saved layouts and `lastProject` from `inputs.prefs` itself; main creates the window
-	 * at `window` and restores `layout` or acquires `tab` there.
-	 */
-	spawnPlan(request: SpawnRequest, inputs: SpawnInputs): Promise<SpawnPlan> {
-		return this.#later("spawnPlan", { ...request, ...inputs });
+	/** Plan against this pool generation, register the reserved contents and ask the shell to create them. */
+	async createDesktopWindow(win: ClientWindow, shell: DesktopWindowRequest, request: SpawnRequest & SpawnInputs) {
+		this.#listenWindowClose(this.#windowId(win));
+		const pool = this.coreInstance();
+		const { result } = await core().call<{ created: boolean; retryIfEmpty: boolean }>(
+			"pool.spawnWindow",
+			{ pool, shell, request },
+			{ timeoutMs: Infinity },
+		);
+		return result;
+	}
+
+	attachDesktopWindow(win: ClientWindow, localFile?: string): boolean {
+		const attach = (tab?: string) => this.#call<boolean>("attachDesktopWindow", { win: this.#windowId(win), tab });
+		if (!localFile) return attach();
+		// Hold an explicit file across synchronous factory and onAcquire reentry, as for a regular tab open.
+		const id = nextSnowflake();
+		return this.#withAcquire(id, false, () => attach(id), undefined, localFile);
 	}
 
 	/** What the turn-wait line logs: stock's own settle predicate inputs and the pool's run flags. */
@@ -1460,6 +1475,10 @@ export class SidecarPool {
 		}
 		this.#acquiring.set(tab, { phase: "pending", botChat, localFile });
 		try {
+			if (localFile) {
+				const owner = this.sessionOwner(localFile);
+				if (owner && (botChat || this.#live(owner.tabId)?.botChat)) return refused;
+			}
 			return acquire();
 		} finally {
 			this.#acquiring.delete(tab);
@@ -1557,11 +1576,6 @@ export class SidecarPool {
 			tabId,
 			null,
 			() => {
-				// A regular open can have passed its first owner check before a dedicated reopen acquired the file.
-				if (localFile) {
-					const owner = this.sessionOwner(localFile);
-					if (owner && (botChat || this.#live(owner.tabId)?.botChat)) return null;
-				}
 				params.win = this.#windowId(win);
 				params.tab = tabId;
 				const result = this.#call<{ ok: boolean; added: boolean }>("acquire", params);

@@ -262,13 +262,7 @@ import {
 } from "./tab-account-selection";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
-import {
-	type AgentTerminalsQuery,
-	agentTerminals,
-	closeTabTerminals,
-	readTabTerminals,
-	registerTerminalIpc,
-} from "./terminal/ipc";
+import { type AgentTerminalsQuery, agentTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
@@ -2720,6 +2714,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// RPC and extension-UI channels (`rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 	// `extension-ui:open`, `extension-ui:state`) route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/rpc.rs`).
+	// A ready stock lane takes its own abort after these live consumers hear the user's Stop.
+	sidecarPool.onPageAbort = tab => {
+		failoverTabState.set(tab, { ...failoverTabState.get(tab), cancelledByUser: true });
+		void autopilot.aborted(tab);
+	};
 	bindCorePort("rpc.ipcPort", {
 		command: (call: CoreIpcPortCall) => {
 			const win = callerFromPort(call).win;
@@ -3071,12 +3070,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				win,
 				payload,
 			);
-		},
-		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
-		closed: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const tabId = (call.args?.[0] as { tabId?: unknown } | undefined)?.tabId;
-			if (typeof tabId === "string") closeTabTerminals(caller.sender.id, tabId);
 		},
 		// A window's answer to an agent's close it was asked to make (`AgentControlViewEvent.closeId`).
 		agentCloseAnswer: (call: CoreIpcPortCall) => {

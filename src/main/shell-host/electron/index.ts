@@ -18,7 +18,7 @@ import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
 import type { MacPermissionsHost, PreviewProfileHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
-import type { BrowserWindowOptions } from "./browser-window";
+import type { BrowserWindowOptions, DesktopWindowRequest } from "./browser-window";
 import { createElectron } from "./create";
 
 const socketPath = process.env.MOMO_SHELL_SOCKET;
@@ -64,20 +64,13 @@ export function onPairedPagePush(
 	client.on("page.push", listener);
 }
 
-/** Reserve main's window handle and register its pool entry before the shell exposes the OS window. */
+/** The shim owns the reserved ids and withdraws the window if the core or its tab declines. */
 export async function createDesktopWindow(
 	options: BrowserWindowOptions,
-	reserve: (id: number) => void,
+	create: (request: DesktopWindowRequest) => Promise<boolean>,
 	attach: (id: number) => boolean,
 ): Promise<number | null> {
-	const win = await BrowserWindow.createDesktop(
-		options,
-		async params => {
-			reserve(params.winId);
-			return (await core().call<boolean>("win.create", params, { timeoutMs: Infinity })).result;
-		},
-		handle => attach(handle.id),
-	);
+	const win = await BrowserWindow.createDesktop(options, create, handle => attach(handle.id));
 	return win?.id ?? null;
 }
 
