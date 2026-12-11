@@ -193,7 +193,7 @@ import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
 import { registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
-import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
+import { runVisualizeTool, VISUALIZE_TOOL, type VisualShown, VisualStore } from "./preview/visuals";
 import {
 	decodeBinaryRead,
 	HOST_FS_READ_BINARY_TIMEOUT_MS,
@@ -623,15 +623,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		handlers =>
 			bindCorePort("preview.hostIpcPort", {
 				// The paired-device service owns the live tunnel and its lifetime on the link.
-				hostPort: async (call: CoreIpcPortCall) => {
-					const caller = callerFromPort(call);
-					const [tabId, port] = call.args as [string, number];
-					const target = caller.win ? deps.sidecarPool.tabTarget(caller.win, tabId) : null;
-					if (!target?.device) throw new Error("Only a tab on a paired computer needs its server brought here");
-					return deps.remoteDevices.hostPort(target.device, target.tabId, port);
-				},
+				hostPort: ({ device, tab, port }: { device: string; tab: string; port: number }) =>
+					deps.remoteDevices.hostPort(device, tab, port),
 				command: (call: CoreIpcPortCall) =>
-					handlers.command(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.command>[1]),
+					handlers.command(
+						callerFromPort(call),
+						call.args?.[0] as Parameters<typeof handlers.command>[1],
+						call.args?.[1] as VisualShown[] | undefined,
+					),
 				savePdf: (call: CoreIpcPortCall) => handlers.savePdf(callerFromPort(call)),
 				page: (call: CoreIpcPortCall) => handlers.page(callerFromPort(call), call.args?.[0]),
 				streamPoll: (call: CoreIpcPortCall) => handlers.streamPoll(callerFromPort(call), call.args?.[0]),
@@ -651,7 +650,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// A named tab this window does not own counts as remote: agent browsing refuses it.
 			return tabId ? !target || Boolean(target.device) : Boolean(target?.device);
 		},
-		visuals,
+		undefined,
 		{
 			// A paired phone's preview (main/web/preview-stream.ts): its tab may be a paired host's, like a window's.
 			isRemote: (win, tabId) => {

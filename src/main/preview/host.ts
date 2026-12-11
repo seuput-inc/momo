@@ -50,7 +50,7 @@ import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { withDeadline } from "./preview-check";
 import { CoreRelaySocket, type RelaySocket } from "./relay-socket";
 import { visualDestination } from "./visual-navigation";
-import type { VisualPages, VisualShown, VisualStore } from "./visuals";
+import type { VisualPages, VisualShown } from "./visuals";
 
 /** Activity marks and console problems reach the panel at most this often. */
 const AGENT_ACTIVITY_MS = 250;
@@ -188,8 +188,7 @@ interface PreviewPage {
 	/** Zoom factor last given to the page (user zoom × frame fit). */
 	factor: number;
 	/**
-	 * The agent's visual this page shows (`gui_visualize`), its version and the core's view of it when it was shown
-	 * (`VisualStore.forTab`): its label and version menu.
+	 * The agent's visual this page shows (`gui_visualize`), with the version, label and version menu from the core.
 	 */
 	visual: { id: string; version: number; view: PreviewVisualView } | null;
 	/** When the user last released a mouse button or key on this page (epoch ms; the C143 gesture). */
@@ -426,7 +425,7 @@ export type PreviewHostRequest =
 	| { action: "newTab"; url?: string; profile?: PreviewProfileRef };
 
 export interface PreviewHostHandlers {
-	command(caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState>;
+	command(caller: IpcCaller, request: PreviewHostRequest, views?: VisualShown[]): Promise<PreviewState>;
 	savePdf(caller: IpcCaller): Promise<string | null>;
 	page(caller: IpcCaller, raw: unknown): Promise<unknown>;
 	streamPoll(caller: IpcCaller, raw: unknown): Promise<PreviewStreamPoll>;
@@ -441,7 +440,12 @@ export interface PreviewHostHandlers {
 export function registerPreviewHost(
 	bind: (handlers: PreviewHostHandlers) => void,
 	isRemote: (senderId: number, tabId?: string) => boolean,
-	visuals: Pick<VisualStore, "forTab">,
+	// The standalone stream fixture has no core catalog. The app always supplies the resolved views on its command.
+	fixtureCatalog?: {
+		forTab(
+			request: Extract<PreviewHostRequest, { action: "openVisual" | "showVisual" | "restoreVisuals" }>,
+		): Promise<VisualShown[]>;
+	},
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
 ): VisualPages {
@@ -805,7 +809,7 @@ export function registerPreviewHost(
 		loadInto(host, page, freed.freed?.url ?? freed.state.url);
 		return page;
 	};
-	/** Show `shown` (a visual's version and address, `VisualStore.forTab`) in `page`, which must be of its session. */
+	/** Show `shown` (a visual's version and address from the core visual catalog) in `page`, which must be of its session. */
 	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url, session }: VisualShown) => {
 		if (page.state.session !== session) throw new Error("Visual in the wrong session");
 		page.visual = { id: view.id, version: view.version, view };
@@ -1300,7 +1304,11 @@ export function registerPreviewHost(
 			tunnel: tabId => tunnel?.(viewer, tabId) ?? null,
 		};
 	};
-	const command = async (caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState> => {
+	const command = async (
+		caller: IpcCaller,
+		request: PreviewHostRequest,
+		views?: VisualShown[],
+	): Promise<PreviewState> => {
 		const owner = previewOwner(caller);
 		const { sender } = owner;
 		let host = hosts.get(sender.id);
@@ -1460,10 +1468,16 @@ export function registerPreviewHost(
 			request.action === "openVisual" ||
 			request.action === "restoreVisuals"
 		) {
-			if (current.remote(request.tabId)) throw new Error("Visuals are for tabs on this computer");
+			const requireLocalTab = () => {
+				if (hosts.get(sender.id) !== current) throw new Error("Preview was closed");
+				if (current.remote(request.tabId)) throw new Error("Visuals are for tabs on this computer");
+			};
+			requireLocalTab();
 			await current.sessions.ready;
-			const views = await visuals.forTab(request);
-			for (const [index, view] of views.entries())
+			const resolved = views ?? (await fixtureCatalog?.forTab(request));
+			if (!Array.isArray(resolved)) throw new Error("Missing visual pages from the core");
+			requireLocalTab();
+			for (const [index, view] of resolved.entries())
 				showVisual(current, view, request.action !== "restoreVisuals" || (request.show && index === 0));
 		} else if (request.action === "layout") {
 			const dpr = Number.isFinite(request.dpr) ? Math.min(4, Math.max(0.5, request.dpr ?? 1)) : 1;

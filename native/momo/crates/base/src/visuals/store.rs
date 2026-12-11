@@ -620,68 +620,74 @@ async fn file(p: FileQuery) -> Result<Reply, Fault> {
     super::file(selected).await
 }
 
+/// Resolve a window's visual command against one catalog snapshot, including the tab membership check.
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum TabAction {
+    OpenVisual {
+        visual_id: String,
+    },
+    ShowVisual {
+        visual_id: String,
+        version: Option<u64>,
+    },
+    RestoreVisuals,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabRequest {
+    pub tab_id: String,
+    #[serde(flatten)]
+    action: TabAction,
+}
+
+/// The ordered pages to display, resolved under the same catalog lock as any membership change.
+pub async fn tab_views(dir: PathBuf, request: TabRequest) -> Result<serde_json::Value, Fault> {
+    let TabRequest { tab_id, action } = request;
+    with_catalog(dir, move |c| {
+        let (ids, version) = match &action {
+            TabAction::OpenVisual { visual_id } if c.show(tab_id.clone(), visual_id.clone()) => {
+                (std::slice::from_ref(visual_id), None)
+            }
+            TabAction::ShowVisual { visual_id, version }
+                if c.shown(&tab_id).contains(visual_id) =>
+            {
+                (std::slice::from_ref(visual_id), *version)
+            }
+            TabAction::RestoreVisuals => (c.shown(&tab_id), None),
+            _ => return Err(Fault::new("visual", "Unknown visual")),
+        };
+        let views: Vec<_> = ids
+            .iter()
+            .filter_map(|id| {
+                c.records
+                    .iter()
+                    .find(|r| &r.id == id)
+                    .map(|r| display::shown(r, version))
+            })
+            .collect();
+        Ok(serde_json::Value::Array(views))
+    })
+    .await
+}
+
 pub fn register(registry: &mut Registry) {
     registry.add("visual.file", |call| {
         Box::pin(async move { file(call.params()?).await })
     });
-    /// Resolve a window's visual command against one catalog snapshot, including the tab membership check.
     #[derive(Deserialize)]
-    #[serde(
-        tag = "action",
-        rename_all = "camelCase",
-        rename_all_fields = "camelCase"
-    )]
-    enum TabAction {
-        OpenVisual {
-            visual_id: String,
-        },
-        ShowVisual {
-            visual_id: String,
-            version: Option<u64>,
-        },
-        RestoreVisuals,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct TabRequest {
+    struct TabCall {
         dir: PathBuf,
-        tab_id: String,
         #[serde(flatten)]
-        action: TabAction,
+        request: TabRequest,
     }
     handle!(registry, "visual.tab", |call| async move {
-        let TabRequest {
-            dir,
-            tab_id,
-            action,
-        } = call.params()?;
-        with_catalog(dir, move |c| {
-            let (ids, version) = match &action {
-                TabAction::OpenVisual { visual_id }
-                    if c.show(tab_id.clone(), visual_id.clone()) =>
-                {
-                    (std::slice::from_ref(visual_id), None)
-                }
-                TabAction::ShowVisual { visual_id, version }
-                    if c.shown(&tab_id).contains(visual_id) =>
-                {
-                    (std::slice::from_ref(visual_id), *version)
-                }
-                TabAction::RestoreVisuals => (c.shown(&tab_id), None),
-                _ => return Err(Fault::new("visual", "Unknown visual")),
-            };
-            let views: Vec<_> = ids
-                .iter()
-                .filter_map(|id| {
-                    c.records
-                        .iter()
-                        .find(|r| &r.id == id)
-                        .map(|r| display::shown(r, version))
-                })
-                .collect();
-            Reply::json(&views)
-        })
-        .await
+        let TabCall { dir, request } = call.params()?;
+        Reply::json(&tab_views(dir, request).await?)
     });
     /// One step of a `gui_visualize` call (`runVisualizeTool`, and a person's "Open in Preview", `preview:open-file`,
     /// as an `open` of the file): `args` as the agent gave them and, once main looked where a step asked, what it

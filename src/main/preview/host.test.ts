@@ -5,7 +5,11 @@
  */
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PREVIEW_TAB_LIMIT, VISUAL_SCHEME } from "../../shared/preview";
+import { PREVIEW_HOST_PORT, PREVIEW_TAB_LIMIT, VISUAL_SCHEME } from "../../shared/preview";
+import { hub } from "../core/hub";
+import { CorePort } from "../core/ports";
+import { core } from "../core/process";
+import { IPC_POLICY } from "../web/ipc-policy";
 import {
 	type PreviewHostHandlers,
 	type PreviewHostRequest,
@@ -15,7 +19,7 @@ import {
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import { CoreRelaySocket } from "./relay-socket";
-import type { VisualPages, VisualShown, VisualStore } from "./visuals";
+import type { VisualPages, VisualShown } from "./visuals";
 
 type OpenHandler = (details: { url: string }) => { action: string };
 
@@ -233,6 +237,7 @@ function openWindow() {
 			preview.command(
 				{ win: win as never, browserWindow: win as never, sender: win.webContents as never },
 				request as PreviewHostRequest,
+				resolvedViews(request as PreviewHostRequest),
 			),
 		pages: () => [...win.views].filter(view => view.inspect === undefined).map(view => view.webContents),
 		/** The docked DevTools views, each naming the page it inspects. */
@@ -249,9 +254,8 @@ const OTHER = "fedcba9876543210";
 const WEB_VISUAL = "aaaaaaaaaaaaaaaa";
 const WEB_URL = "https://example.com/";
 
-function register(remote?: { tunnel: PreviewRelayTunnel }) {
-	// Only the slice of the store the host reads: two file visuals, `VISUAL` and `OTHER`, with versions 1 and 2, and
-	// one web visual.
+function resolvedViews(request: PreviewHostRequest): VisualShown[] | undefined {
+	// The core resolves these two file visuals and one web visual for the host.
 	const file = (id: string) => id === VISUAL || id === OTHER;
 	const shown = (id: string, version = 2): VisualShown =>
 		file(id)
@@ -261,18 +265,18 @@ function register(remote?: { tunnel: PreviewRelayTunnel }) {
 					session: "visual",
 				}
 			: { view: { id, version: 1, label: id, versions: [] }, url: WEB_URL, session: "web" };
-	const visuals = {
-		forTab: async (request: Parameters<VisualStore["forTab"]>[0]) =>
-			request.action === "restoreVisuals"
-				? [shown(VISUAL), shown(OTHER), shown(WEB_VISUAL)]
-				: [shown(request.visualId, request.action === "showVisual" ? request.version : undefined)],
-	};
+	if (request.action === "restoreVisuals") return [shown(VISUAL), shown(OTHER), shown(WEB_VISUAL)];
+	if (request.action === "openVisual" || request.action === "showVisual")
+		return [shown(request.visualId, request.action === "showVisual" ? request.version : undefined)];
+}
+
+function register(remote?: { tunnel: PreviewRelayTunnel }) {
 	visualPages = registerPreviewHost(
 		handlers => {
 			electron.preview = handlers;
 		},
 		() => Boolean(remote),
-		visuals,
+		undefined,
 		undefined,
 		remote?.tunnel,
 	);
@@ -307,6 +311,29 @@ beforeEach(() => {
 });
 
 describe("preview host", () => {
+	it("refuses a visual command without views from the core", async () => {
+		register();
+		const { win, pages } = openWindow();
+		const preview = electron.preview;
+		if (!preview) throw new Error("preview host not registered");
+		const caller = { win, browserWindow: win, sender: win.webContents } as never;
+		await expect(preview.command(caller, { action: "showVisual", tabId: "tab", visualId: VISUAL })).rejects.toThrow(
+			"Missing visual pages from the core",
+		);
+		expect(pages().every(page => page.loaded.length === 0)).toBe(true);
+	});
+
+	it("drops a resolved visual when the app page reloads before the visual session is ready", async () => {
+		register();
+		const { sender, ask, pages } = openWindow();
+		const displaying = ask({ action: "showVisual", tabId: "tab", visualId: VISUAL });
+		sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+		await ask({ action: "clearProblems" });
+		await expect(displaying).rejects.toThrow("Preview was closed");
+		expect(pages()).toHaveLength(1);
+		expect(pages()[0]?.loaded).toEqual([]);
+	});
+
 	it("applies consecutive zoom steps to the host's latest level before a renderer receives state", async () => {
 		register();
 		const { ask } = openWindow();
@@ -1452,4 +1479,46 @@ describe("persistent Preview profiles", () => {
 		expect(web?.session).toBe(sessionOf(`preview-${win.id}`));
 		expect(only?.loaded).not.toContain(WEB_URL);
 	});
+});
+
+it("opens a tunnel only to the paired tab shown in the caller's window", async ({ onTestFinished }) => {
+	const hostPort = vi.fn(() => "http://localhost:5111/");
+	const port = new CorePort({ hostPort });
+	onTestFinished(() => port.close());
+	await core().call("ipc.start", { policy: IPC_POLICY });
+	await core().call("preview.hostIpcPort", { port: port.id });
+
+	const pool = hub().nextId();
+	hub().open(pool, "pool", {}, { ask: () => null, item: () => {}, lost: () => {} });
+	onTestFinished(() => hub().close(pool));
+	hub().call(pool, "seed", {
+		tabs: [
+			{ win: 1, tab: "remote", device: "host" },
+			{ win: 2, tab: "local", cwd: "/project" },
+		],
+	});
+	const invoke = async (win: number, tab: string, delegated = false, deviceId?: string) =>
+		(
+			await core().call<{ value: string }>("ipc.call", {
+				caller: { key: `w${win}`, window: win, nativeWindow: !delegated, deviceId },
+				dir: "invoke",
+				channel: PREVIEW_HOST_PORT,
+				args: [tab, 3000],
+			})
+		).result.value;
+
+	for (const request of [
+		() => invoke(2, "remote"),
+		() => invoke(2, "local"),
+		() => invoke(1, "remote", true, "phone"),
+	]) {
+		await expect(request()).rejects.toThrow("Only a tab on a paired computer");
+	}
+	expect(hostPort).not.toHaveBeenCalled();
+	expect(await invoke(1, "remote")).toBe("http://localhost:5111/");
+	expect(await invoke(1, "", true)).toBe("http://localhost:5111/");
+	expect(hostPort.mock.calls).toEqual([
+		[{ device: "host", tab: "remote", port: 3000 }],
+		[{ device: "host", tab: "remote", port: 3000 }],
+	]);
 });
