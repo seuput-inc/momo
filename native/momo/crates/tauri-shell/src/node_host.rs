@@ -178,7 +178,6 @@ pub(crate) fn stop(grace: Duration) {
 /// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did). The
 /// app's own quit ignores it; otherwise the shell ends with Node's failure code (1 when it had none).
 pub(crate) fn gone(via: &str, code: Option<i32>) {
-    crate::sessions::protocol::disconnected();
     crate::runtime()
         .quit
         .lock()

@@ -738,6 +738,27 @@ async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
 }
 
 #[tokio::test]
+async fn an_approved_quit_preserves_the_saved_windows_without_reading_any_tab_facts() {
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "setWindowCwd",
+        json!({"win":12,"cwd":"/work","register":true}),
+    )
+    .await;
+    main.acquire("one", 12, None, true).await;
+    let live = json!({"windows":[12], "stored":null});
+    assert_eq!(
+        main.try_call("desktopLayoutsToSave", live.clone()).await["error"]["code"],
+        "invalid_params"
+    );
+    let mut quit = live;
+    quit["quitApproved"] = json!(true);
+    main.asked.clear();
+    assert_eq!(main.call("desktopLayoutsToSave", quit).await, Value::Null);
+    assert!(main.asked.is_empty());
+}
+
+#[tokio::test]
 async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_what_was_restored() {
     let mut main = Main::start(opts()).await;
     main.answer = Box::new(move |q, item| {

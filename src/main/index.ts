@@ -150,7 +150,7 @@ import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reac
 import { ConnectorAccounts } from "./connector-accounts";
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
-import { hub, sharedInstance, takeHubMinute } from "./core/hub";
+import { takeHubMinute } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
@@ -670,30 +670,47 @@ function closeHostDeletedTabs(host: string, paths: readonly string[], backend?: 
 	});
 }
 
-const savedLayouts = sharedInstance("layout");
-
 /**
  * Rewrite the saved session from the live windows. Runs on every tab change and
  * every window close, so a window the user closed for good never comes back and
  * a secondary window's tabs are no longer dropped on the floor. The core decides
- * whether to write (`layout.toSave`, `crates/core/src/pool/layout.rs`): never during an
+ * which live desktop layouts to write (`desktopLayoutsToSave` in the pool): never during an
  * approved quit or with no window left, and only what changed.
  */
 function persistTabLayouts(): void {
-	const live: PersistedTabLayout[] = [];
-	for (const win of windowManager.getAllWindows()) {
-		const layout = sidecarPool.tabLayoutForWindow(win);
-		if (layout) live.push(layout);
-	}
+	// Teardown can close a window after the core that held its tabs has already stopped.
+	if (core().shuttingDown) return;
 	const store = prefsStore();
-	const layouts = hub().callOnce<PersistedTabLayout[] | null>(savedLayouts, "toSave", {
-		quitApproved: quitApproved(),
-		live,
-		stored: store.get("tabLayouts") ?? null,
-	});
+	const layouts = sidecarPool.desktopLayoutsToSave(
+		windowManager.getAllWindows(),
+		quitApproved(),
+		store.get("tabLayouts") ?? null,
+	);
 	if (!layouts) return;
 	store.set("tabLayouts", layouts);
 	if (store.has("tabLayout")) store.delete("tabLayout");
+}
+
+/** Register the folder before native creation. Only an acknowledged window can take a tab. */
+async function openSessionWindow(
+	cwd: string,
+	attach: (win: BrowserWindow) => boolean,
+	page?: "board",
+): Promise<BrowserWindow | null> {
+	if (quitApproved()) return null;
+	try {
+		const win = await windowManager.createWindow(
+			reserved => sidecarPool.registerWindow(reserved, cwd),
+			created => !quitApproved() && attach(created),
+			page,
+		);
+		// The pool's first layout notification preceded publication of this window.
+		if (win) persistTabLayouts();
+		return win;
+	} catch (error) {
+		if (quitApproved()) return null;
+		throw error;
+	}
 }
 
 /** Reopen one saved window: its tabs in order, at the layout's active cwd. */
@@ -701,13 +718,9 @@ async function spawnWindowWithLayout(layout: PersistedTabLayout): Promise<Browse
 	if (quitApproved()) return null;
 	const active = layout.tabs[layout.activeIndex] ?? layout.tabs[0];
 	if (!active) return null;
-	// The window record keeps a path on this machine; a paired host's cwd means nothing here.
+	// The pool keeps a folder on this machine even when the active restored tab is on a paired host.
 	const cwd = active.device ? await resolveInitialCwd() : active.cwd;
-	if (quitApproved()) return null;
-	const win = windowManager.createWindow({ cwd });
-	if (sidecarPool.restoreLayout(win, layout) > 0) return win;
-	win.close();
-	return null;
+	return openSessionWindow(cwd, win => sidecarPool.restoreLayout(win, layout) > 0);
 }
 
 /** Spawn a window with its own sidecar (the pool's 1:1 owner). Null when the sidecar cannot be created.
@@ -726,25 +739,23 @@ async function spawnWindow(
 	if (quitApproved()) return null;
 	if (device && cwd) {
 		const localCwd = await resolveInitialCwd();
-		if (quitApproved()) return null;
-		const win = windowManager.createWindow({ cwd: localCwd });
-		const fresh = pendingSessionPath === undefined;
-		const sidecar = sidecarPool.acquire(
-			cwd,
-			win,
-			undefined,
-			pendingSessionPath,
-			kind ?? "agent",
-			undefined,
-			fresh,
-			false,
-			false,
-			undefined,
-			device,
+		return openSessionWindow(localCwd, win =>
+			Boolean(
+				sidecarPool.acquire(
+					cwd,
+					win,
+					undefined,
+					pendingSessionPath,
+					kind ?? "agent",
+					undefined,
+					pendingSessionPath === undefined,
+					false,
+					false,
+					undefined,
+					device,
+				),
+			),
 		);
-		if (sidecar) return win;
-		win.close();
-		return null;
 	}
 	const restoreSavedLayout =
 		cwd === undefined && pendingSessionPath === undefined && kind === undefined && page === undefined;
@@ -760,22 +771,23 @@ async function spawnWindow(
 	const target = sidecarPool.windowSpawnTarget({ cwd, sessionPath: pendingSessionPath, kind }, fallback, work);
 	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
 	// used to wait for never ran in a window whose tab list had not named its tab yet.
-	const win = windowManager.createWindow({ cwd: target.cwd, ...(page ? { page } : {}) });
-	const sidecar = sidecarPool.acquire(
+	return openSessionWindow(
 		target.cwd,
-		win,
-		undefined,
-		pendingSessionPath,
-		target.kind,
-		undefined,
-		target.fresh,
-		target.placeholder,
+		win =>
+			Boolean(
+				sidecarPool.acquire(
+					target.cwd,
+					win,
+					undefined,
+					pendingSessionPath,
+					target.kind,
+					undefined,
+					target.fresh,
+					target.placeholder,
+				),
+			),
+		page,
 	);
-	if (!sidecar) {
-		win.close();
-		return null;
-	}
-	return win;
 }
 
 const appStartup = app.whenReady().then(async () => {
@@ -1931,8 +1943,8 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	// A closed window's tabs have to leave the saved session with it, or the next
 	// launch resurrects a window the user deliberately shut.
-	windowManager.subscribeWindowClosed(record => {
-		worktreePrompts?.windowClosed(record.id);
+	windowManager.subscribeWindowClosed(wcId => {
+		worktreePrompts?.windowClosed(wcId);
 		persistTabLayouts();
 	});
 	// Stats dashboard: omp's own dashboard API from the user's omp install. A
@@ -3172,9 +3184,9 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	// The shell streams a desktop page's `momo-media://` requests itself (sessions/protocol_media.rs); registering the
-	// scheme here admits it in the app session.
-	protocol.handle(MEDIA_SCHEME, request => openMedia(request.url, request.method, request.headers.get("range")));
+	// The shell streams a desktop page's `momo-media://` requests itself from the core (sessions/protocol_media.rs);
+	// main only admits the scheme in the app session and keeps no handler for it.
+	(protocol as unknown as { handleNative(scheme: string): void }).handleNative(MEDIA_SCHEME);
 	const createdWebHost = new WebHost({
 		ipc,
 		onFileEditReport: () => fileEditReports.reported(),
@@ -3369,8 +3381,18 @@ const appStartup = app.whenReady().then(async () => {
 	publishLanguage(getMainLanguage());
 	// The shell's entry points (a second launch, a link, a folder, the Dock, the window shortcut) ask for the windows
 	// it does not have; what reached it before now runs after, in order (tauri-shell/src/entry.rs). The shell finds the
-	// window already on a folder and New Window's project from the cwds main tells it (`publishWindowCwd`).
-	serveSessions({ spawnWindow: async cwd => (await spawnWindow(cwd))?.id ?? null });
+	// window already on a folder and New Window's project from the pool's desktop windows.
+	serveSessions({
+		spawnWindow: async cwd => (await spawnWindow(cwd))?.id ?? null,
+		restoreWindowCwds: async ids => {
+			// Only the shim can start a lost core and reseed its pool. The shell normally reads the pool directly.
+			if (quitApproved()) return null;
+			await core().waitReady();
+			if (quitApproved()) return null;
+			// The shell can already see a native window whose first tab has not finished attaching.
+			return ids.map(id => sidecarPool.windowCwd(id));
+		},
+	});
 	setupUpdater({
 		// The local pool and preferences are read on the updater's hub thread.
 		busy: () => hostServices.resumeFacts().some(fact => fact.running || fact.awaitingUi),

@@ -12,8 +12,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::credit::{CHUNK_BYTES, WINDOW_CHUNKS};
 use super::{Body, Chunk, Request, Response};
+
+/// The read's bound: at most `WINDOW_CHUNKS` chunks of `CHUNK_BYTES` (1 MiB) wait for the player.
+const WINDOW_CHUNKS: usize = 16;
+const CHUNK_BYTES: usize = 64 * 1024;
 
 pub(super) const SCHEME: &str = "momo-media";
 

@@ -376,6 +376,8 @@ export class SidecarPool {
 	readonly #acquiring = new Map<string, PendingAcquire>();
 	/** Window id (`webContents.id`) → the window: the core names windows by id; a send finds the object here. */
 	readonly #windows = new Map<number, ClientWindow>();
+	/** Last acknowledged folders, used only to seed a replacement core (including windows still awaiting a tab). */
+	readonly #windowCwdSeeds = new Map<number, string>();
 	readonly #windowIds = new WeakMap<ClientWindow, number>();
 	readonly #listeningForClose = new WeakSet<ClientWindow>();
 	/** Moves whose command is on its way, per tab (`beginMove`). */
@@ -507,6 +509,7 @@ export class SidecarPool {
 				this.#id,
 				"pool",
 				{
+					windowCwds: Object.fromEntries(this.#windowCwdSeeds),
 					layoutVersion: TAB_LAYOUT_VERSION,
 					maxFormerTabIds: MAX_FORMER_TAB_IDS,
 					stopSessionWaitMs: STOP_SESSION_WAIT_MS,
@@ -585,8 +588,8 @@ export class SidecarPool {
 		if (id === undefined) {
 			id = win.webContents.id;
 			this.#windowIds.set(win, id);
+			this.#windows.set(id, win);
 		}
-		this.#windows.set(id, win);
 		return id;
 	}
 
@@ -1082,11 +1085,14 @@ export class SidecarPool {
 
 	/** The window's one "closed" listener (registered at the core's word): every tab it owned or viewed goes. */
 	#windowClosed(id: number): void {
+		this.#windowCwdSeeds.delete(id);
 		try {
 			this.#call("windowClosed", { win: id });
 		} catch (error) {
 			// The quit closes every window after it ended the core, whose pool (and this window's tabs) went with it.
 			if (!isCoreShutdown(error)) throw error;
+		} finally {
+			this.#windows.delete(id);
 		}
 	}
 
@@ -1281,6 +1287,23 @@ export class SidecarPool {
 	}
 
 	// ---- the pool's methods ---------------------------------------------------------------------------------------
+
+	/** Register a desktop window before acquiring its first tab, after its layout-close listener is in place. */
+	registerWindow(win: ClientWindow, cwd: string): void {
+		this.setWindowCwd(win, cwd, true);
+	}
+
+	setWindowCwd(win: ClientWindow, cwd: string, register = false): void {
+		if (win.isDestroyed()) return;
+		const id = register ? this.#windowId(win) : win.webContents.id;
+		if (!isWebWindow(id) && this.#call<boolean>("setWindowCwd", { win: id, cwd, register })) {
+			this.#windowCwdSeeds.set(id, cwd);
+		}
+	}
+
+	windowCwd(wcId: number): string | null {
+		return this.#call("windowCwd", { win: wcId });
+	}
 
 	/**
 	 * The tab a newly created window starts (pool/windows.rs `spawn_target`), from the window's request and main's two
@@ -2495,6 +2518,18 @@ export class SidecarPool {
 	 */
 	tabLayoutForWindow(win: ClientWindow): PersistedTabLayout | null {
 		return this.#call<PersistedTabLayout | null>("tabLayoutForWindow", { win: this.#windowId(win) });
+	}
+
+	desktopLayoutsToSave(
+		windows: readonly ClientWindow[],
+		quitApproved: boolean,
+		stored: PersistedTabLayout[] | null,
+	): PersistedTabLayout[] | null {
+		return this.#call("desktopLayoutsToSave", {
+			windows: windows.map(win => this.#windowId(win)),
+			quitApproved,
+			stored,
+		});
 	}
 
 	/**
