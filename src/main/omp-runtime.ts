@@ -2,11 +2,13 @@
  * The user's installed omp CLI. The GUI drives the system omp (so `omp update`
  * reaches the GUI directly) instead of bundling an agent build.
  *
- * Resolution: `MOMO_OMP` (dev/test override), then every PATH entry — the
- * inherited PATH merged with the login-shell PATH, because a Finder-launched
- * app inherits launchd's bare PATH — then the well-known install locations.
+ * Resolution: `MOMO_OMP` (dev/test override), then every entry of the core's
+ * spawn PATH — the inherited PATH merged with the login-shell PATH, because a
+ * Finder-launched app inherits launchd's bare PATH — then the well-known
+ * install locations (`tools.ompCandidates`, `crates/core/src/tools/env.rs`).
  * The npm/bun build of omp is a `#!/usr/bin/env bun` script, so every spawn
- * also gets the omp directory and `~/.bun/bin` on its PATH.
+ * also gets the omp directory and `~/.bun/bin` on its PATH: the core lays that
+ * out (`momo_base::run::omp_run_env`), main reads no PATH for an omp.
  *
  * Only an omp that runs from its package counts: the bridge (`omp -e`) imports
  * `@oh-my-pi/*`, which a compiled omp (Bun's standalone build, what stock's
@@ -26,8 +28,7 @@ import ompTested from "../shared/omp-tested.json";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { bunInstallDir } from "./setup/paths";
-import { executableFiles, executableName, findOnPath, launcherNames, launchSpec } from "./spawn";
-import { spawnPath } from "./spawn-env";
+import { launchSpec } from "./spawn";
 
 /**
  * Oldest omp whose RPC surface and bridge-extension internals this GUI is written
@@ -137,20 +138,6 @@ export function ompBunDefaults(platform: NodeJS.Platform = process.platform): Re
 	return platform === "win32" ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : {};
 }
 
-/** Every location omp may be installed at, in lookup order. */
-export function ompCandidates(pathEnv: string, home: string, platform: NodeJS.Platform): string[] {
-	const names = launcherNames("omp", platform);
-	const dirs = pathEnv.split(delimiter).filter(Boolean);
-	const candidates = dirs.flatMap(dir => names.map(name => join(dir, name)));
-	if (platform === "win32") {
-		const profile = process.env.USERPROFILE || home;
-		candidates.push(join(profile, ".bun", "bin", "omp.exe"));
-	} else {
-		candidates.push(join(home, ".bun", "bin", "omp"), "/opt/homebrew/bin/omp", "/usr/local/bin/omp");
-	}
-	return candidates;
-}
-
 /**
  * The oldest Bun an omp package manifest names in `engines.bun` (stock publishes `>=X.Y.Z`, and its CLI exits
  * on an older Bun: "Bun runtime must be >= X.Y.Z"); null without one or for another range form.
@@ -203,29 +190,29 @@ export function ompPackageRoot(bin: string): string | null {
 	return null;
 }
 
-function ompRunOverrides(bin: string, basePath: string) {
-	return { PATH: ompPathEnv(bin, basePath), ...OMP_TELEMETRY_OFF };
-}
-
 /**
- * The environment an `omp` CLI call runs with: main's, `env` over it, the spawn PATH with omp's own folders, and
- * telemetry off. The core process runs `omp browser-relay install` with it too.
+ * An `omp` CLI call's own variables (what main set since the core started, `env` over them). The core lays them over
+ * its spawn environment with omp's folders after its PATH and telemetry off (`omp.*` asks, `tools.ompRunEnv`).
  */
-export function ompRunEnv(bin: string, basePath: string, env: Record<string, string> = {}): NodeJS.ProcessEnv {
-	return { ...process.env, ...env, ...ompRunOverrides(bin, env.PATH ?? basePath) };
+export function ompOwnEnv(env: Record<string, string> = {}): Record<string, string> {
+	return { ...core().envSinceStart(), ...env };
 }
 
-function runOmp(
+/** The whole environment an omp main starts itself runs with, laid out by the core (`tools.ompRunEnv`). */
+async function ompRunEnv(bin: string, env?: Record<string, string>): Promise<Record<string, string>> {
+	return (await core().call<Record<string, string>>("tools.ompRunEnv", { bin, env: ompOwnEnv(env) })).result;
+}
+
+async function runOmp(
 	bin: string,
 	args: string[],
 	opts: { cwd?: string; input?: string; timeoutMs?: number; env?: Record<string, string> },
-	basePath: string,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
 	const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
 	const launch = launchSpec(bin, args);
 	const child = spawn(launch.file, launch.args, {
 		cwd: opts.cwd,
-		env: ompRunEnv(bin, basePath, opts.env),
+		env: await ompRunEnv(bin, opts.env),
 		shell: launch.shell,
 		stdio: ["pipe", "pipe", "pipe"],
 		windowsHide: true,
@@ -263,13 +250,11 @@ function runOmp(
 	return promise;
 }
 
-function installedCandidates(basePath: string): string[] {
+/** `MOMO_OMP`, else every omp the core finds along its spawn PATH and the install places (`tools.ompCandidates`). */
+async function installedCandidates(): Promise<string[]> {
 	const override = process.env.MOMO_OMP;
-	return override
-		? existsSync(override)
-			? [override]
-			: []
-		: executableFiles(ompCandidates(basePath, homedir(), process.platform), process.platform);
+	if (override) return existsSync(override) ? [override] : [];
+	return (await core().call<string[]>("tools.ompCandidates", {})).result;
 }
 
 function missingOmp(): Extract<OmpResolution, { ok: false }> {
@@ -285,13 +270,12 @@ function missingOmp(): Extract<OmpResolution, { ok: false }> {
 
 /** Find the installed launcher without invoking it for a version. */
 export async function installedOmpPresence() {
-	const [bin] = installedCandidates(await spawnPath());
+	const [bin] = await installedCandidates();
 	return bin ? { ok: true as const, runtime: { bin } } : missingOmp();
 }
 
 export async function resolveOmp(): Promise<OmpResolution> {
-	const basePath = await spawnPath();
-	return (await resolveOmpAmong(installedCandidates(basePath), basePath)) ?? missingOmp();
+	return (await resolveOmpAmong(await installedCandidates())) ?? missingOmp();
 }
 
 /** Skip consecutive standalone binaries in one request. Do not open candidates after the first package launcher. */
@@ -309,7 +293,7 @@ export async function firstPackageCandidate(
  * stock `omp update` on the old one would install the registry's newest whatever its major. Any other refusal ends
  * the lookup. With none usable the answer is the first refusal, else `compiled`; null without a candidate.
  */
-export async function resolveOmpAmong(candidates: readonly string[], basePath: string): Promise<OmpResolution | null> {
+export async function resolveOmpAmong(candidates: readonly string[]): Promise<OmpResolution | null> {
 	let compiled: string | null = null;
 	let refused: OmpResolution | null = null;
 	const bins = [...new Set(candidates)];
@@ -318,7 +302,7 @@ export async function resolveOmpAmong(candidates: readonly string[], basePath: s
 		if (skipped) compiled ??= bins[i];
 		i += skipped;
 		if (i === bins.length) break;
-		const resolution = await examineOmp(bins[i++], basePath);
+		const resolution = await examineOmp(bins[i++]);
 		if (resolution.ok) return resolution;
 		refused ??= resolution;
 		if (resolution.reason?.kind !== "too-old") break;
@@ -336,20 +320,19 @@ type PackageProbe =
 	| { kind: "bun-too-old"; bun: string; bunVersion: string; minimum: string }
 	| { kind: "cannot-run" | "failed-version"; detail: string };
 
-/** Whether the package omp at `bin` runs here: its Bun, then its version (`omp --version`), gated on MIN_OMP_VERSION. */
-async function examineOmp(bin: string, basePath: string): Promise<OmpResolution> {
-	const bunMinimum = ompBunMinimum(ompPackageRoot(bin));
-	const ompEnv = ompRunOverrides(bin, basePath);
-	const bun = bunMinimum ? findOnPath([executableName("bun", process.platform)], ompEnv.PATH, process.platform) : null;
+/**
+ * Whether the package omp at `bin` runs here: its Bun, then its version (`omp --version`), gated on MIN_OMP_VERSION.
+ * The core finds that Bun and gives the probe omp's PATH (`setup/runtime.rs`).
+ */
+async function examineOmp(bin: string): Promise<OmpResolution> {
 	const { result } = await core().call<PackageProbe>(
 		"setup.probeOmp",
 		{
 			bin,
 			minimum: MIN_OMP_VERSION,
-			bun: bun && bunMinimum ? { bin: bun, minimum: bunMinimum } : null,
+			bunMinimum: ompBunMinimum(ompPackageRoot(bin)),
 			cwd: process.cwd(),
 			env: process.env,
-			ompEnv,
 		},
 		{ timeoutMs: 37_000 }, // Two 15 s probes plus the core round trip.
 	);
@@ -359,9 +342,8 @@ async function examineOmp(bin: string, basePath: string): Promise<OmpResolution>
 				ok: true,
 				runtime: {
 					bin,
-					basePath,
 					version: result.version,
-					run: (args, opts = {}) => runOmp(bin, args, opts, basePath),
+					run: (args, opts = {}) => runOmp(bin, args, opts),
 				},
 			};
 		case "too-old":

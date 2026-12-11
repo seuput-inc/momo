@@ -1,103 +1,189 @@
 /**
- * One computer's session list, read once per change and shared by everyone who shows it (`shared/session-list-delta.ts`).
- * Every desktop window, phone page and paired computer showed the sidebar by asking for the whole list after each
- * change: with two windows and two paired computers one settled append cost four stock scans of every journal and
- * four whole lists (128 KB of JSON on this Mac, 30 Oct 2026). Here a change reads the list once, numbers it, and hands
- * on what changed (`onChange`); an ask is answered from the copy, or waits with every other ask for the one read that
- * is under way. Never a queue: concurrent askers get the same answer when it lands.
+ * Main's port of the core's sessionList hub instance. The hub publishes the numbered copy and admits host changes.
+ * Readers share one asynchronous scan. The last publication stays here for synchronous held() reads, object identity
+ * across readers and re-seeding an instance on a replacement core.
  */
 import { randomUUID } from "node:crypto";
 import type { SessionInfo } from "../shared/ipc-types";
-import {
-	type CatalogRead,
-	diffSessionList,
-	type SessionListDelta,
-	type VersionedSessionList,
-} from "../shared/session-list-delta";
+import type { CatalogRead, SessionListDelta, VersionedSessionList } from "../shared/session-list-delta";
+import { type HubInstanceHandler, type HubItem, hub } from "./core/hub";
+
+/** The paired link supplies its own version (null for a legacy host). Local scans have no host version. */
+export type SharedListRead = SessionInfo[] | (CatalogRead & { hostVersion?: string | null });
+
+interface Checkpoint {
+	generation: number;
+	fresh: number;
+}
+
+interface Publication {
+	rows: (number | SessionInfo)[];
+	version: string;
+	base: string | null;
+	set: number[];
+	remove: string[];
+	sources?: CatalogRead["sources"];
+}
+
+// Instances follow the lifetimes of session indexes and paired links. The hub must not retain a removed host.
+const retired = new FinalizationRegistry<number>(id => hub().close(id));
+
+function handler(item: (item: HubItem) => void, lost: () => void): HubInstanceHandler {
+	// Weak callbacks close over the share. The share holds the strong references for as long as its owner needs it.
+	const receive = new WeakRef(item);
+	const forget = new WeakRef(lost);
+	return {
+		item: frame => receive.deref()?.(frame),
+		ask: name => {
+			throw new Error(`sessionList has no question ${name}`);
+		},
+		lost: () => forget.deref()?.(),
+	};
+}
+
+/** Date.parse is the page's order even for an older host that supplied a non-ISO modified date. */
+function hostDates(rows: readonly SessionInfo[]): number[] {
+	return rows.map(row => Date.parse(row.modified) || 0);
+}
 
 export class SessionListShare {
-	readonly #read: () => Promise<SessionInfo[] | CatalogRead>;
+	readonly #read: () => Promise<SharedListRead>;
+	readonly #hostGap?: () => void;
 	readonly #epoch = randomUUID().slice(0, 8);
-	#next = 0;
+	#id: number | null = null;
 	#copy: VersionedSessionList | null = null;
-	/** Bumped by every change; the copy is current while it was read at the latest generation. */
-	#generation = 0;
-	#copyGeneration = -1;
+	#checkpoint: Checkpoint | null = null;
 	#reading: Promise<void> | null = null;
+	#awaitingScan = false;
 
-	/**
-	 * The list changed: `delta` is what turns the last version into this one. Null when there was no copy to compare
-	 * with (nobody read it yet, or the last read failed): whoever shows the list asks for it.
-	 */
 	onChange: ((delta: SessionListDelta | null) => void) | null = null;
 
-	/** `read` gives the whole list in `compareSessionRows` order. */
-	constructor(read: () => Promise<SessionInfo[] | CatalogRead>) {
+	constructor(read: () => Promise<SharedListRead>, hostGap?: () => void) {
 		this.#read = read;
+		this.#hostGap = hostGap;
 	}
 
-	/** The list as of now: the copy while nothing changed since it was read, else the read every asker shares. */
-	async current(): Promise<VersionedSessionList> {
-		const wanted = this.#generation;
-		while (this.#copy === null || this.#copyGeneration < wanted) {
-			this.#reading ??= this.#readOnce().finally(() => {
-				this.#reading = null;
+	readonly #lost = () => {
+		retired.unregister(this);
+		this.#id = null;
+	};
+
+	readonly #receive = (item: HubItem) => {
+		this.#checkpoint = item.checkpoint as Checkpoint;
+		const publication = item.publication as Publication | undefined;
+		if (item.gap) this.#hostGap?.();
+		if (!publication) return;
+		const prior = this.#copy?.sessions ?? [];
+		const sessions = publication.rows.map(row => (typeof row === "number" ? (prior[row] as SessionInfo) : row));
+		const { base, version, sources } = publication;
+		this.#copy = { version, sessions, ...(sources && { sources }) };
+		if (base !== null)
+			this.onChange?.({
+				base,
+				version,
+				set: publication.set.map(index => sessions[index] as SessionInfo),
+				remove: publication.remove,
+				...(sources && { sources }),
 			});
-			await this.#reading;
+	};
+
+	readonly #open = (): number => {
+		if (this.#id !== null) return this.#id;
+		const id = hub().nextId();
+		this.#id = id;
+		retired.register(this, id, this);
+		try {
+			hub().open(
+				id,
+				"sessionList",
+				{
+					epoch: this.#epoch,
+					checkpoint: this.#checkpoint,
+					copy: this.#copy,
+					dates: this.#hostGap && this.#copy ? hostDates(this.#copy.sessions) : undefined,
+				},
+				handler(this.#receive, this.#lost),
+			);
+		} catch (error) {
+			this.#lost();
+			throw error;
+		}
+		return id;
+	};
+
+	/** A scan begun before an ask's generation cannot answer that ask. */
+	async current(): Promise<VersionedSessionList> {
+		const wanted = this.#checkpoint?.generation ?? 0;
+		while (!this.#copy || (this.#checkpoint?.fresh ?? -1) < wanted) {
+			let reading = this.#reading;
+			if (!reading) {
+				const read = Promise.withResolvers<void>();
+				reading = read.promise;
+				this.#reading = reading;
+				this.#awaitingScan = true;
+				void this.#readOnce(this.#checkpoint?.generation ?? 0).then(read.resolve, read.reject);
+			}
+			await reading;
 		}
 		return this.#copy;
 	}
 
-	/** The next ask reads again (it no longer takes the copy); nothing is read until someone asks. */
-	stale(): void {
-		this.#generation++;
+	stale(disconnected = false): void {
+		hub().callOnce(this.#open, "stale", { disconnected, notify: !disconnected && !!this.#hostGap });
 	}
 
-	/** Something listed may have changed: read now and hand on what changed, or say so when there is no copy to compare. */
 	changed(): void {
 		this.stale();
-		if (this.#copy === null) {
-			this.onChange?.(null);
-			return;
-		}
-		this.current().catch(() => {
-			// The next ask reads again; whoever holds the last version gets the change then.
-		});
+		if (!this.#copy) this.onChange?.(null);
+		else
+			void this.current().catch(() => {
+				/* The next ask retries the scan. */
+			});
 	}
 
-	/**
-	 * A list someone else read (a host's change applied here): becomes the copy, handed on like a read. It is no fresher
-	 * than the copy it replaces: a `stale()` still waits for its read, since the change that made it stale may not be
-	 * in what was applied (a delete through the host, whose own change the host publishes later).
-	 */
-	set(rows: SessionInfo[] | CatalogRead): void {
-		this.#publish(rows, this.#copyGeneration);
+	/** An out-of-band replacement inherits the freshness of the copy it replaces. */
+	set(answer: SessionInfo[] | CatalogRead): void {
+		this.#publish(answer);
 	}
 
-	/** The copy, current or not; null before the first read. */
 	held(): VersionedSessionList | null {
 		return this.#copy;
 	}
 
-	async #readOnce(): Promise<void> {
-		const generation = this.#generation;
-		this.#publish(await this.#read(), generation);
+	hostChanged(delta: SessionListDelta | null): void {
+		hub().callOnce(this.#open, "hostChanged", {
+			delta,
+			dates: delta && hostDates(delta.set),
+			reading: this.#awaitingScan,
+		});
 	}
 
-	#publish(answer: SessionInfo[] | CatalogRead, generation: number): void {
-		const { sessions: rows, sources } = Array.isArray(answer) ? { sessions: answer, sources: undefined } : answer;
-		const before = this.#copy;
-		this.#copyGeneration = Math.max(this.#copyGeneration, generation);
-		const delta = before ? diffSessionList(before.sessions, rows) : null;
-		if (before && !delta && JSON.stringify(sources) === JSON.stringify(before.sources)) return;
-		const version = `${this.#epoch}.${++this.#next}`;
-		this.#copy = { version, sessions: rows, ...(sources && { sources }) };
-		if (before)
-			this.onChange?.({
-				base: before.version,
-				version,
-				...(delta ?? { set: [], remove: [] }),
-				...(sources && { sources }),
-			});
+	async #readOnce(generation: number): Promise<void> {
+		let stale = false;
+		try {
+			let answer: SharedListRead;
+			try {
+				answer = await this.#read();
+			} catch (error) {
+				this.#awaitingScan = false;
+				if (this.#hostGap) stale = hub().callOnce<boolean>(this.#open, "readFailed", { generation });
+				throw error;
+			}
+			this.#awaitingScan = false;
+			stale = this.#publish(answer, generation);
+		} finally {
+			this.#reading = null;
+			if (stale) queueMicrotask(() => this.stale());
+		}
+	}
+
+	#publish(answer: SharedListRead, generation?: number): boolean {
+		const catalog = Array.isArray(answer) ? { sessions: answer } : answer;
+		return hub().callOnce(this.#open, "publish", {
+			...catalog,
+			generation,
+			host: !!this.#hostGap,
+			dates: this.#hostGap && hostDates(catalog.sessions),
+		});
 	}
 }

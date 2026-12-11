@@ -34,8 +34,8 @@ use super::guest_state::Probe;
 use super::handoff;
 use super::held_queue;
 use super::launch::{
-    MAX_RESTART_ATTEMPTS, Open, WINDOWS_SESSION_END_EXIT_CODE, file_exists, restart_delay,
-    session_open,
+    LaunchInputs, MAX_RESTART_ATTEMPTS, Open, WINDOWS_SESSION_END_EXIT_CODE, file_exists,
+    restart_delay, session_open,
 };
 use super::messages::{RunMessageBuffer, complete_run_messages};
 use super::process::{self, Exit, Start, pump_stderr, pump_stdout, signal_name};
@@ -189,7 +189,7 @@ pub enum Command {
         action: DesktopProcessAction,
         reply: oneshot::Sender<bool>,
     },
-    TurnEdits {
+    SpawnBridge {
         spawn_id: u64,
         reply: oneshot::Sender<(Bridge, String)>,
     },
@@ -327,7 +327,7 @@ pub enum Msg {
     },
     Launched {
         ask: u64,
-        start: Option<Start>,
+        start: Option<LaunchInputs>,
         host_tools: Option<Value>,
         error: Option<String>,
     },
@@ -491,6 +491,7 @@ pub enum Msg {
         session: Option<String>,
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
+    WorktreeLifecycleSettings(BridgeReply),
     IsBusy(oneshot::Sender<bool>),
     LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
 }
@@ -976,6 +977,8 @@ enum Ask {
         seq: u64,
     },
     Launch {
+        open: Open,
+        model: Option<String>,
         generation: u64,
         bridge_address: Option<String>,
     },
@@ -2087,6 +2090,13 @@ impl Lane {
                     let _ = reply.send(None);
                 }
             }
+            Msg::WorktreeLifecycleSettings(reply) => self.command(Command::Bridge {
+                spawn_id: None,
+                method: "worktree_lifecycle_settings".into(),
+                params: None,
+                timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
+                reply,
+            }),
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
             }
@@ -2478,7 +2488,7 @@ impl Lane {
             } if method.starts_with("item_work.") => {
                 let _ = reply.send(Err(no_bridge()));
             }
-            Command::TurnEdits { spawn_id, reply } => {
+            Command::SpawnBridge { spawn_id, reply } => {
                 if let Some(running) = self.running.as_ref().filter(|r| r.spawn_id == spawn_id) {
                     let _ = reply.send((running.bridge.clone(), self.cwd.clone()));
                 }
@@ -3969,7 +3979,7 @@ impl Lane {
         self.launch(generation);
     }
 
-    /// The launch ask: how this spawn opens its session, then main assembles it (its settings are read now).
+    /// Keep the session and model for this generation while main reads the machine-specific launch inputs.
     fn launch(&mut self, generation: u64) {
         if self.refuse_reserved_start() {
             self.release_slot = None;
@@ -4004,25 +4014,27 @@ impl Lane {
                     self.agent.sub_provider.as_deref(),
                 )
             });
+        let mut event = json!({ "open": open, "model": model, "bridgeAddress": bridge_address });
         let ask = self.ask(Ask::Launch {
             generation,
-            bridge_address: bridge_address.clone(),
+            bridge_address,
+            open,
+            model,
         });
-        let open: &Open = &open;
-        self.emit(
-            "sidecar.launch",
-            json!({ "ask": ask, "open": open, "model": model, "bridgeAddress": bridge_address }),
-        );
+        event["ask"] = json!(ask);
+        self.emit("sidecar.launch", event);
     }
 
     fn on_launched(
         &mut self,
         ask: u64,
-        start: Option<Start>,
+        start: Option<LaunchInputs>,
         host_tools: Option<Value>,
         error: Option<String>,
     ) {
         let Some(Ask::Launch {
+            open,
+            model,
             generation,
             bridge_address,
         }) = self.answered(ask)
@@ -4033,7 +4045,8 @@ impl Lane {
             return;
         }
         match (start, error) {
-            (Some(mut start), None) => {
+            (Some(inputs), None) => {
+                let mut start = inputs.start(&open, model);
                 crate::agentctl::resources::limit_build_jobs_with_cli(
                     &mut start.env,
                     self.agent

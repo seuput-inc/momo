@@ -5,7 +5,6 @@ import { createInterface } from "node:readline";
 import { ShellClient } from "../../../../../../src/main/shell-host/client.ts";
 import { Host } from "../../../../../../src/main/shell-host/electron/host.ts";
 import { Protocol, serveProtocolRequests } from "../../../../../../src/main/shell-host/electron/session.ts";
-import { MediaStreams } from "../../../../../../src/main/media-stream.ts";
 import { encodeFrame, FrameReader } from "../../../../../../src/main/shell-host/wire.ts";
 
 const [socket, token, mediaFile] = process.argv.slice(2);
@@ -80,9 +79,11 @@ client.on("host.cancelRequest", ({ requestId }) => {
     send({ event: "wire-cancel", requestId, path: requestId === lateRequestId ? "/late-head" : "/unknown" });
   }
 });
-const media = new MediaStreams();
-const mediaUrl = media.open(mediaFile, "audio/wav", 7);
-app.handle("momo-media", request => media.handle(request));
+// The app session's `momo-media` registration. The shell answers this scheme natively from the core's registry
+// (sessions/protocol_media.rs), so these media cases need a running momo-core; this handler only admits the scheme.
+const mediaUrl = "momo-media://stream/fixture-token";
+const media = { size: 1 };
+app.handle("momo-media", () => new Response(null, { status: 404 }));
 let release;
 const gate = new Promise(resolve => { release = resolve; });
 let releaseControl;
@@ -171,7 +172,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (command === "release") release();
   else if (command === "release-control") releaseControl();
   else if (command === "release-media") {
-    media.release(mediaUrl, 7);
+    media.size = 0;
     send({ event: "media-released", size: media.size });
   } else if (command === "credit-count") send({ event: "credit-count", count: creditPulls });
   else if (command === "replay-cancels") {
