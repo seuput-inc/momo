@@ -8,11 +8,10 @@
 //! call does and which session a name means stay main's, where the agent-control service lives: `link` is how this
 //! side asks it.
 //!
-//! Methods: `control.prepareDir`, `control.token` (what `prepareControlDir` and `readOrCreateToken` were),
-//! `control.listen` (bind, serve, publish `endpoint.json`), `control.close`, `control.closed` (the request main
-//! keeps open on a listener: its failure is how main learns the core died), `control.push` (main's answers and
-//! news). A listener that is still up when the core's input ends is closed then (`close_all`), so the socket file and
-//! `endpoint.json` go even when main never asked.
+//! The synchronous `controlEndpoint` hub reserves the address and returns the spawn locators. `control.listen`
+//! prepares the private folder and token, binds, then publishes `endpoint.json`. Main relays backend replies
+//! and activity through `control.push` and holds `control.closed` to notice a dead core. Closing the listener
+//! (`control.close` or stdin EOF) removes its socket and published endpoint.
 
 mod cli_install;
 pub mod conn;
@@ -22,6 +21,8 @@ mod frame;
 pub use momo_base::control::js;
 #[cfg(test)]
 mod js_tests;
+mod launch;
+pub use launch::{KIND as LAUNCH, spawn_env};
 mod link;
 mod listen;
 pub mod requests;
@@ -281,23 +282,20 @@ async fn token(call: Call) -> Result<Reply, Fault> {
     Reply::json(&Token { token })
 }
 
-/// Where the listener publishes itself: `endpoint.json` in `dir`, holding `endpoint` as main wrote it.
-#[derive(Deserialize)]
+/// The endpoint record to publish once the bind succeeds.
 struct Publish {
     dir: String,
-    endpoint: Box<RawValue>,
+    endpoint: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListenParams {
     server: u64,
-    path: String,
-    token: String,
+    #[serde(flatten)]
+    binding: Binding,
     home: String,
-    #[serde(default)]
-    caller_prefix: String,
-    publish: Option<Publish>,
+    incarnation: u64,
     hello_timeout_ms: Option<u64>,
     max_connections: Option<usize>,
     max_in_flight: Option<usize>,
@@ -305,6 +303,45 @@ struct ListenParams {
     start_wait_ms: Option<u64>,
     event_capacity: Option<usize>,
     event_poll_ms: Option<u64>,
+}
+
+/// A managed app listener obtains its own token and publishes itself. An embedded listener
+/// (the protocol parity rig) can bind a private path with its caller-supplied credential.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Binding {
+    Managed {
+        endpoint: launch::Endpoint,
+        pid: u32,
+        uid: Option<u32>,
+    },
+    Private {
+        path: String,
+        token: String,
+    },
+}
+
+impl Binding {
+    fn prepare(self) -> Result<(String, String, Option<Publish>), Fault> {
+        match self {
+            Self::Private { path, token } => Ok((path, token, None)),
+            Self::Managed { endpoint, pid, uid } => {
+                let exposed = endpoint::prepare_dir(&endpoint.dir, uid)?;
+                if let Some(short) = &endpoint.socket_dir {
+                    endpoint::prepare_dir(short, uid)?;
+                }
+                let token = endpoint::token(&endpoint.dir, uid, exposed)?;
+                let record = serde_json::json!({
+                    "version": conn::PROTOCOL_VERSION as u32, "socket": endpoint.socket, "pid": pid
+                });
+                let publish = Publish {
+                    dir: endpoint.dir,
+                    endpoint: record.to_string(),
+                };
+                Ok((endpoint.socket, token, Some(publish)))
+            }
+        }
+    }
 }
 
 /// An ask as main reads it: the event `control`.
@@ -390,6 +427,33 @@ fn ask_event(server: u64, ask: &Ask) -> AskEvent<'_> {
 
 async fn listen(call: Call) -> Result<Reply, Fault> {
     let params: ListenParams = call.params()?;
+    let managed = match &params.binding {
+        Binding::Managed { endpoint, .. } => {
+            launch::restore(params.server, endpoint);
+            Some(endpoint.dir.clone())
+        }
+        Binding::Private { .. } => None,
+    };
+    let server = params.server;
+    let result = bind(call, params).await;
+    if let Some(dir) = managed {
+        let failure = result.as_ref().err().map(|fault| fault.message.clone());
+        launch::started(server, &failure);
+        if !result
+            .as_ref()
+            .is_err_and(|fault| fault.code == "control_dir_refused")
+        {
+            let _ = blocking(move || endpoint::record_start(&dir, failure.as_deref())).await;
+        }
+    }
+    result
+}
+
+async fn bind(call: Call, params: ListenParams) -> Result<Reply, Fault> {
+    let (path, token, publish) = blocking(move || params.binding.prepare()).await?;
+    if call.scope.cancelled() {
+        return Err(Fault::cancelled());
+    }
     let defaults = Tuning::default();
     let tuning = Tuning {
         hello_timeout_ms: params.hello_timeout_ms.unwrap_or(defaults.hello_timeout_ms),
@@ -410,7 +474,7 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
         move |ask| events.send("control", &ask_event(server, &ask))
     });
     // The request journal lives beside the endpoint it serves, in the user's own control folder.
-    if let Some(publish) = &params.publish {
+    if let Some(publish) = &publish {
         let dir = publish.dir.clone();
         let requests = blocking(move || Ok(requests::Requests::in_dir(&dir))).await?;
         link.keep_requests(requests);
@@ -430,7 +494,7 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
             Server {
                 link: Arc::clone(&link),
                 listening: None,
-                path: params.path.clone(),
+                path: path.clone(),
                 published: None,
                 events,
                 closed: Arc::new(watch::channel(false).0),
@@ -439,15 +503,15 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
     }
     let serving = conn::Serving {
         link: Arc::clone(&link),
-        token: params.token.into(),
+        token: token.into(),
         home: params.home.into(),
-        caller_prefix: params.caller_prefix.into(),
+        caller_prefix: format!("{:016}", params.incarnation).into(),
         hello_timeout: Duration::from_millis(tuning.hello_timeout_ms),
         max_in_flight: tuning.max_in_flight,
         half_close: cfg!(unix),
     };
     let ours = |entry: &Server| Arc::ptr_eq(&entry.link, &link);
-    let listening = match listen::listen(&params.path, serving, tuning.max_connections).await {
+    let listening = match listen::listen(&path, serving, tuning.max_connections).await {
         Ok(listening) => listening,
         Err(fault) => {
             let mut servers = servers();
@@ -460,10 +524,10 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
         }
     };
     let mut published = None;
-    if let Some(publish) = params.publish {
+    if let Some(publish) = publish {
         let dir = publish.dir.clone();
         let written =
-            blocking(move || endpoint::write_endpoint(&publish.dir, publish.endpoint.get())).await;
+            blocking(move || endpoint::write_endpoint(&publish.dir, &publish.endpoint)).await;
         if let Err(fault) = written {
             let entry = {
                 let mut servers = servers();
@@ -484,12 +548,17 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
     let unclaimed = {
         let mut servers = servers();
         match servers.get_mut(&server).filter(|entry| ours(entry)) {
-            Some(entry) => {
+            Some(entry) if !call.scope.cancelled() => {
                 entry.listening = Some(listening);
                 entry.published = published;
                 None
             }
-            None => Some((listening, published)),
+            _ => {
+                if servers.get(&server).is_some_and(ours) {
+                    servers.remove(&server);
+                }
+                Some((listening, published))
+            }
         }
     };
     // Closed while it bound (the core's input ended): what it made goes too.
@@ -497,7 +566,7 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
         close_server(Server {
             link,
             listening: Some(listening),
-            path: params.path,
+            path,
             published,
             events: call.events.clone(),
             closed: Arc::new(watch::channel(false).0),
@@ -530,6 +599,7 @@ struct CloseParams {
 
 async fn close(call: Call) -> Result<Reply, Fault> {
     let params: CloseParams = call.params()?;
+    launch::withdraw(params.server);
     let server = servers().remove(&params.server);
     if let Some(server) = server {
         close_server(server).await;
@@ -568,7 +638,10 @@ pub async fn close_all(events: &Events) {
             .collect();
         numbers
             .into_iter()
-            .filter_map(|number| servers.remove(&number))
+            .filter_map(|number| {
+                launch::withdraw(number);
+                servers.remove(&number)
+            })
             .collect()
     };
     for server in open {

@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::parse::{self, LOG_FORMAT};
 use super::read::{self, Diff, blocking};
 use super::run::{Git, failure};
+use super::worktree::real;
 use crate::fs::disk;
 use crate::fs::error::{Codes, NodeError};
 use crate::fs::order::js_trim;
@@ -839,11 +840,6 @@ pub struct Branch {
     worktree: Option<String>,
     sha: String,
     date: u64,
-}
-
-/// `fsp.realpath` as node spells the answer.
-fn real(path: &str) -> Result<String, NodeError> {
-    disk::realpath(path).map(|real| disk::spelled(&real))
 }
 
 pub async fn branches(git: &Git, root: &str) -> Result<Vec<Branch>, Fault> {

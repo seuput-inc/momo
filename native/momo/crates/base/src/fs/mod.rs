@@ -13,8 +13,10 @@ mod format;
 mod ignore;
 pub mod ipc;
 mod launch;
+pub use launch::{default_workspace, startup_cwd};
 mod launcher_path;
 mod list;
+pub mod media;
 pub mod mime;
 mod mutate;
 pub mod order;
@@ -55,6 +57,8 @@ pub fn register(registry: &mut Registry) {
         "fs.formatTrust" => |call| format::trust(call),
         "fs.saveCopy" => |call| save_copy::save(call.params()?),
         "fs.sidebarFolder" => |call| sidebar::folder(call.params()?),
+        "fs.media.open" => |call| media::open_reply(&call.params()?),
+        "fs.media.releaseOwner" => |call| media::release_owner_reply(&call.params()?),
     );
     registry.add("fs.formatRun", |call| Box::pin(format::run(call)));
     ipc::register(registry);

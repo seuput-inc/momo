@@ -14,6 +14,7 @@
 //! 6. Strictly separates transient errors (network, timeout, 429 with `Retry-After`, 5xx) from
 //!    confirmed permanent OAuth expiry (`invalid_grant`, `refresh_token_expired`, `token_revoked`).
 
+use crate::agent::parsers::non_empty_str;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
@@ -138,22 +139,10 @@ pub fn jwt_expires_at_ms(token: &str) -> Option<u64> {
 /// Parses raw Codex `auth.json` into [`RawCodexAuth`]; returns `None` for API-key-only logins.
 pub fn parse_raw_auth(raw: &str) -> Option<RawCodexAuth> {
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
-    let tokens_obj = value.get("tokens")?;
-    let access_token = tokens_obj
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty())?
-        .to_owned();
-    let refresh_token = tokens_obj
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned);
-    let account_id = tokens_obj
-        .get("account_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
+    let tokens_obj = value.get("tokens")?.as_object()?;
+    let access_token = non_empty_str(tokens_obj, "access_token")?.to_owned();
+    let refresh_token = non_empty_str(tokens_obj, "refresh_token").map(str::to_owned);
+    let account_id = non_empty_str(tokens_obj, "account_id").map(str::to_owned);
     let client_id = tokens_obj
         .get("client_id")
         .or_else(|| value.get("client_id"))
@@ -188,24 +177,12 @@ pub fn read_raw_file(file: &Path) -> Option<RawCodexAuth> {
 
 /// Formats `now_ms` as an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for `auth.json`'s `last_refresh`.
 fn format_iso_utc(now_ms: u64) -> String {
-    let total_secs = now_ms / 1000;
-    let days = (total_secs / 86_400) as i64;
-    let secs_of_day = total_secs % 86_400;
-    let hour = secs_of_day / 3_600;
-    let min = (secs_of_day % 3_600) / 60;
-    let sec = secs_of_day % 60;
-    // Howard Hinnant's civil_from_days (UTC epoch 1970-01-01 = day 0).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+    let mut timestamp = crate::clock::iso(now_ms);
+    if let Some(start) = timestamp.find('.') {
+        timestamp.truncate(start);
+        timestamp.push('Z');
+    }
+    timestamp
 }
 
 /// Merges a refreshed OAuth token response into the existing Codex `auth.json` document, preserving
@@ -215,22 +192,12 @@ pub fn merge_refreshed_doc(
     response: &Value,
     now_ms: u64,
 ) -> Option<RawCodexAuth> {
-    let access_token = response
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let new_refresh = response
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let response = response.as_object()?;
+    let access_token = non_empty_str(response, "access_token")?.to_owned();
+    let new_refresh = non_empty_str(response, "refresh_token")
         .map(str::to_owned)
         .or_else(|| existing.refresh_token.clone());
-    let new_id_token = response
-        .get("id_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let new_id_token = non_empty_str(response, "id_token").map(str::to_owned);
     let expires_at_ms = jwt_expires_at_ms(&access_token).or_else(|| {
         response
             .get("expires_in")

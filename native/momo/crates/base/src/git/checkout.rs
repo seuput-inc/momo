@@ -363,12 +363,12 @@ pub async fn dirs(git: &Git, cwd: &str) -> Result<Option<Vec<String>>, Fault> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
 
     use serde_json::Value;
 
     use super::*;
     use crate::git::run::test_support::git;
+    use crate::git::scm::test_support::sh;
 
     /// Rows captured from the TypeScript (`path.posix` and `path.win32`) before it was deleted.
     fn captured() -> Value {
@@ -470,23 +470,6 @@ mod tests {
         ] {
             assert_eq!(holds(&listing, &key(&asked)), held, "{asked:?}");
         }
-    }
-
-    fn sh(dir: &std::path::Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
     }
 
     #[tokio::test]

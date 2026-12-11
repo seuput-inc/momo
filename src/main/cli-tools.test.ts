@@ -29,6 +29,17 @@ function fakeCore() {
 }
 
 describe("connectCliTools", () => {
+	it("keeps a detection push that beats the subscribe reply", async () => {
+		const core = fakeCore();
+		const push = vi.fn();
+		const off = connectCliTools(core.client, { userData: "/data", scheduled: true, push });
+		const detected = { ...core.state, autoUpdate: false };
+		core.fire("cliTools.state", detected);
+		await Promise.resolve();
+		expect(push.mock.calls).toEqual([[detected]]);
+		off();
+	});
+
 	it("subscribes at launch and again when a restarted core is ready", async () => {
 		const core = fakeCore();
 		const push = vi.fn();

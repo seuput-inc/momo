@@ -1,16 +1,6 @@
-/**
- * Settings › Updates & about › CLI tools: what runs the agents on this computer and on every paired computer, one
- * group per computer. omp (`OmpUpdateRows.tsx`, the core's `tools/omp`) and the provider CLIs of Momo's CLI accounts
- * (the core's `agent/cli_manager`, contract `shared/cli-tools.ts`) are each one line (`ToolLine`): version, whose copy
- * runs, what it is doing now and one action. A CLI's action is Install when missing (the vendor's download page where
- * this computer has no installer), Update now when a newer version is known, else Check for updates. This computer's
- * group carries "Keep tools up to date" (`toolsAutoUpdate`), the one switch the minimal-settings rule allows for
- * tool updates, and follows the core's pushes; a paired computer's group reads that computer over the link
- * (`cli-tools:*` and `host-omp-update:*` with its device id) and reads its CLIs again while something runs there. A
- * computer that is not connected shows only that.
- */
+/** Settings › Updates & about shows the CLI tools, actions and update preference of the selected computer. */
 import { Download, ExternalLink, RefreshCcw, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
 	CLI_TOOL_LABELS,
 	type CliToolAction,
@@ -20,20 +10,19 @@ import {
 	cliToolBusy,
 } from "../../../shared/cli-tools";
 import { TOOLS_AUTO_UPDATE_PREF } from "../../../shared/desktop-prefs";
-import type { HostView } from "../../../shared/ipc-types";
-import { saveGuiPreference } from "../../lib/display-preferences";
 import { inlineFailure } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { useCliToolsStore } from "../../stores/cli-tools";
 import { useOmpUpdateStore } from "../../stores/omp-update";
-import { usePairedHosts } from "../../stores/remote";
+import type { FocusedHost } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
 import { Badge, Button, IconButton, InlineNotice } from "../common";
 import { DownloadProgress } from "./accounts/CliToolsBlock";
 import { type HostOmpCheck, HostOmpToolRow, LocalOmpToolRow, OmpStockAutoTakenNote } from "./OmpUpdateRows";
 import { ProviderMark } from "./providers/ProviderMark";
 import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { useAsyncAction } from "./shared";
 import { ToolLine } from "./ToolLine";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
@@ -56,6 +45,7 @@ function ToolAction({ tool, run }: { tool: CliToolStatus; run: Run }) {
 	const t = useT();
 	const name = CLI_TOOL_LABELS[tool.cli];
 	const busy = cliToolBusy(tool.phase);
+	if (!tool.installed && tool.phase === "idle") return null;
 	if (!tool.installed && !busy) {
 		return tool.installable ? (
 			<Button
@@ -166,187 +156,217 @@ function CheckAllButton({ state, run, testId }: { state: CliToolsState; run: Run
 	);
 }
 
-function LocalCliTools() {
+function ToolsCard({ device, actions, children }: { device?: string; actions?: ReactNode; children: ReactNode }) {
 	const t = useT();
+	return (
+		<div data-cli-tools-device={device ?? "local"}>
+			<SettingsSection actions={actions} groupId="cli-tools" id="settings-cli-tools" title={t("cliTools.title")}>
+				{children}
+			</SettingsSection>
+		</div>
+	);
+}
+
+function ToolsList({
+	state,
+	device,
+	enabled,
+	onSaved,
+	run,
+	children,
+	failed,
+	retry,
+}: {
+	state?: CliToolsState | null;
+	device?: string;
+	enabled?: boolean;
+	onSaved: (enabled: boolean) => void;
+	run: Run;
+	children: ReactNode;
+	failed?: string;
+	retry?: () => void;
+}) {
+	const t = useT();
+	const saving = useAsyncAction();
+	const suffix = device ? `-${device}` : "";
+	const save = (next: boolean) =>
+		void saving.run(async () => {
+			if (device) await window.omp.prefs.set(TOOLS_AUTO_UPDATE_PREF, next, device);
+			else await window.omp.prefs.set(TOOLS_AUTO_UPDATE_PREF, next);
+			onSaved(next);
+		}, t("settings.saveFailed"));
+	return (
+		<ToolsCard
+			device={device}
+			actions={
+				failed ? (
+					<Button icon={<RefreshCw />} onClick={retry} size="sm" variant="secondary">
+						{t("common.retry")}
+					</Button>
+				) : (
+					state && <CheckAllButton run={run} state={state} testId={`cli-tools-check-all${suffix}`} />
+				)
+			}
+		>
+			<SettingsSwitchRow
+				checked={enabled ?? true}
+				disabled={enabled === undefined || saving.busy || Boolean(failed)}
+				id="setting-gui-toolsAutoUpdate"
+				label={t("toolsUpdate.auto")}
+				onCheckedChange={save}
+				tipOnly
+			/>
+			{children}
+			{failed ? (
+				<p className="py-2 text-sc-md text-(--sc-text-muted)" role="alert">
+					{failed}
+				</p>
+			) : (
+				state?.tools.map(tool => (
+					<ToolRow key={tool.cli} rowId={`setting-cli-tools-${tool.cli}${suffix}`} run={run} tool={tool} />
+				))
+			)}
+		</ToolsCard>
+	);
+}
+
+function LocalCliTools() {
 	const state = useCliToolsStore(store => store.state);
 	const runLocal = useCliToolsStore(store => store.run);
 	const setAutoUpdate = useCliToolsStore(store => store.setAutoUpdate);
 	const ompEnabled = useOmpUpdateStore(store => store.state?.enabled);
 	useEffect(() => {
-		if (window.omp?.cliTools) void useCliToolsStore.getState().load();
+		void useCliToolsStore.getState().load();
 	}, []);
-	const run: Run = (action, cli) => void runLocal(action, cli);
+	const run: Run = (action, cli) => {
+		if (action === "check" && !cli && window.omp?.ompUpdate) void useOmpUpdateStore.getState().load();
+		void runLocal(action, cli);
+	};
 	return (
-		<div data-cli-tools-device="local">
-			<SettingsSection
-				actions={state ? <CheckAllButton run={run} state={state} testId="cli-tools-check-all" /> : undefined}
-				list
-				title={t("remote.sidebar.thisDevice")}
-			>
-				<SettingsSwitchRow
-					checked={state?.autoUpdate ?? ompEnabled ?? true}
-					disabled={state === null && ompEnabled === undefined}
-					id="setting-gui-toolsAutoUpdate"
-					label={t("toolsUpdate.auto")}
-					onCheckedChange={next => void saveGuiPreference(TOOLS_AUTO_UPDATE_PREF, next, () => setAutoUpdate(next))}
-					tipOnly
-				/>
-				<OmpStockAutoTakenNote />
-				<LocalOmpToolRow />
-				{state?.tools.map(tool => (
-					<ToolRow key={tool.cli} rowId={`setting-cli-tools-${tool.cli}`} run={run} tool={tool} />
-				))}
-			</SettingsSection>
-		</div>
+		<ToolsList state={state} enabled={state?.autoUpdate ?? ompEnabled} run={run} onSaved={setAutoUpdate}>
+			<OmpStockAutoTakenNote />
+			<LocalOmpToolRow />
+		</ToolsList>
 	);
 }
 
 /** A paired computer's CLIs: read when shown, after each action, and again while one runs there. */
-function useRemoteCliTools(deviceId: string) {
+function RemoteCliTools({
+	device,
+	hostOmp,
+	checkHostOmp,
+}: {
+	device: string;
+	hostOmp?: HostOmpCheck | null;
+	checkHostOmp?: () => void;
+}) {
 	const t = useT();
 	const [state, setState] = useState<CliToolsState>();
+	const [ompRefresh, setOmpRefresh] = useState(0);
+	const [hostEnabled, setHostEnabled] = useState<boolean>();
 	const [failed, setFailed] = useState<string>();
-	const alive = useRef(true);
-	useEffect(() => {
-		alive.current = true;
-		return () => {
-			alive.current = false;
-		};
-	}, []);
-
+	const revision = useRef(0);
+	const live = useRef(false);
+	const followUp = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const read = useCallback(async () => {
+		const request = ++revision.current;
 		try {
-			const next = await window.omp.cliTools.getState(deviceId);
-			if (!alive.current) return;
+			const next = await window.omp.cliTools.getState(device);
+			if (request !== revision.current) return;
 			setState(next);
 			setFailed(undefined);
 		} catch (error) {
-			if (alive.current) setFailed(inlineFailure(error, t("cliTools.readFailed")).message);
+			if (request === revision.current) setFailed(inlineFailure(error, t("cliTools.readFailed")).message);
 		}
-	}, [deviceId, t]);
+	}, [device, t]);
 
 	useEffect(() => {
+		live.current = true;
 		void read();
+		return () => {
+			live.current = false;
+			revision.current++;
+			clearTimeout(followUp.current);
+		};
 	}, [read]);
 
-	const busy = state?.tools.some(tool => cliToolBusy(tool.phase)) ?? false;
 	useEffect(() => {
-		if (!busy) return;
-		const timer = setInterval(() => void read(), REMOTE_CLI_TOOLS_POLL_MS);
-		return () => clearInterval(timer);
-	}, [busy, read]);
+		if (
+			failed ||
+			!state?.tools.some(
+				tool =>
+					cliToolBusy(tool.phase) ||
+					tool.phase === "deferred_in_use" ||
+					(!tool.installed && tool.phase === "idle"),
+			)
+		)
+			return;
+		const timer = setTimeout(() => void read(), REMOTE_CLI_TOOLS_POLL_MS);
+		return () => clearTimeout(timer);
+	}, [failed, state, read]);
 
-	const run: Run = (action, cli) => {
+	const run: Run = async (action, cli) => {
 		const api = window.omp.cliTools;
-		const ask =
-			action === "install" && cli
-				? api.install(cli, deviceId)
-				: action === "update" && cli
-					? api.update(cli, deviceId)
-					: api.check(cli ?? null, deviceId);
-		void ask.then(
-			next => {
-				if (!alive.current) return;
-				setState(next);
-				// That computer answers before its work starts: read again once it has, and the polling follows it.
-				setTimeout(() => {
-					if (alive.current) void read();
-				}, REMOTE_CLI_TOOLS_POLL_MS);
-			},
-			(error: unknown) => toastError({ title: t(`cliTools.failed.${action}`), error }),
-		);
+		try {
+			if (action === "check" && !cli) {
+				setOmpRefresh(current => current + 1);
+				checkHostOmp?.();
+			}
+			if (action === "install" && cli) await api.install(cli, device);
+			else if (action === "update" && cli) await api.update(cli, device);
+			else await api.check(cli ?? null, device);
+			// The action replies with the snapshot from before its work starts.
+			if (live.current) {
+				clearTimeout(followUp.current);
+				followUp.current = setTimeout(() => void read(), REMOTE_CLI_TOOLS_POLL_MS);
+			}
+		} catch (error) {
+			toastError({ title: t(`cliTools.failed.${action}`), error });
+		}
 	};
 
-	return { state, failed, read, run };
-}
-
-function RemoteCliTools({
-	host,
-	ompCheck,
-	onOmpSettled,
-}: {
-	host: HostView;
-	ompCheck?: HostOmpCheck;
-	onOmpSettled?: () => void;
-}) {
-	const t = useT();
-	const { state, failed, read, run } = useRemoteCliTools(host.deviceId);
 	return (
-		<div data-cli-tools-device={host.deviceId}>
-			<SettingsSection
-				actions={
-					failed ? (
-						<Button icon={<RefreshCw />} onClick={() => void read()} size="sm" variant="secondary">
-							{t("common.retry")}
-						</Button>
-					) : state ? (
-						<CheckAllButton run={run} state={state} testId={`cli-tools-check-all-${host.deviceId}`} />
-					) : undefined
-				}
-				list
-				title={host.name}
-			>
-				<HostOmpToolRow check={ompCheck} deviceId={host.deviceId} onSettled={onOmpSettled} />
-				{failed ? (
-					<p className="py-2 text-sc-md text-(--sc-text-muted)" role="alert">
-						{failed}
-					</p>
-				) : (
-					state?.tools.map(tool => (
-						<ToolRow
-							key={tool.cli}
-							rowId={`setting-cli-tools-${tool.cli}-${host.deviceId}`}
-							run={run}
-							tool={tool}
-						/>
-					))
-				)}
-			</SettingsSection>
-		</div>
-	);
-}
-
-/** A paired computer that is not connected: its name and that, nothing to read or run. */
-function OfflineDevice({ host }: { host: HostView }) {
-	const t = useT();
-	return (
-		<div className="flex items-center gap-1.5" data-cli-tools-device={host.deviceId} data-link-state={host.state}>
-			<h3 className="min-w-0 truncate text-sc-sm font-semibold text-(--sc-text)">{host.name}</h3>
-			<Badge dot variant="muted">
-				{t(`remote.state.${host.state}`)}
-			</Badge>
-		</div>
+		<ToolsList
+			device={device}
+			state={state}
+			enabled={hostEnabled ?? state?.autoUpdate}
+			onSaved={setHostEnabled}
+			run={run}
+			failed={failed}
+			retry={read}
+		>
+			<HostOmpToolRow
+				check={hostOmp ?? undefined}
+				deviceId={device}
+				onSettled={checkHostOmp}
+				refreshToken={ompRefresh}
+				onEnabledChange={setHostEnabled}
+			/>
+		</ToolsList>
 	);
 }
 
 export function CliToolsSection({
+	host,
 	hostOmp,
-	onHostOmpSettled,
+	checkHostOmp,
 }: {
-	/** The fresh omp check of the paired computer Settings show; its group's omp line reads it. */
+	host?: FocusedHost;
 	hostOmp?: HostOmpCheck | null;
-	onHostOmpSettled?: () => void;
-} = {}) {
+	checkHostOmp?: () => void;
+}) {
 	const t = useT();
-	const hosts = usePairedHosts();
 	if (!window.omp?.cliTools && !window.omp?.ompUpdate) return null;
+	if (!host) return <LocalCliTools />;
+	if (host.online)
+		return (
+			<RemoteCliTools device={host.deviceId} hostOmp={hostOmp} key={host.deviceId} checkHostOmp={checkHostOmp} />
+		);
 	return (
-		<SettingsSection groupId="cli-tools" id="settings-cli-tools" title={t("cliTools.title")}>
-			<div className="space-y-4">
-				<LocalCliTools />
-				{hosts.map(host =>
-					host.state === "online" ? (
-						<RemoteCliTools
-							host={host}
-							key={host.deviceId}
-							ompCheck={hostOmp?.device === host.deviceId ? hostOmp : undefined}
-							onOmpSettled={hostOmp?.device === host.deviceId ? onHostOmpSettled : undefined}
-						/>
-					) : (
-						<OfflineDevice host={host} key={host.deviceId} />
-					),
-				)}
-			</div>
-		</SettingsSection>
+		<ToolsCard device={host.deviceId}>
+			<span className="block py-2 text-sc-sm text-(--sc-text-muted)" data-link-state="offline">
+				{t("remote.state.offline")}
+			</span>
+		</ToolsCard>
 	);
 }

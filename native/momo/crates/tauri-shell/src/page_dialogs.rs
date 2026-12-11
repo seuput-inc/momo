@@ -76,6 +76,42 @@ fn open(_: u64, _: Value) -> Result<Value, Value> {
     Err(failed("file dialogs need macOS or Windows".into()))
 }
 
+/// A diagnostic export chooses Downloads automatically or presents a sheet on the exact native
+/// window corresponding to the authenticated caller's contents id. Runs on the blocking pool.
+pub(crate) fn bundle_destination(params: &Value) -> Result<Value, crate::wire::WireError> {
+    let name = crate::diagnostic_bundle_name::file_name(params).map_err(crate::failed)?;
+    let file = crate::runtime().downloads.join(name);
+    if params["dialog"] == false {
+        return Ok(json!(file));
+    }
+    let win = params["wc"]
+        .as_u64()
+        .and_then(|wc| {
+            crate::runtime()
+                .registry
+                .lock()
+                .expect("registry")
+                .page(wc)
+                .and_then(|page| page.identity.win)
+        })
+        .ok_or_else(|| {
+            crate::wire::WireError::new("no_window", "No window to show the save dialog in")
+        })?;
+    let selected = save(
+        win,
+        json!({"defaultPath":file,"filters":[{"name":"Zip","extensions":["zip"]}]}),
+    )
+    .map_err(|error| {
+        crate::wire::WireError::new(
+            "failed",
+            error["message"]
+                .as_str()
+                .unwrap_or("The dialog could not be shown"),
+        )
+    })?;
+    Ok(json!(selected))
+}
+
 /// `system:save-dialog (defaultPath?, filters?)`: the chosen path, or null.
 pub(crate) fn save_dialog(caller: &Caller, args: &Value) -> Result<Value, Value> {
     let Some(win) = window(caller) else {

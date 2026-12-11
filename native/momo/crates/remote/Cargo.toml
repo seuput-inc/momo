@@ -16,11 +16,6 @@ publish.workspace = true
 name = "momo_remote"
 path = "src/lib.rs"
 
-[features]
-# The test hooks and helpers `momo-core`'s own unit tests use (its dev-dependency turns this on). Off in every build
-# that ships.
-test-support = []
-
 [lints]
 workspace = true
 

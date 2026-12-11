@@ -66,7 +66,7 @@ import { cx } from "../../format";
 import { MarkdownImage, MarkdownRenderer } from "../../markdown";
 import { read, readText, type ViewProps } from "./props";
 
-/** The catalog's icon names (a2ui-catalog.json `Icon.name`); anything else, an `svgPath` included, draws nothing. */
+/** The catalog's named icons (a2ui-catalog.json `Icon.name`). */
 const ICONS: Record<string, LucideIcon> = {
 	accountCircle: CircleUserRound,
 	add: Plus,
@@ -140,12 +140,56 @@ export function TextView({ props, inline }: ViewProps & { inline?: boolean }) {
 	);
 }
 
+const IMAGE_FITS = {
+	contain: "object-contain",
+	cover: "object-cover",
+	fill: "object-fill",
+	none: "object-none",
+	scaleDown: "object-scale-down",
+};
+
+const IMAGE_VARIANTS = {
+	icon: ["w-(--sc-icon-lg)", "aspect-square"],
+	avatar: ["w-12", "aspect-square rounded-full"],
+	smallFeature: ["w-32", "aspect-4/3 rounded-(--sc-radius-md)"],
+	mediumFeature: ["w-64", "aspect-4/3 rounded-(--sc-radius-md)"],
+	largeFeature: ["w-full max-w-xl", "aspect-video rounded-(--sc-radius-md)"],
+	header: ["w-full", "aspect-3/1 rounded-(--sc-radius-md)"],
+};
+
 export function ImageView({ props }: ViewProps) {
 	const url = read(props.url);
-	return <MarkdownImage alt={readText(props.description)} src={typeof url === "string" ? url : undefined} />;
+	const [width, shape] =
+		typeof props.variant === "string" && Object.hasOwn(IMAGE_VARIANTS, props.variant)
+			? IMAGE_VARIANTS[props.variant as keyof typeof IMAGE_VARIANTS]
+			: IMAGE_VARIANTS.mediumFeature;
+	const fit =
+		typeof props.fit === "string" && Object.hasOwn(IMAGE_FITS, props.fit)
+			? IMAGE_FITS[props.fit as keyof typeof IMAGE_FITS]
+			: IMAGE_FITS.fill;
+	return (
+		<MarkdownImage
+			alt={readText(props.description)}
+			src={typeof url === "string" ? url : undefined}
+			thumbnail={{
+				thumbClassName: width,
+				className: cx("block w-full", shape, fit),
+			}}
+		/>
+	);
 }
 
 export function IconView({ props }: ViewProps) {
-	const Icon = typeof props.name === "string" ? ICONS[props.name] : undefined;
-	return Icon ? <Icon aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-secondary)" /> : null;
+	const name = read(props.name);
+	const className = "size-(--sc-icon-md) shrink-0 text-(--sc-text-secondary)";
+	if (typeof name === "string" && Object.hasOwn(ICONS, name)) {
+		const Icon = ICONS[name];
+		return <Icon aria-hidden className={className} />;
+	}
+	const path = name && typeof name === "object" && "svgPath" in name ? read(name.svgPath) : undefined;
+	return typeof path === "string" && path ? (
+		<svg aria-hidden className={className} fill="currentColor" viewBox="0 0 24 24">
+			<path d={path} />
+		</svg>
+	) : null;
 }

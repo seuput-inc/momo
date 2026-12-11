@@ -4,7 +4,7 @@
  */
 
 import { useContext, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { isA2uiToolName } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { a2uiToolArgs } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { useMessagesStore } from "../../stores/messages";
 import { SessionRuntimeContext } from "../../stores/session-runtime-context";
 import { callIdOfEntryKey, useToolsStore } from "../../stores/tools";
@@ -24,11 +24,10 @@ export function useA2uiSession(): A2uiSession {
 	const liveMessages = useMessagesStore(s => s.liveMessages);
 	const liveTools = useToolsStore(s => s.liveTools);
 	const calls = useMemo(() => {
-		const streaming = [...liveTools].flatMap(([key, entry]) =>
-			isA2uiToolName(entry.toolName) && entry.status === "pending"
-				? [{ id: callIdOfEntryKey(key), key, args: entry.args }]
-				: [],
-		);
+		const streaming = [...liveTools].flatMap(([key, entry]) => {
+			const args = entry.status === "pending" && a2uiToolArgs(entry.toolName, entry.args);
+			return args ? [{ id: callIdOfEntryKey(key), key, args }] : [];
+		});
 		return a2uiCalls([...messages, ...liveMessages], streaming);
 	}, [messages, liveMessages, liveTools]);
 	// Every card of the tab syncs the same calls; only the first of a change applies anything.

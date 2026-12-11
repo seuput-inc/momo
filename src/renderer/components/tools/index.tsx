@@ -40,7 +40,7 @@ import {
 	Wrench,
 } from "lucide-react";
 import { type ComponentType, type ReactNode, Suspense } from "react";
-import { A2UI_MCP_TOOL, isA2uiToolName } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { A2UI_MCP_TOOL, a2uiToolArgs } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { AGENT_CONTROL_TOOLS } from "../../../shared/agent-control";
 import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "../../lib/agent-desktop-name";
 import { idleChunk, lazyChunk } from "../../lib/chunk-load";
@@ -410,9 +410,9 @@ export function A2uiWaitingRow(props: { callId: string; onSkip: () => void; rema
 	);
 }
 
-export function getToolRenderer(name: string): ComponentType<ToolRendererProps> {
+export function getToolRenderer(name: string, args?: Record<string, unknown>): ComponentType<ToolRendererProps> {
 	if (Object.hasOwn(REGISTRY, name)) return REGISTRY[name];
-	if (isA2uiToolName(name)) return A2uiChatCard;
+	if (a2uiToolArgs(name, args)) return A2uiChatCard;
 	if (isAgentDesktopTool(name)) return AgentDesktopRenderer;
 	return name.startsWith(MCP_TOOL_NAME_PREFIX) ? McpRenderer : GenericRenderer;
 }
@@ -622,7 +622,7 @@ const FILE_TARGET_TOOLS: Record<string, true> = { read: true, write: true, edit:
 export function getToolHeader(name: string, args: Record<string, unknown>, cwd = ""): ToolHeader {
 	const device = name === "write" ? xdevWriteTarget(args) : undefined;
 	const tool = device || name;
-	const info = TOOL_META[tool] ?? (isA2uiToolName(tool) ? TOOL_META.a2ui : undefined);
+	const info = TOOL_META[tool] ?? (a2uiToolArgs(tool, args) ? TOOL_META.a2ui : undefined);
 	const header: ToolHeader = {
 		tool,
 		labelKey: info ? `tools.label.${info.label ?? tool}` : null,

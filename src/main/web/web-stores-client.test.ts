@@ -102,15 +102,12 @@ describe("the copy of the core's devices", () => {
 		expect(revoked).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps the blocks by the same rules", () => {
+	it("notifies block observers only for changes made outside main", () => {
 		const channel = new StoresChannel("ud");
-		const entry = (id: string) => ({ id, scope: "node" as const, name: id, tailscaleLogin: null, blockedAt: 1 });
-		channel.blocks.load({ list: [entry("node:a")], version: 1, ack: 0 }, 0);
-		channel.blocks.seq = 1;
-		channel.blocks.list = [entry("node:a"), entry("node:b")];
-		channel.blocksChanged({ userData: "ud", blocks: [entry("node:a")], version: 2, ack: 0 });
-		expect(channel.blocks.list.map(block => block.id)).toEqual(["node:a", "node:b"]);
-		channel.blocksChanged({ userData: "ud", blocks: [entry("node:a"), entry("node:b")], version: 3, ack: 1 });
-		expect(channel.blocks.list.map(block => block.id)).toEqual(["node:a", "node:b"]);
+		const changed = vi.fn();
+		channel.blocksListeners.add(changed);
+		channel.blocksChanged({ userData: "ud", notify: false });
+		channel.blocksChanged({ userData: "ud", notify: true });
+		expect(changed).toHaveBeenCalledOnce();
 	});
 });

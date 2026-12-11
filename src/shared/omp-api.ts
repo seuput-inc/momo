@@ -725,7 +725,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 
 		prefs: {
 			get: key => transport.invoke(IPC_COMMANDS.PREFS_GET, { key }),
-			set: (key, value) => transport.invoke(IPC_COMMANDS.PREFS_SET, { key, value }),
+			set: (key: string, value: unknown, device?: string) =>
+				transport.invoke(IPC_COMMANDS.PREFS_SET, device === undefined ? { key, value } : { key, value, device }),
 			getLaunchProfile: (cwd, device) => transport.invoke(IPC_COMMANDS.PREFS_GET_LAUNCH_PROFILE, { cwd, device }),
 			defaultBrowserStatus: call(IPC_COMMANDS.DEFAULT_BROWSER_STATUS),
 			installBrowserRelay: browser =>

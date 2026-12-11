@@ -58,6 +58,18 @@ struct Store {
 }
 
 pub fn register(registry: &mut Registry) {
+    registry.add("preview.relayFrame", relay::frame);
+    registry.add("preview.localRelayEvent", relay::local_event);
+    registry.add("preview.webDestination", |call| {
+        #[derive(Deserialize)]
+        struct Destination {
+            url: String,
+        }
+        crate::server::at_once(
+            call.params::<Destination>()
+                .and_then(|p| Reply::json(&relay::web_destination(&p.url))),
+        )
+    });
     registry.add("preview.ipcPort", |call| PREVIEW_PORT.open_call(call));
     registry.add("preview.hostIpcPort", |call| {
         PREVIEW_HOST_PORT.open_call(call)

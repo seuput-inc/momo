@@ -13,15 +13,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::fail::{Fail, R, SavedFolder};
 use super::types::{
     AgentMessage, BranchEvidence, BranchFacts, ClosedChild, ControlDevice, ControlTab,
-    LandingFacts, MergeOutcome, OpenedChild, RpcCommand, RpcResponse, SafeRemoval, ScheduleCreated,
-    ScheduleDraft, SchedulesState, SessionSummary, SpawnRequest, Spawned, StoredSession, Tool,
-    WorktreeRef, WorktreeRemoval,
+    LandingFacts, MergeOutcome, OpenElsewhere, OpenedChild, RpcCommand, RpcResponse, SafeRemoval,
+    ScheduleCreated, ScheduleDraft, SchedulesState, SessionSummary, SpawnRequest, Spawned,
+    StoredSession, StoredWork, TabStatus, Tool, WorktreeRef, WorktreeRemoval,
 };
 use crate::agentctl::app::AppState;
 use crate::agentctl::journal::Clock;
@@ -110,10 +110,122 @@ impl From<RawTombstones> for Tombstones {
     }
 }
 
-/// What main's synchronous reads came to at the moment it pushed (`AgentControlHost`'s sync methods).
+impl Tombstones {
+    /// The profile's record as the core keeps it (`sessions::deleted`), read as main's snapshot arrives: the core owns
+    /// the tombstones, so main no longer copies them into every snapshot.
+    pub fn of_record() -> Self {
+        let entries = crate::sessions::deleted::list()
+            .into_iter()
+            .filter_map(|entry| serde_json::from_value(entry).ok())
+            .collect();
+        Self::of_entries(entries)
+    }
+
+    /// Every tombstone by file and computer, and by saved id (stock names a session file `<time>_<session id>.jsonl`):
+    /// across computers, and of this one alone. The oldest tombstone of an id names it.
+    pub fn of_entries(by_path: Vec<DeletedPath>) -> Self {
+        let mut by_id = HashMap::new();
+        let mut local_by_id = HashMap::new();
+        for entry in &by_path {
+            let Some(id) = saved_session_id(&entry.path) else {
+                continue;
+            };
+            by_id.entry(id.to_owned()).or_insert(entry.at);
+            if entry.device.as_deref().is_none_or(str::is_empty) {
+                local_by_id.entry(id.to_owned()).or_insert(entry.at);
+            }
+        }
+        Self::new(by_path, by_id, Some(local_by_id))
+    }
+}
+
+/// `summaryWork`: what a session does now, by its summary (the one rows read); None before its omp is up.
+pub fn summary_work(summary: &SessionSummary) -> Option<StoredWork> {
+    if summary.ask.is_some() {
+        return Some(StoredWork::Waiting);
+    }
+    match summary.status {
+        TabStatus::Running if summary.settling => Some(StoredWork::Background),
+        TabStatus::Running => Some(StoredWork::Turn),
+        TabStatus::Ready => Some(StoredWork::Idle),
+        _ => None,
+    }
+}
+
+/// The paired device a summarized session's tab runs for (`openFor`); None for that computer's own window.
+fn holder_of(summary: &SessionSummary) -> Option<String> {
+    summary.open_for.clone().filter(|holder| !holder.is_empty())
+}
+
+/// One saved session as main's index (or a paired host's) lists it (`stored`), before the core decides what a search
+/// keeps and where a row no tab here holds is open. `hidden` (hidden from agents there, or by this computer's sidebar),
+/// `tabId` (the tab here holding it) and `snippet` (the search's excerpt) are main's reads of the same moment.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ListedSession {
+    pub id: String,
+    pub path: String,
+    pub title: Option<String>,
+    pub first_message: String,
+    pub cwd: String,
+    pub bot_chat_id: Option<String>,
+    /// A paired host's name as main names it on its tabs; absent: the snapshot's device list names it.
+    pub device_name: Option<String>,
+    pub modified: String,
+    pub message_count: usize,
+    pub status: String,
+    pub hidden: bool,
+    pub held_on_host: bool,
+    pub tab_id: Option<String>,
+    pub snippet: Option<String>,
+}
+
+/// One standing-in tab of a process calling over the control socket (`outsideCaller`): main names only its title and
+/// folder; it is always ready, idle and asks nothing.
+#[derive(Deserialize)]
+struct OutsideCallerWire {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    cwd: String,
+}
+
+fn outside_callers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<String, ControlTab>, D::Error> {
+    let wire = HashMap::<String, OutsideCallerWire>::deserialize(deserializer)?;
+    wire.into_iter()
+        .map(|(id, caller)| {
+            let tab = json!({
+                "tabId": id, "title": caller.title, "cwd": caller.cwd, "status": "ready", "busy": false,
+                "asks": [], "hidden": false,
+            });
+            serde_json::from_value(tab)
+                .map(|tab| (id, tab))
+                .map_err(serde::de::Error::custom)
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Hosted {
+    tab: ControlTab,
+    window: String,
+    opener: Option<String>,
+    tag: Option<String>,
+    #[serde(default)]
+    peers: Vec<String>,
+    #[serde(default)]
+    stopping: bool,
+}
+
+/// What main's synchronous reads came to at the moment it pushed (`AgentControlHost`'s sync methods), completed by
+/// the core with what it owns or derives (`Deserialize` below): the tombstones, and where an asleep tab's session runs
+/// on its paired host.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase", default)]
 pub struct HostState {
+    pub(crate) hosted: Option<Vec<Hosted>>,
     /// `enabled()`: Settings › Tools & extensions switch.
     pub enabled: bool,
     /// `fullEnabled()`.
@@ -131,6 +243,7 @@ pub struct HostState {
     /// Each open tab's window (any stable key): `here` and the caller's-window-first order come from the caller's.
     pub window_of: HashMap<String, String>,
     /// `outsideCaller(id)`: the stand-in tab of each process calling over the control socket, never listed in `tabs`.
+    #[serde(deserialize_with = "outside_callers")]
     pub outside_callers: HashMap<String, ControlTab>,
     /// The window an outside caller acts through (`outsideWindow`); None: none open, its calls are refused.
     pub outside_window: Option<String>,
@@ -138,11 +251,13 @@ pub struct HostState {
     pub parents: HashMap<String, Parent>,
     /// `checkoutPeers(tabId)`.
     pub checkout_peers: HashMap<String, Vec<String>>,
-    /// `summaries(device)`: this computer's under `""`, each paired host's under its id.
+    /// `summaries(device)`: this computer's under `""`, each paired host's under its id; absent for a host offline or
+    /// too old to send them.
     pub summaries: HashMap<String, Vec<SessionSummary>>,
     /// `isStopping(callerTabId)`: the tabs whose stop is in flight.
     pub stopping: HashSet<String>,
-    /// `deletedAt(...)`.
+    /// `deletedAt(...)`: the core's own record (`Tombstones::of_record`) unless the snapshot names them.
+    #[serde(default = "Tombstones::of_record")]
     pub deleted: Tombstones,
     /// `schedules(device)` is not null: the computers that have a Schedules service (`""` = this one).
     pub schedule_devices: HashSet<String>,
@@ -152,6 +267,51 @@ pub struct HostState {
     /// control, as `manageEnabled()` is), `full` the raw `agentControlFull`, `korean` the app's language, `sidebar`.
     /// `device(caller)` and `callerTitle(caller)` are lookups in `tabs` and `outside_callers`.
     pub app: AppState,
+}
+
+/// Collect the per-tab facts once when a snapshot arrives. Every reader of this revision gets the
+/// same window, opener, peer and stopping indexes. Older snapshots already carry those indexes.
+impl<'de> Deserialize<'de> for HostState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut state = Self::deserialize(deserializer)?;
+        if let Some(rows) = state.hosted.take() {
+            state.tabs.clear();
+            state.parents.clear();
+            state.stopping.clear();
+            state.window_of.clear();
+            state.checkout_peers.clear();
+            for row in rows {
+                let id = &row.tab.tab_id;
+                state.window_of.insert(id.clone(), row.window);
+                if let Some(caller_tab_id) = row.opener {
+                    state.parents.insert(
+                        id.clone(),
+                        Parent {
+                            caller_tab_id,
+                            tag: row.tag,
+                        },
+                    );
+                }
+                if !row.peers.is_empty() {
+                    state.checkout_peers.insert(id.clone(), row.peers);
+                }
+                if row.stopping {
+                    state.stopping.insert(id.clone());
+                }
+                state.tabs.push(row.tab);
+            }
+        }
+        // Where an asleep tab's session runs on its paired host, from that host's summaries in the same snapshot.
+        let opens: Vec<Option<OpenElsewhere>> = state
+            .tabs
+            .iter()
+            .map(|tab| state.host_open_of(tab))
+            .collect();
+        for (tab, open) in state.tabs.iter_mut().zip(opens) {
+            tab.host_open = open;
+        }
+        Ok(state)
+    }
 }
 
 /// `fillText` (`src/shared/fill-text.ts`): `{name}` replaced by its parameter; a count-like parameter also fills
@@ -261,6 +421,121 @@ impl HostState {
         self.summaries(tab.device.as_deref())
             .iter()
             .find(|summary| summary.session_path == key)
+    }
+
+    /// Whether main holds `device`'s summaries at all: none for a paired host offline or too old to send them.
+    pub fn summaries_known(&self, device: Option<&str>) -> bool {
+        self.summaries.contains_key(device.unwrap_or(""))
+    }
+
+    /// A tab here a relaunch restored and nobody showed since (`asleep`) runs no omp, yet its paired host may run the
+    /// session in a tab of its own: who holds it there and what that tab does, from the host's summary every row reads.
+    fn host_open_of(&self, tab: &ControlTab) -> Option<OpenElsewhere> {
+        if tab.status != TabStatus::Asleep {
+            return None;
+        }
+        let device = tab.device.as_deref().filter(|device| !device.is_empty())?;
+        let path = tab
+            .session_path
+            .as_deref()
+            .filter(|path| !path.is_empty())?;
+        let summary = self
+            .summaries(Some(device))
+            .iter()
+            .find(|summary| summary.session_path == path)?;
+        let work = summary_work(summary)?;
+        Some(OpenElsewhere {
+            holder: holder_of(summary),
+            work: Some(work),
+        })
+    }
+
+    /// `stored(device, query)`'s rows as the tools read them: a search (`query`) keeps the rows whose content matched
+    /// (`snippet`) or whose title or first message names it, never one hidden from agents (a hit would tell what it
+    /// holds); a row no tab here holds says where it is open, from the summaries of the computer it runs on: on a
+    /// paired host its own list (`heldOnHost`) and its summaries, here a tab this computer runs for a paired device.
+    pub fn stored_rows(
+        &self,
+        device: Option<&str>,
+        query: Option<&str>,
+        rows: Vec<ListedSession>,
+    ) -> Vec<StoredSession> {
+        let device = device.filter(|device| !device.is_empty());
+        let needle = query.map(str::to_lowercase);
+        let searched = query.is_some_and(|query| !query.is_empty());
+        let summaries = self.summaries(device);
+        let known = self.summaries_known(device);
+        let device_name = device.map(|id| {
+            self.device(id)
+                .map_or_else(|| id.to_owned(), |link| link.name.clone())
+        });
+        let elsewhere = |row: &ListedSession| -> Option<OpenElsewhere> {
+            let summary = summaries
+                .iter()
+                .find(|summary| summary.session_path == row.path);
+            if device.is_some() {
+                if !row.held_on_host && summary.is_none() {
+                    return None;
+                }
+                let work = match summary {
+                    Some(summary) => summary_work(summary),
+                    None => known.then_some(StoredWork::Idle),
+                };
+                return Some(OpenElsewhere {
+                    holder: summary.and_then(holder_of),
+                    work,
+                });
+            }
+            let summary = summary?;
+            Some(OpenElsewhere {
+                holder: Some(holder_of(summary)?),
+                work: summary_work(summary),
+            })
+        };
+        rows.into_iter()
+            .filter_map(|row| {
+                if searched {
+                    let named = needle.as_deref().is_some_and(|needle| {
+                        format!(
+                            "{} {}",
+                            row.title.as_deref().unwrap_or(""),
+                            row.first_message
+                        )
+                        .to_lowercase()
+                        .contains(needle)
+                    });
+                    if row.hidden || (row.snippet.is_none() && !named) {
+                        return None;
+                    }
+                }
+                let tab_id = row.tab_id.clone().filter(|tab| !tab.is_empty());
+                let open = if tab_id.is_some() {
+                    None
+                } else {
+                    elsewhere(&row)
+                };
+                Some(StoredSession {
+                    native_handle: None,
+                    id: row.id,
+                    path: row.path,
+                    title: row.title.unwrap_or_default(),
+                    first_message: row.first_message,
+                    cwd: row.cwd,
+                    bot_chat_id: row.bot_chat_id.filter(|id| !id.is_empty()),
+                    modified: row.modified,
+                    messages: row.message_count,
+                    status: row.status,
+                    hidden: row.hidden,
+                    device: device.map(str::to_owned),
+                    device_name: device
+                        .and(row.device_name.filter(|name| !name.is_empty()))
+                        .or_else(|| device_name.clone()),
+                    tab_id,
+                    elsewhere: open,
+                    snippet: row.snippet.filter(|snippet| !snippet.is_empty()),
+                })
+            })
+            .collect()
     }
 
     /// `isStopping(callerTabId)`.
@@ -995,8 +1270,11 @@ impl Host {
 
     /// `stored(device, query)`: saved sessions on this computer or a paired host.
     pub async fn stored(&self, device: Option<&str>, query: Option<&str>) -> R<Vec<StoredSession>> {
-        self.ask("stored", json!({ "device": device, "query": query }))
-            .await
+        let rows: Vec<ListedSession> = self
+            .ask("stored", json!({ "device": device, "query": query }))
+            .await?;
+        // The answer carries main's snapshot of the same moment: the summaries the rows are read against.
+        Ok(self.state().stored_rows(device, query, rows))
     }
 
     /// `storedMessages(session)`: a saved session's transcript, read-only.
@@ -1439,3 +1717,7 @@ pub fn canonical_local_path_key(path: &str) -> String {
         stripped
     }
 }
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod tests;

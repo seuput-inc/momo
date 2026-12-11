@@ -10,6 +10,8 @@ import type { CliToolKind, CliToolStatus, CliToolsState } from "../../shared/cli
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import tested from "../../shared/omp-tested.json";
 import type { OmpUpdateState } from "../../shared/omp-update";
+import type { RpcOmpUpdateResult } from "../../shared/rpc-types";
+import { isNewer } from "../../shared/version";
 
 const MB = 1024 * 1024;
 
@@ -52,29 +54,30 @@ export function createCliToolsFixture(emit: (channel: string, payload: unknown) 
 		],
 	};
 	const snapshot = (): CliToolsState => structuredClone(state);
-	const patch = (cli: CliToolKind, next: Partial<CliToolStatus>) => {
-		const at = state.tools.findIndex(tool => tool.cli === cli);
-		state.tools[at] = { ...state.tools[at], ...next };
-		emit(IPC_EVENTS.CLI_TOOLS_STATE, snapshot());
-	};
 	/** Bytes arrive for a few seconds (a capture catches the bar half full), then the CLI is current. */
-	const play = (cli: CliToolKind, phase: "installing" | "updating", version: string) => {
+	const play = (target: CliToolsState, cli: CliToolKind, phase: "installing" | "updating", version: string) => {
+		const tool = target.tools.find(tool => tool.cli === cli);
+		if (!tool) return;
+		const patch = (next: Partial<CliToolStatus>) => {
+			Object.assign(tool, next);
+			if (target === state) emit(IPC_EVENTS.CLI_TOOLS_STATE, snapshot());
+		};
 		const total = 64 * MB;
-		patch(cli, { phase, received: 0, total, error: null });
+		patch({ phase, received: 0, total, error: null });
 		let step = 0;
 		const timer = setInterval(() => {
 			step += 1;
 			if (step < 8) {
-				patch(cli, { received: Math.min(total, Math.round((total * step) / 8)) });
+				patch({ received: Math.min(total, Math.round((total * step) / 8)) });
 				return;
 			}
 			clearInterval(timer);
-			patch(cli, {
+			patch({
 				phase: "up_to_date",
 				installed: true,
 				version,
 				latest: version,
-				source: "managed",
+				source: tool.source ?? "managed",
 				received: null,
 				total: null,
 				checkedAt: Date.now(),
@@ -132,24 +135,45 @@ export function createCliToolsFixture(emit: (channel: string, payload: unknown) 
 		}
 	};
 	return {
+		setAutoUpdate(enabled: boolean, device?: string) {
+			if (device) {
+				remote.autoUpdate = enabled;
+				remoteOmp.enabled = enabled;
+				emit(IPC_EVENTS.HOST_OMP_UPDATE_STATE, { device, state: structuredClone(remoteOmp) });
+			} else {
+				state.autoUpdate = enabled;
+				localOmp.enabled = enabled;
+				emit(IPC_EVENTS.CLI_TOOLS_STATE, snapshot());
+				emit(IPC_EVENTS.OMP_UPDATE_STATE, structuredClone(localOmp));
+			}
+		},
+		ompCheck(device?: string): RpcOmpUpdateResult {
+			const { installed, latest } = device ? remoteOmp : localOmp;
+			return {
+				currentVersion: installed ?? "",
+				latestVersion: latest ?? "",
+				updateAvailable: !!latest && isNewer(latest, installed),
+				checkedAt: new Date().toISOString(),
+				distribution: "system",
+				installStrategy: "omp-update",
+			};
+		},
 		answer(channel: string, args: unknown[]): { value: unknown } | undefined {
 			const ompValue = ompAnswer(channel, args);
 			if (ompValue) return ompValue;
 			const cli = args[0] as CliToolKind | undefined;
 			const device = channel === IPC_COMMANDS.CLI_TOOLS_GET_STATE ? args[0] : args[1];
-			if (typeof device === "string" && device && channel.startsWith("cli-tools:"))
-				return { value: structuredClone(remote) };
+			const target = typeof device === "string" && device ? remote : state;
 			switch (channel) {
-				case IPC_COMMANDS.CLI_TOOLS_GET_STATE:
-					return { value: snapshot() };
 				case IPC_COMMANDS.CLI_TOOLS_INSTALL:
-					if (cli) play(cli, "installing", "1.5.23");
-					return { value: snapshot() };
+					if (cli) play(target, cli, "installing", "1.5.23");
+					return { value: structuredClone(target) };
 				case IPC_COMMANDS.CLI_TOOLS_UPDATE:
-					if (cli) play(cli, "updating", state.tools.find(tool => tool.cli === cli)?.latest ?? "");
-					return { value: snapshot() };
+					if (cli) play(target, cli, "updating", target.tools.find(tool => tool.cli === cli)?.latest ?? "");
+					return { value: structuredClone(target) };
 				case IPC_COMMANDS.CLI_TOOLS_CHECK:
-					return { value: snapshot() };
+				case IPC_COMMANDS.CLI_TOOLS_GET_STATE:
+					return { value: structuredClone(target) };
 				default:
 					return undefined;
 			}

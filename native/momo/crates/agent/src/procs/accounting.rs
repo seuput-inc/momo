@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_tag, cpu_ns, plan, scan,
+    Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_keep_arg, check_tag, cpu_ns,
+    kept_workers, scan,
 };
 use crate::server::{Call, Fault, Registry, Reply};
 
@@ -79,6 +80,22 @@ pub struct TrackedProcess {
     pub omp: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stock: bool,
+}
+
+impl TrackedProcess {
+    fn from_row(row: &Row, cpu_ms: Option<u64>) -> Self {
+        Self {
+            cpu_percent: row.rate,
+            pid: row.pid,
+            ppid: row.ppid,
+            name: row.name.clone(),
+            bytes: row.bytes,
+            cpu_ms,
+            started_ms: row.started_ms,
+            omp: false,
+            stock: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -149,16 +166,8 @@ async fn session_footprints(call: Call) -> Result<Reply, Fault> {
     let params: FootprintsParams = call.params()?;
     let env = params.env.as_deref().unwrap_or(SESSION_TAG_ENV);
     check_env(env)?;
-    let keep_arg = match params.keep_arg.as_deref() {
-        Some("") => {
-            return Err(Fault::new(
-                "invalid_params",
-                "keepArg is empty, which every argument starts with",
-            ));
-        }
-        Some(arg) => Some(arg),
-        None => Some(STOCK_WORKER_ARG),
-    };
+    check_keep_arg(params.keep_arg.as_deref())?;
+    let keep_arg = params.keep_arg.as_deref().or(Some(STOCK_WORKER_ARG));
     for session in &params.sessions {
         check_tag(&session.tag)?;
     }
@@ -238,14 +247,9 @@ pub(super) fn aggregate(
     sampled_at_ms: u64,
 ) -> SessionFootprintsReport {
     let known_tags: HashSet<String> = sessions_meta.iter().map(|s| s.tag.clone()).collect();
-    let kept_indices: HashSet<usize> = match keep_arg {
-        Some(arg) => plan(rows, me_pid, &known_tags, Some(arg))
-            .kept
-            .into_iter()
-            .collect(),
-        None => HashSet::new(),
-    };
-
+    let kept_indices: HashSet<_> = kept_workers(rows, me_pid, &known_tags, keep_arg)
+        .into_iter()
+        .collect();
     let meta_by_tag: HashMap<&str, &SessionMeta> = sessions_meta
         .iter()
         .map(|meta| (meta.tag.as_str(), meta))
@@ -284,7 +288,6 @@ pub(super) fn aggregate(
         let mut total_cpu_ms: u64 = 0;
         let mut child_count: usize = 0;
         let mut stock_worker_count: usize = 0;
-        let mut has_blocking_children = false;
         let mut procs = Vec::with_capacity(indices.len());
 
         let cpu_percent = sum_rates(indices.iter().map(|&i| rows[i].rate));
@@ -292,8 +295,7 @@ pub(super) fn aggregate(
             let row = &rows[idx];
             let cpu = cpu_ms.get(idx).copied().flatten();
             let stock = kept_indices.contains(&idx);
-            let is_omp = meta.omp_pid == Some(row.pid)
-                || (runtime_pid.is_some() && runtime_pid == Some(row.pid));
+            let is_omp = meta.omp_pid == Some(row.pid) || runtime_pid == Some(row.pid);
             let console = is_console_host(&row.name, windows);
 
             total_bytes = total_bytes.saturating_add(row.bytes);
@@ -310,21 +312,13 @@ pub(super) fn aggregate(
                 children_bytes = children_bytes.saturating_add(row.bytes);
                 if !console {
                     child_count += 1;
-                    has_blocking_children = true;
                 }
             }
 
-            procs.push(TrackedProcess {
-                cpu_percent: row.rate,
-                pid: row.pid,
-                ppid: row.ppid,
-                name: row.name.clone(),
-                bytes: row.bytes,
-                cpu_ms: cpu,
-                started_ms: row.started_ms,
-                omp: !meta.root_only && meta.omp_pid == Some(row.pid),
-                stock,
-            });
+            let mut process = TrackedProcess::from_row(row, cpu);
+            process.omp = !meta.root_only && meta.omp_pid == Some(row.pid);
+            process.stock = stock;
+            procs.push(process);
         }
 
         procs.sort_by(|a, b| {
@@ -359,7 +353,7 @@ pub(super) fn aggregate(
             process_count,
             child_count,
             stock_worker_count,
-            has_blocking_children,
+            has_blocking_children: child_count != 0,
             over_budget,
             top_processes: procs,
         });
@@ -387,17 +381,7 @@ pub(super) fn aggregate(
             if let Some(ms) = cpu {
                 group_cpu_ms = group_cpu_ms.saturating_add(ms);
             }
-            procs.push(TrackedProcess {
-                cpu_percent: row.rate,
-                pid: row.pid,
-                ppid: row.ppid,
-                name: row.name.clone(),
-                bytes: row.bytes,
-                cpu_ms: cpu,
-                started_ms: row.started_ms,
-                omp: false,
-                stock: false,
-            });
+            procs.push(TrackedProcess::from_row(row, cpu));
         }
         procs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.pid.cmp(&b.pid)));
         let process_count = procs.len();
