@@ -27,7 +27,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::disk::tree::write_atomic_if;
 use crate::server::{Call, Events, Fault, Registry, Reply};
@@ -311,10 +310,7 @@ fn read(file: &Path) -> Result<Option<Vec<u8>>, Fault> {
 fn stamp(bytes: Option<&[u8]>) -> String {
     match bytes {
         None => "missing".into(),
-        Some(bytes) => Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        Some(bytes) => crate::sha256_hex(bytes),
     }
 }
 

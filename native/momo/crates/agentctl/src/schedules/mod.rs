@@ -887,14 +887,31 @@ fn reserved(call: &Call) -> Result<Reply, Fault> {
 
 /// The run's captured output, from its end when long.
 fn log(call: &Call) -> Result<Reply, Fault> {
-    use std::io::{Read, Seek, SeekFrom};
     let (service, _, params): (_, _, RunParams) = asked(call)?;
-    if !service.engine.relock().has_run(&params.run) {
+    Reply::json(&run_log(&service, &params.run)?)
+}
+
+/// `schedules:log` for this computer, answered by the core (was main's `routines.ipcPort.schedulesLog` reading the
+/// service it opened over `<userData>/schedules.json`): run `run`'s captured output, from its end when long.
+pub fn local_log(user_data: &Path, run: &str) -> Result<String, Fault> {
+    let journal = user_data.join("schedules.json");
+    let service = SERVICES
+        .relock()
+        .values()
+        .find(|s| s.journal.file == journal)
+        .cloned()
+        .ok_or_else(|| Fault::new("schedules_closed", "These schedules are not open"))?;
+    run_log(&service, run)
+}
+
+fn run_log(service: &Service, run: &str) -> Result<String, Fault> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !service.engine.relock().has_run(run) {
         return Err(Fault::new("schedule_error", "Run not found"));
     }
-    let path = service.log_file(&params.run);
+    let path = service.log_file(run);
     let Ok(mut file) = fs::File::open(&path) else {
-        return Reply::json(&"");
+        return Ok(String::new());
     };
     let read = (|| {
         let size = file.metadata()?.len();
@@ -904,7 +921,7 @@ fn log(call: &Call) -> Result<Reply, Fault> {
         Ok(tail)
     })();
     let tail = read.map_err(|error: std::io::Error| node_fault(&error, "read", &path))?;
-    Reply::json(&String::from_utf8_lossy(&tail))
+    Ok(String::from_utf8_lossy(&tail).into_owned())
 }
 
 async fn closed(call: Call) -> Result<Reply, Fault> {

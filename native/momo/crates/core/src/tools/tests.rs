@@ -48,7 +48,7 @@ impl Recorder {
     }
 }
 
-fn spawn_local(task: LocalFuture<()>) {
+pub(super) fn spawn_local(task: LocalFuture<()>) {
     tokio::task::spawn_local(task);
 }
 
