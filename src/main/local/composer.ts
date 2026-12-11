@@ -27,7 +27,7 @@ import type {
 } from "../../shared/rpc-types";
 import { canonicalCwd } from "../canonical-cwd";
 import { core } from "../core/process";
-import { ompRunEnv } from "../omp-runtime";
+import { ompOwnEnv } from "../omp-runtime";
 import { runSlashCommand } from "./slash";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
@@ -85,10 +85,9 @@ function reasoningLevels(levels: readonly string[] | undefined): ThinkingLevel[]
 }
 
 async function pluginCount({ omp, cwd }: LocalCommandContext): Promise<number> {
-	if (omp.basePath === undefined) throw new Error("No resolved omp launcher for omp.pluginCount");
 	const { result } = await core().call<number>(
 		"omp.pluginCount",
-		{ bin: omp.bin, env: ompRunEnv(omp.bin, omp.basePath), cwd },
+		{ bin: omp.bin, env: ompOwnEnv(), cwd },
 		{ timeoutMs: 40_000 },
 	);
 	return result;
