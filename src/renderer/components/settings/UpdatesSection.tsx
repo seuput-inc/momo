@@ -15,6 +15,7 @@ import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSecondsUntil } from "../../lib/use-seconds-until";
 import { useInstalledReleaseSummary } from "../../lib/whats-new";
+import { useModelStore } from "../../stores/model";
 import { type FocusedHost, useFocusedHost } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { toast } from "../../stores/toast";
@@ -170,9 +171,10 @@ export function UpdateProgress({ percent, label }: { percent?: number; label: st
 function useHostOmpCheck(host: FocusedHost | undefined) {
 	const t = useT();
 	const tabRpc = useTabRpc();
+	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const device = host?.deviceId;
-	const online = host?.online ?? false;
+	const canCheck = host?.online && sidecarReady && !nativeBackend;
 	const [omp, setOmp] = useState<HostOmpCheck | null>(null);
 	const latest = useRef(0);
 	useEffect(
@@ -187,8 +189,8 @@ function useHostOmpCheck(host: FocusedHost | undefined) {
 		const settle = (next: HostOmpCheck | null) => {
 			if (ask === latest.current) setOmp(next);
 		};
-		if (device === undefined || !online || !sidecarReady) {
-			settle(device === undefined ? null : { device, checking: false });
+		if (device === undefined || !canCheck) {
+			settle(null);
 			return;
 		}
 		setOmp(previous => ({ device, checking: true, ...(previous?.device === device ? { core: previous.core } : {}) }));
@@ -203,9 +205,9 @@ function useHostOmpCheck(host: FocusedHost | undefined) {
 		} catch (error) {
 			settle({ device, checking: false, error: inlineFailure(error, fallback) });
 		}
-	}, [device, online, sidecarReady, t, tabRpc.getOmpUpdate]);
+	}, [device, canCheck, t, tabRpc.getOmpUpdate]);
 
-	const shown = omp && omp.device === device ? omp : device === undefined ? null : { device, checking: false };
+	const shown = canCheck && omp?.device === device ? omp : null;
 	return { omp: shown, checkCore };
 }
 
@@ -427,8 +429,8 @@ export function UpdatesSection() {
 				)}
 			</SettingsGroup>
 
-			{/* Card 2 — omp and the provider CLIs of every computer */}
-			<CliToolsSection hostOmp={omp} onHostOmpSettled={checkCore} />
+			{/* Card 2 — omp and the provider CLIs of the selected computer */}
+			<CliToolsSection host={host} hostOmp={omp} checkHostOmp={checkCore} />
 
 			{/* Card 3 — Storage & Auto-Cleanup */}
 			<SettingsGroup

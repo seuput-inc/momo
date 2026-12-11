@@ -35,6 +35,25 @@ export function isA2uiToolName(name: string): boolean {
 	return /^(?:(?:[^:]+:)?mcp__?momo__?|momo[/:])a2ui$/i.test(name);
 }
 
+/** Resolves a direct tool call or an MCP dispatcher call to the A2UI arguments it carries.
+ * An empty object keeps a recognized call in its chat row while its arguments are still arriving.
+ */
+export function a2uiToolArgs(name: string, args: Record<string, unknown> = {}): Record<string, unknown> | undefined {
+	if (isA2uiToolName(name)) return args;
+	if (name !== "call_mcp_tool" && name !== "default_api:call_mcp_tool") return undefined;
+	if (typeof args?.ToolName !== "string" || !isA2uiToolName(args.ToolName)) return undefined;
+	if (args.ServerName !== undefined && args.ServerName !== "momo") return undefined;
+	let payload = args.Arguments;
+	if (typeof payload === "string") {
+		try {
+			payload = JSON.parse(payload);
+		} catch {
+			return {};
+		}
+	}
+	return isRecord(payload) ? payload : {};
+}
+
 /** The spec's error object (A2UI v1.0 "Standard validation error format", plus the integrity codes). */
 export interface A2uiError {
 	code: "VALIDATION_FAILED" | "INTEGRITY_ERROR" | "UNALLOWED_PARENT" | "UNALLOWED_CHILD";

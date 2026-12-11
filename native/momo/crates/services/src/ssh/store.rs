@@ -2,36 +2,37 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use super::rules::{Target, refused};
-use super::{blocking, params};
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::fs::error::{Codes, NodeError};
 use crate::json::whole_surrogates;
-use crate::server::{Call, Fault, Reply};
+use crate::server::Fault;
 
 const FILE: &str = "ssh-forwards.json";
 
+/// What `ssh-forwards.json` holds (main's `ForwardStore`).
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Store {
-    grace_ms: u32,
-    forwards: Vec<Forward>,
+pub(super) struct Store {
+    pub grace_ms: u32,
+    pub forwards: Vec<Forward>,
 }
 
+/// A saved forward: whether the person wants it running, without its status.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Forward {
-    id: String,
-    server: String,
-    target: Target,
-    local_port: Number,
-    remote_port: Number,
-    active: bool,
+pub(super) struct Forward {
+    pub id: String,
+    pub server: String,
+    pub target: Target,
+    pub local_port: Number,
+    pub remote_port: Number,
+    pub active: bool,
 }
 
 fn normalize(mut doc: Value) -> Option<Store> {
@@ -57,6 +58,23 @@ fn parse(bytes: &[u8]) -> Option<Store> {
     normalize(serde_json::from_str(&whole_surrogates(&text)).ok()?)
 }
 
+/// The saved forwards in `user_data`: `None` when there are none (no file, or a corrupt one set aside); a read or a
+/// quarantine that failed is an error, never an empty store.
+pub(super) fn load_from(user_data: &Path) -> Result<Option<Store>, Fault> {
+    load(&user_data.join(FILE))
+}
+
+/// Replaces the saved forwards in `user_data` in one step, tab-indented as main wrote them.
+pub(super) fn write(user_data: &Path, store: &Store) -> Result<(), Fault> {
+    let mut bytes = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
+    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
+    store
+        .serialize(&mut serializer)
+        .map_err(|_| Fault::new("internal", "Could not encode saved SSH forwards"))?;
+    write_kept(&user_data.join(FILE), &bytes, None, 0o777).map(|_| ())
+}
+
 fn load(file: &Path) -> Result<Option<Store>, Fault> {
     if let Some(bytes) = waiting_content(file) {
         return parse(&bytes)
@@ -74,40 +92,6 @@ fn load(file: &Path) -> Result<Option<Store>, Fault> {
     fs::rename(file, file.with_added_extension("corrupt"))
         .map_err(|e| NodeError::new(&e, "rename", file.to_str()).fault(Codes::None))?;
     Ok(None)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Read {
-    user_data: PathBuf,
-}
-
-pub(super) async fn read(call: Call) -> Result<Reply, Fault> {
-    let Read { user_data } = params(&call)?;
-    blocking(move || Reply::json(&load(&user_data.join(FILE))?)).await
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Save {
-    user_data: PathBuf,
-    data: Value,
-}
-
-pub(super) async fn save(call: Call) -> Result<Reply, Fault> {
-    let Save { user_data, data } = params(&call)?;
-    blocking(move || {
-        let store = normalize(data).ok_or_else(|| refused("Invalid saved SSH forwards"))?;
-        let mut bytes = Vec::new();
-        let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
-        let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, formatter);
-        store
-            .serialize(&mut serializer)
-            .map_err(|_| Fault::new("internal", "Could not encode saved SSH forwards"))?;
-        write_kept(&user_data.join(FILE), &bytes, None, 0o777)?;
-        Reply::json(&())
-    })
-    .await
 }
 
 #[cfg(test)]
