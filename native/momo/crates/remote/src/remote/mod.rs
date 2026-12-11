@@ -7,8 +7,11 @@
 //!
 //! The `remote:*` window channels: `remote:list-dirs` and `remote:accounts` go to a known host from here
 //! (`devices::host_call`); `remote:set-device-name`, `remote:rename-host`, `remote:rename-peer` and
-//! `remote:dismiss-forgotten` are done here (`devices::naming`) and answer with the state main builds; the rest still
-//! ask main through `remote.ipcPort`, which holds the state they read.
+//! `remote:dismiss-forgotten` are done here (`devices::naming`) and answer with the state main builds;
+//! `remote:revoke-peer` and `remote:set-peer-limits` change the records here (`Devices::revoke`,
+//! `quota::set_peer_limits`) and ask main only for its part (`peerRevoked`, `peerLimitsSet`) and the state. The rest
+//! still ask main through `remote.ipcPort`: each needs a live object only main holds (its host's connections, its
+//! links to hosts and their tabs, Mobile web's blocks copy and Tailscale steps, the windows' close).
 //!
 //! Methods: `remote.identity`, `remote.connect` and `remote.handshake` (one handshake, cancellable: the
 //! cross-implementation tests'), `remote.probe`, `remote.probeHost`, `remote.answer` (main's answer to an ask),
@@ -343,16 +346,30 @@ pub fn ipc_set_device_name(ctx: IpcContext, args: Vec<Value>) -> Handled {
     ipc_naming(devices::naming::Op::SetName, ctx, args)
 }
 
+/// `remote:revoke-peer`: the core forgets the device and drops its links (`Devices::revoke`); main then ends what it
+/// ran here for it (`peerRevoked`) and answers the state.
 pub fn ipc_revoke_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("revokePeer", ctx, args)
+    Box::pin(async move {
+        let device = match first_arg(args) {
+            Value::String(device) => device,
+            _ => return Err(Fault::new("remote_unknown_device", "Unknown device")),
+        };
+        devices::naming::sole()?.revoke(&device)?;
+        Ok(Some(ask_ipc("peerRevoked", ctx, vec![Value::String(device)]).await?))
+    })
 }
 
 pub fn ipc_block_peer(ctx: IpcContext, args: Vec<Value>) -> Handled {
     ipc_value("blockPeer", ctx, args)
 }
 
+/// `remote:set-peer-limits`: the core checks and stores the limits (`quota::set_peer_limits`); main then looks at the
+/// device's bot homes again (`peerLimitsSet`) and answers the state.
 pub fn ipc_set_peer_limits(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    ipc_value("setPeerLimits", ctx, args)
+    Box::pin(async move {
+        let device = devices::naming::sole()?.set_peer_limits(&first_arg(args))?;
+        Ok(Some(ask_ipc("peerLimitsSet", ctx, vec![Value::String(device)]).await?))
+    })
 }
 
 pub fn ipc_rename_host(ctx: IpcContext, args: Vec<Value>) -> Handled {

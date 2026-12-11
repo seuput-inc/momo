@@ -554,3 +554,49 @@ fn escaped_reservation_ids_round_trip_across_mutations() {
 }
 
 mod contention;
+
+/// `remote:set-peer-limits` checks the window's payload as main's `PeerLimitsPayload` did.
+#[test]
+fn a_window_sets_or_clears_a_paired_computers_limits_and_a_bad_payload_or_device_changes_nothing() {
+    let dir = tempdir().unwrap();
+    seed(dir.path(), Which::Peers, json!({}));
+    let q = Quota::new(Which::Peers, dir.path());
+    let Records::Peers(store) = &q.records else {
+        unreachable!()
+    };
+    let set = |payload: Value| set_peer_limits(store, &payload).map_err(|f| f.message);
+    let limits = |q: &Quota| q.run("laptop", Action::View, DAY).unwrap()["limits"].clone();
+
+    assert_eq!(
+        set(json!({"deviceId": "laptop", "limits": {"requestsPerDay": 2, "tokensPerDay": 1_000.0}})),
+        Ok("laptop".into())
+    );
+    assert_eq!(limits(&q), json!({"requestsPerDay": 2, "tokensPerDay": 1_000}));
+    for bad in [
+        json!({"deviceId": "", "limits": {}}),
+        json!({"deviceId": 7, "limits": {}}),
+        json!({"deviceId": "laptop"}),
+        json!({"deviceId": "laptop", "limits": null}),
+        json!({"deviceId": "laptop", "limits": {"requestsPerDay": -1}}),
+        json!({"deviceId": "laptop", "limits": {"requestsPerDay": 1.5}}),
+        json!({"deviceId": "laptop", "limits": {"tokensPerDay": null}}),
+        json!({"deviceId": "laptop", "limits": {"tokensPerDay": "3"}}),
+        json!({"deviceId": "laptop", "limits": {"tokensPerDay": 9_007_199_254_740_992.0}}),
+        Value::Null,
+    ] {
+        assert_eq!(set(bad.clone()), Err("Invalid device limits".into()), "{bad}");
+    }
+    assert_eq!(
+        set(json!({"deviceId": "nobody", "limits": {"requestsPerDay": 1}})),
+        Err("Unknown device".into())
+    );
+    assert_eq!(limits(&q), json!({"requestsPerDay": 2, "tokensPerDay": 1_000}));
+
+    assert_eq!(
+        set(json!({"deviceId": "laptop", "limits": {}, "extra": true})),
+        Ok("laptop".into())
+    );
+    assert_eq!(limits(&q), json!({}));
+    let fault = set_peer_limits(store, &json!({"deviceId": "nobody", "limits": {}})).unwrap_err();
+    assert_eq!(fault.code, "remote_unknown_device");
+}
