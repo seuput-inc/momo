@@ -43,6 +43,13 @@ impl Action {
             Action::Update => "update",
         }
     }
+
+    fn unknown_cli(self) -> Fault {
+        Fault::new(
+            "invalid_params",
+            format!("cli-tools:{}: unknown CLI", self.name()),
+        )
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -59,17 +66,12 @@ fn rpc_action(call: Call, action: Action) -> Answer {
         .flatten()
         .unwrap_or_default();
     Box::pin(async move {
-        let channel = match action {
-            Action::Install => "cli-tools:install",
-            Action::Check => "cli-tools:check",
-            Action::Update => "cli-tools:update",
-        };
-        let one = match params.cli {
-            None | Some(Value::Null) => None,
-            Some(cli) => Some(cli_arg(&[cli], 0, channel)?),
-        };
-        let state = run_action(manager_for(None)?, action, one, channel)?;
-        Reply::json(&state.unwrap_or(Value::Null))
+        let one = params
+            .cli
+            .as_ref()
+            .map(|cli| managed_cli(cli).ok_or_else(|| action.unknown_cli()))
+            .transpose()?;
+        Reply::json(&run_action(manager_for(None)?, action, one)?)
     })
 }
 
@@ -80,7 +82,7 @@ fn peer(device: String, method: &'static str, params: Value) -> Handled {
 fn forward_run(action: Action, args: &[Value], device: String) -> Handled {
     let mut params = json!({"action": action.name()});
     if let Some(cli) = args.first().filter(|v| !v.is_null()) {
-        if cli_arg(args, 0, "host.cliTools.run").is_err() {
+        if managed_cli(cli).is_none() {
             return Box::pin(async {
                 Err(Fault::new("invalid_preference_key", "Unknown CLI").marked())
             });
@@ -141,22 +143,10 @@ fn rpc_state(_call: Call) -> Answer {
 }
 
 /// A page names one CLI by its id.
-pub(super) fn cli_arg(args: &[Value], at: usize, channel: &str) -> Result<ProviderCliKind, Fault> {
-    let raw = args.get(at).cloned().unwrap_or(Value::Null);
-    let kind: ProviderCliKind = serde_json::from_value(raw)
-        .map_err(|_| Fault::new("invalid_params", format!("{channel}: unknown CLI")))?;
-    if MANAGED.contains(&kind) {
-        Ok(kind)
-    } else {
-        Err(Fault::new(
-            "invalid_params",
-            format!("{channel}: unknown CLI"),
-        ))
-    }
-}
-
-fn manager_of(ctx: &IpcContext) -> Result<Arc<CliManager>, Fault> {
-    manager_for(ctx.user_data.as_deref())
+pub(super) fn managed_cli(value: &Value) -> Option<ProviderCliKind> {
+    ProviderCliKind::deserialize(value)
+        .ok()
+        .filter(|kind| MANAGED.contains(kind))
 }
 
 pub fn ipc_get_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -164,7 +154,7 @@ pub fn ipc_get_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
         return peer(device, "host.cliTools.get", json!({}));
     }
     Box::pin(async move {
-        let manager = manager_of(&ctx)?;
+        let manager = manager_for(ctx.user_data.as_deref())?;
         // A page that opens before anything was read sees the installed state in a moment (`cli-tools:state`).
         if manager
             .state()
@@ -180,90 +170,66 @@ pub fn ipc_get_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 /// Starts `work` on its own task (an install outlives the click's answer) and answers the state right away.
-fn start(
+fn start<F: Future<Output = ()> + Send + 'static>(
     manager: Arc<CliManager>,
-    work: impl FnOnce(Arc<CliManager>) -> crate::agent::adapter::BoxFuture<'static, ()> + Send + 'static,
-) -> Result<Option<Value>, Fault> {
+    work: impl FnOnce(Arc<CliManager>) -> F,
+) -> Result<Value, Fault> {
     let state = state_value(&manager)?;
     tokio::spawn(work(manager));
-    Ok(Some(state))
+    Ok(state)
 }
 
 fn run_action(
     manager: Arc<CliManager>,
     action: Action,
     one: Option<ProviderCliKind>,
-    channel: &str,
-) -> Result<Option<Value>, Fault> {
+) -> Result<Value, Fault> {
     match (action, one) {
-        (Action::Install, Some(kind)) => start(manager, move |m| {
-            Box::pin(async move {
-                let _ = m.install(kind).await;
-            })
+        (Action::Install, Some(kind)) => start(manager, move |m| async move {
+            let _ = m.install(kind).await;
         }),
-        (Action::Update, Some(kind)) => start(manager, move |m| {
-            Box::pin(async move {
-                let _ = m.update_now(kind).await;
-            })
+        (Action::Update, Some(kind)) => start(manager, move |m| async move {
+            let _ = m.update_now(kind).await;
         }),
-        (Action::Check, one) => start(manager, move |m| {
-            Box::pin(async move {
-                match one {
-                    Some(kind) => {
-                        let _ = m.check(kind, true, false).await;
-                    }
-                    None => m.check_all(true, false).await,
+        (Action::Check, one) => start(manager, move |m| async move {
+            match one {
+                Some(kind) => {
+                    let _ = m.check(kind, true, false).await;
                 }
-            })
+                None => m.check_all(true, false).await,
+            }
         }),
-        (_, None) => Err(Fault::new(
-            "invalid_params",
-            format!("{channel}: unknown CLI"),
-        )),
+        (_, None) => Err(action.unknown_cli()),
     }
+}
+
+fn ipc_action(ctx: IpcContext, args: Vec<Value>, action: Action) -> Handled {
+    if let Some(device) = machine::device(args.get(1)) {
+        return forward_run(action, &args, device.to_owned());
+    }
+    Box::pin(async move {
+        let cli = args.first().filter(|v| !v.is_null());
+        let one = match (action, cli) {
+            (Action::Check, None) => None,
+            _ => Some(
+                cli.and_then(managed_cli)
+                    .ok_or_else(|| action.unknown_cli())?,
+            ),
+        };
+        run_action(manager_for(ctx.user_data.as_deref())?, action, one).map(Some)
+    })
 }
 
 pub fn ipc_install(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if let Some(device) = machine::device(args.get(1)).map(str::to_owned) {
-        return forward_run(Action::Install, &args, device);
-    }
-    Box::pin(async move {
-        let kind = cli_arg(&args, 0, "cli-tools:install")?;
-        run_action(
-            manager_of(&ctx)?,
-            Action::Install,
-            Some(kind),
-            "cli-tools:install",
-        )
-    })
+    ipc_action(ctx, args, Action::Install)
 }
 
 pub fn ipc_check(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if let Some(device) = machine::device(args.get(1)).map(str::to_owned) {
-        return forward_run(Action::Check, &args, device);
-    }
-    Box::pin(async move {
-        let one = match args.first() {
-            None | Some(Value::Null) => None,
-            Some(_) => Some(cli_arg(&args, 0, "cli-tools:check")?),
-        };
-        run_action(manager_of(&ctx)?, Action::Check, one, "cli-tools:check")
-    })
+    ipc_action(ctx, args, Action::Check)
 }
 
 pub fn ipc_update(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if let Some(device) = machine::device(args.get(1)).map(str::to_owned) {
-        return forward_run(Action::Update, &args, device);
-    }
-    Box::pin(async move {
-        let kind = cli_arg(&args, 0, "cli-tools:update")?;
-        run_action(
-            manager_of(&ctx)?,
-            Action::Update,
-            Some(kind),
-            "cli-tools:update",
-        )
-    })
+    ipc_action(ctx, args, Action::Update)
 }
 
 #[cfg(test)]
@@ -272,21 +238,7 @@ mod port_tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ipc::Caller;
-
-    fn ctx() -> IpcContext {
-        IpcContext {
-            caller: Caller {
-                key: "w1".into(),
-                window: Some(1),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        }
-    }
+    use crate::test_ipc_context;
 
     #[tokio::test]
     async fn paired_cli_channels_use_the_host_link() {
@@ -300,15 +252,21 @@ mod port_tests {
             (ipc_update, vec![json!("claude_code"), json!("unknown")]),
         ] {
             assert_eq!(
-                handler(ctx(), args).await.unwrap_err().code,
+                handler(test_ipc_context(Some(1), None), args)
+                    .await
+                    .unwrap_err()
+                    .code,
                 "remote_unknown_device"
             );
         }
         assert_eq!(
-            ipc_install(ctx(), vec![json!("generic_pty"), json!("unknown")])
-                .await
-                .unwrap_err()
-                .code,
+            ipc_install(
+                test_ipc_context(Some(1), None),
+                vec![json!("generic_pty"), json!("unknown")]
+            )
+            .await
+            .unwrap_err()
+            .code,
             "invalid_preference_key"
         );
     }

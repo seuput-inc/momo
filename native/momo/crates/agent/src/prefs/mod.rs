@@ -327,14 +327,13 @@ fn canonicalize_existing_ancestor(lexical: &Path) -> PathBuf {
 /// Canonical `FILES` key so equivalent spellings (`.`/`..`, symlinks, Windows `\\?\` or case differences) share one
 /// `Prefs` instance and lock.
 ///
-/// Collapses `.` and `..` lexically first (matching Node's `path.resolve` on `symlink/..`) and
+/// Given the lexically cleaned path (matching Node's `path.resolve` on `symlink/..`),
 /// canonicalizes only the parent directory (never opening the leaf file itself, which would race
 /// with `prefs-writer`'s atomic rename on Windows).
-fn file_key(file: &Path) -> PathBuf {
-    let lexical = clean_path(file);
+fn file_key(lexical: &Path) -> PathBuf {
     let normalized = match (lexical.parent(), lexical.file_name()) {
         (Some(parent), Some(name)) => canonicalize_existing_ancestor(parent).join(name),
-        _ => canonicalize_existing_ancestor(&lexical),
+        _ => canonicalize_existing_ancestor(lexical),
     };
     #[cfg(windows)]
     {
@@ -425,7 +424,7 @@ pub fn flush(limit: Duration) {
 /// `conf.get(key)` on `store`: the value, `None` when nothing is there.
 fn read_key(store: &Map<String, Value>, key: &str) -> Result<Option<Value>, Fault> {
     Ok(parts_of(key)?.and_then(|parts| {
-        if parts.first() == Some(&Part::Key(path::INTERNAL_KEY.into())) {
+        if path::is_reserved(&parts) {
             return None;
         }
         path::get(store, &parts).cloned()
@@ -434,10 +433,7 @@ fn read_key(store: &Map<String, Value>, key: &str) -> Result<Option<Value>, Faul
 
 /// `conf.set(key, value)` on `store`.
 fn write_key(store: &mut Map<String, Value>, key: &str, value: Value) -> Result<(), Fault> {
-    if path::is_reserved(key) {
-        return Err(path::reserved_fault());
-    }
-    match parts_of(key)? {
+    match path::writable_parts(key)? {
         Some(parts) => path::set(store, key, &parts, value),
         None => Ok(()),
     }
@@ -445,10 +441,7 @@ fn write_key(store: &mut Map<String, Value>, key: &str, value: Value) -> Result<
 
 /// `conf.delete(key)` on `store`.
 fn remove_key(store: &mut Map<String, Value>, key: &str) -> Result<(), Fault> {
-    if path::is_reserved(key) {
-        return Err(path::reserved_fault());
-    }
-    if let Some(parts) = parts_of(key)? {
+    if let Some(parts) = path::writable_parts(key)? {
         path::delete(store, &parts);
     }
     Ok(())
