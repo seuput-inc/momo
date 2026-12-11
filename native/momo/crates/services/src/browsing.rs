@@ -23,10 +23,6 @@ use crate::ipc::port::IpcPort;
 use crate::ipc::{Caller, Handled, IpcContext};
 use crate::server::{Call, Fault, Registry, Reply};
 
-static PREVIEW_PORT: IpcPort = IpcPort::new(
-    "preview_unavailable",
-    "Preview helper service is not connected",
-);
 static PREVIEW_HOST_PORT: IpcPort = IpcPort::new(
     "preview_host_unavailable",
     "Preview host service is not connected",
@@ -70,11 +66,10 @@ pub fn register(registry: &mut Registry) {
                 .and_then(|p| Reply::json(&relay::web_destination(&p.url))),
         )
     });
-    registry.add("preview.ipcPort", |call| PREVIEW_PORT.open_call(call));
     registry.add("preview.hostIpcPort", |call| {
         PREVIEW_HOST_PORT.open_call(call)
     });
-    // Main records a page's committed address (`preview/host.ts`); the page's own list, remove and clear are
+    // The shell records each stopped web document's committed address and title; list, remove and clear are
     // `preview:history` below.
     registry.add("previewHistory.add", |call| Box::pin(add(call)));
 }
@@ -112,7 +107,7 @@ fn host_port_args(args: &[Value]) -> Result<Vec<Value>, Fault> {
 /// forward.
 pub fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
     match host_port_args(&args) {
-        Ok(args) => PREVIEW_PORT.ask_value("hostPort", ctx, args),
+        Ok(args) => PREVIEW_HOST_PORT.ask_value("hostPort", ctx, args),
         Err(fault) => Box::pin(async move { Err(fault) }),
     }
 }
@@ -149,6 +144,7 @@ pub fn ipc_command(ctx: IpcContext, mut args: Vec<Value>) -> Handled {
         return Box::pin(async move { Err(fault) });
     }
     Box::pin(async move {
+        let _opening = PROFILE_TABS.read().await;
         args[0]["profile"] = profile_ref(&ctx, &profile).await?;
         PREVIEW_HOST_PORT.ask_value("command", ctx, args).await
     })
@@ -339,10 +335,14 @@ pub fn profiles_checked(ctx: &IpcContext, args: &[Value]) -> Result<Value, Fault
         .ok_or_else(|| Fault::new("invalid_params", "Invalid Preview profiles request"))
 }
 
-/// A checked `preview:profiles` `delete`, main's (`preview/host.ts` `profiles`): its tabs close in every window's
-/// Preview, which main still owns, before the shell removes the profile. Main answers with the shell's profiles.
-pub fn profiles_delete_on_main(ctx: IpcContext, request: Value) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("profiles", ctx, vec![request])
+/// A deletion closes the profile's logical tabs and removes the shell registry entry in one write section.
+/// A concurrent tab open must either finish first or look the profile up after deletion.
+pub static PROFILE_TABS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// Close the logical tabs still owned by main, including those unloaded by Memory Saver.
+/// The core waits for this acknowledgement before it asks the shell to remove the profile.
+pub fn close_profile_tabs(ctx: IpcContext, id: Value) -> Handled {
+    PREVIEW_HOST_PORT.ask_void("closeProfileTabs", ctx, vec![id])
 }
 
 /// Direct core IPC `preview:save-pdf`.
@@ -839,7 +839,7 @@ mod tests {
         use crate::server::Events;
 
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PREVIEW_PORT.replace(None);
+        PREVIEW_HOST_PORT.replace(None);
 
         let ctx = IpcContext {
             caller: Caller {
@@ -859,7 +859,7 @@ mod tests {
                 .err()
                 .unwrap()
                 .code,
-            "preview_unavailable"
+            "preview_host_unavailable"
         );
         // Malformed arguments are refused here, before main is asked (no frame is sent for them below).
         for args in [
@@ -898,7 +898,7 @@ mod tests {
 
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 93_005, Value::Null).unwrap();
-        PREVIEW_PORT.replace(Some(Arc::clone(&port)));
+        PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
 
         // A whole number sent as a float (a JS number) reaches main as the integer port; extra arguments are dropped.
         let host_port = tokio::spawn(ipc_host_port(
@@ -912,14 +912,14 @@ mod tests {
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"url":"http://127.0.0.1:41234"}"#),
+            Ok(r#""http://localhost:41234/""#),
         );
         assert_eq!(
             host_port.await.unwrap().unwrap(),
-            Some(json!({"url": "http://127.0.0.1:41234"}))
+            Some(json!("http://localhost:41234/"))
         );
 
-        PREVIEW_PORT.replace(None);
+        PREVIEW_HOST_PORT.replace(None);
     }
 
     #[tokio::test]
@@ -1283,20 +1283,17 @@ mod tests {
         );
         assert!(frames.try_recv().is_err(), "nothing reached main");
 
-        // A `delete` reaches main, which closes the profile's Preview tabs.
-        let deleted = tokio::spawn(profiles_delete_on_main(
+        // Main's only part in a profile deletion is dropping its tabs, including unloaded ones.
+        let closed = tokio::spawn(close_profile_tabs(
             caller(Some(5), None, None, None),
-            json!({"action": "delete", "id": WORK}),
+            json!(WORK),
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "profiles");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"action": "delete", "id": WORK}])
-        );
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(deleted.await.unwrap().unwrap(), Some(json!([])));
+        assert_eq!(parsed["data"]["method"], "closeProfileTabs");
+        assert_eq!(parsed["data"]["args"]["args"], json!([WORK]));
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(closed.await.unwrap().unwrap(), None);
 
         // A paired page's tab without a profile, and the own window's profile tab, reach main: the profile as its
         // `PreviewProfileRef`.

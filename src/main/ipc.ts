@@ -191,7 +191,7 @@ import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { ompAvailability, refuseWithoutOmp } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
-import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
+import { registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
 import {
@@ -233,7 +233,7 @@ import {
 } from "./session-targets";
 import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
 import type { MacPermissions } from "./shell-host/shell-calls";
-import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
+import { readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
@@ -623,6 +623,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const visualPages = registerPreviewHost(
 		handlers =>
 			bindCorePort("preview.hostIpcPort", {
+				// The paired-device service owns the live tunnel and its lifetime on the link.
+				hostPort: async (call: CoreIpcPortCall) => {
+					const caller = callerFromPort(call);
+					const [tabId, port] = call.args as [string, number];
+					const target = caller.win ? deps.sidecarPool.tabTarget(caller.win, tabId) : null;
+					if (!target?.device) throw new Error("Only a tab on a paired computer needs its server brought here");
+					return deps.remoteDevices.hostPort(target.device, target.tabId, port);
+				},
 				command: (call: CoreIpcPortCall) =>
 					handlers.command(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.command>[1]),
 				savePdf: (call: CoreIpcPortCall) => handlers.savePdf(callerFromPort(call)),
@@ -632,10 +640,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
 				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
-				// The core refused every caller but this computer's own window, checked the request and answered a `list`
-				// itself from the shell's list (`ipc_profiles`): main sees only the changes.
-				profiles: (call: CoreIpcPortCall) =>
-					handlers.profiles(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.profiles>[1]),
+				closeProfileTabs: (call: CoreIpcPortCall) => {
+					const id = call.args?.[0];
+					if (typeof id !== "string") throw new Error("Invalid Preview profile id");
+					handlers.closeProfileTabs(id);
+				},
 			}),
 		(senderId, tabId) => {
 			const win = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId);
@@ -657,23 +666,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const target = deps.sidecarPool.tabTarget(win, tabId);
 			return target?.device ? deps.remoteDevices.previewRelay(target.device, target.tabId) : null;
 		},
-		coreBrowsingHistory(app.getPath("userData")),
-		previewProfileHost(),
 	);
-	// `preview:host-port` routes directly from tauri-shell to momo-core (`browsing.rs`), which checks its arguments
-	// (`[tabId, port]` with a port in 1–65535) before asking here. `preview:open-file` is the core's alone
-	// (`ipc/preview.rs`: the pool's cwd, `visual.tool`'s open and its `preview:visual` page push).
-	bindCorePort("preview.ipcPort", {
-		// A paired host tab's dev server in this window's Preview (Orca's paired server forwards, H105): a stand-in here
-		// whose connections the host dials only to a port the tab's own processes listen on (remote/port-tunnels.ts).
-		hostPort: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const [tabId, port] = call.args as [string, number];
-			const target = caller.win ? deps.sidecarPool.tabTarget(caller.win, tabId) : null;
-			if (!target?.device) throw new Error("Only a tab on a paired computer needs its server brought here");
-			return deps.remoteDevices.hostPort(target.device, target.tabId, port);
-		},
-	});
 	/** The paired host a window's running benchmark is on, so closing the window stops it there. */
 	const remoteBenchmarks = new Map<number, string>();
 	/** The same for a window's model setup research. */

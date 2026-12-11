@@ -6,8 +6,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_TAB_LIMIT, VISUAL_SCHEME } from "../../shared/preview";
-import type { PreviewProfile } from "../../shared/preview-profiles";
-import type { PreviewProfileHost } from "../shell-host/shell-calls";
 import {
 	type PreviewHostHandlers,
 	type PreviewHostRequest,
@@ -624,35 +622,6 @@ describe("preview host", () => {
 		} finally {
 			vi.useRealTimers();
 		}
-	});
-
-	it("hands each stopped web navigation to the core for history filtering", async () => {
-		const add = vi.fn(async () => true);
-		const visuals = { forTab: async () => [] };
-		registerPreviewHost(
-			handlers => {
-				electron.preview = handlers;
-			},
-			() => false,
-			visuals,
-			undefined,
-			undefined,
-			{ add },
-		);
-		const { ask, pages } = openWindow();
-		await ask({ action: "load", url: "http://localhost:5173/" });
-		const [page] = pages();
-		if (!page) throw new Error("no page");
-		page.emit("did-navigate", {}, "http://localhost:5173/");
-		page.emit("did-stop-loading");
-		// A stop with no commit (a reload of the same document's resources) records nothing more.
-		page.emit("did-stop-loading");
-		page.emit("did-navigate", {}, "chrome-error://chromewebdata/");
-		page.emit("did-stop-loading");
-		expect(add.mock.calls).toEqual([
-			["http://localhost:5173/", ""],
-			["chrome-error://chromewebdata/", ""],
-		]);
 	});
 
 	describe("Preview check", () => {
@@ -1369,59 +1338,8 @@ describe("persistent Preview profiles", () => {
 	/** A profile's tab as the core hands it on (`browsing.rs` `ipc_command` looked the profile up in the shell's list). */
 	const IN_WORK = { id: WORK, name: "Work" };
 	const IN_HOME = { id: HOME, name: "Home" };
-	const profile = (id: string, name: string): PreviewProfile => ({
-		id,
-		name,
-		created: 1,
-		deleting: false,
-		extensions: [],
-	});
-
-	/**
-	 * The shell's side, recording what main asked of it: only a `delete` and its list. The core asks the shell for every
-	 * other change itself (`crates/core/src/ipc/preview.rs`, `tauri-shell/src/preview/profiles.rs` `core_ask`).
-	 */
-	function shell() {
-		const calls: string[] = [];
-		let profiles = [profile(WORK, "Work"), profile(HOME, "Home")];
-		const host: PreviewProfileHost = {
-			list: async () => ({ profiles }),
-			delete: async id => {
-				calls.push(`delete ${id} after ${electron.closed.length} closes`);
-				profiles = profiles.filter(kept => kept.id !== id);
-				return { deleted: id };
-			},
-		};
-		return { host, calls };
-	}
-
-	function registerWith(host: PreviewProfileHost) {
-		const visuals = {
-			forTab: async (): Promise<VisualShown[]> => [
-				{ view: { id: WEB_VISUAL, version: 1, label: WEB_VISUAL, versions: [] }, url: WEB_URL, session: "web" },
-			],
-		};
-		registerPreviewHost(
-			handlers => {
-				electron.preview = handlers;
-			},
-			() => false,
-			visuals,
-			undefined,
-			undefined,
-			undefined,
-			host,
-		);
-		const preview = electron.preview;
-		if (!preview) throw new Error("preview host not registered");
-		return preview;
-	}
-
-	/** A window's own renderer, as `callerFromCorePort` makes it. */
-	const desktop = (win: FakeWindow) => ({ win, browserWindow: win, sender: win.webContents }) as never;
-
 	it("keeps the ephemeral default and opens each profile's tab in that profile's own session", async () => {
-		registerWith(shell().host);
+		register();
 		const { ask, pages, win } = openWindow();
 		const first = await ask({ action: "clearProblems" });
 		expect(first.profile).toBeNull();
@@ -1446,7 +1364,7 @@ describe("persistent Preview profiles", () => {
 	});
 
 	it("holds a profile tab to the tab limit", async () => {
-		registerWith(shell().host);
+		register();
 		const { ask, pages } = openWindow();
 		await ask({ action: "clearProblems" });
 		for (let opened = 1; opened < PREVIEW_TAB_LIMIT - 1; opened++) await ask({ action: "newTab" });
@@ -1459,8 +1377,9 @@ describe("persistent Preview profiles", () => {
 	});
 
 	it("never opens a paired viewer's tab in a profile", async () => {
-		const { host, calls } = shell();
-		const preview = registerWith(host);
+		register();
+		const preview = electron.preview;
+		if (!preview) throw new Error("preview host not registered");
 		const win = new FakeWindow();
 		// The core refuses every caller but this computer's own window for `preview:profiles` and a profile's `newTab`
 		// (`browsing.rs` `profile_refusal`); a viewer's page, offscreen and without a window, cannot hold a profile anyway.
@@ -1473,12 +1392,12 @@ describe("persistent Preview profiles", () => {
 				profile: IN_WORK,
 			}),
 		).rejects.toThrow();
-		expect(calls).toEqual([]);
 	});
 
 	it("deleting a profile closes its tabs in every window, DevTools first, before the shell removes it", async () => {
-		const { host, calls } = shell();
-		const preview = registerWith(host);
+		register();
+		const preview = electron.preview;
+		if (!preview) throw new Error("preview host not registered");
 		const one = openWindow();
 		const two = openWindow();
 		await one.ask({ action: "layout", bounds: { x: 0, y: 0, width: 800, height: 600 }, visible: true });
@@ -1491,20 +1410,22 @@ describe("persistent Preview profiles", () => {
 		if (!dock || !work) throw new Error("a docked profile page expected");
 		// The profile's DevTools live in its own session, as its page does.
 		expect(dock.webContents.session).toBe(sessionOf(`preview-profile-${WORK}`));
-		const list = (await preview.profiles(desktop(one.win), { action: "delete", id: WORK })) as PreviewProfile[];
-		expect(list.map(kept => kept.id)).toEqual([HOME]);
+		preview.closeProfileTabs(WORK);
 		// DevTools before their page; all three closed before the shell was asked.
 		expect(electron.closed.indexOf(dock.webContents.id)).toBeLessThan(electron.closed.indexOf(work.id));
-		expect(calls).toEqual([`delete ${WORK} after 3 closes`]);
+		expect(electron.closed).toHaveLength(3);
 		// The ephemeral tabs and the other profile's stay.
 		const after = await one.ask({ action: "clearProblems" });
 		expect(after.tabs.map(tab => tab.profile)).toEqual([undefined]);
 		const other = await two.ask({ action: "clearProblems" });
 		expect(other.tabs.map(tab => tab.profile)).toEqual([undefined, "Home"]);
+		// If the shell can't delete the profile, opening it again uses the same session and download handler.
+		await one.ask({ action: "newTab", profile: IN_WORK });
+		expect(sessionOf(`preview-profile-${WORK}`).listenerCount("will-download")).toBe(1);
 	});
 
 	it("closing a window with a profile page's DevTools docked closes the DevTools before the page", async () => {
-		registerWith(shell().host);
+		register();
 		const { ask, docks, pages, win } = openWindow();
 		await ask({ action: "layout", bounds: { x: 0, y: 0, width: 800, height: 600 }, visible: true });
 		await ask({ action: "newTab", profile: IN_WORK });
@@ -1519,18 +1440,8 @@ describe("persistent Preview profiles", () => {
 		expect(sessionOf(`preview-${win.id}`).clears).toBe(1);
 	});
 
-	it("answers only a delete: every other change is the core's ask of the shell", async () => {
-		const { host, calls } = shell();
-		const preview = registerWith(host);
-		const win = new FakeWindow();
-		await expect(preview.profiles(desktop(win), { action: "pickExtension", profile: WORK } as never)).rejects.toThrow(
-			"Invalid Preview profiles request",
-		);
-		expect(calls).toEqual([]);
-	});
-
 	it("never shows a visual in a profile's page", async () => {
-		registerWith(shell().host);
+		register();
 		const { ask, pages, win } = openWindow();
 		const state = await ask({ action: "newTab", profile: IN_WORK });
 		await ask({ action: "closeTab", id: state.tabs[0]?.id });
