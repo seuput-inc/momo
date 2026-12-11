@@ -158,4 +158,20 @@ describe("files a reply names", () => {
 		].join("\n");
 		expect(referencedFiles(reply)).toEqual([{ path: "/other/dist/app.zip", kind: "file" }]);
 	});
+	it("drops a picture the reply already embeds, however a link or quote names it again", () => {
+		const reply = [
+			"![after](/tmp/shots/mail-attachments-top-after.png)",
+			"Saved [mail-attachments-top-after.png](file:///tmp/shots/mail-attachments-top-after.png).",
+			"![spaced](<./out/my shot.png>) is [this one](out/my%20shot.png), also `out/my shot.png`.",
+			'<img src="file:///C:/shots/win.png"> is [win.png](C:\\shots\\win.png).',
+			"[only linked](/tmp/shots/linked-only.png) [report](/tmp/shots/report.pdf) [bundle](/tmp/shots/app.zip)",
+			"[doc](file:///tmp/shots/notes.docx) ![pdf embed](/tmp/shots/report.pdf)",
+		].join("\n");
+		expect(referencedFiles(reply)).toEqual([
+			{ path: "/tmp/shots/linked-only.png", kind: "image" },
+			{ path: "/tmp/shots/report.pdf", kind: "pdf" },
+			{ path: "/tmp/shots/app.zip", kind: "file" },
+			{ path: "/tmp/shots/notes.docx", kind: "document" },
+		]);
+	});
 });
