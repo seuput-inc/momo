@@ -172,6 +172,14 @@ function checkCalls(value: unknown, path: string[], report: (path: string[], mes
 	if (!isRec(value)) return;
 	const name = value["@call"];
 	const args = typeof name === "string" ? FUNCTION_ARGS.get(name) : undefined;
+	if ("@call" in value && typeof name !== "string")
+		report([...path, "@call"], "@call must be a function name string.");
+	else if (typeof name === "string" && !args) {
+		report(
+			[...path, "@call"],
+			`Unknown function "${name}". Momo runs: ${[...FUNCTION_ARGS.keys()].filter(key => key !== "@index").join(", ")}, @index.`,
+		);
+	}
 	if (args) {
 		for (const key of Object.keys(value)) {
 			if (key === "@call" || key === "args") continue;
@@ -349,7 +357,8 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 		if (body.catalogId !== undefined && body.catalogId !== A2UI_CATALOG_ID) {
 			local(["catalogId"], `Only ${A2UI_CATALOG_ID} is available here (or leave catalogId out).`);
 		}
-		if ("metadata" in body) checkMetadata(body.metadata, [kind, "metadata"], local);
+		// `local` already starts the path at the kind.
+		if ("metadata" in body) checkMetadata(body.metadata, ["metadata"], local);
 		delete stripped.metadata;
 	}
 	const components = body.components;

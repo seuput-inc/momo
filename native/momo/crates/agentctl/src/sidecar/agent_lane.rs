@@ -1493,7 +1493,7 @@ impl AgentTranscriptBridge {
     /// Newest active A2UI tool call id in this turn (used to bind an MCP `momo_a2ui` call's marker
     /// form to the backend's transcript `toolCallId`).
     pub(super) fn active_a2ui_call_id(&self) -> Option<String> {
-        use crate::agentctl::service::a2ui::is_a2ui_tool_name;
+        use crate::agentctl::service::a2ui::is_a2ui_tool_call;
         for msg in self.turn_messages.iter().rev() {
             let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
                 continue;
@@ -1508,7 +1508,7 @@ impl AgentTranscriptBridge {
                 let Some(name) = block.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                if is_a2ui_tool_name(name)
+                if is_a2ui_tool_call(name, block.get("arguments"))
                     && (self.running_tools.contains_key(id) || self.declared_tools.contains_key(id))
                 {
                     return Some(id.to_owned());
@@ -1519,19 +1519,19 @@ impl AgentTranscriptBridge {
             .tool_calls
             .iter()
             .rev()
-            .find(|c| is_a2ui_tool_name(&c.name))
+            .find(|c| is_a2ui_tool_call(&c.name, Some(&c.finalized_arguments())))
         {
             return Some(call.call_id.clone());
         }
         self.running_tools
-            .keys()
-            .chain(self.declared_tools.keys())
-            .find(|id| {
+            .iter()
+            .chain(self.declared_tools.iter())
+            .find(|(id, args)| {
                 self.tool_names
                     .get(id.as_str())
-                    .is_some_and(|name| is_a2ui_tool_name(name))
+                    .is_some_and(|name| is_a2ui_tool_call(name, Some(args)))
             })
-            .cloned()
+            .map(|(id, _)| id.clone())
     }
 }
 
@@ -3011,9 +3011,9 @@ impl AgentBackend {
         )
     }
 
-    /// An approval card of this tab waits for the person.
+    /// An approval card or an interactive A2UI marker form of this tab waits for the person.
     pub(super) fn waits_on_person(&self) -> bool {
-        !self.approvals.is_empty()
+        !self.approvals.is_empty() || !self.a2ui_forms.is_empty()
     }
 
     pub(super) fn active_turn_in_flight(&self) -> bool {
@@ -12959,6 +12959,7 @@ the task"
         );
         let (inbox_tx, mut inbox_rx) = mpsc::unbounded_channel();
         let mut reply_slot = None;
+        assert!(!lane.waits_on_person());
         let outcome = lane
             .dispatch_request(
                 &json!({
@@ -12978,6 +12979,8 @@ the task"
             )
             .unwrap();
         assert!(matches!(outcome, DispatchOutcome::Deferred));
+        // #391 (P0-1): an open card waits on the person, so the stall watchdog never ends its turn.
+        assert!(lane.waits_on_person());
         let outbox = lane.take_outbox();
         assert_eq!(outbox.len(), 1);
         assert_eq!(outbox[0]["type"], "extension_ui_request");
@@ -13009,6 +13012,7 @@ the task"
             )
             .unwrap();
         assert!(matches!(answered, DispatchOutcome::Immediate(_)));
+        assert!(!lane.waits_on_person());
         match inbox_rx.try_recv().unwrap() {
             crate::sidecar::lane::Msg::AgentCommandDone { seq, result, .. } => {
                 assert_eq!(seq, 10);
@@ -13060,7 +13064,9 @@ the task"
                 .contains(r#"data-momo-a2ui="surface:fallback_surface""#)
         );
 
+        assert!(lane.waits_on_person());
         let cancels = lane.withdraw_a2ui_forms();
+        assert!(!lane.waits_on_person());
         assert_eq!(cancels.len(), 1);
         assert_eq!(cancels[0]["method"], "cancel");
         assert_eq!(cancels[0]["targetId"], card_id2);
@@ -13071,6 +13077,64 @@ the task"
             }
             _ => panic!("unexpected inbox msg"),
         }
+    }
+
+    /// #391 (P0-3): Antigravity CLI calls `momo_a2ui` through its MCP dispatcher (`call_mcp_tool`); the card's marker
+    /// binds to that call as it does to a direct one, and a dispatcher call to another tool is never taken for it.
+    #[test]
+    fn a2ui_form_binds_to_an_antigravity_mcp_dispatcher_call() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut lane = AgentBackend::new(backend, None, None, None);
+        let started = |call_id: &str, tool: &str| AgentEvent::ToolCallStarted {
+            call_id: call_id.to_owned(),
+            name: "default_api:call_mcp_tool".to_owned(),
+            arguments: Some(Box::new(json!({
+                "ServerName": "momo",
+                "ToolName": tool,
+                "Arguments": "{\"messages\":[]}",
+            }))),
+        };
+        let _ =
+            lane.transcript
+                .translate(backend, &started("ag_a2ui", "momo_a2ui"), 1, "s-ag", 1_000);
+        let _ = lane.transcript.translate(
+            backend,
+            &started("ag_notify", "momo_notify"),
+            1,
+            "s-ag",
+            1_001,
+        );
+        assert_eq!(
+            lane.transcript.active_a2ui_call_id().as_deref(),
+            Some("ag_a2ui")
+        );
+        let (inbox_tx, _inbox_rx) = mpsc::unbounded_channel();
+        let outcome = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-ag",
+                    "type": "agent_control_a2ui_form",
+                    "surfaceIds": ["ag_surface"],
+                }),
+                "tab-ag",
+                "/tmp",
+                10,
+                1,
+                1_002,
+                inbox_tx,
+                &mut None,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+        let outbox = lane.take_outbox();
+        assert!(
+            outbox[0]["html"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-momo-a2ui="ag_a2ui""#),
+            "{outbox:?}"
+        );
     }
 
     #[test]

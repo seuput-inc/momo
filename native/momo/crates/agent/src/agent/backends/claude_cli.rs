@@ -56,6 +56,10 @@ const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
 const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default idle bound while a Claude Code tool call (e.g. Bash build/tests) is actively running.
 const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+/// Claude Code's own bound on one MCP tool call (milliseconds). Its default ends an interactive `momo_a2ui` card's call
+/// while the person is still reading it; Momo sets an hour unless the person set their own.
+const MCP_TOOL_TIMEOUT_ENV: &str = "MCP_TOOL_TIMEOUT";
+const DEFAULT_MCP_TOOL_TIMEOUT_MS: u64 = 3_600_000;
 /// Bounded wait for `claude` to exit after stdout reaches EOF so a hung teardown cannot freeze a turn.
 const DEFAULT_POST_EOF_EXIT_GRACE: Duration = Duration::from_secs(10);
 /// Idle bound while Claude Code's reply is done and its turn waits on a background task (`run_in_background`) or a
@@ -217,6 +221,24 @@ pub fn claude_user_mcp_servers(
         servers.insert(server.name.clone(), entry);
     }
     servers
+}
+
+/// Gives Claude Code [`DEFAULT_MCP_TOOL_TIMEOUT_MS`] for one MCP tool call unless the session's env or Momo's own
+/// (`inherited`, which the child inherits) already names one.
+fn with_mcp_tool_timeout(
+    env: &mut std::collections::BTreeMap<String, String>,
+    inherited: Option<&std::ffi::OsStr>,
+) {
+    let set = |value: Option<&str>| value.is_some_and(|v| !v.trim().is_empty());
+    if set(env.get(MCP_TOOL_TIMEOUT_ENV).map(String::as_str))
+        || inherited.is_some_and(|v| set(v.to_str()))
+    {
+        return;
+    }
+    env.insert(
+        MCP_TOOL_TIMEOUT_ENV.to_owned(),
+        DEFAULT_MCP_TOOL_TIMEOUT_MS.to_string(),
+    );
 }
 
 /// Builds the exact `claude` CLI invocation spec for a print/stream-json turn or persistent stream; `instructions`
@@ -409,6 +431,12 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 // Claude Code still reports a background task running: the task lives (Claude Code says when it ends)
                 // and its end is what the turn waits for. Ending the process would kill it.
                 if parser.has_background_tasks() {
+                    runtime.liveness.touch();
+                    continue;
+                }
+                // An interactive `momo_a2ui` card waits on the person: their reading time is no stalled stream, and
+                // ending the process would drop the card they are filling in. Claude Code's `MCP_TOOL_TIMEOUT` bounds it.
+                if parser.waits_on_person() {
                     runtime.liveness.touch();
                     continue;
                 }
@@ -891,7 +919,11 @@ impl AgentAdapter for ClaudeCliAdapter {
                     instructions.as_ref().map(InstructionsFile::path),
                     user_mcp.as_ref().map(McpConfigFile::path),
                 );
-                let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+                let mut effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+                with_mcp_tool_timeout(
+                    &mut effective_env,
+                    std::env::var_os(MCP_TOOL_TIMEOUT_ENV).as_deref(),
+                );
                 // Serialize OAuth token refresh per account BEFORE spawning `claude` so parallel
                 // workers and the usage poller never race on the single-use rotating `refresh_token`.
                 if !effective_env.contains_key("ANTHROPIC_API_KEY")
@@ -2920,6 +2952,55 @@ mod tests {
         assert!(turn.text.contains("check passed"), "{}", turn.text);
         assert!(turn.working, "the lane's watchdog reads the wait as work");
         assert!(!turn.process_left);
+    }
+
+    /// #391: an interactive `momo_a2ui` card holds its MCP call open until the person answers. That wait outlasts the
+    /// tool bound here, yet it is the person's, not a stalled stream: the turn waits for the card's result and goes on.
+    /// Claude Code is given an hour for one MCP call (`MCP_TOOL_TIMEOUT`) when nothing set its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_a2ui_card_waiting_on_the_person_is_never_ended_by_the_tool_bound() {
+        let turn = run_fake_claude_turn(
+            "tab-claude-a2ui-wait",
+            "echo '{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"mcp__momo__momo_a2ui\",\"input\":{}}]}}'\n\
+             sleep 1.5\n\
+             echo '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"pressed\"}]}}'\n\
+             echo \"{\\\"type\\\":\\\"assistant\\\",\\\"message\\\":{\\\"id\\\":\\\"m2\\\",\\\"role\\\":\\\"assistant\\\",\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"answered mcp=$MCP_TOOL_TIMEOUT\\\"}]}}\"\n\
+             echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-a2ui\"}'",
+        )
+        .await;
+        assert!(
+            !turn.errors.iter().any(|code| code == "stream_timeout"),
+            "{:?}",
+            turn.errors
+        );
+        assert_eq!(turn.finishes, vec![TurnFinishReason::Completed]);
+        assert!(turn.text.contains("answered"), "{}", turn.text);
+        if std::env::var_os(MCP_TOOL_TIMEOUT_ENV).is_none() {
+            assert!(turn.text.contains("mcp=3600000"), "{}", turn.text);
+        }
+    }
+
+    #[test]
+    fn mcp_tool_timeout_defaults_to_an_hour_unless_the_person_set_one() {
+        let mut env = std::collections::BTreeMap::new();
+        with_mcp_tool_timeout(&mut env, None);
+        assert_eq!(
+            env.get(MCP_TOOL_TIMEOUT_ENV).map(String::as_str),
+            Some("3600000")
+        );
+        let mut own = std::collections::BTreeMap::from([(
+            MCP_TOOL_TIMEOUT_ENV.to_owned(),
+            "120000".to_owned(),
+        )]);
+        with_mcp_tool_timeout(&mut own, None);
+        assert_eq!(
+            own.get(MCP_TOOL_TIMEOUT_ENV).map(String::as_str),
+            Some("120000")
+        );
+        let mut inherited = std::collections::BTreeMap::new();
+        with_mcp_tool_timeout(&mut inherited, Some(std::ffi::OsStr::new("90000")));
+        assert!(!inherited.contains_key(MCP_TOOL_TIMEOUT_ENV));
     }
 
     /// The bound still ends a turn that waits on nothing Claude Code reports: its background task ended but no reply
