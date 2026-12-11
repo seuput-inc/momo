@@ -226,6 +226,11 @@ describe("the tool description", () => {
 		}
 		expect(A2UI_USE_HINT).toContain("momo_item");
 	});
+
+	it("is the same hint momo_a2ui gives chats on other backends (agentctl service/a2ui.rs)", () => {
+		const rust = readFileSync("native/momo/crates/agentctl/src/agentctl/service/a2ui.rs", "utf8");
+		expect(rust).toContain(`pub const A2UI_USE_HINT: &str = ${JSON.stringify(A2UI_USE_HINT)};`);
+	});
 });
 
 const packageSchemas = resolve(A2UI_SCHEMA_PACKAGE_DIR);

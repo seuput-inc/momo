@@ -626,7 +626,8 @@ const EXAMPLE = [
 /** The tool's description: when to use it, the rules, Momo's catalog in one line per component, one example. */
 /**
  * When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of falling
- * back to a markdown table. A bot's owner-approval question still goes through `momo_item`.
+ * back to a markdown table. A bot's owner-approval question still goes through `momo_item`. `momo_a2ui` says the same
+ * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
 	"Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
