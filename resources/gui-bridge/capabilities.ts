@@ -113,6 +113,7 @@ export const FEATURES = {
 	models: "Model catalog",
 	providers: "Providers list",
 	providerLogout: "Disconnecting a provider",
+	providerAccountPin: "Choose a provider account for this session",
 	providerAccounts: "A provider's accounts (quota, health, pinned account)",
 	storedCredentials: "Connected providers read outside a session (tool CLI updates, first-run sign-in check)",
 	modelRoles: "Model roles",
@@ -1621,6 +1622,15 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	 * `omp usage invalidate`, and every read keys stock's usage cache by the provider's base URL, as fetchUsageReports,
 	 * header ingestion and credential selection do.
 	 */
+	providerAccountPin: {
+		session: [
+			"sessionId",
+			"isStreaming",
+			"modelRegistry.authStorage.credentials.reload()",
+			"modelRegistry.authStorage.sessions.pin()",
+		],
+		modules: { "@oh-my-pi/pi-ai/oauth": ["getOAuthCredentialProvider()"] },
+	},
 	providerAccounts: {
 		session: [
 			"sessionId",

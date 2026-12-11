@@ -299,7 +299,7 @@ impl Incoming {
 /// The bytes at `path` when they hash to `sha256`; None when missing or damaged.
 pub fn read_verified(path: &Path, sha256: &str) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok()?;
-    (crate::hex(&Sha256::digest(&bytes)) == sha256).then_some(bytes)
+    (crate::sha256_hex(&bytes) == sha256).then_some(bytes)
 }
 
 #[cfg(test)]
@@ -307,7 +307,7 @@ mod tests {
     use super::*;
 
     fn sha(bytes: &[u8]) -> String {
-        crate::hex(&Sha256::digest(bytes))
+        crate::sha256_hex(bytes)
     }
 
     fn staged_count(dir: &Path) -> usize {

@@ -11,60 +11,60 @@ Init ==
             node |-> "alive", joined |-> FALSE, result |-> "none",
             launched |-> FALSE, prematureEOF |-> FALSE]
 
-\* @code native/momo/crates/shell/src/main.rs:344-363 Select either boot exit or the CEF-ready path.
+\* No Tauri counterpart: the shell has one run path (main.rs `run`), so this step only changes `mode`, which no
+\* property reads. It is kept so the state space matches earlier runs.
 StartCEF ==
   /\ s.mode = "boot" /\ ~s.accepted /\ s.result = "none"
   /\ s' = [s EXCEPT !.mode = "cef"]
 
-\* @code src/main/shell-host/electron/app.ts:298-300 Relaunch is an earlier frame, if requested.
+\* @code src/main/shell-host/electron/app.ts:300-302 Relaunch is an earlier frame, if requested.
 QueueRelaunch ==
   /\ s.phase = "open" /\ s.node = "alive" /\ s.result = "none"
   /\ ~s.relaunchWanted
   /\ s' = [s EXCEPT !.relaunchWanted = TRUE, !.queue = Append(@, "relaunch")]
 
-\* @code src/main/shell-host/electron/app.ts:307-314 The quit guard is set before listeners and a reentrant exit does nothing.
-\* @code src/main/shell-host/client.ts:141-151 The call writes the request before awaiting its result.
-\* @code src/main/shell-host/client.ts:154-158 Events use the same write path.
-\* @code src/main/shell-host/client.ts:179-189 Both frame types go to stream.write before waiting for drain.
+\* @code src/main/shell-host/electron/app.ts:309-316 The quit guard is set before listeners and a reentrant exit does nothing.
+\* @code src/main/shell-host/client.ts:149-153 The call writes the request before awaiting its result.
+\* @code src/main/shell-host/client.ts:161-166 Events use the same write path.
+\* @code src/main/shell-host/client.ts:187-199 Both frame types go to stream.write before waiting for drain.
 RequestExit(c) ==
   /\ s.phase = "open" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.phase = "requested", !.code = c,
                     !.queue = Append(@, "exit")]
 
 \* @code native/momo/crates/tauri-shell/src/host.rs:250-273 The reader dispatches requests and events in FIFO order.
-\* @code native/momo/crates/shell/src/dispatch.rs:55-62 The relaunch event updates the lifecycle state.
+\* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:177-191 The relaunch event stores the relaunch arguments on the reader thread.
 ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.relaunchSet = TRUE]
 
-\* @code native/momo/crates/tauri-shell/src/main.rs:1453-1465 Tauri records exit and closes quit admission before answering Node.
-\* @code native/momo/crates/shell/src/dispatch.rs:19-25 The exit is accepted before its answer is queued.
-\* @code native/momo/crates/shell/src/lifecycle.rs:69-91 Records the code and EXITING before posting shutdown.
+\* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:167-169 Requests go to the UI thread in the order the reader took them.
+\* @code native/momo/crates/tauri-shell/src/main.rs:1477-1499 `app.exit` sets EXITING and terminates the quit chain before queueing its answer.
 AcceptExit ==
   /\ s.queue # <<>> /\ Head(s.queue) = "exit" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.accepted = TRUE, !.answer = "queued"]
 
 \* @code native/momo/crates/tauri-shell/src/host.rs:233-248 The writer may deliver the queued answer later.
-\* @code src/main/shell-host/client.ts:207-208 The dispatcher passes the answer to #answer.
-\* @code src/main/shell-host/client.ts:227-243 The answer settles the pending call.
+\* @code src/main/shell-host/client.ts:215-216 The dispatcher passes the answer to #answer.
+\* @code src/main/shell-host/client.ts:235-252 The answer settles the pending call.
 DeliverAnswer ==
   /\ s.answer = "queued" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.answer = "received"]
 
-\* @code src/main/shell-host/electron/app.ts:315-324 NodeExit is the receipt path; the rejection path also exits.
+\* @code src/main/shell-host/electron/app.ts:317-326 NodeExit is the receipt path; the rejection path also exits.
 NodeExit ==
   /\ s.node = "alive" /\ s.answer = "received"
   /\ s' = [s EXCEPT !.node = "ended"]
 
-\* @code native/momo/crates/shell/src/main.rs:344-346 BootExit calls finish_exit.
-\* @code native/momo/crates/shell/src/main.rs:362-368 The CEF return calls the same finalizer, which stops Node.
+\* @code native/momo/crates/tauri-shell/src/main.rs:1529-1557 After preview and cores settle, the accepted exit ends the Tauri event loop.
+\* @code native/momo/crates/tauri-shell/src/main.rs:2285-2295 RunEvent::Exit stops Node.
 \* @code native/momo/crates/tauri-shell/src/node_host/process.rs:122-139 Accepted exit holds stdin during the wait.
 BeginStop ==
   /\ s.accepted /\ s.phase = "requested" /\ s.result = "none"
   /\ s' = [s EXCEPT !.phase = "stopping",
                     !.stdin = IF KeepStdin THEN "open" ELSE "closed"]
 
-\* @code src/main/shell-host/electron/index.ts:160-179 EOF calls endMain, which exits with failure even if an answer is pending.
+\* @code src/main/shell-host/electron/index.ts:196-215 EOF calls endMain, which exits with failure even if an answer is pending.
 ObserveEOF ==
   /\ s.stdin = "closed" /\ s.node = "alive"
   /\ s' = [s EXCEPT !.node = "ended", !.prematureEOF = s.accepted /\ s.answer # "received"]
@@ -79,7 +79,7 @@ TimeoutKill ==
   /\ s.phase = "stopping" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.node = "ended"]
 
-\* @code native/momo/crates/shell/src/main.rs:366-374 Relaunch is attempted after stop has joined Node.
+\* @code native/momo/crates/tauri-shell/src/main.rs:2313-2325 Relaunch is spawned after run_return, so after stop has joined Node.
 JoinAndFinalize ==
   /\ s.phase = "stopping" /\ s.node = "ended" /\ s.result = "none"
   /\ s' = [s EXCEPT !.joined = TRUE, !.phase = "done", !.result = "exit",

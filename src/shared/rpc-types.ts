@@ -256,6 +256,8 @@ export type RpcCommand =
 	| { id?: string; type: "logout"; providerId: string; credentialId: number }
 	| { id?: string; type: "logout"; providerId: string; all: true }
 	/** `refresh`: stock `usage.invalidate` (`omp usage invalidate`) whatever the age of the reports, so it is probed now. */
+	| { id?: string; type: "set_claude_key_enabled"; providerId: string; enabled: boolean }
+	| { id?: string; type: "pin_provider_account"; providerId: string; credentialId: number }
 	| { id?: string; type: "get_provider_accounts"; providerId: string; refresh?: boolean }
 	/** Spend one of the account's saved rate-limit resets (stock `/usage reset`); `creditId` = the pass the user confirmed. */
 	| { id?: string; type: "redeem_reset_pass"; providerId: string; credentialId: number; creditId?: string }
@@ -3016,6 +3018,8 @@ export interface SettingsSchemaResult {
 // ============================================================================
 
 export interface ProviderInfo {
+	/** Stock holds credential rows this session can list individually. */
+	storedCredentials?: boolean;
 	id: string;
 	name: string;
 	authenticated: boolean;

@@ -18,7 +18,6 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use momo_base::relock::Relock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::client::Client;
 use super::tab::LinkError;
@@ -75,6 +74,50 @@ pub async fn request(
     timeout_ms: Option<u64>,
 ) -> Result<Value, Fault> {
     on(find(device), method, params, timeout_ms).await
+}
+
+/// The exception a page used to receive from RemoteDevices.request, including its typed error marker.
+pub async fn page_request(
+    device: &str,
+    method: &str,
+    params: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Value, Fault> {
+    request(device, method, params, timeout_ms)
+        .await
+        .map_err(page_fault)
+}
+
+fn page_fault(fault: Fault) -> Fault {
+    if fault.code == UNCODED {
+        fault
+    } else {
+        fault.marked()
+    }
+}
+
+/// Stats resolves a failed request as data, including the same known IPC code RemoteMachine reported.
+pub async fn fetch_stats(device: &str, params: Value) -> Value {
+    let found = find(device);
+    let known = match &found {
+        Found::Client(_, known) => Some(Arc::clone(known)),
+        _ => None,
+    };
+    match on(found, "host.stats.fetch", params, Some(20_000)).await {
+        Ok(data) => data,
+        Err(fault) => {
+            let fault = page_fault(fault);
+            let message = fault.message;
+            let code = marker(&message).filter(|code| {
+                *code == fault.code || known.as_ref().is_some_and(|codes| codes.contains(*code))
+            });
+            let mut reply = json!({"error":message,"unavailable":false});
+            if let Some(code) = code {
+                reply["code"] = json!(code);
+            }
+            reply
+        }
+    }
 }
 
 /// `method` on host `device` of instance `devices`.
@@ -332,10 +375,7 @@ fn checked_artifact(id: &str, answer: &Value) -> Result<Value, Fault> {
         .ok_or_else(malformed)?;
     let corrupt = || Fault::new("artifact_corrupt", "The shared artifact arrived damaged");
     let bytes = BASE64.decode(data).map_err(|_| corrupt())?;
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = crate::sha256_hex(&bytes);
     if artifact["id"] != id || artifact["size"] != bytes.len() as u64 || digest != sha256 {
         return Err(corrupt());
     }
@@ -531,10 +571,7 @@ mod tests {
 
     fn artifact_answer(data: &[u8]) -> (String, Value) {
         let id = format!("art-{}", "c".repeat(32));
-        let sha256: String = Sha256::digest(data)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let sha256 = crate::sha256_hex(data);
         let answer = json!({
             "artifact": {"id": id, "name": "out/r.md", "sha256": sha256, "size": data.len(), "device": "w",
                 "item": "i", "generation": 1, "extra": true},

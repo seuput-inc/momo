@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { MAIL_CUSTOM_TYPE } from "../../../../resources/gui-bridge/agent-control-contracts";
 import { readClaudeApiRoute } from "../../../../resources/gui-bridge/claude-api-route-core";
-import { isA2uiToolName } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { a2uiToolArgs } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { CI_MESSAGE_TYPE } from "../../../../resources/gui-bridge/modes/ci-watch-contracts";
 import { COMPUTER_USE_NOTICE_TYPE } from "../../../../resources/gui-bridge/modes/computer-use-contracts";
 import { MEMORY_RECALL_MESSAGE_TYPE } from "../../../../resources/gui-bridge/modes/memory-recall-contracts";
@@ -914,7 +914,7 @@ export const MessageBubble = memo(function MessageBubble({
 			}
 			case "toolCall": {
 				blocks.push(
-					isA2uiToolName(block.name) ? (
+					a2uiToolArgs(block.name, block.arguments) ? (
 						<A2uiChatCard key={toolEntryKey(block)} live toolCallId={toolEntryKey(block)} />
 					) : (
 						<ToolCardWithResult key={toolEntryKey(block)} call={block} runningIndicator={runningIndicator} />

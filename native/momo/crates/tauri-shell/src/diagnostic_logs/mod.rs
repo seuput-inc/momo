@@ -4,10 +4,10 @@ mod log_tail;
 mod reader;
 mod recent;
 
-use crate::node_host::Call;
 use reader::Selection;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Once;
 
 pub(crate) use feedback::{FeedbackRead, feedback_profile};
 
@@ -20,14 +20,26 @@ pub(crate) fn previous_run_end(profile: &Path, own_pid: u32) -> Value {
     log_tail::previous_run_end(files::open(profile, false), own_pid)
 }
 
-pub(crate) fn handle(call: Call, profile: &'static Path) {
-    let read: fn(&Path) -> Vec<String> = match call.params.as_str() {
-        Some("recent") => recent::read,
-        Some("probes") => |profile| reader::lines(profile, Selection::Probes),
-        _ => return call.err("invalid", "unknown diagnostic log selection"),
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let lines = read(profile);
-        call.ok(Value::Array(lines.into_iter().map(Value::String).collect()));
+/// Shell-owned report inputs for the current request. Called on a blocking worker, off both the
+/// page thread and the core connection's reader. No filesystem path comes from the page.
+pub(crate) fn facts() -> Value {
+    let runtime = crate::runtime();
+    let recent = recent::read(&runtime.user_data);
+    let probes = reader::lines(&runtime.user_data, Selection::Probes);
+    let software = crate::gpu::disabled();
+    let rendering = if software { "software" } else { "hardware" };
+    static LOGGED: Once = Once::new();
+    LOGGED.call_once(|| {
+        let features = crate::gpu::info()["features"].take();
+        let status = features["gpu_compositing"].as_str().unwrap_or("unknown");
+        crate::native_sink::write_runtime_line(json!({
+            "source":"gpu-fallback", "message":format!("gpu_compositing: {status} ({rendering})"),
+            "details":{"features":features}
+        }));
     });
+    json!({
+        "system": crate::system_info::diagnostics(&runtime.app_package, &runtime.system_info, runtime.packaged),
+        "display": {"rendering": rendering, "reducedMotion": crate::system::reduced_motion()},
+        "logLines": recent, "probeLines": probes,
+    })
 }

@@ -68,7 +68,8 @@ fn write(value: &Value, out: &mut String) {
     }
 }
 
-fn write_string(text: &str, out: &mut String) {
+/// A string as `JSON.stringify` quotes it.
+pub(crate) fn write_string(text: &str, out: &mut String) {
     out.push('"');
     let bytes = text.as_bytes();
     let mut run = 0;

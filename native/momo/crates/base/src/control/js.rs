@@ -4,6 +4,8 @@
 
 use serde_json::Value;
 
+use crate::fs::order::is_js_space;
+
 /// `String(number)` (ECMAScript's Number::toString, radix 10).
 pub fn number(value: f64) -> String {
     if value.is_nan() {
@@ -90,33 +92,13 @@ pub fn string_of(raw: Option<&str>) -> String {
     }
 }
 
-/// What `String.prototype.trim` removes: ECMAScript's WhiteSpace and LineTerminator.
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}'..='\u{d}'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    )
-}
-
 /// `line.trim().length === 0`.
 pub fn is_blank(line: &str) -> bool {
     line.chars().all(is_js_space)
 }
 
 /// `text.trim()`.
-pub fn trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
-}
+pub use crate::fs::order::js_trim as trim;
 
 /// node's `path.win32.isAbsolute`: a leading separator, or a drive letter, a colon and a separator.
 pub fn is_absolute_win32(path: &str) -> bool {
