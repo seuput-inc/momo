@@ -4,6 +4,7 @@
  * says why while the kept answer stays.
  */
 import { describe, expect, it, vi } from "vitest";
+import hostReading from "../../native/momo/crates/agent/src/procs/host-reading.json";
 import type { ResourceUsage, SpaceSnapshot } from "../shared/ipc-types";
 import { machineResources } from "../shared/machine-resources";
 import { hub } from "./core/hub";
@@ -212,6 +213,7 @@ describe("readResources", () => {
 	it("takes a host's reply as sent, a backend this release does not know without its mark, and refuses another shape", () => {
 		const whole = machineResources(usage(), true);
 		expect(MachineResourcesSchema.parse(JSON.parse(JSON.stringify(whole)))).toEqual(whole);
+		expect(whole).toEqual(hostReading);
 		expect(MachineResourcesSchema.parse(null)).toBeNull();
 		const newer = JSON.parse(JSON.stringify(whole));
 		newer.usage.workspaces[0].sessions[0].backend = { kind: "from_a_newer_release" };

@@ -88,13 +88,120 @@ pub fn inside(root: &Path, target: &str) -> bool {
 pub fn discovery_command(command: &str) -> bool {
     !command.contains(['\r', '\n'])
         && !(cfg!(windows) && command.contains('\''))
-        && command
-            .split("&&")
-            .flat_map(|part| part.split('|'))
-            .all(|part| {
+        && chain_segments(command).is_some_and(|segments| {
+            segments.into_iter().all(|part| {
                 let cmd = part.trim();
                 read_only_command(cmd) || short_command(cmd)
             })
+        })
+}
+
+/// The steps of a `&&` / `|` chain. An operator inside quotes (a search pattern such as `'a|b'`)
+/// belongs to its word. None when a quote is never closed.
+fn chain_segments(command: &str) -> Option<Vec<&str>> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut chars = command.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|') => {
+                segments.push(&command[start..i]);
+                start = i + 1;
+            }
+            (None, '&') if chars.next_if(|(_, next)| *next == '&').is_some() => {
+                segments.push(&command[start..i]);
+                start = i + 2;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    segments.push(&command[start..]);
+    Some(segments)
+}
+
+/// The words of a coordinator query. Outside quotes it takes [`plain_words`]'s syntax. A quoted
+/// pattern may hold characters a shell only reads unquoted: in single quotes every character is
+/// literal, in double quotes all but the expansions (`$`, a backquote, `\`, and cmd's `%` and `!`).
+fn quoted_words(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    // The line with each quoted part replaced by a plain letter, checked by `plain_words`.
+    let mut outside = String::with_capacity(command.len());
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+                outside.push(c);
+            }
+            '\'' | '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        inner if inner == c => break,
+                        '$' | '`' | '\\' | '%' | '!' if c == '"' => return None,
+                        inner => word.push(inner),
+                    }
+                }
+                outside.push('q');
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+                outside.push(other);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    plain_words(&outside)?;
+    Some(words)
+}
+
+/// Search and count tools take bundled one-letter options (`grep -rn`). Each letter is then
+/// checked against the listed options on its own, before any `--`.
+fn bundled_letters(words: &mut Vec<String>) {
+    if !matches!(
+        words.first().map(String::as_str),
+        Some("grep" | "rg" | "wc" | "df")
+    ) {
+        return;
+    }
+    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
+    let tail = words.split_off(end);
+    let options = std::mem::take(words);
+    for word in options {
+        match word.strip_prefix('-') {
+            Some(letters)
+                if letters.len() > 1 && letters.bytes().all(|b| b.is_ascii_alphabetic()) =>
+            {
+                words.extend(letters.chars().map(|c| format!("-{c}")));
+            }
+            _ => words.push(word),
+        }
+    }
+    words.extend(tail);
+}
+
+/// `git fetch` updates only remote-tracking refs unless a refspec names a local destination
+/// (`main:main`, `+refs/...`). Only remote and branch names are admitted.
+fn fetch_refspecs_only_read(words: &[String]) -> bool {
+    !matches!(words, [git, fetch, ..] if git == "git" && fetch == "fetch")
+        || words[2..]
+            .iter()
+            .all(|w| !w.is_empty() && !w.contains(':') && !w.starts_with('+'))
 }
 
 /// Only git's directory selector is admitted before a coordinator subcommand.
@@ -122,10 +229,14 @@ fn short_command(command: &str) -> bool {
             || plain_words(&format!("momo {args}"))
                 .is_some_and(|words| matches_command(&words, &policy.queries));
     }
-    let Some(mut words) = plain_words(command) else {
+    let Some(mut words) = quoted_words(command) else {
         return false;
     };
     git_directory(&mut words);
+    if !fetch_refspecs_only_read(&words) {
+        return false;
+    }
+    bundled_letters(&mut words);
     // git log -3 / -n3 and head or tail -3 / -n3 mean the same count as -n 3.
     if matches!(words.first().map(String::as_str), Some("head" | "tail"))
         || matches!(words.as_slice(), [git, log, ..] if git == "git" && log == "log")
@@ -331,5 +442,68 @@ pub fn refuses(root: &Path, cwd: &Path, tool: &str, input: &Value) -> bool {
             }),
         "Agent" | "Task" => true,
         _ => mcp_writer(tool),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinator_queries_with_quoted_patterns_and_remote_syncs_run() {
+        for command in [
+            "grep -n 'bindCorePort(' /Volumes/BACKUP/github/momo/src/main/ipc.ts",
+            r#"grep -rn "fn (a|b)" src | head -n 20"#,
+            r"rg -n 'fn \w+\(' native | wc -l",
+            "rg -n 'a|b' src && git status -sb",
+            "git -C /tmp/yuyu-mos fetch origin test main && gh pr view 12 --json state,title",
+            "git fetch --prune origin",
+            "gh pr list --json number,title --jq '.[] | .title'",
+            "gh issue view 443 --comments && gh pr checks 12",
+            "git rev-parse --abbrev-ref HEAD && git branch --list -a",
+            "ps aux | grep agy && df -h && wc -l README.md",
+        ] {
+            assert!(discovery_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn quotes_do_not_open_writes_or_expansions() {
+        for command in [
+            "git fetch origin main:main",
+            "git fetch origin +refs/heads/main",
+            "git -C ../repo fetch https://example.com/repo.git",
+            "git fetch --upload-pack=evil origin",
+            "git branch new-feature",
+            "git branch --list -D old",
+            r#"grep -n "$(touch x)" file"#,
+            r#"grep -n "`touch x`" file"#,
+            r#"grep -n "%PATH%" file"#,
+            "grep -n 'unclosed file",
+            "grep -n 'a' file; rm -rf /",
+            "grep -n 'a' file > out.txt",
+            "rg --pre 'sh' src",
+            "git status || git diff",
+            "gh pr merge 12",
+            "npm test",
+            "cargo build",
+        ] {
+            assert!(!discovery_command(command), "{command}");
+        }
+        assert_eq!(
+            chain_segments("rg 'a|b' x && wc -l y | head"),
+            Some(vec!["rg 'a|b' x ", " wc -l y ", " head"])
+        );
+        assert_eq!(
+            quoted_words(r#"grep -n 'f(x)' "a|b" c"#),
+            Some(vec![
+                "grep".into(),
+                "-n".into(),
+                "f(x)".into(),
+                "a|b".into(),
+                "c".into()
+            ])
+        );
+        assert_eq!(quoted_words("grep -n f(x) c"), None);
     }
 }

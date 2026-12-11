@@ -2,7 +2,7 @@
 //! served here from the profile files (`mod.rs`). Main hears of each change through `profiles.ipcPort`
 //! (`profilesChanged`: it re-reads the sidebar's view and tells its paired devices), then the core tells every desktop
 //! window (`profiles:changed`, `pages::broadcast`), so none acts on a list it read before. Main is asked before a
-//! transfer whether a tab in that project is working (`profilesGuard`).
+//! transfer for the sidebar’s project sessions and worktrees. The caller checks those sessions on the live pool.
 //!
 //! Only this computer's own windows may call it: a paired page or device is refused here as well as by its policy
 //! (`mode: "boundary"` in `ipc-policy.ts`), so no remote client changes this computer's profiles or moves its projects.
@@ -109,17 +109,21 @@ pub fn refuse_remote(ctx: &IpcContext) -> Result<(), Fault> {
     Ok(())
 }
 
-/// What `profilesGuard` answers of a project: whether a tab in it is working, and its worktree folders.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Guard {
-    #[serde(default)]
-    busy: bool,
-    #[serde(default)]
+/// Project membership from the live sidebar and session index.
+#[derive(Debug, Deserialize)]
+struct ProjectSessions {
+    sessions: Vec<String>,
     worktrees: Vec<String>,
 }
 
-pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_profiles_command<F>(
+    ctx: IpcContext,
+    args: Vec<Value>,
+    busy: fn(Vec<String>) -> F,
+) -> Handled
+where
+    F: Future<Output = Result<bool, Fault>> + Send + 'static,
+{
     Box::pin(async move {
         refuse_remote(&ctx)?;
         let user_data = ctx
@@ -136,14 +140,16 @@ pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 )));
             }
             Request::Transfer { path, from, to } => {
-                let guard = PORT
-                    .ask_value("profilesGuard", ctx.clone(), vec![json!({ "path": path })])
-                    .await?
-                    .map(serde_json::from_value::<Guard>)
-                    .transpose()
-                    .map_err(Fault::internal)?
-                    .unwrap_or_default();
-                if guard.busy {
+                let project: ProjectSessions = serde_json::from_value(
+                    PORT.ask(
+                        "projectSessions",
+                        ctx.clone(),
+                        vec![json!({ "path": path })],
+                    )
+                    .await?,
+                )
+                .map_err(Fault::internal)?;
+                if busy(project.sessions).await? {
                     return Err(refusal(
                         "profile_project_busy",
                         "A session in this project is working: wait for it or stop it first",
@@ -154,7 +160,7 @@ pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
                         &path,
                         &from,
                         &to,
-                        &guard.worktrees
+                        &project.worktrees
                     ))
                     .await?
                 )
@@ -166,10 +172,7 @@ pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
         // The sidebar list reads again, then every window hears the change; a page left on an older list is refused by
         // the checks above.
         let state = answer.get("state").cloned().unwrap_or(Value::Null);
-        if let Err(fault) = PORT
-            .ask_value("profilesChanged", ctx, vec![state.clone()])
-            .await
-        {
+        if let Err(fault) = PORT.ask_void("profilesChanged", ctx, vec![]).await {
             eprintln!(
                 "momo-core: profiles changed, main not told: {}",
                 fault.message
