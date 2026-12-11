@@ -579,6 +579,16 @@ impl Engine {
         )
     }
 
+    pub(super) fn slack_app(&self, id: &str) -> Option<&str> {
+        let frequency = self.schedules[self.find(id)?].get("frequency")?;
+        let event = &frequency["event"];
+        if frequency["kind"] == "event" && event["source"] == "slack" {
+            event["account"].as_str()
+        } else {
+            None
+        }
+    }
+
     fn enabled(&self, at: usize) -> bool {
         !self.schedules[at].contains_key("peerBotRequester")
             && rules::truthy(self.schedules[at].get("enabled"))

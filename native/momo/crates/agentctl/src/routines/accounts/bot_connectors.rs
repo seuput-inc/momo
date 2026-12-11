@@ -1,7 +1,7 @@
 //! What a bot's connectors need that is not a routine (contract `src/shared/bot-connectors.ts`): the Slack apps and the
 //! Google sign-ins the owner made for bots, in `<userData>/bot-connectors.json` (no secret in it), each token in the
-//! vault (`connector-<id>-<kind>`). The owner picks a credential file in this computer's native dialog (main shows it,
-//! `pickConnectorFile` over `routines.ipcPort`) and the core reads it; no page supplies a path or receives a secret.
+//! vault (`connector-<id>-<kind>`). The owner picks a credential file in this computer's native dialog
+//! (`botConnectors.pickFile` on the shell port) and the core reads it; no page supplies a path or receives a secret.
 //!
 //! `bot-connectors:command`: `list`, `importSlack {mode, id?}`, `importLinear`, `removeSlack {id}`,
 //! `signInGoogle {id?}`, `cancelGoogle`, `removeGoogle {id}`. Anything but `list` only from this computer's own window.

@@ -120,8 +120,28 @@ fn page_window(params: &Value, missing: &str) -> Result<u64, crate::wire::WireEr
 /// `dialog.showOpenDialog(win, {properties: ["openDirectory"]})` showed it; None when cancelled. Runs on the blocking
 /// pool.
 pub(crate) fn extension_folder(params: &Value) -> Result<Option<String>, crate::wire::WireError> {
-    let win = page_window(params, "No window to show the folder dialog in")?;
-    let picked = open(win, json!({"properties": ["openDirectory"]})).map_err(|error| {
+    pick_one(
+        params,
+        "No window to show the folder dialog in",
+        json!({"properties":["openDirectory"]}),
+    )
+}
+
+pub(crate) fn connector_file(params: &Value) -> Result<Option<String>, crate::wire::WireError> {
+    let mut options = json!({"properties":["openFile"]});
+    if params["json"] == true {
+        options["filters"] = json!([{"name":"JSON","extensions":["json"]}]);
+    }
+    pick_one(params, "A native window is required", options)
+}
+
+fn pick_one(
+    params: &Value,
+    missing: &str,
+    options: Value,
+) -> Result<Option<String>, crate::wire::WireError> {
+    let win = page_window(params, missing)?;
+    let picked = open(win, options).map_err(|error| {
         crate::wire::WireError::new(
             "failed",
             error["message"]

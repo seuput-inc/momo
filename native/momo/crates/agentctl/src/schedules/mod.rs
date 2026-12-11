@@ -536,13 +536,16 @@ fn service(name: &str) -> Result<Arc<Service>, Fault> {
         .ok_or_else(|| Fault::new("schedules_closed", "These schedules are not open"))
 }
 
-fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
+fn service_for_file(file: &Path) -> Option<Arc<Service>> {
     SERVICES
         .relock()
         .values()
         .find(|s| s.journal.file == file)
         .cloned()
-        .ok_or_else(|| "The bot's schedules are not open yet.".into())
+}
+
+fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
+    service_for_file(file).ok_or_else(|| "The bot's schedules are not open yet.".into())
 }
 
 /// Whether the bot schedules in `file` hold schedule `id` as one that starts on an event (`Engine::starts_on_event`):
@@ -843,6 +846,49 @@ fn open(call: &Call) -> Result<Reply, Fault> {
 
 async fn command(call: Call) -> Result<Reply, Fault> {
     let (service, now, params): (_, _, CommandParams) = asked(&call)?;
+    Reply::json(&apply_command(&service, now, params).await?)
+}
+
+/// The page uses the same open engine (and quota waiters) as the scheduler's wire client.
+/// None means main may still be opening the journal, before a command has run.
+pub(crate) async fn local_command(
+    user_data: &Path,
+    request: Value,
+    host_window: bool,
+    reservation_id: Option<String>,
+) -> Result<Option<Value>, Fault> {
+    let Some(service) = service_for_file(&user_data.join("schedules.json")) else {
+        return Ok(None);
+    };
+    let now = service.at(None);
+    apply_command(
+        &service,
+        now,
+        CommandParams {
+            request,
+            host_window,
+            reservation_id,
+            origin: None,
+        },
+    )
+    .await
+    .map(Some)
+}
+
+async fn apply_command(
+    service: &Arc<Service>,
+    now: i64,
+    params: CommandParams,
+) -> Result<Value, Fault> {
+    if params.request["action"] == "mirror" {
+        if params.origin.is_some() {
+            return Err(Fault::new(
+                "schedule_error",
+                "A bot's Slack thread chat is this computer's own",
+            ));
+        }
+        return mirror::action(service, params.request).await;
+    }
     let waiting = {
         let mut engine = service.engine.relock();
         let commanded = if params.host_window && params.origin.is_none() {
@@ -866,7 +912,7 @@ async fn command(call: Call) -> Result<Reply, Fault> {
             .await
             .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))??;
     }
-    Reply::json(&service.engine.relock().state())
+    Ok(service.engine.relock().state())
 }
 
 fn create(call: &Call) -> Result<Reply, Fault> {
@@ -898,11 +944,7 @@ fn log(call: &Call) -> Result<Reply, Fault> {
 /// service it opened over `<userData>/schedules.json`): run `run`'s captured output, from its end when long.
 pub fn local_log(user_data: &Path, run: &str) -> Result<String, Fault> {
     let journal = user_data.join("schedules.json");
-    let service = SERVICES
-        .relock()
-        .values()
-        .find(|s| s.journal.file == journal)
-        .cloned()
+    let service = service_for_file(&journal)
         .ok_or_else(|| Fault::new("schedules_closed", "These schedules are not open"))?;
     run_log(&service, run)
 }
