@@ -25,6 +25,8 @@ export type HelperWorker = "stock" | "terminals" | "extensions";
 
 /** Per-request options; `timeoutMs` replaces the 30 s default for calls that legitimately run long. */
 export interface StockHelperRequestOptions {
+	/** For sessions.owned, ask the core for the open decision or the delay until a fresh probe. */
+	pollStartedMs?: number;
 	timeoutMs?: number;
 }
 
@@ -124,7 +126,7 @@ export class StockHelper {
 		try {
 			const { bin } = await core().call(
 				"stock.request",
-				{ host: this.#host, method, timeoutMs, tuning: this.#tuning },
+				{ host: this.#host, method, timeoutMs, tuning: this.#tuning, pollStartedMs: options.pollStartedMs },
 				{ bin: text === undefined ? undefined : Buffer.from(text), timeoutMs: timeoutMs + CORE_ANSWER_SLACK_MS },
 			);
 			return (bin ? JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString()) : undefined) as T;

@@ -135,7 +135,8 @@ impl IpcPort {
         })
     }
 
-    async fn ask(
+    /// Forwards `(ctx, args)` to `method` on the connected `CorePort`, returning its answer for the caller to finish.
+    pub async fn ask(
         &self,
         method: &'static str,
         ctx: IpcContext,

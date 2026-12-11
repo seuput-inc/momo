@@ -11,7 +11,8 @@
 (* closes or changes session, so the host also re-announces by comparing a   *)
 (* snapshot (`#listingSnapshot`).                                            *)
 (*                                                                           *)
-(* Code: src/shared/session-list-delta.ts, src/main/session-list-share.ts,   *)
+(* Code: native/momo/crates/core/src/hub/{session_list,session_rows}.rs,     *)
+(* src/shared/session-list-delta.ts, src/main/session-list-share.ts,         *)
 (* src/main/remote/host-services.ts (#deviceList, listingChanged,            *)
 (* sessions.list, sessionsChanged), src/main/remote/host-session-list.ts,    *)
 (* src/main/remote/devices.ts, src/main/sidecar-pool.ts (window tabs),       *)
@@ -144,8 +145,9 @@ Truth == [s \in Sessions |-> Cell(s, file, rec, idx)]
 HeldRows(v) == {s \in Sessions : v[s] # NoRow /\ v[s].h}
 OpenRows(v) == {<<s, v[s].o>> : s \in {u \in Sessions : v[u] # NoRow /\ v[u].o # NoS}}
 
-\* session-list-delta.ts diffSessionList / applySessionListDelta: a delta says, per path, the new row, NoRow (removed) or Same.
+\* @code native/momo/crates/core/src/hub/session_rows.rs:20-45 diff computes changed and removed rows by path.
 Diff(a, b) == [s \in Sessions |-> IF a[s] = b[s] THEN Same ELSE b[s]]
+\* @code src/shared/session-list-delta.ts:74-82 applySessionListDelta updates the window copy.
 Apply(rows, upd) == [s \in Sessions |-> IF upd[s] = Same THEN rows[s] ELSE upd[s]]
 \* Ghost: the sessions a copy lists in `old` and no longer in `new` although the host deleted them (or moved them away).
 Dropped(old, new) == {s \in Sessions : old[s] # NoRow /\ new[s] = NoRow /\ idx[s] = Gone}
@@ -211,7 +213,7 @@ Announce(f2, r2) ==
 \* ===== the host's tabs change: each handler ends by calling listingChanged() in the same synchronous block =====
 
 \* @code src/main/remote/host-services.ts:2365-2398 #createTab records the session file and calls listingChanged().
-\* @code native/momo/crates/core/src/pool/windows.rs:517-551 Ctx::finish_acquire registers the window tab's session file and notifies its window.
+\* @code native/momo/crates/core/src/pool/windows.rs:520-554 Ctx::finish_acquire registers the window tab's session file and notifies its window.
 \* @code native/momo/crates/core/src/pool/routes.rs:98-136 Ctx::register_session_file_of records the file and owner, then calls on_session_files_changed if the file changed.
 Open(t, s) ==
     /\ ~Busy
@@ -221,8 +223,8 @@ Open(t, s) ==
     /\ UNCHANGED <<pendReg, rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
 \* @code src/main/remote/host-services.ts:3199-3229 #closeTab removes the tab and calls listingChanged().
-\* @code native/momo/crates/core/src/pool/windows.rs:650-686 Ctx::release_entry removes only the matching entry and awaits release_detached.
-\* @code native/momo/crates/core/src/pool/windows.rs:688-775 Ctx::release_detached calls unregister_session_file_of.
+\* @code native/momo/crates/core/src/pool/windows.rs:653-689 Ctx::release_entry removes only the matching entry and awaits release_detached.
+\* @code native/momo/crates/core/src/pool/windows.rs:691-778 Ctx::release_detached calls unregister_session_file_of.
 \* @code native/momo/crates/core/src/pool/api.rs:1418-1429 Ctx::release_tab notifies the window after a successful removal.
 Close(t) ==
     /\ ~Busy
@@ -262,7 +264,7 @@ Reregister(t, s) ==
     /\ UNCHANGED <<rec, idx, hs, lkv, hsl, ip, fd, post, cn, seen>>
 
 \* @code src/main/index.ts:1765-1769 sessionOpeners merges closed-child records with the current tab openers.
-\* @code src/main/ipc.ts:2602 A change to AGENT_CLOSED_CHILDREN_PREF calls hostedTabs.listingChanged().
+\* @code src/main/ipc.ts:2580 A change to AGENT_CLOSED_CHILDREN_PREF calls hostedTabs.listingChanged().
 Record ==
     /\ ~Busy
     /\ nChanges < MaxChanges
@@ -284,7 +286,7 @@ Tick ==
 \* @code src/main/session-index.ts:174-184 #onChanged marks the shared list changed for named paths or calls #notifyChange for a rescan.
 \* @code src/main/session-index.ts:392-395 #notifyChange also marks the shared list changed.
 \* @code src/main/session-index.ts:87 The share publishes to onListChange.
-\* @code src/main/ipc.ts:682-686 onListChange calls remoteDevices.hostSessionsChanged().
+\* @code src/main/ipc.ts:1045-1048 onListChange calls remoteDevices.hostSessionsChanged().
 \* @code src/main/remote/devices.ts:846-848 hostSessionsChanged calls the host's sessionsChanged().
 IdxCreate(s) ==
     /\ ~Busy
@@ -296,7 +298,7 @@ IdxCreate(s) ==
 \* @code src/main/session-index.ts:174-184 #onChanged handles a changed journal.
 \* @code src/main/session-index.ts:250-252 relist marks the shared list changed after a rename.
 \* @code src/main/remote/host-services.ts:3169-3180 renameSession awaits the rename, then calls sessionIndex.relist().
-\* @code src/main/ipc.ts:2958-2964 SESSIONS_RENAME marks the copy stale after the host answers.
+\* @code src/main/ipc.ts:2936-2942 SESSIONS_RENAME marks the copy stale after the host answers.
 IdxBump(s, by) ==
     /\ ~Busy
     /\ Listed(idx, s) /\ idx[s] < MaxJ /\ nIdx < MaxIdx /\ Free(by)
@@ -307,7 +309,7 @@ IdxBump(s, by) ==
 \* A session is deleted (by the host's own window, or by a device: the host deletes it, then main of that device marks its copy stale).
 \* @code src/main/session-index.ts:310-319 deleteSession awaits the delete, forgets the cached text and calls #notifyChange.
 \* @code src/main/remote/host-services.ts:3142-3152 #deleteSession delegates a paired device's delete to the host.
-\* @code src/main/ipc.ts:534-551 deleteStoredSession requests sessions.delete, then calls hostSessionsStale(device).
+\* @code src/main/ipc.ts:851-870 deleteStoredSession requests sessions.delete, then calls hostSessionsStale(device).
 IdxDelete(s, by) ==
     /\ ~Busy
     /\ Listed(idx, s) /\ nIdx < MaxIdx /\ Free(by)
@@ -319,7 +321,7 @@ IdxDelete(s, by) ==
 \* @code native/momo/crates/base/src/fs/read.rs:359-368 stat follows links to check the move destination before stock moves the session.
 \* @code src/main/session-index.ts:350-362 moveSession awaits the move and calls #notifyChange.
 \* @code src/main/remote/host-services.ts:1435-1442 sessions.move moves the host's session.
-\* @code src/main/ipc.ts:2977-2985 SESSIONS_MOVE requests sessions.move, then calls hostSessionsStale(device).
+\* @code src/main/ipc.ts:2955-2963 SESSIONS_MOVE requests sessions.move, then calls hostSessionsStale(device).
 IdxMove(s, t, by) ==
     /\ ~Busy
     /\ Listed(idx, s) /\ idx[t] = Absent /\ nIdx < MaxIdx /\ Free(by)
@@ -333,8 +335,8 @@ IdxMove(s, t, by) ==
 EmitAll(l, m) == [d \in Devices |-> IF up[d] THEN Append(l[d], m) ELSE l[d]]
 
 \* @code src/main/remote/host-services.ts:1714-1720 The sessionsChanged timer calls #deviceList.changed().
-\* @code src/main/session-list-share.ts:52-61 changed(): no copy yet -> onChange(null) (a bare event); else read and hand on the delta
-\* @code src/main/session-list-share.ts:77-90 #readOnce, #publish: a changed list gets the next version and goes to onChange
+\* @code src/main/session-list-share.ts:135-142 changed: announce a first change or refresh the shared scan.
+\* @code native/momo/crates/core/src/hub/session_list.rs:292-312 publish numbers a changed catalog and builds its delta.
 \* @code src/main/remote/host-services.ts:790-793 onChange sends the delta to capable devices and a bare event to the others.
 \* @code src/main/remote/host-services.ts:1770-1773 #decorated records the shared read's listing snapshot.
 HostChanged ==
@@ -351,7 +353,7 @@ HostChanged ==
     /\ UNCHANGED <<tr, up, rq, hsl, ip, fd, post, cn, seen>>
 
 \* @code src/main/remote/host-services.ts:1379-1389 Global sessions.list marks the list stale and awaits current(); a changed list is published before the reply.
-\* @code src/main/session-list-share.ts:35-44 current()
+\* @code src/main/session-list-share.ts:115-129 current waits for the requested generation.
 \* @code src/main/remote/host-services.ts:1770-1773 #decorated records the shared read's listing snapshot.
 HostRequest(d) ==
     /\ ~Busy
@@ -394,11 +396,11 @@ LinkBack(d) == MarkStale(d)
 \* The applied list is no fresher than the copy it replaces (F4, fixed 30 Oct 2026): a stale copy stays stale until a read.
 StaleAfterSet(st) == st
 
-\* @code src/main/remote/host-session-list.ts:63-79 hostChanged(data): apply, ignore, note, or mark stale
-\* @code src/main/remote/devices.ts:1009-1012 A sessions.changed event calls link.sessions.hostChanged(data).
-\* @code src/main/session-list-share.ts:63-70 set(rows): the applied list becomes the copy, no fresher than before (F4), handed on like a read
-\* @code src/main/session-list-share.ts:47-49 stale() advances the generation without reading.
-\* @code src/main/remote/host-session-list.ts:82-85 stale() marks the share stale and tells the windows.
+\* @code src/main/remote/host-session-list.ts:91-95 hostChanged validates the delta and decorates its rows.
+\* @code src/main/remote/devices.ts:1144-1146 An online host notice reaches hostChanged.
+\* @code native/momo/crates/core/src/hub/session_list.rs:249-290 host_changed admits, ignores, records or invalidates. Applying a delta preserves freshness (F4).
+\* @code native/momo/crates/core/src/hub/session_list.rs:183-187 stale advances the generation and sends the gap notification.
+\* @code src/main/remote/host-session-list.ts:54-60 A gap advances the connection and tells the windows.
 HostEvent(d, i) ==
     /\ (~Busy \/ rp[d] # NoMsg)
     /\ EvOk(lk[d], i, LinkMode) /\ Len(ip[d]) + 2 <= MaxCh
@@ -437,9 +439,9 @@ HostEvent(d, i) ==
 \* number of events run between the two (a superset of the frames of one drain).
 \* @code native/momo/crates/remote/src/remote/link.rs:543-605 drain: the core opens a link's frames in order and hands each to main as one event, through the one writer (a frame the router takes is not handed on)
 \* @code src/main/core/process.ts:179-216 FrameReader.push delivers every frame of a chunk before any promise continues.
-\* @code src/main/remote/wire.ts:161-166 Link.deliver: a link's message reaches its listener in the same synchronous call
-\* @code native/momo/crates/remote/src/remote/devices/client.rs:938-986 Client::route: the reply's res answers main's call inside the drain (remote.client.answer on the same writer), before the frames behind it
-\* @code src/main/remote/client.ts:412-420 answered resolves the pending sessions.list request; #onMessage dispatches each event.
+\* @code src/main/remote/client.ts:253-264 route dispatches a core reply or notice synchronously to the client.
+\* @code native/momo/crates/remote/src/remote/devices/client.rs:1104-1135 Client::route: the reply's res answers main's call inside the drain (remote.client.answer on the same writer), before the frames behind it
+\* @code src/main/remote/client.ts:492-501 answered resolves or rejects the pending sessions.list request.
 HostReplyArrive(d, i) ==
     /\ ~Busy
     /\ RepOk(lk[d], i, LinkMode) /\ lk[d][i].kind = "reply" /\ rp[d] = NoMsg /\ Len(ip[d]) + 3 <= MaxCh
@@ -451,9 +453,11 @@ HostReplyArrive(d, i) ==
 \* and the read's continuation): the read gives the copy it found.
 ReplyBehind(h, v) == h > 0 /\ v < h
 
-\* @code src/main/remote/host-session-list.ts:87-115 #read: the answer continues the read: an answer older than the held host version gives the copy; else it sets hostVersion; the finally branch asks for another read when a change named a later version
-\* @code src/main/session-list-share.ts:77-90 #readOnce, #publish: the rows become the copy; a changed list goes to the windows as a delta
-\* @code src/main/session-list-share.ts:35-44 current() returns the copy to the window's ask
+\* @code native/momo/crates/core/src/hub/session_list.rs:199-247 read rejects a superseded generation or keeps newer rows (F7). finish_read checks outstanding announcements.
+\* @code native/momo/crates/remote/src/remote/devices/notices.rs:428-447 older_version compares versions within an epoch.
+\* @code src/main/session-list-share.ts:172-177 A pending invalidation queues stale after publication.
+\* @code src/main/session-list-share.ts:71-88 The client mirrors the publication before notifying its windows.
+\* @code src/main/session-list-share.ts:115-129 current waits for the requested generation.
 HostReplyResume(d) ==
     /\ rp[d].kind = "reply"
     /\ LET m == IF ReplyBehind(hver[d], rp[d].ver) THEN ReplyMsg(hver[d], drows[d]) ELSE rp[d]
@@ -476,10 +480,10 @@ HostReplyResume(d) ==
 \* ===== the link =====
 
 \* The connection drops: what was in flight is lost, a read of the host fails (and so does the window's ask).
-\* @code src/main/remote/client.ts:441-456 told: an offline state drops the link.
-\* @code native/momo/crates/remote/src/remote/devices/client.rs:631-661 Client::dropped: offline is told, then each of main's pending requests fails remote_offline (remote.client.answer).
-\* @code src/main/remote/devices.ts:979-994 The state handler returns when the link is not online.
-\* @code src/main/remote/host-session-list.ts:87-115 #read throws; its finally still runs
+\* @code src/main/remote/client.ts:525-546 told: an offline state drops the link.
+\* @code native/momo/crates/remote/src/remote/devices/client.rs:793-823 Client::dropped: offline is told, then each of main's pending requests fails remote_offline (remote.client.answer).
+\* @code src/main/remote/devices.ts:1016-1028 The state handler returns when the link is not online.
+\* @code src/main/session-list-share.ts:161-177 A failed scan reports its generation and releases its waiting readers.
 LinkDrop(d) ==
     /\ ~Busy
     /\ up[d] /\ nDrops < MaxDrops /\ Len(ip[d]) + 2 <= MaxCh
@@ -494,7 +498,7 @@ LinkDrop(d) ==
     /\ UNCHANGED <<tr, an, hs, dv, drows, hver, rp, goneD, fd, post, nChanges, nIdx, nTicks, nForeign, seen>>
 
 \* The link is back: the copy may have missed changes, so it is stale (the windows are told).
-\* @code src/main/remote/devices.ts:993-1003 On reconnect the state handler calls link.sessions.stale().
+\* @code src/main/remote/devices.ts:1046-1049 On reconnect the state handler calls link.sessions.stale().
 LinkUp(d) ==
     /\ ~Busy
     /\ ~up[d] /\ Len(ip[d]) + 1 <= MaxCh
@@ -616,9 +620,9 @@ FeedRetry(d) ==
     /\ UNCHANGED <<tr, an, hs, up, lk, dv, drows, dstale, hver, ann, rp, goneD, fv, frows, fshow, goneF, fann, fdeb, bad, post, cn, seen>>
 
 \* A device's delete, rename or move: main answered after the host did, and marked the device computer's copy stale (a bare event goes to the windows) ...
-\* @code src/main/ipc.ts:540-548 deleteStoredSession calls hostSessionsStale after sessions.delete answers.
-\* @code src/main/ipc.ts:2958-2964 SESSIONS_RENAME calls hostSessionsStale after the rename.
-\* @code src/main/ipc.ts:2977-2985 SESSIONS_MOVE calls hostSessionsStale after the move.
+\* @code src/main/ipc.ts:858-869 deleteStoredSession calls hostSessionsStale after sessions.delete answers.
+\* @code src/main/ipc.ts:2936-2942 SESSIONS_RENAME calls hostSessionsStale after the rename.
+\* @code src/main/ipc.ts:2955-2963 SESSIONS_MOVE calls hostSessionsStale after the move.
 \* @code src/main/remote/devices.ts:693-695 hostSessionsStale calls HostSessionList.stale().
 PostMain(d) ==
     /\ ~Busy
