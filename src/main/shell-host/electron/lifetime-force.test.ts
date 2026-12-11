@@ -104,6 +104,12 @@ it.each(["socket", "stdin", "both"] as const)(
 					nativeIpc: [],
 					coreOwner: ownerPath,
 					ompAgentDir: join(dir, "external profile"),
+					momoPaths: {
+						home: dir,
+						botsRoot: join(dir, ".momo", "bots"),
+						workspacesRoot: join(dir, "momo", "workspaces"),
+						legacyWorktreesRoot: join(dir, ".omp", "wt"),
+					},
 				},
 			}));
 			shell.handle("app.init", () => ({}));

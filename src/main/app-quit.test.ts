@@ -1,5 +1,6 @@
 /**
- * Main's side of the quit (app-quit.ts): who asked is logged, an approved quit freezes before the shell hears of it,
+ * Main's side of the quit (app-quit.ts): who in main asked is logged (the shell logs its own askers and the system's,
+ * `quit_chain.rs`), an approved quit freezes before the shell hears of it,
  * the confirm asks only while running work would stop, and the effects the shell calls (confirm, finalize, teardown,
  * settle, forcedExit) freeze the run's state, run the forced exit's hooks and report how the last stops went.
  */
@@ -95,25 +96,12 @@ describe("who asked to quit, in gui-runtime.jsonl", () => {
 		expect(electron.log).toHaveBeenCalledTimes(1);
 	});
 
-	it("a quit the shell asked for and logged itself (the tray's Quit, the last window) writes no shell asker", () => {
-		effects.asked(true, false);
+	it("main writes no asker for a quit the shell asked for or the system did: the shell logs those (quit_chain.rs)", () => {
+		expect(electron.beforeQuit).toEqual([]);
+		effects.asked(false);
 		fireBeforeQuit();
 		expect(electron.log).not.toHaveBeenCalled();
 		expect(quit.quitApproved()).toBe(false);
-		fireBeforeQuit();
-		expect(electron.log).toHaveBeenCalledTimes(1);
-	});
-
-	it("a quit nobody in main asked for is the shell's (the Dock's Quit, a logout)", () => {
-		fireBeforeQuit();
-		expect(electron.log).toHaveBeenCalledTimes(1);
-		expect(electron.log).toHaveBeenCalledWith(
-			expect.objectContaining({
-				source: "app-quit",
-				message: "Quit asked by the shell (Dock Quit, logout or the system)",
-				details: { asker: "shell", relaunch: false },
-			}),
-		);
 	});
 });
 
@@ -129,16 +117,9 @@ describe("the quit's freeze", () => {
 	});
 
 	it("a restart prompt or a signal the shell approved itself freezes before before-quit, and main logs and asks nothing", () => {
-		effects.asked(true, true);
+		effects.asked(true);
 		expect(quit.quitApproved()).toBe(true);
 		expect(electron.quit).not.toHaveBeenCalled();
-		fireBeforeQuit();
-		expect(electron.log).not.toHaveBeenCalled();
-	});
-
-	it("an approval told on a later step freezes without counting as a before-quit's ask", () => {
-		effects.asked(false, true);
-		expect(quit.quitApproved()).toBe(true);
 		fireBeforeQuit();
 		expect(electron.log).not.toHaveBeenCalled();
 	});

@@ -792,7 +792,7 @@ export type RuntimeErrorSource =
 	| "sidecar-restart"
 	/** A tab's omp that has not answered its first `get_state` after `START_SLOW_MS` and is still waited for (src/main/sidecar.ts `SlowStartReport`): `details.stderr` and `details.ompLog` (its own log) are its tails, `details.ready` whether it printed `ready`, `details.unanswered` the stock commands it holds. */
 	| "omp-slow-start"
-	/** An input a tab's omp start went on without after `START_INPUT_MS` (src/main/sidecar.ts `#onResolve`): `message` names it (omp, proxyEnv, shellEnv, defaultBrowser, egoBrowserDir), `details` the lane and session. */
+	/** An input a tab's omp start went on without after `START_INPUT_MS` (src/main/sidecar.ts `#onResolve`): `message` names it (omp, proxyEnv, defaultBrowser, egoBrowserDir; the spawn environment is the lane's own read), `details` the lane and session. */
 	| "omp-start-input"
 	/** The core could not lower the omp child's CPU priority. Logged once; `message` says why. */
 	| "process-priority"

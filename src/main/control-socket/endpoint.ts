@@ -1,12 +1,13 @@
-/** Main names the endpoint synchronously for per-spawn env; the core owns its folder, token and endpoint file. */
-import { createHash, randomBytes } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { POSIX_SOCKET_FILE } from "../../shared/control-protocol";
+/** The core names the endpoint synchronously, before an app spawn can read its locators. */
+import { hub, sharedInstance } from "../core/hub";
 import { CoreError, core } from "../core/process";
+import { nativeBinPath } from "../native-bin";
 
-/** `sockaddr_un.sun_path` holds 104 bytes on macOS (108 on Linux) with its terminator. */
-const MAX_SOCKET_PATH_BYTES = 103;
+const instance = sharedInstance("controlEndpoint");
+
+export function endpointCall<T>(method: string, params: unknown): T {
+	return hub().callOnce<T>(instance, method, params);
+}
 
 export class ControlDirRefused extends Error {
 	constructor(dir: string, reason: string) {
@@ -22,15 +23,18 @@ export interface ControlEndpoint {
 	socketDir?: string;
 }
 
+export function planControlEndpoint(userData: string, platform: NodeJS.Platform, server?: number) {
+	return endpointCall<{ endpoint: ControlEndpoint; env: Record<string, string> }>("name", {
+		userData,
+		windows: platform === "win32",
+		uid: process.getuid?.(),
+		server,
+		cli: nativeBinPath("momo"),
+	});
+}
+
 export function controlEndpoint(userData: string, platform: NodeJS.Platform = process.platform): ControlEndpoint {
-	const dir = join(userData, "control");
-	if (platform === "win32") return { dir, socket: `\\\\.\\pipe\\momo-${randomBytes(16).toString("hex")}` };
-	const socket = join(dir, POSIX_SOCKET_FILE);
-	if (Buffer.byteLength(socket) <= MAX_SOCKET_PATH_BYTES) return { dir, socket };
-	const uid = process.getuid?.() ?? 0;
-	const tag = createHash("sha256").update(userData).digest("hex").slice(0, 12);
-	const socketDir = join(tmpdir(), `momo-${uid}-${tag}`);
-	return { dir, socket: join(socketDir, POSIX_SOCKET_FILE), socketDir };
+	return planControlEndpoint(userData, platform).endpoint;
 }
 
 export interface PrepareControlDirOptions {

@@ -6,11 +6,8 @@
  * from the installed omp's catalog (resources/gui-bridge/boot-model.ts), once
  * per omp install and version.
  */
-import { join } from "node:path";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
-import { ompPackageRoot } from "./omp-runtime";
 
 /** Used only when the installed omp's catalog cannot be read. */
 export const FALLBACK_BOOT_MODEL = "anthropic/claude-sonnet-4-5";
@@ -37,32 +34,16 @@ function warnFallback(error: unknown): string {
 
 /** A catalog `provider/model` selector for booting `runtime` without credentials; never rejects. */
 export async function bootModelSelector(runtime: OmpRuntime, bridgeDir: string): Promise<string> {
-	const port = new CorePort({
-		// Only the first request for an install/version needs main's package lookup; the core lays these variables over
-		// its spawn environment with omp's folders on PATH (`models/boot.rs`).
-		launch: () => {
-			const packageRoot = ompPackageRoot(runtime.bin);
-			if (!packageRoot) throw new Error(`cannot locate the omp package behind ${runtime.bin}`);
-			return {
-				script: join(bridgeDir, "boot-model.ts"),
-				cwd: process.cwd(),
-				env: { ...core().envSinceStart(), OMP_PACKAGE_ROOT: packageRoot },
-			};
-		},
-		warn: warnFallback,
-	});
 	try {
-		return (
-			await core().call<string>("models.bootSelector", {
-				bin: runtime.bin,
-				version: runtime.version,
-				port: port.id,
-				fallback: FALLBACK_BOOT_MODEL,
-			})
-		).result;
+		const { result } = await core().call<{ selector: string | null; warning?: string }>("models.bootSelector", {
+			bin: runtime.bin,
+			version: runtime.version,
+			bridgeDir,
+			env: core().envSinceStart(),
+		});
+		if (result.warning !== undefined) return warnFallback(result.warning);
+		return result.selector ?? FALLBACK_BOOT_MODEL;
 	} catch (error) {
 		return warnFallback(error);
-	} finally {
-		port.close();
 	}
 }
