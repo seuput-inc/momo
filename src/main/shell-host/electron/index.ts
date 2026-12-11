@@ -160,13 +160,7 @@ export const macPermissionsHost: MacPermissionsHost = {
 
 export const previewProfileHost: PreviewProfileHost = {
 	list: () => client.call("previewProfile.list"),
-	create: name => client.call("previewProfile.create", { name }),
 	delete: id => client.call("previewProfile.delete", { id }),
-	stageExtension: (profile, path) => client.call("previewProfile.stageExtension", { profile, path }),
-	commitExtension: (profile, token, consent) =>
-		client.call("previewProfile.commitExtension", { profile, token, consent }),
-	discardExtension: (profile, token) => client.call("previewProfile.discardExtension", { profile, token }),
-	revokeExtension: (profile, key) => client.call("previewProfile.revokeExtension", { profile, key }),
 };
 
 export function openPageExternal(url: string): Promise<void> {

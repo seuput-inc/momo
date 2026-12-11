@@ -35,7 +35,6 @@ import {
 	VISUAL_SCHEME,
 } from "../../shared/preview";
 import {
-	type PreviewProfile,
 	type PreviewProfileRef,
 	type PreviewProfilesRequest,
 	type PreviewProfilesResults,
@@ -451,8 +450,11 @@ export type PreviewHostRequest =
 	| { action: "newTab"; url?: string; profile?: PreviewProfileRef };
 
 /** Handlers for the 9 preview host/stream/profile channels, bound to `momo-core` via `preview.hostIpcPort`. */
-/** A `preview:profiles` request main answers: every one but `list`, which the core answers from the shell's list. */
-export type PreviewProfileChange = Exclude<PreviewProfilesRequest, { action: "list" }>;
+/**
+ * The one `preview:profiles` request main answers: a `delete`, whose tabs close in main's Preview pages first. The
+ * core answers `list` from the shell's list and asks the shell itself for every other change (`ipc/preview.rs`).
+ */
+export type PreviewProfileChange = Extract<PreviewProfilesRequest, { action: "delete" }>;
 
 export interface PreviewHostHandlers {
 	command(caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState>;
@@ -464,10 +466,9 @@ export interface PreviewHostHandlers {
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
 	/**
-	 * `preview:profiles`: opt-in persistent profiles and their extensions. The core (`browsing.rs` `ipc_profiles`) has
-	 * already refused every caller but this computer's own app window and checked the request (a `pickExtension`'s
-	 * profile against the shell's list). Its `list` never reaches main: the core reads the shell's list itself
-	 * (`browsing.rs` `profiles_list`); main makes the changes that need its pages, a folder dialog or the shell.
+	 * `preview:profiles` `delete`: the core (`ipc/preview.rs`, over `browsing.rs` `profiles_checked`) has already
+	 * refused every caller but this computer's own app window and checked the request. Its tabs close here, in every
+	 * window's Preview, before the shell removes the profile; every other request never reaches main.
 	 */
 	profiles(caller: IpcCaller, request: PreviewProfileChange): Promise<unknown>;
 }
@@ -1314,43 +1315,18 @@ export function registerPreviewHost(
 		if (!profileHost) throw new Error("Persistent Preview profiles need Momo's shell");
 		return profileHost;
 	};
-	const listProfiles = async (): Promise<PreviewProfile[]> => (await shellProfiles().list()).profiles;
-	/** `preview:profiles` but its `list`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
-	const profiles = async (caller: IpcCaller, request: PreviewProfileChange): Promise<unknown> => {
+	/** `preview:profiles` `delete`, its caller and request checked by the core (`ipc/preview.rs`). */
+	const profiles = async (_caller: IpcCaller, request: PreviewProfileChange): Promise<unknown> => {
+		if (request.action !== "delete") throw new Error("Invalid Preview profiles request");
 		const shell = shellProfiles();
-		switch (request.action) {
-			case "create":
-				await shell.create(request.name);
-				return listProfiles();
-			case "delete": {
-				// Its tabs close in every window first, each one's DevTools before its page (`closePage`); the shell then
-				// closes whatever is left the same way, ends the profile's browser and removes its folder for good.
-				for (const host of [...hosts.values()])
-					for (const page of host.pages.filter(candidate => candidate.profile?.id === request.id))
-						removePage(host, page);
-				profileSessions.delete(request.id);
-				await shell.delete(request.id);
-				return listProfiles();
-			}
-			case "pickExtension": {
-				const win = caller.browserWindow;
-				if (!win) throw new Error("Persistent Preview profiles are only for this computer's own Momo window");
-				const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
-				const folder = picked.canceled ? undefined : picked.filePaths[0];
-				if (!folder) return null;
-				return (await shell.stageExtension(request.profile, folder))
-					.review satisfies PreviewProfilesResults["pickExtension"];
-			}
-			case "addExtension":
-				await shell.commitExtension(request.profile, request.token, request.consent);
-				return listProfiles();
-			case "discardExtension":
-				await shell.discardExtension(request.profile, request.token);
-				return listProfiles();
-			case "revokeExtension":
-				await shell.revokeExtension(request.profile, request.key);
-				return listProfiles();
-		}
+		// Its tabs close in every window first, each one's DevTools before its page (`closePage`); the shell then closes
+		// whatever is left the same way, ends the profile's browser and removes its folder for good.
+		for (const host of [...hosts.values()])
+			for (const page of host.pages.filter(candidate => candidate.profile?.id === request.id))
+				removePage(host, page);
+		profileSessions.delete(request.id);
+		await shell.delete(request.id);
+		return (await shell.list()).profiles satisfies PreviewProfilesResults["delete"];
 	};
 	/** Who a preview call is for: the app window that asked, or a paired viewer's virtual window. */
 	const previewOwner = (caller: IpcCaller): PreviewOwner => {

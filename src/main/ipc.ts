@@ -684,25 +684,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		coreBrowsingHistory(app.getPath("userData")),
 		previewProfileHost(),
 	);
-	// `preview:open-file` and `preview:host-port` route directly from tauri-shell to momo-core (`browsing.rs`), which
-	// checks their arguments (`[tabId, file]` strings, `[tabId, port]` with a port in 1–65535) before asking here.
+	// `preview:host-port` routes directly from tauri-shell to momo-core (`browsing.rs`), which checks its arguments
+	// (`[tabId, port]` with a port in 1–65535) before asking here. `preview:open-file` is the core's alone
+	// (`ipc/preview.rs`: the pool's cwd, `visual.tool`'s open and its `preview:visual` page push).
 	bindCorePort("preview.ipcPort", {
-		// A person's "Open in Preview" on a page or picture of the Files viewer (Orca's workspace document preview,
-		// `browser-pane/workspace-doc/**`): the file becomes a visual of the tab, in the same confined visual session as
-		// the agent's `gui_visualize`, and the tab's window shows it.
-		openFile: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const [tabId, file] = call.args as [string, string];
-			if (!caller.win) throw new Error("Invalid file");
-			const target = deps.sidecarPool.tabTarget(caller.win, tabId);
-			const sidecar = target && !target.device ? deps.sidecarPool.sidecarOf(target.tabId) : null;
-			if (!target || !sidecar) throw new Error("Only a tab on this computer shows its files in the Preview");
-			// The agent's own `open` (`visual.tool`): the same checks, limits and line of opens; its `reveal` is the visual.
-			const step = await visuals.tool(target.tabId, sidecar.cwd, { action: "open", target: file });
-			const visualId = "text" in step && !step.isError ? step.reveal : undefined;
-			if (!visualId) throw new Error("text" in step ? step.text : "Invalid file");
-			caller.win.webContents.send(PREVIEW_VISUAL, { tabId, visualId } satisfies PreviewVisualEvent);
-		},
 		// A paired host tab's dev server in this window's Preview (Orca's paired server forwards, H105): a stand-in here
 		// whose connections the host dials only to a port the tab's own processes listen on (remote/port-tunnels.ts).
 		hostPort: async (call: CoreIpcPortCall) => {

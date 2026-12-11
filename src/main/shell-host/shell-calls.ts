@@ -5,7 +5,7 @@
  */
 import * as electron from "electron";
 import type { MacPermission, MacPermissionStatus } from "../../shared/mac-permissions";
-import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from "../../shared/preview-profiles";
+import type { PreviewProfile } from "../../shared/preview-profiles";
 import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./update-bundle";
 
 export type UpdateSweep = { area: "downloads"; asset?: string } | { area: "updates"; asset: string };
@@ -65,17 +65,13 @@ export function updateHost(): UpdateHost {
 
 /**
  * The shell's opt-in persistent Preview profiles (`previewProfile.*`, crates/shell/PROTOCOL.md §6a): it owns their
- * folders, their browsers and the checks on an extension. Main calls it only for its own app window's person.
+ * folders, their browsers and the checks on an extension. Main asks only a `delete` (its Preview pages close first)
+ * and the list that answers it; the core asks every other change on the shell's port (`ipc/preview.rs`).
  */
 export interface PreviewProfileHost {
 	list(): Promise<{ profiles: PreviewProfile[] }>;
-	create(name: string): Promise<{ profile: PreviewProfile }>;
 	/** Answers once the profile's pages closed, its browser ended and its folder is gone. */
 	delete(id: string): Promise<{ deleted: string }>;
-	stageExtension(profile: string, path: string): Promise<{ review: PreviewExtensionReview }>;
-	commitExtension(profile: string, token: string, consent: boolean): Promise<{ extension: PreviewExtension }>;
-	discardExtension(profile: string, token: string): Promise<unknown>;
-	revokeExtension(profile: string, key: string): Promise<unknown>;
 }
 
 /** The shell's profiles; null under a host without them (a test's fake `electron`). */

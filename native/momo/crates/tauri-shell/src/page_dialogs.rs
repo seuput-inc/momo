@@ -84,19 +84,7 @@ pub(crate) fn bundle_destination(params: &Value) -> Result<Value, crate::wire::W
     if params["dialog"] == false {
         return Ok(json!(file));
     }
-    let win = params["wc"]
-        .as_u64()
-        .and_then(|wc| {
-            crate::runtime()
-                .registry
-                .lock()
-                .expect("registry")
-                .page(wc)
-                .and_then(|page| page.identity.win)
-        })
-        .ok_or_else(|| {
-            crate::wire::WireError::new("no_window", "No window to show the save dialog in")
-        })?;
+    let win = page_window(params, "No window to show the save dialog in")?;
     let selected = save(
         win,
         json!({"defaultPath":file,"filters":[{"name":"Zip","extensions":["zip"]}]}),
@@ -110,6 +98,43 @@ pub(crate) fn bundle_destination(params: &Value) -> Result<Value, crate::wire::W
         )
     })?;
     Ok(json!(selected))
+}
+
+/// The native window of the page whose contents id is `params.wc` (the core's authenticated caller).
+fn page_window(params: &Value, missing: &str) -> Result<u64, crate::wire::WireError> {
+    params["wc"]
+        .as_u64()
+        .and_then(|wc| {
+            crate::runtime()
+                .registry
+                .lock()
+                .expect("registry")
+                .page(wc)
+                .and_then(|page| page.identity.win)
+        })
+        .ok_or_else(|| crate::wire::WireError::new("no_window", missing))
+}
+
+/// A persistent Preview profile's extension folder (`preview:profiles` `pickExtension`, the core's
+/// `previewProfile.pickExtension {wc}` ask): an open-folder dialog over the asking page's window, as main's
+/// `dialog.showOpenDialog(win, {properties: ["openDirectory"]})` showed it; None when cancelled. Runs on the blocking
+/// pool.
+pub(crate) fn extension_folder(params: &Value) -> Result<Option<String>, crate::wire::WireError> {
+    let win = page_window(params, "No window to show the folder dialog in")?;
+    let picked = open(win, json!({"properties": ["openDirectory"]})).map_err(|error| {
+        crate::wire::WireError::new(
+            "failed",
+            error["message"]
+                .as_str()
+                .unwrap_or("The dialog could not be shown"),
+        )
+    })?;
+    Ok(picked
+        .as_array()
+        .and_then(|paths| paths.first())
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned))
 }
 
 /// `system:save-dialog (defaultPath?, filters?)`: the chosen path, or null.
