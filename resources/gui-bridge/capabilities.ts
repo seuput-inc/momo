@@ -886,7 +886,12 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	},
 	/** modes/bots.ts: the public `before_agent_start` hook (a `message` result) and the journal for the bot's payload. */
 	bots: {
+		modules: {
+			[`${AGENT}/tools/path-utils`]: ["resolveToCwd()", "resolveSyscallTarget()"],
+			"@oh-my-pi/pi-natives": ["editInspect()"],
+		},
 		session: [
+			"getToolByName()",
 			"sessionManager.getBranch()",
 			"sessionManager.appendCustomEntry()",
 			"sessionManager.getCwd()",

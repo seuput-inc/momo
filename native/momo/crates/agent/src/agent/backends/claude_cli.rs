@@ -260,6 +260,14 @@ pub fn build_claude_command(
         "--include-partial-messages".to_owned(),
     ];
 
+    if spec.bot_coordinator && !spec.disable_tools {
+        // The hook inherits the host-set root and executable. A missing hook is a blocking
+        // exit (2), even when Claude runs in bypassPermissions mode.
+        let settings = serde_json::json!({"hooks":{"PreToolUse":[{"matcher":"^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Task|Agent|mcp__.*)$","hooks":[{
+            "type":"command","command":"\"$MOMO_CLI_COMMAND\" bot-write-hook || exit 2"
+        }]}]}});
+        args.extend(["--settings".to_owned(), settings.to_string()]);
+    }
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         let config = serde_json::json!({"mcpServers":{"momo":{"command":cli,"args":["mcp"]}}});
         args.extend(["--mcp-config".to_owned(), config.to_string()]);
@@ -960,6 +968,9 @@ impl AgentAdapter for ClaudeCliAdapter {
                     CLAUDE_ENV_REMOVE,
                 );
 
+                if runtime.spec.bot_coordinator {
+                    cmd.env("MOMO_BOT_WRITE_ROOT", &runtime.spec.cwd);
+                }
                 if input.effort.is_some() {
                     cmd.env_remove("CLAUDE_CODE_EFFORT_LEVEL");
                 }
@@ -1657,6 +1668,32 @@ mod tests {
         .args;
         for flag in ["--no-session-persistence", "--tools", "--strict-mcp-config"] {
             assert!(!args.iter().any(|a| a == flag), "{flag} in {args:?}");
+        }
+    }
+
+    #[test]
+    fn coordinator_hook_applies_even_in_bypass_permissions() {
+        let mut spec = SessionSpec::new("bot", "/bot");
+        let build = |s: &SessionSpec| {
+            build_claude_command("claude".into(), s, None, None, false, None, None).args
+        };
+        assert!(!build(&spec).iter().any(|arg| arg == "--settings"));
+        spec.bot_coordinator = true;
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::FullAccess,
+        ] {
+            spec.approval_mode = mode;
+            let args = build(&spec);
+            let settings = args.windows(2).find(|p| p[0] == "--settings").unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+            assert!(
+                settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains("bot-write-hook || exit 2")
+            );
         }
     }
 

@@ -120,9 +120,9 @@ export function fillSection(text: string, values: Readonly<Record<string, string
 /**
  * The prompt section: who the bot is and how it works. It reads only the name, the folder, its first run and
  * `SOUL.md`, so it stays the same text turn after turn and the prompt cache holds; what changes every turn goes in the
- * note. The first-run rules (Orca's `bot-preamble.ts:94-102`: Momo's kickoff gets a greeting and one question, the
- * owner's first task one small real piece of work shown, then SOUL.md) ride while the core says the first run lasts
- * (`firstRun`), whether or not SOUL.md exists: a bot made with a purpose has one from the start. The words are
+ * note. The kickoff gets a greeting and one question. On the owner's first project task the bot registers an item,
+ * opens its worker and writes SOUL.md. These first-run rules last while the core says `firstRun`, even when a bot
+ * created with a purpose already has SOUL.md. The words are
  * `bot-section.json`, which the core also renders for a bot chat on another backend (`sidecar/bot_rules.rs`).
  */
 export function botSection(bot: BotContext["bot"], soul: string | null): string {
