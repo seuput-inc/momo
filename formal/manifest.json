@@ -68,7 +68,7 @@
 				"native/momo/crates/tauri-shell/src/main.rs:2285-2295",
 				"native/momo/crates/tauri-shell/src/main.rs:2313-2325"
 			],
-			"syncCommit": "55764dfa71cdbd8e2318943d127eb03f5168eacc"
+			"syncCommit": "a837f8e6736111d26906aea49ac556a243ed4b46"
 		},
 		{
 			"id": "turn-resume",
