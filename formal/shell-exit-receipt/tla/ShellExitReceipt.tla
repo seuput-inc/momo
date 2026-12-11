@@ -33,13 +33,13 @@ RequestExit(c) ==
                     !.queue = Append(@, "exit")]
 
 \* @code native/momo/crates/tauri-shell/src/host.rs:250-273 The reader dispatches requests and events in FIFO order.
-\* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:179-193 The relaunch event stores the relaunch arguments on the reader thread.
+\* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:177-191 The relaunch event stores the relaunch arguments on the reader thread.
 ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.relaunchSet = TRUE]
 
-\* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:168-170 Requests go to the UI thread in the order the reader took them.
-\* @code native/momo/crates/tauri-shell/src/main.rs:1469-1491 `app.exit` sets EXITING and terminates the quit chain before queueing its answer.
+\* @code native/momo/crates/tauri-shell/src/node_host/wire.rs:167-169 Requests go to the UI thread in the order the reader took them.
+\* @code native/momo/crates/tauri-shell/src/main.rs:1477-1499 `app.exit` sets EXITING and terminates the quit chain before queueing its answer.
 AcceptExit ==
   /\ s.queue # <<>> /\ Head(s.queue) = "exit" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.accepted = TRUE, !.answer = "queued"]
@@ -56,15 +56,15 @@ NodeExit ==
   /\ s.node = "alive" /\ s.answer = "received"
   /\ s' = [s EXCEPT !.node = "ended"]
 
-\* @code native/momo/crates/tauri-shell/src/main.rs:1519-1547 After preview and cores settle, the accepted exit ends the Tauri event loop.
-\* @code native/momo/crates/tauri-shell/src/main.rs:2275-2285 RunEvent::Exit stops Node.
+\* @code native/momo/crates/tauri-shell/src/main.rs:1529-1557 After preview and cores settle, the accepted exit ends the Tauri event loop.
+\* @code native/momo/crates/tauri-shell/src/main.rs:2285-2295 RunEvent::Exit stops Node.
 \* @code native/momo/crates/tauri-shell/src/node_host/process.rs:122-139 Accepted exit holds stdin during the wait.
 BeginStop ==
   /\ s.accepted /\ s.phase = "requested" /\ s.result = "none"
   /\ s' = [s EXCEPT !.phase = "stopping",
                     !.stdin = IF KeepStdin THEN "open" ELSE "closed"]
 
-\* @code src/main/shell-host/electron/index.ts:184-203 EOF calls endMain, which exits with failure even if an answer is pending.
+\* @code src/main/shell-host/electron/index.ts:196-215 EOF calls endMain, which exits with failure even if an answer is pending.
 ObserveEOF ==
   /\ s.stdin = "closed" /\ s.node = "alive"
   /\ s' = [s EXCEPT !.node = "ended", !.prematureEOF = s.accepted /\ s.answer # "received"]
@@ -79,7 +79,7 @@ TimeoutKill ==
   /\ s.phase = "stopping" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.node = "ended"]
 
-\* @code native/momo/crates/tauri-shell/src/main.rs:2303-2315 Relaunch is spawned after run_return, so after stop has joined Node.
+\* @code native/momo/crates/tauri-shell/src/main.rs:2313-2325 Relaunch is spawned after run_return, so after stop has joined Node.
 JoinAndFinalize ==
   /\ s.phase = "stopping" /\ s.node = "ended" /\ s.result = "none"
   /\ s' = [s EXCEPT !.joined = TRUE, !.phase = "done", !.result = "exit",
