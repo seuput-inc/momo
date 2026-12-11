@@ -343,7 +343,10 @@ async fn saves_the_forwards_as_main_did_and_retries_a_run_that_could_not_start()
     assert_eq!(status["attempt"], 1);
     assert_eq!(status["error"], format!("spawn {missing} ENOENT"));
     let at = status["at"].as_u64().unwrap();
-    assert!(at > now_ms() && at <= now_ms() + 2_000, "{status}");
+    assert!(
+        at > momo_base::clock::wall_ms() && at <= momo_base::clock::wall_ms() + 2_000,
+        "{status}"
+    );
     // A wake goes at once with a fresh budget.
     let told_before = told.relock().len();
     tools.wake();

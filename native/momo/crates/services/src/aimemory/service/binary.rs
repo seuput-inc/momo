@@ -110,11 +110,7 @@ pub fn sha256_file(file: &Path) -> std::io::Result<String> {
         }
         hash.update(&chunk[..read]);
     }
-    Ok(hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(crate::hex(&hash.finalize()))
 }
 
 /// `<tools>/ai-memory`: every staged version lives below it.
