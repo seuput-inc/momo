@@ -1,5 +1,7 @@
 //! Terminal targets need the live window and sidecar. Main either binds the local PTY in the same
 //! tick as that lookup (so a release cannot overtake it), or returns the name of the paired host.
+//! Which shells a tab offers needs no main (B3-37): the pool says whether the window's tab is a paired host's
+//! (`fs::workspace`, main's `tabTarget(win, tab).device` before).
 use crate::ipc::{Handled, IpcContext, port::IpcPort};
 use crate::remote::devices::host_call;
 use crate::server::{Fault, Registry};
@@ -7,19 +9,26 @@ use serde_json::{Value, json};
 
 static PORT: IpcPort = IpcPort::new("terminal_unavailable", "Terminal service is not connected");
 
+/// `SCRATCH_TERMINAL_TAB` (`src/shared/terminal-types.ts`): the window's quick terminal, kept by no session.
+const SCRATCH: &str = "~scratch";
+
 pub(super) fn register(registry: &mut Registry) {
     registry.add("terminal.ipcPort", |call| PORT.open_call(call));
 }
 
 pub(super) fn shells(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        if args.first().is_some_and(Value::is_string) && ctx.caller.window.is_some() {
-            let peer = PORT.ask_value("tabDevice", ctx, args).await?;
-            if let Some(device) = peer.as_ref().and_then(Value::as_str) {
-                return Ok(Some(
-                    host_call::request(device, "terminal.shells", json!({}), None).await?,
-                ));
-            }
+        // The quick terminal is this computer's own; an unknown tab, too, as main's lookup found no device for it.
+        if let Some(tab) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|tab| *tab != SCRATCH)
+            && let super::fs::Workspace::Remote { device, .. } =
+                super::fs::workspace(&ctx, Some(tab)).await?
+        {
+            return Ok(Some(
+                host_call::request(&device, "terminal.shells", json!({}), None).await?,
+            ));
         }
         Ok(Some(crate::stock::terminal_shells().await?))
     })
@@ -155,14 +164,17 @@ mod tests {
             user_data: None,
             caller: serde_json::from_value(json!({"key":"w1","window":1,"connId":null})).unwrap(),
         };
-        assert!(
-            shells(ctx.clone(), vec![])
-                .await
-                .unwrap()
-                .unwrap()
-                .as_array()
-                .is_some_and(|s| !s.is_empty())
-        );
+        // No tab, the quick terminal, or a tab the pool does not know: this computer's shells, main never asked.
+        for args in [vec![], vec![json!(SCRATCH)], vec![json!("tab")]] {
+            assert!(
+                shells(ctx.clone(), args)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_array()
+                    .is_some_and(|s| !s.is_empty())
+            );
+        }
         for op in [
             json!({"action":"create","rows":24,"cols":80,"program":{}}),
             json!({"action":"list","budget":65537}),
