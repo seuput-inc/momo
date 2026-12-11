@@ -202,9 +202,12 @@ import { creditSpendRun } from "./omp-launch";
 import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
 import {
 	installedOmpForProfile,
+	ompOwnEnv,
 	ompPackageRoot,
+	ompRunEnv,
 	refreshSystemOmp,
 	setOmpAccountCheck,
+	spawnEnvOver,
 	systemOmp,
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
@@ -232,7 +235,6 @@ import { listTaggedProcesses, SESSION_PROCESSES_FILE, SessionProcesses } from ".
 import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./session-scratch";
 import { SessionSummaries, type SummarySource } from "./session-summaries";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
-import { findBun } from "./setup/supervisor";
 import {
 	admitNotification,
 	appIconPath,
@@ -276,7 +278,6 @@ import { FORWARDED_TAB_EVENT_KEYS, SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
 import { nextSnowflake } from "./snowflake";
-import { shellSpawnEnv } from "./spawn-env";
 import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
@@ -1515,7 +1516,9 @@ const appStartup = app.whenReady().then(async () => {
 			statsServer?.fetch(path, params) ?? Promise.resolve({ ready: false, exhausted: statsLaunchSettled }),
 		statsText: mainT,
 		benchmarkOmp: systemOmp,
-		benchmarkEnv: async () => ({ ...process.env, ...(await shellSpawnEnv()), ...(await resolveProxyEnvForSpawn()) }),
+		// The core lays both omps' environments out (`tools.ompRunEnv`, `models.setupRun`): main sends only its own.
+		benchmarkEnv: async bin => ompRunEnv(bin, await resolveProxyEnvForSpawn()),
+		modelSetupEnv: async () => ompOwnEnv(await resolveProxyEnvForSpawn()),
 		localEngines: {
 			read: () => prefsStore().get(LOCAL_ENGINE_DETECT_PREF),
 			// Stored first (committed by the core, read back at once here), then the core's detector follows it.
@@ -2293,12 +2296,16 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		persistTerminal: enabled => prefs.set(AI_MEMORY_TERMINAL_PREF, enabled),
 		...(aiMemoryUnitPidFile ? { unit: pidFileControl(aiMemoryUnitPidFile) } : {}),
-		spawnEnv: async () => ({ ...process.env, ...(await shellSpawnEnv()) }),
+		spawnEnv: () => spawnEnvOver(),
 		beforeStart: afterFirstTab,
 		// Windows starts `setup` through Bun; on a fresh machine the setup may still be installing it, and the setup's
 		// state (its `onState` above) runs the wiring again once Bun is there.
 		...(platform === "win32"
-			? { bunPresent: async () => findBun({ ...process.env, ...(await shellSpawnEnv()) }) !== null }
+			? {
+					bunPresent: async () =>
+						(await core().call<string | null>("tools.findBin", { names: ["bun.exe"], bun: true })).result !==
+						null,
+				}
 			: {}),
 		quality: () => {
 			if (!aiMemoryCare || !aiMemoryUpkeep) throw new Error("Memory quality clients are not initialized");

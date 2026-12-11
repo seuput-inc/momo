@@ -10,9 +10,8 @@ import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
-import { installedOmpForProfile, ompPackageRoot, ompPathEnv } from "./omp-runtime";
+import { installedOmpForProfile, ompPackageRoot, ompPathEnv, spawnEnvOver } from "./omp-runtime";
 import { tookStep } from "./slow-steps";
-import { shellSpawnEnv } from "./spawn-env";
 
 /** How long one request may wait (queued behind others included) before only that request fails. */
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -78,8 +77,9 @@ function answerLaunches(): void {
 }
 
 async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise<WorkerLaunch> {
-	const [omp, shell] = await Promise.all([installedOmpForProfile(), shellSpawnEnv()]);
-	const host = { ...process.env, ...shell };
+	// The whole spawn environment is the core's (`spawnEnvOver`). Not `ompRunEnv`: the terminals worker's shells are the
+	// person's own, and keep whatever telemetry setting the person's environment has.
+	const [omp, host] = await Promise.all([installedOmpForProfile(), spawnEnvOver()]);
 	if (!omp.ok) throw refuseWithoutOmp(omp.error);
 	const root = ompPackageRoot(omp.runtime.bin);
 	if (!root) throw new Error("Cannot locate omp package");
@@ -89,7 +89,7 @@ async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise
 		// The control socket's variables reach a terminal only per request (`terminalRequest`), never from here.
 		env: {
 			...withoutControlEnv(withoutTestEnv(host)),
-			PATH: ompPathEnv(omp.runtime.bin, host.PATH ?? ""),
+			PATH: ompPathEnv(omp.runtime.bin, host.PATH ?? process.env.PATH ?? ""),
 			OMP_PACKAGE_ROOT: root,
 			PI_NOTIFICATIONS: "off",
 		},

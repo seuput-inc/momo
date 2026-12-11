@@ -199,8 +199,24 @@ export function ompOwnEnv(env: Record<string, string> = {}): Record<string, stri
 }
 
 /** The whole environment an omp main starts itself runs with, laid out by the core (`tools.ompRunEnv`). */
-async function ompRunEnv(bin: string, env?: Record<string, string>): Promise<Record<string, string>> {
+export async function ompRunEnv(bin: string, env?: Record<string, string>): Promise<Record<string, string>> {
 	return (await core().call<Record<string, string>>("tools.ompRunEnv", { bin, env: ompOwnEnv(env) })).result;
+}
+
+/**
+ * The whole spawn environment of a process main still starts itself (an omp tab, the stock helper's workers, the land
+ * check's shell, memory's commands), laid out by the core (`tools.spawnEnvOver`, `crates/core/src/tools/env.rs`): `own`
+ * (what main set since the core started, by default) over the core's spawn environment, which is main's variables at
+ * the core's start with the managed tools' folders, the login shell's exports main lacks and the merged spawn PATH
+ * (`momo-shellenv`, #189), ambient repository selectors and test switches dropped. `includeProxy`: the login shell's
+ * proxy variables too, for an omp tab that applies Momo's proxy policy over them. Main computes no spawn environment
+ * and reads no spawn PATH (the deleted `spawn-env.ts`).
+ */
+export async function spawnEnvOver(
+	own: Record<string, string> = core().envSinceStart(),
+	includeProxy = false,
+): Promise<Record<string, string>> {
+	return (await core().call<Record<string, string>>("tools.spawnEnvOver", { env: own, includeProxy })).result;
 }
 
 async function runOmp(
