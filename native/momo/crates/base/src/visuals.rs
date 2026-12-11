@@ -6,7 +6,7 @@ mod store;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-pub use store::{ipc_visuals, open_file, saved_after_retry};
+pub use store::{TabRequest, ipc_visuals, open_file, saved_after_retry, tab_views};
 use tokio::io::AsyncReadExt;
 
 use crate::fs::{disk, error::NodeError};
