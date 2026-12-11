@@ -12,7 +12,7 @@ export interface BotRailModel<Item> {
 	running: number;
 	/** Every worker the bot has not closed. */
 	workers: number;
-	/** The worker the phone's line names: the newest one at work. */
+	/** The worker the summary line names: the newest one at work. */
 	lead?: BotWorker;
 	/** Finished workers with a branch: the merges the rail can ask for, newest first. */
 	mergeable: readonly BotWorker[];
@@ -84,7 +84,7 @@ export function todoRail(phases: readonly TodoPhase[]): TodoRail | null {
  * Whether a project session has work to show (#73): a todo still open, changes (uncommitted files, or commits ahead
  * of or behind the base), a check running or failed, a dev server's port, an agent or child session at work. A clean,
  * idle checkout says nothing: its branch name alone never raises the rail, nor do a finished todo list or checks that
- * all passed. A phone's line names only the todos, the changes and the agents, so only those raise it there.
+ * all passed. One rule at every width (#415).
  */
 export function sessionRailActive(input: {
 	todo: TodoRail | null;
@@ -94,11 +94,9 @@ export function sessionRailActive(input: {
 	checks: readonly { state: string }[];
 	port: boolean;
 	agents: number;
-	phone: boolean;
 }): boolean {
 	const todoOpen = !!input.todo && input.todo.done < input.todo.total;
 	const changed = input.files > 0 || input.ahead > 0 || input.behind > 0;
 	if (todoOpen || changed || input.agents > 0) return true;
-	if (input.phone) return false;
 	return input.port || input.checks.some(check => check.state === "running" || check.state === "failed");
 }
