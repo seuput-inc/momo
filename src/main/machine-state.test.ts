@@ -213,7 +213,13 @@ describe("machine state around a stall", { timeout: 30_000 }, () => {
 		state.slowStep({ kind: "loop", name: "unknown", ms: STALL_MS });
 		state.slowStep({ kind: "hub", name: "pool.call", ms: 2_600 });
 		await pass(1_000);
-		expect(lines.map(line => line.message)).toEqual(["loop before", "hub before", "loop after", "hub after"]);
+		expect(lines.slice(0, 2).map(line => line.message)).toEqual(["loop before", "hub before"]);
+		expect(
+			lines
+				.slice(2)
+				.map(line => line.message)
+				.sort(),
+		).toEqual(["hub after", "loop after"]);
 	});
 
 	it("still says what main reads itself when the core does not answer", async () => {
@@ -243,11 +249,19 @@ describe("machine state around a stall", { timeout: 30_000 }, () => {
 		await pass(STATE_REPEAT_MS - 1);
 		state.stalled("loop");
 		// The second loop stall is counted on the next pair written, whatever its kind.
-		expect(lines.map(line => [line.message, line.details.dropped])).toEqual([
+		expect(lines.slice(0, 2).map(line => [line.message, line.details.dropped])).toEqual([
 			["loop before", undefined],
 			["hub before", undefined],
-			["loop after", undefined],
+		]);
+		// The two independent core reads may finish in either order.
+		expect(
+			lines
+				.slice(2)
+				.map(line => [line.message, line.details.dropped])
+				.sort(),
+		).toEqual([
 			["hub after", 1],
+			["loop after", undefined],
 		]);
 
 		await pass(1);

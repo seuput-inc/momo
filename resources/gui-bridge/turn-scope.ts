@@ -219,7 +219,9 @@ function oneLine(text: string): string {
 
 /** A command line's words, or undefined when it holds a character a shell or `cmd.exe` interprets, or an unclosed quote. */
 export function plainWords(command: string): string[] | undefined {
-	if ([...command].some(c => POLICY.shellMetacharacters.includes(c))) return undefined;
+	// Ignore literal DOS short-name tildes only while checking shell syntax. Keep the original words.
+	const syntax = command.replace(/([a-z0-9])~(?=\d)/gi, "$1");
+	if ([...syntax].some(c => POLICY.shellMetacharacters.includes(c))) return undefined;
 	const words: string[] = [];
 	let word = "";
 	let inWord = false;

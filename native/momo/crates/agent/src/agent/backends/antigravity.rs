@@ -4828,7 +4828,10 @@ mod tests {
 
     #[test]
     fn bot_acp_artifacts_are_confined_to_the_current_conversation() {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::Builder::new()
+            .prefix("RUNNER~1-")
+            .tempdir()
+            .unwrap();
         let bot = tempfile::tempdir().unwrap();
         let artifacts = conversation_artifacts(home.path(), "current-id").unwrap();
         let workspace = BotWorkspace {
