@@ -299,6 +299,22 @@ impl Main {
         .await
     }
 
+    /// Leave one callback of an acquire unanswered so another request can interleave with it.
+    async fn hold_acquire(&mut self, tab: &str, question: &str) -> (u64, Value) {
+        self.next += 1;
+        let id = self.next;
+        let line = json!({"id": id, "method": "hub.call", "params": {
+            "to": self.instance, "method": "acquire",
+            "params": {"tab": tab, "win": 1, "cwd": "/work", "sessionPath": "/s/original", "now": 1_000}
+        }}).to_string() + "\n";
+        self.write.write_all(line.as_bytes()).await.unwrap();
+        let item = self
+            .reply_to(id, |item| item["q"] == question)
+            .await
+            .expect_err("acquire reached its callback");
+        (id, item)
+    }
+
     async fn owner(&mut self, path: &str, device: Option<&str>) -> Value {
         self.call("sessionOwner", json!({"path": path, "device": device}))
             .await
@@ -349,6 +365,104 @@ fn ask_kinds(blocking: bool) -> Value {
 
 fn opts() -> Value {
     json!({"layoutVersion": 1, "maxFormerTabIds": 8, "stopSessionWaitMs": 60_000, "testTabIds": true})
+}
+
+#[tokio::test]
+async fn a_local_acquire_cannot_take_back_a_closed_reservation() {
+    for question in ["spawn", "acquired", "start"] {
+        let mut main = Main::start(opts()).await;
+        let (request, held) = main.hold_acquire("same-id", question).await;
+        if question == "spawn" {
+            assert!(held["entry"].is_u64());
+            assert!(
+                main.call("tabLayoutForWindow", json!({"win":1}))
+                    .await
+                    .is_null()
+            );
+            assert_eq!(
+                main.call("tabsForWindow", json!({"win":1})).await,
+                json!([])
+            );
+            assert_eq!(
+                main.acquire("same-id", 2, None, false).await,
+                json!({"ok":false, "added":true})
+            );
+            main.call("ensureStarted", json!({"tab":"same-id"})).await;
+            assert_eq!(main.asks("start"), 0);
+        }
+        main.call("windowClosed", json!({"win":1})).await;
+        assert_eq!(main.disposed("same-id"), 1, "{question}");
+        assert_eq!(
+            main.acquire("same-id", 2, Some("/s/new"), true).await["ok"],
+            true
+        );
+
+        main.reply_ask(&held, Value::Null).await;
+        let frame = main.reply_to(request, |_| false).await.unwrap();
+        assert_eq!(
+            frame["result"],
+            json!({"ok":false, "added":true}),
+            "{question}"
+        );
+        assert!(main.owner("/s/original", None).await.is_null());
+        assert_eq!(main.owner("/s/new", None).await["winId"], 2);
+        assert_eq!(main.disposed("same-id"), 1);
+        assert_eq!(
+            main.asks("start"),
+            0,
+            "the old acquire must not start the replacement"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_acquire_can_only_claim_the_seed_it_checked() {
+    let mut main = Main::start(opts()).await;
+    let seed = |file: &str| {
+        json!({"tabs":[{"tab":"same-id","win":1,"status":"asleep",
+        "sessionFile":file,"acquiring":true}]})
+    };
+    main.call("seed", seed("/s/old")).await;
+    let (request, held) = main.hold_acquire("same-id", "blocked").await;
+    main.call("releaseTab", json!({"tab":"same-id"})).await;
+    main.call("seed", seed("/s/replacement")).await;
+    main.reply_ask(&held, json!(false)).await;
+
+    let frame = main.reply_to(request, |_| false).await.unwrap();
+    assert_eq!(frame["result"], json!({"ok":false, "added":true}));
+    assert_eq!(main.asks("acquired"), 0);
+    assert_eq!(
+        main.acquire("same-id", 1, Some("/s/replacement"), true)
+            .await["ok"],
+        true
+    );
+    assert_eq!(main.asks("spawn"), 0);
+    assert_eq!(main.owner("/s/replacement", None).await["winId"], 1);
+}
+
+#[tokio::test]
+async fn a_failed_local_launch_callback_releases_the_reservation_and_session_file() {
+    for question in ["spawn", "acquired", "start"] {
+        let mut main = Main::start(opts()).await;
+        let (request, held) = main.hold_acquire("failed", question).await;
+        main.next += 1;
+        let answer = json!({"id":main.next, "method":"hub.answer", "params":{
+            "ask":held["ask"], "error":{"message":"factory or hook failed"}
+        }})
+        .to_string()
+            + "\n";
+        main.write.write_all(answer.as_bytes()).await.unwrap();
+
+        let frame = main.reply_to(request, |_| false).await.unwrap();
+        assert_eq!(
+            frame["result"],
+            json!({"ok":false, "added":false}),
+            "{question}"
+        );
+        assert_eq!(main.disposed("failed"), 1);
+        assert!(main.owner("/s/original", None).await.is_null());
+        assert_eq!(main.acquire("failed", 1, None, true).await["ok"], true);
+    }
 }
 
 #[tokio::test]

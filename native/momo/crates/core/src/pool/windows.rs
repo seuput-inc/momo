@@ -141,8 +141,22 @@ impl Ctx {
 
     /// `#ensureStarted`: spawn a tab's sidecar unless one is already under way or it has already run.
     pub(super) async fn ensure_started(&self, tab: &str) -> R<()> {
-        let facts = self.facts(&[tab.to_string()]).await?;
-        if facts[tab]["status"].as_str() != Some("asleep") {
+        let Some((seq, asleep)) = self.with(|pool| {
+            let entry = pool.entry(tab).filter(|entry| !entry.preparing)?;
+            let asleep = entry
+                .local_status
+                .as_ref()
+                .and_then(|payload| payload["status"].as_str())
+                .map(|status| status == "asleep");
+            Some((entry.seq, asleep))
+        }) else {
+            return Ok(());
+        };
+        let asleep = match asleep {
+            Some(asleep) => asleep,
+            None => self.facts(&[tab.to_string()]).await?[tab]["status"].as_str() == Some("asleep"),
+        };
+        if !asleep || !self.with(|pool| pool.live(seq)) {
             return Ok(());
         }
         // Zero-auto-login guard: when the profile is configured and this local tab has no bound
@@ -221,13 +235,19 @@ impl Ctx {
         let deleted = query["sessionPath"].as_str().is_some_and(|path| {
             crate::sessions::deleted::has_of(path, if hosted { None } else { device }, backend)
         });
+        // Admission checks main's held handle and may reenter the pool. Only the recovery seed present when the
+        // check began can resume this acquire.
+        let expected = self.with(|pool| pool.entry_any(tab).map(|entry| entry.seq));
         let blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
         let slot = self.with(|pool| {
             let Some(at) = pool.index(tab) else {
-                return Some(AcquireSlot::New);
+                // Release still addresses this id while it retires the old mirror.
+                return (expected.is_none() && pool.entry_any(tab).is_none())
+                    .then_some(AcquireSlot::New);
             };
             let entry = &mut pool.entries[at];
-            if !entry.recovering_acquire
+            if expected != Some(entry.seq)
+                || !entry.recovering_acquire
                 || entry.win_id != win
                 || entry.device.as_deref() != device
                 || entry.hosted_view != hosted
@@ -255,8 +275,16 @@ impl Ctx {
         })
     }
 
-    /// `acquire`: true when the tab was created (main holds its sidecar then); `added` says whether the pool holds an
-    /// entry even though a step after it threw, as the TypeScript's `catch` left it.
+    /// A local failure rolls back only the entry that reserved the id. A close or a replacement can run during a
+    /// factory, start or window callback. A lost instance has nobody left to answer cleanup asks.
+    async fn cancel_local_acquire(&self, tab: &str, seq: u64) -> R<()> {
+        if self.out.open() && self.with(|pool| pool.live(seq)) {
+            self.release(tab).await?;
+        }
+        Ok(())
+    }
+
+    /// Creates a tab on its owning window and returns whether it was acquired and whether its id is still in use.
     pub(super) async fn acquire(&self, args: Acquire, restored: Option<&Value>) -> R<(bool, bool)> {
         let effective_backend = args.backend.or_else(|| {
             restored
@@ -367,11 +395,28 @@ impl Ctx {
                     .role
                     .clone()
                     .or_else(|| args.opener.as_ref().map(|_| "worker".to_owned()));
+                // Reserve the identity before the factory enters main. A reentrant open sees the reservation and a
+                // close can retire it even while the factory is assembling the mirror and launch inputs.
+                let reservation = args.device.is_none().then(|| {
+                    let at = self.new_acquire_entry(
+                        tab.clone(),
+                        args.win,
+                        args.kind.clone(),
+                        "asleep".into(),
+                    );
+                    let seq = self.with(|pool| {
+                        let entry = &mut pool.entries[at];
+                        entry.preparing = true;
+                        entry.seq
+                    });
+                    self.when_closed(args.win, Closer::Entry(seq));
+                    seq
+                });
                 let Ok(spawned) = self
                     .ask(
                         "spawn",
                         json!({
-                            "tab": tab, "win": args.win, "cwd": args.cwd, "kind": args.kind, "fresh": args.fresh,
+                            "tab": tab, "entry": reservation, "win": args.win, "cwd": args.cwd, "kind": args.kind, "fresh": args.fresh,
                             "device": args.device, "sessionPath": args.session_path, "worktree": args.worktree,
                             "parentUnknown": parent.is_none() && (args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
                             "restorePending": restored.is_some() && args.session_path.is_none(),
@@ -392,12 +437,30 @@ impl Ctx {
                     )
                     .await
                 else {
+                    if let Some(seq) = reservation {
+                        self.cancel_local_acquire(&tab, seq).await?;
+                    }
                     return Ok((false, self.with(|pool| pool.has(&tab))));
                 };
                 let status = spawned["status"].as_str().unwrap_or("asleep").to_string();
-                let at = self.new_acquire_entry(tab.clone(), args.win, args.kind, status);
+                let at = match reservation {
+                    Some(seq) => {
+                        self.with(|pool| pool.entries.iter().position(|entry| entry.seq == seq))
+                    }
+                    None => Some(self.new_acquire_entry(
+                        tab.clone(),
+                        args.win,
+                        args.kind,
+                        status.clone(),
+                    )),
+                };
+                let Some(at) = at else {
+                    return Ok((false, self.with(|pool| pool.has(&tab))));
+                };
                 self.with(|pool| {
                     let entry = &mut pool.entries[at];
+                    entry.preparing = false;
+                    entry.status = status;
                     entry.device = args.device.clone();
                     entry.sync_local_status(&spawned);
                     // Main resolved this local lane against the current account registry. The saved
@@ -434,6 +497,7 @@ impl Ctx {
                 at
             }
         };
+        let local = args.device.is_none();
         let (seq, needs_file, bound) = self.with(|pool| {
             let bound = args
                 .opener
@@ -470,7 +534,10 @@ impl Ctx {
                 args.defer_start,
             )
             .await;
-        Ok((outcome.is_ok(), self.with(|pool| pool.has(&tab))))
+        if local && outcome.is_err() {
+            self.cancel_local_acquire(&tab, seq).await?;
+        }
+        Ok(self.with(|pool| (outcome.is_ok() && pool.live(seq), pool.has(&tab))))
     }
 
     /// `acquireHostedView`: false when the session was deleted.
@@ -528,10 +595,17 @@ impl Ctx {
         session_path: Option<&str>,
         defer_start: bool,
     ) -> R<()> {
+        self.when_closed(win, Closer::Entry(seq));
         // On replay the handle can already have listeners, a newer file and a saved layout.
         let saved = self.ask("acquired", json!({"tab": tab})).await?.as_bool() == Some(true);
+        if !self.with(|pool| pool.live(seq)) {
+            return Ok(());
+        }
         if let Some(path) = session_path {
-            self.register_session_file(tab, path).await?;
+            self.register_session_file_of(seq, path).await?;
+            if !self.with(|pool| pool.live(seq)) {
+                return Ok(());
+            }
         }
         if !defer_start {
             let active = self.with(|pool| {
@@ -545,12 +619,11 @@ impl Ctx {
             if active {
                 self.sync_full_wiring(win).await?;
             }
+            if self.with(|pool| pool.live(seq)) {
+                self.ensure_started(tab).await?;
+            }
         }
-        self.when_closed(win, Closer::Entry(seq));
-        if !defer_start {
-            self.ensure_started(tab).await?;
-        }
-        if !saved {
+        if !saved && self.with(|pool| pool.live(seq)) {
             self.notify_layout(win, Some(tab)).await?;
         }
         Ok(())
@@ -588,12 +661,16 @@ impl Ctx {
     /// Full-channel wiring for window `win`, attached only while the tab is visible in it. Being wired is being shown,
     /// so this is where a deferred tab's process gets spawned.
     async fn wire_full(&self, tab: &str, win: i64) -> R<()> {
-        if self.with(|pool| pool.entry(tab).is_none_or(|entry| entry.wired_in(win))) {
+        let Some(seq) = self.with(|pool| {
+            pool.entry(tab)
+                .filter(|entry| !entry.preparing && !entry.wired_in(win))
+                .map(|entry| entry.seq)
+        }) else {
             return Ok(());
-        }
+        };
         self.ensure_started(tab).await?;
         let first = self.with(|pool| {
-            let entry = pool.entry_mut(tab)?;
+            let entry = pool.entry_mut(tab).filter(|entry| entry.seq == seq)?;
             entry.page.wired(win);
             match &mut entry.full {
                 Some(wins) => {
@@ -694,19 +771,62 @@ impl Ctx {
     async fn release_detached(&self, tab: &str, seq: u64) -> R<()> {
         self.model_wait_forget(tab);
         self.settle_watch_forget(tab);
-        self.on_running_change().await?;
-        let session_file = self.with(|pool| {
-            pool.by_seq(seq)
-                .and_then(|entry| entry.session_file.clone())
+        let (win, device, hosted, session_file) = self.with(|pool| {
+            let entry = pool.by_seq(seq).expect("a released entry is detached");
+            (
+                entry.win_id,
+                entry.device.clone(),
+                entry.hosted_view,
+                entry.session_file.clone(),
+            )
         });
-        self.unregister_session_file_of(seq).await?;
-        // Drop pending request-id routes pointing at the released entry: a late renderer response must fall back,
-        // never write to a dead sidecar.
+        let running = self.on_running_change().await;
+        let unregistered = self.unregister_session_file_of(seq).await;
         self.with(|pool| {
             pool.request_owners.retain(|_, owner| *owner != seq);
             pool.answered.retain(|_, answered| answered.seq != seq);
         });
-        let (device, hosted, cwd, title, task, former, win, devices) = self.with(|pool| {
+        let announced = self
+            .announce_release(tab, seq, session_file.as_deref())
+            .await;
+        self.not_when_closed(win, Closer::Entry(seq));
+        let stop = self.ask(
+            "dispose",
+            json!({
+                "tab": tab, "device": device, "hosted": hosted,
+                "sessionFile": session_file,
+                "ownerKey": session_file.as_ref().map(|file| super::state::owner_key(device.as_deref(), file)),
+            }),
+        )
+        .await;
+        self.with(|pool| {
+            if let Some(entry) = pool.by_seq_mut(seq) {
+                self.dispose_lane(entry, stop.as_ref().ok());
+            }
+        });
+        self.leave_window_view(tab, win).await?;
+        let viewers = self.with(|pool| {
+            pool.by_seq_mut(seq)
+                .map(|entry| std::mem::take(&mut entry.viewers))
+                .unwrap_or_default()
+        });
+        for viewer in viewers {
+            self.not_when_closed(viewer, Closer::Viewer(seq, viewer));
+            self.leave_window_view(tab, viewer).await?;
+            self.send_tab_list(viewer, None, None).await?;
+            let (destroyed, _) = self.window_facts(viewer).await?;
+            if !destroyed {
+                self.notify_window_tabs_changed(viewer).await?;
+            }
+        }
+        running
+            .and(unregistered)
+            .and(announced)
+            .and(stop.map(|_| ()))
+    }
+
+    async fn announce_release(&self, tab: &str, seq: u64, session_file: Option<&str>) -> R<()> {
+        let (device, hosted, cwd, title, task, former, devices) = self.with(|pool| {
             let entry = pool.by_seq(seq).expect("a released entry is detached");
             (
                 entry.device.clone(),
@@ -719,18 +839,17 @@ impl Ctx {
                     .filter(|title| !title.is_empty()),
                 entry.task.clone(),
                 entry.former.clone(),
-                entry.win_id,
                 entry.device_views.clone(),
             )
         });
         let mut activity = json!({"type": "released", "tabId": tab});
-        if let Some(file) = session_file.as_ref().filter(|_| !hosted) {
+        if let Some(file) = session_file.filter(|_| !hosted) {
             let cwd = match cwd {
                 Some(cwd) => cwd,
                 None => self.cwd_of(tab).await?,
             };
             let mut session = Map::new();
-            session.insert("path".into(), Value::from(file.clone()));
+            session.insert("path".into(), Value::from(file));
             if let Some(device) = device.as_ref().filter(|device| !device.is_empty()) {
                 session.insert("device".into(), Value::from(device.clone()));
             }
@@ -751,35 +870,10 @@ impl Ctx {
             activity["session"] = Value::Object(session);
         }
         self.announce(activity).await?;
-        self.not_when_closed(win, Closer::Entry(seq));
         // The devices viewing it hear the tab is gone while its omp still runs.
         if !devices.is_empty() {
             self.ask("endViews", json!({"tab": tab, "views": devices}))
                 .await?;
-        }
-        self.ask(
-            "dispose",
-            json!({
-                "tab": tab, "device": device, "hosted": hosted,
-                "sessionFile": session_file,
-                "ownerKey": session_file.as_ref().map(|file| super::state::owner_key(device.as_deref(), file)),
-            }),
-        )
-        .await?;
-        self.leave_window_view(tab, win).await?;
-        let viewers = self.with(|pool| {
-            pool.by_seq_mut(seq)
-                .map(|entry| std::mem::take(&mut entry.viewers))
-                .unwrap_or_default()
-        });
-        for viewer in viewers {
-            self.not_when_closed(viewer, Closer::Viewer(seq, viewer));
-            self.leave_window_view(tab, viewer).await?;
-            self.send_tab_list(viewer, None, None).await?;
-            let (destroyed, _) = self.window_facts(viewer).await?;
-            if !destroyed {
-                self.notify_window_tabs_changed(viewer).await?;
-            }
         }
         Ok(())
     }
