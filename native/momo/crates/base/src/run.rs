@@ -134,6 +134,11 @@ pub async fn spawn_env_base() -> BTreeMap<String, String> {
         Some(source) => source().await,
         None => std::env::vars().collect(),
     };
+    without_selectors(env)
+}
+
+/// `env` without the ambient repository selectors ([`GIT_SELECTOR_VARS`], any case).
+pub fn without_selectors(env: BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.into_iter()
         .filter(|(key, _)| {
             !GIT_SELECTOR_VARS
@@ -145,7 +150,17 @@ pub async fn spawn_env_base() -> BTreeMap<String, String> {
 
 /// `own` over [`spawn_env_base`], a host's test switches (`MOMO_TEST_*`) dropped (`withoutTestEnv`).
 pub async fn over_spawn_env(own: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env = spawn_env_base().await;
+    over_env(spawn_env_base().await, own)
+}
+
+/// `own` over `base` (a spawn environment), the ambient repository selectors of `base` and a host's test switches
+/// (`MOMO_TEST_*`) dropped: [`over_spawn_env`] over a base the caller computed (the core's with the login shell's
+/// proxy variables, for an omp tab that applies Momo's proxy policy itself).
+pub fn over_env(
+    base: BTreeMap<String, String>,
+    own: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env = without_selectors(base);
     env.extend(own.iter().map(|(key, value)| (key.clone(), value.clone())));
     env.retain(|key, _| !is_test_switch(key));
     env
@@ -658,6 +673,31 @@ pub mod tests {
 
     fn exec(runner: Runner, scope: Scope) -> Exec {
         Exec::new(runner, scope, "git")
+    }
+
+    #[test]
+    fn own_variables_go_over_a_base_without_its_selectors_and_without_test_switches() {
+        let pairs = |list: &[(&str, &str)]| -> BTreeMap<String, String> {
+            list.iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let base = pairs(&[
+            ("PATH", "/login/bin"),
+            ("git_dir", "/elsewhere/.git"),
+            ("HTTPS_PROXY", "http://shell:1"),
+            ("MOMO_TEST_SWITCH", "1"),
+            ("LANG", "C"),
+        ]);
+        let own = pairs(&[("LANG", "ko_KR.UTF-8"), ("Momo_Test_Own", "1")]);
+        assert_eq!(
+            over_env(base, &own),
+            pairs(&[
+                ("HTTPS_PROXY", "http://shell:1"),
+                ("LANG", "ko_KR.UTF-8"),
+                ("PATH", "/login/bin"),
+            ])
+        );
     }
 
     #[tokio::test]

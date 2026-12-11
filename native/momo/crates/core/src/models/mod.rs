@@ -4,9 +4,11 @@
 //! session events stream as JSON lines; the terminal `prompt_result` ends the run, and the last assistant
 //! `message_end` carries the reply (`stream`).
 //!
-//! Main hands how to run with the request, as it does for git and gh (`model-setup-runner.ts`): the omp, its whole
-//! environment, the folder, the research model, the prompt and the run's budget. It names the run (`run`), checks
-//! what the page sent before and reads the plan out of the reply after (`src/shared/model-setup.ts`).
+//! Main hands how to run with the request, as it does for git and gh (`model-setup-runner.ts`): the omp, its own
+//! variables (what main set since the core started, the proxy's, `PI_NOTIFICATIONS`; the core lays the whole
+//! environment out with `omp_run_env`, so main reads no spawn PATH), the folder, the research model, the prompt and
+//! the run's budget. It names the run (`run`), checks what the page sent before and reads the plan out of the reply
+//! after (`src/shared/model-setup.ts`).
 //!
 //! `models.setupRun` answers once the omp started. From then on the run reports by events and `models.setupStop`
 //! asks it to end:
@@ -65,9 +67,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("models.releaseDates", release_dates::handle);
     registry.add("models.bootSelector", boot::handle);
     registry.add("models.probeLocalEngine", engines::handle);
-    registry.add("models.setupRun", |call| {
-        Box::pin(async move { setup_run(&call) })
-    });
+    registry.add("models.setupRun", |call| Box::pin(setup_run(call)));
     registry.add("models.setupStop", |call| {
         Box::pin(async move { setup_stop(&call) })
     });
@@ -106,8 +106,11 @@ struct RunParams {
 #[derive(Serialize)]
 struct Started {}
 
-fn setup_run(call: &Call) -> Result<Reply, Fault> {
-    let params: RunParams = call.params()?;
+async fn setup_run(call: Call) -> Result<Reply, Fault> {
+    let mut params: RunParams = call.params()?;
+    // Main sends the run's own variables; the omp runs over the core's spawn environment as every omp the core starts
+    // (`omp_run_env`: omp's and Bun's folders after the spawn PATH, telemetry off).
+    params.env = crate::run::omp_run_env(&params.bin, &params.env).await;
     let control = Arc::new(Control::default());
     let timeout = Duration::from_millis(params.timeout_ms);
     let run = params.run.clone();
@@ -600,10 +603,12 @@ mod tests {
         let omp = stand_in(
             &dir,
             &format!(
-                "printf '%s\\n' \"$@\" > args\n{}cat > stdin\necho closed > closed",
+                "printf '%s\\n' \"$@\" > args\nprintf '%s\\n' \"$OTEL_SDK_DISABLED\" \"$PATH\" > env\n{}cat > stdin\necho closed > closed",
                 frames.replace("echo ", "echo '").replace('\n', "'\n")
             ),
-            &format!("echo %* > args\n{frames}findstr \"^\" > stdin\necho closed > closed"),
+            &format!(
+                "echo %* > args\n(echo %OTEL_SDK_DISABLED%& echo %PATH%) > env\n{frames}findstr \"^\" > stdin\necho closed > closed"
+            ),
         );
         let (mut lines, mut write) = core().await;
         send(
@@ -635,6 +640,20 @@ mod tests {
         assert!(args.contains("--model"), "{args}");
         assert!(args.contains("anthropic/claude-opus-4-1"), "{args}");
         assert!(args.contains("web_search,read"), "{args}");
+        // Main sent its own variables; the core laid them out as every omp it starts: telemetry off, omp's folder last
+        // on the PATH.
+        let env = std::fs::read_to_string(dir.join("env")).unwrap();
+        let mut env = env.lines().map(str::trim);
+        assert_eq!(env.next(), Some("true"));
+        let folder = std::path::Path::new(&omp)
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            env.next().is_some_and(|path| path.contains(&folder)),
+            "{folder}"
+        );
         let stdin = std::fs::read_to_string(dir.join("stdin")).unwrap();
         let sent: Vec<Value> = stdin
             .lines()
