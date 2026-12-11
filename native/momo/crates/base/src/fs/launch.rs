@@ -21,26 +21,41 @@ struct Selected<'a> {
 }
 
 pub(super) fn initial_cwd(input: InitialCwd) -> Result<Reply, Fault> {
-    let base = Path::new(&input.cwd);
+    let (cwd, explicit) = startup_cwd(
+        &input.argv,
+        input.last_project.as_deref(),
+        &input.cwd,
+        &input.home,
+    );
+    Reply::json(&Selected {
+        cwd: &cwd,
+        explicit,
+    })
+}
+
+/// The folder Momo starts in (`fs.initialCwd`, main's `startupCwd`) and whether `argv` named it: the first argument that
+/// is no flag and exists (any path, the root included), else the last project, else the process's own folder (a folder,
+/// not the root), else the home folder. Relative paths are read against `cwd`.
+pub fn startup_cwd(
+    argv: &[String],
+    last_project: Option<&str>,
+    cwd: &str,
+    home: &str,
+) -> (String, bool) {
+    let base = Path::new(cwd);
     // Explicit argv historically accepts any existing path, including a file or the root.
-    if let Some(arg) = input.argv.iter().find(|arg| !arg.starts_with('-'))
+    if let Some(arg) = argv.iter().find(|arg| !arg.starts_with('-'))
         && !arg.is_empty()
         && base.join(arg).exists()
     {
-        return Reply::json(&Selected {
-            cwd: arg,
-            explicit: true,
-        });
+        return (arg.clone(), true);
     }
-    let cwd = [input.last_project.as_deref(), Some(input.cwd.as_str())]
+    let cwd = [last_project, Some(cwd)]
         .into_iter()
         .flatten()
         .find(|&p| !p.is_empty() && p != "/" && base.join(p).is_dir())
-        .unwrap_or(&input.home);
-    Reply::json(&Selected {
-        cwd,
-        explicit: false,
-    })
+        .unwrap_or(home);
+    (cwd.to_owned(), false)
 }
 
 #[derive(Deserialize)]

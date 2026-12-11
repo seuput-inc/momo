@@ -588,7 +588,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             Outcome::done()
         }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
-        "windowSpawnTarget" => Outcome::Now(windows::spawn_target(&p)),
+        "spawnPlan" => later(async move { windows::spawn_plan(&p).await }),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),
         "tabSeen" => {
