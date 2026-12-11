@@ -4673,3 +4673,94 @@ async fn one_session_s_mcp_change_reaches_the_pool_s_tabs_and_the_tabs_this_comp
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn account_rotation_reaches_each_local_lane_the_pool_owns_and_the_orchestration_once() {
+    let mut main = Main::start(opts()).await;
+    let lane = format!("rotation-lane-{}", main.instance);
+    let ready =
+        json!({"status":"ready", "cwd":"/work", "statusPayload":{"status":"ready","cwd":"/work"}});
+    let tab = |id: &str, win: i64, extra: Value| {
+        let mut row = ready.clone();
+        row["tab"] = json!(id);
+        row["win"] = json!(win);
+        row["kind"] = json!("agent");
+        for (key, value) in extra.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        row
+    };
+    main.call(
+        "seed",
+        json!({"tabs":[
+            tab("a", 1, json!({"lane": lane})),
+            // A tab whose lane has not opened yet, and a paired host's tab: the core reaches neither.
+            tab("b", 1, json!({})),
+            tab("remote", 2, json!({"device": "host", "cwd": "/peer"})),
+        ]}),
+    )
+    .await;
+    let (task, mut requests) = crate::sidecar::register_test_bridge_lane(&lane);
+    super::route(&lane);
+    main.request("hub.sync", json!({})).await;
+
+    // Every wait is bounded: a request that never comes fails the test instead of holding the suite.
+    async fn heard(
+        requests: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
+    ) -> (String, Value) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), requests.recv())
+            .await
+            .expect("the lane heard the mode")
+            .expect("the lane is open")
+    }
+    let user_data = tempfile::tempdir().unwrap();
+    let dir = user_data.path().to_str().unwrap().to_owned();
+    let answer = super::rotation::account_rotation(
+        Some(main.instance),
+        json!({"mode": "even", "userData": dir}),
+    )
+    .await
+    .unwrap();
+    // Legacy `even` is drain, for the lanes and the orchestration alike.
+    assert_eq!(
+        answer,
+        json!({"mode": "drain", "lanes": [lane], "orchestration": true})
+    );
+    assert_eq!(
+        heard(&mut requests).await,
+        ("account_rotation_set".to_owned(), json!({"mode": "drain"}))
+    );
+    let registry = crate::accounts::registry_for_dir(user_data.path());
+    assert_eq!(
+        registry
+            .orchestration_get()
+            .unwrap()
+            .config
+            .rotation_strategy,
+        crate::accounts::RotationStrategy::Drain
+    );
+
+    // The same mode again: the lane hears it again (an omp may have restarted), the orchestration is left alone.
+    let again = super::rotation::account_rotation(
+        Some(main.instance),
+        json!({"mode": "drain", "userData": dir}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again["orchestration"], false);
+    assert_eq!(heard(&mut requests).await.1, json!({"mode": "drain"}));
+
+    // Without a pool there is no lane to reach.
+    let none = super::rotation::account_rotation(
+        Some(u64::MAX),
+        json!({"mode": "quota", "userData": dir}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(none["lanes"], json!([]));
+    assert_eq!(none["orchestration"], true);
+
+    // The pool entry still holds the lane's inbox, so the fake lane never sees it close: end it here.
+    crate::sidecar::unregister_test_lane(&lane);
+    task.abort();
+}

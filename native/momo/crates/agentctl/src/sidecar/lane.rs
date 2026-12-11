@@ -503,6 +503,13 @@ pub enum Msg {
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
     WorktreeLifecycleSettings(BridgeReply),
+    /// A setting the core itself pushes to this lane's current omp (`LocalLane::bridge`), outside the mirror's order.
+    Bridge {
+        method: String,
+        params: Option<Box<RawValue>>,
+        timeout: Duration,
+        reply: BridgeReply,
+    },
     LocalSpawn(oneshot::Sender<Option<u64>>),
     LocalCommand {
         spawn: Option<u64>,
@@ -2200,6 +2207,18 @@ impl Lane {
                 method: "worktree_lifecycle_settings".into(),
                 params: None,
                 timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
+                reply,
+            }),
+            Msg::Bridge {
+                method,
+                params,
+                timeout,
+                reply,
+            } => self.command(Command::Bridge {
+                spawn_id: None,
+                method,
+                params,
+                timeout: Some(timeout),
                 reply,
             }),
             Msg::LocalSpawn(reply) => {
