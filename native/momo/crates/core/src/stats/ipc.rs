@@ -22,7 +22,7 @@ pub(crate) fn ipc_stats_fetch(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().unwrap_or(&Value::Null);
         let Some(host) = machine::device(payload.get("device")) else {
-            return PORT.ask_value("fetchStats", ctx, args).await;
+            return local_fetch(ctx, payload).await;
         };
         let mut params = json!({});
         for key in ["path", "params"] {
@@ -32,12 +32,86 @@ pub(crate) fn ipc_stats_fetch(ctx: IpcContext, args: Vec<Value>) -> Handled {
         }
         let reply = host_call::fetch_stats(host, params).await;
         if reply["unavailable"] == true || reply["stopped"] == true {
-            PORT.ask_value("statsDown", ctx, vec![json!(reply["stopped"] == true)])
-                .await
+            unavailable(ctx, reply["stopped"] == true).await
         } else {
             Ok(Some(reply))
         }
     })
+}
+
+async fn local_fetch(ctx: IpcContext, payload: &Value) -> Result<Option<Value>, Fault> {
+    let path = payload["path"]
+        .as_str()
+        .ok_or_else(|| Fault::new("invalid_stats_path", "Invalid stats path").marked())?;
+    let host = super::HOSTS.lock().unwrap().page_host()?;
+    let read = match host {
+        super::PageHost::Down(exhausted) => Ok(super::Read::Down { exhausted }),
+        super::PageHost::Manager(id, manager) => {
+            let mut request = json!({"id":id,"path":path});
+            if let Some(params) = payload.get("params") {
+                request["params"] = params.clone();
+            }
+            match serde_json::from_value(request) {
+                Ok(query) => super::read(manager, query, &crate::server::Scope::detached()).await,
+                Err(error) => Err(Fault::invalid_params(error)),
+            }
+        }
+    };
+    match read {
+        Ok(super::Read::Ready(data)) => serde_json::from_str(data.get())
+            .map(Some)
+            .map_err(Fault::internal),
+        Ok(super::Read::Down { exhausted }) => unavailable(ctx, exhausted).await,
+        Err(error)
+            if matches!(
+                error.code.as_ref(),
+                "invalid_stats_path" | "stats_api_error"
+            ) =>
+        {
+            let error = error.marked();
+            Ok(Some(
+                json!({"error":error.message,"code":error.code,"unavailable":false}),
+            ))
+        }
+        Err(error) => Ok(Some(json!({"error":error.message,"unavailable":false}))),
+    }
+}
+
+// The shell, main and core use the same shipped translations. Only the two entries
+// used by this service are deserialized.
+#[derive(serde::Deserialize)]
+struct Words {
+    en: String,
+    ko: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Messages {
+    #[serde(rename = "stats.notReady")]
+    pending: Words,
+    #[serde(rename = "stats.notRunning")]
+    stopped: Words,
+}
+
+static MESSAGES: std::sync::LazyLock<Messages> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../tauri-shell/src/native_labels.json"))
+        .expect("stats messages in native_labels.json")
+});
+
+async fn unavailable(ctx: IpcContext, stopped: bool) -> Result<Option<Value>, Fault> {
+    let words = if stopped {
+        &MESSAGES.stopped
+    } else {
+        &MESSAGES.pending
+    };
+    let message = if prefs::ipc::ui_language(ctx).await? == "ko" {
+        &words.ko
+    } else {
+        &words.en
+    };
+    Ok(Some(
+        json!({"error":message,"unavailable":!stopped,"stopped":stopped}),
+    ))
 }
 
 pub(crate) fn ipc_bench_run(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -173,31 +247,130 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_stats_bench_and_model_setup_over_port() {
+    async fn dashboard_reads_only_its_registered_manager_and_localizes_without_main() {
+        use super::super::{Endpoint, HOSTS, Host, PageHost, Phase, Running};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        use tokio::sync::{mpsc, watch};
+
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         PORT.replace(None);
+        let (owner, _writer, mut frames) = Events::capture();
+        let temp = tempfile::tempdir().unwrap();
+        let prefs = temp.path().join("prefs.json");
+        crate::prefs::set(&prefs.to_string_lossy(), "language", json!("ko")).unwrap();
+        let mut caller = ctx(Some(5));
+        caller.user_data = Some(temp.path().to_owned());
+        let fetch = |path| ipc_stats_fetch(caller.clone(), vec![json!({"path":path})]);
+        let mut registry = Registry::default();
+        super::super::register(&mut registry);
+        let configure = |params: Value| {
+            registry.get("stats.configurePage").unwrap()(crate::server::Call {
+                params: serde_json::value::to_raw_value(&params).unwrap(),
+                scope: crate::server::Scope::detached(),
+                bin: None,
+                events: owner.clone(),
+            })
+        };
+        // Main has settled its omp account check with no installation.
+        configure(json!({"launch":null,"stopped":true}))
+            .await
+            .unwrap();
+        assert_eq!(
+            fetch("/api/status").await.unwrap(),
+            Some(json!({
+                "stopped":true,"unavailable":false,"error":MESSAGES.stopped.ko
+            }))
+        );
 
-        let fault = ipc_stats_fetch(ctx(Some(1)), vec![]).await.err().unwrap();
-        assert_eq!(fault.code, "stats_unavailable");
+        let id = 92_106;
+        let launch = json!({"id":id,"command":"unused","args":[],"env":{}});
+        configure(json!({"launch":launch,"stopped":true}))
+            .await
+            .unwrap();
+        let manager = Arc::new(Host::default());
+        let (stop, _) = watch::channel(false);
+        {
+            let mut hosts = HOSTS.lock().unwrap();
+            assert!(!hosts.running.contains_key(&id));
+            hosts.running.insert(
+                id,
+                Running {
+                    events: owner.clone(),
+                    host: manager.clone(),
+                    stop,
+                    task: tokio::spawn(async {}),
+                },
+            );
+        }
+        crate::prefs::set(&prefs.to_string_lossy(), "language", json!("en")).unwrap();
+        assert_eq!(
+            fetch("/api/status").await.unwrap(),
+            Some(json!({
+                "stopped":false,"unavailable":true,"error":MESSAGES.pending.en
+            }))
+        );
+
+        let (queries, _worker) = mpsc::channel(1);
+        let endpoint = Arc::new(Endpoint {
+            listener: TcpListener::bind(("127.0.0.1", 0)).await.unwrap(),
+            queries,
+        });
+        manager.state.lock().unwrap().phase = Phase::Ready(endpoint.clone());
+        let http = tokio::spawn(async move {
+            let (mut client, _) = endpoint.listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut client)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert!(line.starts_with("GET /api/status "));
+            client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"total\":7}").await.unwrap();
+        });
+        assert_eq!(
+            fetch("/api/status").await.unwrap(),
+            Some(json!({"total":7}))
+        );
+        http.await.unwrap();
+        let failed = fetch("/other").await.unwrap().unwrap();
+        assert_eq!(failed["code"], "invalid_stats_path");
+        assert_eq!(failed["unavailable"], false);
+        assert_eq!(
+            failed["error"],
+            "[invalid_stats_path] Invalid stats path: /other"
+        );
+        HOSTS.lock().unwrap().stop(id);
+        assert_eq!(
+            fetch("/api/status").await.unwrap().unwrap()["stopped"],
+            true
+        );
+        // The replacement core receives only facts. Its first read opens the worker;
+        // a stop before its task is polled leaves the executable unstarted.
+        configure(json!({"launch":launch,"stopped":true}))
+            .await
+            .unwrap();
+        let stopped = {
+            let mut hosts = HOSTS.lock().unwrap();
+            assert!(!hosts.running.contains_key(&id));
+            assert!(matches!(hosts.page_host().unwrap(), PageHost::Manager(open,_) if open == id));
+            let running = hosts.stop(id).unwrap();
+            running.stop.send_replace(true);
+            running.task
+        };
+        stopped.await.unwrap();
+        super::super::close_all(&owner).await;
+        crate::prefs::flush(std::time::Duration::from_secs(5));
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn forwards_bench_and_model_setup_over_port() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        PORT.replace(None);
 
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 92_002, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
-
-        let fetch = tokio::spawn(ipc_stats_fetch(
-            ctx(Some(5)),
-            vec![json!({"path": "/api/summary"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "fetchStats");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 5);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"total":42}"#),
-        );
-        assert_eq!(fetch.await.unwrap().unwrap(), Some(json!({"total": 42})));
 
         let bench = tokio::spawn(ipc_bench_run(
             ctx(Some(5)),

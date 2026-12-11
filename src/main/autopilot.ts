@@ -534,6 +534,7 @@ export class Autopilot {
 	/** Resolves when every queued cycle-end/stop task and every background step of every run has finished (tests, quit). */
 	async idle(): Promise<void> {
 		await this.#ask("idle", {});
+		await this.#approver.idle();
 	}
 
 	/** Closes the port to the core: what it still asks of main fails, and nothing more reaches this client. */
