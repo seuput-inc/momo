@@ -20,6 +20,9 @@ use crate::agent::types::{
 
 /// Claude Code's tool that sets its own wake-up (`/loop` pacing), and the delay bounds it clamps to.
 const SCHEDULE_WAKEUP_TOOL: &str = "ScheduleWakeup";
+/// Momo's MCP tools whose call waits on the person, not on work: an interactive `momo_a2ui` card holds its call open
+/// until they press a button or skip it, however long that takes.
+const PERSON_WAIT_TOOLS: &[&str] = &["mcp__momo__momo_a2ui"];
 const WAKEUP_MIN_SECS: u64 = 60;
 const WAKEUP_MAX_SECS: u64 = 3600;
 
@@ -100,6 +103,16 @@ impl ClaudeStreamParser {
     /// Whether Claude Code currently has one or more tool calls in flight (used to pick a longer stream idle bound).
     pub fn has_active_tool_calls(&self) -> bool {
         !self.running_tool_ids.is_empty()
+    }
+
+    /// Whether a running tool call waits on the person (an interactive `momo_a2ui` card), so a long silence is theirs
+    /// to take and never a stalled stream.
+    pub fn waits_on_person(&self) -> bool {
+        self.running_tool_ids.iter().any(|id| {
+            self.tool_names
+                .get(id)
+                .is_some_and(|name| PERSON_WAIT_TOOLS.contains(&name.as_str()))
+        })
     }
 
     /// Whether Claude Code reports a background task still running (its own `background_tasks_changed`).

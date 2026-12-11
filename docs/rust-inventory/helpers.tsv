@@ -1,6 +1,7 @@
 path	status	reason
 resources/gui-bridge/boot-model.ts	exception	Reads the installed stock catalog's provider defaults using its Bun modules. Do not ship a second model catalog in Rust.
 resources/gui-bridge/extensions/activation-core.ts	mixed	The stock worker's extension inventory and the live extension read the same plugin manifest to distinguish live changes from ones requiring a restart. The shared classification has no host I/O (§1.3b,d).
+resources/gui-bridge/login-providers.ts	exception	Filters the installed stock omp's OAuth providers with its own login-picker rule (isLoginListed) for Bun callers in the stock worker and settings bridge. Native services must not duplicate omp's provider roster.
 resources/gui-bridge/memory-prompt.ts	mixed	§1.3d: the stock extension consumes prompt/title rules synchronously. Native upkeep obtains their results in batches from the stock worker; neither host reimplements the extension's rules.
 resources/gui-bridge/modes/memory-recall-contracts.ts	exception	State-file and request contracts used by the live stock extension and desktop launch.
 resources/gui-bridge/omp-package.ts	exception	Resolves and imports modules of the user's stock install for Bun callers. Native services must not duplicate or vendor those packages.

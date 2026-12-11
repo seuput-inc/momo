@@ -1,25 +1,15 @@
-/**
- * Batched completion notifications. When several tabs of one window finish, fail or ask
- * within `BATCH_WINDOW_MS`, the user gets one summary ("3 tasks finished · 1 needs you")
- * instead of a banner per tab. Electron-free: the clock, the timer and the OS notification
- * are injected so tests drive it.
- *
- * The first event of a window shows at once (a lone event never waits) and opens a fixed
- * window. Followers are recorded silently; when the window ends with followers the first
- * banner is closed and one summary replaces it. Stock omp has no such thing (it is a TUI).
- */
+/** Synchronous client of the core's notification windows, shared by desktop banners and Web Push. */
+import { fillText } from "../shared/fill-text";
 import type { IpcNotifyKind } from "../shared/ipc-types";
 import type { UiLanguage } from "../shared/ui-language";
+import { hub } from "./core/hub";
+import { CoreError } from "./core/process";
 import { MAIN_TEXT } from "./i18n-text";
 
 export type NoticeKind = IpcNotifyKind;
 
-export const BATCH_WINDOW_MS = 4000;
 /** Tab titles named in a summary's body before "+N more". */
 const BODY_TITLES = 3;
-
-/** Higher wins: a tab that asked outranks one that failed, which outranks a finished one. */
-const PRIORITY: Record<NoticeKind, number> = { completion: 0, error: 1, ask: 2 };
 
 export interface BatchNotice {
 	title: string;
@@ -49,32 +39,25 @@ export interface ShownInfo {
 	summary: BatchCounts | null;
 }
 
+interface Banner {
+	close(): void;
+}
+
 export interface BatcherDeps {
 	/** Show one notification for a window; `close` withdraws it. `info` is null for a notice with no `kind`. */
-	show: (windowId: number, notice: ShownNotice, info: ShownInfo | null) => { close: () => void };
+	show: (windowId: number, notice: ShownNotice, info: ShownInfo | null) => Banner;
 	language: () => UiLanguage;
-	setTimer: (fn: () => void, ms: number) => unknown;
-	clearTimer: (handle: unknown) => void;
 }
 
-interface Entry {
-	title: string;
+interface Summary {
+	tabId: string;
 	kind: NoticeKind;
-	/** Arrival order of the entry's latest event, for "most recent first". */
-	seq: number;
-}
-
-interface Batch {
-	first: { close: () => void };
-	entries: Map<string, Entry>;
-	followers: number;
-	timer: unknown;
+	counts: BatchCounts;
+	titles: string[];
 }
 
 function text(key: keyof typeof MAIN_TEXT, language: UiLanguage, params: Record<string, string | number>): string {
-	return MAIN_TEXT[key][language].replace(/\{(\w+)\}/g, (match, name: string) =>
-		name in params ? String(params[name]) : match,
-	);
+	return fillText(MAIN_TEXT[key][language], params);
 }
 
 /** Title and body of the summary banner; `titles` are the tab titles, most important first. */
@@ -103,89 +86,106 @@ export function formatBatchSummary(
 
 export class NotificationBatcher {
 	readonly #deps: BatcherDeps;
-	readonly #batches = new Map<number, Batch>();
-	#seq = 0;
+	/** Live sink handles only. The core owns the entries, deadlines, and decisions to replace them. */
+	readonly #first = new Map<number, { banner?: Banner }>();
+	#id: number | null = null;
 
 	constructor(deps: BatcherDeps) {
 		this.#deps = deps;
 	}
 
-	/** Without a `kind` or a tab the notice shows as it always did. */
 	notify(windowId: number, notice: BatchNotice): void {
-		const shown: ShownNotice = { title: notice.title, body: notice.body ?? "", tabId: notice.tabId ?? null };
-		const { kind, tabId } = notice;
-		if (!kind || !tabId) {
-			this.#deps.show(windowId, shown, kind ? { kind, summary: null } : null);
+		const { kind, tabId, title } = notice;
+		const action = hub().callOnce<"single" | "first" | null>(() => this.#instance(), "step", {
+			op: "notify",
+			windowId,
+			kind,
+			tabId,
+			title,
+		});
+		if (action === null) return;
+		const show = () =>
+			this.#deps.show(
+				windowId,
+				{ title, body: notice.body ?? "", tabId: tabId ?? null },
+				kind ? { kind, summary: null } : null,
+			);
+		if (action === "single") {
+			show();
 			return;
 		}
-		const batch = this.#batches.get(windowId);
-		if (!batch) {
-			const first = this.#deps.show(windowId, shown, { kind, summary: null });
-			const opened: Batch = {
-				first,
-				entries: new Map(),
-				followers: 0,
-				timer: this.#deps.setTimer(() => this.#settle(windowId), BATCH_WINDOW_MS),
-			};
-			this.#record(opened, tabId, notice.title, kind);
-			this.#batches.set(windowId, opened);
-			return;
+		// A sink may make a nested hub call or close its window during show.
+		const first: { banner?: Banner } = {};
+		this.#first.set(windowId, first);
+		try {
+			first.banner = show();
+		} catch (error) {
+			if (this.#first.get(windowId) === first) this.dropWindow(windowId);
+			throw error;
 		}
-		batch.followers++;
-		this.#record(batch, tabId, notice.title, kind);
 	}
 
-	/**
-	 * A tab's ask was answered (or withdrawn) before its window ended: the summary must not count it. Only an ask
-	 * entry goes; what the window already showed was closed by whoever retracted the ask.
-	 */
 	retract(windowId: number, tabId: string): void {
-		const batch = this.#batches.get(windowId);
-		if (batch?.entries.get(tabId)?.kind === "ask") batch.entries.delete(tabId);
+		this.#cancel("retract", windowId, tabId);
 	}
 
-	/** The person looked at the tab: the window's summary no longer counts it, whatever it was. */
 	forget(windowId: number, tabId: string): void {
-		this.#batches.get(windowId)?.entries.delete(tabId);
+		this.#cancel("forget", windowId, tabId);
 	}
 
-	/** A window closed: its pending summary has nobody to go to. */
 	dropWindow(windowId: number): void {
-		const batch = this.#batches.get(windowId);
-		if (!batch) return;
-		this.#deps.clearTimer(batch.timer);
-		this.#batches.delete(windowId);
+		this.#cancel("dropWindow", windowId);
+	}
+
+	#cancel(op: "retract" | "forget" | "dropWindow", windowId: number, tabId?: string): void {
+		if (this.#id === null || !this.#first.has(windowId)) return;
+		if (op === "dropWindow") this.#first.delete(windowId);
+		try {
+			hub().call(this.#id, "step", { op, windowId, tabId });
+		} catch (error) {
+			// A lost instance took its timer with it. The hub has already logged an unacknowledged call.
+			if (!(error instanceof CoreError && (error.code === "hub_lost" || error.code === "hub_unknown"))) throw error;
+		}
 	}
 
 	dispose(): void {
-		for (const windowId of [...this.#batches.keys()]) this.dropWindow(windowId);
+		this.#first.clear();
+		if (this.#id !== null) hub().close(this.#id);
+		this.#id = null;
 	}
 
-	#record(batch: Batch, tabId: string, title: string, kind: NoticeKind): void {
-		const previous = batch.entries.get(tabId);
-		const winner = previous && PRIORITY[previous.kind] > PRIORITY[kind] ? previous.kind : kind;
-		batch.entries.set(tabId, { title, kind: winner, seq: this.#seq++ });
-	}
-
-	#settle(windowId: number): void {
-		const batch = this.#batches.get(windowId);
-		if (!batch) return;
-		this.#batches.delete(windowId);
-		if (batch.followers === 0 || batch.entries.size === 0) return;
-		const ranked = [...batch.entries].sort(([, a], [, b]) => PRIORITY[b.kind] - PRIORITY[a.kind] || b.seq - a.seq);
-		const counts: BatchCounts = { finished: 0, failed: 0, asks: 0 };
-		for (const [, entry] of ranked) {
-			if (entry.kind === "ask") counts.asks++;
-			else if (entry.kind === "error") counts.failed++;
-			else counts.finished++;
-		}
-		const summary = formatBatchSummary(
-			counts,
-			ranked.map(([, entry]) => entry.title),
-			this.#deps.language(),
+	#instance(): number {
+		if (this.#id !== null) return this.#id;
+		const id = hub().nextId();
+		hub().open(
+			id,
+			"notificationBatch",
+			{},
+			{
+				item: item => {
+					const windowId = item.windowId as number;
+					const first = this.#first.get(windowId);
+					this.#first.delete(windowId);
+					const summary = item.summary as Summary | null;
+					if (!first?.banner || !summary) return;
+					const notice = formatBatchSummary(summary.counts, summary.titles, this.#deps.language());
+					first.banner.close();
+					this.#deps.show(
+						windowId,
+						{ ...notice, tabId: summary.tabId },
+						{ kind: summary.kind, summary: summary.counts },
+					);
+				},
+				ask: question => {
+					throw new Error(`Unexpected notification batch question: ${question}`);
+				},
+				lost: () => {
+					this.#first.clear();
+					this.#id = null;
+				},
+			},
 		);
-		batch.first.close();
-		const strongest = ranked[0]?.[1].kind ?? "completion";
-		this.#deps.show(windowId, { ...summary, tabId: ranked[0]?.[0] ?? null }, { kind: strongest, summary: counts });
+		this.#id = id;
+		return id;
 	}
 }

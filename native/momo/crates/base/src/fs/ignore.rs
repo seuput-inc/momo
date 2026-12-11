@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use super::order::is_js_line_terminator;
+
 /// Always-skipped names, applied like root `.gitignore` patterns before the root's own.
 pub const DEFAULTS: &[&str] = &[
     "node_modules",
@@ -48,10 +50,6 @@ struct Rule {
     dir_only: bool,
     anchored: bool,
     tokens: Vec<Token>,
-}
-
-fn is_line_terminator(unit: u16) -> bool {
-    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
 }
 
 fn compile(raw: &str) -> Option<Rule> {
@@ -171,7 +169,7 @@ impl Ignore {
         let mut search = Search {
             tokens: &rule.tokens,
             units,
-            last_terminator: units.iter().rposition(|&unit| is_line_terminator(unit)),
+            last_terminator: units.iter().rposition(|&unit| is_js_line_terminator(unit)),
             failed,
             generation: *generation,
         };
@@ -280,7 +278,7 @@ impl Search<'_> {
             Token::Line => {
                 let end = units[at..]
                     .iter()
-                    .position(|&unit| is_line_terminator(unit))
+                    .position(|&unit| is_js_line_terminator(unit))
                     .map_or(units.len(), |offset| at + offset);
                 (at..=end).rev().any(|next| self.from(token + 1, next))
             }

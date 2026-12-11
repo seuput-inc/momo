@@ -6,6 +6,7 @@ import type { OmpUpdateState } from "../shared/omp-update";
 import { MODEL_NOT_STARTED } from "../shared/rpc-types";
 import type { ScheduleDraft, SchedulesState } from "../shared/schedules";
 import { BENCHMARK_TIMEOUT_MS } from "./benchmark-runner";
+import { core } from "./core/process";
 import {
 	type AccountRotationDeps,
 	type DesktopDeps,
@@ -17,6 +18,8 @@ import {
 	RemoteMachine,
 } from "./machine-services";
 import { HOST_STATS_TIMEOUT_MS, LINK_SLACK_MS } from "./remote/app-protocol";
+import { DevicesRig } from "./remote/test-devices";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 const statsText = (key: "stats.notRunning" | "stats.notReady") => `local:${key}`;
 const OPTIONS: IpcBenchmarkRunOptions = { models: ["anthropic/x"], profile: "chat", runs: 1, parallel: 1 };
@@ -93,6 +96,7 @@ function localMachine(
 		statsText,
 		benchmarkOmp: async () => ({ ok: false, error: "omp missing" }),
 		benchmarkEnv: async () => ({}),
+		modelSetupEnv: async () => ({}),
 		accountRotation,
 		creditSpend,
 		localEngines,
@@ -116,6 +120,7 @@ function localMachine(
 		bridgeHealth: () => ({ results: [] }),
 		cliTools: {
 			state: async () => ({ autoUpdate: true, tools: [] }),
+			setAutoUpdate: async () => {},
 			run: async () => ({ autoUpdate: true, tools: [] }),
 		},
 	});
@@ -385,6 +390,15 @@ describe("machineFor", () => {
 		});
 		await expect(garbled.ompUpdate()).rejects.toThrow();
 	});
+
+	it("writes the tool update switch on the named host", async () => {
+		const host = fakeHost();
+		const remote = new RemoteMachine({ request: host.request, device: "host-b", statsText });
+		await remote.setToolsAutoUpdate(false);
+		expect(host.calls).toEqual([
+			{ device: "host-b", method: "host.cliTools.setAutoUpdate", params: { enabled: false }, timeoutMs: undefined },
+		]);
+	});
 });
 
 /** This computer's updater for a paired device, with an update ready and a turn running here. */
@@ -532,4 +546,79 @@ describe("LocalMachine", () => {
 		const machine = localMachine(0, "scheduled", undefined, rotationPrefs().deps, updater);
 		await expect(machine.startOmpUpdate()).resolves.toMatchObject({ phase: "idle" });
 	});
+});
+
+it("serves machine settings over the paired link without opening a main IPC port", async () => {
+	const rig = new DevicesRig();
+	try {
+		const { a, b, hostId } = await rig.connected();
+		const process = core();
+		await process.call("ipc.start", { policy: IPC_POLICY, userData: a.userData });
+		const invoke = async (channel: string, ...args: unknown[]) =>
+			(
+				await process.call<{ value?: unknown }>("ipc.call", {
+					channel,
+					dir: "invoke",
+					caller: { key: "w17", window: 17 },
+					args,
+				})
+			).result.value;
+		const operations: [string, unknown[], string, object, unknown, unknown][] = [
+			[
+				"cli-tools:check",
+				[null, hostId],
+				"host.cliTools.run",
+				{ action: "check" },
+				{ autoUpdate: true, tools: [], ignored: 1 },
+				{ autoUpdate: true, tools: [] },
+			],
+			["host-omp-update:get", [hostId], "host.ompUpdate.get", {}, OMP_UPDATE_STATE, OMP_UPDATE_STATE],
+			[
+				"prefs:get-launch-profile",
+				[{ cwd: "/project", device: hostId }],
+				"launchProfile.get",
+				{ cwd: "/project" },
+				{ noRules: true },
+				{ noRules: true },
+			],
+			[
+				"credit-spend:set",
+				[true, hostId],
+				"host.creditSpend.set",
+				{ enabled: true },
+				{ enabled: true, extra: "drop" },
+				{ enabled: true },
+			],
+			[
+				"stats:fetch",
+				[{ path: "/api/summary", device: hostId }],
+				"host.stats.fetch",
+				{ path: "/api/summary" },
+				{ total: 42 },
+				{ total: 42 },
+			],
+			[
+				"model-setup:pick-set",
+				["p/model", hostId],
+				"host.modelSetup.pick.set",
+				{ pick: "p/model" },
+				{ pick: "p/model" },
+				{ pick: "p/model" },
+			],
+		];
+		for (const [channel, args, method, params, reply, expected] of operations) {
+			b.services.call.mockImplementation(async (_peer, name, input) => {
+				expect([name, input]).toEqual([method, params]);
+				return reply;
+			});
+			expect(await invoke(channel, ...args)).toEqual(expected);
+		}
+		expect(await invoke("model-setup:pick-get")).toEqual({ pick: null });
+		expect(await invoke("credit-spend:get")).toEqual({ enabled: false });
+		await expect(invoke("prefs:get", { key: null })).rejects.toThrow("[invalid_preference_key]");
+		b.services.call.mockResolvedValue({ autoUpdate: true, tools: [{}] });
+		await expect(invoke("cli-tools:get-state", hostId)).rejects.toThrow("Invalid host.cliTools.get reply");
+	} finally {
+		await rig.dispose();
+	}
 });

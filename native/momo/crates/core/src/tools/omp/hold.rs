@@ -10,13 +10,13 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::care::{date_parse, iso_of};
+use crate::care::date_parse;
+use crate::json::js_number;
 
 pub const RETELL_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 /// `VERIFYING_OVERDUE_MS` of `src/shared/omp-update.ts`: a `verifying` hold seen this long is told.
 pub const VERIFYING_TELL_AFTER_MS: f64 = 6.0 * 60.0 * 60.0 * 1000.0;
 pub const TOLD_PREF: &str = "ompHoldTold";
-pub const SEEN_PREF: &str = "ompHeldSeen";
 const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
 
 /// `OmpUpdateHold`: a newer omp Momo does not install on its own.
@@ -49,18 +49,9 @@ pub struct Notice {
     pub days: f64,
 }
 
-/// A number as `JSON.stringify` writes it: an integral one without a fraction.
-pub fn number(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9e15 {
-        json!(n as i64)
-    } else {
-        json!(n)
-    }
-}
-
 impl Told {
     pub fn to_value(&self) -> Value {
-        json!({"version": self.version, "reason": self.reason, "at": number(self.at), "count": number(self.count)})
+        json!({"version": self.version, "reason": self.reason, "at": js_number(self.at), "count": js_number(self.count)})
     }
 }
 
@@ -128,6 +119,7 @@ pub fn parse_told(value: Option<&Value>) -> Option<Told> {
 
 /// `heldSince`: the first-seen time of `version` from the stored `{version, at}`, or now for a version not seen
 /// before; the record to keep when it changed.
+#[cfg(test)]
 pub fn held_since(stored: Option<&Value>, version: &str, now: u64) -> (String, Option<Value>) {
     if let Some(seen) = stored.and_then(Value::as_object)
         && seen.get("version").and_then(Value::as_str) == Some(version)
@@ -138,6 +130,6 @@ pub fn held_since(stored: Option<&Value>, version: &str, now: u64) -> (String, O
     {
         return (at.to_owned(), None);
     }
-    let at = iso_of(now as f64);
+    let at = crate::care::iso_of(now as f64);
     (at.clone(), Some(json!({"version": version, "at": at})))
 }

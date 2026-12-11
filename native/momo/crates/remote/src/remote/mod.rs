@@ -27,6 +27,7 @@ pub mod events;
 mod handoff;
 mod handshake;
 mod host;
+pub mod host_runs;
 mod host_tabs;
 pub mod identity;
 mod kept_calls;

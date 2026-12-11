@@ -42,6 +42,7 @@ pub fn handoff_subject<'a>(state: &str, summary: &'a str) -> Option<&'a str> {
 
 /// A handoff a child session left: its summary's subject is an agent-written prompt. `subject_is_agent` is
 /// `isAgentPrompt(subject)` for the `handoff_subject` (false when there is none).
+#[cfg(test)]
 pub fn is_child_handoff(state: &str, summary: &str, subject_is_agent: bool) -> bool {
     handoff_subject(state, summary).is_some() && subject_is_agent
 }

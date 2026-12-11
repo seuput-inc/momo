@@ -48,7 +48,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::server::Fault;
 
@@ -195,7 +194,7 @@ impl Recipe {
 
 fn fingerprint(commands: &Commands, timeout_secs: u64) -> String {
     let canonical = json!({ "commands": commands, "timeoutSecs": timeout_secs });
-    crate::hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    momo_base::sha256_hex(canonical.to_string().as_bytes())
 }
 
 /// The process of an operation in flight (macOS), so a restart can end it if it outlived the core.

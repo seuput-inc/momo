@@ -8,6 +8,7 @@
  */
 
 import {
+	type ActionListener,
 	type ActionPayload,
 	MessageProcessor,
 	RELAXED_VALIDATION,
@@ -16,7 +17,7 @@ import {
 } from "@a2ui/web_core";
 import {
 	type A2uiAction,
-	isA2uiToolName,
+	a2uiToolArgs,
 	parseA2uiToolResult,
 } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage } from "../../../shared/rpc-types";
@@ -81,17 +82,18 @@ export function a2uiCalls(
 	for (const message of transcript) {
 		if (message.role === "assistant" && Array.isArray(message.content)) {
 			for (const block of message.content) {
-				if (block.type !== "toolCall" || !isA2uiToolName(block.name)) continue;
+				if (block.type !== "toolCall") continue;
+				const args = a2uiToolArgs(block.name, block.arguments);
+				if (!args) {
+					unanswered.delete(block.id);
+					continue;
+				}
 				unanswered.set(block.id, calls.length);
 				const key = toolEntryKey(block);
-				calls.push({ id: block.id, key, messages: messagesOf(block.arguments), streaming: false, refused: false });
+				calls.push({ id: block.id, key, messages: messagesOf(args), streaming: false, refused: false });
 			}
-		} else if (
-			message.role === "toolResult" &&
-			message.toolName &&
-			isA2uiToolName(message.toolName) &&
-			message.toolCallId
-		) {
+		} else if (message.role === "toolResult" && message.toolCallId) {
+			// A dispatcher result has only its outer name. Its call id identifies the A2UI payload.
 			const at = unanswered.get(message.toolCallId);
 			const call = at === undefined ? undefined : calls[at];
 			if (at === undefined || !call) continue;
@@ -151,7 +153,7 @@ export class A2uiSession {
 	#owners = new Map<string, string>();
 	#version = 0;
 	readonly #listeners = new Set<() => void>();
-	readonly #actionListeners = new Set<(action: ActionPayload) => void>();
+	readonly #actionListeners = new Set<ActionListener>();
 
 	constructor(locale: string) {
 		this.#locale = locale;
@@ -169,7 +171,7 @@ export class A2uiSession {
 	};
 
 	/** Hears every action a surface fires; whether it may reach the agent is the caller's decision. */
-	onAction(listener: (action: ActionPayload) => void): () => void {
+	onAction(listener: ActionListener): () => void {
 		this.#actionListeners.add(listener);
 		return () => this.#actionListeners.delete(listener);
 	}
@@ -231,8 +233,8 @@ export class A2uiSession {
 		});
 	}
 
-	#action(action: ActionPayload): void {
-		for (const listener of this.#actionListeners) listener(action);
+	async #action(action: ActionPayload): Promise<void> {
+		await Promise.all(Array.from(this.#actionListeners, listener => listener(action)));
 	}
 
 	#reset(): void {

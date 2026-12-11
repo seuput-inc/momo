@@ -30,20 +30,15 @@ const T0: u64 = 1_795_132_800_000;
 const SINCE: &str = "2026-11-19T00:18:00.000Z";
 
 /// What the fakes answer, as the TypeScript harness's `set`.
-#[allow(dead_code)]
 struct Set {
     latest: String,
-    /// The verified list of this release; none verifies whatever the registry calls newest.
-    verified: Option<Vec<String>>,
-    within: Option<String>,
-    holding: Option<(String, String)>,
+
     installed: Option<String>,
     outcome: OmpUpdateOutcome,
     /// What the next lookups fail with, one each.
     fetch_errors: VecDeque<String>,
     /// Every lookup fails with this while set.
     fetch_error: Option<String>,
-    within_errors: VecDeque<String>,
 }
 
 /// Stock's settings for the takeover: `value` none stands for no config file (stock's default, off).
@@ -56,7 +51,6 @@ struct Stock {
 }
 
 /// Main, setup and the network as a test sees them.
-#[allow(dead_code)]
 struct World {
     set: RefCell<Set>,
     calls: RefCell<Vec<String>>,
@@ -64,7 +58,6 @@ struct World {
     stock: Rc<RefCell<Stock>>,
     /// One-shot gates: a fake waits for its gate once, when one is set.
     fetch_gate: RefCell<Option<oneshot::Receiver<()>>>,
-    within_gate: RefCell<Option<oneshot::Receiver<()>>>,
     update_gate: RefCell<Option<oneshot::Receiver<()>>>,
     /// Main's timers: id → when due.
     armed: RefCell<BTreeMap<u64, u64>>,
@@ -119,23 +112,6 @@ impl Deps for Fake {
             match set.fetch_errors.pop_front().or(set.fetch_error.clone()) {
                 Some(error) => Err(error),
                 None => Ok(set.latest.clone()),
-            }
-        })
-    }
-
-    fn newest_within(
-        &self,
-        _: &Rc<Tools>,
-        major: u64,
-    ) -> LocalFuture<Result<Option<String>, String>> {
-        let w = Rc::clone(&self.0);
-        Box::pin(async move {
-            w.calls.borrow_mut().push(format!("within {major}"));
-            gate(&w.within_gate).await;
-            let mut set = w.set.borrow_mut();
-            match set.within_errors.pop_front() {
-                Some(error) => Err(error),
-                None => Ok(set.within.clone()),
             }
         })
     }
@@ -202,10 +178,6 @@ impl Deps for Fake {
     }
 }
 
-fn spawn_local(task: LocalFuture<()>) {
-    tokio::task::spawn_local(task);
-}
-
 /// Options of a world, as the TypeScript harness's.
 struct Opt {
     scheduled: bool,
@@ -244,20 +216,15 @@ fn harness_in(opt: Opt, dir: Rc<tempfile::TempDir>, stock: Rc<RefCell<Stock>>) -
     let w = Rc::new(World {
         set: RefCell::new(Set {
             latest: "18.9.0".into(),
-            verified: None,
-            within: None,
-            holding: None,
             installed: opt.installed.map(str::to_owned),
             outcome: OmpUpdateOutcome::Updated("18.9.0".into()),
             fetch_errors: VecDeque::new(),
             fetch_error: None,
-            within_errors: VecDeque::new(),
         }),
         calls: RefCell::default(),
         items: RefCell::default(),
         stock,
         fetch_gate: RefCell::default(),
-        within_gate: RefCell::default(),
         update_gate: RefCell::default(),
         armed: RefCell::default(),
         scanned: Cell::new(0),
@@ -282,7 +249,7 @@ fn harness_in(opt: Opt, dir: Rc<tempfile::TempDir>, stock: Rc<RefCell<Stock>>) -
     let tools = Tools::new(
         opts,
         w.clone(),
-        spawn_local,
+        crate::tools::tests::spawn_local,
         Supervisor::this_binary(),
         STEP_MAX_MS,
     );

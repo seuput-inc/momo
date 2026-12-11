@@ -27,7 +27,6 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::disk::tree::write_atomic_if;
 use crate::git::parse::remote_web_base;
@@ -464,7 +463,7 @@ fn commit(commit: &Commit) -> Result<Value, Fault> {
             let entry = entry.map_err(|error| io_fault(&error, &blobs))?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let bytes = fs::read(entry.path()).map_err(|error| io_fault(&error, &entry.path()))?;
-            if crate::hex(&Sha256::digest(&bytes)) != name {
+            if crate::sha256_hex(&bytes) != name {
                 return Err(Fault::new(
                     "handoff_corrupt",
                     "A picture of the session arrived damaged",
@@ -615,10 +614,7 @@ async fn folder(params: FolderParams, git: &Git) -> Option<String> {
 async fn blocking(
     work: impl FnOnce() -> Result<Value, Fault> + Send + 'static,
 ) -> Result<Reply, Fault> {
-    let value = tokio::task::spawn_blocking(work)
-        .await
-        .map_err(Fault::internal)??;
-    Reply::json(&value)
+    Reply::json(&crate::remotebytes::blocking(work).await??)
 }
 
 pub(super) fn register(registry: &mut Registry) {

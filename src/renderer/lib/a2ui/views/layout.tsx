@@ -5,7 +5,7 @@ import { Button, Card, Modal, Tabs } from "../../../components/common";
 import { cx } from "../../format";
 import { useT } from "../../i18n";
 import { NodeView } from "./NodeView";
-import { isNode, readText, type ViewProps } from "./props";
+import { isNode, ModalCloseContext, readText, type ViewProps } from "./props";
 
 /** A List draws at most this many children (§4 Bounded; the bridge refuses more). */
 const LIST_MAX = 200;
@@ -88,15 +88,17 @@ export function DividerView({ props }: ViewProps) {
 
 export function TabsView({ props }: ViewProps) {
 	const t = useT();
-	const [active, setActive] = useState("0");
+	const [active, setActive] = useState(0);
 	const tabs: Record<string, unknown>[] = Array.isArray(props.tabs) ? props.tabs : [];
-	const shown = tabs[Number(active)];
+	const last = Math.max(0, tabs.length - 1);
+	if (active > last) setActive(last);
+	const shown = tabs[active];
 	return (
 		<div className="flex min-w-0 flex-col gap-3">
 			<Tabs
-				activeId={active}
+				activeId={String(active)}
 				ariaLabel={t("a2ui.tabs")}
-				onChange={setActive}
+				onChange={id => setActive(Number(id))}
 				tabs={tabs.map((tab, index) => ({ id: String(index), label: readText(tab.title) }))}
 				variant="underline"
 			/>
@@ -117,7 +119,9 @@ export function ModalView({ props }: ViewProps) {
 				{isNode(props.trigger) ? <NodeView inline node={props.trigger} /> : t("a2ui.open")}
 			</Button>
 			<Modal ariaLabel={t("a2ui.dialog")} onClose={() => setOpen(false)} open={open}>
-				{isNode(props.content) ? <NodeView node={props.content} /> : null}
+				<ModalCloseContext.Provider value={() => setOpen(false)}>
+					{isNode(props.content) ? <NodeView node={props.content} /> : null}
+				</ModalCloseContext.Provider>
 			</Modal>
 		</>
 	);

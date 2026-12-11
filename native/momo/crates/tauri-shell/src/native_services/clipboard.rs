@@ -31,14 +31,19 @@ pub fn handle(call: Call) {
                 call.err("invalid", "clipboard.writePassword needs non-empty text");
                 return;
             };
-            match native::write_password(text) {
-                Ok(copy) => {
-                    copy.schedule(|ms, copy| ui::post_delayed(ms, move || native::expire(copy)));
-                    call.ok(json!({}));
-                }
+            match write_password(text) {
+                Ok(()) => call.ok(json!({})),
                 Err(why) => call.err("failed", why),
             }
         }),
         _ => call.unsupported(),
     }
+}
+
+/// Puts `text` in the clipboard's password slot and clears it after its timeout if it is still there (main's
+/// `clipboard.writePassword`, and the core's ask of the same name, `core_shell.rs`). UI thread.
+pub(crate) fn write_password(text: &str) -> Result<(), String> {
+    let copy = native::write_password(text)?;
+    copy.schedule(|ms, copy| ui::post_delayed(ms, move || native::expire(copy)));
+    Ok(())
 }

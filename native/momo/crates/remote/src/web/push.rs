@@ -471,6 +471,7 @@ async fn vapid(call: Call) -> Result<Reply, Fault> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendParams {
+    tag: Option<String>,
     user_data: PathBuf,
     subscription: Subscription,
     payload: String,
@@ -506,11 +507,10 @@ impl Delivery {
     }
 }
 
-async fn send(call: Call) -> Result<Reply, Fault> {
-    let params: SendParams = call.params()?;
+async fn attempt(params: &SendParams) -> Result<Delivery, Fault> {
     let bytes = params.payload.len();
     if bytes > PAYLOAD_MAX_BYTES {
-        return Reply::json(&Delivery::Failed {
+        return Ok(Delivery::Failed {
             message: format!("web push not sent: payload of {bytes} bytes is over the limit"),
             retry: false,
         });
@@ -524,7 +524,7 @@ async fn send(call: Call) -> Result<Reply, Fault> {
     let options = Options {
         ttl: params.ttl,
         urgency: params.urgency,
-        topic: params.topic,
+        topic: params.topic.clone(),
     };
     let mut salt = [0u8; 16];
     crate::sys::random(&mut salt).expect("the system's random generator failed");
@@ -537,16 +537,132 @@ async fn send(call: Call) -> Result<Reply, Fault> {
         &salt,
         now_seconds(),
     )?;
-    let status = tokio::select! {
-        status = deliver(&prepared, Duration::from_millis(params.timeout_ms)) => status?,
-        () = call.scope.on_cancel() => return Err(Fault::cancelled()),
+    let status = deliver(&prepared, Duration::from_millis(params.timeout_ms)).await?;
+    Ok(Delivery::from_status(status))
+}
+
+// Keep only outstanding sends. Dropping a superseded or cancelled send must not remove its successor.
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Tag {
+    folder: PathBuf,
+    endpoint: String,
+    tag: String,
+}
+static LATEST: LazyLock<Mutex<HashMap<Tag, Arc<()>>>> = LazyLock::new(Mutex::default);
+
+struct Pending {
+    key: Tag,
+    ticket: Arc<()>,
+}
+
+impl Pending {
+    fn new(params: &SendParams, tag: &str) -> Self {
+        let key = Tag {
+            folder: params.user_data.clone(),
+            endpoint: params.subscription.endpoint.clone(),
+            tag: tag.into(),
+        };
+        let ticket = Arc::new(());
+        LATEST.relock().insert(key.clone(), ticket.clone());
+        Self { key, ticket }
+    }
+
+    fn owns(&self, map: &HashMap<Tag, Arc<()>>) -> bool {
+        map.get(&self.key)
+            .is_some_and(|ticket| Arc::ptr_eq(ticket, &self.ticket))
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut latest = LATEST.relock();
+        if self.owns(&latest) {
+            latest.remove(&self.key);
+        }
+    }
+}
+
+async fn tagged(params: &SendParams, pending: Pending) -> Delivery {
+    let attempt = async || {
+        attempt(params)
+            .await
+            .unwrap_or_else(|fault| Delivery::Failed {
+                message: format!("web push failed: {}", fault.message),
+                retry: true,
+            })
     };
-    Reply::json(&Delivery::from_status(status))
+    let first = attempt().await;
+    if let Delivery::Failed {
+        message,
+        retry: true,
+    } = first
+    {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if !pending.owns(&LATEST.relock()) {
+            return Delivery::Failed {
+                message: format!("{message}; not retried: a newer push with its tag went out"),
+                retry: false,
+            };
+        }
+        return attempt().await;
+    }
+    first
+}
+
+fn send(call: Call) -> crate::server::Answer {
+    let params: SendParams = match call.params() {
+        Ok(params) => params,
+        Err(error) => return crate::server::at_once(Err(error)),
+    };
+    // Claim the tag in wire arrival order, before dispatching concurrent network requests.
+    let pending = params.tag.as_ref().map(|tag| Pending::new(&params, tag));
+    Box::pin(async move {
+        tokio::select! {
+            result = async {
+                match pending {
+                    Some(ticket) => Ok(tagged(&params, ticket).await),
+                    None => attempt(&params).await,
+                }
+            } => Reply::json(&result?),
+            () = call.scope.on_cancel() => Err(Fault::cancelled()),
+        }
+    })
+}
+
+pub(super) async fn test_push(
+    folder: &Path,
+    sub: super::devices::PushSubscription,
+    payload: Value,
+) -> &'static str {
+    let params = SendParams {
+        user_data: folder.to_owned(),
+        subscription: Subscription {
+            endpoint: sub.endpoint,
+            keys: Keys {
+                p256dh: sub.p256dh,
+                auth: sub.auth,
+            },
+        },
+        payload: payload.to_string(),
+        ttl: 60,
+        urgency: Urgency::Normal,
+        topic: None,
+        timeout_ms: 10_000,
+        tag: None,
+    };
+    match tagged(&params, Pending::new(&params, "test")).await {
+        Delivery::Sent => "sent",
+        Delivery::Gone => "gone",
+        Delivery::Failed { message, .. } => {
+            eprintln!("momo-core: {message}");
+            "failed"
+        }
+    }
 }
 
 pub fn register(registry: &mut Registry) {
     registry.add("push.vapid", |call| Box::pin(vapid(call)));
-    registry.add("push.send", |call| Box::pin(send(call)));
+    registry.add("push.send", send);
 }
 
 #[cfg(test)]

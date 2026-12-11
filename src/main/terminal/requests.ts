@@ -2,72 +2,65 @@
  * Terminal operations against the stock helper's PTYs (stock `PtySession`), shared by this
  * machine's Terminal IPC (`ipc.ts`) and a paired device's tab served here (`remote/host-services.ts`).
  */
-import {
-	TERMINAL_OUTPUT_BUDGET,
-	TERMINAL_POLL_MAX_WAIT_MS,
-	type TerminalOperation,
-	type TerminalRead,
-	type TerminalSnapshot,
-} from "../../shared/terminal-types";
+import operations from "../../../native/momo/crates/core/src/ipc/terminal-operations.json";
+import type { TerminalOperation, TerminalRead, TerminalSnapshot } from "../../shared/terminal-types";
 import { stockHelperRequest } from "../stock-helper";
 import { restoreTerminals, terminalsQuitting, watchTerminalHistory } from "./history";
 
-export function validTerminalOperation(value: TerminalOperation): boolean {
+// The core admits page IPC against the same contract. A paired host validates synchronously here
+// before binding its PTY, including requests from devices running an earlier Momo.
+function validField(
+	rule: (typeof operations.fields)[keyof typeof operations.fields],
+	value: unknown,
+	trusted: boolean,
+): boolean {
+	if (typeof rule === "object") {
+		if ("integer" in rule)
+			return (
+				typeof value === "number" &&
+				Number.isInteger(value) &&
+				value >= rule.integer.min &&
+				value <= rule.integer.max
+			);
+		return typeof value === "string" && value.length >= rule.text.min && value.length <= rule.text.max;
+	}
+	if (rule === "string") return typeof value === "string";
 	if (!value || typeof value !== "object") return false;
-	if (value.action === "list") {
-		const { offsets, waitMs, budget } = value;
-		const offsetsOk =
-			offsets === undefined ||
-			(typeof offsets === "object" &&
-				offsets !== null &&
-				Object.values(offsets).every(offset => Number.isSafeInteger(offset) && offset >= 0));
-		const waitOk =
-			waitMs === undefined || (Number.isInteger(waitMs) && waitMs >= 0 && waitMs <= TERMINAL_POLL_MAX_WAIT_MS);
-		const budgetOk =
-			budget === undefined || (Number.isInteger(budget) && budget > 0 && budget <= TERMINAL_OUTPUT_BUDGET);
-		return offsetsOk && waitOk && budgetOk;
-	}
-	if (value.action !== "create" && typeof value.id !== "string") return false;
-	if (value.action === "create") {
-		const { shell, title, ssh, program, from } = value;
-		if (shell !== undefined && typeof shell !== "string") return false;
-		if (from !== undefined && (typeof from !== "string" || from.length === 0 || from.length > 200)) return false;
-		if (title !== undefined && (typeof title !== "string" || title.length > 200)) return false;
-		if (ssh !== undefined && (typeof ssh !== "object" || ssh === null)) return false;
-		if (
-			program !== undefined &&
-			!(
-				typeof program?.path === "string" &&
-				Array.isArray(program.args) &&
-				program.args.every(arg => typeof arg === "string")
-			)
-		)
-			return false;
-	}
-	if (value.action === "create" || value.action === "resize")
-		return (
-			Number.isInteger(value.cols) &&
-			value.cols > 0 &&
-			value.cols <= 1000 &&
-			Number.isInteger(value.rows) &&
-			value.rows > 0 &&
-			value.rows <= 1000
-		);
-	if (value.action === "write") return typeof value.data === "string" && value.data.length <= 1_000_000;
-	if (value.action === "rename") return typeof value.title === "string" && value.title.length <= 200;
+	if (rule === "object") return true;
+	if (rule === "offsets") return Object.values(value).every(n => Number.isSafeInteger(n) && n >= 0);
 	return (
-		value.action === "close" ||
-		value.action === "restart" ||
-		value.action === "clear" ||
-		value.action === "claim" ||
-		value.action === "redraw" ||
-		value.action === "busy"
+		rule === "trustedProgram" &&
+		trusted &&
+		"path" in value &&
+		typeof value.path === "string" &&
+		"args" in value &&
+		Array.isArray(value.args) &&
+		value.args.every(arg => typeof arg === "string")
 	);
 }
 
-/** An operation a page or a paired device sent: valid, and never naming the program a PTY runs (main's to choose). */
+function validOperation(value: TerminalOperation, trusted: boolean): boolean {
+	if (
+		!value ||
+		typeof value !== "object" ||
+		typeof value.action !== "string" ||
+		!Object.hasOwn(operations.actions, value.action)
+	)
+		return false;
+	return operations.actions[value.action].every(field => {
+		const optional = field.startsWith("?");
+		const key = (optional ? field.slice(1) : field) as keyof typeof operations.fields;
+		const member: unknown = (value as Record<string, unknown>)[key];
+		return (optional && member === undefined) || validField(operations.fields[key], member, trusted);
+	});
+}
+
+export function validTerminalOperation(value: TerminalOperation): boolean {
+	return validOperation(value, true);
+}
+
 export function validPageOperation(value: TerminalOperation): boolean {
-	return validTerminalOperation(value) && !(value.action === "create" && value.program !== undefined);
+	return validOperation(value, false);
 }
 
 type TerminalOwner = string | { deviceId: string; rtab: string };
@@ -116,7 +109,7 @@ export async function terminalRequest(
 	const said = session === undefined ? undefined : (session ?? "");
 	const method =
 		viewer !== undefined
-			? "terminal.viewerRequest"
+			? "terminal.pageRequest"
 			: operation.action === "create" && operation.shell
 				? "terminal.create"
 				: typeof owner === "string"

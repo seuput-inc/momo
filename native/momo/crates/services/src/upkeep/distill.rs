@@ -14,6 +14,7 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use serde::{Deserialize, Serialize};
 
+use crate::aimemory::value::{js_length, one_line};
 use crate::fs::order::js_trim;
 use crate::git::parse::js_number;
 use crate::json::utf16_prefix;
@@ -260,15 +261,9 @@ pub fn person_prompts(observations: &[PromptObservation<'_>]) -> Vec<DigestPromp
     prompts
 }
 
-use crate::aimemory::value::one_line;
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
 fn clip(text: &str) -> String {
     let flat = one_line(text);
-    if utf16_len(&flat) > PROMPT_CHARS {
+    if js_length(&flat) > PROMPT_CHARS {
         format!("{}…", utf16_prefix(&flat, PROMPT_CHARS))
     } else {
         flat
@@ -279,7 +274,7 @@ fn clip(text: &str) -> String {
 /// over 700 UTF-16 units it is cut to its first 700 code points.
 fn as_typed(text: &str) -> String {
     let kept = js_trim(text);
-    if utf16_len(kept) > PROMPT_CHARS {
+    if js_length(kept) > PROMPT_CHARS {
         let cut: String = kept.chars().take(PROMPT_CHARS).collect();
         format!("{cut}…")
     } else {
@@ -764,7 +759,7 @@ pub fn parse_proposals(answer: &str, prompts: &[DigestPrompt], known: &[KnownPag
             .and_then(Json::text)
             .map(js_trim)
             .unwrap_or("");
-        let quote_units = utf16_len(quote);
+        let quote_units = js_length(quote);
         let quoted = if (QUOTE_MIN..=QUOTE_MAX).contains(&quote_units) {
             prompts.iter().find(|prompt| prompt.text.contains(quote))
         } else {
@@ -781,8 +776,8 @@ pub fn parse_proposals(answer: &str, prompts: &[DigestPrompt], known: &[KnownPag
         let refusal = match layout {
             None => Some(format!("{label}: unknown kind")),
             Some((kind, layout)) => {
-                let body_units = utf16_len(body);
-                if title.is_empty() || utf16_len(&title) > TITLE_MAX {
+                let body_units = js_length(body);
+                if title.is_empty() || js_length(&title) > TITLE_MAX {
                     Some(format!("{label}: title missing or longer than {TITLE_MAX}"))
                 } else if !(BODY_MIN..=BODY_MAX).contains(&body_units) {
                     Some(format!("{label}: body {body_units} chars"))
@@ -843,7 +838,7 @@ pub fn parse_proposals(answer: &str, prompts: &[DigestPrompt], known: &[KnownPag
             confidence,
             evidence,
             quote: quoted.map(|_| quote.to_owned()),
-            gist: (!gist.is_empty() && utf16_len(&gist) <= GIST_MAX).then_some(gist),
+            gist: (!gist.is_empty() && js_length(&gist) <= GIST_MAX).then_some(gist),
             supersedes: replaces.map(|page| page.path.clone()),
         });
     }

@@ -48,6 +48,23 @@ pub(crate) fn answer(app_package: &Path, fixed: &Fixed) -> Value {
     })
 }
 
+/// Diagnostic reports read the same OS and language as system:info, plus the marketing version.
+pub(crate) fn diagnostics(app_package: &Path, fixed: &Fixed, packaged: bool) -> Value {
+    let mut info = answer(app_package, fixed);
+    let fields = info.as_object_mut().expect("system info is an object");
+    let release = fields["osRelease"].as_str().unwrap_or_default();
+    fields.insert(
+        "osVersion".into(),
+        json!(os_version(node_platform(), release)),
+    );
+    fields.insert("packaged".into(), json!(packaged));
+    let language = fields.remove("deviceLanguage").unwrap_or(Value::Null);
+    fields.insert("language".into(), language);
+    // Main supplies the actual Node version even in development.
+    fields.remove("node");
+    info
+}
+
 /// The shell, as the diagnostics, the feedback form and `system:info` name it (`momo-shell 0.1.0`).
 pub(crate) fn shell_engine() -> String {
     format!("momo-shell {}", env!("CARGO_PKG_VERSION"))
