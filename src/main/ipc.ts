@@ -598,7 +598,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
 	// main's pool and the project list from prefs, and keeps the choice itself.
 	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
-	// The core uses this port for logical tabs, paired viewer streams and the live host-port tunnel.
+	// The core uses this port for logical tabs, the page a paired viewer's stream shows and the live host-port tunnel.
 	const visualPages = registerPreviewHost(
 		handlers =>
 			bindCorePort("preview.hostIpcPort", {
@@ -611,13 +611,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						call.args?.[0] as Parameters<typeof handlers.command>[1],
 						call.args?.[1] as VisualShown[] | undefined,
 					),
-				// `preview:save-pdf`, `stream-copy` and `stream-pdf` are the core's and the shell's (B3-45, #431): main
-				// only names the page from its logical tabs.
+				// `preview:save-pdf`, `stream-copy`, `stream-pdf` (B3-45, #431) and a paired viewer's `stream-poll`,
+				// `stream-input` and `stream-dialog` (B3-48, #436) are the core's and the shell's: main only names the
+				// page from its logical tabs.
 				pageTarget: (call: CoreIpcPortCall) => handlers.pageTarget(callerFromPort(call), call.args?.[0]),
 				page: (call: CoreIpcPortCall) => handlers.page(callerFromPort(call), call.args?.[0]),
-				streamPoll: (call: CoreIpcPortCall) => handlers.streamPoll(callerFromPort(call), call.args?.[0]),
-				streamInput: (call: CoreIpcPortCall) => handlers.streamInput(callerFromPort(call), call.args?.[0]),
-				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				closeProfileTabs: (call: CoreIpcPortCall) => {
 					const id = call.args?.[0];
 					if (typeof id !== "string") throw new Error("Invalid Preview profile id");
@@ -632,7 +630,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		undefined,
 		{
-			// A paired phone's preview (main/web/preview-stream.ts): its tab may be a paired host's, like a window's.
+			// A paired phone's preview (streamed by the shell): its tab may be a paired host's, like a window's.
 			isRemote: (win, tabId) => {
 				const target = deps.sidecarPool.tabTarget(win, tabId);
 				return tabId ? !target || Boolean(target.device) : Boolean(target?.device);

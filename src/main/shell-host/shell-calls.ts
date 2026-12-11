@@ -74,6 +74,22 @@ export interface PreviewProfileHost {
 	delete(id: string): Promise<{ deleted: string }>;
 }
 
+/**
+ * A paired viewer's page stream, which the shell runs (`previewStream.*`, `tauri-shell/src/preview/stream.rs`, B3-48
+ * #436). The app's viewers reach it through the core's `preview:stream-*` channels; only the standalone stream e2e
+ * fixture, which has no core, asks it from main. `page` is the offscreen page's contents id.
+ */
+export interface PreviewStreamHost {
+	poll(page: number, request: unknown): Promise<unknown>;
+	input(page: number, batch: unknown): Promise<unknown>;
+	dialog(page: number, answer: unknown): Promise<unknown>;
+}
+
+/** The shell's page streams; null under a host without them (a test's fake `electron`). */
+export function previewStreamHost(): PreviewStreamHost | null {
+	return (electron as unknown as { previewStreamHost?: PreviewStreamHost }).previewStreamHost ?? null;
+}
+
 /** The shell's profiles; null under a host without them (a test's fake `electron`). */
 export function previewProfileHost(): PreviewProfileHost | null {
 	return (electron as unknown as { previewProfileHost?: PreviewProfileHost }).previewProfileHost ?? null;

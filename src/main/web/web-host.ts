@@ -135,7 +135,7 @@ export class WebHost {
 				openPageExternal: deps.shell.openPageExternal,
 				models: { read: readModelsText, write: writeModelsText },
 			}),
-			// The phone's streamed Preview (preview-stream.ts) is built in; a host build without it passes `preview: false`.
+			// The phone's streamed Preview (the shell's `preview/stream.rs`) is built in; a host build without it passes `preview: false`.
 			features: () => ({ push: true, preview: true, upload: true, passkey: false, ...deps.features }),
 			activeTab: win => deps.tabs.activeTab(win),
 			blobs: this.blobs,

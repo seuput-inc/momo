@@ -13,6 +13,10 @@
 //!   port (`tauri-shell/src/preview/profiles.rs` `core_ask`), answered on the shell's Preview queue as main's
 //!   `previewProfile.*` calls are; the changed list is then read as a `list` is (the shell writes it before it
 //!   answers). Before deletion the core also asks main to close its logical tabs in the profile.
+//! - **`preview:stream-poll`, `stream-input`, `stream-dialog`** (B3-48, #436). Main names the paired viewer's shown page
+//!   from its logical tabs (`browsing::stream_page`); the viewer's poll, gestures and dialog answers are then the
+//!   shell's stream's (`previewStream.*`, `tauri-shell/src/preview/stream.rs`). A viewer that polls before its panel
+//!   made its page is answered empty after `NO_PAGE_RETRY`.
 
 use serde_json::{Value, json};
 
@@ -174,6 +178,64 @@ pub(super) fn ipc_stream_pdf(ctx: IpcContext, _args: Vec<Value>) -> Handled {
         let printed: Value =
             shell_request("previewPage.pdf", &json!({ "page": target.page })).await?;
         stream_pdf(&target.title, &printed).map(Some)
+    })
+}
+
+/// A viewer's poll before its panel made its page is answered empty after this, so it asks again a moment later.
+const NO_PAGE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn empty_poll() -> Value {
+    json!({ "frame": null, "dialogs": [] })
+}
+
+/// Direct core IPC `preview:stream-poll` `[{ack, wait?}]`: main names the viewer's shown page from its tab table and
+/// the shell's stream answers the next frame or dialog (`previewStream.poll`, it checks the request). Main never sees
+/// the poll itself.
+pub(super) fn ipc_stream_poll(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let Some(page) = browsing::stream_page(ctx).await? else {
+            tokio::time::sleep(NO_PAGE_RETRY).await;
+            return Ok(Some(empty_poll()));
+        };
+        let request = args.into_iter().next().unwrap_or(Value::Null);
+        shell_request::<Value>(
+            "previewStream.poll",
+            &json!({ "page": page, "request": request }),
+        )
+        .await
+        .map(Some)
+    })
+}
+
+/// Direct core IPC `preview:stream-input` `[batch]`: the viewer's gestures for its shown page, in order in the shell.
+pub(super) fn ipc_stream_input(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let Some(page) = browsing::stream_page(ctx).await? else {
+            return Ok(None);
+        };
+        let batch = args.into_iter().next().unwrap_or(Value::Null);
+        shell_request::<Value>(
+            "previewStream.input",
+            &json!({ "page": page, "batch": batch }),
+        )
+        .await?;
+        Ok(None)
+    })
+}
+
+/// Direct core IPC `preview:stream-dialog` `[{id, accept, text?}]`: the viewer's answer to its page's dialog.
+pub(super) fn ipc_stream_dialog(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let page = browsing::stream_page(ctx)
+            .await?
+            .ok_or_else(|| Fault::new("gone", "No streamed preview page"))?;
+        let answer = args.into_iter().next().unwrap_or(Value::Null);
+        shell_request::<Value>(
+            "previewStream.dialog",
+            &json!({ "page": page, "answer": answer }),
+        )
+        .await?;
+        Ok(None)
     })
 }
 
@@ -591,6 +653,98 @@ mod tests {
             .unwrap_err();
         assert_eq!(fault.code, "forbidden");
         assert!(frames.try_recv().is_err());
+        crate::ipc::windows::SHELL.send_replace(None);
+    }
+
+    #[tokio::test]
+    async fn a_viewers_stream_is_asked_of_the_shell_once_main_names_its_page() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (shell, _out, mut frames) = Events::capture();
+        crate::ipc::windows::SHELL.send_replace(None);
+        crate::ipc::windows::attach(&shell).unwrap();
+        let port = crate::ipc::windows::SHELL.borrow().clone().unwrap();
+        let (main, _main_out, mut main_frames) = Events::capture();
+        let mut methods = crate::server::Registry::default();
+        browsing::register(&mut methods);
+        crate::ports::register(&mut methods);
+        let main_call = |method, params: Value| {
+            methods.get(method).unwrap()(crate::server::Call {
+                params: serde_json::value::to_raw_value(&params).unwrap(),
+                bin: None,
+                scope: crate::server::Scope::detached(),
+                events: main.clone(),
+            })
+        };
+        let main_port = 93_106;
+        main_call("preview.hostIpcPort", json!({"port": main_port}))
+            .await
+            .unwrap();
+        let mut viewer = own_window(None);
+        viewer.caller.window = None;
+        viewer.caller.conn_id = Some("9".into());
+        let (channels, requests): (Vec<Handled>, _) = (
+            vec![
+                ipc_stream_poll(viewer.clone(), vec![json!({"ack": 3, "wait": 100})]),
+                ipc_stream_input(viewer.clone(), vec![json!([{"t": "pinch", "scale": 2}])]),
+                ipc_stream_dialog(viewer.clone(), vec![json!({"id": 1, "accept": false})]),
+            ],
+            [
+                (
+                    "previewStream.poll",
+                    json!({"page": 41, "request": {"ack": 3, "wait": 100}}),
+                    r#"{"frame":null,"dialogs":[{"id":1}]}"#,
+                    Some(json!({"frame": null, "dialogs": [{"id": 1}]})),
+                ),
+                (
+                    "previewStream.input",
+                    json!({"page": 41, "batch": [{"t": "pinch", "scale": 2}]}),
+                    "null",
+                    None,
+                ),
+                (
+                    "previewStream.dialog",
+                    json!({"page": 41, "answer": {"id": 1, "accept": false}}),
+                    "null",
+                    None,
+                ),
+            ],
+        );
+        for (channel, (method, args, answer, expected)) in channels.into_iter().zip(requests) {
+            let asked = tokio::spawn(channel);
+            // Main only names the page; the viewer's request itself never reaches it.
+            let named: Value =
+                serde_json::from_slice(main_frames.recv().await.unwrap().parts().0).unwrap();
+            assert_eq!(named["data"]["method"], "pageTarget");
+            assert_eq!(named["data"]["args"]["args"], json!(["stream"]));
+            main_call(
+                "ports.answer",
+                json!({"port": main_port, "ask": named["data"]["ask"], "ok": true,
+                    "value": {"page": 41, "title": ""}}),
+            )
+            .await
+            .unwrap();
+            let frame: Value =
+                serde_json::from_slice(frames.recv().await.unwrap().parts().0).unwrap();
+            assert_eq!(frame["data"]["method"], method);
+            assert_eq!(frame["data"]["args"], args);
+            crate::ports::apply_answer(&port, frame["data"]["ask"].as_u64().unwrap(), Ok(answer));
+            assert_eq!(asked.await.unwrap().unwrap(), expected);
+        }
+        // Before the viewer's panel made its page: an empty answer a moment later, and nothing asked of the shell.
+        let early = tokio::spawn(ipc_stream_poll(viewer.clone(), vec![json!({"ack": null})]));
+        let named: Value =
+            serde_json::from_slice(main_frames.recv().await.unwrap().parts().0).unwrap();
+        main_call(
+            "ports.answer",
+            json!({"port": main_port, "ask": named["data"]["ask"], "ok": true, "value": null}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(early.await.unwrap().unwrap(), Some(empty_poll()));
+        assert!(frames.try_recv().is_err());
+        main_call("ports.close", json!({"port": main_port}))
+            .await
+            .unwrap();
         crate::ipc::windows::SHELL.send_replace(None);
     }
 

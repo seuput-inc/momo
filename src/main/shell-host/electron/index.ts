@@ -16,7 +16,7 @@ import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from ".
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
-import type { MacPermissionsHost, PreviewProfileHost, UpdateHost } from "../shell-calls";
+import type { MacPermissionsHost, PreviewProfileHost, PreviewStreamHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
 import type { BrowserWindowOptions, DesktopWindowRequest } from "./browser-window";
 import { createElectron } from "./create";
@@ -154,6 +154,12 @@ export const macPermissionsHost: MacPermissionsHost = {
 export const previewProfileHost: PreviewProfileHost = {
 	list: () => client.call("previewProfile.list"),
 	delete: id => client.call("previewProfile.delete", { id }),
+};
+
+export const previewStreamHost: PreviewStreamHost = {
+	poll: (page, request) => client.call("previewStream.poll", { page, request }),
+	input: (page, batch) => client.call("previewStream.input", { page, batch }),
+	dialog: (page, answer) => client.call("previewStream.dialog", { page, answer }),
 };
 
 export function openPageExternal(url: string): Promise<void> {

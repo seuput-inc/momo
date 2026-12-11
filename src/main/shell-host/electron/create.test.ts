@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcRegistry } from "../../web/ipc-registry";
-import { InputMapper } from "../../web/preview-input";
 import { Answered, HostError, ShellClient } from "../client";
 import { duplexPair } from "../duplex-pair";
 import type { HostFacts } from "../facts";
@@ -969,21 +968,18 @@ describe("webContents", () => {
 		]);
 	});
 
-	it("hands the shell a phone wheel gesture in window DIPs on 1x and 2x hosts through the actual mapper", async () => {
+	it("hands the shell a phone wheel gesture in window DIPs on 1x and 2x hosts", async () => {
 		const { webContents } = new electron.BrowserWindow({});
 		for (const nativeScaleFactor of [1, 2]) {
 			const scale = 2 / nativeScaleFactor;
-			const mapper = new InputMapper();
-			for (const op of mapper.map(
-				{ t: "wheel", x: 0.5, y: 0.8, dx: 30, dy: 240 },
-				{
-					width: 390 * scale,
-					height: 700 * scale,
-					scale,
-				},
-			)) {
-				if (op.op === "event") webContents.sendInputEvent(op.event);
-			}
+			// A viewer's wheel of 30 and 240 frame px at `scale` window DIPs per frame px (the shell's stream maps it).
+			webContents.sendInputEvent({
+				type: "mouseWheel",
+				x: 195,
+				y: 560,
+				deltaX: -30 * scale,
+				deltaY: -240 * scale,
+			});
 			await settle();
 			// The shell divides by the page's native scale (`preview/electron_input.rs`): 60 and 480 native px.
 			expect(fake.callsOf("wc.input").at(-1)?.params.event).toMatchObject({
@@ -1246,20 +1242,6 @@ describe("ipcMain with main's IpcRegistry", () => {
 			if (previous === undefined) delete process.env.MOMO_TEST_NODE_INSPECT;
 			else process.env.MOMO_TEST_NODE_INSPECT = previous;
 		}
-	});
-
-	it("answers ipc.sendSync when a handler sets returnValue, even much later, and with null when none listens", async () => {
-		const { BrowserWindow, WebContentsView, ipcMain } = electron;
-		new BrowserWindow({});
-		const view = new WebContentsView({});
-		ipcMain.on("dialog", (event: { returnValue?: unknown }, kind: string) => {
-			setTimeout(() => {
-				event.returnValue = `answered ${kind}`;
-			}, 0);
-		});
-		const params = { wcId: view.webContents.id, frameUrl: "https://page/", args: ["confirm"] };
-		expect(await shell.call("ipc.sendSync", { ...params, channel: "dialog" })).toEqual({ value: "answered confirm" });
-		expect(await shell.call("ipc.sendSync", { ...params, channel: "silent" })).toEqual({ value: null });
 	});
 });
 

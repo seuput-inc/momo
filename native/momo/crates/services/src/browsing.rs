@@ -361,21 +361,6 @@ pub fn ipc_page(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PREVIEW_HOST_PORT.ask_value("page", ctx, args)
 }
 
-/// Direct core IPC `preview:stream-poll`.
-pub fn ipc_stream_poll(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("streamPoll", ctx, args)
-}
-
-/// Direct core IPC `preview:stream-input`.
-pub fn ipc_stream_input(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_void("streamInput", ctx, args)
-}
-
-/// Direct core IPC `preview:stream-dialog`.
-pub fn ipc_stream_dialog(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_void("streamDialog", ctx, args)
-}
-
 /// The longest selection `preview:stream-copy` answers, in UTF-16 code units as main's `slice` counted.
 pub const SELECTION_MAX_CHARS: usize = 100_000;
 /// The largest PDF `preview:stream-pdf` sends over a paired link.
@@ -397,6 +382,21 @@ pub async fn page_target(ctx: IpcContext, purpose: &'static str) -> Result<PageT
         .ask("pageTarget", ctx, vec![Value::from(purpose)])
         .await?;
     serde_json::from_value(target).map_err(|_| Fault::new("internal", "Invalid Preview page"))
+}
+
+/// The paired viewer's shown streamed page (`pageTarget` `stream`): its contents id, or None while the viewer's panel
+/// has not made its page yet (it polls before its first layout). A caller that is no paired viewer is refused by main.
+/// The stream itself is the shell's (`previewStream.*`, `tauri-shell/src/preview/stream.rs`, B3-48 #436).
+pub async fn stream_page(ctx: IpcContext) -> Result<Option<u64>, Fault> {
+    let target = PREVIEW_HOST_PORT
+        .ask("pageTarget", ctx, vec![Value::from("stream")])
+        .await?;
+    if target.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value::<PageTarget>(target)
+        .map(|target| Some(target.page))
+        .map_err(|_| Fault::new("internal", "Invalid Preview page"))
 }
 
 /// A page title as a file name (main's `pdfName`): runs of characters a file name cannot hold and runs of control
@@ -1072,40 +1072,16 @@ mod tests {
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(page.await.unwrap().unwrap(), Some(Value::Null));
 
-        let poll = tokio::spawn(ipc_stream_poll(web.clone(), vec![json!({"ack": null})]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamPoll");
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "9");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"frame":null,"dialogs":[]}"#),
-        );
-        assert_eq!(
-            poll.await.unwrap().unwrap(),
-            Some(json!({"frame": null, "dialogs": []}))
-        );
-
-        let input = tokio::spawn(ipc_stream_input(
-            web.clone(),
-            vec![json!([{"t": "tap", "x": 0.5, "y": 0.5}])],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamInput");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(input.await.unwrap().unwrap(), None);
-
-        let dialog = tokio::spawn(ipc_stream_dialog(
-            web.clone(),
-            vec![json!({"id": 1, "accept": true})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamDialog");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(dialog.await.unwrap().unwrap(), None);
+        for (answer, page) in [(r#"{"page":41,"title":""}"#, Some(41)), ("null", None)] {
+            let target = tokio::spawn(stream_page(web.clone()));
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "pageTarget");
+            assert_eq!(parsed["data"]["args"]["args"], json!(["stream"]));
+            assert_eq!(parsed["data"]["args"]["caller"]["connId"], "9");
+            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok(answer));
+            assert_eq!(target.await.unwrap().unwrap(), page);
+        }
 
         PREVIEW_HOST_PORT.replace(None);
     }
