@@ -15,6 +15,7 @@ import { translate, useT } from "../../../lib/i18n";
 import { createTabRpc } from "../../../lib/tab-rpc";
 import type { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
 import { useModelStore } from "../../../stores/model";
+import { useFocusedTabDevice } from "../../../stores/remote";
 import {
 	deleteSessionRuntime,
 	isSessionReplaced,
@@ -26,7 +27,7 @@ import { ensureTabRuntime } from "../../../stores/tab-runtime";
 import { useTabsStore } from "../../../stores/tabs";
 import { Banner, LinkButton } from "../../common";
 import { useProviderConnection } from "../providers/ClaudeConnection";
-import { type ProviderCatalog, useProviderCatalog } from "../providers/ProviderList";
+import type { ProviderCatalog } from "../providers/ProviderList";
 import { type ProviderLogin, ProviderLoginPanel } from "../providers/ProviderLogin";
 import { ProviderPicker } from "../providers/ProviderPicker";
 import { STARTER_PROVIDERS } from "../providers/provider-catalog";
@@ -51,14 +52,15 @@ const NO_LOGIN: ProviderLogin["state"] = {
 	resumed: false,
 };
 
-/**
- * The providers a sign-in can start for before the account's own omp answers, none connected (a new account has no
- * credential yet): the starter list every omp has, completed by what the focused session's omp lists.
- */
-function signInRoster(live: readonly ProviderInfo[]): ProviderInfo[] {
-	const byId = new Map(STARTER_PROVIDERS.map(provider => [provider.id, provider]));
-	for (const provider of live) if (provider.loginAvailable) byId.set(provider.id, provider);
-	return Array.from(byId.values(), provider => ({ ...provider, authenticated: false }));
+function signInRoster(providers: readonly Pick<ProviderInfo, "id" | "name">[]): ProviderInfo[] {
+	return providers.map(({ id, name }) => ({
+		id,
+		name,
+		authenticated: false,
+		loginAvailable: true,
+		disabled: false,
+		modelCount: 0,
+	}));
 }
 
 /** A catalog that is only a list: what the picker shows before the account's own omp answers. */
@@ -141,10 +143,35 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 	const addOmp = useAccountsStore(state => state.addOmp);
 	const removeAccount = useAccountsStore(state => state.removeAccount);
 	const loadAccounts = useAccountsStore(state => state.load);
-	// Stock's sign-in roster is the same whichever account an omp runs on, so the focused session's completes the list.
+	const focusedDevice = useFocusedTabDevice();
 	const focusedProviders = useModelStore(state => state.providers);
-	const roster = useMemo(() => signInRoster(focusedProviders), [focusedProviders]);
-	const [session, setSession] = useState<{ account: RegisteredAccount; tabId: string } | null>(null);
+	const [installed, setInstalled] = useState<ProviderInfo[]>();
+	const initialRoster = useMemo(
+		() =>
+			focusedDevice === device && focusedProviders.length
+				? signInRoster(focusedProviders.filter(provider => provider.loginAvailable))
+				: [...STARTER_PROVIDERS],
+		[device, focusedDevice, focusedProviders],
+	);
+	useEffect(() => {
+		let live = true;
+		// The selected host's installed omp can list sign-ins even when its focused tab runs a CLI.
+		void window.omp.models
+			?.listProviders(device)
+			.then(({ options }) => {
+				if (live && options.loginProviders) setInstalled(signInRoster(options.loginProviders));
+			})
+			.catch(() => undefined);
+		return () => {
+			live = false;
+		};
+	}, [device]);
+	const roster = installed ?? initialRoster;
+	const [session, setSession] = useState<{
+		account: RegisteredAccount;
+		tabId: string;
+		providers: ProviderInfo[];
+	} | null>(null);
 	const [pick, setPick] = useState<{ providerId: string; turn: number } | null>(null);
 	const [preparing, setPreparing] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -201,7 +228,16 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 					await release();
 					return false;
 				}
-				setSession({ account, tabId });
+				const reply = await createTabRpc(ensureTabRuntime(tabId).command).getLoginProviders();
+				if (!reply.success) throw new Error(reply.error);
+				const { providers } = reply.data as { providers: { id: string; name: string; available?: boolean }[] };
+				const supported = signInRoster(providers.filter(row => row.available !== false));
+				if (!mounted.current) return false;
+				setSession({ account, tabId, providers: supported });
+				if (!supported.some(provider => provider.id === providerId)) {
+					setError(t("accounts.wizard.loginUnavailable"));
+					return false;
+				}
 				setPick(previous => ({ providerId, turn: (previous?.turn ?? 0) + 1 }));
 				return true;
 			} catch (cause) {
@@ -212,7 +248,7 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 				if (mounted.current) setPreparing(null);
 			}
 		},
-		[device, ensureAccount, preparing, release],
+		[device, ensureAccount, preparing, release, t],
 	);
 
 	const addWithoutSignIn = async () => {
@@ -235,7 +271,7 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 			onPick={begin}
 			pick={pick}
 			preparing={preparing}
-			roster={roster}
+			roster={session.providers}
 		/>
 	);
 
@@ -247,11 +283,9 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 				</Banner>
 			)}
 			{session ? (
-				runtime ? (
-					<SessionRuntimeProvider runtime={runtime}>{signIn}</SessionRuntimeProvider>
-				) : (
-					signIn
-				)
+				<SessionRuntimeProvider runtime={runtime ?? ensureTabRuntime(session.tabId)}>
+					{signIn}
+				</SessionRuntimeProvider>
 			) : (
 				<ProviderPicker
 					autoFocusSearch
@@ -293,7 +327,6 @@ function OmpSignIn({
 	onPick: (providerId: string) => Promise<boolean>;
 	onConnected: () => Promise<void>;
 }) {
-	const catalog = useProviderCatalog();
 	const refreshModels = useModelStore(state => state.refreshAvailableModels);
 	const connected = useCallback(async () => {
 		// The account's picker rows come from this read (main hands the session's catalog to the account registry).
@@ -310,9 +343,7 @@ function OmpSignIn({
 		void start.current(pick.providerId);
 	}, [pick]);
 
-	const live = catalog.providers.filter(provider => provider.loginAvailable);
-	const providers = live.length > 0 ? catalog.providers : roster;
-	const loginProvider = providers.find(provider => provider.id === login.state.providerId);
+	const loginProvider = roster.find(provider => provider.id === login.state.providerId);
 	const shown = login.state.providerId !== null && (login.state.running || login.state.error !== null);
 
 	return (
@@ -329,7 +360,7 @@ function OmpSignIn({
 			) : (
 				<ProviderPicker
 					busyProvider={preparing}
-					catalog={live.length > 0 ? catalog : rosterCatalog(roster)}
+					catalog={rosterCatalog(roster)}
 					login={{ ...login, busy: login.busy || preparing !== null, start: onPick }}
 				/>
 			)}

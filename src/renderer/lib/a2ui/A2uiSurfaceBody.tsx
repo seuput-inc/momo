@@ -10,8 +10,8 @@
  * data model. If earlier envelopes change, the call key bumps so the session rebuilds cleanly.
  */
 
-import type { RendererErrorMessage } from "@a2ui/web_core";
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { ActionPayload, RendererErrorMessage } from "@a2ui/web_core";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { A2uiAction } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { InlineNotice } from "../../components/common";
 import { cx, uiLocale } from "../format";
@@ -63,6 +63,7 @@ export function A2uiSurfaceBody({
 	const session = useMemo(() => new A2uiSession(uiLocale()), []);
 	useEffect(() => () => session.dispose(), [session]);
 
+	const [submission, setSubmission] = useState<ActionPayload>();
 	const isInert = inert ?? !onAction;
 	const onActionRef = useRef(onAction);
 	onActionRef.current = onAction;
@@ -71,8 +72,10 @@ export function A2uiSurfaceBody({
 
 	useEffect(() => {
 		if (isInert) return;
-		return session.onAction(payload => {
-			onActionRef.current?.(a2uiActionOf(session, payload));
+		return session.onAction(async payload => {
+			if (!onActionRef.current) return;
+			await onActionRef.current(a2uiActionOf(session, payload));
+			setSubmission(payload);
 		});
 	}, [isInert, session]);
 
@@ -130,6 +133,7 @@ export function A2uiSurfaceBody({
 					inert={isInert}
 					key={surface.id}
 					pressedId={pressedBySurface?.[surface.id] ?? pressedId}
+					submission={submission}
 					surface={surface}
 				/>
 			))}

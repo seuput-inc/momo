@@ -8,15 +8,8 @@
  */
 import { z } from "zod";
 import type { IpcSessionsChanged, SessionInfo } from "../../shared/ipc-types";
-import {
-	applySessionListDelta,
-	type CatalogRead,
-	compareSessionRows,
-	olderSessionListVersion,
-	type SessionListDelta,
-	type VersionedSessionList,
-} from "../../shared/session-list-delta";
-import { SessionListShare } from "../session-list-share";
+import type { SessionListDelta, VersionedSessionList } from "../../shared/session-list-delta";
+import { SessionListShare, type SharedListRead } from "../session-list-share";
 
 /** Rows cross as the host sent them; only the fields the copy and its order rest on are checked. */
 const Row = z.object({ path: z.string(), modified: z.string() }).passthrough();
@@ -53,18 +46,18 @@ export class HostSessionList {
 	readonly #device: string;
 	readonly #deps: HostSessionListDeps;
 	readonly #share: SessionListShare;
-	/** The host's version the copy holds; null when the host numbers none (an older host) or nothing was read. */
-	#hostVersion: string | null = null;
-	#reads = 0;
 	#connection = 0;
-	/** The newest host version a change announced while a read was under way. */
-	#announced: string | null = null;
-	#invalidated = false;
 
 	constructor(device: string, deps: HostSessionListDeps) {
 		this.#device = device;
 		this.#deps = deps;
-		this.#share = new SessionListShare(() => this.#read());
+		this.#share = new SessionListShare(
+			() => this.#read(),
+			() => {
+				this.#connection++;
+				deps.broadcast({ device });
+			},
+		);
 		this.#share.onChange = delta => {
 			deps.broadcast(delta ? { device, list: delta } : { device });
 			deps.listed?.(this.#ownRefs());
@@ -97,103 +90,55 @@ export class HostSessionList {
 	 */
 	hostChanged(data: unknown): void {
 		const delta = DeltaEvent.safeParse(data);
-		const held = this.#share.held();
-		if (delta.success && held && this.#hostVersion === delta.data.base) {
-			this.#hostVersion = delta.data.version;
-			const change = delta.data as unknown as Pick<SessionListDelta, "set" | "remove">;
-			this.#share.set({
-				sessions: applySessionListDelta(held.sessions, { set: this.#own(change.set), remove: change.remove }),
-				sources: delta.data.sources ?? held.sources,
-			});
-			return;
-		}
-		if (delta.success && this.#hostVersion === delta.data.version) return;
-		// A read under way answers this change (the host answers after every event it sent before); checked when it lands.
-		if (this.#reads > 0) {
-			if (delta.success) this.#announced = delta.data.version;
-			else this.#invalidated = true;
-			return;
-		}
-		this.stale();
+		const change = delta.success ? (delta.data as unknown as SessionListDelta) : null;
+		this.#share.hostChanged(change && { ...change, set: this.#own(change.set) });
 	}
 
 	disconnected(): void {
 		this.#connection++;
-		this.#hostVersion = null;
-		this.#announced = null;
-		this.#share.stale();
+		this.#share.stale(true);
 	}
 
 	/** The host's list may have changed unseen (the link came back, a change made through it): read it on the next ask. */
 	stale(): void {
-		this.#connection++;
 		this.#share.stale();
-		this.#deps.broadcast({ device: this.#device });
 	}
 
-	async #read(): Promise<SessionInfo[] | CatalogRead> {
+	async #read(): Promise<SharedListRead> {
 		const connection = this.#connection;
-		this.#reads++;
-		try {
-			let reply = await this.#deps.read({ scope: "global", versioned: true, page: { offset: 0 } });
+		let reply = await this.#deps.read({ scope: "global", versioned: true, page: { offset: 0 } });
+		if (connection !== this.#connection) throw new Error("Session list connection changed");
+		let versioned = VersionedReply.safeParse(reply);
+		let pages: (typeof Row._output)[] = [];
+		let resets = 0;
+		while (versioned.success && versioned.data.next !== undefined) {
+			const page = versioned.data;
+			if (
+				(page.offset ?? 0) !== pages.length ||
+				page.next !== pages.length + page.sessions.length ||
+				!page.sessions.length
+			)
+				throw new Error("Invalid session catalog page");
+			pages.push(...page.sessions);
+			reply = await this.#deps.read({
+				scope: "global",
+				versioned: true,
+				page: { offset: pages.length, version: page.version },
+			});
 			if (connection !== this.#connection) throw new Error("Session list connection changed");
-			let versioned = VersionedReply.safeParse(reply);
-			let pages: (typeof Row._output)[] = [];
-			let resets = 0;
-			while (versioned.success && versioned.data.next !== undefined) {
-				const page = versioned.data;
-				if (
-					(page.offset ?? 0) !== pages.length ||
-					page.next !== pages.length + page.sessions.length ||
-					!page.sessions.length
-				)
-					throw new Error("Invalid session catalog page");
-				pages.push(...page.sessions);
-				reply = await this.#deps.read({
-					scope: "global",
-					versioned: true,
-					page: { offset: pages.length, version: page.version },
-				});
-				if (connection !== this.#connection) throw new Error("Session list connection changed");
-				versioned = VersionedReply.safeParse(reply);
-				if (!versioned.success) throw new Error("Invalid session catalog page");
-				if (versioned.data.version !== page.version) {
-					if (versioned.data.offset !== 0 || ++resets > 2)
-						throw new Error("Session catalog changed while reading");
-					pages = [];
-				} else if (versioned.data.offset !== pages.length) throw new Error("Invalid session catalog offset");
-			}
-			// The link delivers a read's answer and the change behind it in one drain: the change applied before this
-			// continuation ran. An answer older than the version the copy holds would put back what that change removed.
-			const held = this.#share.held();
-			if (
-				versioned.success &&
-				held &&
-				this.#hostVersion &&
-				olderSessionListVersion(versioned.data.version, this.#hostVersion)
-			)
-				return held;
-			// An older host answers the rows alone, in its own order.
-			const rows = versioned.success ? [...pages, ...versioned.data.sessions] : z.array(Row).parse(reply);
-			this.#hostVersion = versioned.success ? versioned.data.version : null;
-			const own = this.#own(rows as unknown as SessionInfo[]).sort(compareSessionRows);
-			return { sessions: own, sources: versioned.success ? versioned.data.sources : undefined };
-		} finally {
-			this.#reads--;
-			const announced = this.#announced;
-			this.#announced = null;
-			// The host published a later version in the moment between taking this answer and sending it.
-			const invalidated = this.#invalidated;
-			this.#invalidated = false;
-			if (
-				connection === this.#connection &&
-				(invalidated ||
-					(announced &&
-						announced !== this.#hostVersion &&
-						(!this.#hostVersion || !olderSessionListVersion(announced, this.#hostVersion))))
-			)
-				queueMicrotask(() => this.stale());
+			versioned = VersionedReply.safeParse(reply);
+			if (!versioned.success) throw new Error("Invalid session catalog page");
+			if (versioned.data.version !== page.version) {
+				if (versioned.data.offset !== 0 || ++resets > 2) throw new Error("Session catalog changed while reading");
+				pages = [];
+			} else if (versioned.data.offset !== pages.length) throw new Error("Invalid session catalog offset");
 		}
+		const rows = versioned.success ? [...pages, ...versioned.data.sessions] : z.array(Row).parse(reply);
+		return {
+			sessions: this.#own(rows as unknown as SessionInfo[]),
+			hostVersion: versioned.success ? versioned.data.version : null,
+			sources: versioned.success ? versioned.data.sources : undefined,
+		};
 	}
 
 	/** Rows as this computer lists them: tagged with the host they live on. */

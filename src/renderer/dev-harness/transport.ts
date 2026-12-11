@@ -48,12 +48,14 @@ import {
 	ITEMS_V2_CHANGED,
 	ITEMS_V2_QUERY,
 } from "../../shared/bots";
+import { TOOLS_AUTO_UPDATE_PREF } from "../../shared/desktop-prefs";
 import { EMPTY_GITHUB_AUTH_STATE } from "../../shared/github-auth";
 import {
 	IPC_COMMANDS,
 	IPC_EVENTS,
 	type IpcFsMutation,
 	type IpcFsReadImageResult,
+	type IpcPrefsSetPayload,
 	type IpcSessionsArtworkPayload,
 	type IpcSessionsListPayload,
 	type IpcSessionsTargetsPayload,
@@ -321,6 +323,7 @@ const AGY_MODELS = [
  */
 const CLAUDE_ACCOUNTS_PARAM = new URLSearchParams(location.search).get("accounts");
 const HOST_ACCOUNTS = CLAUDE_ACCOUNTS_PARAM === "host";
+const HARNESS_VERSION = "0.0.0-harness";
 const CLAUDE_ACCOUNTS = CLAUDE_ACCOUNTS_PARAM === "claude" || CLAUDE_ACCOUNTS_PARAM === "single" || HOST_ACCOUNTS;
 const SINGLE_ACCOUNT = CLAUDE_ACCOUNTS_PARAM === "single";
 const CLAUDE_V074 = new URLSearchParams(location.search).get("claudeCatalog") === "v074";
@@ -567,11 +570,6 @@ interface PrefsGetPayload {
 	key?: string;
 }
 
-interface PrefsSetPayload {
-	key: string;
-	value: unknown;
-}
-
 /** The open session's subagents the fixture's flags give it (`?board=busy`, `?jobs=tree`): what its omp's `get_subagents` answers. */
 const openSessionSubagents = () => (BOARD_BUSY ? boardSubagents() : JOBS_TREE ? JOB_TREE_SUBAGENTS : []);
 
@@ -709,6 +707,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			return respond(command, { thinkingLevel: agyEffort, thinkingConfigured: agyEffort });
 		}
 		switch (command.type) {
+			case "get_omp_update":
+				return respond(command, cliTools.ompCheck(tabsFixture().find(tab => tab.tabId === tabId)?.device));
 			case "get_state":
 				return respond(command, {
 					...stateFixture(tabId),
@@ -753,6 +753,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					accounts: ACCOUNTS ? accountsFor(command.providerId) : [],
 				});
 			case "get_available_models":
+			case "get_login_providers":
+				return respond(command, {
+					providers: FIRST_RUN_PROVIDERS.map(({ id, name }) => ({ id, name, available: true })),
+				});
 			case "get_providers":
 				if (command.type === "get_providers" && command.retryKey) failedKeys.delete(command.retryKey);
 				else if (command.forceRefresh) failedKeys.clear();
@@ -1435,8 +1439,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return request?.key === undefined ? prefs : prefs[request.key];
 			}
 			case IPC_COMMANDS.PREFS_SET: {
-				const request = payload as PrefsSetPayload;
-				prefs[request.key] = request.value;
+				const request = payload as IpcPrefsSetPayload;
+				if (request.key === TOOLS_AUTO_UPDATE_PREF && typeof request.value === "boolean")
+					cliTools.setAutoUpdate(request.value, request.device);
+				if (!request.device) prefs[request.key] = request.value;
 				return undefined;
 			}
 			case IPC_COMMANDS.PREFS_UPDATE_SIDEBAR: {
@@ -1466,7 +1472,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			}
 			case IPC_COMMANDS.SYSTEM_INFO:
 				return {
-					appVersion: "0.0.0-harness",
+					appVersion: HARNESS_VERSION,
 					platform: "web",
 					arch: "arm64",
 					deviceLanguage: "en",
@@ -1477,6 +1483,15 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				};
 			case IPC_COMMANDS.UPDATER_GET_STATUS:
 				return { state: "idle" };
+			case IPC_COMMANDS.UPDATER_VERSION:
+				return HARNESS_VERSION;
+			case IPC_COMMANDS.HOST_DESKTOP_GET:
+			case IPC_COMMANDS.HOST_DESKTOP_UPDATE:
+				return {
+					version: HARNESS_VERSION,
+					update: { state: "not-available", version: HARNESS_VERSION },
+					appearance: { themeName: null, language: null },
+				};
 			// The status bar's Resources views; the board's per-session read keeps its default answer.
 			case IPC_COMMANDS.RESOURCES_READ:
 				if (payload === "workspaces") return resourceUsageFixture();
@@ -1513,7 +1528,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case IPC_COMMANDS.DISK_CARE_RUN:
 				return diskCareState();
 			case IPC_COMMANDS.UPDATER_CHECK:
-				return { state: "not-available", version: "0.0.0-harness" };
+				return { state: "not-available", version: HARNESS_VERSION };
 			case IPC_COMMANDS.LOG_SNAPSHOT:
 				return {
 					lines: [

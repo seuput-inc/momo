@@ -18,6 +18,8 @@ mod native_chrome;
 mod native_ui;
 #[path = "../src/notify_spec.rs"]
 mod notify_spec;
+#[path = "../../base/src/relock.rs"]
+mod relock;
 #[path = "../src/shell_args.rs"]
 mod shell_args;
 #[cfg(windows)]

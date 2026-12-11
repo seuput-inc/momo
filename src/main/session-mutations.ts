@@ -16,7 +16,7 @@ import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { isNativeSessionId } from "../shared/native-session";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { requireFileSession } from "../shared/wsl-session-ref";
-import { deletedSessions, type PendingHandoff } from "./deleted-sessions";
+import { deletedSessions, type HandoffSettlement, type PendingHandoff } from "./deleted-sessions";
 import type { RpcClient } from "./rpc-client";
 import type { SidecarPool } from "./sidecar-pool";
 
@@ -46,6 +46,16 @@ const deleting = new Map<string, number>();
 function deleteLockKey(sessionPath: string, device: string | undefined): string {
 	const normalized = device === undefined ? canonicalLocalPath(sessionPath) : sessionPath;
 	return JSON.stringify([device ?? null, normalized]);
+}
+
+/** Held through notices and released independently by overlapping deletes and handoffs. */
+function holdDelete(key: string): () => void {
+	deleting.set(key, (deleting.get(key) ?? 0) + 1);
+	return () => {
+		const remaining = deleting.get(key)! - 1;
+		if (remaining === 0) deleting.delete(key);
+		else deleting.set(key, remaining);
+	};
 }
 
 function ownerPathCandidates(sessionPath: string, device: string | undefined): string[] {
@@ -113,7 +123,7 @@ export async function deleteSession(
 	requireFileSession(sessionPath);
 	const key = deleteLockKey(sessionPath, device);
 	const candidates = ownerPathCandidates(sessionPath, device);
-	deleting.set(key, (deleting.get(key) ?? 0) + 1);
+	const release = holdDelete(key);
 	try {
 		if (tabs.sessionRunning(runningTargetPath(sessionPath, device), device))
 			throw codedError("session_running", "Session is currently running");
@@ -137,9 +147,7 @@ export async function deleteSession(
 		notifySessionDeleted(sessionPath, device);
 		tellDevices?.();
 	} finally {
-		const remaining = (deleting.get(key) ?? 1) - 1;
-		if (remaining === 0) deleting.delete(key);
-		else deleting.set(key, remaining);
+		release();
 	}
 }
 
@@ -305,8 +313,6 @@ const settling = new Set<string>();
 /** The transfers that ask again after `HANDOFF_RETRY_MS`, by id. */
 const retries = new Map<string, ReturnType<typeof setTimeout>>();
 
-type Settled = { state: "moved"; sessionPath: string } | { state: "aborted" } | { state: "pending" };
-
 function reasonOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -316,15 +322,14 @@ function fileName(sessionPath: string): string {
 }
 
 /** The other computer took the session: the tombstone names where, then this computer's copy goes. */
-async function finishHandOff(pending: PendingHandoff, to: string, deps: HandOffDeps): Promise<void> {
-	deletedSessions().settleHandoff(pending.path, pending.id, to);
+async function finishHandOff(pending: PendingHandoff, deps: HandOffDeps): Promise<void> {
 	try {
 		await deps.removeStored(pending.path);
 	} catch (error) {
 		// The tombstone already keeps the file from running here; only the disk space stays.
 		deps.log?.("failed", { session: fileName(pending.path), reason: `left its copy: ${reasonOf(error)}` });
 	}
-	for (const listener of deletedListeners) listener(pending.path, undefined);
+	notifySessionDeleted(pending.path, undefined);
 	deps.log?.("moved", { device: pending.device, session: fileName(pending.path) });
 }
 
@@ -333,7 +338,7 @@ async function finishHandOff(pending: PendingHandoff, to: string, deps: HandOffD
  * aborted before it answers, so no part or commit of it lands afterwards. Only that answer gives the session back
  * here; an unreachable computer leaves it pending (the file kept, nothing running it) until the next ask.
  */
-async function settleHandOff(pending: PendingHandoff, deps: HandOffDeps): Promise<Settled> {
+async function settleHandOff(pending: PendingHandoff, deps: HandOffDeps): Promise<HandoffSettlement> {
 	let answer: unknown;
 	try {
 		answer = await deps.request(pending.device, "sessions.handoff.abort", { id: pending.id }, HANDOFF_TIMEOUT_MS);
@@ -350,15 +355,10 @@ async function settleHandOff(pending: PendingHandoff, deps: HandOffDeps): Promis
 		}
 		return { state: "pending" };
 	}
-	const reply = (answer ?? {}) as { state?: unknown; sessionPath?: unknown };
-	if (reply.state === "moved" && typeof reply.sessionPath === "string" && reply.sessionPath.length > 0) {
-		await finishHandOff(pending, reply.sessionPath, deps);
-		return { state: "moved", sessionPath: reply.sessionPath };
-	}
-	if (reply.state !== "aborted") return { state: "pending" };
-	deletedSessions().settleHandoff(pending.path, pending.id);
-	deps.relist();
-	return { state: "aborted" };
+	const settled = deletedSessions().settleHandoff(pending.path, pending.id, "abort", answer);
+	if (settled.state === "moved") await finishHandOff(pending, deps);
+	if (settled.state === "aborted") deps.relist();
+	return settled;
 }
 
 /**
@@ -380,7 +380,7 @@ export async function handOffSession(
 	requireMovableSession(sessionPath);
 	const key = deleteLockKey(sessionPath, undefined);
 	const candidates = ownerPathCandidates(sessionPath, undefined);
-	deleting.set(key, (deleting.get(key) ?? 0) + 1);
+	const release = holdDelete(key);
 	const session = fileName(sessionPath);
 	try {
 		if (deletedSessions().has(sessionPath))
@@ -422,13 +422,15 @@ export async function handOffSession(
 						if (bytes.length === 0) break;
 					} while (offset < part.size);
 				}
-				({ sessionPath: to } = await deps.request<{ sessionPath: string }>(
+				const answer = await deps.request(
 					host,
 					"sessions.handoff.commit",
 					{ id: pending.id, fileName: session, cwd: folder },
 					HANDOFF_TIMEOUT_MS,
-				));
-				if (typeof to !== "string" || to.length === 0) throw new Error("The host did not confirm a session path");
+				);
+				const settled = deletedSessions().settleHandoff(pending.path, pending.id, "commit", answer);
+				if (settled.state !== "moved") throw new Error("The host did not confirm a session path");
+				to = settled.sessionPath;
 			} catch (error) {
 				const settled = await settleHandOff(pending, deps);
 				if (settled.state === "moved") {
@@ -443,7 +445,7 @@ export async function handOffSession(
 					);
 				throw codedError("handoff_failed", reasonOf(error));
 			}
-			await finishHandOff(pending, to, deps);
+			await finishHandOff(pending, deps);
 			tellDevices?.();
 			return { sessionPath: to, cwd: folder };
 		} finally {
@@ -455,9 +457,7 @@ export async function handOffSession(
 			deps.log?.("refused", { device: host, session, reason: code });
 		throw error;
 	} finally {
-		const remaining = (deleting.get(key) ?? 1) - 1;
-		if (remaining === 0) deleting.delete(key);
-		else deleting.set(key, remaining);
+		release();
 	}
 }
 

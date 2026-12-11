@@ -1,12 +1,4 @@
-/**
- * One Web Push message to one subscription: the core signs it with the host's VAPID key, encrypts it for the
- * subscription (RFC 8291) and POSTs it (`crates/remote/src/web/push.rs`), behind an injectable transport so tests put a
- * fake push service where the network would be. A send that got no answer, or a push service fault or rate limit
- * (5xx, 429; the core marks it `retry`), is tried once more after 2 s unless a newer push with the same tag went out
- * meanwhile; a 404/410 means the browser dropped the subscription (the caller forgets it); any other failure is logged
- * and the notice is lost (a push is a courtesy; the page shows the state when opened).
- */
-import { setTimeout as sleep } from "node:timers/promises";
+/** Transport adapter for exercising native Web Push delivery against a test service. */
 import type { WebPushPayload, WebPushSubscriptionJson } from "../../shared/web-push";
 import { core } from "../core/process";
 
@@ -27,12 +19,9 @@ export interface PushTransport {
 	send(
 		subscription: WebPushSubscriptionJson,
 		body: string,
-		options: PushOptions & { timeoutMs: number },
+		options: PushOptions & { timeoutMs: number; tag?: string },
 	): Promise<PushDelivery>;
 }
-
-/** The core waits `timeoutMs` for the push service; this side waits a little longer for the core's answer. */
-const CORE_SLACK_MS = 5_000;
 
 /** The core classifies HTTP replies and oversized payloads. An attempt without an HTTP reply rejects. */
 export function coreTransport(userData: string): PushTransport {
@@ -44,41 +33,24 @@ export function coreTransport(userData: string): PushTransport {
 					userData,
 					subscription,
 					payload: body,
-					ttl: options.ttl,
-					urgency: options.urgency,
-					timeoutMs: options.timeoutMs,
+					...options,
 				},
-				{ timeoutMs: options.timeoutMs + CORE_SLACK_MS },
+				{
+					timeoutMs: (options.tag === undefined ? options.timeoutMs : 2 * options.timeoutMs + 2000) + 5_000,
+				},
 			);
 			return answer.result;
 		},
 	};
 }
 
-const SEND_TIMEOUT_MS = 10_000;
-export const PUSH_RETRY_DELAY_MS = 2_000;
-
-export interface PushSenderDeps {
-	/** The folder the core keeps the VAPID keypair in (`web-push.json`). */
-	userData: string;
-	transport?: PushTransport | undefined;
-	log?: ((message: string) => void) | undefined;
-	/** The pause before the one retry; tests resolve it at once. */
-	wait?: ((ms: number) => Promise<void>) | undefined;
-}
-
 export class PushSender {
-	readonly #deps: PushSenderDeps;
 	readonly #transport: PushTransport;
-	readonly #wait: (ms: number) => Promise<void>;
-	/** The newest send per subscription and tag: a retry never lands over a newer push (a `clear` undone). */
-	readonly #latest = new Map<string, number>();
-	#sends = 0;
+	readonly #log: ((message: string) => void) | undefined;
 
-	constructor(deps: PushSenderDeps) {
-		this.#deps = deps;
-		this.#transport = deps.transport ?? coreTransport(deps.userData);
-		this.#wait = deps.wait ?? (ms => sleep(ms));
+	constructor(transport: PushTransport, log?: (message: string) => void) {
+		this.#transport = transport;
+		this.#log = log;
 	}
 
 	/** Never throws: `gone` (404/410) tells the caller to forget the subscription. */
@@ -87,37 +59,17 @@ export class PushSender {
 		payload: WebPushPayload,
 		options: PushOptions,
 	): Promise<PushResult> {
-		const body = JSON.stringify(payload);
-		const key = `${subscription.endpoint}\n${payload.tag}`;
-		const mine = ++this.#sends;
-		this.#latest.set(key, mine);
 		try {
-			let result = await this.#attempt(subscription, body, options);
-			if (result.outcome === "failed" && result.retry) {
-				await this.#wait(PUSH_RETRY_DELAY_MS);
-				if (this.#latest.get(key) !== mine) {
-					this.#deps.log?.(`${result.message}; not retried: a newer push with its tag went out`);
-					return "failed";
-				}
-				result = await this.#attempt(subscription, body, options);
-			}
-			if (result.outcome === "failed") this.#deps.log?.(result.message);
+			const result = await this.#transport.send(subscription, JSON.stringify(payload), {
+				...options,
+				tag: payload.tag,
+				timeoutMs: 10_000,
+			});
+			if (result.outcome === "failed") this.#log?.(result.message);
 			return result.outcome;
-		} finally {
-			if (this.#latest.get(key) === mine) this.#latest.delete(key);
-		}
-	}
-
-	/** One attempt; no answer at all (the core faulted, the network failed) is worth a retry too. */
-	async #attempt(subscription: WebPushSubscriptionJson, body: string, options: PushOptions): Promise<PushDelivery> {
-		try {
-			return await this.#transport.send(subscription, body, { ...options, timeoutMs: SEND_TIMEOUT_MS });
 		} catch (error) {
-			return {
-				outcome: "failed",
-				message: `web push failed: ${error instanceof Error ? error.message : String(error)}`,
-				retry: true,
-			};
+			this.#log?.(`web push failed: ${error instanceof Error ? error.message : String(error)}`);
+			return "failed";
 		}
 	}
 }

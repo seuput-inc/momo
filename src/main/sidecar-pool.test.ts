@@ -24,7 +24,6 @@ import { unsavedSessionKey } from "../shared/session-summary";
 import { answeringBot } from "./agent-control/target-answer";
 import { localBotChatOpener } from "./bot-chat-tab";
 import { hub } from "./core/hub";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { deletedSessions, initDeletedSessions } from "./deleted-sessions";
 import type { SidecarSessionIdentity, SidecarStartGate } from "./sidecar";
@@ -34,6 +33,7 @@ import type { PersistedTabLayout } from "./tab-layout";
 import { InterruptedTurnStore, TurnResume } from "./turn-resume";
 import { BlobStore } from "./web/blobs";
 import type { ClientWindow } from "./web/client-window";
+import { IPC_POLICY } from "./web/ipc-policy";
 import { WebWindows } from "./web/web-client-window";
 import { TestRouterHost } from "./web/ws-router-test-rig";
 import { withRemovalClaim } from "./worktree-removals";
@@ -1283,9 +1283,7 @@ describe("SidecarPool tabs", () => {
 	});
 
 	it("keeps a paired page's tab while a live connection names it dirty, checked in the step that removes it", async () => {
-		// An agent's close (`tabs.agentClose`, the core's `ipc_release_tab`): main prepares it, the core checks the page.
-		const port = new CorePort({ prepareClose: () => true, closed: () => undefined });
-		await core().call("tabs.ipcPort", { port: port.id });
+		// An agent's close checks the router before the pool releases the tab and its terminals.
 		const { pool, sidecars } = fakePool();
 		const { win } = fakeWindow(1);
 		pool.acquire("/a", win, "t1");
@@ -1311,23 +1309,100 @@ describe("SidecarPool tabs", () => {
 			await host.sync();
 		};
 		const guard = { host: host.router.host, device: "phone" };
-		const agentClose = async () =>
-			(await core().call<boolean>("tabs.agentClose", { win: win.webContents.id, tab: "t1", unlessDirty: guard }))
-				.result;
+		const agentClose = async (expectedTurn: object) =>
+			(
+				await core().call<boolean>("tabs.agentClose", {
+					win: win.webContents.id,
+					tab: "t1",
+					unlessDirty: guard,
+					expectedTurn,
+				})
+			).result;
 
 		try {
+			sidecars[0]?.emitStatus("ready");
+			const turn = pool.tabsForWindow(win)[0]?.closeTurn;
+			if (!turn) throw new Error("missing close turn");
 			await report("t1");
+
 			expect(pool.fileEdits(guard, "t1")).toBe("dirty");
-			expect(await agentClose()).toBe(false);
+			expect(await agentClose(turn)).toBe(false);
 			expect(pool.size).toBe(1);
 			expect(sidecars[0]?.disposed).toBe(false);
 
 			await report(null);
-			expect(await agentClose()).toBe(true);
+
+			expect(await agentClose(turn)).toBe(true);
 			expect(sidecars[0]?.disposed).toBe(true);
 		} finally {
 			await page.dispose();
-			port.close();
+		}
+	});
+
+	it("attaches the saved window once after the shell receipt, then spawns a local tab without a tabs IPC port", async () => {
+		const { pool, sidecars } = fakePool();
+		const window = fakeWindow(915);
+		const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "momo-window-spawn-")));
+		const prefs = path.join(cwd, "prefs.json");
+		fs.writeFileSync(
+			prefs,
+			JSON.stringify({
+				tabLayouts: [
+					{
+						version: 1,
+						activeIndex: 1,
+						tabs: [
+							{ cwd, kind: "agent" },
+							{ cwd, kind: "chat" },
+						],
+					},
+				],
+			}),
+		);
+		await core().call("ipc.start", { policy: IPC_POLICY, windowCreates: true });
+		const asked = Promise.withResolvers<number>();
+		const unsubscribe = core().on("port", event => {
+			const msg = event as { port: number; method: string; ask: number };
+			if (msg.port === 0 && msg.method === "win.create") asked.resolve(msg.ask);
+		});
+		try {
+			const creating = pool.createDesktopWindow(
+				window.win,
+				{ winId: 22, wcId: 915, options: {} },
+				{
+					prefs,
+					argv: [],
+					home: cwd,
+					processCwd: cwd,
+					momoHome: cwd,
+					bots: { root: path.join(cwd, "bots"), file: path.join(cwd, "bots.json") },
+				},
+			);
+			const ask = await asked.promise;
+			try {
+				expect(pool.windowCwd(915)).toBe(cwd);
+				expect(pool.attachDesktopWindow(window.win)).toBe(false);
+				expect(sidecars).toHaveLength(0);
+			} finally {
+				await core().call("ports.answer", { port: 0, ask, ok: true, value: true });
+				await creating;
+			}
+			expect(await creating).toEqual({ created: true, retryIfEmpty: true });
+			expect(pool.attachDesktopWindow(window.win)).toBe(true);
+			expect(pool.attachDesktopWindow(window.win)).toBe(false);
+			expect(sidecars).toHaveLength(2);
+			expect(pool.sidecarForWindow(window.win)).toBe(sidecars[1]);
+			const { result } = await core().call<{ value: { tabId: string } }>("ipc.call", {
+				channel: IPC_COMMANDS.SPAWN_TAB,
+				dir: "invoke",
+				caller: { key: "w915", window: 915 },
+				args: [{ cwd }],
+			});
+			expect(pool.sidecarOf(result.value.tabId)).toBe(sidecars[2]);
+		} finally {
+			unsubscribe();
+			window.close();
+			fs.rmSync(cwd, { recursive: true, force: true });
 		}
 	});
 
@@ -2451,6 +2526,68 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 });
 
 describe("SidecarPool session cwd tracking", () => {
+	it("keeps the desktop project's lifetime with the window, including before its first tab and after core loss", async () => {
+		const { pool } = fakePool();
+		const a = fakeWindow(81);
+		const b = fakeWindow(82);
+		const phone = fakeWindow(-81);
+		const projects = async () => (await core().call("pool.windowCwds", { windows: [82, -81, 81, 99] })).result;
+		pool.registerWindow(a.win, "/one");
+		pool.registerWindow(b.win, "/two");
+		pool.registerWindow(phone.win, "/phone");
+		expect(await projects()).toEqual(["/two", null, "/one", null]);
+		pool.setWindowCwd(a.win, "/new");
+		pool.acquire("/tab", a.win, "tab");
+		pool.releaseTab("tab");
+		expect(a.win.listenerCount("closed")).toBe(1);
+		core().abandon("replace the core while both windows have no tabs");
+		// Shell entry may be the first reader, with only the page id of a window still awaiting its first tab.
+		expect(pool.windowCwd(82)).toBe("/two");
+		expect(pool.windowCwd(81)).toBe("/new");
+		expect(pool.windowCwd(99)).toBeNull();
+		expect(await projects()).toEqual(["/two", null, "/new", null]);
+
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-window-log-"));
+		try {
+			const file = path.join(dir, "gui-runtime.jsonl");
+			await core().call("logs.runtime", {
+				file,
+				context: { appVersion: "1", platform: "darwin", pid: 1, windowId: 81 },
+				report: { source: "preload", message: "page failed" },
+			});
+			expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({ windowId: 81, cwd: "/new" });
+		} finally {
+			fs.rmSync(dir, { force: true, recursive: true });
+		}
+		a.close();
+		pool.setWindowCwd(a.win, "/late");
+		expect(await projects()).toEqual(["/two", null, null, null]);
+		b.close();
+	});
+
+	it("saves registered desktop windows in live order, preserving the stored session on quit or the last close", () => {
+		const { pool } = fakePool();
+		const a = fakeWindow(83);
+		const b = fakeWindow(84);
+		const phone = fakeWindow(-83);
+		pool.registerWindow(a.win, "/a");
+		pool.registerWindow(b.win, "/b");
+		pool.acquire("/tab-a", a.win, "a");
+		pool.acquire("/tab-b", b.win, "b");
+		pool.acquire("/phone", phone.win, "p");
+		const order = [b.win, phone.win, a.win];
+		const stored = pool.desktopLayoutsToSave(order, false, null);
+		expect(stored?.map(layout => layout.tabs[0]?.cwd)).toEqual(["/tab-b", "/tab-a"]);
+		expect(pool.desktopLayoutsToSave(order, false, stored)).toBeNull();
+		// Main has taken A off its live list, before its close reaches the pool.
+		expect(pool.desktopLayoutsToSave([b.win], false, stored)?.map(layout => layout.tabs[0]?.cwd)).toEqual(["/tab-b"]);
+		expect(pool.desktopLayoutsToSave([b.win], true, stored)).toBeNull();
+		a.close();
+		b.close();
+		expect(pool.desktopLayoutsToSave([], false, stored)).toBeNull();
+		phone.close();
+	});
+
 	it("adoptSessionCwd re-roots the tab and pushes the live cwd over TAB_STATUS", () => {
 		const { pool, sidecars } = fakePool();
 		const fw = fakeWindow(1);

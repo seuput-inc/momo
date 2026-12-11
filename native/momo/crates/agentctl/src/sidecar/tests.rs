@@ -531,7 +531,7 @@ async fn bridge_connection(stream: BoxedIo) {
                 .collect();
             json!({ "messages": messages })
         } else if method == "sessions.transcript" {
-            json!({"leafId":"leaf","total":300,"turnStart":0,"messages":[]})
+            json!({"leafId":"leaf","total":300,"turnStart":0,"version":"fixture-300","messages":[]})
         } else if method == "composer.dequeue" {
             json!({"text":"with attachment","images":[{"type":"image","mimeType":"image/png","data":"YWJj"}]})
         } else {
@@ -858,16 +858,17 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
                 "MOMO_FAKE_LOG".into(),
                 json!(behaviour.log.to_string_lossy()),
             );
+            let mut session = serde_json::Map::new();
             if behaviour.mode == "item-tree" {
-                env.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
+                session.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
             }
             if let Some(file) = &behaviour.session_file {
                 env.insert("FAKE_SESSION_FILE".into(), json!(file));
             }
-            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own).
-            env.remove("MOMO_BRIDGE");
+            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own): the
+            // lane drops an inherited one (a session-owned variable).
             if let Some(address) = event.data["bridgeAddress"].as_str() {
-                env.insert("MOMO_BRIDGE".into(), json!(address));
+                session.insert("MOMO_BRIDGE".into(), json!(address));
             }
             let mut args = vec![
                 json!("sidecar::tests::fake_omp_stand_in"),
@@ -882,8 +883,9 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
             Some((
                 "sidecar.launched",
                 json!({ "tab": tab, "ask": ask, "hostTools": [{ "name": "terminal_read" }], "start": {
-                    "bin": exe.to_string_lossy(), "args": args, "env": env,
-                    "cwd": behaviour.dir.to_string_lossy(), "shell": false,
+                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "own": env,
+                    "session": session,
+                    "cwd": behaviour.dir.to_string_lossy(),
                 } }),
             ))
         }
@@ -1307,6 +1309,34 @@ async fn a_host_tool_frame_released_by_teardown_has_no_source_even_if_the_child_
 }
 
 #[tokio::test]
+async fn transcript_metadata_and_cache_hits_read_only_the_admitted_spawn() {
+    let mut rig = Rig::new("transcript-spawn", "ok+bridge").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let spawn = rig.spawn_id();
+    let cmd = json!({"type":"get_transcript_page","fromEnd":true,"limit":17,"imageRefs":true});
+    let cached = json!({"version":"fixture-300","keys":["17:refs"]});
+    let reply = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["result"], json!({"cacheKey":"17:refs"}));
+    let refused = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn + 1,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bridge_disconnected");
+    finish(rig).await;
+}
+
+#[tokio::test]
 async fn cancelling_a_turn_read_does_not_wait_for_the_held_page_or_block_the_lane() {
     let mut rig = Rig::new("turn-cancel", "ok+bridge").await;
     let _open = rig.open(no_queue());
@@ -1467,6 +1497,142 @@ async fn a_started_tab_negotiates_answers_get_state_and_reads_ready() {
     finish(rig).await;
 }
 
+#[test]
+fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
+    use super::LocalCommand;
+    let stop = json!({"id":"from-page","type":"abort","origin":{"surface":"esc"}});
+    assert_eq!(
+        LocalCommand::page_abort(&stop).unwrap().0,
+        json!({"id":"from-page","type":"abort"})
+    );
+    for malformed in [
+        json!({"type":"abort","sessionPath":"/other"}),
+        json!({"type":"abort","id":"gui-m-0"}),
+        json!({"type":"abort","origin":{"surface":false}}),
+    ] {
+        assert!(LocalCommand::page_abort(&malformed).is_none());
+    }
+    for command in [
+        json!({"type":"get_messages"}),
+        json!({"type":"get_last_assistant_text"}),
+        json!({"type":"get_available_commands"}),
+        json!({"type":"get_branch_messages"}),
+        json!({"type":"get_btw_history"}),
+        json!({"type":"get_subagents"}),
+        json!({"type":"set_todos","phases":[]}),
+        json!({"type":"export_html"}),
+        json!({"type":"export_html","outputPath":"transcript.html"}),
+        json!({"type":"cycle_thinking_level"}),
+        json!({"type":"abort_retry"}),
+        json!({"type":"abort_bash"}),
+        json!({"type":"set_steering_mode","mode":"all"}),
+        json!({"type":"set_follow_up_mode","mode":"one-at-a-time"}),
+        json!({"type":"set_interrupt_mode","mode":"wait"}),
+        json!({"type":"set_auto_compaction","enabled":false}),
+        json!({"type":"set_auto_retry","enabled":true,"id":"page"}),
+    ] {
+        assert_eq!(LocalCommand::from_page(&command).unwrap().0, command);
+    }
+    for command in [
+        json!({"type":"get_state"}),
+        json!({"type":"abort"}),
+        json!({"type":"steer","message":"hi"}),
+        json!({"type":"follow_up","message":"hi"}),
+        json!({"type":"cycle_model"}),
+        json!({"type":"set_thinking_level","level":"high"}),
+        json!({"type":"abort_maintenance"}),
+        json!({"type":"get_messages","sessionPath":"/other"}),
+        json!({"type":"export_html","outputPath":null}),
+        json!({"type":"set_todos","phases":{}}),
+        json!({"type":"get_subagents","sessionPath":"/other"}),
+        json!({"type":"set_auto_retry","enabled":true,"source":"new"}),
+        json!({"type":"cycle_thinking_level","id":"gui-m-1"}),
+        json!({"type":"abort_retry","id":23}),
+        json!({"type":"set_auto_retry","enabled":"false"}),
+        json!({"type":"set_auto_compaction"}),
+        json!({"type":"set_steering_mode","mode":"wait"}),
+        json!({"type":"set_interrupt_mode","mode":"all"}),
+    ] {
+        assert!(LocalCommand::from_page(&command).is_none(), "{command}");
+    }
+}
+
+#[tokio::test]
+async fn local_commands_reach_their_omp_once_and_release_cancelled_waiters() {
+    let mut rig = Rig::new("local-lane-read", "bot-check").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let state = super::LocalCommand::stock_state;
+    let read = lane
+        .command(state(), super::COMMAND_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["data"]["sessionId"], "s1");
+    let page = |cmd| super::LocalCommand::from_page(&cmd).unwrap();
+    let set_mode = json!({"type":"set_steering_mode", "mode":"one-at-a-time", "id":"page"});
+    let response = lane
+        .command(page(set_mode), super::COMMAND_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["command"], "set_steering_mode");
+    let wire_id = response["id"].as_str().unwrap();
+    assert!(wire_id.starts_with("gui-"));
+    let writes = log(&rig);
+    assert_eq!(writes.matches(r#""type":"set_steering_mode""#).count(), 1);
+    assert!(writes.contains(&format!(
+        r#"{{"id":"{wire_id}","mode":"one-at-a-time","type":"set_steering_mode"}}"#
+    )));
+
+    // Hold a read after omp took it. The caller's timeout withdraws its waiter and a
+    // following read gets its own response even as the earlier answer arrives.
+    let gate = rig.dir.join("hold-state");
+    std::fs::write(&gate, "").unwrap();
+    let pending_lane = lane.clone();
+    let pending =
+        tokio::spawn(async move { pending_lane.command(state(), super::COMMAND_TIMEOUT).await });
+    rig.until("omp holding the native read", |e| {
+        e.bin.as_slice() == br#"{"type":"waiting_on_state"}"#
+    })
+    .await;
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    let failed = lane
+        .command(
+            page(json!({"type":"cycle_thinking_level"})),
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "timeout");
+    std::fs::remove_file(gate).unwrap();
+    let read = lane
+        .command(page(json!({"type":"get_messages"})), super::COMMAND_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["data"]["messages"], json!([]));
+    assert_eq!(
+        log(&rig)
+            .matches(r#""type":"cycle_thinking_level""#)
+            .count(),
+        1
+    );
+    rig.drain();
+    assert!(rig.event("sidecar.answer").is_none());
+    finish(rig).await;
+    assert_eq!(
+        lane.command(state(), super::COMMAND_TIMEOUT)
+            .await
+            .unwrap_err()
+            .code,
+        "sidecar_disconnected"
+    );
+}
+
 /// 13 Nov 2026: a coordinating session lost every `momo_*` host tool for an hour. An omp that answers the protocol
 /// negotiation after the lane's deadline (it starts slowly under load) read ready with no host tools at all, because
 /// the lane registered them only on an answered negotiation, and nothing sent them again until the omp restarted.
@@ -1625,6 +1791,32 @@ async fn sleep_stops_the_omp_and_reads_asleep_and_a_start_wakes_it() {
     // A start waits for the stopped omp's exit first, which reads `queued`: a second `starting` the exit's end clears.
     states.dedup();
     assert_eq!(states, ["starting", "ready", "asleep", "starting", "ready"]);
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn pooled_sleep_retires_only_the_ready_spawn_that_was_checked() {
+    let mut rig = Rig::new("pool-sleep", "ok").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let tab = rig.tab.clone();
+    let first = rig.event("sidecar.spawned").unwrap().data["spawnId"]
+        .as_u64()
+        .unwrap();
+    assert!(!lane.sleep_stock(&tab, rig.seq(), None).await);
+    assert!(lane.sleep_stock(&tab, rig.seq(), Some(first)).await);
+    rig.status("asleep").await;
+    lane.restart(&tab, rig.seq(), None);
+    rig.status("ready").await;
+    assert!(!lane.sleep_stock(&tab, rig.seq(), Some(first)).await);
+    assert!(
+        lane.command(super::LocalCommand::stock_state(), super::COMMAND_TIMEOUT)
+            .await
+            .unwrap()
+            .is_some()
+    );
     finish(rig).await;
 }
 

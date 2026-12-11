@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::deps::{BoxFuture, Upload, UploadFailure, Uploads};
+use super::now_ms;
 use crate::server::{Call, Fault, Registry, Reply};
 
 pub const FILE_MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -136,10 +137,6 @@ pub fn open(user_data: &Path) -> Arc<UploadStore> {
     }))
 }
 
-fn now_ms() -> i64 {
-    momo_base::clock::wall_ms() as i64
-}
-
 /// `path.resolve`: against the working folder when relative, `.` and `..` folded away without touching the disk.
 fn resolve(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
@@ -177,11 +174,6 @@ fn join(base: &Path, tail: &str) -> PathBuf {
     resolve(Path::new(&joined))
 }
 
-/// Whether `ch` is one `String.prototype.trim` removes (`WhiteSpace` and `LineTerminator`).
-fn is_js_space(ch: char) -> bool {
-    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
-}
-
 /// The last segment of `raw` as node's `path.basename` reads it, backslashes already turned into `/`.
 fn basename(raw: &str) -> &str {
     #[cfg(windows)]
@@ -199,7 +191,9 @@ pub fn safe_name(raw: &str) -> String {
         .chars()
         .filter(|ch| !ch.is_control())
         .collect();
-    let cleaned = cleaned.trim_start_matches('.').trim_matches(is_js_space);
+    let cleaned = cleaned
+        .trim_start_matches('.')
+        .trim_matches(super::auth::js_space);
     let units: Vec<u16> = cleaned.encode_utf16().collect();
     let name = if units.len() > 200 {
         String::from_utf16_lossy(&units[units.len() - 200..])
@@ -383,17 +377,7 @@ fn uuid() -> String {
             .map_or(0, |since| since.as_nanos())
             .to_le_bytes();
     }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = super::hex(&bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
+    crate::uuid_v4(bytes)
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {

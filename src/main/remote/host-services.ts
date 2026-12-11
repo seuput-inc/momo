@@ -113,7 +113,6 @@ import { isApprovalSelect } from "../../shared/tool-approval";
 import { isIssuedWslSessionRef, isWslSessionRef } from "../../shared/wsl-session-ref";
 import { branchEvidence, branchFacts, landingFacts, mergeBranch, removeSafeWorktree } from "../agent-control/branches";
 import { type AnswerStep, hostedAnswerActor, recordWorkAnswer, TargetAnswer } from "../agent-control/target-answer";
-import { AtomicSaver } from "../atomic-file";
 import type { BackgroundWorkMember } from "../background-work";
 import type { HostBots, PeerBotIntent } from "../bots";
 import type { BridgeConnectResult } from "../bridge-health";
@@ -249,10 +248,8 @@ import {
 	PortTunnelConnectParams,
 	type PortTunnelEvent,
 	PortTunnelSendParams,
-	PREVIEW_RELAY_EVENT,
 	PREVIEW_RELAY_METHODS,
 	PROJECTS_EVENT,
-	type PreviewRelayEvent,
 	PreviewRelayOpenParams,
 	PreviewRelaySendParams,
 	ProjectsCommandParams,
@@ -282,6 +279,7 @@ import {
 	type TabStatusArg,
 	WorktreeCreateReply,
 } from "./app-protocol";
+import { HostRuns } from "./host-runs";
 import type { HostConnection, HostServices } from "./host-server";
 import { HostedTabView, labelForViewer } from "./hosted-view";
 import {
@@ -299,7 +297,6 @@ import { HostPortDials } from "./port-tunnels";
 import { PreviewRelayTunnels } from "./preview-relay-tunnels";
 import type { LinkSlim, TabHolder } from "./protocol";
 import { commandUsesModel, isHostOnlyCommand } from "./quota-commands";
-import { readJson } from "./secure-file";
 
 /** How long a disconnected device's tabs keep running, waiting for it to come back. */
 export const HOST_TAB_GRACE_MS = 10 * 60_000;
@@ -910,8 +907,7 @@ const StatsFetchParams = z.object({
 const BenchRunParams = z.object({ ...FsRoot, options: BenchmarkOptionsSchema });
 const ModelSetupRunParams = z.object({ request: ModelSetupRequestSchema });
 const AccountRotationSetParams = z.object({ mode: z.enum(ACCOUNT_ROTATION_MODES) });
-const LocalEnginesSetParams = z.object({ enabled: z.boolean() });
-const CreditSpendSetParams = z.object({ enabled: z.boolean() });
+const EnabledParams = z.object({ enabled: z.boolean() });
 const ResourcesGetParams = z.object({ detail: z.boolean().optional() });
 const TerminalParams = z.object({ rtab: Rtab, operation: z.object({ action: z.string() }).passthrough() });
 const TerminalReadParams = z.object({
@@ -953,13 +949,6 @@ const GitWorktreeCreateParams = z.object({
 const ItemWorktree = GitWorktreeCreateParams.extend({ itemTab: ItemTab });
 const ItemAccept = z.object({ ...WorkerRequest.shape, effect: ItemEffect, backend: PinnedBackend });
 const ItemVerdict = z.object({ request: z.string().uuid(), allowed: z.boolean(), mailKey: z.string().nullable() });
-/** `runChargesFile`: Autopilot runs devices started here, by worktree root (the run's session, when known). */
-const RunChargesSchema = z.record(
-	z.string(),
-	z.object({ device: z.string().min(1), session: z.string().optional() }).strict(),
-);
-type RunCharge = z.infer<typeof RunChargesSchema>[string];
-
 function parse<T extends z.core.$ZodType>(schema: T, method: string, params: unknown): z.infer<T> {
 	const parsed = z.core.safeParse(schema, params ?? {});
 	if (!parsed.success) throw new Error(`Invalid ${method} parameters: ${parsed.error.issues[0]?.message ?? ""}`);
@@ -1041,7 +1030,7 @@ export class LocalHostServices implements HostServices {
 		{ conn: HostConnection; mailKey: string | null; answer: (allowed: boolean) => void }
 	>();
 	/** Each tab's browser relay (`browser_relay_start`'s answer), tunnelled to the device's Preview page (`host.previewRelay.*`). */
-	readonly #relays = new PreviewRelayTunnels();
+	readonly #relays = new PreviewRelayTunnels(key => this.#stopRelay(key));
 	/** Each device connection to a tab's dev server (`host.portTunnel.*`), dialed only to the tab's own ports. */
 	readonly #ports = new HostPortDials();
 	#sessionsTimer: NodeJS.Timeout | undefined;
@@ -1174,10 +1163,8 @@ export class LocalHostServices implements HostServices {
 	#resume: Pick<TurnResume, "sync" | "cancelWait" | "relaunchContinuation"> | null = null;
 	#autopilot: HostedAutopilot | null = null;
 	#agentReview: HostedAgentReview | null = null;
-	/** Autopilot runs a device started here (worktree root → deviceId), read once from `runChargesFile`. */
-	#runCharges: Map<string, RunCharge> | null = null;
-	/** Saves `#runCharges`: a charge changes on a turn's event, so a full disk must never throw into it. */
-	#chargesSaver: AtomicSaver | null = null;
+	/** Autopilot runs a device started here (worktree root → deviceId): the core's `hostRuns` (host-runs.ts). */
+	readonly #runs: HostRuns;
 	/** The run (worktree root) a window tab holding a session belongs to: the run itself or one of its children. */
 	#runRootOfSession: ((sessionPath: string) => string | undefined) | null = null;
 	/** The calls a device's session made while the device was away, kept for it (`keptCallsFile`). */
@@ -1194,6 +1181,7 @@ export class LocalHostServices implements HostServices {
 		this.#deps = deps;
 		this.#graceMs = deps.graceMs ?? HOST_TAB_GRACE_MS;
 		this.#kept = deps.keptCallsFile ? new KeptCalls(deps.keptCallsFile) : null;
+		this.#runs = new HostRuns(deps.runChargesFile);
 		this.#deviceList.onChange = delta => {
 			this.onOwnerListChange?.(delta);
 			const slim = delta && Buffer.byteLength(JSON.stringify(delta)) <= 1024 * 1024 ? delta : null;
@@ -1293,23 +1281,6 @@ export class LocalHostServices implements HostServices {
 		return out;
 	}
 
-	#charges(): Map<string, RunCharge> {
-		if (this.#runCharges) return this.#runCharges;
-		const file = this.#deps.runChargesFile;
-		const stored = RunChargesSchema.safeParse(file ? readJson(file) : undefined);
-		this.#runCharges = new Map(stored.success ? Object.entries(stored.data) : []);
-		return this.#runCharges;
-	}
-
-	#saveCharges(): void {
-		const file = this.#deps.runChargesFile;
-		if (!file) return;
-		this.#chargesSaver ??= new AtomicSaver(file, { mode: 0o600 }, error =>
-			console.warn(`[remote-host] run charges not saved: ${error}`),
-		);
-		this.#chargesSaver.save(`${JSON.stringify(Object.fromEntries(this.#charges()), null, "\t")}\n`);
-	}
-
 	/**
 	 * A device started an Autopilot run here (hosted-autopilot.ts). The run is a tab of this computer's window, not
 	 * the device's tab, so its turns would spend this computer's models outside the device's quota: until it ends,
@@ -1317,17 +1288,16 @@ export class LocalHostServices implements HostServices {
 	 * still shows it. A device tab viewing the run's session (`session`) counts nothing of it, so no reply counts twice.
 	 */
 	chargeRun(root: string, deviceId: string, session?: string): void {
-		this.#charges().set(root, { device: deviceId, ...(session ? { session } : {}) });
-		this.#saveCharges();
+		this.#runs.charge(root, deviceId, session);
 	}
 
 	/** Events of a tab of the Autopilot run at `root` (the run or one of its children): its replies' tokens. */
 	runEvents(root: string, events: readonly AgentSessionEvent[]): void {
-		const charge = this.#charges().get(root);
-		if (!charge) return;
 		let tokens = 0;
 		for (const event of events) tokens += assistantTokens(event);
-		if (tokens > 0) this.#quota?.record(charge.device, { tokens });
+		if (tokens === 0 || !this.#quota) return;
+		const charge = this.#runs.of(root);
+		if (charge) this.#quota.record(charge.device, { tokens });
 	}
 
 	/**
@@ -1338,7 +1308,7 @@ export class LocalHostServices implements HostServices {
 		run: { root?: string; sessionPath?: string },
 		notice: Omit<AutopilotNoticeEvent, "sessionPath">,
 	): void {
-		const charge = run.root ? this.#charges().get(run.root) : undefined;
+		const charge = run.root ? this.#runs.of(run.root) : null;
 		const sessionPath = run.sessionPath ?? charge?.session;
 		const devices = new Set<string>(charge ? [charge.device] : []);
 		if (sessionPath)
@@ -1353,7 +1323,7 @@ export class LocalHostServices implements HostServices {
 
 	/** The run at `root` ended: nothing of it counts any more. */
 	endRun(root: string): void {
-		if (this.#charges().delete(root)) this.#saveCharges();
+		this.#runs.end(root);
 	}
 
 	/**
@@ -1367,11 +1337,7 @@ export class LocalHostServices implements HostServices {
 	/** A session of a charged run (the run or a child): its replies count through `runEvents`, never through a view. */
 	#chargedSession(sessionPath: string | undefined): boolean {
 		if (!sessionPath) return false;
-		const charges = this.#charges();
-		const root = this.#runRootOfSession?.(sessionPath);
-		if (root !== undefined && charges.has(root)) return true;
-		for (const charge of charges.values()) if (charge.session === sessionPath) return true;
-		return false;
+		return this.#runs.charged(sessionPath, this.#runRootOfSession?.(sessionPath));
 	}
 
 	/** A tab this computer runs for a paired device compacts its context: an automatic update restart waits for it. */
@@ -2245,17 +2211,18 @@ export class LocalHostServices implements HostServices {
 				return readTerminalOutput({ deviceId: peer.deviceId, rtab }, tab.sidecar.cwd, read);
 			}
 			// The device's Preview page is driven by this tab's agent through the relay on this computer's loopback: the
-			// device never names an address, only the tab (see PreviewRelayTunnels).
+			// device never names an address, only the tab; the relay's frames go from the core onto `conn`'s link
+			// (PreviewRelayTunnels, `remotebytes/relay.rs`).
 			case PREVIEW_RELAY_METHODS.open: {
 				const { rtab } = parse(PreviewRelayOpenParams, method, params);
 				this.#tab(peer, rtab);
-				await this.#relays.open(this.#key(peer.deviceId, rtab), rtab, conn, event => pushRelayEvent(conn, event));
+				await this.#relays.open(this.#key(peer.deviceId, rtab), rtab, conn.link?.id, signal);
 				return null;
 			}
 			case PREVIEW_RELAY_METHODS.send: {
 				const { rtab, data } = parse(PreviewRelaySendParams, method, params);
 				this.#tab(peer, rtab);
-				this.#relays.send(this.#key(peer.deviceId, rtab), data);
+				await this.#relays.send(this.#key(peer.deviceId, rtab), data);
 				return null;
 			}
 			case PREVIEW_RELAY_METHODS.close: {
@@ -2433,17 +2400,20 @@ export class LocalHostServices implements HostServices {
 			case "host.creditSpend.get":
 				return this.#deps.machine.creditSpend();
 			case "host.creditSpend.set":
-				return this.#deps.machine.setCreditSpend(parse(CreditSpendSetParams, method, params).enabled);
+				return this.#deps.machine.setCreditSpend(parse(EnabledParams, method, params).enabled);
 			case "host.localEngines.get":
 				return this.#deps.machine.localEngineDetect();
 			case "host.localEngines.set":
-				return this.#deps.machine.setLocalEngineDetect(parse(LocalEnginesSetParams, method, params).enabled);
+				return this.#deps.machine.setLocalEngineDetect(parse(EnabledParams, method, params).enabled);
 			case "host.desktop.get":
 				return this.#deps.machine.desktop();
 			case "host.desktop.update":
 				return this.#deps.machine.desktopUpdate(parse(DesktopUpdateParams, method, params).action);
 			case "host.cliTools.get":
 				return this.#deps.machine.cliTools();
+			case "host.cliTools.setAutoUpdate":
+				await this.#deps.machine.setToolsAutoUpdate(parse(EnabledParams, method, params).enabled);
+				return null;
 			case "host.cliTools.run": {
 				const { action, cli } = parse(CliToolsRunParams, method, params);
 				return this.#deps.machine.runCliTools(action, cli);
@@ -2623,8 +2593,7 @@ export class LocalHostServices implements HostServices {
 		// Nobody is left to read the result.
 		void this.#deps.machine.abortBenchmark(benchCaller(peer.deviceId));
 		void this.#deps.machine.abortModelSetup(benchCaller(peer.deviceId));
-		// The agent's tunnel ended with the link: its relay stops too, as the device's own Take over would.
-		for (const key of this.#relays.dropConnection(conn)) this.#stopRelay(key);
+		// The agent's tunnel ended with the link: the core closed it and told `#stopRelay` before this (`relay.rs`).
 		this.#ports.dropConnection(conn);
 		for (const tab of this.#tabs.values())
 			if (tab.peerId === peer.deviceId && tab.conn === conn) this.#startGrace(tab);
@@ -3023,20 +2992,22 @@ export class LocalHostServices implements HostServices {
 		this.#remoteOpenedTimer = undefined;
 		this.#relays.dispose();
 		this.#ports.dispose();
+		this.#runs.close();
 		this.#conns.clear();
 		this.#itemsReaders.clear();
 		this.#legacyBotReaders.clear();
 		void this.#syncLegacyAudience();
 	}
 
-	/** The tab's browser relay ends here (its device is gone): forget it and tell the tab's omp to give its browser back. */
+	/**
+	 * The tab's browser relay ends here (its device is gone, or the tab moves to another rtab): forget it and, when one
+	 * was remembered, tell the tab's omp to give its browser back. The tab is read now: a re-adopt re-keys it next.
+	 */
 	#stopRelay(key: string): void {
-		if (!this.#relays.has(key)) return;
-		this.#relays.forget(key);
-		this.#tabs
-			.get(key)
-			?.sidecar.rpcClient?.command({ type: "browser_relay_stop" })
-			.catch(() => {});
+		const client = this.#tabs.get(key)?.sidecar.rpcClient;
+		void this.#relays.forget(key).then(had => {
+			if (had) client?.command({ type: "browser_relay_stop" }).catch(() => {});
+		});
 	}
 
 	#key(peerId: string, rtab: string): string {
@@ -4423,7 +4394,7 @@ export class LocalHostServices implements HostServices {
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
 			if (!response.success) signInError = response.error ?? "";
-			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
+			if (command.type === "browser_relay_stop") void this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
 				this.#relays.remember(this.#key(tab.peerId, tab.rtab), response.data);
 			// A login or logout rewrote this machine's credential store: every tab
@@ -4948,7 +4919,7 @@ export class LocalHostServices implements HostServices {
 				if (this.#exiting.get(sessionFile) === all) this.#exiting.delete(sessionFile);
 			});
 		}
-		this.#relays.forget(key);
+		void this.#relays.forget(key);
 		this.#ports.dropTab(key);
 		disposeTerminals({ deviceId: tab.peerId, rtab: tab.rtab });
 		if (runBusy(tab.run)) this.#runningChanged();
@@ -5073,19 +5044,6 @@ function emitSafely(conn: HostConnection, event: string, data: unknown): void {
 		conn.emit(event, data);
 	} catch (error) {
 		console.warn(`[remote-host] dropped ${event}: ${error instanceof Error ? error.message : String(error)}`);
-	}
-}
-
-/** Push one agent-browsing tunnel event; false when it did not go out (the link's frame cap), so the tunnel can end. */
-function pushRelayEvent(conn: HostConnection, event: PreviewRelayEvent): boolean {
-	try {
-		conn.emit(PREVIEW_RELAY_EVENT, event);
-		return true;
-	} catch (error) {
-		console.warn(
-			`[remote-host] dropped ${PREVIEW_RELAY_EVENT}: ${error instanceof Error ? error.message : String(error)}`,
-		);
-		return false;
 	}
 }
 

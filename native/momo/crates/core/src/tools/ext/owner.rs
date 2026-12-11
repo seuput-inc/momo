@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 use super::super::spawn::{
     CliCommand, Env, InstallContext, PlanTools, brew_bin_dirs, bun_view, command, executable_name,
     find_on_path, launcher_names, npm_bin, off_hub, owner_check_command, owner_update_command,
-    parse_latest, probe_output, read_install,
+    parse_latest, probe_output, read_install, strings,
 };
+use super::text;
 use crate::server::Fault;
 
 /// `McpBinary`: a direct command's binary as found.
@@ -92,10 +93,6 @@ const DIST_SNIPPET: &str = concat!(
 );
 
 const VERSION_SNIPPET: &str = "import sys, importlib.metadata as m; print(m.version(sys.argv[1]))";
-
-fn text(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_owned)
-}
 
 async fn probe(deps: &OwnerDeps, bin: &str, args: &[&str]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -192,10 +189,6 @@ fn method(owner: &Value) -> &str {
 
 fn field<'a>(owner: &'a Value, key: &str) -> &'a str {
     owner[key].as_str().unwrap_or_default()
-}
-
-fn strings(args: &[&str]) -> Vec<String> {
-    args.iter().map(|arg| (*arg).to_owned()).collect()
 }
 
 fn pip_index(python: &str, name: &str) -> CliCommand {

@@ -88,7 +88,6 @@ libc = "0.2"
 [dev-dependencies]
 # The test hooks and helpers of the lower layer this crate's own tests use.
 momo-base = { path = "../base", features = ["test-support"] }
-momo-remote = { path = "../remote", features = ["test-support"] }
 momo-autopilot = { path = "../autopilot", features = ["test-support"] }
 momo-services = { path = "../services", features = ["test-support"] }
 momo-agent = { path = "../agent", features = ["test-support"] }

@@ -292,6 +292,46 @@ pub fn detect_cli(backend: BackendId) -> InstalledBackendInfo {
     detect_cli_in(backend, &DiscoveryEnv::from_host())
 }
 
+/// The CLI binary source selected when constructing an adapter.
+pub(super) enum CliBinary {
+    Host,
+    Path(PathBuf),
+    Environment(DiscoveryEnv),
+}
+
+impl CliBinary {
+    pub(super) fn installed(&self, backend: BackendId) -> InstalledBackend {
+        match self {
+            Self::Host => detect_cli(backend).to_installed_backend(),
+            Self::Environment(env) => detect_cli_in(backend, env).to_installed_backend(),
+            Self::Path(path) => {
+                let mut report = InstalledBackend::available(backend, DiscoverySource::UserInstall);
+                report.executable_path = Some(path.clone());
+                report
+            }
+        }
+    }
+
+    pub(super) fn resolve(&self, backend: BackendId) -> Result<(PathBuf, bool), AgentError> {
+        let is_windows = match self {
+            Self::Environment(env) => env.is_windows,
+            _ => cfg!(windows),
+        };
+        let report = self.installed(backend);
+        report
+            .executable_path
+            .map(|path| (path, is_windows))
+            .ok_or_else(|| AgentError::NotInstalled {
+                backend,
+                detail: report.detail.unwrap_or_else(|| {
+                    let name = cli_descriptor(backend)
+                        .map_or(backend.canonical_name(), |cli| cli.binary_name);
+                    format!("{name} CLI binary not found on PATH")
+                }),
+            })
+    }
+}
+
 /// Discovers all four supported external CLIs (`claude`, `codex`, `agy`, `omp`) in `env`.
 pub fn detect_all_clis_in(env: &DiscoveryEnv) -> Vec<InstalledBackendInfo> {
     let backends = [

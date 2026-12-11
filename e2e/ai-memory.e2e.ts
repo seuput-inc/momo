@@ -16,8 +16,8 @@
  * A second spec: an earlier build's global wiring (running the binary in use) is moved to the root once.
  *
  * Never clicked: "Open console" (it would open the developer's browser) and "Copy console password" (it would
- * replace the developer's clipboard); their buttons are only checked to be enabled. The clipboard and `openWeb`
- * handlers are unit-tested (`src/main/ai-memory/ipc.test.ts`).
+ * replace the developer's clipboard); their buttons are only checked to be enabled. Their effects are unit-tested in
+ * Rust (`crates/core/src/ipc/aimemory_os.rs`, `tauri-shell/src/core_shell.rs`, `tauri-shell/src/clipboard_password.rs`).
  */
 import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";

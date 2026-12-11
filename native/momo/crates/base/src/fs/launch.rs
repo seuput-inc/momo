@@ -21,26 +21,41 @@ struct Selected<'a> {
 }
 
 pub(super) fn initial_cwd(input: InitialCwd) -> Result<Reply, Fault> {
-    let base = Path::new(&input.cwd);
+    let (cwd, explicit) = startup_cwd(
+        &input.argv,
+        input.last_project.as_deref(),
+        &input.cwd,
+        &input.home,
+    );
+    Reply::json(&Selected {
+        cwd: &cwd,
+        explicit,
+    })
+}
+
+/// The folder Momo starts in (`fs.initialCwd`, main's `startupCwd`) and whether `argv` named it: the first argument that
+/// is no flag and exists (any path, the root included), else the last project, else the process's own folder (a folder,
+/// not the root), else the home folder. Relative paths are read against `cwd`.
+pub fn startup_cwd(
+    argv: &[String],
+    last_project: Option<&str>,
+    cwd: &str,
+    home: &str,
+) -> (String, bool) {
+    let base = Path::new(cwd);
     // Explicit argv historically accepts any existing path, including a file or the root.
-    if let Some(arg) = input.argv.iter().find(|arg| !arg.starts_with('-'))
+    if let Some(arg) = argv.iter().find(|arg| !arg.starts_with('-'))
         && !arg.is_empty()
         && base.join(arg).exists()
     {
-        return Reply::json(&Selected {
-            cwd: arg,
-            explicit: true,
-        });
+        return (arg.clone(), true);
     }
-    let cwd = [input.last_project.as_deref(), Some(input.cwd.as_str())]
+    let cwd = [last_project, Some(cwd)]
         .into_iter()
         .flatten()
         .find(|&p| !p.is_empty() && p != "/" && base.join(p).is_dir())
-        .unwrap_or(&input.home);
-    Reply::json(&Selected {
-        cwd,
-        explicit: false,
-    })
+        .unwrap_or(home);
+    (cwd.to_owned(), false)
 }
 
 #[derive(Deserialize)]
@@ -53,14 +68,18 @@ pub(super) struct Workspace {
 /// The workspace of chats without a project (`paths::chats_dir`, `~/momo/chats`); made when `create`. Nothing of
 /// omp's folder is made here.
 pub(super) fn workspace(input: Workspace) -> Result<Reply, Fault> {
-    let dir = crate::paths::chats_dir(&input.home);
-    if input.create {
+    Reply::json(&default_workspace(&input.home, input.create)?)
+}
+
+pub fn default_workspace(home: &Path, create: bool) -> Result<PathBuf, Fault> {
+    let dir = crate::paths::chats_dir(home);
+    if create {
         std::fs::create_dir_all(&dir).map_err(|err| {
             let error = NodeError::new(&err, "mkdir", dir.to_str());
             Fault::new(error.code, error.message)
         })?;
     }
-    Reply::json(&dir)
+    Ok(dir)
 }
 
 #[cfg(test)]

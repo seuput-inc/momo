@@ -41,7 +41,6 @@ import type { SessionKindStore } from "./session-kinds";
 import type { SessionProcesses } from "./session-processes";
 import { type RecoveryStuck, SidecarManager, type SidecarOptions } from "./sidecar";
 import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
-import { shellSpawnEnv } from "./spawn-env";
 import { markStartup } from "./startup-timing";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
@@ -579,7 +578,6 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			promptOrigin: origin,
 			controlEnv,
 			proxyEnv: deps.proxyEnv,
-			shellEnv: () => shellSpawnEnv(true),
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),
 			replyLanguage: () => resolveReplyLanguage(deps.replyLanguagePref(), replyLanguageName(deviceLanguage())),
 			...(deps.defaultBrowserPref
@@ -620,8 +618,6 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(deps.prefsFile ? { prefsFile: deps.prefsFile } : {}),
 			...(deps.tuning ? { tuning: deps.tuning } : {}),
 			...(deps.sessionProcesses ? { sessionProcesses: deps.sessionProcesses } : {}),
-			// Test seam: the slow-start parity surface (e2e/parity.e2e.ts) waits seconds, not START_SLOW_MS.
-			...(Number(process.env.MOMO_START_SLOW_MS) > 0 ? { startSlowMs: Number(process.env.MOMO_START_SLOW_MS) } : {}),
 			bootModel: runtime => bootModelSelector(runtime, bridgeDir),
 			// Finder-launched omp has no terminal, and a sidecar that dies before
 			// it can write its own log only speaks through stderr — land the tail

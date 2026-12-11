@@ -5,6 +5,7 @@ mod checkpoint;
 pub mod runtime;
 mod tail;
 mod turn_stop;
+pub use turn_stop::StopLog;
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -88,7 +89,6 @@ fn closed() -> Fault {
 }
 
 pub fn register(registry: &mut Registry) {
-    runtime::register(registry);
     turn_stop::register(registry);
     registry.add("logs.start", |call| ask(|reply| start(call, reply)));
     registry.add("logs.snapshot", |call| {

@@ -34,8 +34,8 @@ use super::guest_state::Probe;
 use super::handoff;
 use super::held_queue;
 use super::launch::{
-    MAX_RESTART_ATTEMPTS, Open, WINDOWS_SESSION_END_EXIT_CODE, file_exists, restart_delay,
-    session_open,
+    LaunchInputs, MAX_RESTART_ATTEMPTS, Open, WINDOWS_SESSION_END_EXIT_CODE, file_exists,
+    restart_delay, session_open,
 };
 use super::messages::{RunMessageBuffer, complete_run_messages};
 use super::process::{self, Exit, Start, pump_stderr, pump_stdout, signal_name};
@@ -59,9 +59,11 @@ const STDERR_DRAIN: Duration = Duration::from_millis(1_000);
 /// How long a started omp may stay silent before its tab says so (the owner's rule, 9 Nov 2026: a live omp is never
 /// stopped or failed for being slow; only Restart stops it).
 const START_SLOW: Duration = Duration::from_millis(20_000);
+/// How long a start waits on its spawn environment before it goes on without the login shell's (main's `START_INPUT_MS`).
+const START_INPUT: Duration = Duration::from_millis(45_000);
 /// How long the lane's own protocol commands (`negotiate_protocol`, the filter) may wait for an answer
 /// (`RpcClient`'s default timeout).
-const COMMAND_TIMEOUT: Duration = Duration::from_millis(8_000);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_millis(8_000);
 const QUEUE_STOCK_TIMEOUT: Duration = Duration::from_secs(120);
 /// `--model` of a spawn that boots on the configured default model (`DEFAULT_ROLE_MODEL_SELECTOR`).
 const DEFAULT_MODEL_SELECTOR: &str = "@default";
@@ -109,7 +111,7 @@ const SESSION_CHANGING_COMMANDS: [&str; 6] = [
 /// Inputs that start an agent run and so carry the handoff.
 const INPUT_COMMANDS: [&str; 2] = ["prompt", "abort_and_prompt"];
 
-fn disconnected() -> Fault {
+pub(super) fn disconnected() -> Fault {
     Fault::new("sidecar_disconnected", "Sidecar disconnected")
 }
 
@@ -160,6 +162,10 @@ pub enum Command {
     },
     Kill,
     Sleep(oneshot::Sender<Result<(), Fault>>),
+    SleepStock {
+        spawn: Option<u64>,
+        reply: oneshot::Sender<bool>,
+    },
     Wake(oneshot::Sender<WakeResult>),
     Dispose {
         stdin_grace: Duration,
@@ -189,7 +195,7 @@ pub enum Command {
         action: DesktopProcessAction,
         reply: oneshot::Sender<bool>,
     },
-    TurnEdits {
+    SpawnBridge {
         spawn_id: u64,
         reply: oneshot::Sender<(Bridge, String)>,
     },
@@ -318,6 +324,11 @@ pub enum Msg {
         outcome: String,
         message: Option<String>,
     },
+    /// A start's spawn environment was read ([`Lane::read_spawn_base`]).
+    SpawnBase {
+        seq: u64,
+        env: BTreeMap<String, String>,
+    },
     OmpPolicyReady {
         generation: u64,
         start: Start,
@@ -327,7 +338,7 @@ pub enum Msg {
     },
     Launched {
         ask: u64,
-        start: Option<Start>,
+        start: Option<LaunchInputs>,
         host_tools: Option<Value>,
         error: Option<String>,
     },
@@ -491,6 +502,15 @@ pub enum Msg {
         session: Option<String>,
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
+    WorktreeLifecycleSettings(BridgeReply),
+    LocalSpawn(oneshot::Sender<Option<u64>>),
+    LocalCommand {
+        spawn: Option<u64>,
+        command: Value,
+        timeout: Duration,
+        reply: oneshot::Sender<super::LocalResult>,
+    },
+    ForgetClosedCommands,
     IsBusy(oneshot::Sender<bool>),
     LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
 }
@@ -854,10 +874,59 @@ pub enum GuestOutcome {
     Lost,
 }
 
+/// Where a correlated stock response goes after the lane observes it.
+enum StockCaller {
+    Main(u64, StockReply),
+    Local(oneshot::Sender<super::LocalResult>, Duration),
+}
+
+impl StockCaller {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Main(_, reply) => reply.is_closed(),
+            Self::Local(reply, _) => reply.is_closed(),
+        }
+    }
+
+    fn fail(self, fault: Fault) {
+        match self {
+            Self::Main(_, reply) => {
+                let _ = reply.send(Err(fault));
+            }
+            Self::Local(reply, _) => {
+                let _ = reply.send(Err(fault));
+            }
+        }
+    }
+
+    fn answer(self, lane: &Lane, bytes: Vec<u8>) {
+        match self {
+            Self::Main(seq, reply) => {
+                lane.answer_event(seq, Some(bytes));
+                let _ = reply.send(Ok(()));
+            }
+            Self::Local(reply, _) => {
+                let result = serde_json::from_slice(&super::stream::without_bookkeeping(bytes))
+                    .map(Some)
+                    .map_err(Fault::invalid_params);
+                if crate::hooks::routed(&lane.tab) {
+                    let id = lane.tab.clone();
+                    // The hub has the frames before this answer; close their batch first.
+                    crate::hub::post(move || {
+                        crate::hooks::flush_lane(&id);
+                        let _ = reply.send(result);
+                    });
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+        }
+    }
+}
+
 /// A command omp has not answered, and who waits for the answer.
 enum Waiter {
-    /// `sidecar.command`: main's call.
-    Caller(u64, StockReply),
+    Caller(StockCaller),
     Queue {
         generation: u64,
         next: Box<Continuation>,
@@ -976,6 +1045,8 @@ enum Ask {
         seq: u64,
     },
     Launch {
+        open: Open,
+        model: Option<String>,
         generation: u64,
         bridge_address: Option<String>,
     },
@@ -1050,6 +1121,11 @@ pub struct Lane {
     /// The stall watchdog's timer of an agent backend's turns runs (`agent_lane/stall.rs`); it ends with the inbox.
     stall_ticker: bool,
     runtime_known: bool,
+    /// The spawn environment this tab's omps start over (`momo_base::run::shell_spawn_env_base`), read with each start's
+    /// resolve and kept for its crash restarts, with the start it was read for.
+    spawn_base: Option<(u64, Arc<BTreeMap<String, String>>)>,
+    /// A start main resolved whose spawn environment was still being read: it spawns once that is in.
+    base_wait: Option<u64>,
     disposed: bool,
     /// The app is quitting: nothing starts again.
     quit: bool,
@@ -1104,9 +1180,7 @@ pub struct Lane {
     suggest_file: Option<std::path::PathBuf>,
 }
 
-fn now_ms() -> u64 {
-    crate::clock::wall_ms()
-}
+use crate::clock::wall_ms as now_ms;
 
 /// Leading stderr line of the crashed spawn: a fatal message comes first (`dyld: Library not loaded …`, `error:
 /// ENOENT …`) and whatever follows is stack or warning noise. The full tail rides on the runtime-log report.
@@ -1146,6 +1220,9 @@ impl Lane {
         events: Events,
         open_reply: oneshot::Sender<Result<(), Fault>>,
     ) -> mpsc::UnboundedSender<Msg> {
+        if let Some(path) = &params.session_path {
+            crate::agent::ipc::keep_saved_session(path.clone());
+        }
         let (inbox, mut messages) = mpsc::unbounded_channel();
         let tuning = params.tuning.clone().unwrap_or_default();
         if let Some(limit) = tuning.starts_at_once.filter(|limit| *limit > 0) {
@@ -1183,6 +1260,13 @@ impl Lane {
             held_queue_file: params.held_queue_file.map(Into::into),
             start_slow: params
                 .start_slow_ms
+                .or_else(|| {
+                    std::env::var("MOMO_START_SLOW_MS")
+                        .ok()?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|ms| *ms > 0)
+                })
                 .map_or(START_SLOW, Duration::from_millis),
             entry_id_timeout: params
                 .entry_id_timeout_ms
@@ -1204,6 +1288,8 @@ impl Lane {
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
+            spawn_base: None,
+            base_wait: None,
             disposed: false,
             quit: false,
             quiet: false,
@@ -1358,6 +1444,24 @@ impl Lane {
     }
 
     // ---- events ---------------------------------------------------------------------------------------------------
+
+    /// A page command that bypasses the GUI dispatcher requires a live, unreserved native stock process.
+    fn local_command_spawn(&self) -> Option<u64> {
+        if self.disposed
+            || self.quit
+            || self.status != "ready"
+            || self.after_checkpoint.is_some()
+            || !self.agent.is_omp()
+            || self.wsl_active.is_some()
+            || self.on_reserved_session()
+        {
+            return None;
+        }
+        self.running
+            .as_ref()
+            .filter(|r| r.proc.running())
+            .map(|r| r.spawn_id)
+    }
 
     /// An event about this tab: its id and the highest command applied.
     fn emit(&self, name: &str, body: Value) {
@@ -1543,6 +1647,9 @@ impl Lane {
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
         if self.session_path == path && self.is_new == is_new {
             return;
+        }
+        if let Some(path) = &path {
+            crate::agent::ipc::keep_saved_session(path.clone());
         }
         self.session_path = path;
         self.is_new = is_new;
@@ -1732,6 +1839,7 @@ impl Lane {
                 outcome,
                 message,
             } => self.on_resolved(ask, &outcome, message),
+            Msg::SpawnBase { seq, env } => self.on_spawn_base(seq, env),
             Msg::OmpPolicyReady {
                 generation,
                 mut start,
@@ -2087,6 +2195,42 @@ impl Lane {
                     let _ = reply.send(None);
                 }
             }
+            Msg::WorktreeLifecycleSettings(reply) => self.command(Command::Bridge {
+                spawn_id: None,
+                method: "worktree_lifecycle_settings".into(),
+                params: None,
+                timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
+                reply,
+            }),
+            Msg::LocalSpawn(reply) => {
+                let _ = reply.send(self.local_command_spawn());
+            }
+            Msg::LocalCommand {
+                spawn,
+                command,
+                timeout,
+                reply,
+            } => {
+                let current = self.local_command_spawn();
+                if self.disposed || self.quit || (spawn.is_some() && spawn != current) {
+                    let _ = reply.send(Err(disconnected()));
+                } else if current.is_none() {
+                    let _ = reply.send(Ok(None));
+                } else if !reply.is_closed() {
+                    self.internal(
+                        command,
+                        Waiter::Caller(StockCaller::Local(reply, timeout)),
+                        Some(timeout),
+                    );
+                }
+            }
+            Msg::ForgetClosedCommands => {
+                if let Some(running) = self.running.as_mut() {
+                    running.pending.retain(|pending| !matches!(
+                        &pending.waiter, Waiter::Caller(StockCaller::Local(reply, _)) if reply.is_closed()
+                    ));
+                }
+            }
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
             }
@@ -2285,6 +2429,23 @@ impl Lane {
                     self.stop_child(None);
                 }
             }
+            Command::SleepStock { spawn, reply } => {
+                let ready = self.status == "ready"
+                    && !self.quit
+                    && !self.disposed
+                    && !self.is_busy()
+                    && self.agent.is_omp()
+                    && self.wsl_active.is_none()
+                    && self
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| Some(r.spawn_id) == spawn && r.proc.running());
+                if ready {
+                    self.revoke_bot();
+                    self.sleep_omp();
+                }
+                let _ = reply.send(ready);
+            }
             Command::Sleep(reply) => {
                 self.revoke_bot();
                 self.sleep(reply);
@@ -2478,7 +2639,7 @@ impl Lane {
             } if method.starts_with("item_work.") => {
                 let _ = reply.send(Err(no_bridge()));
             }
-            Command::TurnEdits { spawn_id, reply } => {
+            Command::SpawnBridge { spawn_id, reply } => {
                 if let Some(running) = self.running.as_ref().filter(|r| r.spawn_id == spawn_id) {
                     let _ = reply.send((running.bridge.clone(), self.cwd.clone()));
                 }
@@ -3829,11 +3990,44 @@ impl Lane {
         }
         self.set_status("starting", Detail::default());
         let seq = self.start_seq;
+        self.read_spawn_base(seq);
         let ask = self.ask(Ask::Resolve { seq });
         self.emit(
             "sidecar.resolve",
             json!({ "ask": ask, "sessionPath": self.session_path }),
         );
+    }
+
+    /// Reads the spawn environment start `seq`'s omps run over beside main's resolve (was main's `shellEnv` input, the
+    /// core's `tools.spawnEnvOver {includeProxy}` asked back over the wire): every start reads it again, so a changed
+    /// rc file reaches the next Restart. A read past [`START_INPUT`] goes on with the core's own variables, as main went
+    /// on with its own.
+    fn read_spawn_base(&mut self, seq: u64) {
+        self.base_wait = None;
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            let env = tokio::time::timeout(START_INPUT, momo_base::run::shell_spawn_env_base())
+                .await
+                .unwrap_or_else(|_| {
+                    eprintln!(
+                        "[sidecar] the spawn environment was not read within {} s",
+                        START_INPUT.as_secs()
+                    );
+                    momo_base::run::without_selectors(std::env::vars().collect())
+                });
+            let _ = inbox.send(Msg::SpawnBase { seq, env });
+        });
+    }
+
+    fn on_spawn_base(&mut self, seq: u64, env: BTreeMap<String, String>) {
+        if seq != self.start_seq {
+            return;
+        }
+        self.spawn_base = Some((seq, Arc::new(env)));
+        if self.base_wait.take() == Some(seq) && !self.disposed {
+            self.runtime_known = true;
+            self.spawn();
+        }
     }
 
     fn on_resolved(&mut self, ask: u64, outcome: &str, message: Option<String>) {
@@ -3861,6 +4055,9 @@ impl Lane {
             }
             // No usable omp: nothing ran, nothing failed. Machine setup installs it and main starts this tab then.
             "waiting" => self.set_status("waiting", Detail::message(message.unwrap_or_default())),
+            _ if !matches!(&self.spawn_base, Some((at, _)) if *at == seq) => {
+                self.base_wait = Some(seq);
+            }
             _ => {
                 self.runtime_known = true;
                 self.spawn();
@@ -3969,7 +4166,7 @@ impl Lane {
         self.launch(generation);
     }
 
-    /// The launch ask: how this spawn opens its session, then main assembles it (its settings are read now).
+    /// Keep the session and model for this generation while main reads the machine-specific launch inputs.
     fn launch(&mut self, generation: u64) {
         if self.refuse_reserved_start() {
             self.release_slot = None;
@@ -4004,25 +4201,33 @@ impl Lane {
                     self.agent.sub_provider.as_deref(),
                 )
             });
+        let no_title = self
+            .spawn_base
+            .as_ref()
+            .and_then(|(_, base)| super::launch::shell_no_title(base));
+        let mut event = json!({
+            "open": open, "model": model, "bridgeAddress": bridge_address, "shellNoTitle": no_title,
+        });
         let ask = self.ask(Ask::Launch {
             generation,
-            bridge_address: bridge_address.clone(),
+            bridge_address,
+            open,
+            model,
         });
-        let open: &Open = &open;
-        self.emit(
-            "sidecar.launch",
-            json!({ "ask": ask, "open": open, "model": model, "bridgeAddress": bridge_address }),
-        );
+        event["ask"] = json!(ask);
+        self.emit("sidecar.launch", event);
     }
 
     fn on_launched(
         &mut self,
         ask: u64,
-        start: Option<Start>,
+        start: Option<LaunchInputs>,
         host_tools: Option<Value>,
         error: Option<String>,
     ) {
         let Some(Ask::Launch {
+            open,
+            model,
             generation,
             bridge_address,
         }) = self.answered(ask)
@@ -4033,7 +4238,14 @@ impl Lane {
             return;
         }
         match (start, error) {
-            (Some(mut start), None) => {
+            (Some(inputs), None) => {
+                let base = match &self.spawn_base {
+                    Some((_, base)) => Arc::clone(base),
+                    None => Arc::new(momo_base::run::without_selectors(
+                        std::env::vars().collect(),
+                    )),
+                };
+                let mut start = inputs.start(&open, model, &base);
                 crate::agentctl::resources::limit_build_jobs_with_cli(
                     &mut start.env,
                     self.agent
@@ -4408,7 +4620,9 @@ impl Lane {
         if running.proc.stdin.try_send(StdinMsg::Line(line)).is_err()
             && matches!(waiter, Waiter::Caller(..) | Waiter::SetModel { .. })
         {
-            running.next_id -= 1;
+            if incremented {
+                running.next_id -= 1;
+            }
             return Err(waiter);
         }
         running.pending.push(Pending {
@@ -4852,7 +5066,12 @@ impl Lane {
             let _ = reply.send(Err(disconnected()));
             return;
         }
-        match self.send_command(map, info, Waiter::Caller(seq, reply), timeout) {
+        match self.send_command(
+            map,
+            info,
+            Waiter::Caller(StockCaller::Main(seq, reply)),
+            timeout,
+        ) {
             Ok(id) => {
                 if let (Some((history, sent)), Some(spawn)) =
                     (carried, self.running.as_ref().map(|r| r.spawn_id))
@@ -4861,11 +5080,11 @@ impl Lane {
                         .own(handoff::Key::Stock { spawn, id }, history, sent);
                 }
             }
-            Err(Waiter::Caller(_, reply)) => {
+            Err(Waiter::Caller(caller)) => {
                 if let Some((history, _)) = carried {
                     self.handoff.give_back(history);
                 }
-                let _ = reply.send(Err(disconnected()));
+                caller.fail(disconnected());
             }
             Err(_) => {}
         }
@@ -4980,6 +5199,9 @@ impl Lane {
 
     fn expire_pending(&mut self, pending: Pending) {
         match pending.waiter {
+            Waiter::Caller(StockCaller::Local(reply, timeout)) => {
+                let _ = reply.send(Err(super::command_timeout(timeout, &pending.command.ty)));
+            }
             Waiter::Queue { reply, .. } => {
                 let _ = reply.send(Err(Fault::new(
                     "queue_error",
@@ -5236,7 +5458,7 @@ impl Lane {
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline);
         let abandoned =
-            matches!(&running.pending[at].waiter, Waiter::Caller(_, reply) if reply.is_closed());
+            matches!(&running.pending[at].waiter, Waiter::Caller(caller) if caller.is_closed());
         if expired || abandoned {
             let removed = running.pending.remove(at);
             // R14: A late answer still moves the tab: its session identity is observed before the waiter expires.
@@ -5261,9 +5483,7 @@ impl Lane {
             Ok(state) => state,
             Err(fault) => {
                 match pending.waiter {
-                    Waiter::Caller(_, reply) => {
-                        let _ = reply.send(Err(fault.clone()));
-                    }
+                    Waiter::Caller(caller) => caller.fail(fault.clone()),
                     Waiter::Queue { reply, .. } => {
                         let _ = reply.send(Err(fault.clone()));
                     }
@@ -5297,7 +5517,7 @@ impl Lane {
             }
         }
         match pending.waiter {
-            Waiter::Caller(seq, reply) => {
+            Waiter::Caller(caller) => {
                 // R16 B7: A snapshot while the handoff is pending is A, then the session's own turns.
                 let text =
                     if pending.command.ty == "get_messages" && !self.handoff.pending().is_empty() {
@@ -5306,9 +5526,7 @@ impl Lane {
                     } else {
                         text.into_owned()
                     };
-                // The answer is an event, in the order omp wrote it among the frames; the request answers behind it.
-                self.answer_event(seq, Some(text.into_bytes()));
-                let _ = reply.send(Ok(()));
+                caller.answer(self, text.into_bytes());
             }
             Waiter::Queue {
                 generation,
@@ -6008,9 +6226,7 @@ impl Lane {
             );
             for pending in running.pending.drain(..) {
                 match pending.waiter {
-                    Waiter::Caller(_, reply) => {
-                        let _ = reply.send(Err(disconnected()));
-                    }
+                    Waiter::Caller(caller) => caller.fail(disconnected()),
                     Waiter::SetModel {
                         reply,
                         prev_model,
@@ -6131,6 +6347,11 @@ impl Lane {
             let _ = reply.send(Ok(()));
             return;
         }
+        self.sleep_omp();
+        let _ = reply.send(Ok(()));
+    }
+
+    fn sleep_omp(&mut self) {
         self.stop_child(None);
         self.last_stderr.clear();
         self.last_stderr.shrink_to_fit();
@@ -6140,7 +6361,6 @@ impl Lane {
         self.run_messages.shrink_to_fit();
         self.restart_count = 0;
         self.set_status("asleep", Detail::default());
-        let _ = reply.send(Ok(()));
     }
 
     /// Transparently wake a hibernated (`asleep`) lane on its preserved session handle (`session_path`, `cwd`).
@@ -6358,6 +6578,8 @@ mod codex_r10_lane_tests {
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
+            spawn_base: None,
+            base_wait: None,
             disposed: false,
             quit: false,
             quiet: true,
@@ -6615,6 +6837,78 @@ mod codex_r10_lane_tests {
             },
         ]);
         (lane, rx, frames_tx, frames_rx)
+    }
+
+    #[tokio::test]
+    async fn a_refused_host_id_keeps_the_counter_and_a_retiring_spawn_declines_native_reads() {
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("read-fences");
+        let (exit, exited) = watch::channel(false);
+        // A live child whose stdin has closed, before the lane receives its ChildExit.
+        let (stdin, closed) = mpsc::channel(1);
+        drop(closed);
+        let proc = Proc::new(
+            None,
+            exited.clone(),
+            stdin,
+            mpsc::channel(1).0,
+            Default::default(),
+        );
+        lane.running = Some(Running {
+            spawn_id: 1,
+            _cli_epoch: Arc::new(crate::control::session::Epoch::new(1)),
+            bot: None,
+            proc,
+            confirmed_exit: exited.clone(),
+            pending: vec![],
+            next_id: 0,
+            chips: Chips::default(),
+            bridge: Bridge::new(None, Arc::new(|_| {})),
+            bridge_address: None,
+            item_bridge_proof: None,
+            drained: exited,
+        });
+        let (reply, failed) = oneshot::channel();
+        let cmd =
+            serde_json::value::to_raw_value(&json!({"type":"get_state","id":"gui-m-1"})).unwrap();
+        lane.stock(1, &cmd, None, reply);
+        assert_eq!(
+            failed.await.unwrap().unwrap_err().code,
+            "sidecar_disconnected"
+        );
+        assert_eq!(lane.running.as_ref().unwrap().next_id, 0);
+
+        lane.status = "ready";
+        let (admit, admitted) = oneshot::channel();
+        lane.handle(Msg::LocalSpawn(admit));
+        let original = admitted.await.unwrap();
+        assert_eq!(original, Some(1));
+        lane.running.as_mut().unwrap().spawn_id = 2;
+        let (reply, refused) = oneshot::channel();
+        lane.handle(Msg::LocalCommand {
+            spawn: original,
+            command: json!({"type":"abort"}),
+            timeout: COMMAND_TIMEOUT,
+            reply,
+        });
+        assert_eq!(
+            refused.await.unwrap().unwrap_err().code,
+            "sidecar_disconnected"
+        );
+        assert_eq!(lane.running.as_ref().unwrap().next_id, 0);
+        for checkpoint in [true, false] {
+            lane.after_checkpoint = checkpoint.then(Vec::new);
+            if !checkpoint {
+                exit.send_replace(true);
+            }
+            let (reply, answer) = oneshot::channel();
+            lane.handle(Msg::LocalCommand {
+                spawn: None,
+                command: json!({"type":"get_state"}),
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            assert_eq!(answer.await.unwrap().unwrap(), None);
+        }
     }
 
     #[tokio::test]

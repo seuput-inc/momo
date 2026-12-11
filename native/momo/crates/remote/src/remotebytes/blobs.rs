@@ -12,7 +12,6 @@ use momo_base::relock::Relock;
 use std::sync::Arc;
 
 use base64::Engine;
-use sha2::{Digest, Sha256};
 
 use super::blocking;
 use super::folder::{self, Folder};
@@ -56,10 +55,6 @@ pub(super) fn node_base64(text: &str) -> Vec<u8> {
     bytes
 }
 
-fn hex(digest: &[u8]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// A kept blob's bytes as base64, read again so the oldest-read blobs leave first; None when not kept (or unreadable).
 pub(super) fn kept(folder: &Folder, hash: &str) -> Option<String> {
     let file = folder.dir.join(hash);
@@ -97,7 +92,7 @@ where
     }
     let data = fetch().await.filter(|data| !data.is_empty())?;
     let bytes = node_base64(&data);
-    if hex(&Sha256::digest(&bytes)) != hash {
+    if crate::sha256_hex(&bytes) != hash {
         return None;
     }
     let folder = folder.clone();

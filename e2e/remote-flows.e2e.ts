@@ -437,9 +437,10 @@ for (const language of variants(["en", "ko"] as const))
 					await capture(a, `${language}-${theme}-model-roles-host`);
 
 					await openSection("updates");
-					// D6: the host's omp is a line of the host's own group in CLI tools, which names whose it is.
+					// The selected device owns the only CLI tools card.
 					const hostTools = settings.locator(`[data-cli-tools-device="${deviceId}"]`);
-					await expect(hostTools).toContainText("Host B");
+					await expect(settings.locator("[data-cli-tools-device]")).toHaveCount(1);
+					await expect(a.locator(`[data-settings-device="${deviceId}"]`)).toHaveAttribute("aria-selected", "true");
 					const ompRow = hostTools.locator("[data-cli-tools-row='omp']");
 					await expect(ompRow).toContainText(FIXTURE_MIN_OMP_VERSION, { timeout: 30_000 });
 					await expect(ompRow).toContainText(FIXTURE_NEWER_OMP_VERSION);
@@ -451,6 +452,14 @@ for (const language of variants(["en", "ko"] as const))
 					await expect(desktopRow.locator("[data-host-desktop-version]")).toContainText(hostVersion);
 					await ompRow.scrollIntoViewIfNeeded();
 					await capture(a, `${language}-${theme}-updates-host`);
+					const toolsSwitch = hostTools.getByRole("switch");
+					const localPref = await a.evaluate(() => window.omp.prefs.get("toolsAutoUpdate"));
+					const hostEnabled = (await b.evaluate(() => window.omp.prefs.get("toolsAutoUpdate"))) !== false;
+					await expect(toolsSwitch).toHaveAttribute("aria-checked", String(hostEnabled));
+					await toolsSwitch.click();
+					await expect(toolsSwitch).toHaveAttribute("aria-checked", String(!hostEnabled));
+					expect(await b.evaluate(() => window.omp.prefs.get("toolsAutoUpdate"))).toBe(!hostEnabled);
+					expect(await a.evaluate(() => window.omp.prefs.get("toolsAutoUpdate"))).toEqual(localPref);
 					await closeSettings();
 
 					// A's own tab: A's roles, and nothing of the host's Momo in the app card.
