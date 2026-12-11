@@ -12,8 +12,8 @@ const PRE_READY_LIMIT: usize = 4096;
 const DISK_FULL: &str = "disk-full:state";
 /// The channels the core pushes to every desktop window (`momo_base::ipc::pages`), each once main's `broadcast`:
 /// `vms:changed` (`crates/services/src/vms/ipc.rs`), `ssh-tools:state` and `ssh-tools:prompt`
-/// (`crates/services/src/ssh/mod.rs`).
-const CORE_BROADCASTS: &[&str] = &["vms:changed", "ssh-tools:state", "ssh-tools:prompt"];
+/// (`crates/services/src/ssh/mod.rs`), and the paired device list (`crates/remote/src/web/settings.rs`).
+const CORE_BROADCASTS: &[&str] = &["vms:changed", "ssh-tools:state", "ssh-tools:prompt", "mobile-web:devices-changed"];
 type Submitted = oneshot::Sender<Result<(), WireError>>;
 
 #[derive(Serialize)]
@@ -465,6 +465,11 @@ mod tests {
 
     #[test]
     fn core_broadcasts_pass_only_their_channels_with_one_argument() {
+        let devices = json!([{"id": "phone"}]);
+        assert_eq!(
+            core_broadcast_args(&json!({"channel": "mobile-web:devices-changed", "data": devices})),
+            Some(("mobile-web:devices-changed", [devices]))
+        );
         let state = json!({"recipes": [], "instances": []});
         let (channel, args) =
             core_broadcast_args(&json!({"channel": "vms:changed", "data": state})).unwrap();

@@ -8,6 +8,7 @@
 - **컨텍스트 사용량** — Antigravity의 여러 호출에 걸친 누적 토큰 때문에 사용량이 100%로 고정되던 문제를 고쳤습니다. 컴팩션과 세션 재열기 후에도 현재 사용량을 표시합니다.
 - **원격 기기** — 남은 원격 연결 작업 두 가지를 Rust로 옮기고 기존 IPC 포트를 제거했습니다. (#435)
 
+- **Windows와 기기 연결** — 다운로드 폴더가 아직 없는 사용자 프로필에서도 앱이 시작되며, 휴대폰을 연결하면 설정의 기기 목록이 즉시 갱신됩니다.
 - **배포 검사** — dev 푸시의 자동 CI를 없애고 필수 Windows 앱 검사를 main 배포에 통합했습니다.
 
 <!-- en -->
@@ -17,6 +18,7 @@ Bot coordinators can run their usual queries again, and the context meter shows 
 - **Bot coordinators** — Antigravity automatically approves Momo tools and continues responding after it denies an external write. Coordinators can chain read-only queries, look up devices with Korean names, save artifacts for the current conversation, and clean up worktrees safely. (#417)
 - **Context usage** — The meter no longer adds tokens across Antigravity calls and gets stuck at 100%. It refreshes after compaction and restores current usage when a session reopens.
 - **Remote devices** — Moved the last two remote connection operations to Rust and removed the former IPC port. (#435)
+- **Windows and device connections** — The app starts before a new profile has created its Downloads folder, and Settings refreshes the device list when a phone connects.
 - **Release checks** — Dev pushes no longer start CI. The required Windows app tests now run on the main release commit.
 
 ## [0.13.6] - 2026-12-12
