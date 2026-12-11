@@ -115,6 +115,7 @@ mod windows {
 mod macos {
     #![allow(unsafe_code)]
     use super::{Call, WebviewWindow};
+    use crate::relock::Relock;
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -127,7 +128,7 @@ mod macos {
     type Shared = Arc<Mutex<Option<Call>>>;
 
     fn finish(call: &Shared, result: Result<Value, String>) {
-        if let Some(call) = call.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(call) = call.relock().take() {
             match result {
                 Ok(value) => call.ok(json!({"result": value})),
                 Err(message) => call.err("failed", message),

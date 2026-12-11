@@ -140,14 +140,3 @@ pub fn contains_mouse(panel: isize) -> bool {
         inside(mouse, frame)
     }
 }
-
-#[link(name = "AppKit", kind = "framework")]
-unsafe extern "C" {
-    fn NSBeep();
-}
-
-/// The person's alert sound, as a banner with sound plays one.
-pub fn alert_sound() {
-    // SAFETY: NSBeep takes no arguments.
-    unsafe { NSBeep() };
-}
