@@ -1,19 +1,13 @@
 //! Direct core IPC handlers for schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar
 //! projects (10 channels, H(c), routed `tauri-shell -> momo-core`).
 //!
-//! Answered here: `schedules:log` for this computer, and the accounts read with a secret (#408, `accounts/`): mail
-//! accounts, trackers and bot connectors, whose secrets are in the core's vault. A bot connector's credential file is
-//! still picked in main's native dialog (`pickConnectorFile`), the one thing the core asks main for them.
-//!
-//! Still asked of main over `routines.ipcPort`, because what they answer is main's: the bots' package picker and the
-//! bot actions that read main's tabs (`botsCommand`), the items feeds main pushes per window and page (`botsItemsV2`,
-//! `botsItemsChange`), the paired hosts main is connected to (`schedulesCommand` / `schedulesLog` for a device,
-//! `sidebarProjectsCommand`), this computer's schedules service (`schedulesCommand`, main's `ScheduleService` lane),
-//! and the sidebar's project list (`docs/rust-node-removal.md` › B3-11, B3-27).
+//! The open agent-control and schedules services serve their own journals. A paired schedule call uses the host's
+//! link. Main still owns the startup gates, bot package picker, active tab lookup, item feed subscriptions and the
+//! sidebar's project service. The shell opens connector files and Google's sign-in page for the accounts service.
 
 use std::path::PathBuf;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::accounts;
 use crate::ipc::port::IpcPort;
@@ -30,43 +24,203 @@ pub fn register(registry: &mut Registry) {
 }
 
 pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("schedulesCommand", ctx, args)
-}
-
-/// `schedules:log(runId, device?)`: this computer's run log is read by the core (`schedules::local_log`); a paired
-/// host's still goes through main, which holds the paired connection (`machineFor` › `host.schedules.log`).
-pub fn ipc_schedules_log(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let paired = args
-        .get(1)
-        .and_then(Value::as_str)
-        .is_some_and(|device| !device.is_empty());
-    let Some(user_data) = ctx.user_data.clone().filter(|_| !paired) else {
-        return PORT.ask_value("schedulesLog", ctx, args);
-    };
     Box::pin(async move {
-        let Some(run) = args.first().and_then(Value::as_str) else {
-            return Err(Fault::new("invalid_params", "Invalid run id"));
-        };
-        Ok(Some(Value::String(crate::schedules::local_log(
-            &user_data, run,
-        )?)))
+        let request = args
+            .first()
+            .filter(|r| r.is_object())
+            .ok_or_else(|| Fault::new("invalid_params", "Invalid schedules request"))?;
+        let reservation = ctx
+            .caller
+            .schedule_reservation_id
+            .as_ref()
+            .filter(|id| !id.is_empty());
+        if let Some(device) = crate::remote::devices::machine::device(args.get(1)) {
+            let mut params = json!({"request": request});
+            if let Some(id) = reservation {
+                params["requestId"] = json!(id);
+            }
+            return crate::remote::devices::host_call::page_request(
+                device,
+                "host.schedules.command",
+                params,
+                None,
+            )
+            .await
+            .map(Some);
+        }
+        let dir = profile_dir(&ctx, "Scheduled runs")?;
+        if let Some(state) = crate::schedules::local_command(
+            &dir,
+            request.clone(),
+            native_window(&ctx),
+            reservation.cloned(),
+        )
+        .await
+        .map_err(|f| {
+            if f.code == "remote_limit_reached" {
+                f.marked()
+            } else {
+                f
+            }
+        })? {
+            return Ok(Some(state));
+        }
+        // Main's startup lane queues a command behind the opening journal (also after a core restart).
+        PORT.ask_value("openingScheduleCommand", ctx, args).await
     })
 }
 
+/// The open local journal or the target computer's own authenticated link.
+pub fn ipc_schedules_log(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let run = args
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fault::new("invalid_params", "Invalid run id"))?;
+        if let Some(device) = crate::remote::devices::machine::device(args.get(1)) {
+            return crate::remote::devices::host_call::page_request(
+                device,
+                "host.schedules.log",
+                json!({"runId":run}),
+                None,
+            )
+            .await
+            .map(Some);
+        }
+        let dir = profile_dir(&ctx, "Scheduled runs")?;
+        Ok(Some(Value::String(crate::schedules::local_log(&dir, run)?)))
+    })
+}
+
+/// A bot service is scoped to this profile's journals. Main opens it at launch and after core replacement.
+async fn bot_service(ctx: &IpcContext) -> Result<crate::agentctl::service::AgentControl, Fault> {
+    let dir = profile_dir(ctx, "Bots")?;
+    let journal = dir.join("items.json");
+    if let Some(control) = crate::agentctl::service::for_items_file(&journal) {
+        return Ok(control);
+    }
+    PORT.ask_void("openingBotService", ctx.clone(), vec![])
+        .await?;
+    crate::agentctl::service::for_items_file(&journal)
+        .ok_or_else(|| Fault::new("routines_unavailable", "The bot service is not open"))
+}
+
 pub fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("botsCommand", ctx, args)
+    Box::pin(async move {
+        let mut request = args
+            .into_iter()
+            .next()
+            .filter(Value::is_object)
+            .ok_or_else(|| Fault::invalid_params("Invalid bots request"))?;
+        let native = native_window(&ctx);
+        match request["action"].as_str() {
+            Some("pickPackage") => {
+                if !native {
+                    return Err(Fault::invalid_params(
+                        "Choose from this computer's package list.",
+                    ));
+                }
+                return PORT.ask_value("pickBotPackage", ctx, vec![request]).await;
+            }
+            Some("importPackage") => {
+                let owner = if native {
+                    ctx.caller.window.map(|wc| format!("w{wc}"))
+                } else {
+                    ctx.caller.conn_id.clone().filter(|id| !id.is_empty())
+                };
+                let again = || Fault::invalid_params("Choose the bot package again.");
+                let selection = request["selectionId"]
+                    .as_str()
+                    .filter(|_| request.get("file").is_none())
+                    .ok_or_else(again)?;
+                request = json!({"action": "importPackage", "selectionId": selection, "caller": owner.ok_or_else(again)?});
+            }
+            Some("create") if !native && request.get("folder").is_some() => {
+                return Err(Fault::invalid_params(
+                    "This computer chooses the folder for a bot created from a paired device.",
+                ));
+            }
+            Some("artifactShare") if !native => {
+                return Err(Fault::invalid_params(
+                    "Share an artifact from the owning computer's window.",
+                ));
+            }
+            Some("allowLegacyPeers") if !native => {
+                return Err(Fault::invalid_params(
+                    "Set up legacy bot access on the owning computer.",
+                ));
+            }
+            Some("createModels") => {
+                let tab = PORT.ask("activeBotTab", ctx.clone(), vec![]).await?;
+                let mut params = json!({"action":"createModels","callerTabId":tab});
+                if let Some(device) = request.get("device") {
+                    if !device.is_string() {
+                        return Err(Fault::invalid_params("Invalid computer"));
+                    }
+                    params["device"] = device.clone();
+                }
+                request = params;
+            }
+            Some("get") => {
+                PORT.ask("legacyItemsRead", ctx.clone(), vec![]).await?;
+            }
+            Some("update") if !native && request.get("reach").is_some() => {
+                request["pairedWeb"] = Value::Bool(true);
+            }
+            _ => {}
+        }
+        bot_service(&ctx)
+            .await?
+            .bots_command(request)
+            .await
+            .map(Some)
+            .map_err(|e| crate::agentctl::service::fault_of(&e))
+    })
 }
 
 pub fn ipc_bots_items_change(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("botsItemsChange", ctx, args)
+    Box::pin(async move {
+        let mut args = args.into_iter();
+        let device = args.next().ok_or_else(|| {
+            Fault::invalid_params("Select the computer whose items you are changing.")
+        })?;
+        let request = args.next().unwrap_or(Value::Null);
+        bot_service(&ctx)
+            .await?
+            .items_change(device, request)
+            .await
+            .map(Some)
+            .map_err(|e| crate::agentctl::service::fault_of(&e))
+    })
 }
 
 pub fn ipc_bots_items_v2(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("botsItemsV2", ctx, args)
+    Box::pin(async move {
+        let mut args = args.into_iter();
+        let invalid = || Fault::invalid_params("Invalid protocol 2 item query.");
+        let device = args.next().ok_or_else(invalid)?;
+        let mut request = args.next().filter(Value::is_object).ok_or_else(invalid)?;
+        if request["action"] == "itemsFeed" {
+            // The first successful read subscribes this specific live window/page. Main owns its close/reload events.
+            return PORT
+                .ask_value("readItemsFeed", ctx, vec![device, request])
+                .await;
+        }
+        if request.get("device").is_some() {
+            return Err(invalid());
+        }
+        request["device"] = device;
+        bot_service(&ctx)
+            .await?
+            .items_query(request)
+            .await
+            .map(Some)
+            .map_err(|e| crate::agentctl::service::fault_of(&e))
+    })
 }
 
-/// The `<userData>` an accounts channel answers from; refused until the shell named it.
-fn accounts_dir(ctx: &IpcContext, what: &str) -> Result<PathBuf, Fault> {
+/// The profile the shell authenticated for this request.
+fn profile_dir(ctx: &IpcContext, what: &str) -> Result<PathBuf, Fault> {
     ctx.user_data.clone().ok_or_else(|| {
         Fault::new(
             "routines_unavailable",
@@ -89,21 +243,17 @@ fn native_window(ctx: &IpcContext) -> bool {
 pub fn ipc_bot_connectors_command_with(
     ctx: IpcContext,
     args: Vec<Value>,
+    pick: fn(i64, bool) -> accounts::bot_connectors::Picked,
     open: fn(String) -> accounts::bot_connectors::Opened,
 ) -> Handled {
     Box::pin(async move {
-        let user_data = accounts_dir(&ctx, "Bot connectors")?;
+        let user_data = profile_dir(&ctx, "Bot connectors")?;
         let native = native_window(&ctx);
         let request = args.into_iter().next().unwrap_or(Value::Null);
-        let pick = move || -> accounts::bot_connectors::Picked {
-            Box::pin(async move {
-                let picked = PORT.ask("pickConnectorFile", ctx, Vec::new()).await?;
-                Ok(picked
-                    .as_str()
-                    .filter(|path| !path.is_empty())
-                    .map(str::to_owned))
-            })
-        };
+        // Linear imports a text key. Slack and Google import JSON.
+        let json_file = request["action"] != "importLinear";
+        let wc = ctx.caller.window.unwrap_or_default();
+        let pick = move || pick(wc, json_file);
         accounts::bot_connectors::command(&user_data, &request, native, pick, open)
             .await
             .map(Some)
@@ -113,7 +263,7 @@ pub fn ipc_bot_connectors_command_with(
 /// `mail-accounts:command(request)` (Settings › Schedules › Email accounts: a password goes in and never comes back).
 pub fn ipc_mail_accounts_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let user_data = accounts_dir(&ctx, "Mail accounts")?;
+        let user_data = profile_dir(&ctx, "Mail accounts")?;
         let request = args.into_iter().next().unwrap_or(Value::Null);
         accounts::mail::command(&user_data, &request)
             .await
@@ -124,7 +274,7 @@ pub fn ipc_mail_accounts_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// `trackers:command(request)` (Agents › GitHub's Linear and Jira sources).
 pub fn ipc_trackers_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let user_data = accounts_dir(&ctx, "Trackers")?;
+        let user_data = profile_dir(&ctx, "Trackers")?;
         let request = args.into_iter().next().unwrap_or(Value::Null);
         accounts::trackers::command(&user_data, &request)
             .await
@@ -135,7 +285,7 @@ pub fn ipc_trackers_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// `trackers:accounts(request)`: connect or remove an account (a token goes in and never comes back out).
 pub fn ipc_trackers_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let user_data = accounts_dir(&ctx, "Trackers")?;
+        let user_data = profile_dir(&ctx, "Trackers")?;
         let request = args.into_iter().next().unwrap_or(Value::Null);
         accounts::trackers::accounts(&user_data, &request)
             .await
@@ -176,158 +326,244 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_routines_bots_mail_trackers_and_projects_over_port() {
-        let _guard = crate::TEST_LOCK.lock().await;
-        PORT.replace(None);
-
-        let fault = ipc_schedules_command(ctx(Some(1), None), vec![])
+    async fn schedules_use_the_open_journal_and_the_paired_host_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let service =
+            crate::schedules::open_for_test(&dir.path().join("schedules.json"), &json!({}));
+        let mut local = ctx(Some(2), None);
+        local.user_data = Some(dir.path().to_owned());
+        let args = vec![json!({"action":"setPaused","paused":true})];
+        assert_eq!(
+            ipc_schedules_command(local.clone(), args)
+                .await
+                .unwrap()
+                .unwrap()["paused"],
+            true
+        );
+        let state = ipc_schedules_command(local.clone(), vec![json!({"action":"get"})])
             .await
-            .err()
+            .unwrap()
             .unwrap();
-        assert_eq!(fault.code, "routines_unavailable");
+        assert_eq!(state["paused"], true);
+        let bad = ipc_schedules_log(local.clone(), vec![json!("missing-run")])
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, "schedule_error");
+        let paired = json!("missing-b3-36-peer");
+        for fault in [
+            ipc_schedules_command(local.clone(), vec![json!({"action":"get"}), paired.clone()])
+                .await
+                .unwrap_err(),
+            ipc_schedules_log(local, vec![json!("run"), paired])
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(fault.code, "remote_unknown_device");
+            assert!(fault.message.contains("[remote_unknown_device]"));
+        }
+        crate::schedules::close_for_test(&service);
+    }
 
+    #[tokio::test]
+    async fn non_native_callers_cannot_claim_window_only_bot_actions() {
+        let mut delegated = ctx(Some(2), None);
+        delegated.caller.native_window = Some(false);
+        for caller in [ctx(Some(-1), Some("web")), delegated] {
+            for request in [
+                json!({"action":"create","folder":"/user-supplied"}),
+                json!({"action":"pickPackage"}),
+                json!({"action":"allowLegacyPeers"}),
+                json!({"action":"artifactShare"}),
+                json!({"action":"importPackage","file":"/user-supplied","selectionId":"id"}),
+            ] {
+                assert_eq!(
+                    ipc_bots_command(caller.clone(), vec![request])
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "invalid_params"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_and_item_calls_find_only_this_profiles_open_service() {
+        use crate::agentctl::service::{self, AgentControl, Files};
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            bots_root: Some(dir.path().join("bots")),
+            items: Some(dir.path().join("items.json")),
+            ..Default::default()
+        };
+        let (events, _tx, _frames) = Events::capture();
+        let id = 92_004;
+        let port = Port::open(&events, id, Default::default()).unwrap();
+        let control = AgentControl::new(
+            port,
+            Default::default(),
+            &files,
+            Default::default(),
+            crate::agentctl::journal::system_clock(),
+        )
+        .unwrap();
+        let bot = control.create_bot("Board", None, None).unwrap();
+        service::test_register(id, control);
+        let mut local = ctx(Some(2), None);
+        local.user_data = Some(dir.path().to_owned());
+        let state = ipc_bots_command(
+            local.clone(),
+            vec![json!({"action":"createFolder", "name":"New"})],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(state["folder"].is_string());
+        let result = ipc_bots_items_change(
+            local.clone(),
+            vec![
+                Value::Null,
+                json!({"action":"itemsOpened","id":"missing","extra":true}),
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(result.code, "tool_error");
+        let page = ipc_bots_items_v2(
+            local.clone(),
+            vec![
+                Value::Null,
+                json!({"protocol":2,"action":"itemsPage","id":bot.id}),
+            ],
+        )
+        .await;
+        // Reads and writes use the same live board.
+        assert_eq!(page.unwrap().unwrap()["protocol"], 2);
+        assert_eq!(
+            ipc_bots_items_change(
+                local.clone(),
+                vec![Value::Null, json!({"action":"itemsOpened","id":bot.id})]
+            )
+            .await
+            .unwrap(),
+            Some(json!({}))
+        );
+        assert!(
+            ipc_bots_items_v2(
+                local,
+                vec![
+                    Value::Null,
+                    json!({"protocol":2,"action":"itemsPage","id":"b","device":"elsewhere"})
+                ]
+            )
+            .await
+            .is_err()
+        );
+        service::test_unregister(id);
+    }
+
+    #[tokio::test]
+    async fn forwards_window_feed_and_project_service_calls() {
+        let _guard = crate::TEST_LOCK.lock().await;
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 92_003, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
-
-        let sched = tokio::spawn(ipc_schedules_command(
-            ctx(Some(2), None),
-            vec![json!({"action": "list"}), json!("host-a")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "schedulesCommand");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"action": "list"}, "host-a"])
-        );
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"schedules":[]}"#),
-        );
-        assert_eq!(
-            sched.await.unwrap().unwrap(),
-            Some(json!({"schedules": []}))
-        );
-
-        // A paired host's run log still goes through main, also when the shell gave the core `<userData>`.
-        let mut local = ctx(Some(2), None);
-        local.user_data = Some(std::env::temp_dir().join("momo-routines-ipc-no-schedules"));
-        let paired_log = tokio::spawn(ipc_schedules_log(
-            local.clone(),
-            vec![json!("run-1"), json!("host-a")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "schedulesLog");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#""tail""#),
-        );
-        assert_eq!(paired_log.await.unwrap().unwrap(), Some(json!("tail")));
-        // This computer's is the core's: with no schedules open over that folder, none is asked of main.
-        for args in [vec![json!("run-1")], vec![json!("run-1"), Value::Null]] {
-            let fault = ipc_schedules_log(local.clone(), args).await.unwrap_err();
-            assert_eq!(fault.code, "schedules_closed");
+        let caller = ctx(Some(-1), Some("web-9"));
+        let feed = vec![Value::Null, json!({"protocol":2,"action":"itemsFeed"})];
+        for (method, args, call) in [
+            (
+                "readItemsFeed",
+                feed.clone(),
+                ipc_bots_items_v2(caller.clone(), feed),
+            ),
+            (
+                "sidebarProjectsCommand",
+                vec![json!({"action":"get"})],
+                ipc_sidebar_projects_command(caller, vec![json!({"action":"get"})]),
+            ),
+        ] {
+            let waiting = tokio::spawn(call);
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            let data = &parsed["data"];
+            assert_eq!(data["method"], method);
+            assert_eq!(data["args"]["caller"]["connId"], "web-9");
+            assert_eq!(data["args"]["args"], json!(args));
+            apply_answer(&port, data["ask"].as_u64().unwrap(), Ok("1"));
+            assert_eq!(waiting.await.unwrap().unwrap(), Some(json!(1)));
         }
-        let fault = ipc_schedules_log(local, vec![json!(7)]).await.unwrap_err();
-        assert_eq!(fault.code, "invalid_params");
+        PORT.replace(None);
+    }
 
-        let bots = tokio::spawn(ipc_bots_command(
-            ctx(Some(-1), Some("web-9")),
-            vec![json!({"action": "get"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "botsCommand");
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "web-9");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"bots":[]}"#),
+    #[tokio::test]
+    async fn connector_picker_uses_the_native_callers_window_and_the_credential_format() {
+        fn json_pick(wc: i64, json: bool) -> accounts::bot_connectors::Picked {
+            assert_eq!(wc, 37);
+            assert!(json);
+            Box::pin(async { Ok(None) })
+        }
+        fn text_pick(wc: i64, json: bool) -> accounts::bot_connectors::Picked {
+            assert_eq!(wc, 37);
+            assert!(!json);
+            Box::pin(async { Ok(None) })
+        }
+        fn no_pick(_: i64, _: bool) -> accounts::bot_connectors::Picked {
+            panic!("unexpected picker")
+        }
+        fn no_open(_: String) -> accounts::bot_connectors::Opened {
+            panic!("unexpected sign-in")
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut caller = ctx(Some(37), None);
+        caller.user_data = Some(dir.path().to_owned());
+        let import =
+            |ctx, request, pick| ipc_bot_connectors_command_with(ctx, vec![request], pick, no_open);
+        for request in [
+            json!({"action":"importSlack","mode":"socket"}),
+            json!({"action":"signInGoogle"}),
+        ] {
+            assert!(
+                import(caller.clone(), request, json_pick)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let request = json!({"action":"importLinear"});
+        assert!(
+            import(caller.clone(), request.clone(), text_pick)
+                .await
+                .unwrap()
+                .is_some()
         );
-        assert_eq!(bots.await.unwrap().unwrap(), Some(json!({"bots": []})));
+        caller.caller.native_window = Some(false);
+        assert!(import(caller, request, no_pick).await.is_err());
+    }
 
-        // Mail accounts and trackers are the core's own (#408): never asked of main, refused until `<userData>` is known.
-        let mail = ipc_mail_accounts_command(ctx(Some(2), None), vec![json!({"action": "list"})])
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(mail.code, "routines_unavailable");
-        let trackers = ipc_trackers_command(ctx(Some(2), None), vec![json!({"action": "state"})])
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(trackers.code, "routines_unavailable");
+    #[tokio::test]
+    async fn accounts_use_the_profile() {
         let dir = tempfile::tempdir().unwrap();
         let mut local = ctx(Some(2), None);
+        assert_eq!(
+            ipc_mail_accounts_command(local.clone(), vec![json!({"action":"list"})])
+                .await
+                .unwrap_err()
+                .code,
+            "routines_unavailable"
+        );
         local.user_data = Some(dir.path().to_owned());
         assert_eq!(
-            ipc_mail_accounts_command(local.clone(), vec![json!({"action": "list"})])
+            ipc_mail_accounts_command(local.clone(), vec![json!({"action":"list"})])
                 .await
                 .unwrap(),
-            Some(json!({"accounts": []}))
+            Some(json!({"accounts":[]}))
         );
         assert_eq!(
-            ipc_trackers_command(local.clone(), vec![json!({"action": "state"})])
+            ipc_trackers_command(local, vec![json!({"action":"state"})])
                 .await
                 .unwrap(),
-            Some(json!({"accounts": [], "selected": {"linear": null, "jira": null}}))
+            Some(json!({"accounts":[],"selected":{"linear":null,"jira":null}}))
         );
-
-        let projects = tokio::spawn(ipc_sidebar_projects_command(
-            ctx(Some(2), None),
-            vec![json!({"action": "get"}), Value::Null],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "sidebarProjectsCommand");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"projects":[]}"#),
-        );
-        assert_eq!(
-            projects.await.unwrap().unwrap(),
-            Some(json!({"projects": []}))
-        );
-
-        let items_query = tokio::spawn(ipc_bots_items_v2(
-            ctx(Some(2), None),
-            vec![Value::Null, json!({"protocol": 2, "action": "itemsFeed"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "botsItemsV2");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"items":[]}"#),
-        );
-        assert_eq!(
-            items_query.await.unwrap().unwrap(),
-            Some(json!({"items": []}))
-        );
-
-        let items_change = tokio::spawn(ipc_bots_items_change(
-            ctx(Some(2), None),
-            vec![Value::Null, json!({"action": "ack"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "botsItemsChange");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true}"#),
-        );
-        assert_eq!(
-            items_change.await.unwrap().unwrap(),
-            Some(json!({"ok": true}))
-        );
-
-        PORT.replace(None);
     }
 }

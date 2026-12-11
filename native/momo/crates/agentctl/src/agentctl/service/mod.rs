@@ -1815,6 +1815,14 @@ impl AgentControl {
     }
 }
 
+/// The live service that owns this profile's item journal, including its bots and paired-host views.
+pub(crate) fn for_items_file(file: &std::path::Path) -> Option<AgentControl> {
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
+    controls
+        .into_iter()
+        .find(|control| control.items().stored_at(file))
+}
+
 pub fn instance(port: u64) -> Result<AgentControl, Fault> {
     INSTANCES.relock().get(&port).cloned().ok_or_else(|| {
         Fault::new(

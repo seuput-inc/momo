@@ -458,14 +458,9 @@ export class ScheduleService {
 		}
 	}
 
-	/** The owner's change of a thread chat's mirror: its switch, or Retry, Dismiss or Delete from Slack of one post. */
+	/** A Slack call can wait on its network response independently of the schedule command queue. */
 	async mirrorAction(request: SlackMirrorAction): Promise<SchedulesState> {
-		const app = this.#slackRoutines.get(request.id);
-		// The core reads the app's bot token from its vault and refuses a post without one.
-		return this.#call<SchedulesState>("schedules.mirrorAction", {
-			...request,
-			...(app === undefined ? {} : { slackApp: app }),
-		});
+		return this.#call<SchedulesState>("schedules.command", { request });
 	}
 
 	/**
@@ -494,11 +489,7 @@ export class ScheduleService {
 		hostWindow?: boolean,
 		reservationId?: string,
 	): Promise<SchedulesState> {
-		// A thread chat's mirror carries the Slack app's token, which only this side holds: never a paired device's.
-		if (request.action === "mirror") {
-			if (origin !== undefined) throw new Error("A bot's Slack thread chat is this computer's own");
-			return this.mirrorAction(request);
-		}
+		if (request.action === "mirror" && origin === undefined) return this.mirrorAction(request);
 		return this.#send<SchedulesState>("schedules.command", { request, origin, hostWindow, reservationId });
 	}
 
