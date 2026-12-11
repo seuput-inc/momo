@@ -18,6 +18,7 @@
 
 pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, port};
 use momo_base::relock::Relock;
+mod aimemory_os;
 mod rpc;
 mod runtime;
 mod shell;
@@ -160,7 +161,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "ai-memory:copy-web-password",
-        handler: crate::aimemory::ipc::ipc_copy_web_password,
+        handler: aimemory_os::ipc_copy_web_password,
     },
     Owned {
         channel: "ai-memory:delete-page",
@@ -188,7 +189,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "ai-memory:open-web",
-        handler: crate::aimemory::ipc::ipc_open_web,
+        handler: aimemory_os::ipc_open_web,
     },
     Owned {
         channel: "ai-memory:overview",
@@ -228,7 +229,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "ai-memory:reveal-data",
-        handler: crate::aimemory::ipc::ipc_reveal_data,
+        handler: aimemory_os::ipc_reveal_data,
     },
     Owned {
         channel: "ai-memory:search",

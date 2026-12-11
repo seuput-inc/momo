@@ -1,7 +1,9 @@
 //! What the core asks of the OS's shell on the shell's port (`core_ipc.rs`, PROTOCOL.md › "core → shell port"): open a
 //! path with its registered handler (`shell.openPath`), show an item in the file manager (`shell.revealPath`) and hand
-//! a URL to the system (`shell.openExternal`). Every ask runs on the UI thread, through the same OS calls main's
-//! `shell.*` requests use (`native_services/shellops.rs`), so a core needs no Node to reach them.
+//! a URL to the system (`shell.openExternal`), and put a password in the clipboard's password slot, cleared after its
+//! timeout (`clipboard.writePassword`). Every ask runs on the UI thread, through the same OS calls main's `shell.*` and
+//! `clipboard.*` requests use (`native_services/shellops.rs`, `native_services/clipboard.rs`), so a core needs no Node
+//! to reach them.
 
 use serde_json::{Value, json};
 
@@ -12,6 +14,7 @@ struct Ops {
     open_path: fn(&str) -> Result<(), String>,
     reveal: fn(&str) -> Result<(), String>,
     open_external: fn(&str) -> Result<(), String>,
+    write_password: fn(&str) -> Result<(), String>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -24,6 +27,7 @@ const SYSTEM: Ops = {
         open_path: native::open_path,
         reveal: native::show_item_in_folder,
         open_external: crate::external_open::open,
+        write_password: crate::native_services::clipboard::write_password,
     }
 };
 
@@ -36,6 +40,7 @@ const SYSTEM: Ops = {
         open_path: none,
         reveal: none,
         open_external: crate::external_open::open,
+        write_password: none,
     }
 };
 
@@ -43,7 +48,7 @@ const SYSTEM: Ops = {
 pub(crate) fn asks(method: &str) -> bool {
     matches!(
         method,
-        "shell.openPath" | "shell.revealPath" | "shell.openExternal"
+        "shell.openPath" | "shell.revealPath" | "shell.openExternal" | "clipboard.writePassword"
     )
 }
 
@@ -60,7 +65,8 @@ fn text<'a>(params: &'a Value, key: &str, method: &str) -> Result<&'a str, WireE
 
 /// `shell.openPath` answers `{error}` as Electron's `shell.openPath` resolves: empty when the handler took the path,
 /// the system's reason otherwise, never a failed request. `shell.revealPath` (main's `shell.showItemInFolder`) and
-/// `shell.openExternal` answer `{}` or fail `failed` with the system's reason.
+/// `shell.openExternal` answer `{}` or fail `failed` with the system's reason; so does `clipboard.writePassword`, which
+/// refuses empty text as main's request does.
 fn run_with(ops: &Ops, method: &str, params: &Value) -> Result<Value, WireError> {
     match method {
         "shell.openPath" => {
@@ -80,6 +86,18 @@ fn run_with(ops: &Ops, method: &str, params: &Value) -> Result<Value, WireError>
                 crate::log::log("shell.open_external_failed", json!({ "error": why }));
                 WireError::new("failed", why)
             })
+        }
+        "clipboard.writePassword" => {
+            let text = text(params, "text", method)?;
+            if text.is_empty() {
+                return Err(WireError::new(
+                    "invalid",
+                    format!("{method} needs non-empty text"),
+                ));
+            }
+            (ops.write_password)(text)
+                .map(|()| json!({}))
+                .map_err(|why| WireError::new("failed", why))
         }
         _ => Err(WireError::new("unknown_method", method)),
     }
@@ -107,6 +125,7 @@ mod tests {
         open_path: |path| record("open", path),
         reveal: |path| record("reveal", path),
         open_external: |url| record("external", url),
+        write_password: |text| record("password", text),
     };
 
     #[test]
@@ -136,6 +155,10 @@ mod tests {
             json!({})
         );
         assert_eq!(
+            run_with(&RECORD, "clipboard.writePassword", &json!({"text": "tok"})).unwrap(),
+            json!({})
+        );
+        assert_eq!(
             *SEEN.lock().unwrap(),
             [
                 ("open", "/w/a.txt".to_owned()),
@@ -143,6 +166,7 @@ mod tests {
                 ("reveal", "/w".to_owned()),
                 ("reveal", "/missing".to_owned()),
                 ("external", "https://x.test".to_owned()),
+                ("password", "tok".to_owned()),
             ]
         );
     }
@@ -155,6 +179,8 @@ mod tests {
             ("shell.openPath", json!({})),
             ("shell.revealPath", json!({"path": 3})),
             ("shell.openExternal", json!({"path": "/w"})),
+            ("clipboard.writePassword", json!({})),
+            ("clipboard.writePassword", json!({"text": ""})),
         ] {
             assert_eq!(
                 run_with(&RECORD, method, &params).unwrap_err().code,
@@ -169,6 +195,7 @@ mod tests {
         );
         assert!(SEEN.lock().unwrap().is_empty());
         assert!(asks("shell.openPath") && asks("shell.revealPath") && asks("shell.openExternal"));
+        assert!(asks("clipboard.writePassword"));
         assert!(!asks("shell.trashItem") && !asks("win.create"));
     }
 }

@@ -1180,7 +1180,7 @@ describe("ipcMain with main's IpcRegistry", () => {
 		expect(() => registry.handle("sum", () => 0)).toThrow("second handler");
 	});
 
-	it("delegates shell-routed channels through IpcRegistry.routeShell and hands over policy", async () => {
+	it("delegates shell-routed channels through IpcRegistry.routeShell and hands over main's channels", async () => {
 		const { BrowserWindow, ipcMain } = electron;
 		const win = new BrowserWindow({});
 		const registry = new IpcRegistry(ipcMain as never);
@@ -1202,7 +1202,7 @@ describe("ipcMain with main's IpcRegistry", () => {
 		const caller = { win, browserWindow: win as never, sender: win.webContents };
 		await expect(registry.invoke("core:echo", caller, [1])).resolves.toEqual({ echoed: true });
 		expect(calls).toEqual([
-			{ method: "ipc.routes", params: { invoke: ["main:hi"], send: [], policy } },
+			{ method: "ipc.routes", params: { invoke: ["main:hi"], send: [] } },
 			{
 				method: "ipc.call",
 				params: {
