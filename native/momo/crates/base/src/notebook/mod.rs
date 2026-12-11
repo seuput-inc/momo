@@ -430,7 +430,7 @@ fn uuid_like() -> String {
             .unwrap_or_default();
         bytes.copy_from_slice(&nanos.to_le_bytes()[..12]);
     }
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::hex(&bytes)
 }
 
 #[derive(Deserialize)]
