@@ -173,6 +173,14 @@ export async function ompRunEnv(bin: string, env?: Record<string, string>): Prom
 }
 
 /**
+ * Main's own variables a tab's omp gets over the spawn environment its lane lays out (`tab_env`,
+ * `crates/agentctl/src/sidecar/launch.rs`): what main set since the core started.
+ */
+export function ompTabOwnEnv(): Record<string, string> {
+	return core().envSinceStart();
+}
+
+/**
  * The whole spawn environment of a process main still starts itself (the stock helper's workers, the land check's
  * shell, memory's commands; an omp tab's is its lane's, `tab_env`), laid out by the core (`tools.spawnEnvOver`, `crates/core/src/tools/env.rs`): `own`
  * (what main set since the core started, by default) over the core's spawn environment, which is main's variables at
