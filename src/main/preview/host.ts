@@ -443,6 +443,9 @@ export type PreviewHostRequest =
 	| { action: "newTab"; url?: string; profile?: PreviewProfileRef };
 
 /** Handlers for the 9 preview host/stream/profile channels, bound to `momo-core` via `preview.hostIpcPort`. */
+/** A `preview:profiles` request main answers: every one but `list`, which the core answers from the shell's list. */
+export type PreviewProfileChange = Exclude<PreviewProfilesRequest, { action: "list" }>;
+
 export interface PreviewHostHandlers {
 	command(caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState>;
 	savePdf(caller: IpcCaller): Promise<string | null>;
@@ -455,9 +458,10 @@ export interface PreviewHostHandlers {
 	/**
 	 * `preview:profiles`: opt-in persistent profiles and their extensions. The core (`browsing.rs` `ipc_profiles`) has
 	 * already refused every caller but this computer's own app window and checked the request (a `pickExtension`'s
-	 * profile against the shell's list).
+	 * profile against the shell's list). Its `list` never reaches main: the core reads the shell's list itself
+	 * (`browsing.rs` `profiles_list`); main makes the changes that need its pages, a folder dialog or the shell.
 	 */
-	profiles(caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown>;
+	profiles(caller: IpcCaller, request: PreviewProfileChange): Promise<unknown>;
 }
 
 export function registerPreviewHost(
@@ -1300,12 +1304,10 @@ export function registerPreviewHost(
 		return profileHost;
 	};
 	const listProfiles = async (): Promise<PreviewProfile[]> => (await shellProfiles().list()).profiles;
-	/** `preview:profiles`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
-	const profiles = async (caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown> => {
+	/** `preview:profiles` but its `list`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
+	const profiles = async (caller: IpcCaller, request: PreviewProfileChange): Promise<unknown> => {
 		const shell = shellProfiles();
 		switch (request.action) {
-			case "list":
-				return listProfiles() satisfies Promise<PreviewProfilesResults["list"]>;
 			case "create":
 				await shell.create(request.name);
 				return listProfiles();
