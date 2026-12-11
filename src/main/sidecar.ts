@@ -46,6 +46,7 @@ import { localHandlerFor, localResponse, runLocalCommand } from "./local";
 import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
 import { workspaceGit } from "./local/git";
 import { keepMcpSignInsFresh } from "./local/mcp-token-keeper";
+import type { TranscriptRead, TranscriptRelay, TranscriptReply } from "./local/sessions";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
@@ -736,7 +737,7 @@ function bridgeError(error: unknown): unknown {
 }
 
 /** The tab's omp's gui-bridge, as main's code knows it: each request goes through the tab's lane in the core. */
-class BridgeRelay implements BridgeClient {
+class BridgeRelay implements BridgeClient, TranscriptRelay {
 	connected = false;
 	#closed = false;
 	readonly #tab: string;
@@ -772,6 +773,10 @@ class BridgeRelay implements BridgeClient {
 		return this.#request("sidecar.bridge", { method, params }, options);
 	}
 
+	readTranscript(read: TranscriptRead): Promise<TranscriptReply> {
+		return this.#request("sidecar.transcript", read);
+	}
+
 	guiCommand(command: RpcCommand): Promise<unknown> {
 		const result = this.#request("sidecar.guiBridge", {
 			command: command.type,
@@ -801,8 +806,9 @@ class BridgeRelay implements BridgeClient {
 	}
 
 	async #request<T>(
-		route: "sidecar.bridge" | "sidecar.guiBridge" | "sidecar.queue" | "sidecar.turnEdits",
+		route: "sidecar.bridge" | "sidecar.guiBridge" | "sidecar.queue" | "sidecar.turnEdits" | "sidecar.transcript",
 		target?:
+			| TranscriptRead
 			| { method: string; params: unknown }
 			| { command: string }
 			| { command: RpcCommand; bridgeConnected: boolean },
