@@ -2,7 +2,7 @@
  * The work rail (#48, the 5.2 work surface step 2, sheets B1/B2/C1): "one fact, one place". While the side panel shows
  * (a wide window) the session's work lives there and nothing about it is drawn around the composer: no strip, no
  * island row, 0 px. While the panel is closed or hidden (a narrow window, a split pane, a phone), the same facts fold
- * into the composer's own first line, inside its border: 32 px (30 px on a phone) over one hairline.
+ * into the composer's own first line, inside its border: 32 px (30 px as the compact line) over one hairline.
  *
  * The rail shows only while there is work to act on or watch (#73), else nothing, 0 px: a bot's chat with an item
  * waiting on the owner, a worker at work, a branch to merge or an item in progress (`BotRailModel.empty`; planned
@@ -16,16 +16,17 @@
  *   box, as the panel's Merge does) act from the rail in one click; every other part opens the panel on the bot's Home.
  * - A project session (B2): `branch ↑N | ◌ N/M current todo | +A −D | ✓ N/M | ● :port | Agents N`, each part opening
  *   the panel's view that holds it (Work, Changes, Checks, Preview) or the sidebar's agents.
- * - A phone (C1), and any rail narrower than `COMPACT_RAIL_PX` (#415: a desktop window made narrow, a narrow split
- *   pane, whose split parts read as a cramped row of marks and whose board hung over the transcript): one summary line
- *   over a full 1 px hairline, its facts parted by middle dots and never left blank (a
+ * - Any rail narrower than `COMPACT_RAIL_PX` (C1; #415: one switch, the rail's own width, so a phone and a desktop
+ *   window made narrow draw the same line and sheet): one summary line over a full 1 px hairline, its facts parted by middle dots and never left blank (a
  *   bot's `● Needs you N · item · Workers N`, else `◌ Workers N · the item or title of the newest one at work ·
  *   Items M`; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), ending in a
  *   chevron. The whole line is one way in (#121, the owner's phone: the chevron used to open the board as a second
  *   card over the line while the line opened a sheet): a tap or a swipe up opens the one bottom sheet
  *   (`WorkRailSheet`): the usage meters, the panel's own view and the board's zones that view does not list, at touch
- *   size. While it names the workers, the transcript draws no line per child at work (#72: `railSaysWorkers`, as
- *   beside the open panel).
+ *   size.
+ *
+ * While the rail counts workers or child sessions, whatever its width, the transcript draws no line per child at work
+ * (#72, #415: `railSaysWorkers`, as beside the open panel): the rail and the sheet or panel it opens list them.
  *
  * Parts are type alone, parted by vertical hairlines: no pill, no fill, only the `--sc-*` state dots and marks. A rail
  * that is not compact ends in the work board's disclosure (`WorkBoardHost`), which opens the board above the
@@ -58,12 +59,12 @@ import {
 	useState,
 } from "react";
 import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
+import { PHONE_WIDTH_PX } from "../../../hooks/shell-queries";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
 import { revealBotPanel } from "../../../hooks/use-chat-inspector";
 import { useWorkerItemTitles } from "../../../hooks/use-item-links";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { railSaysWorkers, usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
-import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../../lib/bots-source";
 import { idleChunk } from "../../../lib/chunk-load";
 import { handToTab } from "../../../lib/composer-handoff";
@@ -90,9 +91,9 @@ import { useRecentChecks } from "../work-board/use-turn-check";
 import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
 
 // The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel) and the board: loaded on the first tap, never
-// on the phone's first screen.
+// on a phone's first screen.
 const WorkRailSheet = lazy(() => import("./WorkRailSheet"));
-// The desktop rail's board disclosure (a phone's rail mounts none): off the phone's first screen, loaded at the first
+// The wide rail's board disclosure (the compact line mounts none): off the phone's first screen, loaded at the first
 // idle moment so a desktop pane draws it without waiting (scripts/check-main-bundle.ts).
 const WorkBoardHost = idleChunk(
 	() => import("../work-board/WorkBoard").then(module => module.WorkBoardHost),
@@ -160,14 +161,14 @@ function Part({
 	);
 }
 
-/** The middle dot between two facts of the phone's line. */
+/** The middle dot between two facts of the summary line. */
 const dot = (
 	<span aria-hidden className="omp-work-rail-faint">
 		·
 	</span>
 );
 
-/** An upward drag at least this long on a phone's line pulls the sheet up, as a tap does. */
+/** An upward drag at least this long on the summary line pulls the sheet up, as a tap does. */
 const SWIPE_UP_PX = 24;
 
 /**
@@ -201,7 +202,7 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 	}, [reveal]);
 	return (
 		<>
-			{/* controls-ok: the phone's whole summary line is one tap target that opens the work sheet */}
+			{/* controls-ok: the whole summary line is one tap target that opens the work sheet */}
 			<button
 				aria-expanded={sheet}
 				aria-haspopup="dialog"
@@ -245,10 +246,11 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 }
 
 /**
- * Under this width the rail is the one summary line and its sheet, as on a phone (#415): a desktop window made
- * narrow, or a narrow split pane, read the split parts as a cramped row of marks whose board hung over the transcript.
+ * Under this width the rail is the one summary line and its sheet, on every platform (#415): a desktop window made
+ * narrow read the split parts as a cramped row of marks whose board hung over the transcript. The phone breakpoint's
+ * width, measured on the rail itself so a narrow split pane counts too.
  */
-export const COMPACT_RAIL_PX = 600;
+export const COMPACT_RAIL_PX = PHONE_WIDTH_PX;
 
 /** Whether the rail is narrower than `COMPACT_RAIL_PX`, read before the first paint and again on every resize. */
 function useNarrowRail(root: RefObject<HTMLElement | null>): boolean {
@@ -271,14 +273,14 @@ function useNarrowRail(root: RefObject<HTMLElement | null>): boolean {
 }
 
 /**
- * The rail's frame: the line and its pane mark. A phone, or a rail narrower than `COMPACT_RAIL_PX`, draws the one
- * summary line (`line`) whose tap opens the one sheet that holds the board too; a wider one draws the parts (`parts`)
- * and at their end the board's disclosure.
+ * The rail's frame: the line and its pane mark. Its own width is the one switch, whatever the platform, pointer or
+ * page (#415, the owner's rule: one responsive component, no second branch): narrower than `COMPACT_RAIL_PX` it draws
+ * the one summary line (`line`) whose tap opens the one sheet that holds the board too; wider, the parts (`parts`) and
+ * at their end the board's disclosure. Either way, while it names workers the transcript's lines per child step aside.
  */
 function RailFrame({
 	line,
 	parts,
-	phone,
 	bot,
 	workersOf,
 }: {
@@ -286,28 +288,25 @@ function RailFrame({
 	line: ReactNode;
 	/** The desktop parts, each its own button. */
 	parts: ReactNode;
-	phone: boolean;
 	bot: Bot | undefined;
-	/** The tab whose workers the summary line names, while it names any: the transcript's lines step aside. */
+	/** The tab whose workers the rail counts, while it counts any: the transcript's lines per child step aside. */
 	workersOf?: string | null;
 }) {
 	const t = useT();
 	const root = useRef<HTMLDivElement>(null);
-	const narrow = useNarrowRail(root);
-	const compact = phone || narrow;
+	const compact = useNarrowRail(root);
 	useLayoutEffect(() => {
 		const pane = root.current?.closest(".omp-session-pane");
 		if (!pane) return;
 		pane.setAttribute("data-work-rail", "");
 		return () => pane.removeAttribute("data-work-rail");
 	}, []);
-	useLayoutEffect(() => (compact && workersOf ? railSaysWorkers(workersOf) : undefined), [compact, workersOf]);
+	useLayoutEffect(() => (workersOf ? railSaysWorkers(workersOf) : undefined), [workersOf]);
 	return (
 		<div
 			aria-label={t("workRail.label")}
 			className="omp-work-rail"
 			data-compact={compact || undefined}
-			data-phone={phone || undefined}
 			data-work-rail-line=""
 			ref={root}
 			role="group"
@@ -326,7 +325,7 @@ function RailFrame({
 	);
 }
 
-function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: string | null }) {
+function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 	const t = useT();
 	// The state itself, not the filtered list: a fresh array per read would re-render without end.
 	const botsState = useBotsStore(state => state.state);
@@ -466,7 +465,6 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 					<span aria-hidden className="omp-work-rail-fill" />
 				</>
 			}
-			phone={phone}
 			workersOf={model.workers > 0 ? tabId : null}
 		/>
 	);
@@ -478,7 +476,7 @@ function ChecksMark({ failed, running }: { failed: boolean; running: boolean }) 
 	return <Check aria-hidden className="omp-work-rail-icon text-(--sc-success)" />;
 }
 
-function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null }) {
+function SessionRail({ tabId }: { tabId: string | null }) {
 	const t = useT();
 	const rpc = useTabRpc();
 	const repository: Repository = useRepository(rpc);
@@ -493,7 +491,7 @@ function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null })
 		for (const agent of state.subagents.values()) if (LIVE_AGENT[agent.status]) count++;
 		return count;
 	});
-	// The sessions this one opened that run or wait: the transcript's lines per child, which a phone's rail replaces.
+	// The sessions this one opened that run or wait: the transcript's lines per child, which the rail replaces.
 	const children = opened.counts.running + opened.counts.waiting;
 	const agents = subagents + children;
 	const { changes, compare } = repository;
@@ -516,12 +514,11 @@ function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null })
 		checks,
 		port: !!port,
 		agents,
-		phone,
 	});
 	if (!active) return null;
-	// The summary line names the todos, the changes and the agents. Off a phone a running or failed check or a port alone
-	// raises the rail (`sessionRailActive`): with none of those three to say, the line says them, never nothing.
-	const nothingElse = !phone && !todo && diff.files === 0 && agents === 0;
+	// The summary line names the todos, the changes and the agents; a running or failed check or a port alone also
+	// raises the rail (`sessionRailActive`), and with none of those three to say the line says them, never nothing.
+	const nothingElse = !todo && diff.files === 0 && agents === 0;
 	const line = (
 		<>
 			{branch && (
@@ -645,27 +642,25 @@ function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null })
 					{!todo && <span aria-hidden className="omp-work-rail-fill" />}
 				</>
 			}
-			phone={phone}
 			workersOf={children > 0 ? tabId : null}
 		/>
 	);
 }
 
-function PaneRail({ phone }: { phone: boolean }) {
+function PaneRail() {
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const bot = usePaneBot(tabId);
-	return bot ? <BotRail bot={bot} phone={phone} tabId={tabId} /> : <SessionRail phone={phone} tabId={tabId} />;
+	return bot ? <BotRail bot={bot} tabId={tabId} /> : <SessionRail tabId={tabId} />;
 }
 
 /** The composer's first line while the side panel is closed; nothing (0 px) while it shows. */
 export function WorkRail() {
-	const phone = useShellMode() === "phone";
 	if (usePanelHoldsWork()) return null;
 	return (
 		<PanelErrorBoundary>
-			<PaneRail phone={phone} />
+			<PaneRail />
 		</PanelErrorBoundary>
 	);
 }
