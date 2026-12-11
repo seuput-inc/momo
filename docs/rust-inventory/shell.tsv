@@ -18,7 +18,7 @@ src/main/shell-host/electron/native-image.ts	mixed	Rust captures or encodes live
 src/main/shell-host/electron/net.ts	native-client	Mirrors `net.isOnline()` and forwards `net.resolveHost` for main; its request streams left with the shell's HTTP transport (H final twenty-second unit). Retire with these consumers.
 src/main/shell-host/electron/safe-storage.test.ts	exception	Protects compatibility with saved ciphertext; keep synthetic fixtures when moving the consumer.
 src/main/shell-host/electron/safe-storage.ts	native-client	The synchronous credential API resolves its key once and passes bytes to the shell's migrate/safe_storage/cipher.rs OSCrypt codec.
-src/main/shell-host/electron/session.ts	mixed	Protocol, partition, download and permission callbacks are Node-owned; Tauri owns the WebView. Move callback registrations with the corresponding handlers.
+src/main/shell-host/electron/session.ts	mixed	Partition, download and permission callbacks are Node-owned; Tauri owns the WebView. Main serves no custom scheme: Protocol.handleNative only opts a partition in to momo-media or omp-visual, which the shell answers from the core (sessions/protocol_media.rs, protocol_visual.rs), and the protocol.request/ack/cancel relay is gone. Move callback registrations with the corresponding handlers.
 src/main/shell-host/electron/web-contents.ts	mixed	Owns page state and event callbacks in Node; navigation, capture and input ultimately run in the shell. Move with page callers.
 src/main/shell-host/facts.ts	exception	Wire types. PATH_NAMES supplies a type union but the shipped Node graph does not import the module at runtime.
 src/main/shell-host/image.ts	native-client	Adapts capture scaling and frame encoding to NativeImage. Remove with Preview's Node capture consumer.
