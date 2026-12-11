@@ -1,4 +1,4 @@
-import { Copy, Pencil, RefreshCw, Trash2, Users } from "lucide-react";
+import { Check, Copy, Pencil, Power, RefreshCw, Trash2, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CustomProviderView } from "../../../../shared/ipc-types";
 import type { ProviderAccount, ProviderAccountsResult, UsageLimit } from "../../../../shared/rpc-types";
@@ -9,8 +9,9 @@ import { openExternal } from "../../../lib/open-external";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { gaugeColumns } from "../../../lib/usage-windows";
 import { useModelStore } from "../../../stores/model";
+import { useSessionStore } from "../../../stores/session";
 import { toast } from "../../../stores/toast";
-import { Button, ConfirmDialog, type ContextMenuItem, InlineNotice, MAX_USAGE_COLUMNS } from "../../common";
+import { Badge, Button, ConfirmDialog, type ContextMenuItem, InlineNotice, MAX_USAGE_COLUMNS } from "../../common";
 import { KeyQueryFailure } from "../../common/KeyQueryFailure";
 import { useSettingsNavigate } from "../settings-navigation";
 import { copyWithToast, RetryNotice, runTabRpc, useBusyAction, useConfirm } from "../shared";
@@ -110,6 +111,7 @@ export function ClaudeApiBilling() {
 
 export function ProviderAccountRows(p: {
 	group: ProviderGroup;
+	embedded?: boolean;
 	state: ProviderAccountsState;
 	layout: AccountRowLayout;
 	keyName: (id: string) => string;
@@ -123,12 +125,14 @@ export function ProviderAccountRows(p: {
 }) {
 	const t = useT();
 	const tabRpc = useTabRpc();
+	const providers = useModelStore(state => state.providers);
 	const discovery = useModelStore(store => store.discoveryStates);
 	const navigate = useSettingsNavigate();
+	const sessionBusy = useSessionStore(state => state.isStreaming || state.isCompacting);
 	const { provider, shortName, fullName, apiKeys = [] } = p.group;
 	const { result, error, loading, load } = p.state;
 	const removeConfirm = useConfirm<ProviderAccount>();
-	const { busy: removing, run: runRemove } = useBusyAction<number>();
+	const { busy: busyAccount, run: runAccount } = useBusyAction<number | string>();
 	const accounts = provider.authenticated ? (result?.accounts ?? []) : [];
 	const names = accountNames(accounts.map(account => account.label));
 	const now = useNowTick(accounts.length > 0);
@@ -136,7 +140,7 @@ export function ProviderAccountRows(p: {
 
 	const remove = (account: ProviderAccount) => {
 		removeConfirm.cancel();
-		void runRemove(account.credentialId, async () => {
+		void runAccount(account.credentialId, async () => {
 			const res = await runTabRpc(
 				() => tabRpc.logout(provider.id, account.credentialId),
 				t("providers.accounts.removeFailed"),
@@ -174,9 +178,10 @@ export function ProviderAccountRows(p: {
 	];
 	const header = {
 		group: p.group,
+		embedded: p.embedded,
 		count: accounts.length + apiKeys.length,
 		menu: provider.authenticated ? providerMenu : undefined,
-		onAdd: p.onAdd,
+		onAdd: provider.loginAvailable ? p.onAdd : undefined,
 		addDisabled: !p.sidecarReady || p.adding,
 	};
 
@@ -190,7 +195,7 @@ export function ProviderAccountRows(p: {
 			{...header}
 			after={
 				<ConfirmDialog
-					busy={removeConfirm.target !== null && removing === removeConfirm.target.credentialId}
+					busy={removeConfirm.target !== null && busyAccount === removeConfirm.target.credentialId}
 					confirmLabel={t("providers.accounts.removeConfirm")}
 					consequence={t(
 						accounts.length + apiKeys.length > 1
@@ -214,13 +219,41 @@ export function ProviderAccountRows(p: {
 					accountSuffix={names[index]?.suffix}
 					accountTitle={account.label}
 					actionName={`${fullName} ${[names[index]?.address, names[index]?.suffix].filter(Boolean).join(" ")}`}
-					badges={<AccountBadges account={account} />}
-					busy={removing === account.credentialId}
+					badges={
+						<>
+							<Badge data-account-connection>{account.type === "api_key" ? "API" : "OMP"}</Badge>
+							<AccountBadges account={account} />
+						</>
+					}
+					busy={busyAccount === account.credentialId}
 					credits={
 						!p.layout.credits ? undefined : account.credits ? <CreditsFigure credits={account.credits} /> : null
 					}
 					key={account.credentialId}
 					menu={[
+						...(account.type === "oauth"
+							? [
+									{
+										id: "pin",
+										label: t("accounts.action.useInSession"),
+										icon: Check,
+										disabled: account.inUse || sessionBusy || !p.sidecarReady || busyAccount !== null,
+										onSelect: () =>
+											void runAccount(account.credentialId, async () => {
+												const res = await runTabRpc(
+													() =>
+														tabRpc.command({
+															type: "pin_provider_account",
+															providerId: provider.id,
+															credentialId: account.credentialId,
+														}),
+													t("accounts.error.updateFailed"),
+												);
+												if (res.ok) await load();
+											}),
+									},
+								]
+							: []),
 						...(typeof account.identityKey === "string"
 							? [
 									{
@@ -244,7 +277,7 @@ export function ProviderAccountRows(p: {
 							icon: Trash2,
 							danger: true,
 							separatorBefore: typeof account.identityKey === "string",
-							disabled: !p.sidecarReady || removing !== null,
+							disabled: !p.sidecarReady || busyAccount !== null,
 							onSelect: () => removeConfirm.ask(account),
 						},
 					]}
@@ -272,10 +305,18 @@ export function ProviderAccountRows(p: {
 			))}
 			{apiKeys.map(config => {
 				const name = p.keyName(config.id);
+				const disabled = providers.some(provider => provider.id === config.id && provider.disabled);
 				const failure = discovery.find(s => s.provider === config.id && s.status === "unavailable");
 				return (
 					<ConnectedRow
 						account={name}
+						badges={
+							<>
+								<Badge data-account-connection>API</Badge>
+								{disabled && <Badge variant="warning">{t("providers.badge.disabled")}</Badge>}
+							</>
+						}
+						busy={busyAccount === config.id}
 						detail={
 							failure && (
 								<KeyQueryFailure
@@ -290,6 +331,25 @@ export function ProviderAccountRows(p: {
 						}
 						key={config.id}
 						menu={[
+							{
+								id: "toggle",
+								icon: Power,
+								label: t(disabled ? "accounts.action.enableKey" : "accounts.action.disableKey"),
+								disabled: !p.sidecarReady || busyAccount !== null,
+								onSelect: () =>
+									void runAccount(config.id, async () => {
+										const res = await runTabRpc(
+											() =>
+												tabRpc.command({
+													type: "set_claude_key_enabled",
+													providerId: config.id,
+													enabled: disabled,
+												}),
+											t("accounts.error.updateFailed"),
+										);
+										if (res.ok) await p.onChanged();
+									}),
+							},
 							{
 								id: "edit",
 								icon: Pencil,

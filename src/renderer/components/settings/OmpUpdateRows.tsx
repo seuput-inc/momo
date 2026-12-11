@@ -1,12 +1,12 @@
 /**
  * omp's update (the core's `tools/omp`) in Settings › Updates & about. Its line in CLI tools (`CliToolsSection.tsx`),
- * one per computer beside the provider CLIs: `LocalOmpToolRow` follows this computer's updater, `HostOmpToolRow` a
+ * beside the selected computer's provider CLIs: `LocalOmpToolRow` follows this computer's updater, `HostOmpToolRow` a
  * paired computer's (`hostOmpUpdate`), and both share `OmpToolRow`. This computer's machine-setup row keeps its own
  * "Update now" and status (`OmpUpdateNowButton`, `OmpUpdateStatus`). The "Keep tools up to date" switch is in
- * CLI tools, in this computer's group.
+ * CLI tools.
  */
 import { RefreshCcw, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { BackendId } from "../../../shared/agent-backends";
 import { backendMeta } from "../../../shared/agent-backends";
 import {
@@ -23,7 +23,7 @@ import { useT } from "../../lib/i18n";
 import { useOmpUpdateStore } from "../../stores/omp-update";
 import { toast, toastError } from "../../stores/toast";
 import { OmpMark } from "../agent-backends/OmpMark";
-import { Button, IconButton, InlineNotice } from "../common";
+import { Badge, Button, IconButton, InlineNotice } from "../common";
 import type { Translate } from "./shared";
 import { ToolLine } from "./ToolLine";
 
@@ -37,7 +37,7 @@ const DAY_MS = 24 * HOUR_MS;
 function statusText(t: Translate, state: OmpUpdateState): string | null {
 	if (state.phase === "checking") return t("ompUpdate.status.checking");
 	if (state.phase === "updating") return t("ompUpdate.status.updating");
-	if (state.installed === null || state.latest === null || state.latest === state.installed || state.held) return null;
+	if (!state.installed || !state.latest || !isNewer(state.latest, state.installed) || state.held) return null;
 	return t("ompUpdate.status.available", { version: state.installed, latest: state.latest });
 }
 
@@ -233,6 +233,30 @@ export interface HostOmpCheck {
 	checking: boolean;
 }
 
+/** Older updaters and CLI-only profiles may know a launcher exists without its version. Read presence only
+ * when the updater has no version and no tab check has answered. This passive probe starts no CLI processes. */
+function useOmpInstalled(device: string | undefined, unversioned: OmpUpdateState | undefined) {
+	const [installed, setInstalled] = useState<boolean>();
+	useEffect(() => {
+		if (!unversioned) {
+			setInstalled(undefined);
+			return;
+		}
+		let live = true;
+		const accounts = device ? window.omp.accountTarget?.(device).accounts : window.omp.accounts;
+		void accounts?.probeHost({ probeVersions: false }).then(
+			probe => {
+				if (live) setInstalled(probe.ompInstalled);
+			},
+			() => undefined,
+		);
+		return () => {
+			live = false;
+		};
+	}, [device, unversioned]);
+	return unversioned ? installed : undefined;
+}
+
 /**
  * omp's line in CLI tools: version, state, then the one action. `state` is what the computer's updater last saw;
  * `core`, `coreError` and `checking` are a paired computer's fresh check through its tab, which wins over it. An
@@ -242,13 +266,15 @@ export interface HostOmpCheck {
  */
 export function OmpToolRow({
 	rowId,
+	device,
 	state,
-	core,
+	core: tabCheck,
 	coreError,
 	checking = false,
 	onUpdate,
 }: {
 	rowId: string;
+	device?: string;
 	state: OmpUpdateState | undefined;
 	core?: RpcOmpUpdateResult;
 	coreError?: InlineFailure;
@@ -261,16 +287,20 @@ export function OmpToolRow({
 	// A host on Momo 0.3.0 keeps a hold after its omp reached that version: read it against the installed omp.
 	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
 	const shown = state && stale ? { ...state, held: null } : state;
-	const missing = core ? core.installed === false : shown?.installed === null;
+	// Older non-omp tabs can report their own lack of a runtime while this machine has an installed omp.
+	const probedInstalled = useOmpInstalled(
+		device,
+		state?.installed === null && (!tabCheck || tabCheck.installed === false) ? state : undefined,
+	);
+	const core = tabCheck?.installed === false && (shown?.installed || probedInstalled) ? undefined : tabCheck;
+	const missing = probedInstalled === false || (!state && core?.installed === false);
 	const current = missing ? null : core?.currentVersion || shown?.installed || null;
 	const latest = missing ? null : core?.latestVersion || shown?.held?.version || shown?.latest || null;
 	const updatable =
-		!missing &&
-		(core
-			? core.updateAvailable
-			: Boolean(shown?.held) || (current !== null && latest !== null && isNewer(latest, current)));
+		current !== null &&
+		(core ? core.updateAvailable : Boolean(shown?.held) || (latest !== null && isNewer(latest, current)));
 	const isCurrent = core
-		? !core.updateAvailable
+		? core.installed !== false && !core.updateAvailable
 		: current !== null && (shown?.latest == null ? stale : !isNewer(shown.latest, current));
 	const waiting = busy || checking;
 	const phase = coreError
@@ -294,7 +324,7 @@ export function OmpToolRow({
 			: t(`cliTools.phase.${phase}`, phase === "update_available" ? { latest: latest ?? "" } : undefined);
 	const offersUpdate = phase === "update_available";
 	const action =
-		coreError || missing ? null : offersUpdate ? (
+		coreError || missing || !current ? null : offersUpdate ? (
 			<Button
 				data-testid="cli-tools-update-omp"
 				icon={<RefreshCcw />}
@@ -316,11 +346,18 @@ export function OmpToolRow({
 				variant="secondary"
 			/>
 		);
-	const notes = shown !== undefined && !missing;
+	const notes = shown !== undefined && current !== null;
 	const testedKind = notes ? ompTestedKind(shown) : "none";
 	return (
 		<ToolLine
 			action={action}
+			badge={
+				(current || probedInstalled) && (
+					<Badge data-testid="cli-tools-source-omp" size="xs" variant="muted">
+						{t("cliTools.source.system")}
+					</Badge>
+				)
+			}
 			extra={testedKind === "tested" && shown && <OmpTestedNote className="min-w-0 truncate" inline state={shown} />}
 			mark={<OmpMark className="size-4" />}
 			name={name}
@@ -358,16 +395,24 @@ export function LocalOmpToolRow() {
 export function HostOmpToolRow({
 	deviceId,
 	check,
+	refreshToken = 0,
+	onEnabledChange,
 	onSettled,
 }: {
 	deviceId: string;
 	check?: HostOmpCheck;
+	/** The card's refresh re-reads this host, even when it has no ready omp tab. */
+	refreshToken?: number;
+	onEnabledChange?: (value: boolean) => void;
 	/** A pass on that computer ended: the caller reads its omp again. */
 	onSettled?: () => void;
 }) {
 	const t = useT();
 	const [state, setState] = useState<OmpUpdateState>();
 	const busy = state !== undefined && state.phase !== "idle";
+	const revision = useRef(0);
+	const enabled = useRef<boolean>(undefined);
+	const reportEnabled = useEffectEvent((next: boolean) => onEnabledChange?.(next));
 	const wasBusy = useRef(false);
 	const updatedToAtStart = useRef<string | null>(null);
 
@@ -375,19 +420,34 @@ export function HostOmpToolRow({
 		setState(undefined);
 		const api = window.omp?.hostOmpUpdate;
 		if (!api) return;
-		let live = true;
+		enabled.current = undefined;
 		const unsubscribe = api.onState(update => {
-			if (update.device === deviceId) setState(update.state);
+			if (update.device !== deviceId) return;
+			revision.current++;
+			if (enabled.current !== update.state.enabled) reportEnabled(update.state.enabled);
+			enabled.current = update.state.enabled;
+			setState(update.state);
 		});
-		api.get(deviceId).then(
-			next => live && setState(next),
-			() => undefined,
-		);
 		return () => {
-			live = false;
+			revision.current++;
 			unsubscribe();
 		};
 	}, [deviceId]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the card's refresh is an explicit re-read.
+	useEffect(() => {
+		const api = window.omp?.hostOmpUpdate;
+		if (!api) return;
+		const read = ++revision.current;
+		api.get(deviceId).then(
+			next => {
+				if (read !== revision.current) return;
+				enabled.current = next.enabled;
+				setState(next);
+			},
+			() => undefined,
+		);
+	}, [deviceId, refreshToken]);
 
 	useEffect(() => {
 		if (!state) return;
@@ -406,7 +466,9 @@ export function HostOmpToolRow({
 
 	const update = async () => {
 		try {
-			setState(await window.omp.hostOmpUpdate.now(deviceId));
+			const read = ++revision.current;
+			const next = await window.omp.hostOmpUpdate.now(deviceId);
+			if (read === revision.current) setState(next);
 		} catch (cause) {
 			toastError({ title: t("updates.core.updateFailed"), error: cause });
 		}
@@ -417,6 +479,7 @@ export function HostOmpToolRow({
 	return (
 		<OmpToolRow
 			checking={mine?.checking}
+			device={deviceId}
 			core={mine?.core}
 			coreError={mine?.error}
 			onUpdate={() => void update()}

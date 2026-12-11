@@ -1335,6 +1335,7 @@ export type CustomProviderApi =
 export type CustomModelEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface CustomProviderOptions {
+	loginProviders?: { id: string; name: string }[];
 	anthropicModels?: CustomProviderModelInput[];
 	apis: string[];
 	auth: string[];
@@ -1603,6 +1604,8 @@ export interface NotificationClickPayload {
 export interface IpcPrefsSetPayload {
 	key: string;
 	value: unknown;
+	/** Only the toolsAutoUpdate switch can target a paired computer. */
+	device?: string;
 }
 
 export interface IpcUpdateLaunchProfilePayload {
@@ -3666,6 +3669,7 @@ export interface OmpApi {
 	prefs: {
 		get(key?: string): Promise<unknown>;
 		set(key: string, value: unknown): Promise<void>;
+		set(key: "toolsAutoUpdate", value: boolean, device: string): Promise<void>;
 		/** `device` = the paired host whose profile it is; absent = this device. */
 		getLaunchProfile(cwd: string, device?: string): Promise<LaunchProfile>;
 		updateLaunchProfile(cwd: string, patch: Partial<LaunchProfile>, device?: string): Promise<LaunchProfile>;
@@ -3830,7 +3834,7 @@ export interface OmpApi {
 	};
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;
-		probeHost(): Promise<AccountsProbeHostResponse>;
+		probeHost(options?: { probeVersions?: boolean }): Promise<AccountsProbeHostResponse>;
 		addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
 		addCliCancel(request: AccountsAddCliCancelRequest): Promise<AccountsAddCliCancelResponse>;
 		cliLoginStatus(request: AccountsCliLoginStatusRequest): Promise<AccountsCliLoginStatusResponse>;

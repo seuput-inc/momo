@@ -101,7 +101,7 @@ enum Probe {
 }
 
 /// A neighboring Bun/npm layout can supply the engine floor but not this executable's version.
-async fn installed_version(cwd: &Path, bin: &str) -> Option<String> {
+pub(crate) async fn installed_version(cwd: &Path, bin: &str) -> Option<String> {
     let target = tokio::fs::canonicalize(cwd.join(bin)).await.ok()?;
     let dir = target.parent().unwrap_or(&target);
     let file = dir.parent().unwrap_or(dir).join("package.json");

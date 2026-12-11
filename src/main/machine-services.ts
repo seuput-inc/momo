@@ -128,6 +128,7 @@ export interface MachineServices {
 	bridgeHealth(): Promise<BridgeHealthReport>;
 	/** That machine's provider CLIs (the core's `agent/cli_manager`). */
 	cliTools(): Promise<CliToolsState>;
+	setToolsAutoUpdate(enabled: boolean): Promise<void>;
 	/** Install, check or update them there; answers at once, the work goes on in the background. */
 	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
 }
@@ -213,6 +214,7 @@ export interface LocalMachineDeps {
 	/** This computer's provider CLIs (the core's `cliTools.state` and `cliTools.install|check|update`). */
 	cliTools: {
 		state(): Promise<CliToolsState>;
+		setAutoUpdate(enabled: boolean): Promise<void>;
 		run(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState>;
 	};
 }
@@ -476,6 +478,10 @@ export class LocalMachine implements MachineServices {
 		return this.#deps.cliTools.state();
 	}
 
+	setToolsAutoUpdate(enabled: boolean): Promise<void> {
+		return this.#deps.cliTools.setAutoUpdate(enabled);
+	}
+
 	runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
 		return this.#deps.cliTools.run(action, cli);
 	}
@@ -646,6 +652,10 @@ export class RemoteMachine implements MachineServices {
 
 	async cliTools(): Promise<CliToolsState> {
 		return CliToolsStateSchema.parse(await this.#request<unknown>("host.cliTools.get", {}));
+	}
+
+	async setToolsAutoUpdate(enabled: boolean): Promise<void> {
+		await this.#request("host.cliTools.setAutoUpdate", { enabled });
 	}
 
 	async runCliTools(action: CliToolAction, cli?: CliToolKind): Promise<CliToolsState> {
