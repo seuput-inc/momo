@@ -8,7 +8,7 @@ use super::split::{
     SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
     split_tab_ids,
 };
-use super::state::{Closer, Ctx, Entry, P, Pool, R};
+use super::state::{Closer, Ctx, Entry, P, Pool, R, Window};
 use crate::web::router;
 
 /// The paired page an agent's release must not take a dirty tab from (`tabs.agentClose`'s `unlessDirty`): the router
@@ -62,19 +62,12 @@ enum AcquireSlot {
 impl Ctx {
     // ---- the window's "closed" listeners ----------------------------------------------------------------------
 
-    /// `#whenClosed`: one "closed" listener per window runs every tab's and viewer's closer (main registers it when
-    /// the first closer of a window is added).
-    pub(super) fn when_closed(&self, win: i64, closer: Closer) {
+    /// The first use registers the one close listener, including for a window waiting for its first tab.
+    fn with_window(&self, win: i64, update: impl FnOnce(&mut Window)) {
         let first = self.with(|pool| {
-            let first = !pool.closers.contains(&win);
-            if first {
-                pool.closers.insert(win, Vec::new());
-            }
-            if let Some(list) = pool.closers.get_mut(&win)
-                && !list.contains(&closer)
-            {
-                list.push(closer);
-            }
+            let entry = pool.windows.entry(win);
+            let first = matches!(entry, std::collections::hash_map::Entry::Vacant(_));
+            update(entry.or_default());
             first
         });
         if first {
@@ -82,20 +75,49 @@ impl Ctx {
         }
     }
 
+    /// Only creation registers a desktop window. A later project switch cannot recreate a closed window.
+    pub(super) fn set_window_cwd(&self, p: &P) -> R<Value> {
+        let win = p.i("win")?;
+        let cwd = p.s("cwd")?;
+        if p.b("register") && win > 0 {
+            self.with_window(win, |window| window.cwd = Some(cwd));
+            return Ok(Value::Bool(true));
+        }
+        Ok(Value::Bool(self.with(|pool| {
+            if let Some(existing) = pool.windows.get_mut(&win).and_then(|w| w.cwd.as_mut()) {
+                *existing = cwd;
+                return true;
+            }
+            false
+        })))
+    }
+
+    pub(super) fn window_cwd(&self, win: i64) -> Option<String> {
+        self.with(|pool| pool.windows.get(&win).and_then(|w| w.cwd.clone()))
+    }
+
+    pub(super) fn when_closed(&self, win: i64, closer: Closer) {
+        self.with_window(win, |window| {
+            if !window.closers.contains(&closer) {
+                window.closers.push(closer);
+            }
+        });
+    }
+
     pub(super) fn not_when_closed(&self, win: i64, closer: Closer) {
         self.with(|pool| {
-            if let Some(list) = pool.closers.get_mut(&win) {
-                list.retain(|candidate| *candidate != closer);
+            if let Some(window) = pool.windows.get_mut(&win) {
+                window.closers.retain(|candidate| *candidate != closer);
             }
         });
     }
 
     /// The window closed: every tab it owns is released and every tab it viewed is left, in the order they were added.
     pub(super) async fn window_closed(&self, win: i64) -> R<()> {
-        let list = self
-            .with(|pool| pool.closers.remove(&win))
-            .unwrap_or_default();
-        for closer in list {
+        let Some(window) = self.with(|pool| pool.windows.remove(&win)) else {
+            return Ok(());
+        };
+        for closer in window.closers {
             match closer {
                 Closer::Entry(seq) => {
                     let tab = self.with(|pool| pool.by_seq(seq).map(|entry| entry.tab_id.clone()));

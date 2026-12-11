@@ -103,6 +103,8 @@ function fakeShell(shell: ShellClient) {
 		"app.quit",
 		"app.getGPUInfo",
 		"win.create",
+		"win.reserveCreate",
+		"win.abandonCreate",
 		"win.op",
 		"view.create",
 		"view.op",
@@ -534,6 +536,51 @@ describe("BrowserWindow", () => {
 		expect(BrowserWindow.getAllWindows()).toHaveLength(2);
 		expect(BrowserWindow.fromWebContents(win.webContents)).toBe(win);
 		expect(win.getBounds()).toEqual(RECT);
+	});
+
+	it("publishes the desktop mirror only after the core confirms the shell created its reserved ids", async () => {
+		const { BrowserWindow, app } = electron;
+		const created = vi.fn();
+		app.on("browser-window-created", created);
+		const result = Promise.withResolvers<boolean>();
+		const called = Promise.withResolvers<void>();
+		const opening = BrowserWindow.createDesktop({ show: false }, async params => {
+			expect(params).toEqual({ winId: 1, wcId: 1, options: { show: false, webPreferences: { session: "app" } } });
+			expect(fake.callsOf("win.reserveCreate")).toHaveLength(1);
+			called.resolve();
+			return result.promise;
+		});
+		await called.promise;
+		expect(BrowserWindow.getAllWindows()).toEqual([]);
+		expect(BrowserWindow.fromId(1)).toBeDefined();
+		expect(created).not.toHaveBeenCalled();
+		result.resolve(true);
+		expect(await opening).toBe(BrowserWindow.fromId(1));
+		expect(created).toHaveBeenCalledTimes(1);
+		expect(fake.callsOf("win.create")).toEqual([]);
+	});
+
+	it("drops a refused or disconnected create and withdraws a lost request without closing the app", async () => {
+		const { BrowserWindow, app } = electron;
+		const closed = vi.fn();
+		app.on("window-all-closed", closed);
+		const ended = vi.fn();
+		const refused = await BrowserWindow.createDesktop({}, async ({ winId }) => {
+			BrowserWindow.fromId(winId)?.on("closed", ended);
+			return false;
+		});
+		expect(refused).toBeNull();
+		await expect(
+			BrowserWindow.createDesktop({}, async () => {
+				throw new Error("core exited");
+			}),
+		).rejects.toThrow("core exited");
+		expect(fake.callsOf("win.abandonCreate").map(call => call.params)).toEqual([{ winId: 2, wcId: 2 }]);
+		expect(BrowserWindow.fromId(1)).toBeNull();
+		expect(BrowserWindow.fromId(2)).toBeNull();
+		expect(electron.webContents.getAllWebContents()).toEqual([]);
+		expect(ended).toHaveBeenCalledOnce();
+		expect(closed).not.toHaveBeenCalled();
 	});
 
 	it("answers getBounds, isMaximized, … from the shell's pushes, and its own calls show at once", async () => {

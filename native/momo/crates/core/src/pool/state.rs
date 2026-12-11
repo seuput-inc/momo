@@ -342,6 +342,13 @@ pub(super) enum Closer {
     Viewer(u64, i64),
 }
 
+/// Lives from the desktop window's registration (a paired page's first tab) until that window closes.
+#[derive(Default)]
+pub(super) struct Window {
+    pub cwd: Option<String>,
+    pub closers: Vec<Closer>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Owner {
     pub tab_id: String,
@@ -388,7 +395,7 @@ pub(super) struct Pool {
     /// Asks of a run another session started, by request id, while they are not the owner's (`Routed`).
     pub routed: HashMap<String, Routed>,
     pub restoring: HashSet<i64>,
-    pub closers: OMap<i64, Vec<Closer>>,
+    pub windows: HashMap<i64, Window>,
     pub stop_waits: Vec<StopWait>,
     /// Entries released but still being let go of (their asks to main are on the way): `byTabId` forgot them already.
     pub detached: Vec<Entry>,

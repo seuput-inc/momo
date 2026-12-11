@@ -19,6 +19,7 @@ import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
 import type { MacPermissionsHost, PreviewProfileHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
+import type { BrowserWindowOptions } from "./browser-window";
 import { createElectron } from "./create";
 
 const socketPath = process.env.MOMO_SHELL_SOCKET;
@@ -63,22 +64,26 @@ export function onPairedPagePush(
 	client.on("page.push", listener);
 }
 
-/**
- * The lines about a window's page (`window.log`) and the stuck-page notice and restart dialogs' text (`window.notice`)
- * are the shell's own (native_sink.rs); it writes the lines with the window's cwd main tells it (`publishWindowCwd`).
- */
-/** The folder window `wcId` works in, which the shell's `gui-runtime.jsonl` lines about its page carry: at its start and each change. */
-export function publishWindowCwd(wcId: number, cwd: string): void {
-	void client.event("window.cwd", { wcId, cwd });
+/** Reserve main's window handle and register its pool entry before the shell exposes the OS window. */
+export async function createDesktopWindow(
+	options: BrowserWindowOptions,
+	reserve: (id: number) => void,
+): Promise<number | null> {
+	const win = await BrowserWindow.createDesktop(options, async params => {
+		reserve(params.winId);
+		return (await core().call<boolean>("win.create", params, { timeoutMs: Infinity })).result;
+	});
+	return win?.id ?? null;
 }
 
-/**
- * The windows the shell's entry points ask for (`tauri-shell/src/entry.rs`): a new one, at `cwd` (a folder no window is
- * on, New Window in its window's project) or, with none, the saved layout. The shell matches a folder to the window
- * already on it itself, from the cwds `publishWindowCwd` tells it. `session.ready` tells the shell the startup windows
- * exist, so the links and folders it held run now, and its tray appears.
- */
-export function serveSessions(sessions: { spawnWindow(cwd?: string): Promise<number | null> }): void {
+/** The shell has matched the folder against the pool and needs a new tab or a restored layout. */
+export function serveSessions(sessions: {
+	spawnWindow(cwd?: string): Promise<number | null>;
+	restoreWindowCwds(windows: number[]): Promise<(string | null)[] | null>;
+}): void {
+	client.handle("session.restoreWindowCwds", ({ windows }: { windows: number[] }) =>
+		sessions.restoreWindowCwds(windows),
+	);
 	client.handle("session.spawnWindow", async ({ cwd }: { cwd?: unknown }) => {
 		const win = await sessions.spawnWindow(typeof cwd === "string" ? cwd : undefined);
 		return win === null ? null : { win };
