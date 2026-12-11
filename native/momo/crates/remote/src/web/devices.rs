@@ -462,6 +462,10 @@ impl Book {
         document.into()
     }
 
+    pub(super) fn devices(&self) -> &[Device] {
+        &self.devices
+    }
+
     pub fn records(&self) -> Vec<Value> {
         self.devices.iter().map(Device::to_record).collect()
     }
@@ -647,13 +651,20 @@ impl Book {
         let Some(device) = self.find(device_id) else {
             return (false, Effect::default());
         };
+        let announce = patch.limits.is_some() || patch.usage.is_some();
         if let Some(limits) = patch.limits {
             device.limits = limits;
         }
         if let Some(usage) = patch.usage {
             device.usage = usage;
         }
-        (true, Effect::saved())
+        (
+            true,
+            Effect {
+                announce,
+                ..Effect::saved()
+            },
+        )
     }
 }
 

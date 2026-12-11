@@ -38,6 +38,15 @@ impl Fault {
         }
     }
 
+    /// Preserve the IPC error code for pages that receive only the exception's message.
+    pub fn marked(mut self) -> Self {
+        let prefix = format!("[{}] ", self.code);
+        if !self.message.starts_with(&prefix) {
+            self.message.insert_str(0, &prefix);
+        }
+        self
+    }
+
     /// What a request stopped by its `cancel` frame answers.
     pub fn cancelled() -> Fault {
         Fault::new("cancelled", "The request was cancelled")
