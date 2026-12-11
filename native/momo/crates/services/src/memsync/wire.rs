@@ -9,7 +9,6 @@ use std::fmt;
 use serde::Serialize;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::aimemory::ops::{PageCopy, Repository};
 use crate::aimemory::value::{js_length, js_order};
@@ -219,16 +218,7 @@ impl Serialize for Canonical<'_> {
 /// hashes as it did before expiry was carried.
 pub fn page_hash(page: &Content<'_>) -> String {
     let canonical = serde_json::to_vec(&Canonical(page)).unwrap_or_default();
-    hex(&Sha256::digest(&canonical))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    momo_base::sha256_hex(&canonical)
 }
 
 /// A page as this computer's server holds it, with the metadata the link carries.
