@@ -27,7 +27,6 @@ workspace = true
 momo-checks = { path = "../checks" }
 # The system proxy a check, an update or a tab spawn goes through when no other is set (`proxy.rs`).
 momo-sysproxy = { path = "../sysproxy" }
-tempfile = "3"
 # Scratch ownership keeps the insertion order of the existing on-disk session ledger.
 indexmap = "2"
 # Repository thumbnails decode bounded raster inputs and normalize them to small PNGs; no SVG or default codecs.
@@ -108,6 +107,7 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 same-file = "1"
 
 [dev-dependencies]
+tempfile = "3"
 # `test-util`: the control socket's waits and timeouts are tested on a paused clock, as the TypeScript's were on fake timers.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
 # Certificates for the HTTPS stand-ins of `http.rs`' tests, made per run (a short validity: macOS refuses a server
