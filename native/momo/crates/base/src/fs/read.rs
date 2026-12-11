@@ -29,8 +29,8 @@ fn read_head(file: &mut std::fs::File, len: u64, codes: Codes) -> Result<Vec<u8>
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextParams {
-    path: String,
-    max_bytes: Option<Value>,
+    pub(super) path: String,
+    pub(super) max_bytes: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -90,10 +90,10 @@ pub fn read_text(params: &TextParams) -> Result<Reply, Fault> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BinaryParams {
-    path: String,
-    max_bytes: Option<Value>,
+    pub(super) path: String,
+    pub(super) max_bytes: Option<Value>,
     /// Whole files up to this many bytes (the local or the paired-host cap).
-    cap: f64,
+    pub(super) cap: f64,
 }
 
 #[derive(Serialize)]
@@ -193,9 +193,9 @@ pub fn read_range(params: &RangeParams) -> Result<Reply, Fault> {
 
 #[derive(Deserialize)]
 pub struct ImageParams {
-    path: String,
+    pub(super) path: String,
     /// The caller's copy (`{ mtimeMs, size }`): while the file still has both, no bytes come.
-    known: Option<Value>,
+    pub(super) known: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -252,9 +252,9 @@ pub fn read_image(params: &ImageParams) -> Result<Reply, Fault> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaParams {
-    path: String,
+    pub(super) path: String,
     /// The web blob picker rejects a large file before opening it. Streamed media has no such limit.
-    web_blob_max_bytes: Option<u64>,
+    pub(super) web_blob_max_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -313,7 +313,7 @@ struct Stat {
 
 #[derive(Deserialize)]
 pub struct PathParams {
-    path: String,
+    pub(super) path: String,
 }
 
 /// The path's kind, size and mtime (node's double), following links.
