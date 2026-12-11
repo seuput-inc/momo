@@ -1497,37 +1497,84 @@ async fn a_started_tab_negotiates_answers_get_state_and_reads_ready() {
     finish(rig).await;
 }
 
+#[test]
+fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
+    use super::LocalCommand;
+    for command in [
+        json!({"type":"get_messages"}),
+        json!({"type":"get_last_assistant_text"}),
+        json!({"type":"get_available_commands"}),
+        json!({"type":"get_branch_messages"}),
+        json!({"type":"get_btw_history"}),
+        json!({"type":"cycle_thinking_level"}),
+        json!({"type":"abort_retry"}),
+        json!({"type":"abort_bash"}),
+        json!({"type":"set_steering_mode","mode":"all"}),
+        json!({"type":"set_follow_up_mode","mode":"one-at-a-time"}),
+        json!({"type":"set_interrupt_mode","mode":"wait"}),
+        json!({"type":"set_auto_compaction","enabled":false}),
+        json!({"type":"set_auto_retry","enabled":true,"id":"page"}),
+    ] {
+        assert_eq!(LocalCommand::from_page(&command).unwrap().0, command);
+    }
+    for command in [
+        json!({"type":"get_state"}),
+        json!({"type":"abort"}),
+        json!({"type":"steer","message":"hi"}),
+        json!({"type":"follow_up","message":"hi"}),
+        json!({"type":"cycle_model"}),
+        json!({"type":"set_thinking_level","level":"high"}),
+        json!({"type":"abort_maintenance"}),
+        json!({"type":"get_messages","sessionPath":"/other"}),
+        json!({"type":"set_auto_retry","enabled":true,"source":"new"}),
+        json!({"type":"cycle_thinking_level","id":"gui-m-1"}),
+        json!({"type":"abort_retry","id":23}),
+        json!({"type":"set_auto_retry","enabled":"false"}),
+        json!({"type":"set_auto_compaction"}),
+        json!({"type":"set_steering_mode","mode":"wait"}),
+        json!({"type":"set_interrupt_mode","mode":"all"}),
+    ] {
+        assert!(LocalCommand::from_page(&command).is_none(), "{command}");
+    }
+}
+
 #[tokio::test]
-async fn local_lane_reads_its_omp_and_releases_cancelled_waiters() {
+async fn local_commands_reach_their_omp_once_and_release_cancelled_waiters() {
     let mut rig = Rig::new("local-lane-read", "bot-check").await;
     let _open = rig.open(no_queue());
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
     rig.status("ready").await;
     let lane = super::local_lane(&rig.tab).unwrap();
-    let state = json!({"type":"get_state"});
+    let state = super::LocalCommand::stock_state;
     let read = lane
-        .read(state.clone(), super::READ_TIMEOUT)
+        .command(state(), super::COMMAND_TIMEOUT)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(read["data"]["sessionId"], "s1");
-    assert!(
-        lane.read(json!({"type":"prompt"}), super::READ_TIMEOUT)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let page = |cmd| super::LocalCommand::from_page(&cmd).unwrap();
+    let set_mode = json!({"type":"set_steering_mode", "mode":"one-at-a-time", "id":"page"});
+    let response = lane
+        .command(page(set_mode), super::COMMAND_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["command"], "set_steering_mode");
+    let wire_id = response["id"].as_str().unwrap();
+    assert!(wire_id.starts_with("gui-"));
+    let writes = log(&rig);
+    assert_eq!(writes.matches(r#""type":"set_steering_mode""#).count(), 1);
+    assert!(writes.contains(&format!(
+        r#"{{"id":"{wire_id}","mode":"one-at-a-time","type":"set_steering_mode"}}"#
+    )));
 
     // Hold a read after omp took it. The caller's timeout withdraws its waiter and a
     // following read gets its own response even as the earlier answer arrives.
     let gate = rig.dir.join("hold-state");
     std::fs::write(&gate, "").unwrap();
     let pending_lane = lane.clone();
-    let pending = tokio::spawn(async move {
-        pending_lane
-            .read(json!({"type":"get_state"}), super::READ_TIMEOUT)
-            .await
-    });
+    let pending =
+        tokio::spawn(async move { pending_lane.command(state(), super::COMMAND_TIMEOUT).await });
     rig.until("omp holding the native read", |e| {
         e.bin.as_slice() == br#"{"type":"waiting_on_state"}"#
     })
@@ -1535,22 +1582,31 @@ async fn local_lane_reads_its_omp_and_releases_cancelled_waiters() {
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
     let failed = lane
-        .read(state.clone(), Duration::from_millis(100))
+        .command(
+            page(json!({"type":"cycle_thinking_level"})),
+            Duration::from_millis(100),
+        )
         .await
         .unwrap_err();
     assert_eq!(failed.code, "timeout");
     std::fs::remove_file(gate).unwrap();
     let read = lane
-        .read(json!({"type":"get_messages"}), super::READ_TIMEOUT)
+        .command(page(json!({"type":"get_messages"})), super::COMMAND_TIMEOUT)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(read["data"]["messages"], json!([]));
+    assert_eq!(
+        log(&rig)
+            .matches(r#""type":"cycle_thinking_level""#)
+            .count(),
+        1
+    );
     rig.drain();
     assert!(rig.event("sidecar.answer").is_none());
     finish(rig).await;
     assert_eq!(
-        lane.read(state, super::READ_TIMEOUT)
+        lane.command(state(), super::COMMAND_TIMEOUT)
             .await
             .unwrap_err()
             .code,

@@ -108,6 +108,7 @@ import {
 	type BotCallSource,
 	frameTypesOf,
 	pooledByCore,
+	SidecarManager,
 	type SidecarSessionIdentity,
 	type SidecarStartGate,
 } from "./sidecar";
@@ -301,6 +302,7 @@ interface TabHandle {
 }
 
 interface PendingAcquire {
+	cancelled?: boolean;
 	handle?: TabHandle;
 	botChat?: BotChatSpawn;
 	localFile?: string;
@@ -586,6 +588,10 @@ export class SidecarPool {
 				...(!handle.device &&
 					!handle.hosted && { cwd: handle.sidecar.cwd, statusPayload: handle.sidecar.statusPayload }),
 				backend: handle.sidecar.backend ?? null,
+				accountId: handle.sidecar.accountId,
+				modelId: handle.sidecar.model,
+				subProvider: handle.sidecar.subProvider,
+				resumeHandle: handle.sidecar.resumeHandle,
 				sessionFile: handle.sessionFile,
 				openedBy: handle.openedBy,
 				openedBySession: handle.openedBySession,
@@ -684,7 +690,10 @@ export class SidecarPool {
 				this.worktreeLifecycle?.applyExitSettings(item.tab as string, item.settings);
 				return;
 			case "gone": {
-				const handle = this.#handles.get(item.tab as string);
+				const tab = item.tab as string;
+				const acquire = this.#acquiring.get(tab);
+				if (acquire) acquire.cancelled = true;
+				const handle = this.#handles.get(tab);
 				if (handle) handle.gone = true;
 				return;
 			}
@@ -767,104 +776,16 @@ export class SidecarPool {
 				return !device && removalHolds(item.cwd as string);
 			}
 			case "spawn": {
-				const win = this.#windows.get(item.win as number);
-				if (!win) throw new Error("The window of the new tab is unknown");
-				const device = (item.device as string | null) ?? undefined;
-				const prior = this.#handles.get(tab);
-				if (prior) {
-					// A nested call can open the replacement core before the factory returns its handle.
-					if (
-						prior !== this.#acquiring.get(tab)?.handle ||
-						prior.gone ||
-						prior.win !== win ||
-						prior.device !== device ||
-						prior.hosted
-					)
-						throw new Error("The tab ID is already held");
-					return {
-						status: prior.sidecar.status,
-						lane: prior.sidecar.laneId,
-						...(!device && { cwd: prior.sidecar.cwd, statusPayload: prior.sidecar.statusPayload }),
-					};
+				const acquire = this.#acquiring.get(tab);
+				if (acquire) return this.#prepareMirror(item, tab, acquire);
+				// Layout restores originate in the core. A nested close can cancel their factory too.
+				const pending: PendingAcquire = { phase: "pending" };
+				this.#acquiring.set(tab, pending);
+				try {
+					return this.#prepareMirror(item, tab, pending);
+				} finally {
+					this.#acquiring.delete(tab);
 				}
-				const cwd = item.cwd as string;
-				// One spelling per directory: the sidecar reports its realpath'd cwd.
-				const botChat = this.#acquiring.get(tab)?.botChat;
-				const restoredModel =
-					typeof item.modelId === "string"
-						? item.modelId
-						: typeof item.model === "string"
-							? item.model
-							: undefined;
-				const restoredRole = isOrchestrationRole(item.role) ? item.role : undefined;
-				const workerRoute = item.workerRoute ? WorkerRouteSchema.parse(item.workerRoute) : undefined;
-				// A tab of another backend's title its layout kept without a handle (a name typed before the first message).
-				const restoredTitle =
-					typeof item.sessionTitle === "string" && item.sessionTitle && typeof item.sessionTitleSource === "string"
-						? { text: item.sessionTitle, source: item.sessionTitleSource }
-						: undefined;
-				const restoredAccount =
-					typeof item.accountId === "string" ||
-					restoredModel !== undefined ||
-					typeof item.subProvider === "string" ||
-					restoredRole !== undefined ||
-					restoredTitle !== undefined
-						? {
-								...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
-								...(restoredModel !== undefined ? { model: restoredModel } : {}),
-								...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
-								...(restoredRole !== undefined ? { role: restoredRole } : {}),
-								...(workerRoute ? { workerRoute } : {}),
-								...(restoredTitle ? { sessionTitle: restoredTitle } : {}),
-							}
-						: undefined;
-				const sidecar = this.#factory(
-					device ? cwd : canonicalCwd(cwd),
-					item.kind as "agent" | "chat",
-					item.fresh === true,
-					device,
-					tab,
-					isWebWindow(item.win as number),
-					botChat,
-					item.parentUnknown === true ? null : ((item.parentSession as string | null) ?? undefined),
-					item.restorePending === true ? ((item.wslTabTag as string | null) ?? null) : undefined,
-					(item.backend as IpcAgentBackendId | null) ?? undefined,
-					item.resumeHandle ?? undefined,
-					restoredAccount,
-				);
-				// R16 B2: Its saved session is read from disk if its account goes away before it ever starts.
-				if (typeof item.sessionPath === "string" && item.sessionPath)
-					sidecar.rememberSessionFile?.(item.sessionPath);
-				if (typeof item.restoredBotId === "string") sidecar.restoredBotId = item.restoredBotId;
-				const status = sidecar.status;
-				// Before anything can start it: the gate must be in place for the first `ready`.
-				const gate =
-					!botChat &&
-					this.worktreeStartGate?.(tab, item.win as number, {
-						kind: item.kind as "agent" | "chat",
-						sessionPath: (item.sessionPath as string | null) ?? undefined,
-						device,
-						worktree: (item.worktree as IpcTabWorktree | null) ?? undefined,
-						fresh: item.fresh === true,
-						placeholder: item.placeholder === true,
-						deferStart: item.deferStart === true,
-					});
-				if (gate) sidecar.setStartGate?.(gate);
-				this.#hold(tab, sidecar, win, device, false);
-				this.#wireLight(tab, sidecar);
-				if (!device) this.summaries?.track(sidecar);
-				const botChatId = botChat?.botChatId ?? sidecar.restoredBotId;
-				return {
-					status,
-					...(!device && { cwd: sidecar.cwd, statusPayload: sidecar.statusPayload }),
-					...(sidecar.coreFed ? { openingRemote: true } : {}),
-					...(sidecar.laneId !== undefined ? { lane: sidecar.laneId } : {}),
-					...(botChatId ? { botChatId } : {}),
-					...(sidecar.backend ? { backend: sidecar.backend } : {}),
-					...(!device && "accountId" in sidecar ? { accountId: sidecar.accountId ?? null } : {}),
-					...(!device && sidecar.model ? { modelId: sidecar.model } : {}),
-					...(!device && sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
-				};
 			}
 			case "switchBackend": {
 				const handle = this.#handles.get(tab);
@@ -1027,23 +948,31 @@ export class SidecarPool {
 				sidecar.removeAllListeners();
 				// Taken before dispose(), which forgets the child it kills.
 				const exited = sidecar.whenExited?.() ?? Promise.resolve();
-				sidecar.dispose();
+				const stop = this.#disposeHandle(handle);
 				this.#noteExiting(this.#exitingTabs, tab, exited);
 				if (typeof item.ownerKey === "string") this.#noteExiting(this.#exiting, item.ownerKey, exited);
 				if (item.device === null && item.hosted !== true) noteOmpExit(sidecar.cwd, exited);
-				this.onTabReleased?.(tab, exited);
-				this.#handles.delete(tab);
-				return null;
+				try {
+					this.onTabReleased?.(tab, exited);
+				} finally {
+					if (this.#handles.get(tab) === handle) this.#handles.delete(tab);
+				}
+				return stop;
 			}
-			case "disposeSidecars":
+			case "disposeSidecars": {
+				const stops = [];
 				for (const id of item.tabs as string[]) {
+					const acquire = this.#acquiring.get(id);
+					if (acquire) acquire.cancelled = true;
 					const handle = this.#handles.get(id);
 					if (!handle) continue;
 					handle.sidecar.removeAllListeners();
-					handle.sidecar.dispose();
+					const stop = this.#disposeHandle(handle);
+					if (stop) stops.push({ tab: id, ...stop });
 					this.#handles.delete(id);
 				}
-				return null;
+				return stops;
+			}
 			case "announce": {
 				const activity = item.activity as TabActivity;
 				for (const observer of this.#activityObservers) {
@@ -1081,6 +1010,112 @@ export class SidecarPool {
 			default:
 				throw new Error(`The pool's core asked an unknown question: ${q}`);
 		}
+	}
+
+	#prepareMirror(item: HubItem, tab: string, acquire: PendingAcquire) {
+		const win = this.#windows.get(item.win as number);
+		if (!win || win.isDestroyed()) throw new Error("The window of the new tab is gone");
+		const device = (item.device as string | null) ?? undefined;
+		const prior = this.#handles.get(tab);
+		if (prior) {
+			// A nested call can open the replacement core before the factory returns its handle.
+			if (prior !== acquire.handle || prior.gone || prior.win !== win || prior.device !== device || prior.hosted)
+				throw new Error("The tab ID is already held");
+			return this.#mirrorFacts(prior.sidecar, device, prior.botChat);
+		}
+		const cwd = item.cwd as string;
+		// One spelling per directory: the sidecar reports its realpath'd cwd.
+		const botChat = acquire.botChat;
+		const restoredModel =
+			typeof item.modelId === "string" ? item.modelId : typeof item.model === "string" ? item.model : undefined;
+		const restoredRole = isOrchestrationRole(item.role) ? item.role : undefined;
+		const workerRoute = item.workerRoute ? WorkerRouteSchema.parse(item.workerRoute) : undefined;
+		// A tab of another backend's title its layout kept without a handle (a name typed before the first message).
+		const restoredTitle =
+			typeof item.sessionTitle === "string" && item.sessionTitle && typeof item.sessionTitleSource === "string"
+				? { text: item.sessionTitle, source: item.sessionTitleSource }
+				: undefined;
+		const restoredAccount =
+			typeof item.accountId === "string" ||
+			restoredModel !== undefined ||
+			typeof item.subProvider === "string" ||
+			restoredRole !== undefined ||
+			restoredTitle !== undefined
+				? {
+						...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
+						...(restoredModel !== undefined ? { model: restoredModel } : {}),
+						...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
+						...(restoredRole !== undefined ? { role: restoredRole } : {}),
+						...(workerRoute ? { workerRoute } : {}),
+						...(restoredTitle ? { sessionTitle: restoredTitle } : {}),
+					}
+				: undefined;
+		const sidecar = this.#factory(
+			device ? cwd : canonicalCwd(cwd),
+			item.kind as "agent" | "chat",
+			item.fresh === true,
+			device,
+			tab,
+			isWebWindow(item.win as number),
+			botChat,
+			item.parentUnknown === true ? null : ((item.parentSession as string | null) ?? undefined),
+			item.restorePending === true ? ((item.wslTabTag as string | null) ?? null) : undefined,
+			(item.backend as IpcAgentBackendId | null) ?? undefined,
+			item.resumeHandle ?? undefined,
+			restoredAccount,
+		);
+		const status = sidecar.status;
+		const local = !device && sidecar instanceof SidecarManager ? sidecar : undefined;
+		local?.bindPoolEntry(() => ({ pool: this.coreInstance(), poolTab: tab }));
+		try {
+			// R16 B2: Its saved session is read from disk if its account goes away before it ever starts.
+			if (typeof item.sessionPath === "string" && item.sessionPath) sidecar.rememberSessionFile?.(item.sessionPath);
+			if (typeof item.restoredBotId === "string") sidecar.restoredBotId = item.restoredBotId;
+			// Before anything can start it: the gate must be in place for the first `ready`.
+			const gate =
+				!botChat &&
+				this.worktreeStartGate?.(tab, item.win as number, {
+					kind: item.kind as "agent" | "chat",
+					sessionPath: (item.sessionPath as string | null) ?? undefined,
+					device,
+					worktree: (item.worktree as IpcTabWorktree | null) ?? undefined,
+					fresh: item.fresh === true,
+					placeholder: item.placeholder === true,
+					deferStart: item.deferStart === true,
+				});
+			if (gate) sidecar.setStartGate?.(gate);
+			if (acquire.cancelled || win.isDestroyed()) throw new Error("Tab closed during acquire");
+			this.#hold(tab, sidecar, win, device, false);
+			this.#wireLight(tab, sidecar);
+			if (!device) this.summaries?.track(sidecar);
+		} catch (error) {
+			if (this.#handles.get(tab)?.sidecar === sidecar) this.#handles.delete(tab);
+			sidecar.dispose();
+			throw error;
+		}
+		return this.#mirrorFacts(sidecar, device, botChat, status);
+	}
+
+	#mirrorFacts(sidecar: SidecarLike, device?: string, botChat?: BotChatSpawn, status = sidecar.status) {
+		const botChatId = botChat?.botChatId ?? sidecar.restoredBotId;
+		return {
+			status,
+			...(!device && { cwd: sidecar.cwd, statusPayload: sidecar.statusPayload }),
+			...(sidecar.coreFed ? { openingRemote: true } : {}),
+			...(sidecar.laneId !== undefined ? { lane: sidecar.laneId } : {}),
+			...(botChatId ? { botChatId } : {}),
+			...(sidecar.backend ? { backend: sidecar.backend } : {}),
+			...(!device && "accountId" in sidecar ? { accountId: sidecar.accountId ?? null } : {}),
+			...(!device && sidecar.model ? { modelId: sidecar.model } : {}),
+			...(!device && sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
+		};
+	}
+
+	#disposeHandle(handle: TabHandle) {
+		if (!handle.device && !handle.hosted && handle.sidecar instanceof SidecarManager)
+			return handle.sidecar.disposeForPool();
+		handle.sidecar.dispose();
+		return undefined;
 	}
 
 	#findExiting(key: string): Promise<void> | null {
