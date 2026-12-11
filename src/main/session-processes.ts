@@ -33,9 +33,8 @@
  * Not seen: a process that cleared its environment, one started through the system instead of as a child (macOS `open`,
  * a launchd job, a VM's XPC service), and on Windows a process this user may not read (elevated).
  */
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { basename, isAbsolute, normalize, relative } from "node:path";
+import { basename, isAbsolute, relative } from "node:path";
 import { z } from "zod";
 import type { LeftProcess, LeftProcesses, OutputPeer } from "../../resources/gui-bridge/restart-core";
 import { SESSION_TAG_PATTERN } from "../../resources/gui-bridge/runtime-identifiers";
@@ -44,7 +43,7 @@ import type { SessionPortProcess } from "../shared/rpc-types";
 import { writeFileAtomicDeferred } from "./atomic-file";
 import { core } from "./core/process";
 import { SESSION_TAG_ENV } from "./omp-launch";
-import type { SessionScratch } from "./session-scratch";
+import { newSessionTag, type SessionScratch, sessionKey } from "./session-scratch";
 
 /** The file in userData that names every tab's tag. */
 export const SESSION_PROCESSES_FILE = "session-processes.json";
@@ -407,12 +406,6 @@ export interface SweepOptions {
 	hostedGraceMs: number;
 }
 
-/** A session file as a key: Windows names the same file in either case and with either slash. */
-function sessionKey(path: string): string {
-	const normal = normalize(path);
-	return process.platform === "win32" ? normal.toLowerCase() : normal;
-}
-
 /** `node×3, chrome×5`, the most frequent first, at most six names. */
 function nameCounts(processes: ReadonlyArray<{ name: string }>): string {
 	const counts = new Map<string, number>();
@@ -451,7 +444,7 @@ export class SessionProcesses {
 		this.#survey = deps.survey ?? surveyTaggedProcesses;
 		this.#endOnly = deps.endOnly ?? endTaggedProcesses;
 		this.#listen = deps.listen ?? listenTaggedProcesses;
-		this.#newTag = deps.newTag ?? (() => randomBytes(16).toString("hex"));
+		this.#newTag = deps.newTag ?? newSessionTag;
 		this.#now = deps.now ?? Date.now;
 		this.#later = deps.later ?? ((run, ms) => void setTimeout(run, ms).unref());
 		for (const record of this.#read()) this.#entries.set(record.tag, { record, state: "left" });

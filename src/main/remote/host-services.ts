@@ -113,7 +113,6 @@ import { isApprovalSelect } from "../../shared/tool-approval";
 import { isIssuedWslSessionRef, isWslSessionRef } from "../../shared/wsl-session-ref";
 import { branchEvidence, branchFacts, landingFacts, mergeBranch, removeSafeWorktree } from "../agent-control/branches";
 import { type AnswerStep, hostedAnswerActor, recordWorkAnswer, TargetAnswer } from "../agent-control/target-answer";
-import { AtomicSaver } from "../atomic-file";
 import type { BackgroundWorkMember } from "../background-work";
 import type { HostBots, PeerBotIntent } from "../bots";
 import type { BridgeConnectResult } from "../bridge-health";
@@ -282,6 +281,7 @@ import {
 	type TabStatusArg,
 	WorktreeCreateReply,
 } from "./app-protocol";
+import { HostRuns } from "./host-runs";
 import type { HostConnection, HostServices } from "./host-server";
 import { HostedTabView, labelForViewer } from "./hosted-view";
 import {
@@ -299,7 +299,6 @@ import { HostPortDials } from "./port-tunnels";
 import { PreviewRelayTunnels } from "./preview-relay-tunnels";
 import type { LinkSlim, TabHolder } from "./protocol";
 import { commandUsesModel, isHostOnlyCommand } from "./quota-commands";
-import { readJson } from "./secure-file";
 
 /** How long a disconnected device's tabs keep running, waiting for it to come back. */
 export const HOST_TAB_GRACE_MS = 10 * 60_000;
@@ -953,13 +952,6 @@ const GitWorktreeCreateParams = z.object({
 const ItemWorktree = GitWorktreeCreateParams.extend({ itemTab: ItemTab });
 const ItemAccept = z.object({ ...WorkerRequest.shape, effect: ItemEffect, backend: PinnedBackend });
 const ItemVerdict = z.object({ request: z.string().uuid(), allowed: z.boolean(), mailKey: z.string().nullable() });
-/** `runChargesFile`: Autopilot runs devices started here, by worktree root (the run's session, when known). */
-const RunChargesSchema = z.record(
-	z.string(),
-	z.object({ device: z.string().min(1), session: z.string().optional() }).strict(),
-);
-type RunCharge = z.infer<typeof RunChargesSchema>[string];
-
 function parse<T extends z.core.$ZodType>(schema: T, method: string, params: unknown): z.infer<T> {
 	const parsed = z.core.safeParse(schema, params ?? {});
 	if (!parsed.success) throw new Error(`Invalid ${method} parameters: ${parsed.error.issues[0]?.message ?? ""}`);
@@ -1174,10 +1166,8 @@ export class LocalHostServices implements HostServices {
 	#resume: Pick<TurnResume, "sync" | "cancelWait" | "relaunchContinuation"> | null = null;
 	#autopilot: HostedAutopilot | null = null;
 	#agentReview: HostedAgentReview | null = null;
-	/** Autopilot runs a device started here (worktree root → deviceId), read once from `runChargesFile`. */
-	#runCharges: Map<string, RunCharge> | null = null;
-	/** Saves `#runCharges`: a charge changes on a turn's event, so a full disk must never throw into it. */
-	#chargesSaver: AtomicSaver | null = null;
+	/** Autopilot runs a device started here (worktree root → deviceId): the core's `hostRuns` (host-runs.ts). */
+	readonly #runs: HostRuns;
 	/** The run (worktree root) a window tab holding a session belongs to: the run itself or one of its children. */
 	#runRootOfSession: ((sessionPath: string) => string | undefined) | null = null;
 	/** The calls a device's session made while the device was away, kept for it (`keptCallsFile`). */
@@ -1194,6 +1184,7 @@ export class LocalHostServices implements HostServices {
 		this.#deps = deps;
 		this.#graceMs = deps.graceMs ?? HOST_TAB_GRACE_MS;
 		this.#kept = deps.keptCallsFile ? new KeptCalls(deps.keptCallsFile) : null;
+		this.#runs = new HostRuns(deps.runChargesFile);
 		this.#deviceList.onChange = delta => {
 			this.onOwnerListChange?.(delta);
 			const slim = delta && Buffer.byteLength(JSON.stringify(delta)) <= 1024 * 1024 ? delta : null;
@@ -1293,23 +1284,6 @@ export class LocalHostServices implements HostServices {
 		return out;
 	}
 
-	#charges(): Map<string, RunCharge> {
-		if (this.#runCharges) return this.#runCharges;
-		const file = this.#deps.runChargesFile;
-		const stored = RunChargesSchema.safeParse(file ? readJson(file) : undefined);
-		this.#runCharges = new Map(stored.success ? Object.entries(stored.data) : []);
-		return this.#runCharges;
-	}
-
-	#saveCharges(): void {
-		const file = this.#deps.runChargesFile;
-		if (!file) return;
-		this.#chargesSaver ??= new AtomicSaver(file, { mode: 0o600 }, error =>
-			console.warn(`[remote-host] run charges not saved: ${error}`),
-		);
-		this.#chargesSaver.save(`${JSON.stringify(Object.fromEntries(this.#charges()), null, "\t")}\n`);
-	}
-
 	/**
 	 * A device started an Autopilot run here (hosted-autopilot.ts). The run is a tab of this computer's window, not
 	 * the device's tab, so its turns would spend this computer's models outside the device's quota: until it ends,
@@ -1317,17 +1291,16 @@ export class LocalHostServices implements HostServices {
 	 * still shows it. A device tab viewing the run's session (`session`) counts nothing of it, so no reply counts twice.
 	 */
 	chargeRun(root: string, deviceId: string, session?: string): void {
-		this.#charges().set(root, { device: deviceId, ...(session ? { session } : {}) });
-		this.#saveCharges();
+		this.#runs.charge(root, deviceId, session);
 	}
 
 	/** Events of a tab of the Autopilot run at `root` (the run or one of its children): its replies' tokens. */
 	runEvents(root: string, events: readonly AgentSessionEvent[]): void {
-		const charge = this.#charges().get(root);
-		if (!charge) return;
 		let tokens = 0;
 		for (const event of events) tokens += assistantTokens(event);
-		if (tokens > 0) this.#quota?.record(charge.device, { tokens });
+		if (tokens === 0 || !this.#quota) return;
+		const charge = this.#runs.of(root);
+		if (charge) this.#quota.record(charge.device, { tokens });
 	}
 
 	/**
@@ -1338,7 +1311,7 @@ export class LocalHostServices implements HostServices {
 		run: { root?: string; sessionPath?: string },
 		notice: Omit<AutopilotNoticeEvent, "sessionPath">,
 	): void {
-		const charge = run.root ? this.#charges().get(run.root) : undefined;
+		const charge = run.root ? this.#runs.of(run.root) : null;
 		const sessionPath = run.sessionPath ?? charge?.session;
 		const devices = new Set<string>(charge ? [charge.device] : []);
 		if (sessionPath)
@@ -1353,7 +1326,7 @@ export class LocalHostServices implements HostServices {
 
 	/** The run at `root` ended: nothing of it counts any more. */
 	endRun(root: string): void {
-		if (this.#charges().delete(root)) this.#saveCharges();
+		this.#runs.end(root);
 	}
 
 	/**
@@ -1367,11 +1340,7 @@ export class LocalHostServices implements HostServices {
 	/** A session of a charged run (the run or a child): its replies count through `runEvents`, never through a view. */
 	#chargedSession(sessionPath: string | undefined): boolean {
 		if (!sessionPath) return false;
-		const charges = this.#charges();
-		const root = this.#runRootOfSession?.(sessionPath);
-		if (root !== undefined && charges.has(root)) return true;
-		for (const charge of charges.values()) if (charge.session === sessionPath) return true;
-		return false;
+		return this.#runs.charged(sessionPath, this.#runRootOfSession?.(sessionPath));
 	}
 
 	/** A tab this computer runs for a paired device compacts its context: an automatic update restart waits for it. */
@@ -3023,6 +2992,7 @@ export class LocalHostServices implements HostServices {
 		this.#remoteOpenedTimer = undefined;
 		this.#relays.dispose();
 		this.#ports.dispose();
+		this.#runs.close();
 		this.#conns.clear();
 		this.#itemsReaders.clear();
 		this.#legacyBotReaders.clear();

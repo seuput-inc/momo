@@ -1175,8 +1175,22 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
     control.host.port().close();
 }
 
+#[test]
+fn host_file_options_distinguish_an_absent_journal_from_an_in_memory_one() {
+    let files: Files = serde_json::from_value(json!({
+        "fates": "", "calls":null, "sendOutbox":"send.json", "items":null,
+    }))
+    .unwrap();
+    assert!(files.fates.is_none() && files.items.is_none() && files.mail_outbox.is_none());
+    assert!(files.calls.unwrap().file.is_none());
+    assert_eq!(
+        files.send_outbox.unwrap().file.unwrap(),
+        std::path::Path::new("send.json")
+    );
+}
+
 /// #254: main opens agent control again on the same port (an `agentControl.open` whose answer it never read, its
-/// `itemsLegacyAudience` step failing, a retry after `no_instance`). The open never fails with "port N is already open",
+/// retry after `no_instance`). The open never fails with "port N is already open",
 /// the new service answers on the port, and the stale one's end leaves it registered.
 #[tokio::test]
 async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
@@ -1185,6 +1199,7 @@ async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
     let open_call = || crate::server::Call {
         params: serde_json::value::to_raw_value(&json!({
             "port": 9_254,
+            "itemsAudience": {"local": true, "peer": false},
             "state": state_json(&[("a", "w1")]),
         }))
         .unwrap(),
@@ -1199,6 +1214,7 @@ async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
         .await
         .expect("the same port opens again");
     let fresh = super::instance(9_254).unwrap();
+    assert_eq!(fresh.mem().legacy_bot_audience, (true, false));
     assert!(stale.host.port().is_closed());
     assert!(!Arc::ptr_eq(stale.host.port(), fresh.host.port()));
     // The stale service's end ran (it waits on its port's close): the new one stays.

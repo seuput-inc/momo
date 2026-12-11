@@ -1,199 +1,27 @@
-/**
- * The one builder of this computer's session summaries (`shared/session-summary.ts`): what every session row shows of
- * a session this computer runs, on every view of it (this computer's windows and phone pages, every paired computer,
- * `momo_sessions`). Built here from facts main holds anyway: each running tab's status, run, asks and title (its
- * pool entry, or the tab `LocalHostServices` runs for a paired device), and its subagents, which main follows itself
- * from the `subagent_*` frames every omp writes over stdio (the pool keeps each omp's stream at `progress` at least),
- * so nothing a view missed can leave a row behind. A new omp's roster starts empty and is read once when it is ready
- * (subagents a restart revived before it was asked for frames).
- *
- * The summaries are numbered like the session list (`SessionListShare`): `current()` is the whole set at a version,
- * and each change is published once per burst as what changed from the last version.
- */
+/** The core builds and versions this computer's session summaries. Main supplies live tab facts,
+ * stock's projected frames and the timer and registry effects the builder needs. */
 import {
 	assignmentHeadline,
 	assignmentTitle,
 	stripTitlePrefix,
 	unwrapStockPrompt,
 } from "../../resources/gui-bridge/modes/subagent-title-contracts";
-import { asyncResultJobs } from "../shared/async-results";
-import { RESTART_NOTES, restartCuts } from "../shared/restart-cuts";
-import type { AgentMessage, AgentSessionEvent, SubagentFrame, SubagentSnapshot } from "../shared/rpc-types";
-import {
-	diffSummaries,
-	type SessionSummary,
-	type SummaryAgent,
-	type SummaryDelta,
-	type VersionedSummaries,
-} from "../shared/session-summary";
+import { restartEvidence } from "../shared/restart-cuts";
+import type { AgentProgress, AgentSessionEvent, SubagentFrame, SubagentSnapshot } from "../shared/rpc-types";
+import type { SessionSummary, SummaryDelta, VersionedSummaries } from "../shared/session-summary";
+import { hub } from "./core/hub";
+import { CoreError, isCoreShutdown } from "./core/process";
 import type { SidecarLike } from "./sidecar-types";
 
-/** A session this computer runs, as its owner (the pool, the host services) knows it right now. */
 export type SummaryFacts = Omit<SessionSummary, "agents">;
-
-/** What the builder needs of a running tab's omp: its events and its RPC. */
 export type SummarySidecar = Pick<SidecarLike, "on" | "rpcClient">;
 
-/** A tab whose session the builder summarizes: its facts now and the omp its subagents run in. */
 export interface SummarySource {
 	sidecar: SummarySidecar;
 	facts(): SummaryFacts | null;
 }
 
-/** How long a burst of changes is gathered before one change goes out. */
 export const SUMMARY_DEBOUNCE_MS = 120;
-
-/** Statuses a row never lists: the agent finished. */
-const FINISHED: Record<string, true> = { completed: true, aborted: true, cancelled: true };
-
-interface RosterAgent extends SummaryAgent {
-	/** The original assignment, kept for the label: a later run's frame no longer carries it. */
-	assignment?: string;
-	description?: string;
-}
-
-/** One omp's subagents that a row lists, from its frames; finished ones leave. */
-class Roster {
-	readonly agents = new Map<string, RosterAgent>();
-	/**
-	 * The restart notes this omp's session wrote and the task deliveries of the agents they name (custom messages): the
-	 * one restart-cut rule (`shared/restart-cuts.ts`) reads them, so an agent whose run a restart ended (a revived
-	 * subagent that ended at once with stock's empty-message warning) is no row, while any other failure stays one. A
-	 * delivery of an agent no note named never changes what the rule says, so it is not kept.
-	 */
-	#notes: AgentMessage[] = [];
-	#named = new Set<string>();
-	#cut: ReadonlyMap<string, unknown> = new Map();
-
-	clear(): void {
-		this.agents.clear();
-		this.#notes = [];
-		this.#named = new Set();
-		this.#cut = new Map();
-	}
-
-	/** A batch of the session's events: the custom messages the restart-cut rule reads. Whether a row changed. */
-	events(events: readonly AgentSessionEvent[]): boolean {
-		let kept = false;
-		for (const event of events) {
-			if (event.type !== "message_end" || event.message.role !== "custom") continue;
-			const message = event.message;
-			if (RESTART_NOTES.has(message.customType)) {
-				const subagents = (message.details as { subagents?: unknown } | undefined)?.subagents;
-				for (const row of Array.isArray(subagents) ? subagents : [])
-					if (typeof row?.id === "string") this.#named.add(row.id);
-			} else if (
-				message.customType !== "async-result" ||
-				!asyncResultJobs(message).some(
-					job => this.#named.has(job.agentId ?? "") || this.#named.has(job.jobId ?? ""),
-				)
-			)
-				continue;
-			this.#notes = [...this.#notes, message];
-			kept = true;
-		}
-		if (kept) this.#cut = restartCuts(this.#notes).agents;
-		return kept;
-	}
-
-	frame(frame: SubagentFrame, now: number): boolean {
-		if (frame.type === "subagent_event") return false;
-		if (frame.type === "subagent_lifecycle") {
-			const p = frame.payload;
-			const status = p.status === "started" ? "running" : p.status;
-			return this.#put(p.id, status, now, existing => ({
-				...existing,
-				index: p.index,
-				agent: p.agent,
-				agentSource: p.agentSource,
-				description: p.description ?? existing?.description,
-				parentToolCallId: p.parentToolCallId ?? existing?.parentToolCallId,
-				parentSubagentId: p.parentSubagentId ?? existing?.parentSubagentId,
-				sessionFile: p.sessionFile ?? existing?.sessionFile,
-			}));
-		}
-		const p = frame.payload;
-		const progress = p.progress;
-		if (!progress?.id) return false;
-		return this.#put(progress.id, progress.status, now, existing => ({
-			index: p.index,
-			agent: p.agent,
-			agentSource: p.agentSource,
-			assignment: p.assignment ?? existing?.assignment ?? unwrapStockPrompt(p.task),
-			description: progress.description ?? existing?.description,
-			parentToolCallId: p.parentToolCallId ?? existing?.parentToolCallId,
-			parentSubagentId: p.parentSubagentId ?? existing?.parentSubagentId,
-			sessionFile: p.sessionFile ?? existing?.sessionFile,
-			model: progress.resolvedModel ?? existing?.model,
-			role: progress.modelRole ?? existing?.role,
-			step: progress.lastIntent ?? progress.currentTool,
-			tokens: progress.tokens,
-			toolCount: progress.toolCount,
-			cost: progress.cost,
-		}));
-	}
-
-	/**
-	 * A new omp's registry as it becomes ready (`get_subagents`): the agents it revived before anyone asked it for
-	 * frames. Merged over what frames said since it started (the roster was emptied then).
-	 */
-	snapshot(rows: readonly SubagentSnapshot[], now: number): void {
-		for (const row of rows) {
-			const status = row.status === "running" && row.live === false ? "stale" : row.status;
-			this.#put(row.id, status, row.lastUpdate || now, () => ({
-				index: row.index,
-				agent: row.agent,
-				agentSource: row.agentSource,
-				assignment: row.assignment ?? unwrapStockPrompt(row.task),
-				description: row.description,
-				parentToolCallId: row.parentToolCallId,
-				parentSubagentId: row.parentSubagentId,
-				sessionFile: row.sessionFile,
-				kind: row.kind,
-				model: row.progress?.resolvedModel,
-				role: row.progress?.modelRole,
-				step: row.progress?.lastIntent ?? row.progress?.currentTool,
-				tokens: row.progress?.tokens,
-				toolCount: row.progress?.toolCount,
-				cost: row.progress?.cost,
-			}));
-		}
-	}
-
-	#put(
-		id: string,
-		status: string,
-		now: number,
-		fields: (existing: RosterAgent | undefined) => Omit<RosterAgent, "id" | "status" | "startedAt" | "title">,
-	): boolean {
-		const existing = this.agents.get(id);
-		if (FINISHED[status]) return this.agents.delete(id);
-		const next = fields(existing);
-		const startedAt = existing && existing.status === status ? existing.startedAt : (existing?.startedAt ?? now);
-		this.agents.set(id, {
-			...next,
-			id,
-			status,
-			startedAt,
-			// The row's label by the roster's rule (`subagentPrimaryLabel`): the assignment's title line first.
-			title:
-				assignmentTitle(next.assignment) ??
-				(next.description ? stripTitlePrefix(next.description) : undefined) ??
-				assignmentHeadline(next.assignment),
-		});
-		return true;
-	}
-
-	list(): SummaryAgent[] {
-		return [...this.agents.values()].flatMap(({ assignment: _a, description: _d, ...agent }) => {
-			// A run a restart ended is no failure of the agent's own: not listed, like a stopped one.
-			if (agent.status === "failed" && this.#cut.has(agent.id)) return [];
-			const out: SummaryAgent = { ...agent };
-			for (const key of Object.keys(out) as (keyof SummaryAgent)[]) if (out[key] === undefined) delete out[key];
-			return [out];
-		});
-	}
-}
 
 interface Timers {
 	setTimeout(fn: () => void, ms: number): unknown;
@@ -202,27 +30,79 @@ interface Timers {
 }
 
 const REAL_TIMERS: Timers = {
-	setTimeout: (fn, ms) => {
-		const handle = setTimeout(fn, ms);
-		handle.unref?.();
-		return handle;
-	},
+	setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
 	clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout),
 	now: () => Date.now(),
 };
 
+function labels(text: string | undefined) {
+	return text === undefined ? undefined : { title: assignmentTitle(text), headline: assignmentHeadline(text) };
+}
+
+/** Send only fields a row can use. Raw progress includes tool data and output that never belongs in summaries. */
+function agentInput(
+	row: Pick<
+		SubagentSnapshot,
+		| "index"
+		| "agent"
+		| "agentSource"
+		| "parentToolCallId"
+		| "parentSubagentId"
+		| "sessionFile"
+		| "kind"
+		| "assignment"
+		| "task"
+		| "description"
+	>,
+	progress?: AgentProgress,
+	description = row.description,
+) {
+	return {
+		fields: {
+			index: row.index,
+			agent: row.agent,
+			agentSource: row.agentSource,
+			parentToolCallId: row.parentToolCallId,
+			parentSubagentId: row.parentSubagentId,
+			sessionFile: row.sessionFile,
+			kind: row.kind,
+			model: progress?.resolvedModel,
+			role: progress?.modelRole,
+			step: progress?.lastIntent ?? progress?.currentTool,
+			tokens: progress?.tokens,
+			toolCount: progress?.toolCount,
+			cost: progress?.cost,
+		},
+		assignment: labels(row.assignment),
+		wrapped: labels(unwrapStockPrompt(row.task)),
+		description:
+			description === undefined ? undefined : { title: description ? stripTitlePrefix(description) : undefined },
+	};
+}
+
+interface Checkpoint {
+	consumed: number;
+	copy: VersionedSummaries | null;
+}
+
 export class SessionSummaries {
 	readonly #sources: () => Iterable<SummarySource>;
 	readonly #timers: Timers;
-	readonly #rosters = new WeakMap<SummarySidecar, Roster>();
+	readonly #ids = new WeakMap<SummarySidecar, number>();
+	readonly #listeners = new Set<(delta: SummaryDelta) => void>();
 	readonly #epoch = globalThis.crypto.randomUUID().slice(0, 8);
 	#next = 0;
-	#copy: VersionedSummaries | null = null;
+	#instanceId: number | null = null;
+	#checkpoint: Checkpoint | null = null;
 	#timer: unknown = null;
+	#events: { serial: number }[] = [];
+	readonly #released = new FinalizationRegistry<number>(source => this.#record({ op: "forget", source }));
 
-	readonly #listeners = new Set<(delta: SummaryDelta) => void>();
+	constructor(sources: () => Iterable<SummarySource>, timers: Timers = REAL_TIMERS) {
+		this.#sources = sources;
+		this.#timers = timers;
+	}
 
-	/** Hear each change: what turns the last version into this one. Returns the unsubscribe. */
 	onChange(listener: (delta: SummaryDelta) => void): () => void {
 		this.#listeners.add(listener);
 		return () => {
@@ -230,96 +110,168 @@ export class SessionSummaries {
 		};
 	}
 
-	constructor(sources: () => Iterable<SummarySource>, timers: Timers = REAL_TIMERS) {
-		this.#sources = sources;
-		this.#timers = timers;
+	#instance = (): number => {
+		if (this.#instanceId !== null) return this.#instanceId;
+		const id = hub().nextId();
+		this.#instanceId = id;
+		try {
+			hub().open(
+				id,
+				"sessionSummaries",
+				{
+					epoch: this.#epoch,
+					debounce: SUMMARY_DEBOUNCE_MS,
+					checkpoint: this.#checkpoint,
+				},
+				{
+					item: item => {
+						if (item.k === "arm") {
+							this.#arm(item.ms as number);
+						} else if (item.k === "published") {
+							const next = item.checkpoint as Checkpoint;
+							const held = this.#checkpoint?.copy;
+							if (held && next.copy?.version === held.version) next.copy = held;
+							this.#checkpoint = next;
+							this.#events = this.#events.filter(event => event.serial > next.consumed);
+							if (item.delta) for (const listener of this.#listeners) listener(item.delta as SummaryDelta);
+						}
+					},
+					ask: q => {
+						throw new Error(`sessionSummaries has no question ${q}`);
+					},
+					lost: () => {
+						if (this.#instanceId === id) this.#instanceId = null;
+					},
+				},
+			);
+		} catch (error) {
+			if (this.#instanceId === id) this.#instanceId = null;
+			throw error;
+		}
+		return id;
+	};
+
+	#record(event: object): void {
+		this.#events.push({ ...event, serial: ++this.#next });
 	}
 
-	/**
-	 * Follow a tab's omp for as long as it lives (call once, when the tab gets it): its frames and statuses keep the
-	 * summaries current. Its subagents start over with each omp it starts and are read once as it becomes ready.
-	 */
+	#arm(ms: number): void {
+		if (this.#timer !== null) return;
+		this.#timer = this.#timers.setTimeout(() => {
+			this.#timer = null;
+			try {
+				this.#publish();
+			} catch (error) {
+				this.#retry(error);
+			}
+		}, ms);
+	}
+
+	#retry(error: unknown): void {
+		if (isCoreShutdown(error)) return;
+		if (!(error instanceof CoreError) || !["core_unavailable", "hub_lost", "hub_unknown"].includes(error.code))
+			throw error;
+		this.#arm(1_000);
+	}
+
 	track(sidecar: SummarySidecar): void {
-		if (this.#rosters.has(sidecar)) return;
-		const roster = new Roster();
-		this.#rosters.set(sidecar, roster);
+		if (this.#ids.has(sidecar)) return;
+		const source = ++this.#next;
+		this.#ids.set(sidecar, source);
+		this.#released.register(sidecar, source);
 		sidecar.on("subagentFrame", (frame: SubagentFrame) => {
-			if (roster.frame(frame, this.#timers.now())) this.changed();
-		});
-		sidecar.on("status", (payload: { status?: string } | undefined) => {
-			// A new omp knows nothing of the last one's subagents: they died with it.
-			if (payload?.status === "starting" || payload?.status === "restarting" || payload?.status === "exited") {
-				roster.clear();
-			} else if (payload?.status === "ready") {
-				void this.#readRoster(sidecar, roster);
+			if (frame.type === "subagent_event") return;
+			const at = this.#timers.now();
+			if (frame.type === "subagent_lifecycle") {
+				const row = frame.payload;
+				this.#record({ op: "lifecycle", source, at, id: row.id, status: row.status, ...agentInput(row) });
+			} else {
+				const row = frame.payload;
+				if (!row.progress?.id) return;
+				this.#record({
+					op: "progress",
+					source,
+					at,
+					id: row.progress.id,
+					status: row.progress.status,
+					...agentInput(row, row.progress, row.progress.description),
+				});
 			}
 			this.changed();
 		});
+		sidecar.on("status", (payload: { status?: string } | undefined) => {
+			const ticket = ++this.#next;
+			this.#record({ op: "status", source, ticket, status: payload?.status ?? "" });
+			if (payload?.status === "ready") void this.#readRoster(sidecar, source, ticket);
+			this.changed();
+		});
 		sidecar.on("events", (events: AgentSessionEvent[]) => {
-			if (Array.isArray(events)) roster.events(events);
+			for (const event of Array.isArray(events) ? events : []) {
+				if (event.type !== "message_end") continue;
+				const evidence = restartEvidence(event.message);
+				if (evidence) this.#record({ op: "evidence", source, ...evidence });
+			}
 			this.changed();
 		});
 		sidecar.on("frame", () => this.changed());
 	}
 
-	async #readRoster(sidecar: SummarySidecar, roster: Roster): Promise<void> {
+	async #readRoster(sidecar: SummarySidecar, source: number, ticket: number): Promise<void> {
 		try {
 			const answer = await sidecar.rpcClient?.command({ type: "get_subagents" });
 			if (!answer?.success) return;
 			const rows = (answer.data as { subagents?: SubagentSnapshot[] } | undefined)?.subagents;
 			if (!Array.isArray(rows)) return;
-			roster.snapshot(rows, this.#timers.now());
+			this.#record({
+				op: "snapshot",
+				source,
+				ticket,
+				at: this.#timers.now(),
+				rows: rows.map(row => ({
+					id: row.id,
+					status: row.status,
+					live: row.live,
+					lastUpdate: row.lastUpdate,
+					...agentInput(row, row.progress),
+				})),
+			});
 			this.changed();
 		} catch {
 			// The omp went away again: its next start reads again.
 		}
 	}
 
-	/** Something a summary says may have changed: one change goes out once the burst settles. */
 	changed(): void {
+		// While a wake is outstanding, the core receives the remaining frames together at publication.
 		if (this.#timer !== null) return;
-		this.#timer = this.#timers.setTimeout(() => {
-			this.#timer = null;
-			this.#publish();
-		}, SUMMARY_DEBOUNCE_MS);
+		try {
+			hub().callOnce(this.#instance, "changed");
+		} catch (error) {
+			this.#retry(error);
+		}
 	}
 
-	/** Every summary at the latest version (a change still gathering is taken in first). */
 	current(): VersionedSummaries {
-		if (this.#timer !== null) {
-			this.#timers.clearTimeout(this.#timer);
-			this.#timer = null;
+		if (this.#timer !== null) this.#timers.clearTimeout(this.#timer);
+		this.#timer = null;
+		try {
+			return this.#publish();
+		} catch (error) {
+			this.#retry(error);
+			throw error;
 		}
-		this.#publish();
-		return this.#copy ?? { version: `${this.#epoch}.0`, sessions: [] };
 	}
 
-	#build(): SessionSummary[] {
-		const sessions = new Map<string, SessionSummary>();
-		for (const source of this.#sources()) {
-			const facts = source.facts();
-			if (!facts) continue;
-			const agents = this.#rosters.get(source.sidecar)?.list() ?? [];
-			// One file, one row: a tab that waits outranks one that runs, which outranks an idle one.
-			const prior = sessions.get(facts.sessionPath);
-			const summary: SessionSummary = { ...facts, agents };
-			if (!prior || rank(summary) > rank(prior)) sessions.set(facts.sessionPath, summary);
-		}
-		return [...sessions.values()].sort((a, b) => (a.sessionPath < b.sessionPath ? -1 : 1));
+	#publish(): VersionedSummaries {
+		const sources = [...this.#sources()].map(({ sidecar, facts }) => ({
+			source: this.#ids.get(sidecar),
+			facts: facts(),
+		}));
+		// Keep unacknowledged inputs through a failed call. The core consumes each serial once,
+		// including when main timed out and its original call was committed later.
+		hub().callOnce(this.#instance, "publish", { sources, events: this.#events });
+		const copy = this.#checkpoint?.copy;
+		if (!copy) throw new Error("The core published no session summaries");
+		return copy;
 	}
-
-	#publish(): void {
-		const sessions = this.#build();
-		const before = this.#copy;
-		const delta = before ? diffSummaries(before.sessions, sessions) : null;
-		if (before && !delta) return;
-		const version = `${this.#epoch}.${++this.#next}`;
-		this.#copy = { version, sessions };
-		if (before && delta)
-			for (const listener of this.#listeners) listener({ base: before.version, version, ...delta });
-	}
-}
-
-function rank(summary: SessionSummary): number {
-	return summary.ask ? 3 : summary.status === "running" ? 2 : 1;
 }

@@ -49,6 +49,8 @@ export type PathName = (typeof PATH_NAMES)[number];
 
 export interface HostFacts {
 	ompAgentDir: string;
+	/** Momo's own roots under its home (the core's `paths.rs`), for `momo-paths.ts`. */
+	momoPaths: { home: string; botsRoot: string; workspacesRoot: string; legacyWorktreesRoot: string };
 	paths: Record<PathName, string>;
 	legacyUserDataMigration?: string;
 	exe: string;

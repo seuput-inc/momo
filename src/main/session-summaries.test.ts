@@ -8,6 +8,7 @@ import {
 	type SummaryDelta,
 	type VersionedSummaries,
 } from "../shared/session-summary";
+import { CoreError, stopCore } from "./core/process";
 import { SessionSummaries, type SummaryFacts, type SummarySource } from "./session-summaries";
 
 /** The builder's debounce, run when the test says. */
@@ -82,6 +83,42 @@ function world() {
 const of = (copy: VersionedSummaries, path: string) => copy.sessions.find(session => session.sessionPath === path);
 
 describe("SessionSummaries", () => {
+	it("continues the previous version and roster when the core restarts during a burst", async () => {
+		const { summaries, tab, deltas, settle } = world();
+		const { omp } = tab({ sessionPath: "/a" });
+		omp.started("one");
+		const first = summaries.current();
+		omp.started("two");
+		await stopCore();
+		await settle();
+		const latest = summaries.current();
+		expect(latest.sessions[0]?.agents.map(agent => agent.id)).toEqual(["one", "two"]);
+		expect(deltas).toHaveLength(1);
+		expect(deltas[0]?.base).toBe(first.version);
+		expect(deltas[0]?.version).toBe(latest.version);
+	});
+
+	it("retries a pending publication when a synchronous reader loses the core while sampling the tabs", () => {
+		const timers = manualTimers();
+		const state: SummaryFacts = { sessionPath: "/a", tabId: "t", cwd: "/w", kind: "agent", status: "ready" };
+		const source = { sidecar: new FakeOmp(), facts: () => state };
+		let available = true;
+		const summaries = new SessionSummaries(() => {
+			if (!available) throw new CoreError("core_unavailable", "the core is restarting");
+			return [source];
+		}, timers);
+		const held = summaries.current();
+		const deltas: SummaryDelta[] = [];
+		summaries.onChange(delta => deltas.push(delta));
+		state.status = "running";
+		summaries.changed();
+		available = false;
+		expect(() => summaries.current()).toThrow("the core is restarting");
+		available = true;
+		timers.flush();
+		expect(deltas).toMatchObject([{ base: held.version, set: [{ status: "running" }] }]);
+	});
+
 	it("counts a tab's subagents from its omp's frames, up and down, whatever window shows it", async () => {
 		const { summaries, tab, settle } = world();
 		const { omp, state } = tab({ sessionPath: "/s/a.jsonl" });
@@ -119,6 +156,24 @@ describe("SessionSummaries", () => {
 		omp.started("three");
 		await settle();
 		expect(runningAgentCount(of(summaries.current(), "/s/a.jsonl"))).toBe(2);
+	});
+
+	it("ignores a registry reply from the omp that restarted while it was being read", async () => {
+		const { summaries, tab, settle } = world();
+		const { omp } = tab({ sessionPath: "/s/a.jsonl" });
+		const pending = Promise.withResolvers<RpcResponse>();
+		omp.rpcClient.command = () => pending.promise;
+		omp.status("ready");
+		omp.status("restarting");
+		omp.started("new");
+		pending.resolve({
+			type: "response",
+			command: "get_subagents",
+			success: true,
+			data: { subagents: [{ id: "old", index: 0, agent: "task", status: "running", lastUpdate: 1 }] },
+		});
+		await settle();
+		expect(summaries.current().sessions[0]?.agents.map(row => row.id)).toEqual(["new"]);
 	});
 
 	// 2 Nov 2026, the 0.94.0 → 0.94.1 update restart: each revived subagent ended at once and stock said `failed`.
