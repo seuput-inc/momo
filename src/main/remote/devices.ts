@@ -25,7 +25,7 @@ import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { botRowOwners, orphanBotRow } from "../../shared/bot-row-owners";
 import type { ItemChangeRequest, ItemChangeResult, SharedBotsDelta } from "../../shared/bots";
 import { KEEP_AWAKE_WORKING_PREF } from "../../shared/desktop-prefs";
-import { codedError, type IpcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
+import { codedError, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	type HostView,
 	IPC_EVENTS,
@@ -60,7 +60,7 @@ import {
 	type SidebarProjectsState,
 } from "../../shared/sidebar-projects";
 import type { HostBots, HostBotsUpdate } from "../bots";
-import { core } from "../core/process";
+import { CoreError, core } from "../core/process";
 import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
 import type { Visitor, WebBlocks } from "../web/blocks-store";
@@ -77,6 +77,7 @@ import { CoreRemoteTab, type RemoteTabLogStep } from "./core-remote-tab";
 import { type HostMachineInfo, RemoteHost } from "./host-server";
 import type { LocalHostServices } from "./host-services";
 import { HostSessionList } from "./host-session-list";
+import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
 import type { PeerItemAsk, SharedArtifactAnswer } from "./item-work";
 import { type KeepAwakeBlocker, KeepAwakePolicy } from "./keep-awake";
@@ -84,7 +85,6 @@ import { LinkRelaySocket } from "./link-relay-socket";
 import { PeerQuota, type QuotaReservation } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
 import { DevicePortTunnels } from "./port-tunnels";
-import { REFUSAL_CODES } from "./protocol";
 import { SharingCore, type SharingSnapshot, type TailnetAccess } from "./sharing";
 
 /** What a device keeps of its hosts' subagent pictures: a few hundred captures, a day of heavy browser work. */
@@ -99,13 +99,6 @@ type SharedArtifact = z.infer<typeof SharedArtifactAnswer>["artifact"];
 
 /** The one "approve new devices" switch, shared with Mobile web (`MOBILE_WEB_PREFS.confirmNewDevices`, written there). */
 const CONFIRM_KEY = "mobileWeb.confirmNewDevices";
-
-/** A refusal (or this side's verdict) as the error code the renderer localizes. */
-function remoteErrorCode(code: string): IpcErrorCode {
-	const mapped = `remote_${code}`;
-	if ((REFUSAL_CODES as readonly string[]).includes(code) && isIpcErrorCode(mapped)) return mapped;
-	return code === "unreachable" ? "remote_unreachable" : "remote_protocol";
-}
 
 export interface RemoteDevicesDeps {
 	userData: string;
@@ -465,19 +458,19 @@ export class RemoteDevices {
 		return this.#broadcastState();
 	}
 
-	/** Keep a device out: block its node (its login when it never bound one), then forget it. */
+	/**
+	 * Keep a device out: the core blocks its node (its login when it never bound one) and forgets it
+	 * (`Devices::block`, `crates/remote/src/remote/devices/commands.rs`; a window's `remote:block-peer` runs it there
+	 * and asks only `peerRevoked`).
+	 */
 	async blockPeer(deviceId: unknown): Promise<RemoteState> {
 		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		const peer = this.#peer(deviceId);
-		if (!peer) throw codedError("remote_unknown_device", "Unknown device");
-		const blocks = this.#deps.blocks();
-		if (!blocks) throw codedError("remote_tailscale_off", "Blocks are not available yet");
-		if (peer.nodeId) {
-			blocks.add({ scope: "node", key: peer.nodeId, name: peer.name, tailscaleLogin: peer.login });
-		} else if (peer.login) {
-			blocks.add({ scope: "login", key: peer.login, name: peer.name, tailscaleLogin: peer.login });
+		try {
+			await (await this.#sharing).block(deviceId);
+		} catch (error) {
+			if (error instanceof CoreError && isIpcErrorCode(error.code)) throw codedError(error.code, error.message);
+			throw error;
 		}
-		await (await this.#sharing).revoke(deviceId);
 		return this.peerRevoked(deviceId);
 	}
 
@@ -505,15 +498,31 @@ export class RemoteDevices {
 		return (await this.#sharing).watch(watcher, on === true);
 	}
 
-	/** Connect to a computer of the tailnet by its Tailscale node; pins its key (`key_mismatch` for another one). */
+	/** A window's watch the core ran itself (`remote:watch-tailnet`): asked again should the core's instance reopen. */
+	tailnetWatched(watcher: number, on: boolean): void {
+		this.#core?.watched(watcher, on);
+	}
+
+	/**
+	 * Connect to a computer of the tailnet by its Tailscale node; pins its key (`remote_key_mismatch` for another
+	 * one). The core connects and names the failure's code (`Devices::connect_host`, `devices/commands.rs`); a window's
+	 * `remote:connect` runs it there and asks only `hostConnected`.
+	 */
 	async connect(nodeId: unknown): Promise<HostView> {
 		if (typeof nodeId !== "string" || !nodeId) throw codedError("remote_unreachable", "Missing computer");
 		const answer = await (await this.#sharing).connect(nodeId, HELLO_CAPABILITIES);
 		if ("failed" in answer) {
 			const { code, message } = answer.failed;
-			throw codedError(code === "tailscale_off" ? "remote_tailscale_off" : remoteErrorCode(code), message);
+			throw codedError(isIpcErrorCode(code) ? code : "remote_protocol", message);
 		}
-		const paired = answer.host;
+		return this.hostConnected(answer.host);
+	}
+
+	/** The core paired a host (`paired`: its record as Connect just wrote it): this computer's link to it is made anew. */
+	hostConnected(record: unknown): HostView {
+		const paired = record as PairedHost;
+		if (typeof paired?.deviceId !== "string" || !paired.deviceId)
+			throw codedError("remote_unknown_device", "Unknown device");
 		// Its open tabs go on over the new link: left on the closed one they read "offline" while the host is online.
 		const old = this.#links.get(paired.deviceId)?.tabs;
 		const tabs = old ? [...old] : [];
@@ -531,18 +540,36 @@ export class RemoteDevices {
 		return this.#hostView(paired.deviceId) ?? toHostView(paired.deviceId, paired.name);
 	}
 
+	/** Install or open Tailscale, then read it again (a window's `remote:tailscale-action` asks `tailscaleStep`). */
 	async tailscaleAction(action: unknown): Promise<RemoteState> {
-		if (action !== "install" && action !== "start-app") throw new Error("Unknown Tailscale action");
-		await this.#deps.tailscaleAction(action);
+		await this.tailscaleStep(action);
 		await (await this.#sharing).poll();
 		return this.state();
 	}
 
+	/** Mobile web's Tailscale step: the core reads Tailscale again after it (`remote:tailscale-action`). */
+	async tailscaleStep(action: unknown): Promise<void> {
+		if (action !== "install" && action !== "start-app") throw new Error("Unknown Tailscale action");
+		await this.#deps.tailscaleAction(action);
+	}
+
+	/** A known host forgotten here: its link and bots go, the core ends its own link and drops the record. */
 	async removeHost(deviceId: unknown): Promise<RemoteState> {
+		await this.hostUnlinking(deviceId);
+		await (await this.#sharing).removeHost(deviceId as string);
+		return this.hostRemoved(deviceId);
+	}
+
+	/** Before the core removes a host (`remote:remove-host`): this computer's link to it and its bots go. */
+	async hostUnlinking(deviceId: unknown): Promise<void> {
 		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
 		this.#unlink(deviceId);
 		await this.#tellBots(deviceId, { forget: true });
-		await (await this.#sharing).removeHost(deviceId);
+	}
+
+	/** The core removed a host (`Devices::remove_host`): the windows read its sessions and the state again. */
+	hostRemoved(deviceId: unknown): RemoteState {
+		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
 		this.#deps.broadcast(IPC_EVENTS.SESSIONS_CHANGED, { device: deviceId } satisfies IpcSessionsChanged);
 		return this.#broadcastState();
 	}

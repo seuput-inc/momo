@@ -382,12 +382,24 @@ export class SharingCore {
 	}
 
 	watch(watcher: number, on: boolean): Promise<TailnetComputer[]> {
-		if (on) this.#watchers.add(watcher);
-		else this.#watchers.delete(watcher);
+		this.watched(watcher, on);
 		return this.#call("remote.devices.watch", { watcher, on }, 120_000);
 	}
 
-	/** `{host}` once paired, or the code a refusal or failure gave (`tailscale_off`, `unreachable`, a refusal code). */
+	/**
+	 * A view's watch the core already started or stopped (a window's `remote:watch-tailnet`, run by the core itself):
+	 * remembered so it is asked again when the instance reopens.
+	 */
+	watched(watcher: number, on: boolean): void {
+		if (on) this.#watchers.add(watcher);
+		else this.#watchers.delete(watcher);
+	}
+
+	/**
+	 * `{host}` once paired with `capabilities` in the hello (a window's `remote:connect` uses the core's own copy of
+	 * `HELLO_CAPABILITIES`), or the window's code for the failure (`remote_tailscale_off`, `remote_<refusal>`,
+	 * `remote_unreachable`, `remote_protocol`: `devices/commands.rs`).
+	 */
 	connect(
 		nodeId: string,
 		capabilities: object,
@@ -397,6 +409,11 @@ export class SharingCore {
 
 	revoke(deviceId: string): Promise<boolean> {
 		return this.#call("remote.devices.revoke", { deviceId });
+	}
+
+	/** Block a device in Mobile web's book and forget it (`Devices::block`, `devices/commands.rs`). */
+	block(deviceId: string): Promise<void> {
+		return this.#call("remote.devices.block", { deviceId });
 	}
 
 	removeHost(deviceId: string): Promise<void> {
