@@ -2,7 +2,7 @@
 //! The connection stays attached until exit, just like a standalone or hosted lane.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::state::{Ctx, Entry};
 use crate::server::{Answer, Call, Fault};
@@ -47,7 +47,64 @@ pub(crate) fn open_local_lane(call: Call) -> Answer {
     })
 }
 
+/// A desktop restart addresses its own window's selected entry. While the pool is
+/// absent or the entry is external, the existing dispatcher handles its recovery or override.
+pub(crate) async fn ipc_restart(
+    win: i64,
+    tab: Option<String>,
+    session: Option<String>,
+) -> Result<bool, Fault> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return Ok(false) };
+            let target = ctx.with(|pool| {
+                Ctx::entry_for_window(pool, win, tab.as_deref())
+                    .filter(|entry| {
+                        entry.device.is_none() && !entry.hosted_view && !entry.preparing
+                    })
+                    .map(|entry| {
+                        (
+                            entry.tab_id.clone(),
+                            session.or_else(|| entry.session_file.clone()),
+                        )
+                    })
+            });
+            let Some((tab, file)) = target else {
+                return Ok(false);
+            };
+            ctx.start_or_restart(&tab, "restart", file).await?;
+            Ok(true)
+        })
+    })
+    .await?
+}
+
 impl Ctx {
+    /// A live local mirror reserves its place among outstanding commands and retires its RPC
+    /// handle synchronously. The pool keeps the inbox across that callback, including a nested close.
+    pub(super) async fn start_or_restart(
+        &self,
+        tab: &str,
+        action: &str,
+        file: Option<String>,
+    ) -> Result<(), Fault> {
+        let bound = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            Some((entry.page.lane.clone()?, entry.local_lane.clone()?))
+        });
+        let mut params = json!({"tab": tab, "sessionFile": file});
+        if let Some((id, _)) = &bound {
+            params["lane"] = json!(id);
+        }
+        let receipt = self.ask(action, params).await?;
+        if let Some(seq) = receipt.as_u64()
+            && let Some((id, lane)) = bound
+        {
+            lane.restart(&id, seq, file);
+        }
+        Ok(())
+    }
+
     /// The mirror reserves a numbered stop after its last command (including whenExited).
     /// A release that overtakes the open settles those waiters and bars the late launch.
     pub(super) fn dispose_lane(&self, entry: &mut Entry, stop: Option<&Value>) {
