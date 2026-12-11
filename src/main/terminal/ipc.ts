@@ -136,12 +136,8 @@ export function registerTerminalIpc(
 		}
 		released?.(tabId, exited);
 	};
+	// `terminal:shells` needs no main: the core's pool says whether the tab is a paired host's (B3-37).
 	bindCorePort("terminal.ipcPort", {
-		tabDevice: (call: TerminalIpcPortCall) => {
-			const { win } = callerFromPort(call);
-			const tabId = call.args?.[0];
-			return win && typeof tabId === "string" ? (pool.tabTarget(win, tabId)?.device ?? null) : null;
-		},
 		bindLocal: async (call: TerminalIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const [tabId, operation] = call.args as [string, TerminalOperation];

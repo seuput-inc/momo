@@ -558,6 +558,29 @@ Simple fresh agent tabs in registered desktop windows acquire directly in the po
 - **Profile changes.** The core answers `list`. `create`, `pickExtension`, `addExtension`, `discardExtension` and `revokeExtension` are each one ask on the shell's port. The shell answers them in `tauri-shell/src/preview/profiles.rs` `core_ask`, on the blocking pool (`core_ipc.rs` `port_ask`). Each call waits its turn on the Preview queue like main's `previewProfile.*` calls, now one `ProfileCall` type whether main or the core asks. For `pickExtension {profile, wc}` the shell first shows the folder dialog over the asking page's window (`page_dialogs::extension_folder`, the presenter `system:open-dialog` uses) and then runs `stageExtension`. A cancelled dialog answers null. The other changes answer with the list the shell wrote before it answered (`profiles_list`). Only `delete` goes to main's `preview.hostIpcPort` `profiles`, because its tabs close in main's Preview pages first. `PreviewProfileHost` drops to `list` and `delete`. Without a shell, a change fails with `shell_unavailable`.
 - **Tests.** Core `ipc::preview::tests`: each change's shell ask; create, pick, a refused revoke and a paired caller against a captured shell port; refusals before any open. Base `visuals::store::tests::a_persons_open_is_the_agents_open_and_names_the_visual_to_reveal`. Shell: `preview::profiles::tests::the_core_asks_every_change_but_delete_and_never_a_list` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`. Services: the argument checks and the `delete` forward. Vitest `src/main/preview/host.test.ts`: main answers only a `delete`.
 
+### Stage 2 B3-37 · Page launch marks without main, and the remaining small ports (#421)
+
+`runtime.ipcPort` is deleted. A page's launch timing mark (`runtime:startup-mark`) never reaches main. The core admits the three renderer marks as before (`crates/core/src/ipc/runtime.rs`) and asks the shell's port twice (`tauri-shell/src/watchdog/startup.rs`, PROTOCOL.md › `runtime.startupMark`):
+
+- `runtime.startupMark {mark}` claims the mark for this launch of main and answers main's clock: milliseconds since the shell started Node, about where main's `performance.now()` counted from. A mark this launch already wrote answers null and nothing is written. The shell outlives a core restart, so the claims keep main's checkpoint rule; a new Node starts a new launch (`node_started`, called where `node_host` spawns it).
+- The core builds the phase and report with the same rule as main's own marks (`mark_report`), then asks `runtime.startupStep {phase, step, report}`. The shell moves the hang watchdog's step (`watchdog::mark`, main's `markMainStep`) and hands the line to the core's `logs.runtime` with main's context (`native_sink::write_runtime_line`), in main's order.
+
+Differences: the line's `pid` is the shell's, as the shell's other lines have it. `sinceLaunchMs` counts from the shell's spawn of Node, a few milliseconds before Node's own time origin. Main's own marks (`markStartup`) keep main's checkpoint and clock until main goes.
+
+`terminal.ipcPort` loses `tabDevice`. `terminal:shells` asks the core's pool whether the window shows the tab for a paired host (`ipc/fs` `workspace`, the same read as the Files panel), and an unknown tab or the quick terminal lists this computer's shells, as main's `tabTarget(...).device` did. `bindLocal` stays: main binds the local PTY in the same tick as its live-tab lookup and ties it to the page's destruction and the tab's release.
+
+Checked and kept, with the owner each still needs:
+
+- `prefs.ipcPort`, `procs.systemIpcPort` and `procs.resourcesIpcPort` are served from `crates/agent/` (`prefs/ipc.rs`, `procs/ipc.rs`), which a parallel worker owns in this round. Their remaining methods need main's live state in any case: generic preference writes with their side effects, the browser relay install, macOS permissions, the quit guard, notification batching and the tag ledger.
+- `models.ipcPort`: `stockHost` and `signInProbe` read main's rotating stock-helper host and its startup account mirror; provider edits share the account registration queue; rotation and credit spend reach running sidecars.
+- `omp.hostIpcPort`: the desktop version, appearance and updater state, and bridge-health results, are main's.
+- `profiles.ipcPort`: `profilesGuard` and `profilesChanged` need the live sidebar, session index, running sidecars and paired session lists.
+- `stats.ipcPort`: `statsDown` is main's translated text (the core has no UI catalog); benchmark and research runs keep main's per-window job tracking.
+- `fs.ipcPort`: `listLocale` is Node's ICU collation locale, which no native read reproduces exactly; `changed` reaches paired pages too, and the core's broadcast (`pages.broadcast`) is desktop-only; the rest are the paired link, trash, dialogs and page lifetime.
+- `preview.ipcPort` keeps `hostPort` (the paired host's forward on `RemoteDevices`), and `preview.hostIpcPort` keeps the eight live page and stream methods and `profiles` `delete`, until the Preview page owner moves into `tauri-shell`.
+
+Tests: core `ipc::runtime::tests::a_page_mark_is_claimed_on_the_shells_clock_and_stepped_there` and `ipc::terminal::tests::local_shells_and_invalid_requests_need_no_main_port`; shell `watchdog::startup::tests` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`; Vitest `src/main/terminal/requests.test.ts`.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
