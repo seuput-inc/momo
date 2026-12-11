@@ -740,10 +740,7 @@ impl<'w> Profiles<'w> {
         for _ in 0..8 {
             let mut bytes = [0u8; 5];
             crate::sys::random(&mut bytes).map_err(Fault::io)?;
-            let id = format!(
-                "p-{}",
-                bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-            );
+            let id = format!("p-{}", crate::hex(&bytes));
             let taken = registry.profiles.iter().any(|profile| profile.id == id)
                 || std::fs::symlink_metadata(self.root()?.join(&id)).is_ok();
             if !taken {

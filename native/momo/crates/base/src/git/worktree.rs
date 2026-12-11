@@ -513,7 +513,7 @@ pub(super) async fn add(params: AddParams, scope: Scope) -> Result<Added, Fault>
     let workspace = {
         let (held_root, primary) = (root.clone(), params.primary.clone());
         blocking(move || {
-            let primary = super::branches::real(&primary).unwrap_or(primary);
+            let primary = real(&primary).unwrap_or(primary);
             repo_workspace(&held_root, &primary, true)
         })
         .await?
@@ -2318,7 +2318,7 @@ mod add_tests {
             .unwrap();
         assert_eq!(PathBuf::from(&added.path), root.join("repo").join("task"));
         assert_eq!(added.branch, "momo/task");
-        let real_first = super::super::branches::real(first.to_str().unwrap()).unwrap();
+        let real_first = super::real(first.to_str().unwrap()).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join("repo").join(crate::paths::REPO_MARK))
                 .unwrap()
@@ -2328,7 +2328,7 @@ mod add_tests {
         let mut other = params(&second, None, Vec::new());
         other.root = root.to_str().unwrap().to_owned();
         let added = add(other, Scope::detached()).await.unwrap();
-        let real_second = super::super::branches::real(second.to_str().unwrap()).unwrap();
+        let real_second = super::real(second.to_str().unwrap()).unwrap();
         let hashed = root.join(format!("repo-{}", crate::paths::repo_hash(&real_second)));
         assert_eq!(PathBuf::from(&added.path), hashed.join("task"));
         // Each repository finds its own folder again, and a lookup makes nothing.
