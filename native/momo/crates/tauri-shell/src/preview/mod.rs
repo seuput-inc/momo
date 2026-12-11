@@ -1740,6 +1740,8 @@ fn load_failure(
     }
     wc_state(wc);
     wc_event(wc, "did-fail-load", json!([code, message, url, true]));
+    // An aborted request is not a page error (for example, Stop after a document committed).
+    finish_visit(entry, wc, code != -3);
     wc_event(wc, "did-stop-loading", json!([]));
 }
 /// The pages (by `wc`) whose entry `wanted` picks.
@@ -2698,6 +2700,7 @@ async fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             document.frame = Some(frame_id);
             if !same_document {
                 document.frame_pixels = None;
+                document.navigation.committed(entry.panel, &url);
             }
             drop(document);
             if same_document {
@@ -2719,7 +2722,7 @@ async fn update_page(entry: &Entry, wc: u64, update: events::Update) {
                 crate::native_sink::emit("wc.state", json!({"wcId":wc,"crashed":false}));
                 wc_event(wc, "did-navigate", json!([url]));
                 if restored {
-                    stop_loading(wc);
+                    stop_loading(entry, wc);
                 }
             }
         }
@@ -2735,7 +2738,7 @@ async fn update_page(entry: &Entry, wc: u64, update: events::Update) {
                 return;
             }
             if !loading {
-                stop_loading(wc);
+                stop_loading(entry, wc);
                 return;
             }
             if let Some(page) = runtime().registry.lock().expect("registry").page_mut(wc) {
@@ -2811,7 +2814,31 @@ async fn update_page(entry: &Entry, wc: u64, update: events::Update) {
         }
     }
 }
-fn stop_loading(wc: u64) {
+/// Record the committed address (before any in-page navigation) with the title at stop. Eligibility,
+/// including credential and scheme filtering, belongs to the core's existing history store.
+fn finish_visit(entry: &Entry, wc: u64, failed: bool) {
+    let visit = entry
+        .document
+        .lock()
+        .expect("Preview document")
+        .navigation
+        .stopped_visit(failed);
+    if let Some(url) = visit
+        && let Some(title) = runtime()
+            .registry
+            .lock()
+            .expect("registry")
+            .page(wc)
+            .map(|page| page.title.clone())
+    {
+        let _ = crate::core_ipc::call_method(
+            "previewHistory.add",
+            json!({"userData":runtime().user_data,"url":url,"title":title}),
+        );
+    }
+}
+
+fn stop_loading(entry: &Entry, wc: u64) {
     let changed = {
         let mut registry = runtime().registry.lock().expect("registry");
         registry.page_mut(wc).is_some_and(|page| {
@@ -2822,6 +2849,7 @@ fn stop_loading(wc: u64) {
     };
     if changed {
         wc_state(wc);
+        finish_visit(entry, wc, false);
         wc_event(wc, "did-stop-loading", json!([]));
     }
 }
@@ -2861,7 +2889,7 @@ async fn lifecycle(entry: &Entry, wc: u64, params: &Value) {
             }) {
                 return;
             }
-            stop_loading(wc);
+            stop_loading(entry, wc);
             wc_event(wc, "did-finish-load", json!([]));
             if let Some(win) = runtime()
                 .registry
