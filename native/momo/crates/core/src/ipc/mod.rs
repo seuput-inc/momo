@@ -64,6 +64,7 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 pub fn register(registry: &mut Registry) {
     registry.add("pool.spawnWindow", windows::spawn);
     resources::register(registry);
+    preview::register(registry);
     rpc::register(registry);
     runtime::register(registry);
     shell::register(registry);
@@ -668,7 +669,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:page",
-        handler: crate::browsing::ipc_page,
+        handler: preview::ipc_page,
     },
     Owned {
         channel: "preview:profiles",

@@ -12,7 +12,7 @@
 import { promises as fsp, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, BrowserWindow, dialog, Notification, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, Notification, shell } from "electron";
 import { AUTO_TITLE_EVOLVE_PREF, AUTO_TITLE_PREF } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import { DELEGATION_PREF, isDelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
 import { JUDGE_ASSIST_PREF, judgeAssistEnabled } from "../../resources/gui-bridge/modes/judge-assist-contracts";
@@ -176,9 +176,9 @@ import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { ompAvailability, refuseWithoutOmp } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
-import { registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
-import { runVisualizeTool, VISUALIZE_TOOL, type VisualShown, VisualStore } from "./preview/visuals";
+import { servePreviewTabs } from "./preview/tabs";
+import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
 import {
 	decodeBinaryRead,
 	HOST_FS_READ_BINARY_TIMEOUT_MS,
@@ -589,51 +589,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
 	// main's pool and the project list from prefs, and keeps the choice itself.
 	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
-	// The core uses this port for logical tabs, the page a paired viewer's stream shows and the live host-port tunnel.
-	const visualPages = registerPreviewHost(
-		handlers =>
-			bindCorePort("preview.hostIpcPort", {
-				// The paired-device service owns the live tunnel and its lifetime on the link.
-				hostPort: ({ device, tab, port }: { device: string; tab: string; port: number }) =>
-					deps.remoteDevices.hostPort(device, tab, port),
-				command: (call: CoreIpcPortCall) =>
-					handlers.command(
-						callerFromPort(call),
-						call.args?.[0] as Parameters<typeof handlers.command>[1],
-						call.args?.[1] as VisualShown[] | undefined,
-					),
-				// `preview:save-pdf`, `stream-copy`, `stream-pdf` (B3-45, #431) and a paired viewer's `stream-poll`,
-				// `stream-input` and `stream-dialog` (B3-48, #436) are the core's and the shell's: main only names the
-				// page from its logical tabs.
-				pageTarget: (call: CoreIpcPortCall) => handlers.pageTarget(callerFromPort(call), call.args?.[0]),
-				page: (call: CoreIpcPortCall) => handlers.page(callerFromPort(call), call.args?.[0]),
-				closeProfileTabs: (call: CoreIpcPortCall) => {
-					const id = call.args?.[0];
-					if (typeof id !== "string") throw new Error("Invalid Preview profile id");
-					handlers.closeProfileTabs(id);
-				},
-			}),
-		(senderId, tabId) => {
-			const win = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId);
-			const target = win ? deps.sidecarPool.tabTarget(win, tabId) : null;
-			// A named tab this window does not own counts as remote: agent browsing refuses it.
-			return tabId ? !target || Boolean(target.device) : Boolean(target?.device);
-		},
-		undefined,
-		{
-			// A paired phone's preview (streamed by the shell): its tab may be a paired host's, like a window's.
-			isRemote: (win, tabId) => {
-				const target = deps.sidecarPool.tabTarget(win, tabId);
-				return tabId ? !target || Boolean(target.device) : Boolean(target?.device);
-			},
-			hostScale: () => screen.getPrimaryDisplay().scaleFactor,
-		},
+	// The Preview's logical tabs are the shell's (tauri-shell/src/preview/tabs, B3-50 #439); the core's port keeps only
+	// the live host-port tunnel, which the paired-device service owns on the link.
+	bindCorePort("preview.hostIpcPort", {
+		hostPort: ({ device, tab, port }: { device: string; tab: string; port: number }) =>
+			deps.remoteDevices.hostPort(device, tab, port),
+	});
+	// The window a Preview owner names: an app window's page id, or a paired viewer's (negative) window id.
+	const previewOwnerWindow = (owner: number): ClientWindow | undefined =>
+		owner > 0
+			? BrowserWindow.getAllWindows().find(window => window.webContents.id === owner)
+			: deps.webPages?.().find(window => window.webContents.id === owner);
+	const visualPages = servePreviewTabs({
 		// Agent browsing on a paired host's tab: its relay is on the host's loopback, so the frames cross the link.
-		(win, tabId) => {
-			const target = deps.sidecarPool.tabTarget(win, tabId);
+		tunnel: (owner, tabId) => {
+			const win = previewOwnerWindow(owner);
+			const target = win ? deps.sidecarPool.tabTarget(win, tabId) : null;
 			return target?.device ? deps.remoteDevices.previewRelay(target.device, target.tabId) : null;
 		},
-	);
+	});
 	const { sidecarPool, sessionIndex, logWatcher, windowManager, remoteDevices } = deps;
 	const { desktopItemFeeds } = deps;
 	const itemWindows = new WeakSet<IpcCaller["sender"]>();

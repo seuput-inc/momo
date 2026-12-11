@@ -12,11 +12,14 @@
 //!   shell's check and copy), `addExtension`, `discardExtension` and `revokeExtension` are one ask each on the shell's
 //!   port (`tauri-shell/src/preview/profiles.rs` `core_ask`), answered on the shell's Preview queue as main's
 //!   `previewProfile.*` calls are; the changed list is then read as a `list` is (the shell writes it before it
-//!   answers). Before deletion the core also asks main to close its logical tabs in the profile.
-//! - **`preview:stream-poll`, `stream-input`, `stream-dialog`** (B3-48, #436). Main names the paired viewer's shown page
-//!   from its logical tabs (`browsing::stream_page`); the viewer's poll, gestures and dialog answers are then the
-//!   shell's stream's (`previewStream.*`, `tauri-shell/src/preview/stream.rs`). A viewer that polls before its panel
-//!   made its page is answered empty after `NO_PAGE_RETRY`.
+//!   answers). Before deletion the core also asks the shell's tab table to close the profile's tabs.
+//! - **`preview:command`, `preview:page`** (B3-50, #439). The shell's logical tab table (`tauri-shell/src/preview/tabs`)
+//!   runs them for the asking window (`local_read_window`: an app page's id or a paired viewer's negative window), with
+//!   the core's word on whether its tab is a paired host's (`pool::ipc_workspace`) and a visual's catalog views.
+//! - **`preview:stream-poll`, `stream-input`, `stream-dialog`** (B3-48, #436). The tab table names the paired viewer's
+//!   shown page (`previewTabs.pageTarget`); the viewer's poll, gestures and dialog answers are then the shell's
+//!   stream's (`previewStream.*`, `tauri-shell/src/preview/stream.rs`). A viewer that polls before its panel made its
+//!   page is answered empty after `NO_PAGE_RETRY`.
 
 use serde_json::{Value, json};
 
@@ -28,6 +31,8 @@ use momo_base::visuals::{TabRequest, tab_views};
 
 /// `PREVIEW_VISUAL` (`src/shared/preview.ts`): the tab's window opens the visual (it shows when the tab is in front).
 const PREVIEW_VISUAL: &str = "preview:visual";
+/// `PREVIEW_STATE`: a Preview's state to its window.
+const PREVIEW_STATE: &str = "preview:state";
 const NOT_LOCAL: &str = "Only a tab on this computer shows its files in the Preview";
 
 fn invalid_file() -> Fault {
@@ -40,7 +45,7 @@ fn user_data(ctx: &IpcContext) -> Result<std::path::PathBuf, Fault> {
         .ok_or_else(|| Fault::new("internal", "momo-core IPC started without userData"))
 }
 
-/// The page supplies only a command. A second argument on the host wire is exclusively the
+/// The page supplies only a command. A second argument on the shell's ask is exclusively the
 /// core's ordered visual views. No renderer-supplied arguments can supply a page URL or partition.
 async fn command_args<F>(
     ctx: &IpcContext,
@@ -71,16 +76,149 @@ where
     {
         return Err(refused());
     }
-    browsing::require_page_host()?;
     args.push(tab_views(user_data(ctx)?.join("visuals"), request).await?);
     Ok(args)
 }
 
+/// The Preview a call is for: the asking app window's (its page's id) or paired viewer's (its negative window id).
+fn owner(ctx: &IpcContext) -> Result<i64, Fault> {
+    local_read_window(ctx).ok_or_else(|| Fault::new("forbidden", "Invalid preview owner"))
+}
+
+/// Whether the owner's tab `tab` (or its shown tab) runs on a paired host: its loopback addresses stay blocked and its
+/// agent's relay crosses the link. A named tab the window does not own counts as remote.
+async fn tab_remote(win: i64, tab: Option<String>) -> bool {
+    let named = tab.as_deref().is_some_and(|tab| !tab.is_empty());
+    match crate::pool::ipc_workspace(win, tab).await {
+        Ok(Workspace::Remote { .. }) => true,
+        Ok(Workspace::Local(None)) => named,
+        Ok(Workspace::Local(Some(_))) => false,
+        Err(_) => named,
+    }
+}
+
+/// Direct core IPC `preview:command`: the shell's tab table runs it (`previewTabs.command`) and answers the window's
+/// Preview state. A `newTab` that names a profile opens in its sign-ins, so its caller is held to the profile policy
+/// here and the profile is looked up (`profile_ref`); the shell gets its `PreviewProfileRef` (`{id, name}`).
 pub(super) fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let args = command_args(&ctx, args, crate::pool::ipc_workspace).await?;
-        browsing::ipc_command(ctx, args).await
+        let owner = owner(&ctx)?;
+        let mut args = command_args(&ctx, args, crate::pool::ipc_workspace).await?;
+        let mut request = args.first().cloned().unwrap_or(Value::Null);
+        let views = args.get_mut(1).map(Value::take);
+        let profile = (request["action"] == "newTab")
+            .then(|| request.get("profile").cloned())
+            .flatten();
+        let _opening = match profile {
+            Some(profile) => {
+                if let Some(fault) = browsing::profile_refusal(&ctx.caller) {
+                    return Err(fault);
+                }
+                let opening = browsing::PROFILE_TABS.read().await;
+                request["profile"] = browsing::profile_ref(&ctx, &profile).await?;
+                Some(opening)
+            }
+            None => None,
+        };
+        let remote = tab_remote(owner, None).await;
+        let tab = request["tabId"].as_str().filter(|tab| !tab.is_empty());
+        let named = match tab {
+            Some(tab) => tab_remote(owner, Some(tab.to_owned())).await,
+            None => remote,
+        };
+        let mut ask =
+            json!({ "owner": owner, "request": request, "remote": remote, "tabRemote": named });
+        if let Some(views) = views {
+            ask["views"] = views;
+        }
+        shell_request::<Value>("previewTabs.command", &ask)
+            .await
+            .map(Some)
     })
+}
+
+/// Direct core IPC `preview:page`: the page tools on the window's shown page (`previewTabs.page`).
+pub(super) fn ipc_page(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let owner = owner(&ctx)?;
+        let request = args.into_iter().next().unwrap_or(Value::Null);
+        shell_request::<Value>(
+            "previewTabs.page",
+            &json!({ "owner": owner, "request": request }),
+        )
+        .await
+        .map(Some)
+    })
+}
+
+/// Which Preview page `purpose` works on: the shell's tab table answers (`previewTabs.pageTarget`) with the checks
+/// main's `savePdf`, `streamCopy` and `streamPdf` made (the caller's own window or paired viewer, a page that is loaded
+/// and not crashed, a freed tab woken first). The page's work is then the shell's (`previewPage.*`). `stream` is None
+/// while a viewer's panel has not made its page yet (it polls before its first layout).
+async fn page_target(
+    ctx: &IpcContext,
+    purpose: &'static str,
+) -> Result<Option<browsing::PageTarget>, Fault> {
+    let owner = owner(ctx).map_err(|fault| match purpose {
+        "savePdf" => fault,
+        _ => Fault::new("forbidden", "No streamed preview page"),
+    })?;
+    let target: Value = shell_request(
+        "previewTabs.pageTarget",
+        &json!({ "owner": owner, "purpose": purpose }),
+    )
+    .await?;
+    if target.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value(target)
+        .map(Some)
+        .map_err(|_| Fault::new("internal", "Invalid Preview page"))
+}
+
+async fn named_page(
+    ctx: &IpcContext,
+    purpose: &'static str,
+) -> Result<browsing::PageTarget, Fault> {
+    page_target(ctx, purpose)
+        .await?
+        .ok_or_else(|| Fault::new("internal", "Invalid Preview page"))
+}
+
+async fn stream_page(ctx: &IpcContext) -> Result<Option<u64>, Fault> {
+    Ok(page_target(ctx, "stream").await?.map(|target| target.page))
+}
+
+/// Shell → core: a paired viewer's Preview state (`preview:state`), through the router as main's
+/// `webContents.send` did; and whether an owner's shown tab is a paired host's (for the loopback rule of a navigation
+/// its page starts).
+pub(super) fn register(registry: &mut crate::server::Registry) {
+    use crate::server::{Reply, at_once};
+    #[derive(serde::Deserialize)]
+    struct ViewerState {
+        win: i64,
+        state: Value,
+    }
+    #[derive(serde::Deserialize)]
+    struct Owner {
+        owner: i64,
+    }
+    registry.add("preview.viewerState", |call| {
+        at_once(call.params::<ViewerState>().and_then(|pushed| {
+            if pushed.win >= 0 {
+                return Err(Fault::invalid_params("not a paired viewer"));
+            }
+            crate::pages::send(&[pushed.win], PREVIEW_STATE, &pushed.state);
+            Reply::json(&Value::Null)
+        }))
+    });
+    registry.add("preview.ownerRemote", |call| {
+        let owner = call.params::<Owner>();
+        Box::pin(async move {
+            let owner = owner?.owner;
+            Reply::json(&tab_remote(owner, None).await)
+        })
+    });
 }
 
 /// A delegated caller retains its selected window, including a paired window registered on the router.
@@ -145,7 +283,7 @@ pub(super) fn ipc_open_file(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub(super) fn ipc_save_pdf(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let wc = ctx.caller.window.filter(|wc| *wc > 0);
-        let target = browsing::page_target(ctx, "savePdf").await?;
+        let target = named_page(&ctx, "savePdf").await?;
         let wc = wc.ok_or_else(|| Fault::new("forbidden", "Invalid preview owner"))?;
         shell_request::<Value>(
             "previewPage.savePdf",
@@ -159,7 +297,7 @@ pub(super) fn ipc_save_pdf(ctx: IpcContext, _args: Vec<Value>) -> Handled {
 /// Direct core IPC `preview:stream-copy`: the paired viewer's shown page's selection, read by the shell.
 pub(super) fn ipc_stream_copy(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let target = browsing::page_target(ctx, "streamCopy").await?;
+        let target = named_page(&ctx, "streamCopy").await?;
         let text: Value =
             shell_request("previewPage.selection", &json!({ "page": target.page })).await?;
         let text = text.as_str().unwrap_or_default();
@@ -174,7 +312,7 @@ pub(super) fn ipc_stream_copy(ctx: IpcContext, _args: Vec<Value>) -> Handled {
 /// what the link carries.
 pub(super) fn ipc_stream_pdf(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let target = browsing::page_target(ctx, "streamPdf").await?;
+        let target = named_page(&ctx, "streamPdf").await?;
         let printed: Value =
             shell_request("previewPage.pdf", &json!({ "page": target.page })).await?;
         stream_pdf(&target.title, &printed).map(Some)
@@ -193,7 +331,7 @@ fn empty_poll() -> Value {
 /// the poll itself.
 pub(super) fn ipc_stream_poll(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let Some(page) = browsing::stream_page(ctx).await? else {
+        let Some(page) = stream_page(&ctx).await? else {
             tokio::time::sleep(NO_PAGE_RETRY).await;
             return Ok(Some(empty_poll()));
         };
@@ -210,7 +348,7 @@ pub(super) fn ipc_stream_poll(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// Direct core IPC `preview:stream-input` `[batch]`: the viewer's gestures for its shown page, in order in the shell.
 pub(super) fn ipc_stream_input(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let Some(page) = browsing::stream_page(ctx).await? else {
+        let Some(page) = stream_page(&ctx).await? else {
             return Ok(None);
         };
         let batch = args.into_iter().next().unwrap_or(Value::Null);
@@ -226,7 +364,7 @@ pub(super) fn ipc_stream_input(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// Direct core IPC `preview:stream-dialog` `[{id, accept, text?}]`: the viewer's answer to its page's dialog.
 pub(super) fn ipc_stream_dialog(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let page = browsing::stream_page(ctx)
+        let page = stream_page(&ctx)
             .await?
             .ok_or_else(|| Fault::new("gone", "No streamed preview page"))?;
         let answer = args.into_iter().next().unwrap_or(Value::Null);
@@ -292,7 +430,11 @@ pub(super) fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .ok_or_else(|| Fault::new("invalid_params", "Invalid Preview profiles request"))?;
         let _deleting = if request["action"] == "delete" {
             let guard = browsing::PROFILE_TABS.write().await;
-            browsing::close_profile_tabs(ctx.clone(), request["id"].clone()).await?;
+            shell_request::<Value>(
+                "previewTabs.closeProfileTabs",
+                &json!({ "id": request["id"] }),
+            )
+            .await?;
             Some(guard)
         } else {
             None
@@ -335,17 +477,6 @@ mod tests {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let ctx = own_window(Some(dir.path()));
-        let mut methods = crate::server::Registry::default();
-        browsing::register(&mut methods);
-        let (main, _out, _frames) = Events::capture();
-        methods.get("preview.hostIpcPort").unwrap()(crate::server::Call {
-            params: serde_json::value::to_raw_value(&json!({"port": 93_105})).unwrap(),
-            bin: None,
-            scope: crate::server::Scope::detached(),
-            events: main.clone(),
-        })
-        .await
-        .unwrap();
 
         let cwd = dir.path().to_str().unwrap().to_owned();
         std::fs::write(dir.path().join("page.html"), "Visual").unwrap();
@@ -421,9 +552,6 @@ mod tests {
             .unwrap(),
             vec![ordinary]
         );
-        crate::ports::close_all(&main);
-        let fault = command_args(&ctx, vec![open], local).await.unwrap_err();
-        assert_eq!(fault.code, "port_closed");
     }
 
     #[test]
@@ -574,47 +702,29 @@ mod tests {
         .unwrap_err();
         assert_eq!(fault.message, "Unknown Preview profile");
 
-        // Both owners take part in deletion. A failed close must end the request before any shell mutation.
-        let (main, _main_out, mut main_frames) = Events::capture();
-        let mut methods = crate::server::Registry::default();
-        browsing::register(&mut methods);
-        crate::ports::register(&mut methods);
-        let main_call = |method, params: Value| {
-            methods.get(method).unwrap()(crate::server::Call {
-                params: serde_json::value::to_raw_value(&params).unwrap(),
-                bin: None,
-                scope: crate::server::Scope::detached(),
-                events: main.clone(),
-            })
-        };
-        let main_port = 93_104;
-        main_call("preview.hostIpcPort", json!({"port": main_port}))
-            .await
-            .unwrap();
+        // The shell's tab table closes the profile's tabs first. A failed close ends the request before any change
+        // to the profile.
         for closed in [false, true] {
             let deleting = tokio::spawn(ipc_profiles(
                 own_window(Some(user_data.path())),
                 vec![json!({"action": "delete", "id": WORK})],
             ));
-            let frame = main_frames.recv().await.unwrap();
-            let close: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(close["data"]["method"], "closeProfileTabs");
-            assert_eq!(close["data"]["args"]["args"], json!([WORK]));
-            assert!(frames.try_recv().is_err());
-            main_call(
-                "ports.answer",
-                json!({"port": main_port, "ask": close["data"]["ask"], "ok": closed, "message": "close failed"}),
+            let ask = next_ask(
+                &mut frames,
+                "previewTabs.closeProfileTabs",
+                json!({"id": WORK}),
             )
-            .await
-            .unwrap();
+            .await;
             if !closed {
+                crate::ports::apply_answer(&port, ask, Err(("close failed", None)));
                 assert_eq!(deleting.await.unwrap().unwrap_err().message, "close failed");
                 assert!(frames.try_recv().is_err());
                 continue;
             }
+            crate::ports::apply_answer(&port, ask, Ok("null"));
             let ask = next_ask(&mut frames, "previewProfile.delete", json!({"id": WORK})).await;
             assert!(browsing::PROFILE_TABS.try_read().is_err());
-            let opening = tokio::spawn(browsing::ipc_command(
+            let opening = tokio::spawn(ipc_command(
                 own_window(Some(user_data.path())),
                 vec![json!({"action": "newTab", "profile": WORK})],
             ));
@@ -625,11 +735,8 @@ mod tests {
                 opening.await.unwrap().unwrap_err().message,
                 "Unknown Preview profile"
             );
-            assert!(main_frames.try_recv().is_err());
+            assert!(frames.try_recv().is_err());
         }
-        main_call("ports.close", json!({"port": main_port}))
-            .await
-            .unwrap();
 
         // The shell's refusal is the page's.
         let revoked = tokio::spawn(ipc_profiles(
@@ -657,31 +764,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_viewers_stream_is_asked_of_the_shell_once_main_names_its_page() {
+    async fn a_viewers_stream_is_asked_of_the_shell_once_its_tab_table_names_the_page() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         let (shell, _out, mut frames) = Events::capture();
         crate::ipc::windows::SHELL.send_replace(None);
         crate::ipc::windows::attach(&shell).unwrap();
         let port = crate::ipc::windows::SHELL.borrow().clone().unwrap();
-        let (main, _main_out, mut main_frames) = Events::capture();
-        let mut methods = crate::server::Registry::default();
-        browsing::register(&mut methods);
-        crate::ports::register(&mut methods);
-        let main_call = |method, params: Value| {
-            methods.get(method).unwrap()(crate::server::Call {
-                params: serde_json::value::to_raw_value(&params).unwrap(),
-                bin: None,
-                scope: crate::server::Scope::detached(),
-                events: main.clone(),
-            })
-        };
-        let main_port = 93_106;
-        main_call("preview.hostIpcPort", json!({"port": main_port}))
-            .await
-            .unwrap();
-        let mut viewer = own_window(None);
-        viewer.caller.window = None;
-        viewer.caller.conn_id = Some("9".into());
+        async fn next(
+            frames: &mut tokio::sync::mpsc::UnboundedReceiver<crate::wire::Frame>,
+        ) -> Value {
+            serde_json::from_slice(frames.recv().await.unwrap().parts().0).unwrap()
+        }
+        let viewer = own_window(None);
         let (channels, requests): (Vec<Handled>, _) = (
             vec![
                 ipc_stream_poll(viewer.clone(), vec![json!({"ack": 3, "wait": 100})]),
@@ -711,40 +805,66 @@ mod tests {
         );
         for (channel, (method, args, answer, expected)) in channels.into_iter().zip(requests) {
             let asked = tokio::spawn(channel);
-            // Main only names the page; the viewer's request itself never reaches it.
-            let named: Value =
-                serde_json::from_slice(main_frames.recv().await.unwrap().parts().0).unwrap();
-            assert_eq!(named["data"]["method"], "pageTarget");
-            assert_eq!(named["data"]["args"]["args"], json!(["stream"]));
-            main_call(
-                "ports.answer",
-                json!({"port": main_port, "ask": named["data"]["ask"], "ok": true,
-                    "value": {"page": 41, "title": ""}}),
-            )
-            .await
-            .unwrap();
-            let frame: Value =
-                serde_json::from_slice(frames.recv().await.unwrap().parts().0).unwrap();
+            // The tab table only names the page; the viewer's request itself is the stream's.
+            let named = next(&mut frames).await;
+            assert_eq!(named["data"]["method"], "previewTabs.pageTarget");
+            assert_eq!(
+                named["data"]["args"],
+                json!({"owner": 5, "purpose": "stream"})
+            );
+            crate::ports::apply_answer(
+                &port,
+                named["data"]["ask"].as_u64().unwrap(),
+                Ok(r#"{"page":41,"title":""}"#),
+            );
+            let frame = next(&mut frames).await;
             assert_eq!(frame["data"]["method"], method);
             assert_eq!(frame["data"]["args"], args);
             crate::ports::apply_answer(&port, frame["data"]["ask"].as_u64().unwrap(), Ok(answer));
             assert_eq!(asked.await.unwrap().unwrap(), expected);
         }
-        // Before the viewer's panel made its page: an empty answer a moment later, and nothing asked of the shell.
+        // Before the viewer's panel made its page: an empty answer a moment later, and nothing asked of the stream.
         let early = tokio::spawn(ipc_stream_poll(viewer.clone(), vec![json!({"ack": null})]));
-        let named: Value =
-            serde_json::from_slice(main_frames.recv().await.unwrap().parts().0).unwrap();
-        main_call(
-            "ports.answer",
-            json!({"port": main_port, "ask": named["data"]["ask"], "ok": true, "value": null}),
-        )
-        .await
-        .unwrap();
+        let named = next(&mut frames).await;
+        crate::ports::apply_answer(&port, named["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(early.await.unwrap().unwrap(), Some(empty_poll()));
         assert!(frames.try_recv().is_err());
-        main_call("ports.close", json!({"port": main_port}))
-            .await
-            .unwrap();
+
+        // A command, a page request and a PDF's page are the tab table's too, for the asking window.
+        let commanded = tokio::spawn(ipc_command(
+            viewer.clone(),
+            vec![json!({"action": "reload"}), json!("extra")],
+        ));
+        let asked = next(&mut frames).await;
+        assert_eq!(asked["data"]["method"], "previewTabs.command");
+        assert_eq!(asked["data"]["args"]["owner"], 5);
+        assert_eq!(
+            asked["data"]["args"]["request"],
+            json!({"action": "reload"})
+        );
+        assert!(asked["data"]["args"].get("views").is_none());
+        crate::ports::apply_answer(
+            &port,
+            asked["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"url":""}"#),
+        );
+        assert_eq!(commanded.await.unwrap().unwrap(), Some(json!({"url": ""})));
+        let paged = tokio::spawn(ipc_page(viewer.clone(), vec![json!({"action": "cancel"})]));
+        let asked = next(&mut frames).await;
+        assert_eq!(asked["data"]["method"], "previewTabs.page");
+        assert_eq!(
+            asked["data"]["args"],
+            json!({"owner": 5, "request": {"action": "cancel"}})
+        );
+        crate::ports::apply_answer(&port, asked["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(paged.await.unwrap().unwrap(), Some(Value::Null));
+        let mut stranger = viewer.clone();
+        stranger.caller.conn_id = Some("9".into());
+        assert_eq!(
+            ipc_page(stranger, vec![]).await.unwrap_err().code,
+            "forbidden"
+        );
+        assert!(frames.try_recv().is_err());
         crate::ipc::windows::SHELL.send_replace(None);
     }
 

@@ -33,7 +33,7 @@ async function open(
 	const store = new VisualStore(path.join(root, `visuals-${++stores}`));
 	const pages: VisualPages = {
 		close: () => {},
-		inspect: () => null,
+		inspect: async () => null,
 		choose: async () => "none",
 		capture: async () => null,
 		flag: () => {},
