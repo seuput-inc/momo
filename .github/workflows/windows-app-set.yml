@@ -1,0 +1,137 @@
+name: Windows app tests
+on:
+  workflow_call:
+    inputs:
+      release_set:
+        type: boolean
+        default: false
+      win_e2e_grep:
+        type: string
+        default: "@smoke"
+permissions:
+  contents: read
+jobs:
+  win-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      # See release.yml's win job: bun's cache on the workspace volume.
+      - name: Put bun's cache on the workspace volume
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+        with:
+          native: "true"
+          builder: "true"
+      # The Tauri host (system WebView) and the pinned Node: the packaged app and every e2e launch them (the tauri-shell
+      # action: a cached build). Built with test-automation: Playwright attaches to WebView2's DevTools port, which only
+      # that build leaves open (a released host removes the WEBVIEW2_* variables). installer-check above stays on the
+      # release host: it installs and launches the app, attaching nothing.
+      - uses: ./.github/actions/tauri-shell
+        with:
+          test-automation: "true"
+      - if: inputs.release_set
+        uses: ./.github/actions/install-omp
+      # Build out/ concurrently with Preview browser staging, agent-desktop unpack and Playwright Chromium install
+      # (none depends on another; overlaps ~31 s of network/unpack I/O with the ~89 s Windows bundle build).
+      - name: Build app bundle and stage browsers and agent-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun scripts/stage-preview-browser.ts &
+          pid_preview=$!
+          bun run build:agent-desktop &
+          pid_agent=$!
+          bunx playwright install chromium &
+          pid_pw=$!
+          status=0
+          bun run build || status=$?
+          wait "$pid_preview" || status=$?
+          wait "$pid_agent" || status=$?
+          wait "$pid_pw" || status=$?
+          exit "$status"
+      # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
+      - id: memory-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: "1.95"
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        name: Build the memory binary
+        run: bun run build:memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
+      - if: steps.memory-cache.outputs.cache-hit == 'true'
+        name: Check the cached memory binary
+        run: bun run build:memory -- --check
+      # e2e/first-launch-window.e2e.ts launches dist/win-unpacked/Momo.exe, the packaged app whose memory sets its
+      # real ai-memory service up (an unpacked dev run only reports), as release.yml's win job does after packaging.
+      - name: Package (unpacked)
+        run: bunx electron-builder --config electron-builder.win.yml --win --x64 --dir --publish never
+      # Sysinternals Handle: the first-launch spec lists which process holds which libuv pipe after each quit.
+      - name: Sysinternals Handle
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://download.sysinternals.com/files/Handle.zip -OutFile "$env:RUNNER_TEMP\Handle.zip"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Handle.zip" -DestinationPath "$env:RUNNER_TEMP\handle"
+          $exe = Join-Path $env:RUNNER_TEMP 'handle\handle64.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+            throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
+          }
+          "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
+      - name: ai-memory, sidecar and packaging unit tests on Windows (staging, paths, the logon entry, the stop path)
+        if: "!inputs.release_set"
+        run: bunx vitest run src/main/ai-memory src/main/sidecar.test.ts src/main/packaging-config.test.ts
+      # Real PowerShell, a real handle list and a real detached descendant (SpawnSpec.isolated); its own step, so its
+      # C# compile does not load the timing-sensitive files above.
+      - name: Setup runner unit tests on Windows (the supervisor, isolated commands)
+        if: "!inputs.release_set"
+        run: bunx vitest run src/main/setup/runner.test.ts
+      - name: omp update while omp runs
+        if: "!inputs.release_set"
+        run: bun scripts/omp-update-lock-check.ts
+      - name: Playwright e2e
+        if: "!inputs.release_set"
+        env:
+          E2E_GREP: ${{ inputs.win_e2e_grep || '@smoke' }}
+          MOMO_DESKTOP_CAPTURES: captures/desktop
+          MOMO_SETUP_CAPTURES: captures/setup
+          MOMO_SPLIT_SELECT_CAPTURES: captures/split-select
+          MOMO_SCM_CAPTURES: captures/source-control
+          MOMO_PREVIEW_SCREENSHOTS: captures/preview
+          MOMO_REAL_AI_MEMORY_SERVICE: "1"
+        run: bunx playwright test --grep "$env:E2E_GREP"
+      - name: Required Windows app set
+        if: inputs.release_set
+        shell: bash
+        env:
+          # Fail rather than falling back to the staged development app in the packaged first-launch tests.
+          MOMO_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
+          MOMO_REAL_AI_MEMORY_SERVICE: "1"
+        run: bunx playwright test --grep @smoke --forbid-only --reporter=list,./scripts/windows-release-reporter.mjs
+      - if: failure() || (always() && !inputs.release_set)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-windows-captures
+          path: |
+            captures/
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7

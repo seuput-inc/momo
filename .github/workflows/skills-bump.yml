@@ -11,7 +11,7 @@
 # Trust: the job that runs upstream code (syncs and tests) has a read-only token and no stored credentials;
 # only the push job, which runs no third-party code (git am, git push), can
 # write contents. A push made with GITHUB_TOKEN starts no workflow, so the push
-# job dispatches ci.yml on dev afterwards to verify the bump.
+# job leaves release checks to main.
 #
 # Run it now: gh workflow run skills-bump.yml
 name: skills-bump
@@ -103,9 +103,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # push the bump commits to dev
-      actions: write # dispatch ci.yml: a GITHUB_TOKEN push starts no workflow
-    outputs:
-      pushed: ${{ steps.commit.outputs.pushed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,16 +121,12 @@ jobs:
           git am -3 "$PATCHES"/*.patch
           # dev may move meanwhile: rebase onto it and try again, never force.
           for attempt in 1 2 3; do
-            if git push origin HEAD:dev; then echo "pushed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            if git push origin HEAD:dev; then exit 0; fi
             echo "push $attempt was rejected; rebasing onto origin/dev"
             git fetch origin dev
             git rebase origin/dev
           done
           exit 1
-      - name: Verify the bump with ci.yml
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref dev -f win_platform=true
 
   report:
     needs: [bump, push]
@@ -159,7 +152,6 @@ jobs:
           FAILED: ${{ needs.bump.outputs.failed }}
           BUMPED: ${{ needs.bump.outputs.bumped }}
           PUSH_RESULT: ${{ needs.push.result }}
-          PUSHED: ${{ needs.push.outputs.pushed }}
           LOGS: ${{ runner.temp }}/skills-bump/logs
         with:
           script: |
@@ -181,9 +173,7 @@ jobs:
               `The scheduled skill pack bump did not go through: ${run}`,
               failed.length || pushFailed ? "" : "The bump job itself failed before any pack was tried; see the run.",
               pushFailed
-                ? process.env.PUSHED === "true"
-                  ? `## push\n\nThe bump of ${bumped.join(", ") || "a pack"} is on dev, but dispatching ci.yml to verify it failed. Run \`gh workflow run ci.yml --ref dev -f win_platform=true\` or wait for the next push; see the run.`
-                  : `## push\n\nThe bump of ${bumped.join(", ") || "a pack"} passed its checks but never reached dev: the push job ended \`${process.env.PUSH_RESULT}\` (git am, rebase or push). Nothing is on dev for it; see the run.`
+                ? `## push\n\nThe bump of ${bumped.join(", ") || "a pack"} passed its checks but never reached dev: the push job ended \`${process.env.PUSH_RESULT}\` (git am, rebase or push). Nothing is on dev for it; see the run.`
                 : "",
               ...sections,
               "",
