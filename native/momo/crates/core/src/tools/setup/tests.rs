@@ -707,6 +707,29 @@ fn exits(pairs: &[(&'static str, i32)]) -> HashMap<&'static str, i32> {
 // ---- SetupService ---------------------------------------------------------------------------------------------------
 
 #[test]
+fn detection_pushes_the_installed_version_to_omp_subscribers_even_without_scheduled_updates() {
+    local(|dir| async move {
+        let h = harness(
+            &dir,
+            machine(&[("omp", present("19.4.1"))]),
+            Options::default(),
+        );
+        assert_eq!(crate::tools::omp::state(&h.tools)["installed"], Value::Null);
+        detect(&h.tools).await;
+        detect(&h.tools).await;
+        let pushes: Vec<Value> = h
+            .main
+            .items
+            .borrow()
+            .iter()
+            .filter(|item| item["k"] == "state" && item["part"] == "omp")
+            .map(|item| item["state"]["installed"].clone())
+            .collect();
+        assert_eq!(pushes, vec![json!("19.4.1")]);
+    });
+}
+
+#[test]
 fn configured_proxy_overrides_shell_routes_and_preserves_no_proxy() {
     local(|dir| async move {
         let h = harness(

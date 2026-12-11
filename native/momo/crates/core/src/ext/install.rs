@@ -429,7 +429,7 @@ fn bun_target(exe: &str, bytes: &[u8]) -> Option<String> {
         .then(|| shim_join(dirname(dirname(exe, true), true), &target))
 }
 
-fn shim_target(real: &str, bun: bool) -> Option<String> {
+pub(crate) fn shim_target(real: &str, bun: bool) -> Option<String> {
     if super::mcp::strip_suffix_ignore_case(real, ".cmd").is_some() {
         return cmd_target(real, &String::from_utf8_lossy(&fs::read(real).ok()?));
     }
