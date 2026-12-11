@@ -624,13 +624,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						call.args?.[0] as Parameters<typeof handlers.command>[1],
 						call.args?.[1] as VisualShown[] | undefined,
 					),
-				savePdf: (call: CoreIpcPortCall) => handlers.savePdf(callerFromPort(call)),
+				// `preview:save-pdf`, `stream-copy` and `stream-pdf` are the core's and the shell's (B3-45, #431): main
+				// only names the page from its logical tabs.
+				pageTarget: (call: CoreIpcPortCall) => handlers.pageTarget(callerFromPort(call), call.args?.[0]),
 				page: (call: CoreIpcPortCall) => handlers.page(callerFromPort(call), call.args?.[0]),
 				streamPoll: (call: CoreIpcPortCall) => handlers.streamPoll(callerFromPort(call), call.args?.[0]),
 				streamInput: (call: CoreIpcPortCall) => handlers.streamInput(callerFromPort(call), call.args?.[0]),
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
-				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
-				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
 				closeProfileTabs: (call: CoreIpcPortCall) => {
 					const id = call.args?.[0];
 					if (typeof id !== "string") throw new Error("Invalid Preview profile id");
