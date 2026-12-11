@@ -72,6 +72,7 @@ pub enum FailedBy {
 pub struct Ran {
     pub outcome: RunOutcome,
     /// The output's last [`OUTPUT_TAIL`] UTF-16 units, colors kept.
+    #[cfg(test)]
     pub output: String,
 }
 
@@ -135,6 +136,7 @@ impl Runner {
                 exit_code: None,
                 detail: Some(detail),
             },
+            #[cfg(test)]
             output: String::new(),
         };
         let Ok(slot) = Arc::clone(&self.slot).acquire_owned().await else {
@@ -246,6 +248,7 @@ impl Runner {
         };
         Ran {
             outcome,
+            #[cfg(test)]
             output: tail,
         }
     }

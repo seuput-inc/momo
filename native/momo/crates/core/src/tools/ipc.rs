@@ -422,7 +422,7 @@ mod tests {
             },
             test_installer: None,
             test_download: None,
-            test_omp_compat: None,
+            _test_omp_compat: None,
             manual: true,
             now: Some(1_000),
             system_root: "C:\\Windows".into(),

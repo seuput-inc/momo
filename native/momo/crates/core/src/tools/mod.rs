@@ -7,8 +7,7 @@
 //!
 //! Each part is a file of its own, the unit that ports it: `setup.rs` (T2.2, `src/main/setup/service.ts`), `omp.rs`
 //! (T2.3, `omp-updater.ts` with the takeover, the compat source and the hold notice), `cli.rs` (T2.4,
-//! `cli-tools/`), `ext.rs` (T2.5, `ext-update/`). This file holds what they share; T2.1 built it with each part's
-//! default state and its calls queuing a step whose work is the unit's to write ([`unported`]).
+//! `cli-tools/`), `ext.rs` (T2.5, `ext-update/`). This file holds the state and queue they share.
 //!
 //! **Open** `opts` ([`Opts`]): `platform` (`SetupPlatform`), `arch`, `toolsDir`, `userData`, `appVersion`, `testedOmp`,
 //! `automatic` (setup installs on its own), `scheduled {omp, cli, ext}` (each updater checks on a timer),
@@ -173,8 +172,8 @@ pub struct Opts {
     pub test_installer: Option<String>,
     #[serde(default)]
     pub test_download: Option<TestDownload>,
-    #[serde(default)]
-    pub test_omp_compat: Option<String>,
+    #[serde(default, rename = "testOmpCompat")]
+    pub _test_omp_compat: Option<String>,
     #[serde(default)]
     pub manual: bool,
     #[serde(default)]
@@ -284,11 +283,6 @@ pub struct Tools {
     closed: watch::Sender<bool>,
     /// Wakes an updater's timer to tick now and count its next wait from that tick (a pref turned on).
     rearm: [Rc<Notify>; 3],
-}
-
-/// The step work a unit has not written yet: it does nothing and answers null.
-pub fn unported(_: Ctx) -> LocalFuture<Answer> {
-    Box::pin(async { Ok(Value::Null) })
 }
 
 impl Tools {
