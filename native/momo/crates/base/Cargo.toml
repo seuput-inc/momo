@@ -53,8 +53,6 @@ icu_locale_core = "2"
 # A shared checkout's claimed paths compare with git's listing in NFC, as `String.prototype.normalize` did
 # (`git/checkout.rs`); already linked through `icu_collator`.
 icu_normalizer = "2"
-# Memory upkeep reads `\p{L}`, `\p{N}` and `\p{Script=…}` as JavaScript's regexes do (`upkeep/`); already linked through `icu_collator`.
-icu_properties = "2"
 # The history's commit links read a remote's URL as node's `URL` does: the WHATWG URL standard (host, IDNA, path).
 url = "2"
 # The core's HTTP stack, chosen once (`http.rs`; native-rust ledger 5d): hyper's HTTP/1 connection for the client of
@@ -82,11 +80,7 @@ base64 = "0.23"
 # zlib backend, which miniz_oxide is not; zlib-rs is zlib in Rust (no C toolchain), and yawc's permessage-deflate
 # shares it.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-# The web edge (`web/`; 8a): constant-time compares of the serve secret and a device secret's hash, the P-256 device
-# proof (`ieee-p1363` over SHA-256), brotli at quality 9 for a file without a built `.br`, and the WebSocket with
-# permessage-deflate and context takeover both ways, as `ws` negotiates it (yawc is the one maintained crate found
-# that does; MPL-2.0, file-level).
-subtle = "2"
+# brotli decodes a `br` answer (`http/decode.rs`); futures-util joins a forge's or tracker's concurrent requests.
 brotli = { version = "9", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # The agent's models.yml is edited in place (`models/file`): a lossless tree keeps every comment and the layout of

@@ -12,7 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
-import { withoutAwsCredentials } from "./test-bridge-probe";
+import { stockFixtureEnv, withoutAwsCredentials } from "./test-bridge-probe";
 
 const tempDirs: string[] = [];
 const children: ChildProcessWithoutNullStreams[] = [];
@@ -119,6 +119,42 @@ export async function discoverAuthStorage() {
 
 const realRoot = path.join(os.homedir(), ".bun", "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stock omp", () => {
+	it("offers exactly the available login IDs accepted by the same installed omp's RPC", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-login-roster-"));
+		tempDirs.push(dir);
+		const env = { ...stockFixtureEnv(dir), ANTHROPIC_API_KEY: "throwaway-test-only" };
+		const child = spawn(
+			"bun",
+			[
+				path.join(realRoot, "dist", "cli.js"),
+				"--mode",
+				"rpc",
+				"--no-session",
+				"--no-extensions",
+				"--no-skills",
+				"--no-rules",
+			],
+			{ cwd: dir, env },
+		);
+		children.push(child);
+		child.stderr.resume();
+		const lines = createInterface({ input: child.stdout });
+		child.stdin.write('{"id":"roster","type":"get_login_providers"}\n');
+		for await (const line of lines) {
+			const reply = JSON.parse(line);
+			if (reply.id !== "roster") continue;
+			expect(reply.success).toBe(true);
+			const expected = reply.data.providers
+				.filter((row: { available: boolean }) => row.available)
+				.map(({ id, name }: { id: string; name: string }) => ({ id, name }));
+			const answer = await ask(realRoot, {}, "catalog.roster", env);
+			expect(answer.error).toBeUndefined();
+			expect((answer.result as { loginProviders: unknown[] }).loginProviders).toEqual(expected);
+			return;
+		}
+		throw new Error("Stock exited before answering get_login_providers");
+	}, 60_000);
+
 	it("reads the providers of a throwaway agent dir's agent.db, and never the user's", async () => {
 		const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-accounts-real-"));
 		tempDirs.push(agentDir);
