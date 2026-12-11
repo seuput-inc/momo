@@ -514,6 +514,12 @@ Main still constructs the window for `session.spawnWindow`, attaches the live mi
 
 `stock.mcpHold` keeps its per-hold `CorePort` (`local/mcp-token-keeper.ts`). On each pass the core asks main for the stock host. omp availability and the default stock helper's host name (its launcher is registered in main and replaced after an omp update) are main's state. Pushing a copy of that state would be the second mirror that `omp-availability.ts`'s row rules out. The port goes when that unit moves setup events and worker admission into the core.
 
+### Stage 2 B3-30 · Agent-control tab and bot coordination (#411)
+
+The agent-control service builds its control tabs from the pool’s window rows and the host’s live observations. It selects the first view of each tab, derives start, retry and auto-close state, and reads the profile’s control powers and hidden sessions from the Rust preference store. The control socket still captures visible tabs synchronously at the pool event.
+
+For a bot move, the core identifies sessions and unwritten tabs, refuses running chats or descendants before release, checks again after process exit and verifies an already-moved journal by its identity and destination. For bot deletion or release it matches device, current and former tab ids, saved family and tombstone before selecting an action. Main performs live sidecar actions, the stock journal move and the final guarded tab close. A local spawn resolves default and relative folders against the caller's current core pool cwd when available. Paired paths stay on their destination computer.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
