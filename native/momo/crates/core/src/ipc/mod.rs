@@ -648,7 +648,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:command",
-        handler: crate::browsing::ipc_command,
+        handler: preview::ipc_command,
     },
     Owned {
         channel: "preview:device",
@@ -660,7 +660,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:host-port",
-        handler: crate::browsing::ipc_host_port,
+        handler: preview::ipc_host_port,
     },
     Owned {
         channel: "preview:open-file",
