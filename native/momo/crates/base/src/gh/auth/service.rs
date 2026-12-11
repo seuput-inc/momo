@@ -1,5 +1,8 @@
 //! One GitHub connection card. Only the current attempt may advance the flow after an await.
-//! The port supplies the installed tools, setup and terminal I/O; the service owns their lifetime.
+//! The core finds gh and git, builds their runners and the sign-in's environment, installs gh through setup and pushes
+//! the card's state to every desktop window (`github-auth:state`) itself (`natives`); main's port only opens the
+//! sign-in's terminal in its stock helper (`spawn`, `read`, `enter`, `kill`). A port opened with `mainTools` (the
+//! tests' fakes) also answers `tools`, `resolveGh`, `installGh` and hears `changed` and `cancelGhInstall`.
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -8,6 +11,7 @@ use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::natives;
 use super::transcript::Transcript;
 use crate::ports::Port;
 use crate::relock::Relock;
@@ -20,7 +24,13 @@ pub(super) struct Config {
     install: bool,
     login_timeout_ms: Option<u64>,
     repo: String,
+    /// Main answers the tools, the gh lookup and the install, and hears the state (the tests' fake gh and git).
+    #[serde(default)]
+    pub main_tools: bool,
 }
+
+/// `IPC_EVENTS.GITHUB_AUTH_STATE` (`src/shared/ipc-types.ts`).
+const STATE_CHANNEL: &str = "github-auth:state";
 
 static SERVICES: LazyLock<Mutex<HashMap<u64, Arc<Service>>>> = LazyLock::new(Default::default);
 
@@ -75,7 +85,7 @@ struct Inner {
 }
 
 pub(super) struct Service {
-    config: Config,
+    pub(super) config: Config,
     pub(super) cancel_install: OnceLock<fn()>,
     pub(super) port: Arc<Port<Value>>,
     pub(super) check: tokio::sync::Mutex<Option<Instant>>,
@@ -90,7 +100,24 @@ impl Service {
     pub(super) fn change(&self, apply: impl FnOnce(&mut Value)) {
         let mut inner = self.inner.relock();
         apply(&mut inner.state);
-        self.port.tell("changed", &inner.state);
+        self.changed(&inner.state);
+    }
+
+    /// Every desktop window hears the card's new state (`IPC_EVENTS.GITHUB_AUTH_STATE`); main's fakes hear it instead.
+    fn changed(&self, state: &Value) {
+        if self.config.main_tools {
+            self.port.tell("changed", state);
+        } else {
+            crate::ipc::pages::broadcast(STATE_CHANNEL, state.clone());
+        }
+    }
+
+    async fn resolve_gh(&self) -> Result<Option<String>, Fault> {
+        if self.config.main_tools {
+            Ok(self.port.ask::<Option<String>, _>("resolveGh", &()).await?)
+        } else {
+            Ok(natives::find_gh().await)
+        }
     }
 
     pub(super) fn patch(&self, patch: Value) {
@@ -106,13 +133,13 @@ impl Service {
         if inner.login.is_none() {
             inner.state["flow"] = Value::Null;
             inner.state["identityFilled"] = json!([]);
-            self.port.tell("changed", &inner.state);
+            self.changed(&inner.state);
         }
     }
 
     fn flow(&self, inner: &mut Inner, flow: Value) {
         inner.state["flow"] = flow;
-        self.port.tell("changed", &inner.state);
+        self.changed(&inner.state);
     }
 
     fn retire(&self, inner: &mut Inner) {
@@ -176,7 +203,7 @@ impl Service {
             self.flow(&mut inner, json!({"state":"starting"}));
             id
         };
-        match self.port.ask::<Option<String>, _>("resolveGh", &()).await {
+        match self.resolve_gh().await {
             Ok(Some(gh)) => self.launch(id, gh).await,
             Ok(None) if self.config.install => self.install(id),
             Ok(None) => self.fail(id, "gh_missing", None),
@@ -191,8 +218,13 @@ impl Service {
         }
         self.flow(&mut inner, json!({"state":"installing"}));
         let owner = self.clone();
-        let mut install =
-            Box::pin(async move { owner.port.ask::<String, _>("installGh", &()).await });
+        let mut install = Box::pin(async move {
+            if owner.config.main_tools {
+                Ok(owner.port.ask::<String, _>("installGh", &()).await?)
+            } else {
+                natives::install_gh().await
+            }
+        });
         // Queue setup before releasing the lock: a cancel or retry must reach main after the install.
         let ready = install.as_mut().now_or_never();
         let service = self.clone();
@@ -204,10 +236,7 @@ impl Service {
             if !Self::active(&service.inner.relock(), id) {
                 return;
             }
-            let gh = service
-                .port
-                .ask::<Option<String>, _>("resolveGh", &())
-                .await;
+            let gh = service.resolve_gh().await;
             match gh {
                 Ok(Some(gh)) => {
                     {
@@ -268,11 +297,13 @@ impl Service {
                 "--web",
             ]
         };
-        let terminal = match self
-            .port
-            .ask::<u64, _>("spawn", &json!({"gh":gh,"args":args}))
-            .await
-        {
+        // The terminal's environment and folder are the core's; main's fakes bring their own.
+        let spawn = if self.config.main_tools {
+            json!({"gh":gh,"args":args})
+        } else {
+            json!({"gh":gh,"args":args,"env":natives::login_env().await,"cwd":natives::home()})
+        };
+        let terminal = match self.port.ask::<u64, _>("spawn", &spawn).await {
             Ok(handle) => handle,
             Err(e) => {
                 self.fail(id, "spawn_failed", Some(e.message));
@@ -384,7 +415,7 @@ impl Service {
                 self.port.tell("enter", &terminal);
             }
             inner.state["flow"]["opened"] = json!(true);
-            self.port.tell("changed", &inner.state);
+            self.changed(&inner.state);
         }
     }
 

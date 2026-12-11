@@ -1,8 +1,7 @@
 //! An app window's OS-level state, the shell's since unit W1 of docs/rust-node-removal.md: where it opens
 //! (window_state.rs), its Mica backdrop, its slot, how it first shows, the run progress on its taskbar button or the
-//! Dock, and what happens when its page crashes or stops answering. Node keeps the window's tabs and cwd, and tells the
-//! shell the cwd (`window.cwd`, [`set_cwd`]); it learns the slot and Mica as the page does, from the page's URL
-//! (`?slot=N&mica=1`).
+//! Dock, and what happens when its page crashes or stops answering. The pool owns the window's tabs and cwd. Node
+//! learns the slot and Mica as the page does, from the page's URL (`?slot=N&mica=1`).
 //!
 //! Recovery: a page whose process ended loads again, unless it crashed again inside the cooldown (then a dialog offers
 //! a restart, once per window). A page that stopped answering (page_watch) gets [`HANG_RESTART`] to answer again before
@@ -198,9 +197,6 @@ struct Record {
 }
 
 static RECORDS: LazyLock<Mutex<HashMap<u64, Record>>> = LazyLock::new(Mutex::default);
-/// Each app window's cwd as Node last told it (`window.cwd`), by its page's id. Apart from [`RECORDS`]: Node tells it
-/// before its window's `win.create` reaches the UI thread.
-static CWDS: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::default);
 impl Record {
     /// The `win.op` that first shows the window, and the window; nothing once it was shown, nor for one its launch
     /// keeps in the tray.
@@ -329,23 +325,6 @@ pub fn opened(win: u64, wc: u64, plan: Plan, shown_while_built: bool) -> Option<
 /// The window closed: its slot is free and its pending restart lapses.
 pub fn closed(wc: u64) {
     records().remove(&wc);
-    cwds().remove(&wc);
-}
-
-fn cwds() -> MutexGuard<'static, HashMap<u64, String>> {
-    CWDS.relock()
-}
-
-/// Node's `window.cwd {wcId, cwd}`: the folder window `wc` works in (main's `WindowRecord.cwd`), set when Node makes the
-/// window and each time its tab moves to another project.
-pub fn set_cwd(wc: u64, cwd: String) {
-    cwds().insert(wc, cwd);
-}
-
-/// The cwd window `wc`'s runtime log lines carry; none before Node told it, as main wrote none for a window it had no
-/// record of.
-pub fn cwd(wc: u64) -> Option<String> {
-    cwds().get(&wc).cloned()
 }
 
 /// The URL an app window's page loads, with the window's query; remembered for a reload.

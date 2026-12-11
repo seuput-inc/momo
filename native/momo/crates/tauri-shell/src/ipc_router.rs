@@ -1,8 +1,9 @@
 //! Who serves each page channel of `omp_ipc` (docs/rust-node-removal.md §2, §4), keyed by direction and channel.
 //!
 //! `ipc_router.json` names the channels the shell serves itself; `crates/core/src/ipc/channels.json` names the
-//! channels `momo-core` serves over the shell's direct `client: "shell"` connection (`core_ipc.rs`); main hands
-//! over the channels it still serves plus `IPC_POLICY` (`ipc.routes`, once, right after `hello` and before it opens a
+//! channels `momo-core` serves over the shell's direct `client: "shell"` connection (`core_ipc.rs`), and their
+//! directions are the policy the shell hands each core in `ipc.start` (`route_core`, at launch: no Node involved);
+//! main hands over the channels it still serves (`ipc.routes`, once, right after `hello` and before it opens a
 //! window). A page's call goes to exactly one owner: a shell-native channel runs here and never reaches main, even
 //! when its handler fails; a core-owned channel goes directly `tauri-shell -> momo-core` (`core_ipc.rs`) and never
 //! reaches main (a mutation is never tried a second time on main); a channel main listed goes to main as before;
@@ -44,22 +45,12 @@ impl Dir {
     }
 }
 
-/// Channels by direction, as `ipc_router.json`, `channels.json` and `ipc.routes` write them.
+/// Channels by direction, as `ipc_router.json`, `channels.json` and `ipc.routes` write them (`ipc.routes`: main's).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Channels {
     invoke: BTreeSet<String>,
     send: BTreeSet<String>,
-}
-
-/// `ipc.routes` payload from main: main's channels, plus `IPC_POLICY` for `momo-core`'s `ipc.start`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HandOver {
-    invoke: BTreeSet<String>,
-    send: BTreeSet<String>,
-    #[serde(default)]
-    policy: Option<Value>,
 }
 
 impl Channels {
@@ -458,14 +449,26 @@ pub(crate) fn wrap_answer(value: Option<Value>) -> Value {
     }
 }
 
-/// `ipc.routes {invoke, send, policy?}`: the channels main serves, handed over once, plus `IPC_POLICY` for
-/// `momo-core`. Refused when main names a native or core channel (two owners) or hands over a second time.
-pub(crate) fn hand_over(params: &Value, user_data: &Path) -> Result<(), String> {
-    let policy = hand_over_to(&MAIN, &NATIVE, &CORE, params)?;
-    if let Some(policy) = policy {
-        core_ipc::set_policy(policy, user_data);
-    }
-    Ok(())
+/// `ipc.routes {invoke, send}`: the channels main serves, handed over once. Refused when main names a native or core
+/// channel (two owners) or hands over a second time.
+pub(crate) fn hand_over(params: &Value) -> Result<(), String> {
+    hand_over_to(&MAIN, &NATIVE, &CORE, params)
+}
+
+/// The policy `momo-core`'s `ipc.start` checks its served channels against (`IPC_POLICY`'s `dir` for each of them,
+/// `crates/core/src/ipc/mod.rs` `table_of`): `channels.json`'s directions. `ipc-policy.test.ts` holds `channels.json`
+/// to `IPC_POLICY`, so the shell needs nothing of main's to start a core's routes.
+fn core_policy(core: &Channels) -> Value {
+    core.entries()
+        .map(|(dir, channel)| (channel.to_owned(), json!({ "dir": dir.name() })))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Sets `core_ipc`'s policy (the core channels' directions) and `<userData>` for every core this run starts. Once, at
+/// launch, before any `core.start`.
+pub(crate) fn route_core(user_data: &Path) {
+    core_ipc::set_policy(core_policy(&CORE), user_data);
 }
 
 fn hand_over_to(
@@ -473,13 +476,8 @@ fn hand_over_to(
     native: &Channels,
     core: &Channels,
     params: &Value,
-) -> Result<Option<Value>, String> {
-    let HandOver {
-        invoke,
-        send,
-        policy,
-    } = HandOver::deserialize(params).map_err(|error| error.to_string())?;
-    let main = Channels { invoke, send };
+) -> Result<(), String> {
+    let main = Channels::deserialize(params).map_err(|error| error.to_string())?;
     let both: Vec<&str> = main
         .entries()
         .filter(|(_, channel)| {
@@ -494,8 +492,7 @@ fn hand_over_to(
         return Err(format!("main and the shell both serve {}", both.join(", ")));
     }
     slot.set(main)
-        .map_err(|_| "main already handed over its IPC channels".to_owned())?;
-    Ok(policy)
+        .map_err(|_| "main already handed over its IPC channels".to_owned())
 }
 
 /// A main-delegated `ipc.call` validated and, for `Route::Core`, already enqueued synchronously on
@@ -681,19 +678,44 @@ mod tests {
         );
         assert!(hand_over_to(&slot, &native, &core, &json!({"invoke": ["prefs:get"]})).is_err());
         assert!(slot.get().is_none());
-        let policy = hand_over_to(
+        // Main hands over channels only: the core's policy is the shell's own (`route_core`).
+        assert!(
+            hand_over_to(
+                &slot,
+                &native,
+                &core,
+                &json!({"invoke": ["prefs:get"], "send": [], "policy": {}}),
+            )
+            .is_err()
+        );
+        hand_over_to(
             &slot,
             &native,
             &core,
-            &json!({"invoke": ["prefs:get"], "send": [], "policy": {"prefs:get": {"dir": "invoke"}}}),
+            &json!({"invoke": ["prefs:get"], "send": []}),
         )
         .unwrap();
-        assert_eq!(policy, Some(json!({"prefs:get": {"dir": "invoke"}})));
         assert_eq!(
             hand_over_to(&slot, &native, &core, &json!({"invoke": [], "send": []})),
             Err("main already handed over its IPC channels".into())
         );
         assert!(slot.get().unwrap().has(Dir::Invoke, "prefs:get"));
+    }
+
+    #[test]
+    fn the_core_policy_is_channels_json_by_direction() {
+        let core = channels(&["draft-pictures:read"], &["app:quit"]);
+        assert_eq!(
+            core_policy(&core),
+            json!({"draft-pictures:read": {"dir": "invoke"}, "app:quit": {"dir": "send"}})
+        );
+        // The real table: every channel the core serves, each with its one direction.
+        let policy = core_policy(&CORE);
+        let policy = policy.as_object().unwrap();
+        assert_eq!(policy.len(), CORE.invoke.len() + CORE.send.len());
+        for (dir, channel) in CORE.entries() {
+            assert_eq!(policy[channel]["dir"], dir.name(), "{channel}");
+        }
     }
 
     #[test]

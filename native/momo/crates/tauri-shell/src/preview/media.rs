@@ -26,8 +26,8 @@ pub(crate) fn map_stream_answer(answer: &mut serde_json::Value) -> Result<(), Wi
     result["url"] = serde_json::Value::String(for_webview(original)?);
     Ok(())
 }
-/// A page's call of a media channel as main's `MediaStreams` takes it, whichever owner serves the channel (main, or
-/// momo-core, which asks main): a release names the original `momo-media://` stream, not the Windows origin.
+/// A page's call of a media channel as the core's media registry takes it, whichever owner serves the channel (main, or
+/// momo-core, which owns it): a release names the original `momo-media://` stream, not the Windows origin.
 #[cfg(any(windows, test))]
 pub(crate) fn page_args(channel: &str, args: &mut serde_json::Value) -> Result<(), WireError> {
     if channel == "fs:media-release"
@@ -204,7 +204,7 @@ mod tests {
     }
     #[test]
     fn a_media_call_is_mapped_whichever_owner_serves_it() {
-        // momo-core owns both channels (it asks main's MediaStreams): its route skipped the mapping main's had, so a
+        // momo-core owns both channels (its registry, `fs/media.rs`): its route skipped the mapping main's had, so a
         // Windows player got `momo-media://` and could not load it.
         for (dir, channel) in [
             (crate::ipc_router::Dir::Invoke, "fs:media-stream"),

@@ -1200,6 +1200,18 @@ impl Ctx {
         })
     }
 
+    /// Whether window `win`'s active tab is this computer's own: shown and owned by `win`, no paired device's and no
+    /// paired device's view of it (main's `tabTarget` and `isHostedView` checks in the former `wsl-project-ipc.ts`).
+    pub(super) fn window_has_own_tab(&self, win: i64) -> bool {
+        self.with(|pool| {
+            Ctx::entry_for_window(pool, win)
+                .filter(|entry| entry.shown_in(win))
+                .is_some_and(|entry| {
+                    entry.device.is_none() && entry.win_id == win && !entry.hosted_view
+                })
+        })
+    }
+
     pub(super) fn window_of_tab(&self, tab: &str) -> Value {
         self.with(|pool| {
             pool.entry(tab)
@@ -2467,10 +2479,16 @@ impl Ctx {
         }
     }
 
-    pub(super) async fn bind_worktree(&self, tab: &str, worktree: Value) -> R<bool> {
+    pub(super) async fn bind_worktree(
+        &self,
+        tab: &str,
+        worktree: Value,
+        owns_worktree: bool,
+    ) -> R<bool> {
         let win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             entry.worktree = Some(worktree);
+            entry.owns_worktree = owns_worktree;
             Some(entry.win_id)
         });
         let Some(win) = win else {
@@ -3130,6 +3148,10 @@ impl Ctx {
                     tab["kind"].as_str().unwrap_or("agent").to_string(),
                     tab["status"].as_str().unwrap_or("asleep").to_string(),
                 );
+                if tab["openingRemote"] == true {
+                    entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
+                }
+                entry.owns_worktree = tab["ownsWorktree"] == true;
                 entry.device = tab["device"].as_str().map(str::to_string);
                 entry.backend = tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                     serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()

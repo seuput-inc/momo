@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use super::folder::{self, Folder};
 use super::{blocking, js};
@@ -30,8 +29,7 @@ use crate::server::Fault;
 type Fields = HashMap<String, Box<RawValue>>;
 
 fn file(dir: &Path, kind: &str, key: &str) -> PathBuf {
-    let digest = Sha256::digest(key.as_bytes());
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = crate::sha256_hex(key.as_bytes());
     dir.join(format!("{kind}-{}", &hex[..40]))
 }
 

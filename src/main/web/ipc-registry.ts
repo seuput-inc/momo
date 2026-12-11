@@ -10,8 +10,9 @@
  *
  * The channels the Tauri shell serves itself (`crates/tauri-shell/src/ipc_router.json`) and the channels the shell
  * forwards directly to `momo-core` (`crates/core/src/ipc/channels.json`, H(c)) never reach main from an app page.
- * `routeShell` hands the shell the channels main serves plus `IPC_POLICY` (the shell passes the policy to each core
- * generation via `ipc.start` and refuses every unlisted channel) and registers each shell-routed channel here only for
+ * `routeShell` hands the shell the channels of `IPC_POLICY` main serves (the policy each core generation gets in
+ * `ipc.start` is the shell's own, `channels.json`'s directions, which `ipc-policy.test.ts` holds to `IPC_POLICY`; the
+ * shell refuses every unlisted channel) and registers each shell-routed channel here only for
  * main's own callers (a paired page, an agent), which reach the shell or core through `ipc.call`. `handle`/`on` refuse
  * a shell-routed channel: one channel, one owner.
  */
@@ -93,12 +94,8 @@ export interface IpcRoute {
 export interface IpcShell {
 	/** The channels the shell serves itself or forwards directly to `momo-core`: `hello`'s `nativeIpc`. */
 	readonly channels: readonly IpcRoute[];
-	/** `ipc.routes`: the channels main serves plus `IPC_POLICY` for `momo-core`, handed over once. */
-	routes(main: {
-		invoke: string[];
-		send: string[];
-		policy: Readonly<Record<string, { dir: string; mode?: string }>>;
-	}): Promise<unknown>;
+	/** `ipc.routes`: the channels main serves, handed over once. */
+	routes(main: { invoke: string[]; send: string[] }): Promise<unknown>;
 	/** `ipc.call`: a shell-routed (native or core) channel's call for one of main's callers; the handler's value. */
 	call(params: IpcRoute & { caller: IpcCallerParams; args: unknown[] }): Promise<unknown>;
 }
@@ -180,7 +177,7 @@ export class IpcRegistry {
 	/**
 	 * Registers each shell-routed channel (shell-native or core-owned) for main's own callers only (never on `ipcMain`:
 	 * an app page's call of one never comes here), then hands the shell the channels of `policy` (`IPC_POLICY`) main
-	 * serves along with the full policy for `momo-core`. Rejects when a channel would have both owners or the shell
+	 * serves. Rejects when a channel would have both owners or the shell
 	 * refuses the hand-over; call it before the first window opens.
 	 */
 	async routeShell(shell: IpcShell, policy: Readonly<Record<string, { dir: string; mode?: string }>>): Promise<void> {
@@ -205,11 +202,7 @@ export class IpcRegistry {
 					}),
 				);
 		}
-		const main: {
-			invoke: string[];
-			send: string[];
-			policy: Readonly<Record<string, { dir: string; mode?: string }>>;
-		} = { invoke: [], send: [], policy };
+		const main: { invoke: string[]; send: string[] } = { invoke: [], send: [] };
 		for (const [channel, { dir, mode }] of Object.entries(policy))
 			if ((dir === "invoke" || dir === "send") && mode !== "core" && !this.#native.has(channel))
 				main[dir].push(channel);

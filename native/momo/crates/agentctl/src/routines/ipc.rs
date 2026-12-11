@@ -1,11 +1,15 @@
 //! Direct core IPC handlers for schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar
-//! projects (10 channels, H(c), routed `tauri-shell -> momo-core`).
+//! projects (10 channels, H(c), routed `tauri-shell -> momo-core`). Only `schedules:log` for this computer is answered
+//! here; every other channel asks main over `routines.ipcPort`, because what it answers is main's: the picked file's
+//! native dialog, the items feeds main pushes per window and page, the bot actions that read main's tabs, the
+//! keystore-sealed mail, tracker and connector secrets (`secret-files.ts`), the Slack mirror token, and the paired
+//! hosts main is connected to (`docs/rust-node-removal.md` › B3-11).
 
 use serde_json::Value;
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry};
 
 static PORT: IpcPort = IpcPort::new(
     "routines_unavailable",
@@ -20,8 +24,24 @@ pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("schedulesCommand", ctx, args)
 }
 
+/// `schedules:log(runId, device?)`: this computer's run log is read by the core (`schedules::local_log`); a paired
+/// host's still goes through main, which holds the paired connection (`machineFor` › `host.schedules.log`).
 pub fn ipc_schedules_log(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("schedulesLog", ctx, args)
+    let paired = args
+        .get(1)
+        .and_then(Value::as_str)
+        .is_some_and(|device| !device.is_empty());
+    let Some(user_data) = ctx.user_data.clone().filter(|_| !paired) else {
+        return PORT.ask_value("schedulesLog", ctx, args);
+    };
+    Box::pin(async move {
+        let Some(run) = args.first().and_then(Value::as_str) else {
+            return Err(Fault::new("invalid_params", "Invalid run id"));
+        };
+        Ok(Some(Value::String(crate::schedules::local_log(
+            &user_data, run,
+        )?)))
+    })
 }
 
 pub fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -119,6 +139,30 @@ mod tests {
             sched.await.unwrap().unwrap(),
             Some(json!({"schedules": []}))
         );
+
+        // A paired host's run log still goes through main, also when the shell gave the core `<userData>`.
+        let mut local = ctx(Some(2), None);
+        local.user_data = Some(std::env::temp_dir().join("momo-routines-ipc-no-schedules"));
+        let paired_log = tokio::spawn(ipc_schedules_log(
+            local.clone(),
+            vec![json!("run-1"), json!("host-a")],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "schedulesLog");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#""tail""#),
+        );
+        assert_eq!(paired_log.await.unwrap().unwrap(), Some(json!("tail")));
+        // This computer's is the core's: with no schedules open over that folder, none is asked of main.
+        for args in [vec![json!("run-1")], vec![json!("run-1"), Value::Null]] {
+            let fault = ipc_schedules_log(local.clone(), args).await.unwrap_err();
+            assert_eq!(fault.code, "schedules_closed");
+        }
+        let fault = ipc_schedules_log(local, vec![json!(7)]).await.unwrap_err();
+        assert_eq!(fault.code, "invalid_params");
 
         let bots = tokio::spawn(ipc_bots_command(
             ctx(Some(-1), Some("web-9")),

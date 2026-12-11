@@ -28,8 +28,6 @@ export const RECOMMENDED_PROVIDER_IDS: readonly string[] = RECOMMENDED_PROVIDERS
  */
 export const STARTER_PROVIDERS: readonly ProviderInfo[] = [
 	...RECOMMENDED_PROVIDERS,
-	["google-ai-ultra", "Sign in with Google (AI Ultra)"] as const,
-	["google", "Gemini API key"] as const,
 	["xai-oauth", "xAI Grok OAuth"] as const,
 	["xai", "xAI API"] as const,
 ].map(([id, name]) => ({

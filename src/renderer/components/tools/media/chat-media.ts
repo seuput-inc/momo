@@ -121,12 +121,29 @@ export function toolResultMedia(
 const LINK = /(!?)\[(?:[^\]\\\n]|\\.)*\]\(\s*(<[^>\n]*>|[^\s)]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:\s*(<[^>\n]*>|\S+)/gm;
 const CODE_SPAN = /`([^`\n]+)`/g;
+const HTML_IMG = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+function unwrapHref(href: string): string {
+	return href.startsWith("<") && href.endsWith(">") ? href.slice(1, -1) : href;
+}
+
+/**
+ * One key per file however the reply spells it: `out/a.mp4` and `./out/a.mp4`,
+ * `C:\\a\\b.png` and `file:///C:/a/b.png` (whose decoded path keeps a slash before the drive).
+ */
+function referenceKey(path: string): string {
+	return path
+		.replace(/\\/g, "/")
+		.replace(/^\/(?=[a-z]:\/)/i, "")
+		.replace(/^(?:\.\/)+/, "");
+}
 
 /**
  * Local media and documents the reply names by link (`[demo](out/demo.mp4)`,
  * a reference definition) or as a quoted path (`` `out/demo.mp4` ``), deduped,
- * in order. Image embeds and raw `<video>`/`<audio>` already render in place,
+ * in order. Image embeds and raw `<video>`/`<audio>` already render in place
+ * (a picture an embed shows draws no card even where a link or quote names it again),
  * fenced code is a command or a listing rather than a mention, and a code span
  * with spaces or shell syntax is a command, not a path.
  */
@@ -155,14 +172,22 @@ export function referencedFiles(markdown: string): ChatFileReference[] {
 		const quoted = (match[1] ?? "").trim();
 		if (quoted && !/[\s*?{}$|<>;&]/.test(quoted)) candidates.push({ index: match.index, href: quoted });
 	}
+	// A picture the reply embeds (`![…](…)`, `<img src>`) already shows in place: a link to the same file
+	// (`[a.png](file:///…/a.png)`) must not draw it a second time as a card under the reply.
+	const embedded = new Set<string>();
+	const embed = (href: string) => {
+		const path = localFilePath(unwrapHref(href));
+		if (path && chatReferenceKind(path) === "image") embedded.add(referenceKey(path));
+	};
+	for (const match of text.matchAll(LINK)) if (match[1]) embed(match[2] ?? "");
+	for (const match of text.matchAll(HTML_IMG)) embed(match[1] ?? match[2] ?? match[3] ?? "");
 	const seen = new Set<string>();
 	const references: ChatFileReference[] = [];
 	for (const { href } of candidates.sort((a, b) => a.index - b.index)) {
-		const path = localFilePath(href.startsWith("<") ? href.slice(1, -1) : href);
+		const path = localFilePath(unwrapHref(href));
 		const kind = path ? chatReferenceKind(path) : null;
-		// `out/a.mp4` and `./out/a.mp4` are one file.
-		const key = path?.replace(/^(?:\.[\\/])+/, "") ?? "";
-		if (!path || !kind || seen.has(key)) continue;
+		const key = path ? referenceKey(path) : "";
+		if (!path || !kind || seen.has(key) || (kind === "image" && embedded.has(key))) continue;
 		seen.add(key);
 		references.push({ path, kind });
 	}

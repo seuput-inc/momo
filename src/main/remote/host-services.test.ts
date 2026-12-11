@@ -443,6 +443,7 @@ function fakeMachine() {
 		),
 		bridgeHealth: vi.fn(async () => ({ results: [] })),
 		cliTools: vi.fn(async (): Promise<CliToolsState> => CLI_TOOLS),
+		setToolsAutoUpdate: vi.fn(async (_enabled: boolean) => {}),
 		runCliTools: vi.fn(async (_action: CliToolAction, _cli?: CliToolKind): Promise<CliToolsState> => CLI_TOOLS),
 	} satisfies MachineServices;
 }
@@ -1091,7 +1092,7 @@ describe("peer bot homes", () => {
 		const accountId = await testOmpAccount();
 		await writeFixtureSettings(workDir, { MOMO_TEST_SESSION_FILES: "1" });
 		const bin = await fixtureOmp(workDir);
-		const omp = await resolveOmpAmong([bin], process.env.PATH ?? "");
+		const omp = await resolveOmpAmong([bin]);
 		const root = ompPackageRoot(bin);
 		if (!omp?.ok || !root) throw new Error("Could not resolve the fixture omp");
 		const bridgeDir = resolve("resources/gui-bridge");
@@ -1135,7 +1136,7 @@ describe("peer bot homes", () => {
 					omp: async () => omp,
 					bridgeDir,
 					controlEnv: () => ({ MOMO_CONTROL_DIR: join(workDir, "control") }),
-					shellEnv: async () => ({ PI_CODING_AGENT_DIR: workDir }),
+					ownEnv: () => ({ PI_CODING_AGENT_DIR: workDir }),
 				});
 				return lane;
 			},
@@ -6603,6 +6604,12 @@ describe("LocalHostServices host.* calls", () => {
 		const { services, machine } = setup();
 		const x = new FakeConnection(peer("device-x"));
 		await expect(services.call(x.peer, "host.cliTools.get", {}, x)).resolves.toEqual(CLI_TOOLS);
+		await services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: false }, x);
+		expect(machine.setToolsAutoUpdate).toHaveBeenCalledWith(false);
+		await expect(services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: 1 }, x)).rejects.toThrow(
+			/Invalid host.cliTools.setAutoUpdate/,
+		);
+		expect(machine.setToolsAutoUpdate).toHaveBeenCalledTimes(1);
 		await services.call(x.peer, "host.cliTools.run", { action: "install", cli: "codex" }, x);
 		expect(machine.runCliTools).toHaveBeenLastCalledWith("install", "codex");
 		await services.call(x.peer, "host.cliTools.run", { action: "check" }, x);
