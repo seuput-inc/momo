@@ -680,7 +680,10 @@ describe("PanelContainer", () => {
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 	});
 
-	it("decodes an absolute file URL and renders non-Markdown text as code", async () => {
+	it.each([
+		["file:///tmp/my%20query.sql", "/tmp/my query.sql", null],
+		["file:///C:/My%20Files/%ED%95%9C.sql#L10-L20", "C:/My Files/한.sql", 10],
+	] as const)("opens %s in the file viewer", async (href, path, line) => {
 		seedActiveTab("agent");
 		useUiStore.setState({ panelVisible: false, filePreviewPath: null });
 		const read = vi.fn(async () => ({
@@ -701,14 +704,15 @@ describe("PanelContainer", () => {
 				openPath: vi.fn(async () => ({ ok: true })),
 			},
 		};
-		await mount(<FileLinkHarness content="[sql](file:///tmp/my%20query.sql)" />);
+		await mount(<FileLinkHarness content={`[sql](${href})`} />);
 
 		await act(async () => {
 			document.querySelector("a")?.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
 		});
 		await flush();
 
-		expect(read).toHaveBeenCalledWith("/tmp/my query.sql", 200_000);
+		expect(read).toHaveBeenCalledWith(path, 200_000);
+		expect(useUiStore.getState()).toMatchObject({ filePreviewPath: path, filePreviewLine: line });
 		expect(document.querySelector("aside pre")?.textContent).toContain("SELECT 1;");
 	});
 });
