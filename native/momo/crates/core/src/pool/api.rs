@@ -1156,8 +1156,16 @@ impl Ctx {
 
     // ---- window routing -----------------------------------------------------------------------------------------
 
-    /// `entryForWindow`: the window's active tab (the first as a fallback, e.g. mid-teardown).
-    fn entry_for_window(pool: &Pool, win: i64) -> Option<&Entry> {
+    /// An explicitly addressed tab must be shown in the window. With no tab id, use the active
+    /// tab, or the first shown there if the window is between active tabs.
+    pub(super) fn entry_for_window<'a>(
+        pool: &'a Pool,
+        win: i64,
+        tab: Option<&str>,
+    ) -> Option<&'a Entry> {
+        if let Some(tab) = tab {
+            return pool.entry(tab).filter(|entry| entry.shown_in(win));
+        }
         let active = pool
             .active_by_window
             .get(&win)
@@ -1167,26 +1175,22 @@ impl Ctx {
     }
 
     pub(super) fn tab_for_window(&self, win: i64) -> Value {
-        self.with(|pool| opt(Ctx::entry_for_window(pool, win).map(|entry| entry.tab_id.clone())))
+        self.with(|pool| {
+            opt(Ctx::entry_for_window(pool, win, None).map(|entry| entry.tab_id.clone()))
+        })
     }
 
     pub(super) fn tab_for_window_tab(&self, win: i64, tab: &str) -> Value {
         self.with(|pool| {
-            opt(pool
-                .entry(tab)
-                .filter(|entry| entry.shown_in(win))
-                .map(|entry| entry.tab_id.clone()))
+            opt(Ctx::entry_for_window(pool, win, Some(tab)).map(|entry| entry.tab_id.clone()))
         })
     }
 
     /// `tabTarget`: one tab of `win` (`tab`, or its active tab) with what a handler routes it by.
     pub(super) fn tab_target(&self, win: i64, tab: Option<&str>) -> Value {
         self.with(|pool| {
-            let entry = match tab {
-                Some(tab) if !tab.is_empty() => pool.entry(tab),
-                _ => Ctx::entry_for_window(pool, win),
-            };
-            let Some(entry) = entry.filter(|entry| entry.shown_in(win)) else {
+            let Some(entry) = Ctx::entry_for_window(pool, win, tab.filter(|tab| !tab.is_empty()))
+            else {
                 return Value::Null;
             };
             let mut target = Map::new();
@@ -1204,11 +1208,9 @@ impl Ctx {
     /// paired device's view of it (main's `tabTarget` and `isHostedView` checks in the former `wsl-project-ipc.ts`).
     pub(super) fn window_has_own_tab(&self, win: i64) -> bool {
         self.with(|pool| {
-            Ctx::entry_for_window(pool, win)
-                .filter(|entry| entry.shown_in(win))
-                .is_some_and(|entry| {
-                    entry.device.is_none() && entry.win_id == win && !entry.hosted_view
-                })
+            Ctx::entry_for_window(pool, win, None).is_some_and(|entry| {
+                entry.device.is_none() && entry.win_id == win && !entry.hosted_view
+            })
         })
     }
 
@@ -1353,7 +1355,10 @@ impl Ctx {
 
     /// Re-root a tab to its live session's cwd; true when the cwd changed.
     pub(super) async fn adopt_session_cwd(&self, tab: &str, cwd: &str) -> R<bool> {
-        let Some(win) = self.with(|pool| pool.entry(tab).map(|entry| entry.win_id)) else {
+        let Some((seq, win, previous)) = self.with(|pool| {
+            pool.entry(tab)
+                .map(|entry| (entry.seq, entry.win_id, entry.cwd.clone()))
+        }) else {
             return Ok(false);
         };
         if cwd.is_empty() {
@@ -1363,6 +1368,21 @@ impl Ctx {
             .ask("adoptCwd", json!({"tab": tab, "cwd": cwd}))
             .await?;
         if changed.as_bool() != Some(true) {
+            return Ok(false);
+        }
+        let current = self.with(|pool| {
+            let Some(entry) = pool.entry_mut(tab).filter(|entry| entry.seq == seq) else {
+                return false;
+            };
+            if entry.device.is_none() && !entry.hosted_view {
+                if entry.cwd == previous {
+                    entry.cwd = Some(cwd.to_owned());
+                }
+                return entry.cwd.as_deref() == Some(cwd);
+            }
+            true
+        });
+        if !current {
             return Ok(false);
         }
         self.forward_status(tab).await?;
@@ -1508,7 +1528,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        let facts = self.facts(&tabs).await?;
+        let facts = self.location_facts(&tabs).await?;
         Ok(self.with(|pool| {
             let asking: HashSet<u64> = pool.request_owners.values().copied().collect();
             let list: Vec<Value> = pool
@@ -1703,11 +1723,7 @@ impl Ctx {
                 .map(|(tab, _)| tab.clone())
                 .collect()
         });
-        let facts = if live.is_empty() {
-            Value::Null
-        } else {
-            self.facts(&live).await?
-        };
+        let facts = self.location_facts(&live).await?;
         Ok(Value::Array(
             sources
                 .iter()
@@ -2698,7 +2714,7 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        let facts = self.facts(&tabs).await?;
+        let facts = self.location_facts(&tabs).await?;
         let mut dirs: Vec<String> = Vec::new();
         for tab in &tabs {
             if let Some(cwd) = facts[tab.as_str()]["cwd"].as_str()
@@ -3199,6 +3215,7 @@ impl Ctx {
                     );
                 }
                 entry.hosted_view = tab["hosted"].as_bool() == Some(true);
+                entry.sync_local_status(tab);
                 entry.recovering_acquire = tab["acquiring"].as_bool() == Some(true);
                 let wired: Vec<i64> = tab["full"]
                     .as_array()
