@@ -654,16 +654,24 @@ Main uses the run mirror and the shared stock select shape to claim each extensi
 
 Both local and paired `stats:fetch` run in `core/src/stats/ipc.rs` without a Node callback. Main publishes the selected manager's launch facts and whether its account/install check has settled (`stats.configurePage`). The first page read after core replacement can reopen that exact manager. A stop withdraws its launch, and disconnection drops the owner's registration. Both the page and the machine-service client's `stats.fetch` share the listener, retry budget and hung-worker recovery. The page resolves pending and stopped messages from the shell's `native_labels.json` and the profile's current language, with the shell app locale as fallback. The `fetchStats` and `statsDown` callbacks are deleted.
 
-The four remaining registrations serve these boundaries.
+At B3-42 the four registrations served these boundaries.
 
 | Registration | What still reaches main |
 | --- | --- |
-| `stats.ipcPort` | Five benchmark and model-setup operations. Main owns the per-sender run reservations, the active workspace and paired tab target, proxy environment, local benchmark child, model-setup runner handle and cancellation when a window closes. Local abort/status must address the same runner as launch. Paired status/abort and both research-pick operations already run in Rust. |
+| `stats.ipcPort` | Five benchmark and model-setup operations remained here at B3-42. B3-46 removes this registration. |
 | `prefs.ipcPort` | Local writes validate preference-specific settings, update live sidecars, notify services and fan changes to desktop and paired pages. The inspector also uses main's get/set/launch-profile overrides. Sidebar changes still notify the live project service and pages. Browser reprobe/relay installation updates live sessions and opens the browser UI. Local macOS permission requests need the agent-desktop executable selected by main and the signed shell. The bound profile file replaces the `prefsFile` ask. Production writes of a paired computer's `toolsAutoUpdate` run on the caller's Rust FIFO lane and go directly to the host. Windows answers its local macOS permission queries with null. |
 | `procs.systemIpcPort` | Quit enters the app's quit guard, removal starts its uninstall workflow, and notification delivery needs the caller's mute, triage, batch and inspector state. The core refuses removal from a paired page before contacting main. |
 | `procs.resourcesIpcPort` | Main supplies the live tag ledger, hosted labels, workspace and cleanup catalog, scan state and action owners. A paired machine read goes directly over the Rust link with a 20 s deadline. A missing or failed reading returns null in Rust. A non-null reply still goes to `hostReading` for the existing `MachineResourcesSchema` projection, including compatibility defaults. Rust validates end-process arguments and refuses the session's own PID. Main must still resolve the selected PID to a live owned tag. A typed dismissal with a profile updates `disk-care/dismissed.json` under a lock and replaces the file atomically. Profile-less resource providers retain their own dismissal writer. |
 
 The benchmark and model-setup lifecycle must move with its window-close and paired-disconnect entry points before the stats registration can be removed. Moving only the five IPC names would leave the same Node dependency.
+
+### Stage 2 B3-46 · Benchmark, model research and machine diagnostics (#432)
+
+The five benchmark and model-setup page calls now enter the Rust runner that holds the caller’s reservation. A window close or paired-host disconnect can cancel a run while it waits for launch facts. The benchmark uses the existing supervisor for its process tree, deadline and combined output cap. Model research runs stock omp with its existing tool filter and reports the start time and latest tool activity. The paired-host TypeScript clients translate a trusted pre-start refusal into the host quota marker.
+
+The core resolves a window’s workspace from the pool, sends a paired run through the device link and remembers its host until completion. A second request on that host cannot remove the first window’s close hook. `stats.ipcPort` is removed. The smaller `stats.runnerFacts` boundary supplies the account-checked omp path and proxy environment, and calls the model setup schema, prompt builder and plan parser shared with the renderer.
+
+`stats.machineSample` computes the process-tree CPU shares and system memory fields and holds timestamped CPU baselines. Main samples its own event loop and CPU and retains completed observations for the synchronous report when the core is lost. A replacement core receives recent process readings so the next sample can span the restart.
 
 ## 3. Landing order and exit gate
 

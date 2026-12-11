@@ -53,8 +53,6 @@ import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error
 import type {
 	CleanupScan,
 	CustomProviderInput,
-	IpcBenchmarkRunOptions,
-	IpcBenchmarkRunResult,
 	IpcFsChanged,
 	IpcFsMutation,
 	IpcFsReadBinaryResult,
@@ -62,7 +60,6 @@ import type {
 	IpcFsSaveCopyResult,
 	IpcFsUploadToHostPayload,
 	IpcFsUploadToHostResult,
-	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
 	IpcOpenPathResult,
@@ -111,7 +108,6 @@ import {
 import { ItemsV2DeviceSchema, ItemsV2RequestSchema, parseItemsV2Reply } from "../shared/items-v2";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import type { MacPermission } from "../shared/mac-permissions";
-import type { ModelSetupRequest } from "../shared/model-setup";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
@@ -460,11 +456,6 @@ function deviceOf(value: unknown): string | undefined {
 	return typeof value === "string" && value ? value : undefined;
 }
 
-/** The benchmark slot of a window on this machine (paired devices on a host use `peer:<id>`). */
-function benchCaller(webContentsId: number): string {
-	return `window:${webContentsId}`;
-}
-
 interface PrefsSchema {
 	[key: string]: unknown;
 }
@@ -658,10 +649,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return target?.device ? deps.remoteDevices.previewRelay(target.device, target.tabId) : null;
 		},
 	);
-	/** The paired host a window's running benchmark is on, so closing the window stops it there. */
-	const remoteBenchmarks = new Map<number, string>();
-	/** The same for a window's model setup research. */
-	const remoteModelSetups = new Map<number, string>();
 	const { sidecarPool, sessionIndex, logWatcher, windowManager, remoteDevices } = deps;
 	const { desktopItemFeeds } = deps;
 	const itemWindows = new WeakSet<IpcCaller["sender"]>();
@@ -790,25 +777,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			...(target && target.device === id ? { tab: { rtab: target.tabId, cwd: target.sidecar.cwd } } : {}),
 		});
 	};
-
-	// A closed window's benchmark and model setup stop with it.
-	windowManager.subscribeWindowClosed(wcId => {
-		const caller = benchCaller(wcId);
-		void deps.machine.abortBenchmark(caller);
-		const device = remoteBenchmarks.get(wcId);
-		remoteBenchmarks.delete(wcId);
-		if (device)
-			void pickMachine(device, deps.machine, remoteMachine)
-				.abortBenchmark(caller)
-				.catch(() => false);
-		void deps.machine.abortModelSetup(caller);
-		const setupDevice = remoteModelSetups.get(wcId);
-		remoteModelSetups.delete(wcId);
-		if (setupDevice)
-			void pickMachine(setupDevice, deps.machine, remoteMachine)
-				.abortModelSetup(caller)
-				.catch(() => false);
-	});
 
 	// Sidecar → owning-window event forwarding is wired by SidecarPool at
 	// acquire time. GUI host tools need Electron, so the pool calls this
@@ -3063,41 +3031,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// Stats, `omp bench`, and model-setup research route directly from tauri-shell to momo-core
-	// (`crates/core/src/stats/ipc.rs`).
-	bindCorePort("stats.ipcPort", {
-		runBenchmark: async (call: CoreIpcPortCall): Promise<IpcBenchmarkRunResult> => {
-			const caller = callerFromPort(call);
-			const [options, device] = (call.args ?? []) as [IpcBenchmarkRunOptions, unknown];
-			const id = deviceOf(device);
-			const senderId = caller.sender.id;
-			if (!id) return deps.machine.runBenchmark(benchCaller(senderId), options, cwdFor(deps, caller));
-			return runTracked(remoteBenchmarks, senderId, id, () =>
-				machineFor(caller, id).runBenchmark(benchCaller(senderId), options, null),
-			);
-		},
-		abortBenchmark: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			return deps.machine.abortBenchmark(benchCaller(caller.sender.id));
-		},
-		runModelSetup: async (call: CoreIpcPortCall): Promise<IpcModelSetupRunResult> => {
-			const caller = callerFromPort(call);
-			const [request, device] = (call.args ?? []) as [ModelSetupRequest, unknown];
-			const id = deviceOf(device);
-			const senderId = caller.sender.id;
-			if (!id) return deps.machine.runModelSetup(benchCaller(senderId), request);
-			return runTracked(remoteModelSetups, senderId, id, () =>
-				machineFor(caller, id).runModelSetup(benchCaller(senderId), request),
-			);
-		},
-		getModelSetupStatus: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			return deps.machine.modelSetupStatus(benchCaller(caller.sender.id));
-		},
-		abortModelSetup: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			return deps.machine.abortModelSetup(benchCaller(caller.sender.id));
-		},
+	bindCorePort("stats.runnerFacts", deps.machine.runnerFacts());
+	windowManager.subscribeWindowClosed(window => {
+		const host = core();
+		if (host.generation)
+			void host.call("stats.windowClosed", { window }, { generation: host.generation }).catch(() => {});
 	});
 
 	const wrapOptionalValue = (value: unknown): { defined: false } | { defined: true; value: unknown } =>
@@ -3930,27 +3868,5 @@ function executeGuiHostTool(name: string, args: Record<string, unknown>): string
 		}
 		default:
 			return undefined;
-	}
-}
-
-/**
- * One window's benchmark or model setup research on a paired host: `running`
- * remembers the host so closing the window aborts it there, and a link
- * failure comes back as the result's error.
- */
-async function runTracked<T>(
-	running: Map<number, string>,
-	senderId: number,
-	device: string,
-	run: () => Promise<T>,
-): Promise<T | { success: false; error: string; code?: IpcErrorCode }> {
-	running.set(senderId, device);
-	try {
-		return await run();
-	} catch (err) {
-		const code = ipcErrorCode(err);
-		return { success: false, error: err instanceof Error ? err.message : String(err), ...(code ? { code } : {}) };
-	} finally {
-		if (running.get(senderId) === device) running.delete(senderId);
 	}
 }
