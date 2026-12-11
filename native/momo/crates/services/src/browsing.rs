@@ -356,11 +356,6 @@ pub fn close_profile_tabs(ctx: IpcContext, id: Value) -> Handled {
     PREVIEW_HOST_PORT.ask_void("closeProfileTabs", ctx, vec![id])
 }
 
-/// Direct core IPC `preview:save-pdf`.
-pub fn ipc_save_pdf(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("savePdf", ctx, args)
-}
-
 /// Direct core IPC `preview:page`.
 pub fn ipc_page(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PREVIEW_HOST_PORT.ask_value("page", ctx, args)
@@ -381,14 +376,78 @@ pub fn ipc_stream_dialog(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PREVIEW_HOST_PORT.ask_void("streamDialog", ctx, args)
 }
 
-/// Direct core IPC `preview:stream-copy`.
-pub fn ipc_stream_copy(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("streamCopy", ctx, args)
+/// The longest selection `preview:stream-copy` answers, in UTF-16 code units as main's `slice` counted.
+pub const SELECTION_MAX_CHARS: usize = 100_000;
+/// The largest PDF `preview:stream-pdf` sends over a paired link.
+pub const PDF_MAX_BYTES: usize = 5 * 1024 * 1024;
+
+/// The page main names for a PDF or a selection (`pageTarget`): the shell's contents id and the page's title.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PageTarget {
+    pub page: u64,
+    #[serde(default)]
+    pub title: String,
 }
 
-/// Direct core IPC `preview:stream-pdf`.
-pub fn ipc_stream_pdf(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("streamPdf", ctx, args)
+/// Which Preview page `purpose` works on: main answers from its logical tab table (`pageTarget`) with the checks its
+/// `savePdf`, `streamCopy` and `streamPdf` made (the caller's own window or paired viewer, a page that is loaded and
+/// not crashed, a freed tab woken first). The page's work is then the shell's (`previewPage.*`).
+pub async fn page_target(ctx: IpcContext, purpose: &'static str) -> Result<PageTarget, Fault> {
+    let target = PREVIEW_HOST_PORT
+        .ask("pageTarget", ctx, vec![Value::from(purpose)])
+        .await?;
+    serde_json::from_value(target).map_err(|_| Fault::new("internal", "Invalid Preview page"))
+}
+
+/// A page title as a file name (main's `pdfName`): runs of characters a file name cannot hold and runs of control
+/// characters each become one space; trimmed; at most 100 UTF-16 code units (a character is never split); empty
+/// is `page`.
+pub fn pdf_name(title: &str) -> String {
+    let mut spaced = String::with_capacity(title.len());
+    let mut run: Option<bool> = None;
+    for ch in title.chars() {
+        let kind = if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            Some(false)
+        } else if ch.is_control() {
+            Some(true)
+        } else {
+            None
+        };
+        if kind.is_none() {
+            spaced.push(ch);
+        } else if kind != run {
+            spaced.push(' ');
+        }
+        run = kind;
+    }
+    let name = utf16_prefix(spaced.trim(), 100);
+    if name.is_empty() {
+        "page".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// `text` cut to at most `units` UTF-16 code units, on a character boundary.
+pub fn utf16_prefix(text: &str, units: usize) -> &str {
+    let mut used = 0;
+    for (index, ch) in text.char_indices() {
+        used += ch.len_utf16();
+        if used > units {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+/// The bytes a standard base64 text holds.
+pub fn base64_bytes(base64: &str) -> usize {
+    let padding = base64
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'=')
+        .count();
+    (base64.len() / 4 * 3).saturating_sub(padding)
 }
 
 /// A web address the history may keep: http(s), no user name or password, not too long.
@@ -988,12 +1047,23 @@ mod tests {
             Some(json!({"url": "http://localhost:3000/"}))
         );
 
-        let save = tokio::spawn(ipc_save_pdf(desktop.clone(), vec![]));
+        let target = tokio::spawn(page_target(desktop.clone(), "savePdf"));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "savePdf");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(save.await.unwrap().unwrap(), Some(Value::Null));
+        assert_eq!(parsed["data"]["method"], "pageTarget");
+        assert_eq!(parsed["data"]["args"]["args"], json!(["savePdf"]));
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"page":41,"title":"Docs"}"#),
+        );
+        assert_eq!(
+            target.await.unwrap().unwrap(),
+            PageTarget {
+                page: 41,
+                title: "Docs".into()
+            }
+        );
 
         let page = tokio::spawn(ipc_page(desktop, vec![json!({"action": "cancel"})]));
         let frame = frames.recv().await.unwrap();
@@ -1037,32 +1107,30 @@ mod tests {
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(dialog.await.unwrap().unwrap(), None);
 
-        let copy = tokio::spawn(ipc_stream_copy(web.clone(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamCopy");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#""selected""#),
-        );
-        assert_eq!(copy.await.unwrap().unwrap(), Some(json!("selected")));
-
-        let pdf = tokio::spawn(ipc_stream_pdf(web, vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "streamPdf");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"name":"page.pdf","base64":"AA=="}"#),
-        );
-        assert_eq!(
-            pdf.await.unwrap().unwrap(),
-            Some(json!({"name": "page.pdf", "base64": "AA=="}))
-        );
-
         PREVIEW_HOST_PORT.replace(None);
+    }
+
+    #[test]
+    fn a_pdf_is_named_after_its_page_as_main_named_it() {
+        assert_eq!(pdf_name("Docs: a/b?"), "Docs  a b");
+        assert_eq!(pdf_name("a<>|b"), "a b");
+        assert_eq!(pdf_name("line\n\tbreak"), "line break");
+        assert_eq!(pdf_name(" :: "), "page");
+        assert_eq!(pdf_name(""), "page");
+        assert_eq!(pdf_name(&"x".repeat(120)).len(), 100);
+        // A character outside the BMP counts two units and is never split.
+        assert_eq!(pdf_name(&format!("{}😀", "x".repeat(99))), "x".repeat(99));
+    }
+
+    #[test]
+    fn a_selection_is_cut_in_utf16_units_and_a_pdf_measured_in_bytes() {
+        assert_eq!(utf16_prefix("héllo", 3), "hél");
+        assert_eq!(utf16_prefix("a😀b", 2), "a");
+        assert_eq!(utf16_prefix("a😀b", 3), "a😀");
+        assert_eq!(base64_bytes("AA=="), 1);
+        assert_eq!(base64_bytes("AAA="), 2);
+        assert_eq!(base64_bytes("AAAA"), 3);
+        assert_eq!(base64_bytes(""), 0);
     }
 
     #[test]

@@ -323,6 +323,25 @@ describe("preview host", () => {
 		expect(pages().every(page => page.loaded.length === 0)).toBe(true);
 	});
 
+	it("names only the caller's own shown, loaded page for the shell's PDF and selection work", async () => {
+		register();
+		const { win, sender, ask, pages } = openWindow();
+		const preview = electron.preview;
+		if (!preview) throw new Error("preview host not registered");
+		const caller = { win, browserWindow: win, sender } as never;
+		expect(() => preview.pageTarget(caller, "savePdf")).toThrow("No page to save");
+		await ask({ action: "load", url: "https://example.com/" });
+		const [page] = pages();
+		expect(preview.pageTarget(caller, "savePdf")).toEqual({ page: page?.id, title: "" });
+		const other = openWindow();
+		expect(() => preview.pageTarget({ win, browserWindow: win, sender: other.sender } as never, "savePdf")).toThrow(
+			"Invalid preview owner",
+		);
+		// An app window has no streamed page; an unknown purpose names nothing.
+		expect(() => preview.pageTarget(caller, "streamCopy")).toThrow("No streamed preview page");
+		expect(() => preview.pageTarget(caller, "capture")).toThrow("Invalid Preview page purpose");
+	});
+
 	it("drops a resolved visual when the app page reloads before the visual session is ready", async () => {
 		register();
 		const { sender, ask, pages } = openWindow();
