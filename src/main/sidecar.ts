@@ -884,6 +884,13 @@ function compactHistory(rawMessages: unknown[]): Array<{ role: string; content: 
  * describes the state before it), and the status it echoes is not emitted a second time.
  */
 export class SidecarManager extends EventEmitter {
+	#poolEntry?: () => { pool: number; poolTab: string };
+
+	/** Select the native pool entry that owns each successive lane of this mirror. */
+	bindPoolEntry(entry: () => { pool: number; poolTab: string }): void {
+		this.#poolEntry = entry;
+	}
+
 	#tab: string = randomUUID();
 	/** The number of the last message main sent the lane; each message of the tab takes the next one. */
 	#seq = 0;
@@ -1544,8 +1551,7 @@ export class SidecarManager extends EventEmitter {
 						this.emit("backendResolved", resolved);
 					}
 					this.#lifecycleGen += 1;
-					this.#ensureOpen(null);
-					this.#tell("sidecar.start", {}, { status: true });
+					this.#startLane(null);
 					this.#predict("starting");
 				})
 				.finally(() => {
@@ -1556,13 +1562,25 @@ export class SidecarManager extends EventEmitter {
 			return;
 		}
 		this.#lifecycleGen += 1;
-		this.#ensureOpen(null);
-		this.#tell("sidecar.start", {}, { status: true });
+		this.#startLane(null);
 		this.#predict("starting");
 	}
 
+	#startLane(initialPath?: string | null, restart?: { cwd?: string; resumeSessionPath?: string }): void {
+		const fences = restart ? { life: true, status: true, cwd: restart.cwd !== undefined } : { status: true };
+		if (!this.#opened && this.#poolEntry) {
+			this.#ensureOpen(initialPath, restart ? { ...restart, restart: true } : {});
+			return;
+		}
+		this.#ensureOpen(initialPath);
+		this.#tell(restart ? "sidecar.restart" : "sidecar.start", restart ?? {}, fences);
+	}
+
 	/** Creates the tab's lane in the core: at the first call that needs it, so a restored tab that is never shown costs nothing. */
-	#ensureOpen(initialPath?: string | null): void {
+	#ensureOpen(
+		initialPath?: string | null,
+		first?: { restart?: true; cwd?: string; resumeSessionPath?: string },
+	): void {
 		if (this.#opened) return;
 		this.#opened = true;
 		const openGen = ++this.#openGen;
@@ -1596,12 +1614,25 @@ export class SidecarManager extends EventEmitter {
 		const spawnRotation = this.#rotationAlreadySelected ? "already_selected" : "reopen_on_backend_change";
 		this.#rotationAlreadySelected = false;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
+		const openSeq = ++this.#seq;
+		const gateOnOpen = Boolean(this.#poolEntry && this.#startGatePending && this.#startGate);
+		if (gateOnOpen) {
+			this.#startGatePending = false;
+			this.#seq++;
+		}
+		if (first) {
+			this.#statusFence = ++this.#seq;
+			if (first.restart) this.#lifeFence = this.#seq;
+			if (first.cwd !== undefined) this.#cwdFence = this.#seq;
+		}
 		this.#postOpen(
-			bot ? "sidecar.openBot" : "sidecar.open",
+			bot !== undefined,
 			{
 				...(bot ? { botId: bot.id, botChatPort: bot.port } : {}),
 				tab: openedTab,
-				seq: ++this.#seq,
+				seq: openSeq,
+				...(gateOnOpen && { gateOnOpen }),
+				...(first && { startOnOpen: first }),
 				cwd: options.cwd,
 				kind: this.kind,
 				fresh: options.fresh === true,
@@ -1673,9 +1704,18 @@ export class SidecarManager extends EventEmitter {
 		}
 	}
 
-	#postOpen(method: string, params: { cwd: string } & Record<string, unknown>, gen: number) {
-		const open = (mode?: BotLaunch["approvalMode"]) =>
-			core().call(method, mode ? { ...params, approvalMode: mode } : params, { timeoutMs: NO_DEADLINE_MS });
+	#postOpen(bot: boolean, params: { cwd: string } & Record<string, unknown>, gen: number) {
+		const open = async (mode?: BotLaunch["approvalMode"]) => {
+			const entry = this.#poolEntry?.();
+			const method = entry ? "pool.openLane" : bot ? "sidecar.openBot" : "sidecar.open";
+			return core().call(
+				method,
+				{ ...params, ...entry, ...(entry && { bot }), ...(mode && { approvalMode: mode }) },
+				{
+					timeoutMs: NO_DEADLINE_MS,
+				},
+			);
+		};
 		const { backend, botLaunch } = this.#options;
 		if (!backend || backend.kind === "omp" || !botLaunch) {
 			this.#openingPolicy = undefined;
@@ -3038,7 +3078,7 @@ export class SidecarManager extends EventEmitter {
 	/** Hold the first spawn at `starting` until `gate` settles (set before that spawn's `ready`). */
 	setStartGate(gate: SidecarStartGate): void {
 		this.#startGate = gate;
-		if ((this.#pendingDefaultBackend || this.#resolvingDefaultBackend) && !this.#opened) {
+		if (!this.#opened && (this.#poolEntry || this.#pendingDefaultBackend || this.#resolvingDefaultBackend)) {
 			this.#startGatePending = true;
 			return;
 		}
@@ -3145,8 +3185,9 @@ export class SidecarManager extends EventEmitter {
 				if (!this.#bindHeldAccount()) this.#setStatus("waiting", { needsAccount: true });
 				return;
 			}
-			this.#ensureOpen(resumeSessionPath);
-			this.start();
+			this.#lifecycleGen += 1;
+			this.#startLane(resumeSessionPath);
+			this.#predict("starting");
 			return;
 		}
 		if (cwd && cwd !== this.#options.cwd) {
@@ -3169,12 +3210,7 @@ export class SidecarManager extends EventEmitter {
 			this.#resolveBackendToken += 1;
 		}
 		this.#lifecycleGen += 1;
-		this.#ensureOpen();
-		this.#tell(
-			"sidecar.restart",
-			{ ...(cwd ? { cwd } : {}), ...(resumeSessionPath ? { resumeSessionPath } : {}) },
-			{ life: true, status: true, cwd: cwd !== undefined },
-		);
+		this.#startLane(undefined, { cwd, resumeSessionPath });
 		this.#markGone();
 		this.#predict("starting");
 	}
@@ -3288,7 +3324,17 @@ export class SidecarManager extends EventEmitter {
 		}
 	}
 
+	/** The pool delivers this numbered stop to the inbox it detached, after the mirror's exit waiter. */
+	disposeForPool(): { lane: string; seq: number; stdinGraceMs: number } | undefined {
+		return this.#dispose(true);
+	}
+
 	dispose(): void {
+		this.#dispose(false);
+	}
+
+	#dispose(fromPool: boolean) {
+		let stop: { lane: string; seq: number; stdinGraceMs: number } | undefined;
 		if (!this.#disposed) {
 			this.#disposed = true;
 			managers.delete(this);
@@ -3300,12 +3346,19 @@ export class SidecarManager extends EventEmitter {
 			if (this.#opened) {
 				// Stock omp emits `session_shutdown` (ai-memory's `session-end` hook, which makes the handoff) only when its
 				// stdin ends; SIGTERM kills it before. With a grace period its stdin closes first.
-				this.#tell("sidecar.dispose", { stdinGraceMs: this.#options.gracefulStopMs?.() ?? 0 }, { life: true });
+				const stdinGraceMs = this.#options.gracefulStopMs?.() ?? 0;
+				if (fromPool) {
+					this.#lifeFence = ++this.#seq;
+					stop = { lane: this.#tab, seq: this.#seq, stdinGraceMs };
+				} else {
+					this.#tell("sidecar.dispose", { stdinGraceMs }, { life: true });
+				}
 			} else {
 				lanes.delete(this.#tab);
 			}
 			this.#markGone();
 		}
 		this.removeAllListeners();
+		return stop;
 	}
 }

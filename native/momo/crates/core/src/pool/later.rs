@@ -558,17 +558,19 @@ impl Ctx {
 
     /// The settle checks read only stock fields. The page's get_state also needs composer and bridge state.
     async fn stock_state(&self, tab: &str) -> R<Value> {
-        let command = json!({"type": "get_state"});
         let local = self.with(|pool| pool.entry(tab).and_then(|entry| entry.local_lane.clone()));
         if let Some(lane) = local
             && let Some(state) = lane
-                .read(command.clone(), crate::sidecar::READ_TIMEOUT)
+                .command(
+                    crate::sidecar::LocalCommand::stock_state(),
+                    crate::sidecar::COMMAND_TIMEOUT,
+                )
                 .await?
         {
             return Ok(state);
         }
         self.out
-            .ask_later("rpc", &json!({"tab": tab, "command": command}))
+            .ask_later("rpc", &json!({"tab": tab, "command": {"type":"get_state"}}))
             .await
     }
 
