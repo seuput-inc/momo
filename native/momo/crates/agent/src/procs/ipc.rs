@@ -23,6 +23,11 @@ pub fn register(registry: &mut Registry) {
     });
 }
 
+/// The original desktop quit guard also owns host turns during pool/device recovery.
+pub async fn desktop_busy() -> Result<bool, crate::server::Fault> {
+    Ok(PORT.connected()?.ask("desktopBusy", &json!({})).await?)
+}
+
 pub fn ipc_app_quit(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_void("appQuit", ctx, args)
 }
@@ -64,13 +69,9 @@ pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
             )
             .await
             .unwrap_or(Value::Null);
-            if reply.is_null() {
-                return Ok(Some(Value::Null));
-            }
-            // Project an older host's optional detail using the same schema as other host replies.
-            RESOURCES_PORT
-                .ask_value("hostReading", ctx, vec![reply])
-                .await
+            Ok(Some(momo_remote::remote::devices::machine::resources(
+                &reply,
+            )))
         });
     }
     RESOURCES_PORT.ask_value("read", ctx, args)
@@ -89,8 +90,10 @@ pub fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 /// The person's Remove, Sleep workspace, End and Ignore, each behind its confirm in the page.
 pub fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if let Some(action) = args.first()
-        && action["kind"] == "dismiss"
+    let Some(action) = args.first().filter(|v| v.is_object() || v.is_array()) else {
+        return Box::pin(async { Ok(Some(json!({"kind":"failed","message":"Nothing to do."}))) });
+    };
+    if action["kind"] == "dismiss"
         && let (Some(dir), Some(path), Some(dismissed)) = (
             ctx.user_data.as_ref(),
             action["path"].as_str(),
@@ -203,6 +206,28 @@ mod tests {
         PORT.replace(None);
     }
 
+    /// The full MachineResourcesSchema answer captured from resource-usage.test.ts.
+    #[test]
+    fn projects_paired_readings_with_older_and_newer_host_fields() {
+        use momo_remote::remote::devices::machine::resources;
+        let whole: Value = serde_json::from_str(include_str!("host-reading.json")).unwrap();
+        let mut reply = whole.clone();
+        reply["extra"] = true.into();
+        reply["usage"]["app"]["extra"] = true.into();
+        reply["usage"]["workspaces"][0]["sessions"][0]["topProcesses"][0]["extra"] = true.into();
+        assert_eq!(resources(&reply), whole);
+        reply.as_object_mut().unwrap().remove("cpuCores");
+        reply["usage"].as_object_mut().unwrap().remove("history");
+        reply["usage"]["app"]["history"] = json!([3, "unknown"]);
+        reply["usage"]["workspaces"][0]["sessions"][0]["backend"] = json!({"kind":"future"});
+        let mut expected = whole.clone();
+        expected["usage"]["workspaces"][0]["sessions"][0]["backend"] = Value::Null;
+        assert_eq!(resources(&reply), expected);
+        reply["usage"]["groups"][0]["workspaces"] = json!([-1]);
+        assert_eq!(resources(&reply), Value::Null);
+        assert_eq!(resources(&Value::Null), Value::Null);
+    }
+
     #[tokio::test]
     async fn forwards_resources_channels_over_port() {
         let _guard = crate::TEST_LOCK.lock().await;
@@ -236,6 +261,13 @@ mod tests {
                     .await
                     .unwrap(),
                 Some(json!(false))
+            );
+        }
+
+        for args in [vec![], vec![Value::Null], vec![json!(false)]] {
+            assert_eq!(
+                ipc_resources_act(ctx(Some(1), None), args).await.unwrap(),
+                Some(json!({"kind":"failed","message":"Nothing to do."}))
             );
         }
 

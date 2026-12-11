@@ -245,6 +245,21 @@ pub fn instance(id: u64) -> Option<Arc<Devices>> {
     INSTANCES.relock().get(&id).cloned()
 }
 
+/// Host turns include the disconnected peer's grace period. While an enabled host is being restored,
+/// its first configure push has not necessarily replayed the running peers yet.
+pub fn host_restart_busy() -> Option<bool> {
+    let devices = INSTANCES.relock();
+    let mut ready = !devices.is_empty();
+    for device in devices.values() {
+        let state = device.inner();
+        if !state.running_peers.is_empty() {
+            return Some(true);
+        }
+        ready &= !state.host_enabled || state.host.running;
+    }
+    ready.then_some(false)
+}
+
 fn instance_or_fault(id: u64) -> Result<Arc<Devices>, Fault> {
     instance(id).ok_or_else(|| Fault::new("no_devices", "No such devices instance"))
 }
