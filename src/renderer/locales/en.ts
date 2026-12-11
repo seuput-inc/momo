@@ -924,6 +924,8 @@ export const en: Record<string, string> = {
 	"a2ui.updatedBelow": "Updated below",
 	"a2ui.notShown": "This view couldn't be drawn.",
 	"a2ui.notWaiting": "The agent is not waiting for an answer here",
+	"a2ui.filterOptions": "Filter options",
+	"a2ui.noMatchingOptions": "No matching options",
 	"a2ui.open": "Open",
 	"a2ui.dialog": "Details",
 	"a2ui.tabs": "Sections",
