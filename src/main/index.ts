@@ -146,7 +146,6 @@ import { ItemFeedViewers, onBotsState } from "./bots";
 import { type BridgeConnectResult, BridgeHealth } from "./bridge-health";
 import { connectCliTools } from "./cli-tools";
 import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reaches } from "./connectivity";
-import { ConnectorAccounts } from "./connector-accounts";
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
 import { takeHubMinute } from "./core/hub";
@@ -186,7 +185,6 @@ import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
 import { LocalMachine } from "./machine-services";
 import { MachineState } from "./machine-state";
-import { MailAccounts } from "./mail-accounts";
 import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
 import { MEDIA_SCHEME, openMedia } from "./media-stream";
@@ -284,7 +282,7 @@ import { configureTerminalHistory, saveTerminalsForQuit } from "./terminal/histo
 import { tabsWithTerminals } from "./terminal/ipc";
 import { exitWithLauncher } from "./test-launcher-exit";
 import { ToolsClient } from "./tools/client";
-import { TrackerAccounts } from "./tracker-accounts";
+import { adoptLegacyRoutineSecrets } from "./routine-secrets";
 import { setTranscriptionTargets, TranscriptionTargets } from "./transcription-target";
 import { InterruptedTurnStore, limitLook, retryDelays, TurnResume } from "./turn-resume";
 import { recordTurnStop, setTurnStopLog } from "./turn-stop-log";
@@ -541,11 +539,6 @@ function firstWindowLoaded(): Promise<void> {
 		});
 	return promise;
 }
-/** The owner's mail accounts for email routines (Settings › Schedules › Email accounts). */
-let mailAccounts: MailAccounts | null = null;
-/** This computer's Linear and Jira connections (tracker-accounts.ts). */
-let trackerAccounts: TrackerAccounts | null = null;
-let connectorAccounts: ConnectorAccounts | null = null;
 /** Keep-awake while this computer's own tabs run a turn (Settings › General › Window). */
 let workAwakePolicy: KeepAwakePolicy | null = null;
 /** A charging laptop's lid close never stops work a keep-awake blocker holds (src/main/power/lid-awake.ts). */
@@ -2513,10 +2506,6 @@ const appStartup = app.whenReady().then(async () => {
 				.catch(error => console.error("[schedules] result not delivered:", error));
 		},
 		shell: shellRunner,
-		// A bot's Slack connector's `/hooks` call is signed with its app's secret (connector-accounts.ts).
-		slackSigningSecret: app => connectorAccounts?.slackTokens(app)?.signingSecret ?? null,
-		// A bot's Slack thread chat posts the owner's words with its app's bot token (schedules.ts `mirror`).
-		slackBotToken: app => connectorAccounts?.slackTokens(app)?.botToken ?? null,
 		...(process.env.MOMO_TEST_SCHEDULE_TICK_MS ? { tickMs: Number(process.env.MOMO_TEST_SCHEDULE_TICK_MS) } : {}),
 		...(process.env.MOMO_TEST_SCHEDULE_MINUTE_MS
 			? { minuteMs: Number(process.env.MOMO_TEST_SCHEDULE_MINUTE_MS) }
@@ -2533,14 +2522,14 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		remember: (device, reservationId) => devices.remember(device, reservationId),
 	});
-	// The owner's mailboxes for email routines; each password is kept encrypted by the OS keystore (mail-accounts.ts).
-	mailAccounts = new MailAccounts({
-		dir: app.getPath("userData"),
-		...(keychainWouldAskForTests ? { rememberSaved: false } : {}),
-		// A test launch reaches its fake IMAP server over plain TCP on this computer; a real launch always uses TLS.
-		plainLoopback: Boolean(process.env.MOMO_TEST_IMAP_PLAIN),
-		box: secretBox,
-	});
+	// The mail accounts, the Linear and Jira connections and the bots' Slack apps and Google sign-ins are the core's,
+	// each secret in its vault (routines/accounts, #408). A secret Electron's keystore kept before moves there once.
+	void adoptLegacyRoutineSecrets(
+		app.getPath("userData"),
+		secretBox,
+		async (method, params) => (await core().call(method, params)).result,
+		message => writeRuntimeLog({ source: "routines", message }),
+	);
 	// Where dictation is transcribed (Settings › Dictation): this computer by default; the core keeps the choice and a
 	// service's key and sends each take (transcription-target.ts). The keystore only opens a key Electron kept before.
 	setTranscriptionTargets(
@@ -2551,46 +2540,12 @@ const appStartup = app.whenReady().then(async () => {
 			proxyPref: () => prefsStore().get("proxyUrl"),
 		}),
 	);
-	// Linear and Jira connections (Agents › GitHub's source bar); their requests run in the core (trackers/).
-	trackerAccounts = new TrackerAccounts({
-		dir: app.getPath("userData"),
-		box: secretBox,
-		core: async (params, timeoutMs) => (await core().call("trackers.request", params, { timeoutMs })).result,
-		proxyPref: () => prefsStore().get("proxyUrl"),
-	});
-	// Bots' Slack apps and Google sign-ins; each token is kept encrypted by the OS keystore and handed to the core per
-	// use (connector-accounts.ts).
-	connectorAccounts = new ConnectorAccounts({
-		dir: app.getPath("userData"),
-		box: secretBox,
-		core: async (method, params, timeoutMs = 30_000) => (await core().call(method, params, { timeoutMs })).result,
-		openExternal: url => shell.openExternal(url),
-		connectLinear: async apiKey => {
-			const state = await trackerAccounts?.accounts({ action: "connect", draft: { provider: "linear", apiKey } });
-			const id = state?.selected.linear;
-			if (!id || id === "all") throw new Error("Linear did not select the connected workspace");
-			return id;
-		},
-	});
 	// Before the first window exists, so its page load is seen (it also writes the update's start mark, below).
 	const firstWindowReady = firstWindowLoaded();
-	const ports = routinePorts(sidecarPool, mailAccounts);
 	void scheduleService
 		.start({
-			...ports,
-			// A bot's Gmail (`google:<email>`) is read with its Google sign-in; any other name is a mail account.
-			email: async name => (await connectorAccounts?.gmailMailbox(name)) ?? ports.email(name),
-			// A bot's connectors: a Slack app's app-level token for one Socket Mode connection, a Linear account per read,
-			// a Google sign-in per access token.
-			slack: app => ({ appToken: connectorAccounts?.slackTokens(app)?.appToken ?? null }),
-			linear: account => {
-				if (!trackerAccounts) throw new Error("Trackers are not available yet");
-				return trackerAccounts.linearAccount(account);
-			},
-			google: account => {
-				if (!connectorAccounts) throw new Error("A bot's connectors are not available yet");
-				return connectorAccounts.googleSign(account);
-			},
+			// The accounts a routine reads with (`email`, `slack`, `linear`, `google`) are the core's (routines/accounts).
+			...routinePorts(sidecarPool),
 			file: join(app.getPath("userData"), "routine-marks.json"),
 			// A routine catching up after relaunch may open a session.
 			ready: firstWindowReady,
@@ -3115,9 +3070,6 @@ const appStartup = app.whenReady().then(async () => {
 			act: (action, from) => resourceUsage.act(action, from),
 		},
 		schedules: () => scheduleService,
-		mailAccounts: () => mailAccounts,
-		trackerAccounts: () => trackerAccounts,
-		connectorAccounts: () => connectorAccounts,
 		sidebarProjects,
 		// `webHost` is created below: the prompt origins read it when a prompt is sent, never at registration.
 		promptOrigins: {

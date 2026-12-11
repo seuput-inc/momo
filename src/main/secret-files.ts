@@ -2,10 +2,10 @@
  * Secrets kept one file each, `<dir>/<id>.bin`, encrypted by the OS keystore (`SecretBox`: Electron `safeStorage` in
  * the app, the shim's on the Tauri host). A secret is decrypted only when it is used and kept in memory after its first
  * use (on macOS each keystore read can ask for the login password after an update, see update-auth.ts); it is never
- * returned to a window, logged or put in an error. Mail accounts (`mail-accounts.ts`) and tracker accounts
- * (`tracker-accounts.ts`) keep theirs here.
+ * returned to a window, logged or put in an error.
  *
- * Main keeps them (native-rust › Ledger: safeStorage stays with the credential consumer, and the core has no keystore).
+ * Only the one-time moves of what Electron kept into the core's vault read them now (`transcription-target.ts` #403,
+ * `routine-secrets.ts` #408): the core has no Electron keystore, and owns those secrets itself.
  */
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";

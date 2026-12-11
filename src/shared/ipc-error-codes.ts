@@ -192,7 +192,7 @@ export const IPC_ERROR_CODES = [
 	"relay_unavailable",
 	// A paired host's tab runs no browser sign-in waiting for the callback a device's browser brought back (host-services.ts `host.signIn.callback`).
 	"sign_in_unavailable",
-	// Linear or Jira refused, paused, could not be reached or failed (core `trackers/`, main tracker-accounts.ts).
+	// Linear or Jira refused, paused, could not be reached or failed (core `trackers/`, `routines/accounts/trackers.rs`).
 	"tracker_auth",
 	"tracker_rate_limited",
 	"tracker_network",

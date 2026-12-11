@@ -130,7 +130,6 @@ import {
 } from "../shared/items-v2";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
-import type { MailAccountDraft } from "../shared/mail-accounts";
 import type { ModelSetupRequest } from "../shared/model-setup";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
@@ -177,7 +176,6 @@ import {
 	readCheckoutClaims,
 	readCheckoutPlace,
 } from "./checkout-peers";
-import { type ConnectorAccounts, connectorCommand } from "./connector-accounts";
 import { createControlBackend } from "./control-socket/backend";
 import { startControlSocket } from "./control-socket/index";
 import { CorePort, type PortHandlers } from "./core/ports";
@@ -204,7 +202,6 @@ import {
 	machineFor as pickMachine,
 	statsUnavailable,
 } from "./machine-services";
-import type { MailAccounts } from "./mail-accounts";
 import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
@@ -282,7 +279,6 @@ import {
 	readTabTerminals,
 	registerTerminalIpc,
 } from "./terminal/ipc";
-import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
@@ -412,12 +408,6 @@ export interface IpcDeps {
 	onAccountsChanged?: () => void;
 	/** The Schedules service, created later than the handlers: read per use. */
 	schedules?: () => Pick<ScheduleService, "command" | "create" | "prune" | "mirror" | "mirrorAction"> | null;
-	/** The owner's mail accounts for email routines, created with the Schedules service: read per use. */
-	mailAccounts?: () => Pick<MailAccounts, "state" | "save" | "remove" | "test"> | null;
-	/** This computer's Linear and Jira connections (tracker-accounts.ts): read per use. */
-	trackerAccounts?: () => Pick<TrackerAccounts, "command" | "accounts" | "linearAccount"> | null;
-	/** Bots' Slack apps (connector-accounts.ts): read per use. */
-	connectorAccounts?: () => Pick<ConnectorAccounts, "command" | "slackTokens"> | null;
 	/** This computer's sidebar project list: it looks for new folders when the session index changes. */
 	sidebarProjects?: Pick<SidebarProjects, "schedule" | "layoutChanged" | "state" | "profilesChanged">;
 	/**
@@ -2589,18 +2579,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				Promise.resolve({ text: `Host tool "${tool}" is not registered`, isError: true })
 			);
 		},
-		// One reply through a bot's connector: the credential main holds for that post only (connectors.rs).
-		connectorCredential: async (service, account) => {
-			if (service === "slack") {
-				const tokens = deps.connectorAccounts?.()?.slackTokens(account);
-				if (!tokens) throw new Error("That Slack app is no longer kept: set it up again on the bot's page");
-				return { botToken: tokens.botToken };
-			}
-			if (service === "linear") {
-				const trackers = deps.trackerAccounts?.();
-				if (!trackers) throw new Error("Trackers are not available yet");
-				return trackers.linearAccount(account);
-			}
+		// One reply through a bot's GitHub connector: main's gh runner for that post only (connectors.rs). A Slack app's
+		// token and a Linear account are the core's own (routines/accounts, #408).
+		connectorCredential: async service => {
 			if (service === "github") {
 				const bin = await resolveBin("gh");
 				if (!bin) throw new Error("the GitHub CLI (gh) is not installed");
@@ -3654,8 +3635,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
 	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
-	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`), which reads this computer's run log itself; the
-	// rest is main's to answer (docs/rust-node-removal.md › B3-11).
+	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`), which reads this computer's run log itself and
+	// keeps the mail accounts, trackers and bot connectors with their secrets (#408); the rest is main's to answer
+	// (docs/rust-node-removal.md › B3-11, B3-27).
 	bindCorePort("routines.ipcPort", {
 		botsItemsChange: async (call: CoreIpcPortCall) => {
 			const [source, raw] = call.args ?? [];
@@ -3754,45 +3736,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				return agentControl.bots({ ...(request as BotsCall), pairedWeb: true });
 			return agentControl.bots(request as BotsCall);
 		},
-		// One owner action: the host picks, reads and stores. No browser supplies a path or receives the file.
-		botConnectorsCommand: (call: CoreIpcPortCall) => {
+		// A bot connector's credential file, picked in this computer's native dialog: the core reads and keeps it
+		// (`bot-connectors:command`, routines/accounts). No browser supplies a path or receives the file.
+		pickConnectorFile: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const accounts = deps.connectorAccounts?.();
-			if (!accounts) throw new Error("Bot connectors are not available yet");
-			return connectorCommand(caller, call.args?.[0], accounts, async () => {
-				const win = caller.browserWindow;
-				if (!win) throw new Error("A native window is required");
-				const chosen = await dialog.showOpenDialog(win, { properties: ["openFile"] });
-				return chosen.canceled ? null : (chosen.filePaths[0] ?? null);
-			});
-		},
-		// Settings › Schedules › Email accounts: this computer's own (a password goes in and never comes back out).
-		mailAccountsCommand: async (call: CoreIpcPortCall) => {
-			const accounts = deps.mailAccounts?.();
-			if (!accounts) throw new Error("Mail accounts are not available yet");
-			const request = call.args?.[0];
-			const { action, id, draft } = (typeof request === "object" && request !== null ? request : {}) as {
-				action?: unknown;
-				id?: unknown;
-				draft?: unknown;
-			};
-			if (action === "list") return accounts.state();
-			if (action === "save" && typeof draft === "object" && draft !== null)
-				return accounts.save(draft as MailAccountDraft, typeof id === "string" ? id : undefined);
-			if (action === "remove" && typeof id === "string") return accounts.remove(id);
-			if (action === "test" && typeof id === "string") return accounts.test(id);
-			throw new Error("Invalid mail accounts request");
-		},
-		// Agents › GitHub's Linear and Jira sources: this computer's accounts; a token goes in and never comes back out.
-		trackersCommand: (call: CoreIpcPortCall) => {
-			const trackers = deps.trackerAccounts?.();
-			if (!trackers) throw new Error("Trackers are not available yet");
-			return trackers.command(parseTrackersRequest(call.args?.[0]));
-		},
-		trackersAccounts: (call: CoreIpcPortCall) => {
-			const trackers = deps.trackerAccounts?.();
-			if (!trackers) throw new Error("Trackers are not available yet");
-			return trackers.accounts(parseTrackersAccountsRequest(call.args?.[0]));
+			const win = caller.browserWindow;
+			if (!win || caller.connId !== undefined) throw new Error("A native window is required");
+			const chosen = await dialog.showOpenDialog(win, { properties: ["openFile"] });
+			return chosen.canceled ? null : (chosen.filePaths[0] ?? null);
 		},
 		// The sidebar's project list of the machine a section shows: this computer's, or a paired host's own.
 		sidebarProjectsCommand: (call: CoreIpcPortCall) => {

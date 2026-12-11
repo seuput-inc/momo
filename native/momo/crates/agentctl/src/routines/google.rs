@@ -5,12 +5,9 @@
 //! `shared/automation-google-triggers.ts:30-37`), and for an email routine Gmail's IMAP with an access token instead of
 //! a password (`routines/imap`, XOAUTH2).
 //!
-//! Methods (main's; it keeps the client secret and the refresh token in its keystore and hands them over per use):
-//! - `connectors.googleSignIn {clientId, clientSecret}` → `{flow, url}`: a loopback listener waits for Google's
-//!   redirect; main opens `url` in the browser.
-//! - `connectors.googleSignInWait {flow}` → `{refreshToken, email}` once the person allowed it (ten minutes at most).
-//! - `connectors.googleSignInCancel {flow}`.
-//! - `connectors.googleToken {clientId, clientSecret, refreshToken}` → `{accessToken}`.
+//! The sign-in (`sign_in`, `sign_in_wait`, `sign_in_cancel`) and the access token (`access_token`) are called by the
+//! bots' connector accounts (`accounts/bot_connectors.rs`), which keep the client secret and the refresh token in the
+//! accounts' secret vault (#408; main kept them in Electron `safeStorage` before).
 //!
 //! Nothing here logs a token or a code; a failure names Google's error code or a kind.
 
@@ -20,7 +17,6 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,7 +25,7 @@ use tokio::sync::oneshot;
 
 use super::connectors;
 use crate::http::{self, Request};
-use crate::server::{Fault, Registry, Reply};
+use crate::server::Fault;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -237,24 +233,9 @@ pub fn due_events(event: &Value, items: &[Value], now: i64, fired: &[String]) ->
     due
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Client {
     client_id: String,
     client_secret: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Refresh {
-    client_id: String,
-    client_secret: String,
-    refresh_token: String,
-}
-
-#[derive(Deserialize)]
-struct FlowId {
-    flow: String,
 }
 
 /// Waits for Google's redirect on `listener`: the one carrying this flow's `state` ends it (its code exchanged for the
@@ -309,127 +290,112 @@ async fn redirect(listener: TcpListener, state: &str) -> Result<String, String> 
     }
 }
 
-pub fn register(registry: &mut Registry) {
-    momo_base::handle!(registry, "connectors.googleSignIn", |call| async move {
-        let client: Client = call.params()?;
-        if !client.client_id.ends_with(".apps.googleusercontent.com")
-            || client.client_secret.trim().is_empty()
-        {
-            return Err(Fault::new(
-                "invalid_params",
-                "Enter the Desktop app client's ID (….apps.googleusercontent.com) and secret",
-            ));
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|error| {
-            Fault::new(
-                "google_sign_in",
-                format!("could not listen for Google ({error})"),
-            )
-        })?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| Fault::new("google_sign_in", error.to_string()))?
-            .port();
-        let redirect_uri = format!("http://127.0.0.1:{port}");
-        let verifier = random_url_safe(48);
-        let state = random_url_safe(24);
-        let mut url =
-            url::Url::parse(AUTH_URL).map_err(|error| Fault::new("internal", error.to_string()))?;
-        url.query_pairs_mut()
-            .append_pair("client_id", &client.client_id)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("response_type", "code")
-            .append_pair("scope", SCOPES)
-            .append_pair("code_challenge", &challenge(&verifier))
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("state", &state)
-            .append_pair("access_type", "offline")
-            .append_pair("prompt", "consent");
-        let flow = random_url_safe(12);
-        let (done, result) = oneshot::channel();
-        let (stop, stopped) = oneshot::channel::<()>();
-        flows().insert(
-            flow.clone(),
-            Flow {
-                done: Some(result),
-                stop: Some(stop),
-            },
-        );
-        tokio::spawn(async move {
-            let outcome = tokio::select! {
-                _ = stopped => Err("the sign-in was cancelled".to_owned()),
-                () = tokio::time::sleep(SIGN_IN_WAIT) => Err("the sign-in took too long".to_owned()),
-                code = redirect(listener, &state) => match code {
-                    Ok(code) => token_request(&[
-                        ("code", code.as_str()),
-                        ("client_id", client.client_id.as_str()),
-                        ("client_secret", client.client_secret.as_str()),
-                        ("redirect_uri", redirect_uri.as_str()),
-                        ("code_verifier", verifier.as_str()),
-                        ("grant_type", "authorization_code"),
-                    ])
-                    .await
-                    .and_then(|reply| {
-                        let refresh = reply
-                            .get("refresh_token")
-                            .and_then(Value::as_str)
-                            .ok_or("Google gave no refresh token")?;
-                        let email = reply
-                            .get("id_token")
-                            .and_then(Value::as_str)
-                            .and_then(email_of)
-                            .ok_or("Google named no account")?;
-                        Ok(json!({ "refreshToken": refresh, "email": email }))
-                    }),
-                    Err(error) => Err(error),
-                },
-            };
-            let _ = done.send(outcome);
-        });
-        Reply::json(&json!({ "flow": flow, "url": url.as_str() }))
-    });
-    momo_base::handle!(registry, "connectors.googleSignInWait", |call| async move {
-        let FlowId { flow } = call.params()?;
-        let waiting = flows()
-            .get_mut(&flow)
-            .and_then(|known| known.done.take())
-            .ok_or_else(|| Fault::new("google_sign_in", "No Google sign-in is waiting"))?;
-        let outcome = tokio::select! {
-            outcome = waiting => outcome.unwrap_or_else(|_| Err("the sign-in ended".to_owned())),
-            () = call.scope.on_cancel() => Err("the sign-in was cancelled".to_owned()),
-        };
-        if let Some(mut known) = flows().remove(&flow)
-            && let Some(stop) = known.stop.take()
-        {
-            let _ = stop.send(());
-        }
-        match outcome {
-            Ok(value) => Reply::json(&value),
-            Err(error) => Err(Fault::new("google_sign_in", error)),
-        }
-    });
-    momo_base::handle!(
-        registry,
-        "connectors.googleSignInCancel",
-        |call| async move {
-            let FlowId { flow } = call.params()?;
-            if let Some(stop) = flows().get_mut(&flow).and_then(|known| known.stop.take()) {
-                let _ = stop.send(());
-            }
-            Reply::json(&Value::Null)
-        }
-    );
-    momo_base::handle!(registry, "connectors.googleToken", |call| async move {
-        let refresh: Refresh = call.params()?;
-        let (token, _) = access_token(
-            &refresh.client_id,
-            &refresh.client_secret,
-            &refresh.refresh_token,
+/// Starts a sign-in with the person's Desktop OAuth client: a loopback listener waits for Google's redirect. Answers the
+/// flow's id and the URL the browser opens.
+pub async fn sign_in(client_id: &str, client_secret: &str) -> Result<(String, String), Fault> {
+    if !client_id.ends_with(".apps.googleusercontent.com") || client_secret.trim().is_empty() {
+        return Err(Fault::new(
+            "invalid_params",
+            "Enter the Desktop app client's ID (….apps.googleusercontent.com) and secret",
+        ));
+    }
+    let client = Client {
+        client_id: client_id.to_owned(),
+        client_secret: client_secret.to_owned(),
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|error| {
+        Fault::new(
+            "google_sign_in",
+            format!("could not listen for Google ({error})"),
         )
-        .await
-        .map_err(|error| Fault::new("google_token", error))?;
-        Reply::json(&json!({ "accessToken": token }))
+    })?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| Fault::new("google_sign_in", error.to_string()))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}");
+    let verifier = random_url_safe(48);
+    let state = random_url_safe(24);
+    let mut url =
+        url::Url::parse(AUTH_URL).map_err(|error| Fault::new("internal", error.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("client_id", &client.client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", SCOPES)
+        .append_pair("code_challenge", &challenge(&verifier))
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("state", &state)
+        .append_pair("access_type", "offline")
+        .append_pair("prompt", "consent");
+    let flow = random_url_safe(12);
+    let (done, result) = oneshot::channel();
+    let (stop, stopped) = oneshot::channel::<()>();
+    flows().insert(
+        flow.clone(),
+        Flow {
+            done: Some(result),
+            stop: Some(stop),
+        },
+    );
+    tokio::spawn(async move {
+        let outcome = tokio::select! {
+            _ = stopped => Err("the sign-in was cancelled".to_owned()),
+            () = tokio::time::sleep(SIGN_IN_WAIT) => Err("the sign-in took too long".to_owned()),
+            code = redirect(listener, &state) => match code {
+                Ok(code) => token_request(&[
+                    ("code", code.as_str()),
+                    ("client_id", client.client_id.as_str()),
+                    ("client_secret", client.client_secret.as_str()),
+                    ("redirect_uri", redirect_uri.as_str()),
+                    ("code_verifier", verifier.as_str()),
+                    ("grant_type", "authorization_code"),
+                ])
+                .await
+                .and_then(|reply| {
+                    let refresh = reply
+                        .get("refresh_token")
+                        .and_then(Value::as_str)
+                        .ok_or("Google gave no refresh token")?;
+                    let email = reply
+                        .get("id_token")
+                        .and_then(Value::as_str)
+                        .and_then(email_of)
+                        .ok_or("Google named no account")?;
+                    Ok(json!({ "refreshToken": refresh, "email": email }))
+                }),
+                Err(error) => Err(error),
+            },
+        };
+        let _ = done.send(outcome);
     });
+    Ok((flow, url.as_str().to_owned()))
+}
+
+/// Waits for flow `flow` to end: `{refreshToken, email}` once the person allowed it (ten minutes at most). A cancelled
+/// `scope` ends the flow too.
+pub async fn sign_in_wait(flow: &str, scope: &crate::server::Scope) -> Result<Value, Fault> {
+    let waiting = flows()
+        .get_mut(flow)
+        .and_then(|known| known.done.take())
+        .ok_or_else(|| Fault::new("google_sign_in", "No Google sign-in is waiting"))?;
+    let outcome = tokio::select! {
+        outcome = waiting => outcome.unwrap_or_else(|_| Err("the sign-in ended".to_owned())),
+        () = scope.on_cancel() => Err("the sign-in was cancelled".to_owned()),
+    };
+    if let Some(mut known) = flows().remove(flow)
+        && let Some(stop) = known.stop.take()
+    {
+        let _ = stop.send(());
+    }
+    outcome.map_err(|error| Fault::new("google_sign_in", error))
+}
+
+/// Ends flow `flow`'s listener (nothing when it already ended).
+pub fn sign_in_cancel(flow: &str) {
+    if let Some(stop) = flows().get_mut(flow).and_then(|known| known.stop.take()) {
+        let _ = stop.send(());
+    }
 }
 
 #[cfg(test)]
