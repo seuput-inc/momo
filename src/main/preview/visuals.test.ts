@@ -54,7 +54,7 @@ const list = async (): Promise<PreviewVisualRecord[]> => {
 
 const pages = (overrides: Partial<VisualPages> = {}): VisualPages => ({
 	close: () => {},
-	inspect: () => null,
+	inspect: async () => null,
 	choose: async () => "none",
 	capture: async () => null,
 	flag: () => {},
@@ -362,7 +362,7 @@ describe("gui_visualize", () => {
 			reveal: (id: string) => revealed.push(id),
 			pages: pages({
 				close: id => closed.push(id),
-				inspect: () => ({
+				inspect: async () => ({
 					title: "One",
 					url: "omp-visual://x",
 					loading: false,

@@ -1,20 +1,16 @@
-//! Geometry of the Preview's native views and the responsive frame of a streamed page.
-use crate::care::js_round;
-use momo_base::hub::{Kind, Outcome, params, to_value};
+//! Geometry of the Preview's native views and the responsive frame of a streamed page (main's `previewLayout`,
+//! moved here with the tab table). A resize places both native views before its event returns.
 use serde::{Deserialize, Serialize};
 
-pub const KIND: Kind = Kind {
-    name: "previewLayout",
-    open: |_, _, _| Ok(()),
-    close: |_| {},
-    call: |_, method, raw| match method {
-        "place" => Outcome::Now(params::<Layout>(raw).and_then(|layout| to_value(&layout.place()))),
-        _ => Outcome::fault(
-            "unknown_method",
-            format!("Unknown Preview layout method: {method}"),
-        ),
-    },
-};
+/// JavaScript's `Math.round`: halves go up.
+pub(super) fn js_round(value: f64) -> f64 {
+    let floor = value.floor();
+    if value - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    }
+}
 
 const DOCK_MIN: f64 = 120.0;
 const DOCK_SHARE: f64 = 0.4;
@@ -22,15 +18,15 @@ const DOCK_SHARE: f64 = 0.4;
 const MIN_FRAME_SCALE: f64 = 0.25;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-struct Bounds {
+pub(super) struct Bounds {
     #[serde(default = "invalid_coordinate", deserialize_with = "coordinate")]
-    x: f64,
+    pub(super) x: f64,
     #[serde(default = "invalid_coordinate", deserialize_with = "coordinate")]
-    y: f64,
+    pub(super) y: f64,
     #[serde(default = "invalid_coordinate", deserialize_with = "coordinate")]
-    width: f64,
+    pub(super) width: f64,
     #[serde(default = "invalid_coordinate", deserialize_with = "coordinate")]
-    height: f64,
+    pub(super) height: f64,
 }
 
 // JSON.stringify omits undefined and sends non-finite coordinates as null. Both hide the surface.
@@ -44,33 +40,31 @@ fn coordinate<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
         .unwrap_or(f64::NAN))
 }
 
-#[derive(Clone, Copy, Deserialize)]
-struct Size {
-    width: f64,
-    height: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Size {
+    pub(super) width: f64,
+    pub(super) height: f64,
 }
 
-#[derive(Deserialize)]
-struct Layout {
-    bounds: Bounds,
-    frame: Option<Size>,
-    window: Option<[f64; 2]>,
-    docked: bool,
-    visible: bool,
-    zoom: f64,
+pub(super) struct Layout {
+    pub(super) bounds: Bounds,
+    pub(super) frame: Option<Size>,
+    pub(super) window: Option<[f64; 2]>,
+    pub(super) docked: bool,
+    pub(super) visible: bool,
+    pub(super) zoom: f64,
 }
 
-#[derive(Serialize)]
-struct Surface {
-    bounds: Option<Bounds>,
-    visible: bool,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Surface {
+    pub(super) bounds: Option<Bounds>,
+    pub(super) visible: bool,
 }
 
-#[derive(Serialize)]
-struct Placement {
-    page: Surface,
-    dock: Option<Surface>,
-    factor: f64,
+pub(super) struct Placement {
+    pub(super) page: Surface,
+    pub(super) dock: Option<Surface>,
+    pub(super) factor: f64,
 }
 
 impl Bounds {
@@ -143,7 +137,7 @@ impl Bounds {
 }
 
 impl Layout {
-    fn place(self) -> Placement {
+    pub(super) fn place(self) -> Placement {
         let (page, dock) = if self.docked {
             let (page, dock) = self.bounds.split_dock();
             (page, Some(dock.surface(self.window, self.visible)))

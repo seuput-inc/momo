@@ -1,6 +1,6 @@
 /**
- * The Node main of e2e/preview-stream.e2e.ts, run by the Tauri host as its main script: the real preview host
- * (src/main/preview/host.ts) and the shell's page stream (`tauri-shell/src/preview/stream.rs`) with a paired viewer's
+ * The Node main of e2e/preview-stream.e2e.ts, run by the Tauri host as its main script: the shell's Preview tab table
+ * (`tauri-shell/src/preview/tabs`) and its page stream (`tauri-shell/src/preview/stream.rs`) with a paired viewer's
  * virtual window behind the real WsRouter, driven by a fake WebSocket client, against a local test page. The spec bundles this file with bun, `electron` mapped to the shim
  * (`preview-stream.tsconfig.json`), prints `RESULT <json>` and exits.
  *
@@ -13,11 +13,12 @@ import { mkdirSync } from "node:fs";
 import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, screen } from "electron";
-import { type PreviewHostRequest, registerPreviewHost } from "../../src/main/preview/host";
-import { previewStreamHost } from "../../src/main/shell-host/shell-calls";
+import { servePreviewTabs } from "../../src/main/preview/tabs";
+import { previewStreamHost, previewTabsHost } from "../../src/main/shell-host/shell-calls";
 import { BlobStore } from "../../src/main/web/blobs";
+import type { ClientWindow } from "../../src/main/web/client-window";
 import type { WebDevice } from "../../src/main/web/devices-store";
-import { IpcRegistry } from "../../src/main/web/ipc-registry";
+import { type IpcCaller, IpcRegistry } from "../../src/main/web/ipc-registry";
 import { WebWindows } from "../../src/main/web/web-client-window";
 import type { WsRouter } from "../../src/main/web/ws-router";
 import { TestRouterHost } from "../../src/main/web/ws-router-test-rig";
@@ -25,12 +26,9 @@ import type { PreviewState, PreviewStreamFrame, PreviewStreamInput, PreviewStrea
 import {
 	PREVIEW_COMMAND,
 	PREVIEW_PAGE,
-	PREVIEW_SAVE_PDF,
 	PREVIEW_STATE,
-	PREVIEW_STREAM_COPY,
 	PREVIEW_STREAM_DIALOG,
 	PREVIEW_STREAM_INPUT,
-	PREVIEW_STREAM_PDF,
 	PREVIEW_STREAM_POLL,
 } from "../../src/shared/preview";
 
@@ -41,8 +39,7 @@ const userData = process.env.OMP_PREVIEW_E2E_USERDATA;
 if (!userData) throw new Error("OMP_PREVIEW_E2E_USERDATA is required");
 mkdirSync(userData, { recursive: true });
 app.setPath("userData", userData);
-// The page under test is on 127.0.0.1; nothing here touches the user's screen.
-app.dock?.hide();
+// The page under test is on 127.0.0.1; nothing here touches the user's screen (the shim's dock has no `hide`).
 
 /**
  * What the test page posts about the events it saw. Each post is its own request and they may arrive out of order:
@@ -154,45 +151,55 @@ async function main() {
 	const streams = previewStreamHost();
 	if (!streams) throw new Error("The shell's page streams are missing");
 
-	registerPreviewHost(
-		handlers => {
-			ipc.handle(PREVIEW_COMMAND, (caller, request: PreviewHostRequest) => handlers.command(caller, request));
-			ipc.handle(PREVIEW_SAVE_PDF, caller => handlers.savePdf(caller));
-			ipc.handle(PREVIEW_PAGE, (caller, raw: unknown) => handlers.page(caller, raw));
-			// The app's core names the viewer's page from main's tab table and asks the shell's stream (B3-48, #436);
-			// this fixture has no core, so it does both here, as `crates/core/src/ipc/preview.rs` does.
-			ipc.handle(PREVIEW_STREAM_POLL, async (caller, raw: unknown) => {
-				const target = handlers.pageTarget(caller, "stream");
-				if (!target) {
-					await sleep(NO_PAGE_RETRY_MS);
-					return { frame: null, dialogs: [] };
-				}
-				return streams.poll(target.page, raw);
-			});
-			ipc.on(PREVIEW_STREAM_INPUT, (caller, raw: unknown) => {
-				const target = handlers.pageTarget(caller, "stream");
-				if (target) void streams.input(target.page, raw).catch(() => {});
-			});
-			ipc.handle(PREVIEW_STREAM_DIALOG, (caller, raw: unknown) => {
-				const target = handlers.pageTarget(caller, "stream");
-				if (!target) throw new Error("No streamed preview page");
-				return streams.dialog(target.page, raw);
-			});
-			ipc.handle(PREVIEW_STREAM_COPY, caller => handlers.streamCopy(caller));
-			ipc.handle(PREVIEW_STREAM_PDF, caller => handlers.streamPdf(caller));
-		},
-		() => false,
+	// The app's core asks the shell's tab table (B3-50, #439) and the shell's stream (B3-48, #436) for the viewer's
+	// window; this fixture has no core, so it asks both here, as `crates/core/src/ipc/preview.rs` does.
+	const tabs = previewTabsHost();
+	if (!tabs) throw new Error("The shell's Preview tabs are missing");
+	const viewers = new Map<number, ClientWindow>();
+	const owner = (caller: IpcCaller): number => {
+		const win = caller.win;
+		if (!win || caller.browserWindow) throw new Error("Invalid preview owner");
+		viewers.set(win.webContents.id, win);
+		return win.webContents.id;
+	};
+	// Without a core the shell hands a viewer's state to main, which sends it to the viewer's window.
+	servePreviewTabs(
 		{
-			forTab: async request => {
-				if (request.action === "restoreVisuals") return [];
-				throw new Error("Unknown visual");
-			},
+			tunnel: () => null,
+			viewerState: (win, state) => viewers.get(win)?.webContents.send(PREVIEW_STATE, state),
 		},
-		{
-			isRemote: () => false,
-			hostScale: () => screen.getPrimaryDisplay().scaleFactor,
-		},
+		tabs,
 	);
+	const pageTarget = (caller: IpcCaller) =>
+		tabs.call<{ page: number } | null>("pageTarget", { owner: owner(caller), purpose: "stream" });
+	ipc.handle(PREVIEW_COMMAND, (caller, request: unknown) =>
+		tabs.call("command", {
+			owner: owner(caller),
+			request,
+			remote: false,
+			tabRemote: false,
+			...((request as { action?: string } | null)?.action === "restoreVisuals" ? { views: [] } : {}),
+		}),
+	);
+	ipc.handle(PREVIEW_PAGE, (caller, request: unknown) => tabs.call("page", { owner: owner(caller), request }));
+	ipc.handle(PREVIEW_STREAM_POLL, async (caller, raw: unknown) => {
+		const target = await pageTarget(caller);
+		if (!target) {
+			await sleep(NO_PAGE_RETRY_MS);
+			return { frame: null, dialogs: [] };
+		}
+		return streams.poll(target.page, raw);
+	});
+	ipc.on(PREVIEW_STREAM_INPUT, (caller, raw: unknown) => {
+		void pageTarget(caller)
+			.then(target => (target ? streams.input(target.page, raw) : null))
+			.catch(() => {});
+	});
+	ipc.handle(PREVIEW_STREAM_DIALOG, async (caller, raw: unknown) => {
+		const target = await pageTarget(caller);
+		if (!target) throw new Error("No streamed preview page");
+		return streams.dialog(target.page, raw);
+	});
 
 	const device: WebDevice = {
 		deviceId: "phone-1",

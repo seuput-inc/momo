@@ -44,6 +44,10 @@ impl Page {
     }
 }
 
+/// The first window, view and contents id the shell gives its own pages (the Preview's tab table,
+/// `preview/tabs`). Node's ids count up from 1 and stay below it; both stay JavaScript-safe integers.
+pub const NATIVE_IDS: u64 = 1 << 40;
+
 #[derive(Default)]
 pub struct Registry {
     pages: HashMap<u64, Page>,
@@ -51,9 +55,48 @@ pub struct Registry {
     last_win: u64,
     last_wc: u64,
     last_view: u64,
+    /// The shell's own ids handed out so far (offsets above `NATIVE_IDS`).
+    last_native: u64,
 }
 
 impl Registry {
+    /// A fresh pair of ids for a page the shell makes itself: the view's or window's, and its contents'. Never one Node
+    /// gives, never one given before.
+    pub fn native_ids(&mut self) -> (u64, u64) {
+        self.last_native += 1;
+        let owner = NATIVE_IDS + self.last_native;
+        self.last_native += 1;
+        (owner, NATIVE_IDS + self.last_native)
+    }
+
+    fn node_ids(
+        &mut self,
+        owner: u64,
+        wc: u64,
+        last_owner: fn(&mut Self) -> &mut u64,
+    ) -> Result<(), &'static str> {
+        // The shell's own ids come from `native_ids`, which never repeats one.
+        if owner >= NATIVE_IDS && wc >= NATIVE_IDS {
+            return if self.pages.contains_key(&wc) {
+                Err("native webContents ID reused")
+            } else {
+                Ok(())
+            };
+        }
+        if owner == 0
+            || wc == 0
+            || owner >= NATIVE_IDS
+            || wc >= NATIVE_IDS
+            || owner <= *last_owner(self)
+            || wc <= self.last_wc
+        {
+            return Err("Node window and webContents IDs must increase and never be reused");
+        }
+        *last_owner(self) = owner;
+        self.last_wc = wc;
+        Ok(())
+    }
+
     pub fn create(&mut self, win: u64, wc: u64) -> Result<String, &'static str> {
         self.allocate_window_ids(win, wc)?;
         Ok(self.insert_window(win, wc, Kind::App))
@@ -83,12 +126,7 @@ impl Registry {
         Ok(self.insert_window(win, wc, Kind::PreviewOffscreen))
     }
     fn allocate_window_ids(&mut self, win: u64, wc: u64) -> Result<(), &'static str> {
-        if win == 0 || wc == 0 || win <= self.last_win || wc <= self.last_wc {
-            return Err("Node window and webContents IDs must increase and never be reused");
-        }
-        self.last_win = win;
-        self.last_wc = wc;
-        Ok(())
+        self.node_ids(win, wc, |registry| &mut registry.last_win)
     }
     fn insert_window(&mut self, win: u64, wc: u64, kind: Kind) -> String {
         let label = format!("node-window-{win}-page-{wc}");
@@ -116,11 +154,8 @@ impl Registry {
     }
 
     pub fn create_view(&mut self, view: u64, wc: u64) -> Result<String, &'static str> {
-        if view == 0 || wc == 0 || view <= self.last_view || wc <= self.last_wc {
-            return Err("Node view and webContents IDs must increase and never be reused");
-        }
-        self.last_view = view;
-        self.last_wc = wc;
+        self.node_ids(view, wc, |registry| &mut registry.last_view)
+            .map_err(|_| "Node view and webContents IDs must increase and never be reused")?;
         let label = format!("node-view-{view}-page-{wc}");
         self.pages.insert(
             wc,
@@ -375,6 +410,23 @@ mod tests {
             .navigate(wc, "app://momo/index.html".into())
             .unwrap();
         registry.page_mut(wc).unwrap().loading = false;
+    }
+
+    #[test]
+    fn the_shells_own_pages_take_ids_node_never_reaches_and_leave_nodes_order_alone() {
+        let mut registry = Registry::default();
+        registry.create(1, 1).unwrap();
+        let (view, wc) = registry.native_ids();
+        assert!(view >= NATIVE_IDS && wc >= NATIVE_IDS && view != wc);
+        registry.create_view(view, wc).unwrap();
+        let (win, page) = registry.native_ids();
+        registry.create_offscreen(win, page).unwrap();
+        // A native id is never taken twice, and Node's next ids still only need to follow its own.
+        assert!(registry.create_view(view, wc).is_err());
+        registry.create_view(2, 2).unwrap();
+        assert!(registry.create_view(3, 2).is_err());
+        // Node never names an id in the shell's range.
+        assert!(registry.create_view(NATIVE_IDS + 100, 4).is_err());
     }
 
     #[test]
