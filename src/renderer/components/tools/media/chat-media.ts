@@ -57,9 +57,17 @@ function safeDecode(raw: string): string {
 	}
 }
 
-/** `file:///a/b%20c.mp4` → `/a/b c.mp4` (malformed escapes stay as written). */
+/** Resolve a markdown destination on the session's machine, independent of the renderer's OS. */
 export function fileUrlPath(url: string): string {
-	return safeDecode(url.replace(/^file:\/\//i, ""));
+	if (!/^file:\/\//i.test(url)) return safeDecode(url);
+	const raw = url
+		.slice("file://".length)
+		.replace(/[?#].*$/, "")
+		.replace(/^localhost(?=\/|$)/i, "");
+	// Momo's own mention links encode the entire absolute path, including its separators.
+	const path = safeDecode(raw);
+	if (isAbsoluteChatPath(path)) return path.replace(/^\/(?=[a-z]:[\\/])/i, "");
+	return path ? `//${path}` : "";
 }
 
 /**
@@ -69,7 +77,7 @@ export function fileUrlPath(url: string): string {
  */
 export function localFilePath(href: string): string | null {
 	if (/^(?:https?:|mailto:|#|\/\/)/i.test(href)) return null;
-	if (/^file:\/\//i.test(href)) return fileUrlPath(href.replace(/[?#].*$/, ""));
+	if (/^file:\/\//i.test(href)) return fileUrlPath(href);
 	if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) return null;
 	const raw = href.replace(/[?#].*$/, "");
 	return raw ? safeDecode(raw) : null;
@@ -185,6 +193,8 @@ export function referencedFiles(markdown: string): ChatFileReference[] {
 	const references: ChatFileReference[] = [];
 	for (const { href } of candidates.sort((a, b) => a.index - b.index)) {
 		const path = localFilePath(unwrapHref(href));
+		// A network share needs an explicit click before the tab reads it.
+		if (path && /^[\\/]{2}/.test(path)) continue;
 		const kind = path ? chatReferenceKind(path) : null;
 		const key = path ? referenceKey(path) : "";
 		if (!path || !kind || seen.has(key) || (kind === "image" && embedded.has(key))) continue;
