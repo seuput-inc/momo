@@ -47,20 +47,23 @@ pub(crate) fn open_local_lane(call: Call) -> Answer {
     })
 }
 
-/// A desktop restart addresses its own window's selected entry. While the pool is
-/// absent or the entry is external, the existing dispatcher handles its recovery or override.
+/// A desktop restart addresses the selected entry, including a hosted view or paired tab.
+/// The same ordered restart hook reaches its mirror when it has no local inbox.
 pub(crate) async fn ipc_restart(
     win: i64,
     tab: Option<String>,
     session: Option<String>,
+    include_external: bool,
 ) -> Result<bool, Fault> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
-            let Some(ctx) = ctx else { return Ok(false) };
+            let Some(ctx) = super::page_pool(ctx, None).await? else {
+                return Ok(false);
+            };
             let target = ctx.with(|pool| {
                 Ctx::entry_for_window(pool, win, tab.as_deref())
                     .filter(|entry| {
-                        entry.device.is_none() && !entry.hosted_view && !entry.preparing
+                        include_external || (entry.device.is_none() && !entry.hosted_view)
                     })
                     .map(|entry| {
                         (
