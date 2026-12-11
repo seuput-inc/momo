@@ -194,6 +194,7 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 		static async createDesktop(
 			options: BrowserWindowOptions,
 			create: (request: DesktopWindowRequest) => Promise<boolean>,
+			attach: (win: BrowserWindow) => boolean,
 		): Promise<BrowserWindow | null> {
 			const win = new BrowserWindow(options, reserveDesktop);
 			const ids = { winId: win.id, wcId: win.webContents.id };
@@ -203,6 +204,12 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 				reserved = true;
 				if (await create(win.#request(options))) {
 					if (win.isDestroyed()) return null;
+					if (!attach(win)) {
+						// A failed restore can be followed by a fresh Work window. This provisional
+						// handle must close without announcing the last desktop window closed.
+						await host.client.call("win.abandonCreate", ids);
+						return null;
+					}
 					win.#announce();
 					return win;
 				}

@@ -39,7 +39,11 @@ export class WindowManager {
 		return () => this.#windowClosedListeners.delete(listener);
 	}
 
-	async createWindow(register: (win: BrowserWindow) => void, page?: "board"): Promise<BrowserWindow | null> {
+	async createWindow(
+		register: (win: BrowserWindow) => void,
+		attach: (win: BrowserWindow) => boolean,
+		page?: "board",
+	): Promise<BrowserWindow | null> {
 		const id = await createDesktopWindow(
 			{
 				show: false,
@@ -58,10 +62,20 @@ export class WindowManager {
 				});
 				register(win);
 			},
+			id => {
+				const win = BrowserWindow.fromId(id);
+				if (!win) return false;
+				this.#loadPage(win, page);
+				return attach(win);
+			},
 		);
 		const win = id === null ? null : BrowserWindow.fromId(id);
 		if (!win || win.isDestroyed()) return null;
 		this.#windows.add(win);
+		return win;
+	}
+
+	#loadPage(win: BrowserWindow, page?: "board"): void {
 		// MOMO_STYLEGUIDE=1 opens the internal design style guide instead of the app; `page` a destination page.
 		const hash = process.env.MOMO_STYLEGUIDE === "1" ? "/styleguide" : page ? `/${page}` : undefined;
 		if (process.env.ELECTRON_RENDERER_URL) {
@@ -82,8 +96,6 @@ export class WindowManager {
 		// Keep the privileged preload attached only to the desktop shell. Links
 		// and dropped documents must not replace it with arbitrary page content.
 		win.webContents.on("will-navigate", event => event.preventDefault());
-
-		return win;
 	}
 
 	hasWindow(win: BrowserWindow): boolean {
