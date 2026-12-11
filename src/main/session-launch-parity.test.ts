@@ -24,7 +24,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as OmpRuntimeModule from "./omp-runtime";
 import type { SidecarManager } from "./sidecar";
-import type * as SpawnEnvModule from "./spawn-env";
 
 const spawned = vi.hoisted(() => ({ bin: "", ompInstalled: true }));
 const hostTools = vi.hoisted(() => ({
@@ -49,16 +48,13 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./i18n", () => ({ ompFailureText: (reason: string) => reason, mainT: (key: string) => key }));
 vi.mock("./runtime-log", () => ({ writeRuntimeLog: () => {} }));
-vi.mock("./spawn-env", async importOriginal => ({
-	...(await importOriginal<typeof SpawnEnvModule>()),
-	shellSpawnEnv: async () => ({
+vi.mock("./omp-runtime", async importOriginal => ({
+	...(await importOriginal<typeof OmpRuntimeModule>()),
+	spawnEnvOver: async () => ({
 		SHELL_ONLY: "from-login-shell",
 		...hostTools,
 		MOMO_TEST_PRIVATE: "internal",
 	}),
-}));
-vi.mock("./omp-runtime", async importOriginal => ({
-	...(await importOriginal<typeof OmpRuntimeModule>()),
 	systemOmp: async () =>
 		spawned.ompInstalled
 			? {

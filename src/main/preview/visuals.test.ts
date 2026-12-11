@@ -79,9 +79,23 @@ const restore = async (from: VisualStore) =>
 const attach = (from: VisualStore, visualId: string) => from.forTab({ action: "openVisual", tabId: "tab", visualId });
 const view = async (from: VisualStore, id: string, version?: number) => (await show(from, id, version))?.view;
 const url = async (from: VisualStore, id: string, version?: number) => (await show(from, id, version))?.url ?? null;
-/** What an `omp-visual:` request gets (`VisualStore.serve`): the body and its type, or null on a 404. */
+/**
+ * The response to an `omp-visual:` request as the shell makes it from the core's `visual.file`
+ * (`sessions/protocol_visual.rs`): its status, headers and `bin` body over `<root>/visuals`.
+ */
+const serve = async (url: string): Promise<Response> => {
+	const served = await core().call<{ status: number; headers: Record<string, string> }>("visual.file", {
+		dir: path.join(root, "visuals"),
+		url,
+	});
+	return new Response(served.bin ? new Uint8Array(served.bin) : null, {
+		status: served.result.status,
+		headers: served.result.headers,
+	});
+};
+/** What an `omp-visual:` request gets: the body and its type, or null on a 404. */
 const served = async (address: string | null) => {
-	const response = await store.serve(address ?? "");
+	const response = await serve(address ?? "");
 	if (response.status !== 200) return null;
 	return { type: response.headers.get("Content-Type")?.split(";")[0], text: await response.text() };
 };
@@ -126,7 +140,7 @@ describe("VisualStore", () => {
 			const snapshot = path.join(root, "visuals", record.id, "v1.html");
 			await fs.rm(snapshot);
 			await fs.symlink(path.join(root, "outside.css"), snapshot);
-			const missing = await store.serve((await url(store, record.id)) ?? "");
+			const missing = await serve((await url(store, record.id)) ?? "");
 			expect(missing.status).toBe(404);
 			expect(await missing.text()).toBe("Not found");
 			expect(await served("omp-visual://v1-0000000000000000/site/index.html")).toBeNull();
@@ -157,10 +171,10 @@ describe("VisualStore", () => {
 	it("limits what a visual's page can request to its own origin, on every response", async () => {
 		const { record } = await open("tab", project, { target: "site/index.html" });
 		const responses = [
-			await store.serve(`omp-visual://v1-${record.id}/site/index.html`),
-			await store.serve(`omp-visual://v1-${record.id}/site/assets/app.css`),
-			await store.serve(`omp-visual://v1-${record.id}/.env`),
-			await store.serve("omp-visual://v1-0000000000000000/site/index.html"),
+			await serve(`omp-visual://v1-${record.id}/site/index.html`),
+			await serve(`omp-visual://v1-${record.id}/site/assets/app.css`),
+			await serve(`omp-visual://v1-${record.id}/.env`),
+			await serve("omp-visual://v1-0000000000000000/site/index.html"),
 		];
 		expect(responses.map(response => response.status)).toEqual([200, 200, 404, 404]);
 		for (const response of responses) {
@@ -225,11 +239,11 @@ describe("VisualStore", () => {
 		await fs.appendFile(file, "x");
 		await expect(open("tab", project, { target })).rejects.toThrow("is larger than 5 MB");
 		const address = (await url(store, record.id)) ?? "";
-		const response = await store.serve(address);
+		const response = await serve(address);
 		expect(response.headers.get("Content-Type")).toBe("image/png");
 		expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
 		await fs.rm(path.join(root, "visuals", record.id, "v1.png"));
-		expect((await store.serve(address)).status).toBe(404);
+		expect((await serve(address)).status).toBe(404);
 	});
 
 	it("continues a pre-native history, retaining user labels and bytes across pruning and restart", async () => {
@@ -265,7 +279,7 @@ describe("VisualStore", () => {
 			versions,
 		};
 		await fs.writeFile(path.join(dir, "history.json"), JSON.stringify([original]));
-		const prior = await store.serve(`omp-visual://v20-${id}/index.html`);
+		const prior = await serve(`omp-visual://v20-${id}/index.html`);
 		expect(await prior.text()).toBe(html(20));
 		await attach(store, id);
 		expect(await open("tab", project, { label, html: html(20) })).toMatchObject({ added: false, version: 20 });
@@ -275,7 +289,7 @@ describe("VisualStore", () => {
 		await expect(fs.stat(path.join(folder, "v2.html"))).rejects.toMatchObject({ code: "ENOENT" });
 		await stopCore();
 		const reopened = new VisualStore(dir);
-		expect((await reopened.serve(`omp-visual://v1-${id}/index.html`)).status).toBe(404);
+		expect((await serve(`omp-visual://v1-${id}/index.html`)).status).toBe(404);
 		expect(await fs.readFile(path.join(folder, "v1.html"), "utf8")).toBe(html(1));
 		expect(await list()).toEqual([
 			expect.objectContaining({ id, label, cwd: project, createdAt: 1, versions: 20 }),
@@ -285,7 +299,7 @@ describe("VisualStore", () => {
 		expect((await view(reopened, id, 1))?.version).toBe(22);
 		expect((await view(reopened, id, 3))?.versions[0]).toEqual({ version: 3, createdAt: 3 });
 		for (const version of [3, 20, 21, 22]) {
-			const response = await reopened.serve((await url(reopened, id, version)) ?? "");
+			const response = await serve((await url(reopened, id, version)) ?? "");
 			expect(await response.text()).toBe(html(version));
 		}
 	});

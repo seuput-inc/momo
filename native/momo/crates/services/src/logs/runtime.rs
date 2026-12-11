@@ -20,7 +20,7 @@ use momo_base::clock::{iso, wall_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::server::{Call, Fault, Registry, Reply};
+use crate::server::Fault;
 
 const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH: usize = 8_192;
@@ -120,32 +120,20 @@ pub struct Context {
     pub cwd: Option<String>,
 }
 
+/// A `logs.runtime` request. The core fills in a desktop page's current folder from the pool before writing it.
 #[derive(Deserialize)]
-struct Params {
+pub struct RuntimeLine {
     file: PathBuf,
-    context: Context,
+    pub context: Context,
     report: Value,
 }
 
-pub fn register(registry: &mut Registry) {
-    registry.add("logs.runtime", |call| {
-        let written = write(&call);
-        Box::pin(async move {
-            written?;
-            Reply::json(&())
-        })
-    });
-}
-
-fn write(call: &Call) -> Result<(), Fault> {
-    let Params {
-        file,
-        context,
-        report,
-    } = call.params()?;
-    checked(&file)?;
-    append(&file, &report, &context);
-    Ok(())
+impl RuntimeLine {
+    pub fn write(&self) -> Result<(), Fault> {
+        checked(&self.file)?;
+        append(&self.file, &self.report, &self.context);
+        Ok(())
+    }
 }
 
 /// Refuses any path but an absolute one to `gui-runtime.jsonl`.

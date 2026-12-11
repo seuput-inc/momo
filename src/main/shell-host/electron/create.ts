@@ -13,7 +13,7 @@ import { createMenuModule } from "./menu";
 import { NativeImage } from "./native-image";
 import { createNet } from "./net";
 import { createSafeStorage, keychainFetcher } from "./safe-storage";
-import { DEFAULT_PARTITION, type ProtocolHandler, Session, serveDownloads, serveProtocolRequests } from "./session";
+import { DEFAULT_PARTITION, Session, serveDownloads } from "./session";
 import { servePages, webContentsModule } from "./web-contents";
 
 export interface CreateOptions {
@@ -76,7 +76,6 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 		}
 		return found;
 	};
-	serveProtocolRequests(host, sessionFor);
 	serveDownloads(host, partition => sessions.get(partition));
 	servePages(host);
 
@@ -103,8 +102,8 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 				throw new Error("protocol.registerSchemesAsPrivileged should be called before app is ready");
 			initState.schemes.push(...schemes);
 		},
-		handle: (scheme: string, handler: ProtocolHandler): void =>
-			session.defaultSession.protocol.handle(scheme, handler),
+		/** The app session's opt-in to a scheme the shell serves from the core (`Protocol.handleNative`). */
+		handleNative: (scheme: string): void => session.defaultSession.protocol.handleNative(scheme),
 		unhandle: (scheme: string): void => session.defaultSession.protocol.unhandle(scheme),
 		isProtocolHandled: (scheme: string): boolean => session.defaultSession.protocol.isProtocolHandled(scheme),
 	};
