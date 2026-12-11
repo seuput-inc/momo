@@ -121,6 +121,19 @@ describe("an a2ui call", () => {
 		expect(first([create("s", [text("root")], { catalogId: "https://example.com/other" })]).path).toBe(
 			"/messages/0/createSurface/catalogId",
 		);
+		// A function the catalog does not have is named, with what Momo runs.
+		const unknownCall = {
+			...button("root", "l"),
+			action: { functionCall: { "@call": "launchRockets", args: {} } },
+		};
+		const unknown = first([create("s", [unknownCall, text("l")])]);
+		expect(unknown.path).toBe("/messages/0/createSurface/components/0/action/functionCall/@call");
+		expect(unknown.message).toContain('Unknown function "launchRockets"');
+		expect(unknown.message).toContain("openUrl");
+		// Surface metadata is pointed at once, under the message's kind.
+		expect(first([create("s", [text("root")], { metadata: { extensions: { "not-an-id": {} } } })]).path).toBe(
+			"/messages/0/createSurface/metadata/extensions/not-an-id",
+		);
 	});
 
 	it("refuses renderer functions for the agent, v0.8 and unversioned messages", () => {
