@@ -116,7 +116,7 @@ pub fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// them. A paired phone or web page (a connection or device id), a caller without a window and a main-delegated caller
 /// without a native one are refused (`preview:profiles`, and `preview:command` `newTab` in a profile).
 fn profile_refusal(caller: &Caller) -> Option<Fault> {
-    (caller.window.is_none()
+    (caller.window.is_none_or(|id| id <= 0)
         || caller.conn_id.is_some()
         || caller.device_id.is_some()
         || caller.native_window == Some(false))
@@ -1224,6 +1224,8 @@ mod tests {
         PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
 
         for refused in [
+            caller(Some(-2), None, None, None),
+            caller(Some(0), None, None, None),
             caller(Some(-2), Some("9"), Some("phone-1"), None),
             caller(Some(5), Some("9"), None, None),
             caller(Some(5), None, Some("phone-1"), None),

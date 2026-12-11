@@ -618,7 +618,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
 	// main's pool and the project list from prefs, and keeps the choice itself.
 	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
-	// All 9 preview host/stream/profile channels route directly from tauri-shell to momo-core (`browsing.rs`).
+	// The core uses this port for logical tabs, paired viewer streams and the live host-port tunnel.
 	const visualPages = registerPreviewHost(
 		handlers =>
 			bindCorePort("preview.hostIpcPort", {
