@@ -1,9 +1,7 @@
 /**
  * Main's side of the core's web stores for one `userData` (`native/momo/crates/remote/src/web/store.rs`): the
- * paired devices (`web-devices.json`) and the blocks (`web-blocked.json`) live in the core, which the web edge reads
- * and changes too. Main keeps a copy for the callers that read in the same tick (`WebDevices.get`, the
- * computer-sharing gate's `WebBlocks.check`), changes it at once when it makes a change, and sends the change to the
- * core as an ordered push. The core answers every push with the whole list and the number of the last push it applied
+ * paired devices live in the core. Main keeps a copy for window and UI preference callers, applies its own
+ * edits immediately and sends them as ordered pushes. The core answers every push with the whole list and the number of the last push it applied
  * (`ack`), and tells every change of its own (a device the edge paired, one it expired) the same way.
  *
  * A snapshot replaces the copy only when it is newer than the last one seen (`version`) and holds every change main
@@ -11,7 +9,6 @@
  * A core that was restarted lost the pushes it had not applied: the snapshot its `web.devices.open` answers is the
  * truth for everything sent before that request.
  */
-import type { WebBlockedInfo } from "../../shared/mobile-web";
 import { core } from "../core/process";
 import type { WebDevice } from "./devices-store";
 
@@ -23,7 +20,6 @@ interface Snapshot<T> {
 
 interface Opened {
 	devices: Snapshot<WebDevice>;
-	blocks: Snapshot<WebBlockedInfo>;
 }
 
 interface Told {
@@ -38,8 +34,6 @@ class Lane<T> {
 	/** Pushes up to here are settled without an `ack`: they were sent before the open request of the current core. */
 	#floor = 0;
 	#version = 0;
-	#applied = 0;
-	#changed: PromiseWithResolvers<void> | null = null;
 	#loaded = false;
 	/** The newest snapshot an event brought before the open request's answer. */
 	#held: Snapshot<T> | null = null;
@@ -48,9 +42,6 @@ class Lane<T> {
 	reset(): void {
 		this.#loaded = false;
 		this.#version = 0;
-		this.#applied = 0;
-		this.#changed?.reject(new Error("Web stores restarted"));
-		this.#changed = null;
 		this.#held = null;
 		this.#floor = this.seq;
 	}
@@ -75,33 +66,23 @@ class Lane<T> {
 		if (held) this.#take(held);
 	}
 
-	async observed(version: number): Promise<void> {
-		while (this.#applied < version) {
-			this.#changed ??= Promise.withResolvers<void>();
-			await this.#changed.promise;
-		}
-	}
-
 	#take(snapshot: Snapshot<T>): boolean {
 		if (snapshot.version <= this.#version) return false;
 		this.#version = snapshot.version;
 		if (Math.max(snapshot.ack, this.#floor) < this.seq) return false;
 		this.list = snapshot.list;
-		this.#applied = snapshot.version;
-		this.#changed?.resolve();
-		this.#changed = null;
 		return true;
 	}
 }
 
 type DevicesChanged = Told & { devices: WebDevice[]; version: number; ack: number; notify: boolean };
 type DevicesRevoked = Told & { deviceId: string };
-type BlocksChanged = Told & { blocks: WebBlockedInfo[]; version: number; ack: number; notify?: boolean };
+type BlocksChanged = Told & { notify?: boolean };
 
 export class StoresChannel {
 	readonly userData: string;
 	readonly devices = new Lane<WebDevice>();
-	readonly blocks = new Lane<WebBlockedInfo>();
+
 	readonly revokedListeners = new Set<(deviceId: string) => void>();
 	readonly devicesListeners = new Set<() => void>();
 	readonly blocksListeners = new Set<() => void>();
@@ -132,10 +113,9 @@ export class StoresChannel {
 	}
 
 	async #open(): Promise<void> {
-		const sentBefore = { devices: this.devices.seq, blocks: this.blocks.seq };
+		const sentBefore = this.devices.seq;
 		const { result } = await core().call<Opened>("web.devices.open", { userData: this.userData });
-		this.devices.load(result.devices, sentBefore.devices);
-		this.blocks.load(result.blocks, sentBefore.blocks);
+		this.devices.load(result.devices, sentBefore);
 		this.#opened = true;
 	}
 
@@ -145,20 +125,12 @@ export class StoresChannel {
 	}
 
 	pushDevices(method: string, params: Record<string, unknown>): void {
-		this.#push(this.devices, `web.devices.${method}`, params);
-	}
-
-	pushBlocks(method: string, params: Record<string, unknown>): void {
-		this.#push(this.blocks, `web.blocks.${method}`, params);
-	}
-
-	#push(lane: Lane<unknown>, method: string, params: Record<string, unknown>): void {
-		const seq = ++lane.seq;
+		const seq = ++this.devices.seq;
 		try {
-			core().push(method, { userData: this.userData, seq, ...params });
+			core().push(`web.devices.${method}`, { userData: this.userData, seq, ...params });
 		} catch (error) {
 			// Nothing was sent: the core cannot be started now. The copy keeps the change; the next open replaces it.
-			lane.seq = seq - 1;
+			this.devices.seq = seq - 1;
 			console.error(`[web] couldn't send ${method} to momo-core:`, error);
 		}
 	}
@@ -177,7 +149,6 @@ export class StoresChannel {
 	}
 
 	blocksChanged(told: BlocksChanged): void {
-		this.blocks.offer({ list: told.blocks, version: told.version, ack: told.ack });
 		if (told.notify) for (const listener of [...this.blocksListeners]) listener();
 	}
 
@@ -185,7 +156,6 @@ export class StoresChannel {
 	coreStarted(): void {
 		if (!this.#opened) return;
 		this.devices.reset();
-		this.blocks.reset();
 		this.#opening = this.#open().catch(error => {
 			this.#opening = null;
 			console.error("[web] couldn't open the web stores in momo-core:", error);
@@ -222,17 +192,6 @@ export function acquireChannel(userData: string): StoresChannel {
 	}
 	channel.retain();
 	return channel;
-}
-
-/** Desktop edits settle after main's synchronous sharing gates can see both authoritative versions. */
-export async function webStoresObserved(
-	userData: string,
-	versions: { devices: number; blocks: number },
-): Promise<void> {
-	const channel = channels.get(userData);
-	if (!channel) throw new Error("Web stores closed");
-	await channel.ready();
-	await Promise.all([channel.devices.observed(versions.devices), channel.blocks.observed(versions.blocks)]);
 }
 
 export function releaseChannel(channel: StoresChannel): void {

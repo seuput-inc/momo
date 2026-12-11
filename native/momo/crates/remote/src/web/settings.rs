@@ -11,9 +11,8 @@ use super::devices::{BlockScope, DEFAULT_GRANTS};
 use super::store::{Stores, stores};
 use super::{pairing, router};
 use crate::ipc::{Handled, IpcContext};
-use crate::ports::Port;
 use crate::remote::quota;
-use crate::server::{Fault, Registry, Reply, at_once};
+use crate::server::{Events, Fault, Registry, Reply, at_once};
 use tokio::sync::watch;
 
 #[derive(Deserialize)]
@@ -46,54 +45,65 @@ impl Words {
 }
 
 struct Active {
-    port: Arc<Port<Settings>>,
+    settings: Arc<Settings>,
+    owner: Events,
     refresh: watch::Sender<()>,
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 
-fn active() -> Result<Arc<Port<Settings>>, Fault> {
+fn active() -> Result<Arc<Settings>, Fault> {
     ACTIVE
         .relock()
         .as_ref()
-        .map(|a| a.port.clone())
-        .filter(|p| !p.is_closed())
+        .filter(|a| a.owner.same_output(&a.owner))
+        .map(|a| a.settings.clone())
         .ok_or_else(|| Fault::new("web_host_unavailable", "Web host service is not connected"))
 }
 
 #[derive(Deserialize)]
-struct Open {
-    port: u64,
-    #[serde(flatten)]
-    settings: Settings,
+struct Close {
+    host: u64,
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("web.hostIpcPort", |call| {
+    registry.add("web.settings.open", |call| {
         at_once((|| {
-            let Open { port, settings } = call.params()?;
+            let settings = Arc::new(call.params::<Settings>()?);
             let mut active = ACTIVE.relock();
-            if active
-                .as_ref()
-                .is_none_or(|a| a.port.id() != port || !a.port.serves(&call.events))
-            {
-                let port = Port::open(&call.events, port, settings)?;
+            if active.as_ref().is_none_or(|a| {
+                a.settings.host != settings.host || !a.owner.same_output(&call.events)
+            }) {
                 let (refresh, changes) = watch::channel(());
                 refresh.send_replace(());
-                tokio::spawn(publish(port.clone(), changes));
-                if let Some(old) = active.replace(Active { port, refresh }) {
-                    old.port.close();
-                }
+                tokio::spawn(publish(settings.clone(), changes));
+                *active = Some(Active {
+                    settings,
+                    owner: call.events,
+                    refresh,
+                });
             }
             Reply::json(&Value::Null)
         })())
+    });
+    registry.add_push("web.settings.close", |call| {
+        let Ok(close) = serde_json::from_str::<Close>(call.params.get()) else {
+            return;
+        };
+        let mut active = ACTIVE.relock();
+        if active
+            .as_ref()
+            .is_some_and(|a| a.settings.host == close.host && a.owner.same_output(&call.events))
+        {
+            active.take();
+        }
     });
 }
 
 fn refresh(matches: impl FnOnce(&Settings) -> bool) {
     if let Some(active) = ACTIVE.relock().as_ref()
-        && !active.port.is_closed()
-        && matches(&active.port.state())
+        && active.owner.same_output(&active.owner)
+        && matches(&active.settings)
     {
         active.refresh.send_replace(());
     }
@@ -108,11 +118,11 @@ pub(super) fn connections_changed(host: u64) {
 }
 
 /// One list read at a time. A newer change during its journal reads supersedes that broadcast.
-async fn publish(port: Arc<Port<Settings>>, mut changes: watch::Receiver<()>) {
-    while changes.changed().await.is_ok() && !port.is_closed() {
-        let settings = port.state();
+async fn publish(settings: Arc<Settings>, mut changes: watch::Receiver<()>) {
+    while changes.changed().await.is_ok() {
+        let settings = settings.clone();
         let rows = tokio::task::spawn_blocking(move || settings.devices()).await;
-        if !port.is_closed() && matches!(changes.has_changed(), Ok(false)) {
+        if matches!(changes.has_changed(), Ok(false)) {
             match rows {
                 Ok(Ok(rows)) => {
                     momo_base::ipc::pages::broadcast("mobile-web:devices-changed", rows)
@@ -234,18 +244,13 @@ fn block(stores: &Stores, id: &str) {
 }
 
 /// Do the in-memory edit in the calling lane's order. The journal read runs off-thread.
-fn devices(edit: impl FnOnce(&Settings, &Stores) -> Result<(), Fault>, mutated: bool) -> Handled {
-    let prepared = active().and_then(|port| {
-        let settings = port.state();
-        let stores = stores(&settings.user_data);
-        edit(&settings, &stores)?;
-        Ok((port, settings, stores))
+fn devices(edit: impl FnOnce(&Settings, &Stores) -> Result<(), Fault>) -> Handled {
+    let prepared = active().and_then(|settings| {
+        edit(&settings, &stores(&settings.user_data))?;
+        Ok(settings)
     });
     Box::pin(async move {
-        let (port, settings, stores) = prepared?;
-        if mutated {
-            observed(&port, &stores).await?;
-        }
+        let settings = prepared?;
         let rows = tokio::task::spawn_blocking(move || settings.devices())
             .await
             .map_err(Fault::internal)??;
@@ -253,25 +258,13 @@ fn devices(edit: impl FnOnce(&Settings, &Stores) -> Result<(), Fault>, mutated: 
     })
 }
 
-/// The sharing gate and secondary grant checks read main's mirrors synchronously. Before the
-/// desktop sees a successful edit both mirrors must include it, even across the separate shell link.
-async fn observed(port: &Port<Settings>, stores: &Stores) -> Result<(), Fault> {
-    port.ask_raw(
-        "observed",
-        &json!({"devices": stores.devices.version(), "blocks": stores.blocks.version()}),
-    )
-    .await?;
-    Ok(())
-}
-
 /// Only the authenticated page selects the recipient. The explicit test ignores visibility,
 /// categories and presence; the endpoint comparison protects a subscription renewed during delivery.
 pub fn ipc_web_push_test(ctx: IpcContext, _: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let Some((port, id)) = active().ok().zip(ctx.caller.device_id) else {
+        let Some((settings, id)) = active().ok().zip(ctx.caller.device_id) else {
             return Ok(Some(json!("none")));
         };
-        let settings = port.state();
         let labels = &settings.test_push;
         let file = settings.user_data.join("prefs.json");
         let pref = crate::hooks::pref(&file.to_string_lossy(), "language");
@@ -289,87 +282,69 @@ pub fn ipc_web_push_test(ctx: IpcContext, _: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_devices_list(_: IpcContext, _: Vec<Value>) -> Handled {
-    devices(|_, _| Ok(()), false)
+    devices(|_, _| Ok(()))
 }
 pub fn ipc_blocks_list(_: IpcContext, _: Vec<Value>) -> Handled {
-    let rows = active().map(|port| Value::Array(stores(&port.state().user_data).blocks.records()));
+    let rows = active().map(|settings| Value::Array(stores(&settings.user_data).blocks.records()));
     Box::pin(async move { rows.map(Some) })
 }
 pub fn ipc_blocks_remove(_: IpcContext, args: Vec<Value>) -> Handled {
-    let removed = active().and_then(|port| {
-        let stores = stores(&port.state().user_data);
+    let removed = active().and_then(|settings| {
+        let stores = stores(&settings.user_data);
         let id = text(args.first(), 400)?;
         stores.blocks.apply(None, |book| ((), book.remove(id)));
-        Ok((port, stores))
+        Ok(Value::Array(stores.blocks.records()))
     });
-    Box::pin(async move {
-        let (port, stores) = removed?;
-        observed(&port, &stores).await?;
-        Ok(Some(Value::Array(stores.blocks.records())))
-    })
+    Box::pin(async move { removed.map(Some) })
 }
 
 pub fn ipc_devices_revoke(_: IpcContext, args: Vec<Value>) -> Handled {
-    devices(
-        move |_, stores| {
-            block(stores, text(args.first(), 128)?);
-            Ok(())
-        },
-        true,
-    )
+    devices(move |_, stores| {
+        block(stores, text(args.first(), 128)?);
+        Ok(())
+    })
 }
 pub fn ipc_devices_rename(_: IpcContext, args: Vec<Value>) -> Handled {
-    devices(
-        move |_, stores| {
-            let id = text(args.first(), 128)?;
-            let name = text(args.get(1), 200)?;
-            stores.devices.apply(None, |book| book.rename(id, name));
-            Ok(())
-        },
-        true,
-    )
+    devices(move |_, stores| {
+        let id = text(args.first(), 128)?;
+        let name = text(args.get(1), 200)?;
+        stores.devices.apply(None, |book| book.rename(id, name));
+        Ok(())
+    })
 }
 pub fn ipc_devices_set_grants(_: IpcContext, args: Vec<Value>) -> Handled {
-    devices(
-        move |_, stores| {
-            let id = text(args.first(), 128)?;
-            let grants = grants(args.get(1))?;
-            stores
-                .devices
-                .apply(None, |book| book.set_grants(id, &grants));
-            Ok(())
-        },
-        true,
-    )
+    devices(move |_, stores| {
+        let id = text(args.first(), 128)?;
+        let grants = grants(args.get(1))?;
+        stores
+            .devices
+            .apply(None, |book| book.set_grants(id, &grants));
+        Ok(())
+    })
 }
 pub fn ipc_devices_set_limits(_: IpcContext, args: Vec<Value>) -> Handled {
-    devices(
-        move |settings, _| {
-            let id = text(args.first(), 128)?;
-            let limits = args.get(1).and_then(Value::as_object).ok_or_else(invalid)?;
-            let count = |key| {
-                limits
-                    .get(key)
-                    .map(|v| {
-                        v.as_f64()
-                            .filter(|n| {
-                                n.fract() == 0.0 && (0.0..9_007_199_254_740_992.0).contains(n)
-                            })
-                            .map(|n| n as u64)
-                            .ok_or_else(invalid)
-                    })
-                    .transpose()
-            };
-            quota::set_web_limits(
-                &settings.user_data,
-                id,
-                count("requestsPerDay")?,
-                count("tokensPerDay")?,
-            )?;
-            Ok(())
-        },
-        true,
-    )
+    devices(move |settings, _| {
+        let id = text(args.first(), 128)?;
+        let limits = args.get(1).and_then(Value::as_object).ok_or_else(invalid)?;
+        let count = |key| {
+            limits
+                .get(key)
+                .map(|v| {
+                    v.as_f64()
+                        .filter(|n| n.fract() == 0.0 && (0.0..9_007_199_254_740_992.0).contains(n))
+                        .map(|n| n as u64)
+                        .ok_or_else(invalid)
+                })
+                .transpose()
+        };
+        quota::set_web_limits(
+            &settings.user_data,
+            id,
+            count("requestsPerDay")?,
+            count("tokensPerDay")?,
+        )?;
+        Ok(())
+    })
 }
 pub fn ipc_pairing_respond(_: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
@@ -384,7 +359,7 @@ pub fn ipc_pairing_respond(_: IpcContext, args: Vec<Value>) -> Handled {
             .get("grants")
             .map(|value| grants(Some(value)))
             .transpose()?;
-        pairing::answer(settings.state().host, id, approve, grants.as_deref());
+        pairing::answer(settings.host, id, approve, grants.as_deref());
         Ok(None)
     })
 }

@@ -437,7 +437,7 @@ pub trait Grants: Send + Sync {
 
 impl Grants for super::store::FileDevices {
     fn grants(&self, device_id: &str) -> Option<Vec<String>> {
-        self.get(device_id).map(|device| device.grants)
+        self.grants(device_id)
     }
 }
 
@@ -488,6 +488,10 @@ struct Channels {
     heavy: Vec<String>,
     /// `PREFS_SET`, which may not write `mobileWeb.*`.
     prefs_set: String,
+    spawn_tab: String,
+    sidebar_command: String,
+    section_order: String,
+    rpc: Vec<String>,
     disk_full: String,
     /// `FILE_EDIT_REPORT`, which the router answers itself (`file_edits.rs`).
     file_edit_report: String,
@@ -508,6 +512,8 @@ struct Channels {
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     channels: Channels,
+    rpc_permissions: HashMap<String, String>,
+    host_only: Vec<String>,
     protocol: u32,
     features: Box<RawValue>,
     /// The edge reads this from the same web.html it serves.
@@ -924,7 +930,9 @@ impl Host {
     fn attach_conn(&self, device: &str, outbox: Outbox, resume_from: Option<&str>) -> Option<u64> {
         let now = self.now();
         let mut state = self.state();
-        if state.devices.get(device).map_or(0, Vec::len) >= MAX_CONNECTIONS_PER_DEVICE {
+        if self.grants.grants(device).is_none()
+            || state.devices.get(device).map_or(0, Vec::len) >= MAX_CONNECTIONS_PER_DEVICE
+        {
             return None;
         }
         let conn_id = uuid()?;
@@ -1084,6 +1092,10 @@ impl Host {
     fn close(&self, conn: u64, code: u16, reason: &str) {
         let mut state = self.state();
         self.close_conn(&mut state, conn, code, reason);
+    }
+
+    pub(super) fn revoke(&self, device: &str) {
+        self.close_device(device, CLOSE_REVOKED, "revoked");
     }
 
     fn close_device(&self, device: &str, code: u16, reason: &str) {
@@ -1247,11 +1259,10 @@ impl Host {
         if channels.desktop_only.contains(&ch) {
             return;
         }
-        let granted = |grant: &str| {
-            self.grants
-                .grants(&device)
-                .is_some_and(|grants| grants.iter().any(|g| g == grant))
+        let Some(grants) = self.grants.grants(&device) else {
+            return;
         };
+        let granted = |grant: &str| grants.iter().any(|held| held == grant);
         if channels.workspace_only.contains(&ch) && !granted("workspace") {
             return;
         }
@@ -1557,12 +1568,8 @@ impl Host {
             if let Err(message) = authorize(&grants, asked, policy.dir, permission, ch) {
                 return self.refuse(state, conn, id, &message);
             }
-            if ch == self.config.channels.prefs_set
-                && writes_mobile_web(&args)
-                && !grants.iter().any(|g| g == "pairing-admin")
-            {
-                let message = "This device may not change Mobile web settings (pairing-admin)";
-                return self.refuse(state, conn, id, message);
+            if let Err(message) = self.config.check_request(ch, &args, &grants) {
+                return self.refuse(state, conn, id, &message);
             }
             if ch == self.config.channels.file_edit_report {
                 return self.file_edit_report(state, conn, id, &device, &conn_id, &args);
@@ -1696,17 +1703,82 @@ fn authorize(
     Ok(())
 }
 
-/// `mobileWeb.*` preferences decide who may pair and reach the page: a device writes them only with `pairing-admin`,
-/// which every device holds by default (item 216) unless a person narrowed it.
-fn writes_mobile_web(args: &RawValue) -> bool {
-    let Ok(args) = serde_json::from_str::<Vec<Box<RawValue>>>(args.get()) else {
-        return false;
+/// Read just the objects that carry policy fields. A prompt's nested content stays raw.
+fn object(raw: Option<&RawValue>) -> Result<Option<Members>, String> {
+    let Some(raw) = raw.filter(|value| value.get().starts_with('{')) else {
+        return Ok(None);
     };
-    let key = args
-        .first()
-        .and_then(|payload| Members::parse(payload))
-        .and_then(|payload| payload.get("key").and_then(string_of));
-    key.is_some_and(|key| key.to_lowercase().starts_with("mobileweb"))
+    Members::parse(raw)
+        .map(Some)
+        .ok_or_else(|| "Invalid request object".to_owned())
+}
+
+fn writes_mobile_web(request: &Members) -> bool {
+    request
+        .get("key")
+        .and_then(string_of)
+        .is_some_and(|key| key.to_lowercase().starts_with("mobileweb"))
+}
+
+impl Config {
+    /// Extra grants depend on the operation inside these channels. Decide using the same device
+    /// record as the channel check, before forwarding anything to main.
+    fn check_request(&self, ch: &str, args: &RawValue, grants: &[String]) -> Result<(), String> {
+        let has = |grant: &str| grants.iter().any(|held| held == grant);
+        let channels = &self.channels;
+        if ch == channels.section_order && !has("workspace") {
+            return Err("Moving device sections requires workspace access".into());
+        }
+        let rpc = channels.rpc.iter().any(|channel| channel == ch);
+        if !(rpc
+            || ch == channels.spawn_tab
+            || ch == channels.sidebar_command
+            || ch == channels.prefs_set)
+        {
+            return Ok(());
+        }
+        let args: Vec<&RawValue> =
+            serde_json::from_str(args.get()).map_err(|_| "Invalid request arguments")?;
+        let Some(request) = object(args.first().copied())? else {
+            return Ok(());
+        };
+        if rpc {
+            let Some(command) = object(request.get("command"))? else {
+                return Ok(());
+            };
+            let Some(kind) = command.get("type").and_then(string_of) else {
+                return Ok(());
+            };
+            if let Some(needed) = self.rpc_permissions.get(&kind)
+                && !has(needed)
+                && !(kind == "marketplace_action"
+                    && command.get("action").and_then(string_of).as_deref()
+                        == Some("list_available"))
+            {
+                return Err(format!("{kind} requires {needed}"));
+            }
+            if self.host_only.contains(&kind) {
+                return Err(format!("{kind} is set by this computer only"));
+            }
+        } else if ch == channels.spawn_tab && !has("extensions-admin") {
+            if let Some(home) = object(request.get("botHome"))?
+                && let Some(rotate) = home.get("rotate")
+                && serde_json::from_str(rotate.get())
+                    .as_ref()
+                    .map_or(true, momo_base::json::truthy)
+            {
+                return Err("Starting a new bot chat requires bot management access.".into());
+            }
+        } else if ch == channels.sidebar_command
+            && !has("settings-write")
+            && request.get("action").and_then(string_of).as_deref() == Some("layout")
+        {
+            return Err("Changing sidebar preferences requires settings-write".into());
+        } else if ch == channels.prefs_set && !has("pairing-admin") && writes_mobile_web(&request) {
+            return Err("This device may not change Mobile web settings (pairing-admin)".into());
+        }
+        Ok(())
+    }
 }
 
 /// A page's frame (`FrameSchema`): a call (`inv` with its id, `snd` without), an acknowledgement, its presence, a

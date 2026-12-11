@@ -435,9 +435,15 @@ For a local relay the host binds its core socket number to the exact debugger at
 
 ### Web Settings and terminal IPC (Stage 2 B3-7, #370)
 
-All eight Mobile web device, block and approval actions run in `web/settings.rs`. The handler uses the edge’s stores and connections, the quota journal, and the host’s pending approvals even with HTTP off. The core sends the public device summary to desktop pages. A settings mutation asks main only whether both store mirrors have applied its versions. Main’s paired-computer sharing gate and secondary WebSocket grant checks still consult those mirrors synchronously. Reconnecting registers the same profile and pairing host with the new core.
+All eight Mobile web device, block and approval actions run in `web/settings.rs`. The handler uses the edge’s stores and connections, the quota journal, and the host’s pending approvals even with HTTP off. The core sends the public device summary to desktop pages. At #370, a settings mutation still asked main whether its two store mirrors had applied the edit. Reconnecting registers the same profile and pairing host with the new core.
 
 `ipc/terminal.rs` admits page operations, applies the local phone’s poll defaults, detects local shells and forwards peer operations through the reconnecting host client. The remaining `terminal.ipcPort` callbacks resolve a live window/tab for shell discovery and bind a local PTY or return the paired host. The Node binding owns the sender’s destruction listener, tab release, sidecar cwd, restore, control environment and saved SSH service. It starts local work in the same tick as binding and discards a reply for a released binding. The stock lane samples size ownership when the worker answers and carries the lease alongside the original scrollback.
+
+### Web Settings and WebSocket access checks (Stage 2 B3-23, #404)
+
+Settings registers the profile, pairing host and push labels with `web.settings.open`, including when HTTP is off. Main registers them again on core restart. Disposing a host releases only its own registration. The synchronous `webBlocks` hub operations read and edit the same block book as the HTTP edge and Settings, so computer sharing sees the new decision as soon as a Settings edit returns. This removes `web.hostIpcPort` and the mirror acknowledgement.
+
+The Rust router checks the operation inside a paired request against the same device record used for its channel grant. Bot chat rotation, sidebar layout, device section order, Mobile web preferences and plugin administration go through this check before dispatch to main. The TypeScript channel and RPC permission tables are inputs at startup. Revoking or expiring a device closes its live sockets in Rust. The router also checks that a device is still paired before accepting another socket or delivering a push.
 
 ### Stage 2 B3-8 · Settings and Usage page calls (#371)
 
