@@ -25,7 +25,7 @@ use crate::sidecar::{MAX_RESTART_ATTEMPTS, strip_vt_control_characters};
 /// The host's command. `env` is its whole environment, or with `omp` named only main's own variables (what it set
 /// since the core started, the package root): the core lays them over its spawn environment with that omp's folders on
 /// `PATH` at every start (`momo_base::run::omp_run_env`).
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Launch {
     id: u64,
     command: String,
@@ -132,7 +132,19 @@ struct Running {
     events: Events,
 }
 
-static HOSTS: LazyLock<Mutex<HashMap<u64, Running>>> = LazyLock::new(Mutex::default);
+#[derive(Deserialize)]
+struct PageConfig {
+    launch: Option<Launch>,
+    stopped: bool,
+}
+
+#[derive(Default)]
+struct Hosts {
+    running: HashMap<u64, Running>,
+    page: Option<(Events, PageConfig)>,
+}
+
+static HOSTS: LazyLock<Mutex<Hosts>> = LazyLock::new(Mutex::default);
 
 fn ready_port(line: &str) -> Option<u16> {
     let line = strip_vt_control_characters(line);
@@ -283,72 +295,152 @@ async fn supervise(launch: Launch, host: Arc<Host>, mut stop: watch::Receiver<bo
     }
 }
 
+fn spawn(launch: Launch, events: Events) -> Running {
+    let host = Arc::new(Host::default());
+    let (stop, rx) = watch::channel(false);
+    let task = tokio::spawn(supervise(launch, host.clone(), rx));
+    Running {
+        host,
+        stop,
+        task,
+        events,
+    }
+}
+
 fn start(call: Call) -> Result<Reply, Fault> {
     let launch: Launch = call.params()?;
-    HOSTS.lock().unwrap().entry(launch.id).or_insert_with(|| {
-        let host = Arc::new(Host::default());
-        let (stop, rx) = watch::channel(false);
-        let task = tokio::spawn(supervise(launch, host.clone(), rx));
-        Running {
-            host,
-            stop,
-            task,
-            events: call.events,
-        }
-    });
+    HOSTS
+        .lock()
+        .unwrap()
+        .running
+        .entry(launch.id)
+        .or_insert_with(|| spawn(launch, call.events));
     Reply::json(&())
 }
 
-async fn fetch(call: Call) -> Result<Reply, Fault> {
-    let p: front::Fetch = call.params()?;
-    let (endpoint, host) = {
-        let hosts = HOSTS.lock().unwrap();
-        let Some(running) = hosts.get(&p.id) else {
-            return Reply::json(&json!({"ready": false, "exhausted": true}));
+enum Read {
+    Ready(Box<serde_json::value::RawValue>),
+    Down { exhausted: bool },
+}
+
+enum PageHost {
+    Manager(u64, Arc<Host>),
+    Down(bool),
+}
+
+impl Hosts {
+    /// The exact manager main selected. After core replacement the launch facts are replayed, but
+    /// the worker opens lazily on the first read. Never borrow a manager from another connection.
+    fn page_host(&mut self) -> Result<PageHost, Fault> {
+        let Some((events, config)) = &self.page else {
+            return Ok(PageHost::Down(false));
         };
-        let mut state = running.host.state.lock().unwrap();
+        let Some(launch) = &config.launch else {
+            return Ok(PageHost::Down(config.stopped));
+        };
+        let running = self
+            .running
+            .entry(launch.id)
+            .or_insert_with(|| spawn(launch.clone(), events.clone()));
+        if !running.events.same_output(events) {
+            return Err(Fault::new(
+                "stats_api_error",
+                "Stats manager belongs to another connection",
+            ));
+        }
+        Ok(PageHost::Manager(launch.id, running.host.clone()))
+    }
+
+    fn stop(&mut self, id: u64) -> Option<Running> {
+        if let Some((_, config)) = &mut self.page
+            && config.launch.as_ref().is_some_and(|launch| launch.id == id)
+        {
+            config.launch = None;
+            config.stopped = true;
+        }
+        self.running.remove(&id)
+    }
+}
+
+async fn read(
+    host: Arc<Host>,
+    p: front::Fetch,
+    scope: &crate::server::Scope,
+) -> Result<Read, Fault> {
+    let endpoint = {
+        let mut state = host.state.lock().unwrap();
         if let Phase::Ready(endpoint) = &state.phase {
-            (endpoint.clone(), running.host.clone())
+            endpoint.clone()
         } else {
             let revive = state.revive(Instant::now());
             if revive == "scheduled" {
-                running.host.demand.notify_one();
+                host.demand.notify_one();
             }
-            return Reply::json(&json!({"ready": false, "exhausted": revive == "exhausted"}));
+            return Ok(Read::Down {
+                exhausted: revive == "exhausted",
+            });
         }
     };
     let data = tokio::select! {
         result = endpoint.fetch(p) => result?,
-        _ = call.scope.on_cancel() => return Err(Fault::cancelled()),
+        _ = scope.on_cancel() => return Err(Fault::cancelled()),
     };
-    let Some(data) = data else {
-        // Hung: replaced through the restart ladder. The reader hears "not ready", keeps its last figures under the
-        // not-answering note and reads again until the new server answers.
-        let current = matches!(&host.state.lock().unwrap().phase, Phase::Ready(ready) if Arc::ptr_eq(ready, &endpoint));
-        if current {
-            eprintln!("[stats-server] not answering: restarting");
-            host.hung.notify_one();
-        }
-        return Reply::json(&json!({"ready": false, "exhausted": false}));
-    };
-    #[derive(serde::Serialize)]
-    struct Available {
-        ready: bool,
-        data: Box<serde_json::value::RawValue>,
+    if let Some(data) = data {
+        return Ok(Read::Ready(data));
     }
-    Reply::json(&Available { ready: true, data })
+    // Hung: restart only the endpoint that timed out. The reader keeps its last figures.
+    let current = matches!(&host.state.lock().unwrap().phase, Phase::Ready(ready) if Arc::ptr_eq(ready, &endpoint));
+    if current {
+        eprintln!("[stats-server] not answering: restarting");
+        host.hung.notify_one();
+    }
+    Ok(Read::Down { exhausted: false })
+}
+
+async fn fetch(call: Call) -> Result<Reply, Fault> {
+    let p: front::Fetch = call.params()?;
+    let host = HOSTS
+        .lock()
+        .unwrap()
+        .running
+        .get(&p.id)
+        .map(|h| h.host.clone());
+    let result = match host {
+        Some(host) => read(host, p, &call.scope).await?,
+        None => Read::Down { exhausted: true },
+    };
+    match result {
+        Read::Down { exhausted } => Reply::json(&json!({"ready":false,"exhausted":exhausted})),
+        Read::Ready(data) => {
+            #[derive(serde::Serialize)]
+            struct Available {
+                ready: bool,
+                data: Box<serde_json::value::RawValue>,
+            }
+            Reply::json(&Available { ready: true, data })
+        }
+    }
 }
 
 pub(super) async fn close_all(events: &Events) {
-    let tasks: Vec<_> = HOSTS
-        .lock()
-        .unwrap()
-        .extract_if(|_, running| !running.events.reaches_another(events))
-        .map(|(_, running)| {
-            running.stop.send_replace(true);
-            running.task
-        })
-        .collect();
+    let tasks: Vec<_> = {
+        let mut hosts = HOSTS.lock().unwrap();
+        if hosts
+            .page
+            .as_ref()
+            .is_some_and(|(owner, _)| !owner.reaches_another(events))
+        {
+            hosts.page = None;
+        }
+        hosts
+            .running
+            .extract_if(|_, running| !running.events.reaches_another(events))
+            .map(|(_, running)| {
+                running.stop.send_replace(true);
+                running.task
+            })
+            .collect()
+    };
     for task in tasks {
         let _ = task.await;
     }
@@ -361,12 +453,17 @@ struct Id {
 
 pub(super) fn register(registry: &mut Registry) {
     ipc::register(registry);
+    registry.add("stats.configurePage", |call| {
+        at_once((|| {
+            let config = call.params()?;
+            HOSTS.lock().unwrap().page = Some((call.events, config));
+            Reply::json(&())
+        })())
+    });
     registry.add("stats.start", |c| at_once(start(c)));
     registry.add("stats.fetch", |c| Box::pin(fetch(c)));
     registry.add("stats.stop", |c| {
-        let running = c
-            .params::<Id>()
-            .map(|p| HOSTS.lock().unwrap().remove(&p.id));
+        let running = c.params::<Id>().map(|p| HOSTS.lock().unwrap().stop(p.id));
         if let Ok(Some(host)) = &running {
             host.stop.send_replace(true);
         }
