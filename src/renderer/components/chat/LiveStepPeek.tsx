@@ -827,7 +827,7 @@ export function LiveStepPeek({
 		const entry = selectToolEntry(tools.getState(), id);
 		const partial = tools.getState().partialResults.get(id);
 		const header = entry ? getToolHeader(entry.toolName, entry.args, cwd) : null;
-		const Renderer = entry ? getToolRenderer(entry.toolName) : null;
+		const Renderer = entry ? getToolRenderer(entry.toolName, entry.args) : null;
 		const Icon = header?.icon ?? Brain;
 		const kind = header?.tool ?? "thinking";
 		const headingLabel = header?.labelKey

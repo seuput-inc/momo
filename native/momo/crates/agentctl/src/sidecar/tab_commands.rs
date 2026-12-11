@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agentctl::service::js;
 use crate::agentctl::service::wrap::parse_agent_message;
+use crate::json::truthy;
 use crate::server::{Fault, Registry, Reply};
 
 pub(super) fn register(registry: &mut Registry) {
@@ -149,17 +150,6 @@ fn typed_note(command: &Value, running: bool) -> Value {
     let steer =
         kind == "steer" || (kind == "prompt" && command["streamingBehavior"] == "steer" && running);
     json!({ "text": text, "steer": steer })
-}
-
-/// JavaScript truthiness of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
 }
 
 /// What a `set_goal` asks: `{action}` (pause, resume or drop), `{objective, …}` (a new or replacing objective, with the

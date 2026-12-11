@@ -909,8 +909,7 @@ const StatsFetchParams = z.object({
 const BenchRunParams = z.object({ ...FsRoot, options: BenchmarkOptionsSchema });
 const ModelSetupRunParams = z.object({ request: ModelSetupRequestSchema });
 const AccountRotationSetParams = z.object({ mode: z.enum(ACCOUNT_ROTATION_MODES) });
-const LocalEnginesSetParams = z.object({ enabled: z.boolean() });
-const CreditSpendSetParams = z.object({ enabled: z.boolean() });
+const EnabledParams = z.object({ enabled: z.boolean() });
 const ResourcesGetParams = z.object({ detail: z.boolean().optional() });
 const TerminalParams = z.object({ rtab: Rtab, operation: z.object({ action: z.string() }).passthrough() });
 const TerminalReadParams = z.object({
@@ -2402,17 +2401,20 @@ export class LocalHostServices implements HostServices {
 			case "host.creditSpend.get":
 				return this.#deps.machine.creditSpend();
 			case "host.creditSpend.set":
-				return this.#deps.machine.setCreditSpend(parse(CreditSpendSetParams, method, params).enabled);
+				return this.#deps.machine.setCreditSpend(parse(EnabledParams, method, params).enabled);
 			case "host.localEngines.get":
 				return this.#deps.machine.localEngineDetect();
 			case "host.localEngines.set":
-				return this.#deps.machine.setLocalEngineDetect(parse(LocalEnginesSetParams, method, params).enabled);
+				return this.#deps.machine.setLocalEngineDetect(parse(EnabledParams, method, params).enabled);
 			case "host.desktop.get":
 				return this.#deps.machine.desktop();
 			case "host.desktop.update":
 				return this.#deps.machine.desktopUpdate(parse(DesktopUpdateParams, method, params).action);
 			case "host.cliTools.get":
 				return this.#deps.machine.cliTools();
+			case "host.cliTools.setAutoUpdate":
+				await this.#deps.machine.setToolsAutoUpdate(parse(EnabledParams, method, params).enabled);
+				return null;
 			case "host.cliTools.run": {
 				const { action, cli } = parse(CliToolsRunParams, method, params);
 				return this.#deps.machine.runCliTools(action, cli);
