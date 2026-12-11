@@ -970,6 +970,11 @@ export class AgentControl {
 		if (host.runtime) this.#keepOpen();
 	}
 
+	/** Wait for this generation's journal owner before handling a page request that arrived during startup. */
+	ready(): Promise<void> {
+		return this.#open();
+	}
+
 	/** Opens the service now, and again after a core that ended, until it is closed. */
 	#keepOpen(): void {
 		this.#open().then(

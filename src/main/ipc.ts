@@ -39,7 +39,7 @@ import {
 	reviewFromDevice,
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
-import { type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
+import { ITEMS_V2_CHANGED } from "../shared/bots";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -109,13 +109,7 @@ import {
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
 } from "../shared/ipc-types";
-import {
-	ItemChangeRequestSchema,
-	ItemChangeResultSchema,
-	ItemsV2DeviceSchema,
-	ItemsV2RequestSchema,
-	parseItemsV2Reply,
-} from "../shared/items-v2";
+import { ItemsV2DeviceSchema, ItemsV2RequestSchema, parseItemsV2Reply } from "../shared/items-v2";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { ModelSetupRequest } from "../shared/model-setup";
@@ -3556,10 +3550,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Rust serves the schedules, bot journals and connector picker. Main still owns the opening service lane,
 	// item viewers, the active tab lookup, the package sheet and the sidebar's live projects.
 	bindCorePort("routines.ipcPort", {
-		openingBotService: async () => {
-			await agentControl.control.ready();
-			return agentControl.control.controlPort;
-		},
+		openingBotService: () => agentControl.control.ready(),
 		readItemsFeed: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const [source, raw] = call.args ?? [];
@@ -3598,7 +3589,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			});
 			const file = picked.filePaths[0];
 			if (picked.canceled || !file) return null;
-			return (await core().call<string>("fs.offerPickedBotPackage", { caller: `w${caller.sender.id}`, file })).result;
+			return (await core().call<string>("fs.offerPickedBotPackage", { caller: `w${caller.sender.id}`, file }))
+				.result;
 		},
 		activeBotTab: (call: CoreIpcPortCall) => {
 			const { win } = callerFromPort(call);
