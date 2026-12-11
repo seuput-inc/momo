@@ -1,10 +1,14 @@
 //! What each spawn of a tab opens, and the crash-restart ladder (was `sessionOpen` of `src/main/omp-launch.ts` and
-//! the ladder of `src/main/restart-policy.ts`; `formal/tab-session` covers both). How a spawn is assembled from main's
-//! settings (`ompArgs`, `sessionEnv`) stays main's: it answers the lane's launch ask with the result.
+//! the ladder of `src/main/restart-policy.ts`; `formal/tab-session` covers both). The lane assembles argv from its own
+//! session and model snapshot and the machine's inputs for this spawn.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use super::process::Start;
+use crate::fs::path::host_join;
 
 /// Restarts in a row before a crash cycle gives up.
 pub const MAX_RESTART_ATTEMPTS: u32 = 3;
@@ -51,6 +55,59 @@ impl Serialize for Open {
     }
 }
 
+/// Machine-specific inputs read by main in response to this generation's launch ask.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchInputs {
+    bin: String,
+    cwd: String,
+    env: BTreeMap<String, String>,
+    bridge_dir: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    /// Built-in extension arguments followed by the user's flags, filtered with the renderer's shared denylist.
+    flags: Vec<String>,
+    /// The lane fixture starts a libtest function in place of stock omp.
+    #[cfg(test)]
+    fixture_args: Option<Vec<String>>,
+}
+
+impl LaunchInputs {
+    pub(super) fn start(self, open: &Open, model: Option<String>) -> Start {
+        let mut args = vec!["--mode".into(), "rpc-ui".into()];
+        match (open, &self.bridge_dir) {
+            (Open::Session(path), _) => args.extend(["--session".into(), path.clone()]),
+            (Open::New, Some(dir)) => {
+                args.extend(["--config".into(), host_join(&[dir, "fresh-launch.yml"])])
+            }
+            _ => {}
+        }
+        if let Some(model) = model.or(self.model).filter(|model| !model.is_empty()) {
+            args.extend(["--model".into(), model]);
+        }
+        if let Some(dir) = self.bridge_dir {
+            args.extend(["-e".into(), host_join(&[&dir, "index.ts"])]);
+        }
+        args.extend(self.flags);
+        if *open == Open::New
+            && let Some(effort) = self.effort.filter(|effort| !effort.is_empty())
+        {
+            args.extend(["--thinking".into(), effort]);
+        }
+        #[cfg(test)]
+        let args = self.fixture_args.unwrap_or(args);
+        let platform = if cfg!(windows) { "win32" } else { "posix" };
+        let launch = momo_base::launch::launch(&self.bin, &args, platform);
+        Start {
+            bin: launch.file,
+            args: launch.args,
+            shell: launch.shell,
+            env: self.env,
+            cwd: self.cwd,
+        }
+    }
+}
+
 /// A written session is reopened. A session stock never wrote (it writes a new session's file at the first answer:
 /// a tab restored or restarted before its first turn ended) opens nothing, and `--session` on it only fails ("Session
 /// not found"), so the tab starts a new session in its folder, as a new tab does. Only a tab with no session at all (it
@@ -77,6 +134,59 @@ pub fn file_exists(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assembles_the_spawn_in_order_with_role_effort_only_for_a_new_session() {
+        let start = |open: Open, bridge: Option<&str>, model: Option<&str>| {
+            let inputs: LaunchInputs = serde_json::from_value(serde_json::json!({
+                "bin":"omp", "cwd":"work", "env":{}, "flags":["-e", "builtin", "--tools", "read"],
+                "bridgeDir":bridge, "model":"configured", "effort":"low"
+            }))
+            .unwrap();
+            inputs.start(&open, model.map(str::to_owned)).args
+        };
+        let dir = std::path::Path::new("bridge");
+        let config = dir.join("fresh-launch.yml");
+        let entry = dir.join("index.ts");
+        assert_eq!(
+            start(Open::New, Some("old/../bridge"), Some("fallback")),
+            [
+                "--mode",
+                "rpc-ui",
+                "--config",
+                config.to_str().unwrap(),
+                "--model",
+                "fallback",
+                "-e",
+                entry.to_str().unwrap(),
+                "-e",
+                "builtin",
+                "--tools",
+                "read",
+                "--thinking",
+                "low"
+            ]
+        );
+        assert_eq!(
+            start(Open::Session("existing".into()), None, None),
+            [
+                "--mode",
+                "rpc-ui",
+                "--session",
+                "existing",
+                "--model",
+                "configured",
+                "-e",
+                "builtin",
+                "--tools",
+                "read"
+            ]
+        );
+        let bare: LaunchInputs =
+            serde_json::from_value(serde_json::json!({"bin":"omp","cwd":".","env":{},"flags":[]}))
+                .unwrap();
+        assert_eq!(bare.start(&Open::Default, None).args, ["--mode", "rpc-ui"]);
+    }
 
     /// `restartDelay`'s test.
     #[test]

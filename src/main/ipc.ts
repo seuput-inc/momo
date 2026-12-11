@@ -55,14 +55,12 @@ import type {
 	CustomProviderInput,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
-	IpcCloseTabPayload,
 	IpcExtensionUiRespondPayload,
 	IpcFsChanged,
 	IpcFsFormatResult,
 	IpcFsListPayload,
 	IpcFsListResult,
 	IpcFsMediaStreamPayload,
-	IpcFsMediaStreamResult,
 	IpcFsMutateResult,
 	IpcFsMutation,
 	IpcFsReadBinaryPayload,
@@ -207,7 +205,7 @@ import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
-import type { MediaStreams } from "./media-stream";
+import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
@@ -276,7 +274,6 @@ import {
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
-import { prepareTabClose, type TabClosePrep, type TabReleaseDeps } from "./tab-release";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import {
@@ -311,9 +308,10 @@ import {
 	resolveWorkspaceFile,
 	resolveWorkspaceMedia,
 	statWorkspacePath,
+	type WorkspaceMediaResult,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
-import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
+import type { WorktreePrompts } from "./worktree-lifecycle";
 import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -392,11 +390,8 @@ export interface IpcDeps {
 	 * Finder-launched app's `process.cwd()` is "/", which no session belongs in. */
 	initialCwd: () => Promise<string>;
 	/** omp's `worktree.onStart` / `worktree.onExit` for this machine's tabs. */
-	worktreeLifecycle: WorktreeLifecycle;
 	/** The questions it asks in the windows. */
 	worktreePrompts: WorktreePrompts;
-	/** `momo-media://` URLs handed to players (registered as a protocol in index.ts). */
-	mediaStreams: MediaStreams;
 	/**
 	 * Where a file attached to a prompt of this computer's own tab lands when it has no path here (pasted, dragged out
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
@@ -617,8 +612,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 const notificationBatcher = new NotificationBatcher({
 	show: showNotification,
 	language: () => getMainLanguage(),
-	setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
 });
 app.once("will-quit", () => notificationBatcher.dispose());
 
@@ -2539,15 +2532,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		if (activity.type === "busy" || activity.type === "idle" || activity.type === "released") refreshCheckoutPeers();
 	});
 
-	// Main's step of closing a tab (`tabs.ipcPort.prepareClose` below), for the window's own close and an agent's.
-	const tabRelease: TabReleaseDeps = {
-		sidecarPool: deps.sidecarPool,
-		worktreeLifecycle: deps.worktreeLifecycle,
-	};
-	// An agent's close in flight in the core (`tabs.agentClose`): its "still wanted" test, asked after the exit-policy
-	// read by `prepareClose` under the `check` it was sent with.
-	const agentCloseChecks = new Map<number, () => boolean>();
-	let nextAgentCloseCheck = 0;
 	const fileEditReports = deps.fileEditReports;
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
@@ -2561,23 +2545,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				released: (owner: string) => ledger.released(owner),
 			};
 		})(),
-		// The core closes the tab as the window's own close does (`crates/core/src/ipc/tabs.rs`): it asks `prepareClose`
-		// and `closed` below, keeps a tab the page names dirty in the step that removes it, and tells the window.
+		// The unsaved-worker cleanup's predicate is also enforced in the core when removing the entry.
 		releaseTab: async (win, tabId, unlessDirty, expectedTurn, stillUnsaved) => {
-			const check = stillUnsaved ? ++nextAgentCloseCheck : undefined;
-			if (check !== undefined && stillUnsaved) agentCloseChecks.set(check, stillUnsaved);
-			try {
-				const closed = await core().call<boolean>("tabs.agentClose", {
-					win: win.webContents.id,
-					tab: tabId,
-					...(unlessDirty ? { unlessDirty } : {}),
-					...(expectedTurn !== undefined ? { expectedTurn } : {}),
-					...(check !== undefined ? { check } : {}),
-				});
-				return closed.result === true;
-			} finally {
-				if (check !== undefined) agentCloseChecks.delete(check);
-			}
+			if (stillUnsaved && !stillUnsaved()) return false;
+			const closed = await core().call<boolean>("tabs.agentClose", {
+				win: win.webContents.id,
+				tab: tabId,
+				unlessDirty,
+				expectedTurn,
+				requireUnsaved: !!stillUnsaved,
+			});
+			return closed.result === true;
 		},
 		isStopping: callerTabId => autopilot.isStopping(callerTabId),
 		beforeFirstPrompt: child => autopilot.beforeFirstPrompt(child),
@@ -3284,18 +3262,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				// The person's own open from a window: never an agent's background tab.
 				payload?.background ? { ...payload, background: undefined } : payload,
 			);
-		},
-		// `tab:close` and an agent's close (`tabs.agentClose`) are the core pool's (`crates/core/src/ipc/tabs.rs`): a
-		// viewer window's close and every refusal end there, and so does the release. The owner's close asks here first
-		// for what only main holds (`prepareTabClose`: the `worktree.onExit` re-read, a paired host's close; an agent's
-		// close adds its page's guard and its "still wanted" test). False refuses the close.
-		prepareClose: (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
-			const win = callerFromPort(call).win;
-			const { tabId, expectedTurn, rejectIfBusy, unlessDirty, check } = (call.args?.[0] ??
-				{}) as Partial<IpcCloseTabPayload> & Pick<TabClosePrep, "unlessDirty"> & { check?: number };
-			if (!win || typeof tabId !== "string") return Promise.resolve(false);
-			const stillUnsaved = check === undefined ? undefined : (agentCloseChecks.get(check) ?? (() => false));
-			return prepareTabClose(tabRelease, win, tabId, { expectedTurn, rejectIfBusy, unlessDirty, stillUnsaved });
 		},
 		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
 		closed: (call: CoreIpcPortCall) => {
@@ -4310,10 +4276,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			shell.showItemInFolder(savedTo);
 			return { ok: true };
 		},
-		// A player's stream URL: same resolution and roots as FS_READ_BINARY, audio/video only.
+		// A player's file: same resolution and roots as FS_READ_BINARY, audio/video only. The core turns the path into
+		// the page's `momo-media://` URL (`fs/media.rs`) and forgets the page's URLs when main says it went away.
 		// A paired host's tab has none (`remote_path_native`): the renderer reads it through
 		// `host.fs.readBinary` under the host's cap instead.
-		mediaStream: async (call: CoreIpcPortCall): Promise<IpcFsMediaStreamResult> => {
+		mediaStream: async (call: CoreIpcPortCall): Promise<WorkspaceMediaResult> => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as IpcFsMediaStreamPayload;
 			const target = targetFor(deps, caller, payload?.tabId);
@@ -4327,19 +4294,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamOwners.add(owner);
 				caller.sender.once("destroyed", () => {
 					streamOwners.delete(owner);
-					deps.mediaStreams.releaseOwner(owner);
+					releaseMediaOwner(owner);
 				});
 			}
-			return {
-				ok: true,
-				url: deps.mediaStreams.open(media.abs, media.mime, owner),
-				mime: media.mime,
-				size: media.size,
-			};
-		},
-		mediaRelease: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			deps.mediaStreams.release(call.args?.[0], caller.sender.id);
+			return media;
 		},
 		// A picture models refuse (HEIC, TIFF, BMP, ...) converted by stock's own image path, as a phone's photo is.
 		imageToModel: async (call: CoreIpcPortCall) => {

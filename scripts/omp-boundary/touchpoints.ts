@@ -127,10 +127,15 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Starts a session with `omp --mode rpc-ui -e <extension> --session --config --model` plus extra extension roots.",
-		files: ["src/main/omp-launch.ts", "src/main/sidecar.ts", "resources/gui-bridge/wsl/launch.ts"],
+		files: [
+			"native/momo/crates/agentctl/src/sidecar/lane.rs",
+			"native/momo/crates/agentctl/src/sidecar/launch.rs",
+			"src/main/sidecar.ts",
+			"resources/gui-bridge/wsl/launch.ts",
+		],
 		stock: ["omp://rpc.md", "--mode rpc-ui", "-e", "--session", "--session-dir", "--config", "--model", "--thinking"],
 		tests: [
-			"src/main/omp-launch.test.ts",
+			"src/main/session-launch-parity.test.ts",
 			"src/main/sidecar.test.ts",
 			"scripts/matt-stock.test.ts",
 			"scripts/wsl-guest-launch.test.ts",
@@ -141,9 +146,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "launch",
 		contract: "public",
 		summary: "New tabs start without auto-resume through a `--config` YAML overlay with `autoResume: false`.",
-		files: ["src/main/omp-launch.ts", "resources/gui-bridge/fresh-launch.yml"],
+		files: ["native/momo/crates/agentctl/src/sidecar/launch.rs", "resources/gui-bridge/fresh-launch.yml"],
 		stock: ["--config YAML overlay", "autoResume setting"],
-		tests: ["src/main/omp-launch.test.ts", "src/main/bridge-fallback-choice-stock.test.ts"],
+		tests: ["src/main/session-launch-parity.test.ts", "src/main/bridge-fallback-choice-stock.test.ts"],
 	},
 	{
 		id: "L08",

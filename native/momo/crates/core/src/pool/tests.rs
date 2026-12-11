@@ -186,32 +186,42 @@ impl Main {
         task.await.unwrap().unwrap()
     }
 
-    /// `tab:close`'s idle-only release (`ipc_release_tab` with `reject_if_busy`).
     async fn release_if_idle(&mut self, tab: &str) -> bool {
-        let release =
-            crate::pool::ipc_release_tab(Some(self.instance), tab.into(), None, None, true);
-        self.serve(release).await
+        let close =
+            super::ipc_close_tab(Some(self.instance), 1, tab.into(), None, None, true, false);
+        self.serve(close).await == super::TabClose::Released
     }
 
-    /// An automatic close's release (`ipc_release_tab` with `expected_turn`).
     async fn release_turn(&mut self, tab: &str, expected: &Value) -> bool {
-        let release = crate::pool::ipc_release_tab(
+        let close = super::ipc_close_tab(
             Some(self.instance),
+            1,
             tab.into(),
             Some(expected.clone()),
             None,
             false,
+            false,
         );
-        self.serve(release).await
+        self.serve(close).await == super::TabClose::Released
     }
 
     async fn can_release(&mut self, tab: &str, expected: &Value) -> bool {
-        self.call(
-            "canReleaseTab",
-            json!({"tab": tab, "expectedTurn": expected}),
-        )
+        let instance = self.instance;
+        let tab = tab.to_owned();
+        let expected = super::AutoCloseTurn::parse(expected);
+        super::on_pool(Some(instance), move |ctx| {
+            Box::pin(async move {
+                ctx.is_some_and(|ctx| {
+                    ctx.with(|p| {
+                        p.entry(&tab)
+                            .zip(expected.as_ref())
+                            .is_some_and(|(e, t)| p.can_release(e, t))
+                    })
+                })
+            })
+        })
         .await
-            == true
+        .unwrap()
     }
 
     /// The tab's `closeTurn` as its window lists it.
@@ -3563,35 +3573,47 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
     main.call("attachViewer", json!({"win": 2, "tab": "a"}))
         .await;
     let instance = main.instance;
-    let plan = |win: i64, tab: &str, expected: Option<Value>| {
-        crate::pool::ipc_close_plan(Some(instance), win, tab.to_string(), expected)
+    let close = |win, tab: &str, expected, guard| {
+        super::ipc_close_tab(
+            Some(instance),
+            win,
+            tab.to_owned(),
+            expected,
+            guard,
+            false,
+            false,
+        )
     };
-    let release = |guard: Value, idle: bool| {
-        crate::pool::ipc_release_tab(Some(instance), "a".into(), None, Some(guard), idle)
-    };
-    use crate::pool::TabClose::{Left, Refused, Release};
+    use super::TabClose::{Left, Refused, Released};
 
-    // Another window's tab, an unknown tab, or an automatic close's turn from a viewer or unreadable: refused.
-    assert_eq!(main.serve(plan(2, "b", None)).await, Refused);
-    assert_eq!(main.serve(plan(1, "nope", None)).await, Refused);
+    assert_eq!(main.serve(close(2, "b", None, None)).await, Refused);
+    assert_eq!(main.serve(close(1, "nope", None, None)).await, Refused);
     let turn = json!({"pool": 0, "entry": 0, "turn": 0});
-    assert_eq!(main.serve(plan(2, "a", Some(turn.clone()))).await, Refused);
-    assert_eq!(main.serve(plan(1, "a", Some(json!("x")))).await, Refused);
-    // The owner's automatic close goes on to the release, which then checks the turn itself.
-    assert_eq!(main.serve(plan(1, "a", Some(turn.clone()))).await, Release);
-    assert!(!main.release_turn("a", &turn).await);
-    // A viewer's close only leaves the tab there; the owner's releases it.
-    assert_eq!(main.serve(plan(2, "a", None)).await, Left);
+    assert_eq!(
+        main.serve(close(2, "a", Some(turn.clone()), None)).await,
+        Refused
+    );
+    assert_eq!(
+        main.serve(close(1, "a", Some(json!("x")), None)).await,
+        Refused
+    );
+    assert_eq!(main.serve(close(1, "a", Some(turn), None)).await, Refused);
+    assert_eq!(main.serve(close(2, "a", None, None)).await, Left);
     assert_eq!(
         main.call("windowsShowingTab", json!({"tab": "a"})).await,
         json!([1])
     );
-    assert_eq!(main.serve(plan(1, "a", None)).await, Release);
-    // An agent's close: a page guard the core cannot read keeps the tab; a page no router hosts has reported nothing.
-    assert!(!main.serve(release(json!({"host": "x"}), false)).await);
+    assert_eq!(
+        main.serve(close(1, "a", None, Some(json!({"host": "x"}))))
+            .await,
+        Refused
+    );
     let unhosted = json!({"host": u64::MAX, "device": "phone"});
-    assert!(main.serve(release(unhosted, true)).await);
-    assert_eq!(main.serve(plan(1, "a", None)).await, Refused);
+    assert_eq!(
+        main.serve(close(1, "a", None, Some(unhosted))).await,
+        Released
+    );
+    assert_eq!(main.serve(close(1, "a", None, None)).await, Refused);
 
     // A backend switch: refused for a tab the window does not show, a no-op on the backend it runs, else main's.
     let omp = crate::agent::BackendId::Omp;
@@ -3615,7 +3637,7 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         .unwrap();
     // A pool main never opened refuses both.
     assert_eq!(
-        crate::pool::ipc_close_plan(Some(u64::MAX), 1, "b".into(), None)
+        super::ipc_close_tab(Some(u64::MAX), 1, "b".into(), None, None, false, false)
             .await
             .unwrap(),
         Refused
@@ -3895,11 +3917,16 @@ async fn an_automatic_close_rejects_a_malformed_fence_and_a_replaced_entry() {
     main.acquire("child", 1, None, false).await;
     main.feed_status("child", "ready", Value::Null).await;
     let collected = main.close_turn(1, "child").await;
-    // A preflight without a fence is never a manual close.
-    assert_eq!(
-        main.call("canReleaseTab", json!({"tab": "child"})).await,
-        false
+    let invalid_guard = super::ipc_close_tab(
+        Some(main.instance),
+        1,
+        "child".into(),
+        Some(collected.clone()),
+        Some(json!({"host": "invalid"})),
+        false,
+        false,
     );
+    assert_eq!(main.serve(invalid_guard).await, super::TabClose::Refused);
     let with = |key: &str, value: Value| {
         let mut turn = collected.clone();
         turn[key] = value;
