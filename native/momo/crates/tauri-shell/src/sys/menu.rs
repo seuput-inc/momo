@@ -28,9 +28,7 @@ use crate::menu_model::{
     find_binding,
 };
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use super::wide;
 
 /// The system DPI as a scale (1.0 at 96): the tray's and a windowless menu's.
 pub fn system_scale() -> f64 {

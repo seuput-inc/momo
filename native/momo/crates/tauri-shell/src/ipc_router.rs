@@ -21,12 +21,13 @@ use crate::log::log;
 use crate::native_services::diagnostic_logs::FeedbackRead;
 use crate::native_services::power;
 use crate::registry::Identity;
+use crate::relock::Relock;
 use crate::{page_dialogs, tray};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -278,7 +279,7 @@ pub(crate) fn set_disk_full(data: &Value) {
     let Some(files) = parse_disk_full_files(data) else {
         return;
     };
-    let mut state = DISK_FULL.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = DISK_FULL.relock();
     match notice_step(state.notice, &files) {
         NoticeStep::Show => {
             let id = crate::native_sink::native_id();
@@ -346,11 +347,7 @@ fn describe_files(files: &[String]) -> String {
 }
 
 fn disk_full_snapshot() -> Value {
-    let files = DISK_FULL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .files
-        .clone();
+    let files = DISK_FULL.relock().files.clone();
     json!({ "files": files })
 }
 

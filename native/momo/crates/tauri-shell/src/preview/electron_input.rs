@@ -4,10 +4,6 @@
 use crate::wire::WireError;
 use serde_json::{Value, json};
 
-fn invalid(message: impl Into<String>) -> WireError {
-    WireError::new("invalid", message)
-}
-
 fn modifiers(event: &Value) -> impl Iterator<Item = &str> {
     event["modifiers"]
         .as_array()
@@ -113,7 +109,7 @@ fn coordinate(event: &Value, field: &str, zoom: f64) -> Result<f64, WireError> {
     event[field]
         .as_f64()
         .map(|value| value / zoom)
-        .ok_or_else(|| invalid(format!("input {field} must be a number")))
+        .ok_or_else(|| WireError::invalid(format!("input {field} must be a number")))
 }
 
 /// The DevTools commands that deliver `event`. Positions are window DIPs divided by page zoom; a zoom that is not a
@@ -128,13 +124,13 @@ pub fn commands(
 ) -> Result<Vec<(&'static str, Value)>, WireError> {
     let kind = event["type"]
         .as_str()
-        .ok_or_else(|| invalid("input type must be a string"))?;
+        .ok_or_else(|| WireError::invalid("input type must be a string"))?;
     let modifiers = modifier_bits(event);
     let zoom = || {
         if zoom.is_finite() && zoom > 0.0 {
             Ok(zoom)
         } else {
-            Err(invalid(format!(
+            Err(WireError::invalid(format!(
                 "The page's zoom factor must be a finite number above 0, not {zoom}"
             )))
         }
@@ -144,7 +140,7 @@ pub fn commands(
     if kind == "mouseWheel" {
         let zoom = zoom()?;
         if !native_scale.is_finite() || native_scale <= 0.0 {
-            return Err(invalid(
+            return Err(WireError::invalid(
                 "Wheel input requires the page's actual positive native scale factor",
             ));
         }
@@ -168,7 +164,7 @@ pub fn commands(
     if let Some(key_code) = event.get("keyCode") {
         let key_code = key_code
             .as_str()
-            .ok_or_else(|| invalid("input keyCode must be a string"))?;
+            .ok_or_else(|| WireError::invalid("input keyCode must be a string"))?;
         if kind == "char" {
             let text = if key_code == "Enter" { "\r" } else { key_code };
             return Ok(vec![(

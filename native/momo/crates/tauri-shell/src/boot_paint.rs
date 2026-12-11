@@ -16,8 +16,9 @@
 //! shimmer in the page.
 #![allow(unsafe_code)]
 
+use crate::relock::Relock;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -322,12 +323,6 @@ struct Painting {
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 static PAINTINGS: Mutex<Vec<Painting>> = Mutex::new(Vec::new());
 
-fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// The boot shell armed around one `WebviewWindowBuilder::build` on the UI thread. wry makes the WebView's container
 /// window and then waits, pumping messages, for WebView2's environment and controller: the whole cold start happens
 /// inside `build`, before Tauri returns the window. A thread hook sees the container being created, draws the shell
@@ -351,7 +346,7 @@ pub fn arm(
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .unwrap_or(Value::Null);
     let sidebar = sidebar_from_prefs(&prefs, &geometry);
-    *lock(&PENDING) = Some(Pending {
+    *PENDING.relock() = Some(Pending {
         wc,
         fields: json!({"wcId": wc, "dark": dark, "mica": mica, "sidebar": sidebar}),
         geometry,
@@ -371,7 +366,7 @@ pub fn arm(
         )
     };
     if hook.is_null() {
-        lock(&PENDING).take();
+        PENDING.relock().take();
         return None;
     }
     Some(Armed { hook })
@@ -381,7 +376,7 @@ impl Armed {
     /// `build` returned: the hook comes off. Whether the window was shown while it ran (its `first_show` has then been
     /// done natively, and the caller does it again through Tauri so Tauri's own state agrees).
     pub fn finish(self) -> bool {
-        let shown = lock(&PENDING).take().is_some_and(|pending| pending.shown);
+        let shown = PENDING.relock().take().is_some_and(|pending| pending.shown);
         drop(self);
         shown
     }
@@ -392,7 +387,7 @@ impl Drop for Armed {
         // SAFETY: the hook `arm` set on this thread.
         unsafe { UnhookWindowsHookEx(self.hook) };
         // A build that failed before making its container leaves nothing armed for the next window.
-        lock(&PENDING).take();
+        PENDING.relock().take();
     }
 }
 
@@ -421,7 +416,7 @@ unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 /// Subsequent `WM_PAINT` messages on `WRY_WEBVIEW` during window resize then take the
 /// lightweight solid-fill / validate path instead of allocating a full-window 32-bit DIB.
 pub fn page_painted(wc: u64) {
-    for painting in lock(&PAINTINGS).iter_mut() {
+    for painting in PAINTINGS.relock().iter_mut() {
         if painting.wc == wc {
             painting.retired = true;
         }
@@ -433,7 +428,7 @@ pub fn page_painted(wc: u64) {
 /// thread before its first message pump still has the shell on screen.
 fn container_created(container: HWND, parent: HWND) {
     let (wc, mut fields, geometry, palette, sidebar, show, armed) = {
-        let mut pending = lock(&PENDING);
+        let mut pending = PENDING.relock();
         let Some(pending) = pending.as_mut() else {
             return;
         };
@@ -467,7 +462,7 @@ fn container_created(container: HWND, parent: HWND) {
                 previous as usize,
             ))
         };
-        lock(&PAINTINGS).push(Painting {
+        PAINTINGS.relock().push(Painting {
             wc,
             hwnd: container as isize,
             previous,
@@ -518,7 +513,8 @@ unsafe extern "system" fn container_proc(
         // Everything is painted in WM_PAINT, background included, so nothing flashes between erase and paint.
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let paint_plan = lock(&PAINTINGS)
+            let paint_plan = PAINTINGS
+                .relock()
                 .iter()
                 .find(|painting| painting.hwnd == hwnd as isize)
                 .map(|painting| {
@@ -563,7 +559,8 @@ unsafe extern "system" fn container_proc(
                 }
             });
             if matches!(plan, PaintPlan::Active(_)) {
-                let first = lock(&PAINTINGS)
+                let first = PAINTINGS
+                    .relock()
                     .iter_mut()
                     .find(|painting| painting.hwnd == hwnd as isize)
                     .is_some_and(|painting| !std::mem::replace(&mut painting.painted, true));
@@ -577,7 +574,7 @@ unsafe extern "system" fn container_proc(
         }
         WM_NCDESTROY => {
             let previous = {
-                let mut paintings = lock(&PAINTINGS);
+                let mut paintings = PAINTINGS.relock();
                 let prev = paintings
                     .iter()
                     .find(|painting| painting.hwnd == hwnd as isize)
@@ -595,7 +592,8 @@ unsafe extern "system" fn container_proc(
         }
         _ => {
             // Fast path: read only the previous WNDPROC without cloning Geometry on every message.
-            let previous = lock(&PAINTINGS)
+            let previous = PAINTINGS
+                .relock()
                 .iter()
                 .find(|painting| painting.hwnd == hwnd as isize)
                 .map(|painting| painting.previous);
@@ -1003,7 +1001,7 @@ mod tests {
         let g = geometry();
         let palette = Palette::parse(true, false, &g).expect("palette");
         let base_len = {
-            let mut paintings = lock(&PAINTINGS);
+            let mut paintings = PAINTINGS.relock();
             let len = paintings.len();
             paintings.push(Painting {
                 wc: 90_001,
@@ -1029,7 +1027,7 @@ mod tests {
         };
         page_painted(90_001);
         {
-            let mut paintings = lock(&PAINTINGS);
+            let mut paintings = PAINTINGS.relock();
             let p1 = paintings.iter().find(|p| p.wc == 90_001).expect("wc 90001");
             let p2 = paintings.iter().find(|p| p.wc == 90_002).expect("wc 90002");
             assert!(p1.retired);

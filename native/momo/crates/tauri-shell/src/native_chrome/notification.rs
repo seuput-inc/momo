@@ -10,6 +10,7 @@
 //! A notification shown about a tab (`show`'s `tab`) is kept until it is clicked, closed or failed; `closeTab` closes
 //! every one still up about that tab once the person looks at it (was `src/main/tab-attention.ts`).
 
+use crate::relock::Relock;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::notify_spec::ToastSpec;
@@ -28,9 +29,7 @@ use crate::sys_mac::toast as native;
 static BANNERS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 fn banners() -> MutexGuard<'static, Vec<(String, u64)>> {
-    BANNERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    BANNERS.relock()
 }
 
 /// Takes the banners about `tab` out of `held`: they are closed.

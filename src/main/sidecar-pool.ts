@@ -159,25 +159,6 @@ export type DraftCommand = (typeof DRAFT_COMMANDS)[number];
 /** The pool's own `setShown` viewer: the windows (desktop and paired phones' pages) whose full channel the tab has. */
 const POOL_VIEWER = "windows";
 
-/** An extension UI response (`ExtensionUIResponse`) in words, for the logs that keep what was chosen. */
-export function describeAnswer(frame: object): string {
-	if ("cancelled" in frame && frame.cancelled === true) return "dismissed";
-	if ("value" in frame && typeof frame.value === "string") return frame.value;
-	if ("confirmed" in frame && typeof frame.confirmed === "boolean") return frame.confirmed ? "yes" : "no";
-	if ("answers" in frame && Array.isArray(frame.answers))
-		return frame.answers
-			.flatMap((answer: unknown) => {
-				if (!answer || typeof answer !== "object") return [];
-				const picked =
-					"selectedOptions" in answer && Array.isArray(answer.selectedOptions) ? answer.selectedOptions : [];
-				const custom =
-					"customInput" in answer && typeof answer.customInput === "string" ? [answer.customInput] : [];
-				return [...picked.map(String), ...custom];
-			})
-			.join(", ");
-	return "";
-}
-
 /**
  * What a tab did, for observers that are not windows (Web Push, web/web-push-notifier.ts): its turn started
  * or settled (`idle` carries how the last run ended, after the resume rules ran), a blocking ask or approval
@@ -1015,8 +996,11 @@ export class SidecarPool {
 				void this.#handles.get(tab)?.sidecar.sendSideChannel(item.frame as object);
 				return null;
 			case "sideChannelLater": {
-				const handle = this.#handles.get(tab);
-				if (!handle) throw new Error("The answering session is gone.");
+				const handle = item.untracked === true ? this.#live(tab) : this.#handles.get(tab);
+				if (!handle) {
+					if (item.untracked === true) return null;
+					throw new Error("The answering session is gone.");
+				}
 				const frame = item.frame as object;
 				if (handle.hosted && typeof item.actor === "string") hostedAnswerActor.set(frame, item.actor);
 				return handle.sidecar.sendSideChannel(frame) ?? null;
@@ -2092,7 +2076,6 @@ export class SidecarPool {
 			responder: responder ? this.#windowId(responder) : undefined,
 			answerBot: answeringBot.get(frame),
 			submitted,
-			choice: describeAnswer(frame),
 			...(claim === undefined ? {} : { claim }),
 		});
 	}

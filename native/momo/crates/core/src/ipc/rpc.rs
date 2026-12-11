@@ -1,12 +1,12 @@
 //! Direct core IPC handlers for `rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 //! `extension-ui:open`, `extension-ui:state`, and `extension-ui:submit-work-question`
-//! (6 channels, H(c), routed `tauri-shell -> momo-core` over `rpc.ipcPort`).
+//! The pool owns request routing and replay. Main dispatches commands and supplies the live lane for delivery.
 
 use serde_json::Value;
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry};
 
 static PORT: IpcPort = IpcPort::new(
     "rpc_unavailable",
@@ -18,27 +18,82 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(super) fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("command", ctx, args)
+    command(ctx, args, false)
 }
 
 pub(super) fn ipc_command_for_tab(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("commandForTab", ctx, args)
+    command(ctx, args, true)
+}
+
+fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
+    // Only the channel selects the explicit-tab dispatcher, regardless of extra page arguments.
+    let payload = args.into_iter().next().unwrap_or(Value::Null);
+    PORT.ask_value("command", ctx, vec![payload, Value::Bool(for_tab)])
 }
 
 pub(super) fn ipc_extension_ui_respond(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("extensionUiRespond", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        let response = &payload["response"];
+        if response["type"] != "extension_ui_response" {
+            return Err(Fault::new(
+                "invalid_content",
+                "Only an answer to the tab's request can be sent here.",
+            ));
+        }
+        let tab = payload["tabId"].as_str().map(str::to_owned);
+        crate::pool::ipc_answer(None, ctx.caller.window, tab, response.clone(), false).await?;
+        Ok(None)
+    })
 }
 
-pub(super) fn ipc_extension_ui_open(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("extensionUiOpen", ctx, args)
+fn extension_ui(ctx: IpcContext, open_requests: bool) -> Handled {
+    Box::pin(async move {
+        let Some(win) = ctx.caller.window else {
+            return Ok(Some(Value::Array(vec![])));
+        };
+        Ok(Some(
+            crate::pool::ipc_extension_ui(None, win, open_requests).await?,
+        ))
+    })
 }
 
-pub(super) fn ipc_extension_ui_state(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("extensionUiState", ctx, args)
+pub(super) fn ipc_extension_ui_open(ctx: IpcContext, _: Vec<Value>) -> Handled {
+    extension_ui(ctx, true)
+}
+
+pub(super) fn ipc_extension_ui_state(ctx: IpcContext, _: Vec<Value>) -> Handled {
+    extension_ui(ctx, false)
 }
 
 pub(super) fn ipc_work_question_submit(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("workQuestionSubmit", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        let unopened = || Fault::new("port_error", "That work question is not open.");
+        let Some(win) = ctx.caller.window else {
+            return Err(unopened());
+        };
+        let page = ctx
+            .caller
+            .conn_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+            || (win > 0 && ctx.caller.native_window != Some(false));
+        let tab = payload["tabId"].as_str().ok_or_else(unopened)?;
+        if !page
+            || !crate::pool::ipc_answer(
+                None,
+                Some(win),
+                Some(tab.to_owned()),
+                payload["response"].clone(),
+                true,
+            )
+            .await?
+        {
+            return Err(unopened());
+        }
+        Ok(None)
+    })
 }
 
 #[cfg(test)]
@@ -95,6 +150,7 @@ mod tests {
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "command");
         assert_eq!(parsed["data"]["args"]["caller"]["window"], 3);
+        assert_eq!(parsed["data"]["args"]["args"][1], false);
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
@@ -111,7 +167,8 @@ mod tests {
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "commandForTab");
+        assert_eq!(parsed["data"]["method"], "command");
+        assert_eq!(parsed["data"]["args"]["args"][1], true);
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-r");
         apply_answer(
             &port,
@@ -123,39 +180,41 @@ mod tests {
             Some(json!({"id": "2", "type": "response", "success": true}))
         );
 
-        let respond = tokio::spawn(ipc_extension_ui_respond(
+        let invalid = ipc_extension_ui_respond(
             ctx(Some(3), None),
-            vec![json!({"response": {"id": "req-1", "confirmed": true}, "tabId": "tab-9"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "extensionUiRespond");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(respond.await.unwrap().unwrap(), None);
+            vec![json!({"response": {"id": "untracked-ipc-test"}})],
+        );
+        assert_eq!(invalid.await.unwrap_err().code, "invalid_content");
+        let response =
+            json!({"type": "extension_ui_response", "id": "untracked-ipc-test", "confirmed": true});
+        assert_eq!(
+            ipc_extension_ui_respond(ctx(None, None), vec![json!({"response":response})])
+                .await
+                .unwrap(),
+            None
+        );
 
-        let open = tokio::spawn(ipc_extension_ui_open(ctx(Some(3), None), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "extensionUiOpen");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(open.await.unwrap().unwrap(), Some(json!([])));
-
-        let state = tokio::spawn(ipc_extension_ui_state(ctx(Some(3), None), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "extensionUiState");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(state.await.unwrap().unwrap(), Some(json!([])));
-
-        let submit = tokio::spawn(ipc_work_question_submit(
-            ctx(Some(3), None),
-            vec![json!({"response": {"id": "wq-1", "value": "ok"}, "tabId": "tab-9"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "workQuestionSubmit");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(submit.await.unwrap().unwrap(), None);
+        for read in [ipc_extension_ui_open, ipc_extension_ui_state] {
+            assert_eq!(
+                read(ctx(None, None), vec![]).await.unwrap(),
+                Some(json!([]))
+            );
+        }
+        let answer = json!({"response": response, "tabId": "missing-tab"});
+        assert_eq!(
+            ipc_extension_ui_respond(ctx(Some(3), None), vec![answer.clone()])
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            ipc_work_question_submit(ctx(Some(3), None), vec![answer])
+                .await
+                .unwrap_err()
+                .message,
+            "That work question is not open."
+        );
+        assert!(frames.try_recv().is_err());
 
         PORT.replace(None);
     }
