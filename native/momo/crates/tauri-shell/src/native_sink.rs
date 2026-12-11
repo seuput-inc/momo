@@ -654,9 +654,9 @@ thread_local! {
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[
-        ("wc.navigate", crate::preview::routing::navigate),
-        ("wc.windowOpen", crate::preview::routing::window_open),
-        ("wc.login", crate::preview::routing::login),
+        ("wc.navigate", crate::preview::tabs::navigate),
+        ("wc.windowOpen", crate::preview::tabs::window_open),
+        ("wc.login", crate::preview::tabs::login),
         ("window.notice", native_window_notice),
         ("tray.update", native_tray_update),
     ],
@@ -669,8 +669,11 @@ const ROUTES: Routes = Routes {
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
         ("wc.cdp.message", crate::preview::routing::cdp_message),
-        ("wc.event", crate::preview::routing::page_event),
-        ("session.download", crate::preview::routing::download),
+        ("wc.event", crate::preview::tabs::page_event),
+        ("wc.state", crate::preview::tabs::page_state),
+        ("win.state", crate::preview::tabs::window_state),
+        ("win.event", crate::preview::tabs::window_event),
+        ("session.download", crate::preview::tabs::download),
         ("window.log", native_window_log),
     ],
 };
@@ -2175,19 +2178,43 @@ mod node_owned {
             "wc.login",
             Request,
             Partial,
-            "host.ts: web pages publish a numbered credentials prompt, supersede the previous callback and wait for the person's answer or timeout.",
+            "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents' login listeners stay main's.",
         ),
         (
             "wc.navigate",
             Request,
             Partial,
-            "host.ts: a web loopback reads the active tab's device and live stand-in ports; a visual reads the shown visual ID and the last trusted input for a link offer. Other WebContents keep their listeners.",
+            "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents keep their listeners.",
         ),
         (
             "wc.windowOpen",
             Request,
             Partial,
-            "host.ts: eligible URLs use the opener's profile, current tabs, popup timestamps, agent ownership or a visual's trusted input before creating a tab or link offer.",
+            "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents keep their window-open handlers.",
+        ),
+        (
+            "previewAgent.start",
+            Request,
+            All,
+            "preview/agent-host.ts: stock's relay extension over the page's debugger and the relay socket (B3-50 phase 2).",
+        ),
+        (
+            "previewTabs.tunnelled",
+            Request,
+            All,
+            "remote/port-tunnels.ts: this computer's live stand-ins for a paired tab's ports.",
+        ),
+        (
+            "previewAgent.stop",
+            Event,
+            All,
+            "preview/agent-host.ts: ends the agent's relay and lets go of the page.",
+        ),
+        (
+            "previewTabs.viewerState",
+            Event,
+            All,
+            "preview/tabs.ts: without a core (the stream e2e fixture) main sends a paired viewer's Preview state to its window.",
         ),
         (
             "ipc.send",
@@ -2199,7 +2226,7 @@ mod node_owned {
             "session.download",
             Event,
             Partial,
-            "host.ts: an eligible web download publishes a notice on the initiating tab (or the active tab), subject to that owner's live loopback policy.",
+            "Preview pages' downloads are the shell's tab table's (preview/tabs, B3-50); other sessions' will-download listeners stay main's.",
         ),
         (
             "wc.cdp.detached",
@@ -2217,7 +2244,7 @@ mod node_owned {
             "wc.event",
             Event,
             Partial,
-            "web-contents.ts settles load promises and destroys page mirrors; host.ts updates tabs, history, input timestamps, retries, stream frames and DevTools from page events.",
+            "web-contents.ts settles load promises and destroys page mirrors; a Preview page's events are the shell's tab table's (preview/tabs, B3-50) unless main's agent relay holds it.",
         ),
         (
             "wc.paint",
@@ -2228,20 +2255,20 @@ mod node_owned {
         (
             "wc.state",
             Event,
-            All,
-            "web-contents.ts: the WebContents mirror",
+            Partial,
+            "web-contents.ts: the WebContents mirror; a Preview page's state is the shell's tab table's unless main's agent relay holds it.",
         ),
         (
             "win.event",
             Event,
-            All,
-            "browser-window.ts: the BrowserWindow mirror and its listeners",
+            Partial,
+            "browser-window.ts: the BrowserWindow mirror and its listeners (the shell's Preview tab table also hears its owners' resize and close).",
         ),
         (
             "win.state",
             Event,
-            All,
-            "browser-window.ts: the BrowserWindow mirror",
+            Partial,
+            "browser-window.ts: the BrowserWindow mirror (the shell's Preview tab table also reads its owners' content size).",
         ),
     ];
 
@@ -2364,9 +2391,9 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 7);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
-        assert_eq!(partial, 6);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
+        assert_eq!(partial, 9);
         for (name, kind) in NATIVE {
             let routed = match kind {
                 Request => ROUTES.request(name).is_some(),

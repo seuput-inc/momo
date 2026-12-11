@@ -1,20 +1,7 @@
-/**
- * C137–C139/C143: the element picker, region select, comment pins, CSS
- * variable tweaks and the `data-choice` wait on a preview page; find in page and
- * the link under the pointer (Orca's `find/BrowserFind.tsx` and
- * `feedback/browser-link-status-bubble.tsx`). They run in an isolated world
- * (`PAGE_WORLD`), so the page's own scripts can neither read nor call them, and
- * they act only on trusted (real) input events; main adds the gesture and agent
- * checks on top (host.ts). Find and the link watch keep no state in the page:
- * main says which match to show and which link it last saw. Memory Saver's read
- * (`memoryFacts`: a real edit or a changed field, child frames, picture-in-picture,
- * a PDF, sound playing) is what its protections need of the page (memory-saver.ts).
- */
-
-/** Isolated world id for Momo's page tools (any id other than 0, the page's own world). */
-export const PAGE_WORLD = 1077;
-
-const PRELUDE = String.raw`
+// The Preview's page tools (C137–C139/C143; moved from main's page-scripts.ts with the tab table, B3-50): the element
+// picker, region select, comment pins, CSS variable tweaks, the `data-choice` wait, find in page, the link under the
+// pointer, the agent's pointer and Memory Saver's read. They run in an isolated world, so the page's own scripts can
+// neither read nor call them, and they act only on trusted (real) input events. `tools.rs` appends one call.
 if (!globalThis.__momo) {
 	const escape = value => CSS.escape(value);
 	const uniqueId = node => node.id && document.querySelectorAll("#" + escape(node.id)).length === 1;
@@ -339,7 +326,7 @@ if (!globalThis.__momo) {
 			return null;
 		},
 		hoverLink(last) {
-			// Answers once the link under the pointer (or keyboard focus) is another than \`last\`: its address, "" for none.
+			// Answers once the link under the pointer (or keyboard focus) is another than `last`: its address, "" for none.
 			return new Promise(resolve => {
 				const done = href => {
 					removeEventListener("mouseover", seen, true);
@@ -383,10 +370,4 @@ if (!globalThis.__momo) {
 			});
 		},
 	};
-}
-`;
-
-/** One call into the page tools; `args` are JSON-encoded, never spliced as code. */
-export function pageCall(method: string, ...args: unknown[]): string {
-	return `${PRELUDE}\nglobalThis.__momo[${JSON.stringify(method)}](...${JSON.stringify(args)})`;
 }

@@ -262,3 +262,21 @@ export const {
 } = electron;
 
 export default electron;
+
+/** The shell's Preview tab table (`previewTabs.*`) and what it asks main back (`shell-calls.ts` `PreviewTabsHost`). */
+export const previewTabsHost: import("../shell-calls").PreviewTabsHost = {
+	call: (method, params) => client.call(`previewTabs.${method}`, params),
+	adopt: (wc, partition) => electron.previewPages.adopt(wc, partition) as unknown as Electron.WebContents,
+	release: page =>
+		electron.previewPages.release(page as unknown as Parameters<typeof electron.previewPages.release>[0]),
+	serve(handlers) {
+		client.handle("previewAgent.start", request => handlers.agentStart(request));
+		client.on("previewAgent.stop", ({ link }: { link: number }) => handlers.agentStop(link));
+		client.handle("previewTabs.tunnelled", ({ url }: { url: string }) => handlers.tunnelled(url));
+		const viewerState = handlers.viewerState;
+		if (viewerState)
+			client.on("previewTabs.viewerState", ({ win, state }: { win: number; state: unknown }) =>
+				viewerState(win, state),
+			);
+	},
+};

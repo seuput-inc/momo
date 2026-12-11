@@ -18,6 +18,7 @@ pub(crate) mod profiles;
 pub(crate) mod routing;
 pub(crate) mod stream;
 mod surface;
+pub(crate) mod tabs;
 mod target;
 mod text_queries;
 mod view;
@@ -399,7 +400,7 @@ impl Service {
             joined: Mutex::new(Some(joined)),
         }
     }
-    pub fn submit(&self, call: node_host::Call) {
+    pub fn submit(&self, mut call: node_host::Call) {
         let id = call.id();
         if call.method == "wc.op"
             && let (Some(wc), Some(op @ ("loadURL" | "stop"))) =
@@ -408,9 +409,14 @@ impl Service {
             log_navigation("preview.navigation.queued", wc, op, None);
         }
         let (cancel, cancelled) = oneshot::channel();
-        node_host::on_cancel(id, move || {
-            let _ = cancel.send(());
-        });
+        if call.is_local() {
+            // No Node cancel reaches the shell's own call: its sender lives as long as the call is unanswered.
+            call.keep(cancel);
+        } else {
+            node_host::on_cancel(id, move || {
+                let _ = cancel.send(());
+            });
+        }
         let identity = request_identity(&call);
         let script = ScriptDocument::capture(&self.pages, &call);
         if let Err(error) = self.send.send(Message::Node(Queued {
@@ -1971,6 +1977,11 @@ fn layout_metrics(viewport: Viewport, zoom: f64) -> Result<Viewport, WireError> 
         device_scale_factor: scale,
     })
 }
+/// The primary screen's device pixels per DIP (main's `screen.getPrimaryDisplay().scaleFactor`).
+pub(crate) async fn primary_scale() -> Result<f64, WireError> {
+    native_scale(None).await
+}
+
 async fn native_scale(win: Option<u64>) -> Result<f64, WireError> {
     let (send, receive) = oneshot::channel();
     runtime()
@@ -3026,6 +3037,10 @@ fn request_identity(call: &node_host::Call) -> Option<Identity> {
 pub fn dispatch(call: node_host::Call) -> Option<node_host::Call> {
     if stream::core_asks(&call.method) {
         stream::from_main(call);
+        return None;
+    }
+    if tabs::main_asks(&call.method) {
+        tabs::from_main(call);
         return None;
     }
     if call.method.starts_with("previewProfile.") {
