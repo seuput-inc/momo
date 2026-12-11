@@ -179,7 +179,6 @@ struct Runtime {
     notify_triage: Mutex<notify_triage::NotifyTriage>,
     preload: String,
     user_data: PathBuf,
-    #[cfg(target_os = "macos")]
     downloads: PathBuf,
     packaged: bool,
     feedback_profile: PathBuf,
@@ -2113,7 +2112,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let mut facts = facts::collect(&launch, &mut log::log);
     last_close::set_icon(facts["appIcon"]["path"].as_str());
     notification_popup::window::set_app_icon(&facts["appIcon"]);
-    #[cfg(target_os = "macos")]
     let downloads = PathBuf::from(
         facts["paths"]["downloads"]
             .as_str()
@@ -2207,7 +2205,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     notify_triage: Mutex::default(),
                     preload,
                     user_data,
-                    #[cfg(target_os = "macos")]
                     downloads,
                     packaged,
                     feedback_profile,

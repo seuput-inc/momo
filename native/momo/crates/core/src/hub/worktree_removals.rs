@@ -232,7 +232,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("momo-removals-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("gui-a").join("src")).unwrap();
-        std::fs::canonicalize(dir).unwrap()
+        // The form the claims record: real, and on Windows without canonicalize's `\\?\` prefix.
+        PathBuf::from(real_folder(&dir.to_string_lossy()))
     }
 
     fn step(state: &mut State, value: Value) -> Value {

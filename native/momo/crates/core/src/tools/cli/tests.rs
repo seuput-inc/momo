@@ -1110,6 +1110,7 @@ fn deps(path_env: &Path, tools_dir: &Path, platform: &str, bundle: Option<&Path>
     }
 }
 
+#[cfg(unix)]
 fn answers(
     output: &'static str,
 ) -> impl Fn(&str, &[String]) -> LocalFuture<Result<String, String>> {

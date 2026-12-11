@@ -159,6 +159,7 @@ fn place(name: &str, tmp: &Path) -> io::Result<Place> {
         });
     }
     let folder = tmp.join(format!("momo-{name}-{}", random_hex(6)?));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
