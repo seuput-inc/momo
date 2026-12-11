@@ -1347,6 +1347,7 @@ dependencies = [
  "momo-autopilot",
  "momo-base",
  "momo-checks",
+ "momo-remote",
  "momo-services",
  "momo-sysproxy",
  "rusqlite",

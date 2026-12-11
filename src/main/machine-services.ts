@@ -142,7 +142,7 @@ export interface StatsUnavailable {
 	stopped: boolean;
 }
 
-function statsUnavailable(stopped: boolean, text: StatsText): StatsUnavailable {
+export function statsUnavailable(stopped: boolean, text: StatsText): StatsUnavailable {
 	return {
 		error: text(stopped ? "stats.notRunning" : "stats.notReady"),
 		unavailable: !stopped,

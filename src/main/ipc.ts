@@ -25,7 +25,7 @@ import {
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
-import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
+import { ACCOUNT_ROTATION_PREF, type AccountRotationMode, isAccountRotationMode } from "../shared/account-rotation";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
 	AGENT_CONTROL_PREF,
@@ -40,7 +40,6 @@ import {
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
-import { CLI_TOOL_ACTIONS, type CliToolAction, isCliToolKind } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -75,7 +74,6 @@ import type {
 	IpcFsStatResult,
 	IpcFsUploadToHostPayload,
 	IpcFsUploadToHostResult,
-	IpcGetLaunchProfilePayload,
 	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
@@ -115,7 +113,6 @@ import type {
 	SpaceState,
 } from "../shared/ipc-types";
 import {
-	HOST_UPDATE_ACTIONS,
 	type HostUpdateAction,
 	IPC_COMMANDS,
 	IPC_EVENTS,
@@ -135,7 +132,7 @@ import {
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { MailAccountDraft } from "../shared/mail-accounts";
-import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
+import type { ModelSetupRequest } from "../shared/model-setup";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
@@ -202,7 +199,12 @@ import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
-import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
+import {
+	type LocalMachine,
+	type MachineServices,
+	machineFor as pickMachine,
+	statsUnavailable,
+} from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
 import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
@@ -210,9 +212,10 @@ import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-sess
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
-import { spawnEnvOver, systemOmp } from "./omp-runtime";
+import { ompAvailability, refuseWithoutOmp } from "./omp-availability";
+import { systemOmp } from "./omp-runtime";
 import { existingLocalPath, openLocalPath } from "./open-path";
-import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
+import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
@@ -221,7 +224,6 @@ import {
 	HOST_FS_READ_BINARY_TIMEOUT_MS,
 	HOST_RESOURCES_TIMEOUT_MS,
 	MachineResourcesSchema,
-	ModelOverrideInputSchema,
 	ProjectsCommandParams,
 } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
@@ -262,7 +264,7 @@ import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
-import { stockHelperRequest } from "./stock-helper";
+import { stockHelperHost, stockHelperRequest } from "./stock-helper";
 import {
 	applyTabAccountSelection,
 	applyTabBackend,
@@ -540,8 +542,6 @@ interface PrefsSchema {
 	[key: string]: unknown;
 }
 
-/** The first-run credential check is only worth it while it beats omp's boot; past this it says "cannot tell". */
-const SIGNED_IN_TIMEOUT_MS = 10_000;
 /**
  * Longest a command waits for its tab's omp to finish starting before it is answered `sidecar_not_ready`. The omp is
  * not stopped then: a slow one keeps starting (sidecar.ts `START_SLOW_MS`) and the command can be sent again.
@@ -3325,8 +3325,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	bindCorePort("stats.ipcPort", {
 		fetchStats: (call: CoreIpcPortCall) => {
 			const payload = call.args?.[0] as IpcStatsFetchPayload;
-			return machineFor(callerFromPort(call), payload?.device).fetchStats(payload.path, payload.params);
+			return deps.machine.fetchStats(payload.path, payload.params);
 		},
+		statsDown: (call: CoreIpcPortCall) => statsUnavailable(call.args?.[0] === true, mainT),
 		runBenchmark: async (call: CoreIpcPortCall): Promise<IpcBenchmarkRunResult> => {
 			const caller = callerFromPort(call);
 			const [options, device] = (call.args ?? []) as [IpcBenchmarkRunOptions, unknown];
@@ -3339,7 +3340,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		abortBenchmark: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			return machineFor(caller, call.args?.[0]).abortBenchmark(benchCaller(caller.sender.id));
+			return deps.machine.abortBenchmark(benchCaller(caller.sender.id));
 		},
 		runModelSetup: async (call: CoreIpcPortCall): Promise<IpcModelSetupRunResult> => {
 			const caller = callerFromPort(call);
@@ -3353,21 +3354,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		getModelSetupStatus: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			return machineFor(caller, call.args?.[0]).modelSetupStatus(benchCaller(caller.sender.id));
+			return deps.machine.modelSetupStatus(benchCaller(caller.sender.id));
 		},
 		abortModelSetup: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			return machineFor(caller, call.args?.[0]).abortModelSetup(benchCaller(caller.sender.id));
-		},
-		// The research pick lives on the machine the research runs on, so every view of that machine reads the one value.
-		getModelSetupPick: (call: CoreIpcPortCall) =>
-			machineFor(callerFromPort(call), call.args?.[0]).modelSetupResearchPick(),
-		setModelSetupPick: (call: CoreIpcPortCall) => {
-			const [pick, device] = call.args ?? [];
-			if (pick !== null && parseResearchPick(pick) === null) {
-				throw codedError("invalid_preference_key", "Invalid research model");
-			}
-			return machineFor(callerFromPort(call), device).setModelSetupResearchPick(pick as string | null);
+			return deps.machine.abortModelSetup(benchCaller(caller.sender.id));
 		},
 	});
 
@@ -3625,10 +3616,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				setPreference(caller, args[0] as IpcPrefsSetPayload),
 			);
 		},
-		updateSidebar: (call: CoreIpcPortCall) => {
+		prefsFile: () => prefsStore.path,
+		sidebarChanged: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const from = caller.win && isWebWindow(caller.win.webContents.id) ? "web" : "window";
-			const { change, log } = prefsStore.updateSidebar(call.args?.[0], from);
+			const applied = call.args?.[0] as SidebarApplied | undefined;
+			if (!applied) throw new Error("Missing applied sidebar change");
+			const { change, log } = applied;
 			if (log) writeRuntimeLog(log);
 			if (
 				change &&
@@ -3638,14 +3631,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			)
 				deps.sidebarProjects?.layoutChanged();
 			prefChanged(caller.win, SIDEBAR_PREFS_KEY);
-		},
-		// Launch profiles live with the machine that spawns omp: a tab's paired host keeps its own.
-		getLaunchProfile: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcGetLaunchProfilePayload | undefined;
-			const device = deviceOf(payload?.device);
-			return device
-				? remoteDevices.request(device, "launchProfile.get", { cwd: payload?.cwd })
-				: prefsStore.launchProfile(payload?.cwd);
 		},
 		updateLaunchProfile: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -3678,18 +3663,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			await openExtensionsPage(browser);
 			return { dir };
 		},
-		macPermissionsStatus: (call: CoreIpcPortCall) => {
-			const device = deviceOf((call.args?.[0] as { device?: string } | undefined)?.device);
-			return device ? remoteDevices.request(device, "macPermissions.status", {}) : deps.macPermissions.status();
-		},
+		macPermissionsStatus: () => deps.macPermissions.status(),
 		requestMacPermission: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as { permission?: unknown; paneOnly?: boolean; device?: string } | undefined;
+			const payload = call.args?.[0] as { permission?: unknown; paneOnly?: boolean } | undefined;
 			if (!isMacPermission(payload?.permission)) throw new Error("Unknown macOS permission");
-			const device = deviceOf(payload.device);
-			const paneOnly = payload.paneOnly === true;
-			return device
-				? remoteDevices.request(device, "macPermissions.request", { permission: payload.permission, paneOnly })
-				: deps.macPermissions.request(payload.permission, paneOnly);
+			return deps.macPermissions.request(payload.permission, payload.paneOnly === true);
 		},
 	});
 
@@ -3795,97 +3773,26 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// models.yml custom providers, account rotation, local engines, and credit spend route directly from
 	// tauri-shell to momo-core (`crates/core/src/models/ipc.rs`).
 	bindCorePort("models.ipcPort", {
-		listProviders: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).listProviders(),
-		// A true first run, known before omp boots (the first-run provider step opens at once): stock's own
-		// credential store and env-key map in the stock helper, under the environment omp itself gets. Anything
-		// that cannot answer (no omp yet, an old omp, a broker that is down) is "cannot tell".
-		signedIn: async () => {
-			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return false;
-			try {
-				// The core's whole spawn environment (`tools.spawnEnvOver`); the worker takes only what it lacks.
-				const env = await spawnEnvOver();
-				const result = await stockHelperRequest<{ signedIn: boolean }>(
-					"accounts.signedIn",
-					{ env },
-					{ timeoutMs: SIGNED_IN_TIMEOUT_MS },
-				);
-				return result.signedIn;
-			} catch {
-				return null;
-			}
+		stockHost: () => stockHelperHost(),
+		signInProbe: () => {
+			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return null;
+			if (ompAvailability() === "missing") throw refuseWithoutOmp("omp is not installed yet");
+			return { host: stockHelperHost(), env: core().envSinceStart() };
 		},
-		upsertProvider: (call: CoreIpcPortCall) =>
-			machineFor(callerFromPort(call), call.args?.[1]).upsertProvider(call.args?.[0] as CustomProviderInput),
-		deleteProvider: (call: CoreIpcPortCall) =>
-			machineFor(callerFromPort(call), call.args?.[1]).deleteProvider(call.args?.[0] as string),
-		setModelOverride: (call: CoreIpcPortCall) => {
-			const [provider, modelId, override, device] = call.args ?? [];
-			if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) {
-				throw codedError("invalid_preference_key", "Invalid model override target");
-			}
-			return machineFor(callerFromPort(call), device).setModelOverride(
-				provider,
-				modelId,
-				ModelOverrideInputSchema.nullable().parse(override),
-			);
-		},
-		// Account rotation is per machine: a paired host's tabs follow the host's own pref.
-		getAccountRotation: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).accountRotation(),
-		setAccountRotation: (call: CoreIpcPortCall) => {
-			const [mode, device] = call.args ?? [];
-			if (!isAccountRotationMode(mode)) throw codedError("invalid_preference_key", "Invalid account rotation");
-			return machineFor(callerFromPort(call), device).setAccountRotation(mode);
-		},
-		getLocalEngines: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).localEngineDetect(),
-		setLocalEngines: (call: CoreIpcPortCall) => {
-			const [enabled, device] = call.args ?? [];
-			if (typeof enabled !== "boolean") {
-				throw codedError("invalid_preference_key", "Invalid local engine detection preference");
-			}
-			return machineFor(callerFromPort(call), device).setLocalEngineDetect(enabled);
-		},
-		getCreditSpend: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).creditSpend(),
-		setCreditSpend: (call: CoreIpcPortCall) => {
-			const [enabled, device] = call.args ?? [];
-			if (typeof enabled !== "boolean") throw codedError("invalid_preference_key", "Invalid credit use preference");
-			return machineFor(callerFromPort(call), device).setCreditSpend(enabled);
-		},
+		// Claude key edits share the receipt and intent queue with account registration in main.
+		upsertProvider: (call: CoreIpcPortCall) => deps.machine.upsertProvider(call.args?.[0] as CustomProviderInput),
+		deleteProvider: (call: CoreIpcPortCall) => deps.machine.deleteProvider(call.args?.[0] as string),
+		getAccountRotation: () => deps.machine.accountRotation(),
+		setAccountRotation: (call: CoreIpcPortCall) =>
+			deps.machine.setAccountRotation(call.args?.[0] as AccountRotationMode),
+		setCreditSpend: (call: CoreIpcPortCall) => deps.machine.setCreditSpend(call.args?.[0] as boolean),
 	});
 	// Paired-host desktop/omp updates and bridge-health read route directly from tauri-shell to momo-core
 	// (`crates/core/src/omp/ipc.rs`).
 	bindCorePort("omp.hostIpcPort", {
-		getHostDesktop: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).desktop(),
-		updateHostDesktop: (call: CoreIpcPortCall) => {
-			const [action, device] = call.args ?? [];
-			if (!HOST_UPDATE_ACTIONS.includes(action as HostUpdateAction)) {
-				throw codedError("invalid_preference_key", "Invalid update action");
-			}
-			return machineFor(callerFromPort(call), device).desktopUpdate(action as HostUpdateAction);
-		},
-		// omp's own update on a paired host: that host's OmpUpdater runs it; its state changes come back as pushed events.
-		getHostOmpUpdate: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).ompUpdate(),
-		startHostOmpUpdate: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).startOmpUpdate(),
-		// The bridge self-check's latest result per omp version: this computer's, or the paired host's own (omp.bridge_health).
-		getBridgeHealth: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).bridgeHealth(),
-	});
-	// A paired computer's provider CLIs (`cli-tools:*` with a device id last, `agent/cli_manager/ipc.rs`): that computer
-	// answers from its own manager (`host.cliTools.*`); this computer's own CLIs never come through here.
-	bindCorePort("cliTools.hostIpcPort", {
-		getHostCliTools: (call: CoreIpcPortCall) => machineFor(callerFromPort(call), call.args?.[0]).cliTools(),
-		runHostCliTools: (call: CoreIpcPortCall) => {
-			const [action, cli, device] = call.args ?? [];
-			if (!CLI_TOOL_ACTIONS.includes(action as CliToolAction)) {
-				throw codedError("invalid_preference_key", "Invalid CLI tools action");
-			}
-			if (cli !== null && cli !== undefined && !isCliToolKind(cli)) {
-				throw codedError("invalid_preference_key", "Unknown CLI");
-			}
-			if (!deviceOf(device)) throw codedError("invalid_preference_key", "No paired computer named");
-			return machineFor(callerFromPort(call), device).runCliTools(
-				action as CliToolAction,
-				isCliToolKind(cli) ? cli : undefined,
-			);
-		},
+		getHostDesktop: () => deps.machine.desktop(),
+		updateHostDesktop: (call: CoreIpcPortCall) => deps.machine.desktopUpdate(call.args?.[0] as HostUpdateAction),
+		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
 	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
 	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`).

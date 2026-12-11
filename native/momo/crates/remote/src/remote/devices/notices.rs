@@ -185,7 +185,7 @@ fn room_post(data: &Value) -> Option<Value> {
 }
 
 /// `OmpUpdateState` (`OmpUpdateStateSchema`), only those fields.
-fn omp_update(data: &Value) -> Option<Value> {
+pub(super) fn omp_update(data: &Value) -> Option<Value> {
     let obj = data.as_object()?;
     let nullable_str = |key: &str| {
         obj.get(key)
