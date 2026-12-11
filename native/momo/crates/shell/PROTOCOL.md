@@ -14,12 +14,11 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
 - one JSON object per line, UTF-8, `\n` (a trailing `\r` is tolerated on read);
 - request `{"id": n, "method": "...", "params": {...}}`, answer `{"id": n, "ok": true, "result": ...}` or
   `{"id": n, "ok": false, "error": {"code": "...", "message": "..."}}`, event `{"event": "...", "data": {...}}`;
-- `"bin": n` on a request either way (Node's `app.setDockIcon`/`updateAuth.save`, the shell's `protocol.request`
-  body), on the shell's answer (`wc.frame`, `updateAuth.read`) or on an event Node sends (`protocol.chunk`): exactly
-  `n` raw bytes follow the newline and belong to that frame. The shell's events and Node's answers are JSON only
+- `"bin": n` on a request Node sends (`app.setDockIcon`/`updateAuth.save`) or on the shell's answer (`wc.frame`,
+  `updateAuth.read`): exactly `n` raw bytes follow the newline and belong to that frame. The shell's events and Node's answers are JSON only
   (`wire::event`; `host::request`'s callback takes no tail, and a tail Node would send is read and dropped);
-- `{"cancel": id}`: the sender no longer waits for request `id` (a `protocol.request` the page
-  dropped); the other side may stop work and need not answer;
+- `{"cancel": id}`: the sender no longer waits for request `id` (an `ipc.sendSync` dialog that timed
+  out); the other side may stop work and need not answer;
 - **both sides send requests**; ids are per direction (the shell's ids and Node's ids are independent counters). One
   writer per side, so frames never interleave. A malformed line is logged and skipped.
 - Error `code`s: `unsupported`, `invalid`, `gone` (window/page/view destroyed), `denied`, `failed` (message says why),
@@ -275,14 +274,11 @@ with it.
 partition before page scripts (`Page.addScriptToEvaluateOnNewDocument`, `sessions/preview.rs`); main registers none
 today. A Preview page's alert/confirm/prompt are answered over CDP, not by a script (§14, `ipc.sendSync`).
 
-| Method | Asks | Params | Result |
-|---|---|---|---|
-| `protocol.request` | shell→Node | `{scheme, partition, url, method, headers: [[k, v]], hasBody}` + `bin` = the request body when `hasBody` | `{status, statusText, headers: [[k, v]], streamId}` — the answer is the head; the body follows as events `protocol.chunk {streamId}` (`bin`) and a final `protocol.end {streamId, error?}`, Node → shell. A `{cancel: id}` frame or `protocol.cancel {streamId}` (shell→Node event) means the page dropped the request. Range semantics are Node's (`momo-media://` answers 206 itself). A scheme registered with `stream` is read incrementally. |
-| `protocol.chunk` / `protocol.end` (events) | Node | as above | |
-| `protocol.cancel` (event) | shell→Node | `{streamId}` | |
-
-A scheme is served by Node only on partitions that called `handleScheme` for it (`momo-media` on the app session,
-`omp-visual` on a window's visual partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
+The shell answers both custom schemes itself, from the core, and asks Node nothing (`sessions/protocol.rs`):
+`momo-media` from `fs.media.open` (`protocol_media.rs`, the core's Range semantics, read in bounded chunks) and
+`omp-visual` from `visual.file` (`protocol_visual.rs`). Main only opts partitions in: a scheme is served only on
+partitions that called `handleScheme` for it (`momo-media` on the app session, `omp-visual` on a window's visual
+partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
 
 ### 6a. `previewProfile.*`: opt-in persistent Preview profiles (Tauri)
 
@@ -586,9 +582,9 @@ What the Rust shell does differently from this table or from Electron. `../tauri
   spellchecker API). `clearCache`/`clearStorageData` on `app` or `persist:` clear the WebView store's HTTP cache (and its
   cookies for `clearStorageData`), on a Preview partition `Network.clearBrowserCache` per context; a
   `preview-profile-` partition refuses them (§6a).
-- **`protocol.request`**: one streamed relay (`sessions/protocol.rs`) that waits up to 30 s for Node's head; an app page
-  reaches it through the WebView's scheme handler, a Preview page through the private HTTP gateway (`preview_protocol/`).
-  Request headers are one `[name, value]` pair per value; a failed head fails the request with `ERR_FAILED`.
+- **Custom schemes** (`sessions/protocol.rs`) wait up to 30 s for the core's answer; an app page reaches them through
+  the WebView's scheme handler, a Preview page through the private HTTP gateway (`preview_protocol/`). Request headers
+  are one `[name, value]` pair per value; a failed answer fails the request with `ERR_FAILED`.
 - **`enableLargerThanScreen`** (window option) is ignored, as the app window's other geometry options are (§3).
 - **`ipc.sendSync`** carries a Preview page's own `alert`/`confirm`/`prompt`/`beforeunload` (`preview/dialogs.rs`):
   `Page.javascriptDialogOpening` on the session that owns the dialog sends it (channel `preview-web:dialog`) and Node's
