@@ -882,8 +882,8 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
             Some((
                 "sidecar.launched",
                 json!({ "tab": tab, "ask": ask, "hostTools": [{ "name": "terminal_read" }], "start": {
-                    "bin": exe.to_string_lossy(), "args": args, "env": env,
-                    "cwd": behaviour.dir.to_string_lossy(), "shell": false,
+                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "env": env,
+                    "cwd": behaviour.dir.to_string_lossy(),
                 } }),
             ))
         }

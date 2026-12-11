@@ -64,7 +64,19 @@ fn new_token() -> Result<String, String> {
 fn node_facts(mut facts: Value, core_owner: String) -> Value {
     facts["coreOwner"] = Value::String(core_owner);
     facts["ompAgentDir"] = serde_json::json!(crate::node_path::omp_agent_dir().to_string_lossy());
+    facts["momoPaths"] = momo_paths(&crate::momo_paths::momo_home());
     facts
+}
+
+/// Momo's own roots under `home` (the core's `paths.rs`), as main's `momoPaths` fact.
+fn momo_paths(home: &Path) -> Value {
+    let roots = crate::momo_paths::momo_roots(home);
+    serde_json::json!({
+        "home": roots.home.to_string_lossy(),
+        "botsRoot": roots.bots.to_string_lossy(),
+        "workspacesRoot": roots.workspaces.to_string_lossy(),
+        "legacyWorktreesRoot": roots.legacy_worktrees.to_string_lossy(),
+    })
 }
 
 impl Launch {
@@ -213,6 +225,38 @@ mod tests {
         assert_eq!(failure_code(Some(3)), 3);
         assert_eq!(failure_code(Some(0)), 1);
         assert_eq!(failure_code(None), 1);
+    }
+
+    #[test]
+    fn node_receives_momos_roots_from_the_cores_paths() {
+        let facts = node_facts(serde_json::json!({}), "test-owner".into());
+        let home = crate::momo_paths::momo_home();
+        assert_eq!(facts["momoPaths"]["home"], home.to_string_lossy().as_ref());
+        let roots = momo_paths(Path::new("test-home"));
+        assert_eq!(
+            roots["botsRoot"],
+            Path::new("test-home")
+                .join(".momo")
+                .join("bots")
+                .to_string_lossy()
+                .as_ref()
+        );
+        assert_eq!(
+            roots["workspacesRoot"],
+            Path::new("test-home")
+                .join("momo")
+                .join("workspaces")
+                .to_string_lossy()
+                .as_ref()
+        );
+        assert_eq!(
+            roots["legacyWorktreesRoot"],
+            Path::new("test-home")
+                .join(".omp")
+                .join("wt")
+                .to_string_lossy()
+                .as_ref()
+        );
     }
 
     #[test]

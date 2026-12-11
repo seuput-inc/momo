@@ -1316,13 +1316,18 @@ describe("SidecarPool tabs", () => {
 				.result;
 
 		try {
+			sidecars[0]?.emitStatus("ready");
+			const turn = pool.tabsForWindow(win)[0]?.closeTurn;
+			if (!turn) throw new Error("missing close turn");
 			await report("t1");
+			expect(pool.canReleaseTab("t1", turn, guard)).toBe(false);
 			expect(pool.fileEdits(guard, "t1")).toBe("dirty");
 			expect(await agentClose()).toBe(false);
 			expect(pool.size).toBe(1);
 			expect(sidecars[0]?.disposed).toBe(false);
 
 			await report(null);
+			expect(pool.canReleaseTab("t1", turn, guard)).toBe(true);
 			expect(await agentClose()).toBe(true);
 			expect(sidecars[0]?.disposed).toBe(true);
 		} finally {

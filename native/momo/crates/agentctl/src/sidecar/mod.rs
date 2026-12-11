@@ -64,8 +64,8 @@ pub use auto_title::{catalog_prompt_title, stamp_typed_title};
 pub use frames::strip_vt_control_characters;
 pub use lane::stock_session_tail;
 use lane::{Command, Msg, OpenParams, Plan, StockReply};
+use launch::LaunchInputs;
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
-use process::Start;
 pub use process::omp_command;
 
 /// How long a request about a tab whose `sidecar.open` has not come waits for it.
@@ -1040,7 +1040,7 @@ fn resolved(call: Call) -> Answer {
 struct LaunchedParams {
     tab: String,
     ask: u64,
-    start: Option<Start>,
+    start: Option<LaunchInputs>,
     #[serde(rename = "hostTools")]
     host_tools: Option<serde_json::Value>,
     error: Option<String>,
