@@ -81,6 +81,12 @@ impl Hub {
         *self.sink.relock() = Some((user_data.to_owned(), events.clone()));
     }
 
+    fn settings_changed(&self) {
+        if let Some((user_data, _)) = &*self.sink.relock() {
+            super::settings::store_changed(Path::new(user_data));
+        }
+    }
+
     /// Sends `data` with `userData` added; nothing while main has not opened these stores.
     fn tell(&self, event: &str, mut data: Value) {
         if let Some((user_data, events)) = &*self.sink.relock() {
@@ -253,7 +259,11 @@ impl FileDevices {
     /// One change: `op` under the lock, then what it left to do (queue the file, tell main), in that order, so that
     /// every observer sees the changes in the order they were made. A push of main (`seq`) is always answered with
     /// the list, even when it changed nothing, because the answer carries the `ack` main waits for.
-    fn apply<T>(&self, seq: Option<u64>, op: impl FnOnce(&mut Book) -> (T, Effect)) -> T {
+    pub(super) fn apply<T>(
+        &self,
+        seq: Option<u64>,
+        op: impl FnOnce(&mut Book) -> (T, Effect),
+    ) -> T {
         let mut state = self.state.relock();
         let state = &mut *state;
         let (out, effect) = op(&mut state.book);
@@ -262,6 +272,9 @@ impl FileDevices {
         }
         if effect.saved {
             state.lane.saved = self.writer.submit(document_text(&state.book.document()));
+        }
+        if effect.announce {
+            self.hub.settings_changed();
         }
         if effect.saved || seq.is_some() {
             state.lane.version += 1;
@@ -282,6 +295,10 @@ impl FileDevices {
         out
     }
 
+    pub(super) fn version(&self) -> u64 {
+        self.state.relock().lane.version
+    }
+
     fn snapshot(&self) -> Snapshot {
         let state = self.state.relock();
         Snapshot {
@@ -299,6 +316,10 @@ impl FileDevices {
 
     pub(super) fn drop_push_subscriptions(&self) {
         self.apply(None, Book::drop_all_push);
+    }
+
+    pub(super) fn devices(&self) -> Vec<Device> {
+        self.state.relock().book.devices().to_vec()
     }
 
     pub fn get(&self, device_id: &str) -> Option<Device> {
@@ -381,12 +402,19 @@ impl FileBlocks {
     }
 
     /// A push of main: `op`, then the file and the list, as `FileDevices::apply`.
-    fn apply<T>(&self, seq: u64, op: impl FnOnce(&mut BlockBook) -> (T, bool)) -> T {
+    pub(super) fn apply<T>(
+        &self,
+        seq: Option<u64>,
+        op: impl FnOnce(&mut BlockBook) -> (T, bool),
+    ) -> T {
         let mut state = self.state.relock();
         let state = &mut *state;
         let (out, changed) = op(&mut state.book);
-        state.lane.ack = state.lane.ack.max(seq);
+        if let Some(seq) = seq {
+            state.lane.ack = state.lane.ack.max(seq);
+        }
         if changed {
+            self.hub.settings_changed();
             state.lane.saved = self.writer.submit(document_text(&state.book.document()));
         }
         state.lane.version += 1;
@@ -394,11 +422,20 @@ impl FileBlocks {
             "web.blocks.changed",
             json!({
                 "blocks": state.book.records(),
+                "notify": seq.is_none() && changed,
                 "version": state.lane.version,
                 "ack": state.lane.ack,
             }),
         );
         out
+    }
+
+    pub(super) fn records(&self) -> Vec<Value> {
+        self.state.relock().book.records()
+    }
+
+    pub(super) fn version(&self) -> u64 {
+        self.state.relock().lane.version
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -691,7 +728,7 @@ pub fn register(registry: &mut Registry) {
                     return;
                 }
             };
-            s.blocks.apply(seq, |book| {
+            s.blocks.apply(Some(seq), |book| {
                 (
                     book.add(
                         scope,
@@ -707,7 +744,7 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add_push("web.blocks.remove", |call| {
         pushed(&call, "web.blocks.remove", |s, seq, lift: Lift| {
-            s.blocks.apply(seq, |book| {
+            s.blocks.apply(Some(seq), |book| {
                 let removed = book.remove(&lift.id);
                 (removed, removed)
             });

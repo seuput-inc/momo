@@ -1025,7 +1025,7 @@ mod blocks {
         stores.hub.attach("ud", &sink);
         assert!(!stores.blocks.active());
         let add = |seq: u64, key: &str, name: &str| {
-            stores.blocks.apply(seq, |book| {
+            stores.blocks.apply(Some(seq), |book| {
                 (
                     book.add(
                         BlockScope::Node,
@@ -1063,7 +1063,7 @@ mod blocks {
             "the same key is replaced"
         );
         // Lifting what is not there changes nothing, and is still answered (the ack).
-        assert!(!stores.blocks.apply(3, |book| {
+        assert!(!stores.blocks.apply(Some(3), |book| {
             let removed = book.remove("node:missing");
             (removed, removed)
         }));
