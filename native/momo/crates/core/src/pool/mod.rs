@@ -373,6 +373,41 @@ pub(crate) async fn ipc_workspace(
     .await?
 }
 
+/// The Terminal panel's tab `tab` of window `win` (`ipc/terminal.rs`), with this computer's tab's folder. None: no pool
+/// or no such tab there.
+pub(crate) async fn terminal_target(
+    win: i64,
+    tab: String,
+) -> R<Option<crate::ipc::terminal::TabTarget>> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(None);
+            };
+            let entry = ctx.with(|pool| {
+                Ctx::entry_for_window(pool, win, Some(&tab)).map(|e| {
+                    let target = crate::ipc::terminal::TabTarget {
+                        tab: e.tab_id.clone(),
+                        device: e.device.clone(),
+                        owner_win: e.win_id,
+                        session_file: e.session_file.clone(),
+                        cwd: e.cwd.clone().unwrap_or_default(),
+                    };
+                    (target, e.cwd.is_none() && e.device.is_none())
+                })
+            });
+            let Some((mut target, ask_cwd)) = entry else {
+                return Ok(None);
+            };
+            if ask_cwd {
+                target.cwd = ctx.cwd_of(&target.tab).await?;
+            }
+            Ok(Some(target))
+        })
+    })
+    .await?
+}
+
 /// Run a Resources request on the same hub as memoryTabs and releaseIdle, including pool recovery.
 pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -> R<Value> {
     use crate::ipc::resources::PoolRequest;
