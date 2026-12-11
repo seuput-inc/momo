@@ -63,6 +63,75 @@ pub const fn antigravity_acp_mode(mode: ApprovalMode) -> &'static str {
     }
 }
 
+// Even a full-access bot needs an ACP decision before an edit. The host applies its actual
+// approval policy after the coordinator guard. A read-only session stays in plan mode.
+fn transport_approval(spec: &SessionSpec, mode: ApprovalMode) -> ApprovalMode {
+    if spec.bot_coordinator && mode != ApprovalMode::ReadOnly {
+        ApprovalMode::Ask
+    } else {
+        mode
+    }
+}
+
+fn bot_acp_refusal(root: &std::path::Path, params: &Value) -> bool {
+    use crate::agent::bot_guard::{inside, mcp_writer, policy, short_command};
+    let call = &params["toolCall"];
+    let title = call["title"].as_str().unwrap_or_default();
+    if mcp_writer(title) {
+        return true;
+    }
+    // Some ACP versions use "other" for a named built-in. Its tool identity still applies.
+    let kind = match title {
+        "move_file" | "rename_file" => Some("move"),
+        "run_command" => Some("execute"),
+        name if policy().file_tools.iter().any(|tool| tool == name) => Some("edit"),
+        _ => call["kind"].as_str(),
+    };
+    match kind {
+        Some("edit" | "delete" | "write") => {
+            let input = &call["rawInput"];
+            // One named target is required. If the CLI supplies locations, all must agree with
+            // the boundary too. A move requires both endpoints and is delegated.
+            let mut paths = [
+                "Path",
+                "path",
+                "TargetFile",
+                "AbsolutePath",
+                "file_path",
+                "filePath",
+            ]
+            .iter()
+            .filter_map(|key| input.get(*key));
+            let Some(first) = paths.next() else {
+                return true;
+            };
+            !std::iter::once(first)
+                .chain(paths)
+                .all(|v| v.as_str().is_some_and(|p| inside(root, p)))
+                || call.get("locations").is_some_and(|v| {
+                    !v.as_array().is_some_and(|locations| {
+                        locations
+                            .iter()
+                            .all(|l| l["path"].as_str().is_some_and(|p| inside(root, p)))
+                    })
+                })
+        }
+        Some("execute" | "shell" | "command") => {
+            let input = &call["rawInput"];
+            match ["CommandLine", "command", "cmd"]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+            {
+                Some(command) => !short_command(command),
+                // ACP can categorize a mounted host command as execute without a shell command.
+                None => !(title.starts_with("momo_") || title.starts_with("mcp__momo_")),
+            }
+        }
+        Some("move") => true,
+        _ => false,
+    }
+}
+
 /// Maps Momo [`ApprovalMode`] onto CLI permission flags for non-ACP (`-p`) invocations.
 pub const fn antigravity_approval_args(mode: ApprovalMode) -> &'static [&'static str] {
     match mode {
@@ -574,6 +643,7 @@ fn automatic_permission_response(
     mode: ApprovalMode,
     disable_tools: bool,
     replay: bool,
+    bot_root: Option<&std::path::Path>,
 ) -> Option<Value> {
     let decision = if replay {
         ApprovalDecision::Cancelled
@@ -581,6 +651,16 @@ fn automatic_permission_response(
         ApprovalDecision::Deny {
             reason: Some("This session runs no tools".to_owned()),
         }
+    } else if bot_root.is_some_and(|root| bot_acp_refusal(root, params)) {
+        ApprovalDecision::Deny {
+            reason: Some(crate::agent::bot_guard::policy().refusal.clone()),
+        }
+    } else if bot_root.is_some()
+        && (mode == ApprovalMode::FullAccess
+            || (mode == ApprovalMode::AutoApprove && params["toolCall"]["kind"] == "edit"))
+    {
+        // The next operation may target a different path.
+        ApprovalDecision::AllowOnce
     } else {
         match mode {
             ApprovalMode::FullAccess if find_acp_option_id(params, &["allow_once"]).is_none() => {
@@ -2259,7 +2339,7 @@ impl AntigravitySessionRuntime {
     }
 
     fn allows_session_grants(&self) -> bool {
-        self.allow_session_grants.load(Ordering::SeqCst)
+        !self.spec.bot_coordinator && self.allow_session_grants.load(Ordering::SeqCst)
     }
 
     fn set_approval_policy_values(&self, mode: ApprovalMode, allow_session_grants: bool) {
@@ -2766,7 +2846,7 @@ async fn ensure_acp_session(
     // Acquire ACP lock BEFORE reading `desired_mode` so a concurrent `set_approval_policy`
     // cannot race between reading the mode and checking/leasing the shared server (#9).
     let mut guard = runtime.acp.lock().await;
-    let desired_mode = runtime.current_approval_mode();
+    let desired_mode = transport_approval(&runtime.spec, runtime.current_approval_mode());
     let want_full_access = desired_mode == ApprovalMode::FullAccess;
     let desired_mode_id = antigravity_acp_mode(desired_mode);
     // The person's MCP servers as they are now (one added, signed in to or refreshed since this process opened):
@@ -2859,6 +2939,10 @@ async fn ensure_acp_session(
                                 runtime_sup.current_approval_mode(),
                                 runtime_sup.spec.disable_tools,
                                 runtime_sup.replaying_history.load(Ordering::SeqCst),
+                                runtime_sup
+                                    .spec
+                                    .bot_coordinator
+                                    .then_some(runtime_sup.spec.cwd.as_path()),
                             ) {
                                 lease_sup.clear_perm_req(&req_key);
                                 let _ = lease_sup.send_frame(&response);
@@ -3790,9 +3874,14 @@ impl AgentAdapter for AntigravityCliAdapter {
         let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
-            if matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
+            let transport_mode = transport_approval(&runtime.spec, mode);
+            if matches!(transport_mode, ApprovalMode::Ask | ApprovalMode::ReadOnly) {
                 let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
-                check_strict_antigravity_settings(&effective_env, &runtime.spec.cwd, mode)?;
+                check_strict_antigravity_settings(
+                    &effective_env,
+                    &runtime.spec.cwd,
+                    transport_mode,
+                )?;
             }
             let prev_mode = runtime.current_approval_mode();
             let prev_allow = runtime.allows_session_grants();
@@ -3803,7 +3892,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             let mut guard = runtime.acp.lock().await;
             if let Some(handle) = guard.as_mut() {
                 handle.sync_from_live_cache(&runtime.live_cache);
-                let want_full_access = mode == ApprovalMode::FullAccess;
+                let want_full_access = transport_mode == ApprovalMode::FullAccess;
                 let revoked_grants =
                     downgrade && runtime.had_session_approvals.load(Ordering::SeqCst);
                 let must_restart = handle.full_access != want_full_access || revoked_grants;
@@ -3823,11 +3912,12 @@ impl AgentAdapter for AntigravityCliAdapter {
                 } else if !handle.full_access {
                     // Re-verify strict permission policy when downgrading/entering Ask or ReadOnly
                     // on a reused session (e.g. AutoApprove -> Ask) (#1).
-                    verify_strict_acp_permission_policy(handle, &Value::Null, mode).await?;
-                    let mode_id = antigravity_acp_mode(mode);
+                    verify_strict_acp_permission_policy(handle, &Value::Null, transport_mode)
+                        .await?;
+                    let mode_id = antigravity_acp_mode(transport_mode);
                     if handle.applied_mode.as_deref() != Some(mode_id) {
                         // Apply and verify BEFORE mutating in-memory policy (B6 transactional).
-                        apply_acp_mode(handle, mode, mode_id).await?;
+                        apply_acp_mode(handle, transport_mode, mode_id).await?;
                     }
                     if downgrade {
                         runtime.cancel_pending_permissions();
@@ -4426,7 +4516,14 @@ mod tests {
             "options":[{"kind":"allow_always","optionId":"session","scope":"session"}, {"kind":"allow_once","optionId":"once"}, {"kind":"reject_once","optionId":"deny"}]
         }});
         let reply = |mode, disabled, replay| {
-            automatic_permission_response(&frame["id"], &frame["params"], mode, disabled, replay)
+            automatic_permission_response(
+                &frame["id"],
+                &frame["params"],
+                mode,
+                disabled,
+                replay,
+                None,
+            )
         };
         assert_eq!(
             reply(ApprovalMode::FullAccess, false, false).unwrap(),
@@ -5578,6 +5675,35 @@ done"#,
         let rpc_log = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
         assert!(rpc_log.contains(r#""optionId":"reject-once""#), "{rpc_log}");
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bot_acp_rejects_project_edits_without_a_card_and_allows_its_own_folder() {
+        let workspace = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        for (dest, allowed) in [(workspace.path(), true), (project.path(), false)] {
+            let script = fake_acp_script(dest, "edit");
+            let adapter =
+                AntigravityCliAdapter::with_binary(fake_agy(workspace.path(), "1.5.23", &script));
+            let mut spec = SessionSpec::new("bot-edit", workspace.path());
+            spec.bot_coordinator = true;
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let mut session = adapter.start(spec).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            adapter
+                .send_turn(&session, TurnInput::text("edit"))
+                .await
+                .unwrap();
+            let seen = until_finished(&mut events).await;
+            assert!(
+                !seen
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. }))
+            );
+            assert_eq!(dest.join("edited.txt").exists(), allowed);
+            adapter.stop(&mut session).await.unwrap();
+        }
     }
 
     #[cfg(unix)]

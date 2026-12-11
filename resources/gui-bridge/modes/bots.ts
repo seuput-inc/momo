@@ -22,6 +22,7 @@ import { type JournalEntry, type PromptSectionHost, registerPromptSection } from
 import { turnClock } from "../turn-clock";
 import { readBotFile } from "./bot-files";
 import { setBotTitleHome } from "./bot-home-title";
+import { guardBotWrites, holdBotFolder } from "./bot-write-guard";
 import {
 	BOT_ENTRY,
 	BOT_HOME_PERSIST,
@@ -88,9 +89,10 @@ function mainBranch(pi: BotHost): readonly JournalEntry[] | undefined {
  * carried none). Set at once; `connect`: also make the connections follow, in the background.
  */
 function holdJournalScope(pi: BotHost, branch: readonly JournalEntry[], connect: boolean): void {
+	const kept = latestBot(branch);
+	if (kept) holdBotFolder(kept.bot.folder);
 	let widened = false;
 	if (!botMcpScopeTold()) {
-		const kept = latestBot(branch);
 		if (kept) widened = setBotMcpScope(kept.hostMcp ?? null, "journal").widened;
 	}
 	if (!connect) return;
@@ -101,6 +103,7 @@ function holdJournalScope(pi: BotHost, branch: readonly JournalEntry[], connect:
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: BotHost): void {
 	guardBotMcpScope(pi);
+	guardBotWrites(pi);
 	// A restarted bot chat keeps its owner's scope from the journal until the core says one. This module loads after
 	// stock's boot `session_start` (index.ts), so the live branch is read now; a branch with no bot payload (a /new in
 	// the same tab) keeps the scope this omp holds: the tab is still the bot's.
@@ -177,6 +180,7 @@ export const methods = guard("bots", {
 		const expected =
 			params && typeof params === "object" && "expectedHome" in params ? params.expectedHome : undefined;
 		if (expected !== undefined) requireBotHome(expected, botHomeOf(manager));
+		holdBotFolder(context.bot.folder);
 		if (context.bot.home !== undefined) setBotTitleHome(context.bot.home);
 		const branch = manager.getBranch();
 		const kickoff = (params as { kickoff?: unknown } | null)?.kickoff;

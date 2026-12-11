@@ -1,0 +1,46 @@
+{
+	"refusal": "봇 채팅은 오케스트레이터 전용입니다. 프로젝트 코드 작업은 momo_item으로 등록하고 momo_session_open으로 워커 세션에 위임하세요.",
+	"fileTools": [
+		"write_file",
+		"edit_file",
+		"delete_file",
+		"move_file",
+		"create_directory",
+		"patch_file",
+		"apply_patch",
+		"write_to_file",
+		"replace_file_content",
+		"multi_replace_file_content",
+		"create_text_file",
+		"create_file",
+		"append_file",
+		"remove_file",
+		"rename_file"
+	],
+	"discovery": [
+		"repo list",
+		"device list",
+		"worktree ps",
+		"sessions",
+		"bot list",
+		"bot item list",
+		"bot work list",
+		"skills list",
+		"skills get momo --reference orchestration"
+	],
+	"namedDiscovery": ["repo list --on ", "skills get "],
+	"cliPrefixes": [
+		"momo ",
+		"\"$MOMO_CLI_COMMAND\" ",
+		"\"${MOMO_CLI_COMMAND:-momo}\" ",
+		"\"%MOMO_CLI_COMMAND%\" ",
+		"& $env:MOMO_CLI_COMMAND "
+	],
+	"readCommands": [
+		"pwd",
+		"ls",
+		"cat",
+		"type",
+		"dir"
+	]
+}
