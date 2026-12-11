@@ -571,6 +571,14 @@ Simple fresh agent tabs in registered desktop windows acquire directly in the po
   - `sessions.ipcPort` and `tabs.ipcPort`: unchanged since B3-31; their remaining methods need the session index, hosted tabs, agent control, the tab factory and window focus, as B3-15 lists.
 - **Tests.** Core `ipc::rpc::tests`: which commands are held deliveries; a repeat waits for the first try and omp sees one copy; a refused or failed try is forgotten and sent again; only the newest 2000 are kept; a replacement core answers an accepted delivery from the record without sending it; through the port, main sees one try with its id and each try is answered under its own page id.
 
+### Stage 2 B3-36 · Bot, item and schedule page commands (#420)
+
+The page's `schedules:command` uses the engine already open over the authenticated profile's `schedules.json`. Both entry points apply the same command, settle the engine, publish state and wait for quota reservations. Slack mirror actions resolve the app from the stored schedule. A paired command or log request goes through the core's `host_call::page_request` and preserves the page's scoped reservation ID.
+
+`bots:command`, item changes and protocol 2 reads use the open agent-control service for the profile's item journal. Page provenance supplies the import selection owner and the desktop-only permissions. Paired item queries still use agent-control's negotiated host protocol, including its older-host projection and reply validation. Connector imports open a single-file sheet through `botConnectors.pickFile` on the shell port. Slack and Google use the JSON filter. Linear accepts the text file containing its key. Only the core sees the selected path.
+
+`routines.ipcPort` still connects the startup gates, the bot package sheet and active tab lookup, and the legacy and protocol 2 feed readers. The readers subscribe the exact window or connection on a successful read and forget it on reload or disconnect. `sidebarProjectsCommand` still uses the shared request and reply validators and the local live `SidebarProjects` service, including its session-derived layout, profile ownership and change broadcasts. The persisted project preference alone cannot answer that request.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
