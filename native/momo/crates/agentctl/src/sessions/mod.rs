@@ -12,6 +12,8 @@
 
 mod activity;
 mod catalog;
+mod command;
+pub(crate) mod transcript;
 pub(crate) use catalog::delete_journal_id_with_aliases;
 pub use catalog::journal_ref;
 pub mod deleted;
@@ -75,6 +77,7 @@ static INDEXES: LazyLock<Mutex<HashMap<String, Index>>> = LazyLock::new(Default:
 
 pub fn register(registry: &mut Registry) {
     ipc::register(registry);
+    command::register(registry);
     catalog::register(registry);
     momo_base::handle!(
         registry,

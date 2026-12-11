@@ -62,7 +62,6 @@ import type {
 	IpcFsListPayload,
 	IpcFsListResult,
 	IpcFsMediaStreamPayload,
-	IpcFsMediaStreamResult,
 	IpcFsMutateResult,
 	IpcFsMutation,
 	IpcFsReadBinaryPayload,
@@ -207,7 +206,7 @@ import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
-import type { MediaStreams } from "./media-stream";
+import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
@@ -311,6 +310,7 @@ import {
 	resolveWorkspaceFile,
 	resolveWorkspaceMedia,
 	statWorkspacePath,
+	type WorkspaceMediaResult,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
 import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
@@ -395,8 +395,6 @@ export interface IpcDeps {
 	worktreeLifecycle: WorktreeLifecycle;
 	/** The questions it asks in the windows. */
 	worktreePrompts: WorktreePrompts;
-	/** `momo-media://` URLs handed to players (registered as a protocol in index.ts). */
-	mediaStreams: MediaStreams;
 	/**
 	 * Where a file attached to a prompt of this computer's own tab lands when it has no path here (pasted, dragged out
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
@@ -617,8 +615,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 const notificationBatcher = new NotificationBatcher({
 	show: showNotification,
 	language: () => getMainLanguage(),
-	setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
 });
 app.once("will-quit", () => notificationBatcher.dispose());
 
@@ -4310,10 +4306,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			shell.showItemInFolder(savedTo);
 			return { ok: true };
 		},
-		// A player's stream URL: same resolution and roots as FS_READ_BINARY, audio/video only.
+		// A player's file: same resolution and roots as FS_READ_BINARY, audio/video only. The core turns the path into
+		// the page's `momo-media://` URL (`fs/media.rs`) and forgets the page's URLs when main says it went away.
 		// A paired host's tab has none (`remote_path_native`): the renderer reads it through
 		// `host.fs.readBinary` under the host's cap instead.
-		mediaStream: async (call: CoreIpcPortCall): Promise<IpcFsMediaStreamResult> => {
+		mediaStream: async (call: CoreIpcPortCall): Promise<WorkspaceMediaResult> => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as IpcFsMediaStreamPayload;
 			const target = targetFor(deps, caller, payload?.tabId);
@@ -4327,19 +4324,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamOwners.add(owner);
 				caller.sender.once("destroyed", () => {
 					streamOwners.delete(owner);
-					deps.mediaStreams.releaseOwner(owner);
+					releaseMediaOwner(owner);
 				});
 			}
-			return {
-				ok: true,
-				url: deps.mediaStreams.open(media.abs, media.mime, owner),
-				mime: media.mime,
-				size: media.size,
-			};
-		},
-		mediaRelease: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			deps.mediaStreams.release(call.args?.[0], caller.sender.id);
+			return media;
 		},
 		// A picture models refuse (HEIC, TIFF, BMP, ...) converted by stock's own image path, as a phone's photo is.
 		imageToModel: async (call: CoreIpcPortCall) => {

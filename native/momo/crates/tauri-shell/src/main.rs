@@ -45,6 +45,10 @@ mod node_host;
 #[allow(dead_code)]
 #[path = "../../base/src/fs/path.rs"]
 mod node_path;
+// Momo's own roots main reads before the core answers, from the core's single source.
+#[allow(dead_code)]
+#[path = "../../base/src/paths/roots.rs"]
+mod momo_paths;
 mod notification_popup;
 mod notify_spec;
 mod notify_triage;
@@ -1865,7 +1869,7 @@ async fn omp_ipc(
                     }
                     #[cfg_attr(not(windows), allow(unused_mut))]
                     let mut answer = ipc_router::wrap_answer(answer);
-                    // momo-core serves the media channels too (it asks main's MediaStreams): WebView2 loads the scheme
+                    // momo-core serves the media channels too (its registry, `fs/media.rs`): WebView2 loads the scheme
                     // only from its Windows origin.
                     #[cfg(windows)]
                     {
