@@ -660,7 +660,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return port;
 	};
 
-	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
+	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool);
 	registerSshToolsIpc();
 
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly

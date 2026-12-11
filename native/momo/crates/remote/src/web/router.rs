@@ -876,6 +876,10 @@ impl Host {
         })
     }
 
+    pub(super) fn count(&self, device_id: &str) -> usize {
+        self.state().devices.get(device_id).map_or(0, Vec::len)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.relock()
     }
@@ -902,6 +906,9 @@ impl Host {
 
     /// Main's copy of a device's connections (`web.conns`): after a connection came or went, or a page's presence.
     fn tell_conns(&self, state: &State, device: &str, change: &str, conn_id: &str) {
+        if change != "presence" {
+            super::settings::connections_changed(self.host);
+        }
         self.tell(
             "web.conns",
             json!({
@@ -1808,7 +1815,7 @@ impl Connection for PageConnection {
 
 impl Router for Host {
     fn connection_count<'a>(&'a self, device_id: &'a str) -> BoxFuture<'a, usize> {
-        let count = self.state().devices.get(device_id).map_or(0, Vec::len);
+        let count = self.count(device_id);
         Box::pin(async move { count })
     }
 
