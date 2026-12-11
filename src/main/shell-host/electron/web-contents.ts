@@ -53,6 +53,7 @@ export type WindowOpenHandler = (details: WindowOpenDetails) => { action: "allow
 export class Debugger extends EventEmitter {
 	readonly #contents: WebContents;
 	#attached = false;
+	#attachment = 0;
 
 	constructor(contents: WebContents) {
 		super();
@@ -64,14 +65,15 @@ export class Debugger extends EventEmitter {
 	}
 
 	/** Attach the Preview relay. The shell sends completed relay frames alongside target membership events. */
-	attachRelay(): void {
-		this.#attach(true);
+	attachRelay(binding?: string): void {
+		this.#attach(true, binding);
 	}
 
-	#attach(relay: boolean): void {
+	#attach(relay: boolean, binding?: string): void {
 		if (this.#attached) throw new Error("Another debugger is already attached to this WebContents.");
 		this.#attached = true;
-		this.#contents.post("wc.cdp.attach", relay ? { previewRelay: true } : {});
+		this.#attachment++;
+		this.#contents.post("wc.cdp.attach", relay ? { previewRelay: this.#attachment, localRelay: binding } : {});
 	}
 
 	isAttached(): boolean {
@@ -95,8 +97,8 @@ export class Debugger extends EventEmitter {
 		return () => this.off("relay-frame", post);
 	}
 
-	deliverRelayFrame(frame: object): void {
-		if (this.#attached) this.emit("relay-frame", frame);
+	deliverRelayFrame(attachment: number, frame: object): void {
+		if (this.#attached && attachment === this.#attachment) this.emit("relay-frame", frame);
 	}
 
 	/** The shell's `wc.cdp.message`. */
@@ -612,11 +614,11 @@ export function servePages(host: Host): void {
 		"wc.cdp.message",
 		(
 			data:
-				| { wcId: number; relayFrame: object }
+				| { wcId: number; relayFrame: object; attachment: number }
 				| { wcId: number; method: string; params: unknown; sessionId?: string },
 		) => {
 			const page = host.pages.get(data.wcId) as WebContents | undefined;
-			if ("relayFrame" in data) page?.debugger.deliverRelayFrame(data.relayFrame);
+			if ("relayFrame" in data) page?.debugger.deliverRelayFrame(data.attachment, data.relayFrame);
 			else page?.handleCdp(data.method, data.params, data.sessionId);
 		},
 	);

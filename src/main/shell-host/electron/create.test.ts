@@ -114,6 +114,8 @@ function fakeShell(shell: ShellClient) {
 		"view.create",
 		"view.op",
 		"wc.op",
+		"wc.cdp.attach",
+		"wc.cdp.detach",
 		"wc.cdp.send",
 		"wc.input",
 		"session.create",
@@ -1062,6 +1064,32 @@ describe("webContents", () => {
 		expect(messages).toEqual([["Page.loadEventFired", { t: 1 }, "S"], ["detach:target closed"]]);
 		expect(webContents.debugger.isAttached()).toBe(false);
 		await expect(webContents.debugger.sendCommand("X")).rejects.toThrow(/not attached/);
+	});
+
+	it("delivers a prepared relay frame only to the attachment that requested it", async () => {
+		const { webContents } = new electron.BrowserWindow({});
+		const frames: object[] = [];
+		const stop = webContents.debugger.onRelayFrame(frame => frames.push(frame));
+		webContents.debugger.attachRelay();
+		const frame = { t: "cdpEvent", tabId: webContents.id, method: "Page.loadEventFired", params: {} };
+		const deliver = async (attachment: number) => {
+			await shell.event("wc.cdp.message", { wcId: webContents.id, attachment, relayFrame: frame });
+			await settle();
+		};
+		await deliver(1);
+		webContents.debugger.detach();
+		await deliver(1);
+		webContents.debugger.attachRelay("local-binding");
+		await settle();
+		expect(fake.callsOf("wc.cdp.attach").map(call => call.params)).toEqual([
+			{ wcId: webContents.id, previewRelay: 1 },
+			{ wcId: webContents.id, previewRelay: 2, localRelay: "local-binding" },
+		]);
+		await deliver(1);
+		await deliver(2);
+		stop();
+		await deliver(2);
+		expect(frames).toEqual([frame, frame]);
 	});
 
 	it("gives an offscreen paint as an image that is encoded by the shell when something is sent", async () => {

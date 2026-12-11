@@ -1496,7 +1496,11 @@ export function registerPreviewHost(
 				},
 				// This computer's own addresses are never the host agent's to open (the Preview's rule for a host's tab); a
 				// persistent profile's cookies (its sign-ins) are never the agent's to read or change.
-				{ blockLoopback: remote, persistentProfile: page.profile !== null },
+				{
+					blockLoopback: remote,
+					persistentProfile: page.profile !== null,
+					localSocket: socket instanceof CoreRelaySocket ? socket.id : undefined,
+				},
 			);
 			current.agent = { socket, extension, page };
 			socket.onMessage(data => extension.handle(data));
