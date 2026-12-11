@@ -680,16 +680,29 @@ fn the_state_crosses_the_wire_in_camel_case_with_cli_ids_and_no_paths() {
     assert!(!wire.to_string().contains(&*h.root.to_string_lossy()));
 }
 
-#[test]
-fn a_page_names_only_a_managed_cli() {
-    let args = |v: serde_json::Value| vec![v];
+#[tokio::test]
+async fn a_page_names_only_a_managed_cli() {
     assert_eq!(
-        ipc::cli_arg(&args(serde_json::json!("codex")), 0, "t").unwrap(),
-        ProviderCliKind::Codex
+        ipc::managed_cli(&serde_json::json!("codex")),
+        Some(ProviderCliKind::Codex)
     );
-    assert!(ipc::cli_arg(&args(serde_json::json!("generic_pty")), 0, "t").is_err());
-    assert!(ipc::cli_arg(&args(serde_json::json!("rm -rf /")), 0, "t").is_err());
-    assert!(ipc::cli_arg(&[], 0, "t").is_err());
+    for invalid in [
+        serde_json::json!("generic_pty"),
+        serde_json::json!("rm -rf /"),
+        serde_json::Value::Null,
+    ] {
+        assert_eq!(ipc::managed_cli(&invalid), None);
+    }
+    for (action, handler) in [
+        ("install", ipc::ipc_install as fn(_, _) -> _),
+        ("update", ipc::ipc_update),
+    ] {
+        let err = handler(crate::test_ipc_context(Some(1), None), vec![])
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_params");
+        assert_eq!(err.message, format!("cli-tools:{action}: unknown CLI"));
+    }
 }
 
 #[test]

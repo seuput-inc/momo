@@ -781,73 +781,9 @@ mod tests {
     use std::path::Path;
 
     use serde_json::Value;
-    use tokio::sync::mpsc;
 
     use super::*;
-    use crate::agent::adapter::{AgentSession, BoxFuture};
-    use crate::agent::types::{SessionSpec, TurnInput};
-
-    struct FakeAdapter {
-        id: BackendId,
-        caps: AgentCapabilities,
-        installed: InstalledBackend,
-    }
-
-    impl FakeAdapter {
-        fn new(id: BackendId, caps: AgentCapabilities, installed: InstalledBackend) -> Arc<Self> {
-            Arc::new(Self {
-                id,
-                caps,
-                installed,
-            })
-        }
-    }
-
-    impl AgentAdapter for FakeAdapter {
-        fn id(&self) -> BackendId {
-            self.id
-        }
-
-        fn capabilities(&self) -> AgentCapabilities {
-            self.caps.clone()
-        }
-
-        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-            let report = self.installed.clone();
-            Box::pin(async move { report })
-        }
-
-        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-            let id = self.id;
-            let caps = self.caps.clone();
-            Box::pin(async move {
-                let (_tx, rx) = mpsc::channel(4);
-                Ok(AgentSession::new(spec.session_id, id, caps, rx))
-            })
-        }
-
-        fn send_turn<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-            _input: TurnInput,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn stop<'a>(
-            &'a self,
-            _session: &'a mut AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
+    use crate::agent::adapter::testing::StubAdapter;
 
     fn make_fake_bin(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
@@ -869,17 +805,17 @@ mod tests {
         let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
         let anthropic = BackendId::DirectApi(DirectApiProvider::Anthropic);
 
-        reg.register(FakeAdapter::new(
+        reg.register(StubAdapter::new(
             claude,
             AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode),
             InstalledBackend::missing(claude, "claude not found"),
         ));
-        reg.register(FakeAdapter::new(
+        reg.register(StubAdapter::new(
             agy,
             AgentCapabilities::provider_cli(ProviderCliKind::Antigravity),
             InstalledBackend::available(agy, DiscoverySource::UserInstall),
         ));
-        reg.register(FakeAdapter::new(
+        reg.register(StubAdapter::new(
             anthropic,
             AgentCapabilities::direct_api(),
             InstalledBackend::available(anthropic, DiscoverySource::EnvironmentCredentials),
@@ -1034,7 +970,7 @@ mod tests {
         let mut installed = InstalledBackend::available(claude, DiscoverySource::UserInstall);
         installed.version = Some("2.1.0".to_owned());
         installed.detail = Some("Bearer sk-ant-never-leak-this-secret".to_owned());
-        reg.register(FakeAdapter::new(
+        reg.register(StubAdapter::new(
             claude,
             AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode),
             installed,
