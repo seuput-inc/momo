@@ -18,6 +18,19 @@ pub(super) fn attach(events: &Events) -> Result<(), Fault> {
     Ok(())
 }
 
+/// Page IPC runs after the shell has handed over its routes. Ask on that connection so a
+/// disconnected shell fails the request and a new generation cannot answer for the old one.
+pub(crate) async fn shell_request<T: serde::de::DeserializeOwned>(
+    method: &str,
+    args: &serde_json::Value,
+) -> Result<T, Fault> {
+    let port = SHELL
+        .borrow()
+        .clone()
+        .ok_or_else(|| Fault::new("shell_unavailable", "the shell is not connected"))?;
+    Ok(port.ask(method, args).await?)
+}
+
 pub(super) fn create(call: Call) -> Answer {
     Box::pin(async move {
         let mut shell = SHELL.subscribe();

@@ -926,12 +926,38 @@ impl CoreIpc {
                 let queued = crate::runtime().app.run_on_main_thread(move || {
                     if matches!(target.lock().phase, Phase::Ready { generation: active, .. } if active == generation) {
                         let result = crate::window_create::create(&params);
-                        target.window_answer(generation, ask, result);
+                        target.port_answer(generation, ask, result.map(Value::Bool));
                     }
                 });
                 if let Err(error) = queued {
-                    self.window_answer(generation, ask, Err(crate::failed(error)));
+                    self.port_answer(generation, ask, Err(crate::failed(error)));
                 }
+            }
+            Some("port") if data["port"] == 0 => {
+                let Some(ask) = data["ask"].as_u64() else {
+                    return;
+                };
+                let method = data["method"].as_str().unwrap_or("");
+                let run: fn(&Value) -> Result<Value, crate::wire::WireError> = match method {
+                    "diagnostics.facts" => |_| Ok(crate::native_services::diagnostic_logs::facts()),
+                    "diagnosticBundle.destination" => crate::page_dialogs::bundle_destination,
+                    _ => {
+                        self.port_answer(
+                            generation,
+                            ask,
+                            Err(crate::wire::WireError::new("unknown_method", method)),
+                        );
+                        return;
+                    }
+                };
+                let params = data["args"].clone();
+                let target = Arc::clone(self);
+                tokio::task::spawn_blocking(move || {
+                    if matches!(target.lock().phase, Phase::Ready { generation: active, .. } if active == generation)
+                    {
+                        target.port_answer(generation, ask, run(&params));
+                    }
+                });
             }
             _ => {}
         }
@@ -939,11 +965,11 @@ impl CoreIpc {
 
     // A create may settle after the core that asked ended. Only that connection may receive the
     // answer: its successor numbers its asks from one again.
-    fn window_answer(
+    fn port_answer(
         &self,
         generation: u64,
         ask: u64,
-        result: Result<bool, crate::wire::WireError>,
+        result: Result<Value, crate::wire::WireError>,
     ) {
         let mut inner = self.lock();
         let Phase::Ready {

@@ -24,6 +24,7 @@ mod sidecar;
 pub(crate) mod tabs;
 mod updater;
 mod windows;
+pub(crate) use windows::shell_request;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
