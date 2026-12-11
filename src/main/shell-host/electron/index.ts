@@ -70,11 +70,16 @@ export function onPairedPagePush(
 export async function createDesktopWindow(
 	options: BrowserWindowOptions,
 	reserve: (id: number) => void,
+	attach: (id: number) => boolean,
 ): Promise<number | null> {
-	const win = await BrowserWindow.createDesktop(options, async params => {
-		reserve(params.winId);
-		return (await core().call<boolean>("win.create", params, { timeoutMs: Infinity })).result;
-	});
+	const win = await BrowserWindow.createDesktop(
+		options,
+		async params => {
+			reserve(params.winId);
+			return (await core().call<boolean>("win.create", params, { timeoutMs: Infinity })).result;
+		},
+		handle => attach(handle.id),
+	);
 	return win?.id ?? null;
 }
 

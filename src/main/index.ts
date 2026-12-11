@@ -697,14 +697,18 @@ async function openSessionWindow(
 	page?: "board",
 ): Promise<BrowserWindow | null> {
 	if (quitApproved()) return null;
-	const win = await windowManager.createWindow(reserved => sidecarPool.registerWindow(reserved, cwd), page);
-	if (!win) return null;
-	let attached = false;
 	try {
-		attached = !quitApproved() && !win.isDestroyed() && attach(win);
-		return attached ? win : null;
-	} finally {
-		if (!attached) win.destroy();
+		const win = await windowManager.createWindow(
+			reserved => sidecarPool.registerWindow(reserved, cwd),
+			created => !quitApproved() && attach(created),
+			page,
+		);
+		// The pool's first layout notification preceded publication of this window.
+		if (win) persistTabLayouts();
+		return win;
+	} catch (error) {
+		if (quitApproved()) return null;
+		throw error;
 	}
 }
 

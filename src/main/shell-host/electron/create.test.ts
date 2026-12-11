@@ -550,12 +550,16 @@ describe("BrowserWindow", () => {
 		app.on("browser-window-created", created);
 		const result = Promise.withResolvers<boolean>();
 		const called = Promise.withResolvers<void>();
-		const opening = BrowserWindow.createDesktop({ show: false }, async params => {
-			expect(params).toEqual({ winId: 1, wcId: 1, options: { show: false, webPreferences: { session: "app" } } });
-			expect(fake.callsOf("win.reserveCreate")).toHaveLength(1);
-			called.resolve();
-			return result.promise;
-		});
+		const opening = BrowserWindow.createDesktop(
+			{ show: false },
+			async params => {
+				expect(params).toEqual({ winId: 1, wcId: 1, options: { show: false, webPreferences: { session: "app" } } });
+				expect(fake.callsOf("win.reserveCreate")).toHaveLength(1);
+				called.resolve();
+				return result.promise;
+			},
+			() => true,
+		);
 		await called.promise;
 		expect(BrowserWindow.getAllWindows()).toEqual([]);
 		expect(BrowserWindow.fromId(1)).toBeDefined();
@@ -571,21 +575,56 @@ describe("BrowserWindow", () => {
 		const closed = vi.fn();
 		app.on("window-all-closed", closed);
 		const ended = vi.fn();
-		const refused = await BrowserWindow.createDesktop({}, async ({ winId }) => {
-			BrowserWindow.fromId(winId)?.on("closed", ended);
-			return false;
-		});
+		const refused = await BrowserWindow.createDesktop(
+			{},
+			async ({ winId }) => {
+				BrowserWindow.fromId(winId)?.on("closed", ended);
+				return false;
+			},
+			() => true,
+		);
 		expect(refused).toBeNull();
 		await expect(
-			BrowserWindow.createDesktop({}, async () => {
-				throw new Error("core exited");
-			}),
+			BrowserWindow.createDesktop(
+				{},
+				async () => {
+					throw new Error("core exited");
+				},
+				() => true,
+			),
 		).rejects.toThrow("core exited");
 		expect(fake.callsOf("win.abandonCreate").map(call => call.params)).toEqual([{ winId: 2, wcId: 2 }]);
 		expect(BrowserWindow.fromId(1)).toBeNull();
 		expect(BrowserWindow.fromId(2)).toBeNull();
 		expect(electron.webContents.getAllWebContents()).toEqual([]);
 		expect(ended).toHaveBeenCalledOnce();
+		expect(closed).not.toHaveBeenCalled();
+	});
+
+	it("withdraws a created window with no tab and lets its replacement become the first live window", async () => {
+		const { BrowserWindow, app } = electron;
+		const closed = vi.fn();
+		const created = vi.fn();
+		app.on("window-all-closed", closed);
+		app.on("browser-window-created", created);
+		const first = await BrowserWindow.createDesktop(
+			{},
+			async () => true,
+			win => {
+				expect(BrowserWindow.fromId(win.id)).toBe(win);
+				expect(BrowserWindow.getAllWindows()).toEqual([]);
+				return false;
+			},
+		);
+		expect(first).toBeNull();
+		expect(fake.callsOf("win.abandonCreate").map(call => call.params)).toEqual([{ winId: 1, wcId: 1 }]);
+		const replacement = await BrowserWindow.createDesktop(
+			{},
+			async () => true,
+			() => true,
+		);
+		expect(BrowserWindow.getAllWindows()).toEqual([replacement]);
+		expect(created).toHaveBeenCalledOnce();
 		expect(closed).not.toHaveBeenCalled();
 	});
 
