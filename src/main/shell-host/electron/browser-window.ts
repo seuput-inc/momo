@@ -12,6 +12,13 @@ import { WebContents } from "./web-contents";
 
 /** How long a quit waits for the shell to confirm its windows closed. */
 const WINDOW_CLOSE_MS = 10_000;
+const reserveDesktop = Symbol("reserve desktop window");
+
+export interface DesktopWindowRequest {
+	winId: number;
+	wcId: number;
+	options: BrowserWindowOptions;
+}
 
 /** The app's emitter: `browser-window-created`, `browser-window-focus`, `window-all-closed`. */
 interface AppEvents {
@@ -147,36 +154,84 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 		readonly contentView: ContentView;
 		#state: WinState;
 		#destroyed = false;
+		#announced = false;
 
-		constructor(options: BrowserWindowOptions = {}) {
+		constructor(options: BrowserWindowOptions = {}, reserve?: typeof reserveDesktop) {
 			super();
 			this.id = host.nextWindowId();
 			this.#state = initialState(options);
 			this.contentView = new ContentView(this.id);
-			const preferences = shellPreferences(options.webPreferences);
+			const partition = options.webPreferences?.session?.partition ?? DEFAULT_PARTITION;
 			const offscreen = options.webPreferences?.offscreen === true;
 			this.webContents = new WebContents(
 				host,
 				host.nextContentsId(),
-				{ partition: String(preferences.session), windowId: offscreen ? undefined : this.id, offscreen },
+				{ partition, windowId: offscreen ? undefined : this.id, offscreen },
 				sessionFor,
 			);
 			windows.set(this.id, this);
-			const { webPreferences: _drop, ...rest } = options;
-			host.post("win.create", {
+			if (reserve === reserveDesktop) return;
+			host.post("win.create", this.#request(options));
+			this.#announce();
+		}
+
+		#request(options: BrowserWindowOptions): DesktopWindowRequest {
+			const { webPreferences, ...rest } = options;
+			return {
 				winId: this.id,
 				wcId: this.webContents.id,
-				options: { ...rest, webPreferences: preferences },
-			});
+				options: { ...rest, webPreferences: shellPreferences(webPreferences) },
+			};
+		}
+
+		#announce(): void {
+			this.#announced = true;
 			app.emit("browser-window-created", makeEvent(), this);
 		}
 
+		/** The shell reserves these ids first. If the core connection goes away, cancelling that
+		 * reservation and a late create run on the same UI thread, so neither order leaves a window. */
+		static async createDesktop(
+			options: BrowserWindowOptions,
+			create: (request: DesktopWindowRequest) => Promise<boolean>,
+			attach: (win: BrowserWindow) => boolean,
+		): Promise<BrowserWindow | null> {
+			const win = new BrowserWindow(options, reserveDesktop);
+			const ids = { winId: win.id, wcId: win.webContents.id };
+			let reserved = false;
+			try {
+				await host.client.call("win.reserveCreate", ids);
+				reserved = true;
+				if (await create(win.#request(options))) {
+					if (win.isDestroyed()) return null;
+					if (!attach(win)) {
+						// A failed restore can be followed by a fresh Work window. This provisional
+						// handle must close without announcing the last desktop window closed.
+						await host.client.call("win.abandonCreate", ids);
+						return null;
+					}
+					win.#announce();
+					return win;
+				}
+			} catch (error) {
+				if (reserved) await host.client.call("win.abandonCreate", ids);
+				throw error;
+			} finally {
+				if (!win.#announced) {
+					win.webContents.handleEvent("destroyed", []);
+					win.#finalize();
+				}
+			}
+			return null;
+		}
+
 		static getAllWindows(): BrowserWindow[] {
-			return [...windows.values()];
+			return [...windows.values()].filter(win => win.#announced);
 		}
 
 		static getFocusedWindow(): BrowserWindow | null {
-			return focused && !focused.#destroyed ? focused : null;
+			if (!focused) return null;
+			return focused.#announced ? focused : null;
 		}
 
 		static fromWebContents(contents: { id: number } | null | undefined): BrowserWindow | null {
@@ -244,7 +299,7 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 			windows.delete(this.id);
 			if (focused === this) focused = null;
 			this.emit("closed");
-			if (windows.size === 0) app.emit("window-all-closed");
+			if (this.#announced && ![...windows.values()].some(win => win.#announced)) app.emit("window-all-closed");
 		}
 
 		isDestroyed(): boolean {
@@ -481,7 +536,7 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 
 	/** What a quit does to the windows: each closes (the quit is approved, so the last one too); false when one stayed. */
 	async function closeAll(): Promise<boolean> {
-		const open = [...windows.values()];
+		const open = BrowserWindow.getAllWindows();
 		const gone = open.map(win => new Promise<void>(resolve => win.prependOnceListener("closed", () => resolve())));
 		for (const win of open) win.close();
 		let timer: NodeJS.Timeout | undefined;
@@ -491,7 +546,7 @@ export function createWindowClasses(host: Host, app: AppEvents, sessionFor: (par
 		});
 		await Promise.race([Promise.all(gone), timeout]);
 		clearTimeout(timer);
-		return windows.size === 0;
+		return BrowserWindow.getAllWindows().length === 0;
 	}
 
 	return { BrowserWindow, WebContentsView, closeAll };

@@ -65,6 +65,55 @@ pub fn set_spawn_env(source: SpawnEnv) {
     let _ = SPAWN_ENV.set(source);
 }
 
+/// How a tool is found along a PATH: `momo-core` installs its `tools` hub's lookup at start (`server::registry`,
+/// `tools::spawn::find_on_path`), which resolves a relative entry against main's working directory as main's
+/// `findOnPath` did. Unset, [`crate::launch::find_on_path`] against this process's own.
+pub type FindOnPath = fn(&[String], &str, &str, &[String]) -> Option<String>;
+
+static FIND_ON_PATH: OnceLock<FindOnPath> = OnceLock::new();
+
+/// Installs the PATH lookup (once; a later call keeps the first).
+pub fn set_find_on_path(lookup: FindOnPath) {
+    let _ = FIND_ON_PATH.set(lookup);
+}
+
+/// The first of `names` along `path_env` (each directory tries every name in order), then the first `extra` that
+/// exists, by the installed lookup ([`set_find_on_path`]).
+pub fn find_on_path(
+    names: &[String],
+    path_env: &str,
+    platform: &str,
+    extra: &[String],
+) -> Option<String> {
+    match FIND_ON_PATH.get() {
+        Some(lookup) => lookup(names, path_env, platform, extra),
+        None => crate::launch::find_on_path(
+            names,
+            path_env,
+            platform,
+            extra,
+            &[],
+            &crate::launch::Base {
+                cwd: std::env::current_dir()
+                    .map(|dir| dir.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                drives: BTreeMap::new(),
+            },
+        ),
+    }
+}
+
+/// This host's platform as node names it (`process.platform`) for the lookups that take one.
+pub fn host_platform() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
 /// Git's variables that point a git at a repository other than the one its working folder is in
 /// (`src/shared/git-env.ts`): an ambient one (a hook's, `git bisect run`'s) never reaches a spawn.
 pub const GIT_SELECTOR_VARS: &[&str] = &[
@@ -85,6 +134,11 @@ pub async fn spawn_env_base() -> BTreeMap<String, String> {
         Some(source) => source().await,
         None => std::env::vars().collect(),
     };
+    without_selectors(env)
+}
+
+/// `env` without the ambient repository selectors ([`GIT_SELECTOR_VARS`], any case).
+pub fn without_selectors(env: BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.into_iter()
         .filter(|(key, _)| {
             !GIT_SELECTOR_VARS
@@ -96,7 +150,17 @@ pub async fn spawn_env_base() -> BTreeMap<String, String> {
 
 /// `own` over [`spawn_env_base`], a host's test switches (`MOMO_TEST_*`) dropped (`withoutTestEnv`).
 pub async fn over_spawn_env(own: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env = spawn_env_base().await;
+    over_env(spawn_env_base().await, own)
+}
+
+/// `own` over `base` (a spawn environment), the ambient repository selectors of `base` and a host's test switches
+/// (`MOMO_TEST_*`) dropped: [`over_spawn_env`] over a base the caller computed (the core's with the login shell's
+/// proxy variables, for an omp tab that applies Momo's proxy policy itself).
+pub fn over_env(
+    base: BTreeMap<String, String>,
+    own: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env = without_selectors(base);
     env.extend(own.iter().map(|(key, value)| (key.clone(), value.clone())));
     env.retain(|key, _| !is_test_switch(key));
     env
@@ -609,6 +673,31 @@ pub mod tests {
 
     fn exec(runner: Runner, scope: Scope) -> Exec {
         Exec::new(runner, scope, "git")
+    }
+
+    #[test]
+    fn own_variables_go_over_a_base_without_its_selectors_and_without_test_switches() {
+        let pairs = |list: &[(&str, &str)]| -> BTreeMap<String, String> {
+            list.iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let base = pairs(&[
+            ("PATH", "/login/bin"),
+            ("git_dir", "/elsewhere/.git"),
+            ("HTTPS_PROXY", "http://shell:1"),
+            ("MOMO_TEST_SWITCH", "1"),
+            ("LANG", "C"),
+        ]);
+        let own = pairs(&[("LANG", "ko_KR.UTF-8"), ("Momo_Test_Own", "1")]);
+        assert_eq!(
+            over_env(base, &own),
+            pairs(&[
+                ("HTTPS_PROXY", "http://shell:1"),
+                ("LANG", "ko_KR.UTF-8"),
+                ("PATH", "/login/bin"),
+            ])
+        );
     }
 
     #[tokio::test]

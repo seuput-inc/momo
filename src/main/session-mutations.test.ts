@@ -9,6 +9,8 @@ import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import { deletedSessions, initDeletedSessions } from "./deleted-sessions";
 import {
 	deleteSession,
+	type HandOffDeps,
+	handOffSession,
 	onSessionDeleted,
 	recordSessionDelete,
 	type SessionTabs,
@@ -368,4 +370,30 @@ describe("recordSessionDelete", () => {
 		]);
 		setSessionDeleteLog(null);
 	});
+});
+
+it("keeps the local file when a late handoff answer names a superseded transfer", async () => {
+	const session = "/s/reused.jsonl";
+	const removeStored = vi.fn(async () => {});
+	const io: HandOffDeps = {
+		request: async <T>(_host: string, method: string) => {
+			if (method === "sessions.handoff.folder") return { folder: "/project" } as T;
+			if (method === "sessions.handoff.commit") {
+				// Another transfer holds this path before the first host's confirmation arrives.
+				const [first] = deletedSessions().pendingHandoffs();
+				deletedSessions().settleHandoff(session, first!.id, "abort", { state: "aborted" });
+				deletedSessions().beginHandoff(session, "replacement", "other-host");
+				return { sessionPath: "/host/old.jsonl" } as T;
+			}
+			return { state: "moved", sessionPath: "/host/old.jsonl" } as T;
+		},
+		recordedCwd: async () => "/project",
+		origin: async () => null,
+		parts: async () => [],
+		removeStored,
+		relist: () => {},
+	};
+	await expect(handOffSession(tabs(true).fake, session, "host", io)).rejects.toThrow("[handoff_pending]");
+	expect(removeStored).not.toHaveBeenCalled();
+	expect(deletedSessions().pendingHandoffs()).toEqual([expect.objectContaining({ id: "replacement" })]);
 });

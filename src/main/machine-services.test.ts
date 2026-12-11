@@ -93,6 +93,7 @@ function localMachine(
 		statsText,
 		benchmarkOmp: async () => ({ ok: false, error: "omp missing" }),
 		benchmarkEnv: async () => ({}),
+		modelSetupEnv: async () => ({}),
 		accountRotation,
 		creditSpend,
 		localEngines,

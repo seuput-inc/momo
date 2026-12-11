@@ -2,19 +2,28 @@
  * The preview's relay "extension" carries the core's decisions (services browsing/relay.rs, whose tests hold the
  * protocol, refusal and session cases) out on a fake per-page debugger, through the real core.
  */
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { WebSocketServer } from "ws";
 import { hub } from "../core/hub";
+import { core } from "../core/process";
 import { PreviewRelayExtension, type RelayDebugger, relayExtensionUrl } from "./agent-relay";
+
+import { CoreRelaySocket } from "./relay-socket";
 
 class FakeDebugger extends EventEmitter {
 	attached = false;
+	binding?: string;
 	rendered = false;
 	history: Array<{ id: number; url: string }> = [];
 	sent: Array<{ method: string; params?: object; sessionId?: string }> = [];
 	attach(): void {
 		if (this.attached) throw new Error("already attached");
 		this.attached = true;
+	}
+	attachRelay(binding?: string): void {
+		this.attach();
+		this.binding = binding;
 	}
 	detach(): void {
 		this.attached = false;
@@ -32,7 +41,7 @@ class FakeDebugger extends EventEmitter {
 	}
 }
 
-function setup(options: { persistentProfile?: boolean } = {}) {
+function setup(options: { persistentProfile?: boolean; localSocket?: number } = {}) {
 	const fake = new FakeDebugger();
 	const posted: Array<Record<string, unknown>> = [];
 	const activity: string[] = [];
@@ -207,6 +216,85 @@ describe("preview relay extension", () => {
 			"Network.requestWillBeSent",
 		]);
 		expect(ephemeral.posted.at(-1)?.params).toEqual(params);
+	});
+
+	it("delivers a local attachment's scrubbed events to its own socket and tracks its child sessions in wire order", async () => {
+		const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		await once(server, "listening");
+		const address = server.address();
+		if (typeof address !== "object" || !address) throw new Error("Expected a listening relay");
+		const connected = once(server, "connection");
+		const socket = new CoreRelaySocket(`ws://127.0.0.1:${address.port}/ext`);
+		const { extension, fake, posted, rpc } = setup({ localSocket: socket.id, persistentProfile: true });
+		try {
+			await socket.ready;
+			const [peer] = (await connected) as [import("ws").WebSocket];
+			const frames: object[] = [];
+			peer.on("message", data => frames.push(JSON.parse(data.toString())));
+			const event = (method: string, params: object, binding = fake.binding) =>
+				core().call("preview.localRelayEvent", { tab: 7, method, params, binding });
+			const childCommand = (id: number) =>
+				rpc(id, { op: "send", tabId: 7, method: "Runtime.enable", sessionId: "child" });
+
+			expect((await rpc(1, { op: "attach", tabId: 7 }))?.ok).toBe(true);
+			const first = fake.binding;
+			expect(first).toBeTypeOf("string");
+			await event("Network.requestWillBeSentExtraInfo", {});
+			await event("Network.requestWillBeSent", { headers: { Cookie: "private", Accept: "*/*" } });
+			await event("Target.attachedToTarget", { sessionId: "child", targetInfo: { type: "iframe" } });
+			expect((await childCommand(2))?.ok).toBe(true);
+			await event("Target.detachedFromTarget", { sessionId: "child" });
+			expect((await childCommand(3))?.ok).toBe(false);
+
+			await rpc(4, { op: "detach", tabId: 7 });
+			await rpc(5, { op: "attach", tabId: 7 });
+			expect(fake.binding).not.toBe(first);
+			await event("Target.attachedToTarget", { sessionId: "child", targetInfo: { type: "iframe" } }, first);
+			expect((await childCommand(6))?.ok).toBe(false);
+			await event("Page.loadEventFired", { timestamp: 7 });
+			await vi.waitFor(() => expect(frames).toHaveLength(4));
+			expect(frames).toEqual([
+				{ t: "cdpEvent", tabId: 7, method: "Network.requestWillBeSent", params: { headers: { Accept: "*/*" } } },
+				{
+					t: "cdpEvent",
+					tabId: 7,
+					method: "Target.attachedToTarget",
+					params: { sessionId: "child", targetInfo: { type: "iframe" } },
+				},
+				{ t: "cdpEvent", tabId: 7, method: "Target.detachedFromTarget", params: { sessionId: "child" } },
+				{ t: "cdpEvent", tabId: 7, method: "Page.loadEventFired", params: { timestamp: 7 } },
+			]);
+			expect(posted.some(frame => frame.t === "cdpEvent")).toBe(false);
+		} finally {
+			extension.dispose();
+			socket.close();
+			for (const peer of server.clients) peer.terminate();
+			await new Promise<void>(resolve => server.close(() => resolve()));
+		}
+	});
+
+	it("projects shell CDP events in the core and leaves target changes to the session checkpoint", async () => {
+		const frame = async (method: string, params: object, persistentProfile = true) =>
+			(await core().call("preview.relayFrame", { tab: 7, sessionId: "child", persistentProfile, method, params }))
+				.result;
+		const params = { request: { headers: { Cookie: "private", Accept: "*/*" } } };
+		expect(await frame("Network.requestWillBeSentExtraInfo", {})).toBeNull();
+		expect(await frame("Network.requestWillBeSent", params)).toEqual({
+			t: "cdpEvent",
+			tabId: 7,
+			sessionId: "child",
+			method: "Network.requestWillBeSent",
+			params: { request: { headers: { Accept: "*/*" } } },
+		});
+		expect(await frame("Network.requestWillBeSent", params, false)).toMatchObject({ params });
+		await expect(frame("Target.attachedToTarget", { sessionId: "unannounced" })).rejects.toThrow(/checkpoint/);
+		for (const [url, expected] of [
+			["https://example.org", "web"],
+			["http://dev.localhost:3000/", "loopback"],
+			["https://username:password@example.org/", "refused"],
+		]) {
+			expect((await core().call("preview.webDestination", { url })).result).toBe(expected);
+		}
 	});
 
 	it("accepts only stock's loopback relay endpoint", () => {

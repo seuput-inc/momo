@@ -45,6 +45,10 @@ mod node_host;
 #[allow(dead_code)]
 #[path = "../../base/src/fs/path.rs"]
 mod node_path;
+// Momo's own roots main reads before the core answers, from the core's single source.
+#[allow(dead_code)]
+#[path = "../../base/src/paths/roots.rs"]
+mod momo_paths;
 mod notification_popup;
 mod notify_spec;
 mod notify_triage;
@@ -94,6 +98,7 @@ mod web_view_keys;
 mod window_activation;
 mod window_bounds;
 mod window_control;
+mod window_create;
 mod window_state;
 #[cfg(windows)]
 mod windows_chrome;
@@ -749,7 +754,7 @@ fn close_record(wc: u64) {
         }
     }
 }
-fn create_window(params: &Value) -> Result<Value, WireError> {
+fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
     let win = number(params, "winId")?;
     let wc = number(params, "wcId")?;
     let options = &params["options"];
@@ -776,9 +781,12 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
     );
     let label = {
         let mut registry = runtime().registry.lock().expect("registry");
-        let label = registry
-            .create(win, wc)
-            .map_err(|e| WireError::new("invalid", e))?;
+        let label = if reserved {
+            registry.create_reserved(win, wc)
+        } else {
+            registry.create(win, wc)
+        }
+        .map_err(|e| WireError::new("invalid", e))?;
         registry.page_mut(wc).expect("created app").chrome_key = Some(key);
         label
     };
@@ -1494,7 +1502,9 @@ fn dispatch_ui(call: node_host::Call) {
             Ok(json!({}))
         }
         "app.getGPUInfo" => Ok(gpu::info()),
-        "win.create" => create_window(&call.params),
+        "win.reserveCreate" => window_create::reserve(&call.params),
+        "win.abandonCreate" => window_create::abandon(&call.params),
+        "win.create" => create_window(&call.params, false),
         "win.op" => win_op(&call.params),
         _ => Err(unsupported(&call.method)),
     };
@@ -1865,7 +1875,7 @@ async fn omp_ipc(
                     }
                     #[cfg_attr(not(windows), allow(unused_mut))]
                     let mut answer = ipc_router::wrap_answer(answer);
-                    // momo-core serves the media channels too (it asks main's MediaStreams): WebView2 loads the scheme
+                    // momo-core serves the media channels too (its registry, `fs/media.rs`): WebView2 loads the scheme
                     // only from its Windows origin.
                     #[cfg(windows)]
                     {
@@ -2269,7 +2279,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             log::log("exit.requested", json!({"code":code,"quitAsked":ask}));
             if ask {
                 api.prevent_exit();
-                quit_chain::admit(&runtime().quit, quit_chain::Admission::Ask);
+                quit_chain::system_ask();
             }
         }
         RunEvent::Exit => {

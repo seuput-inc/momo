@@ -2,11 +2,7 @@ import * as os from "node:os";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	SCRATCH_TERMINAL_TAB,
-	TERMINAL_OUTPUT_BUDGET,
-	TERMINAL_POLL_MAX_WAIT_MS,
-	type TerminalLeaseState,
 	type TerminalOperation,
-	type TerminalShell,
 	type TerminalSnapshot,
 	terminalOwnerKey,
 } from "../../shared/terminal-types";
@@ -17,16 +13,14 @@ import type { RemoteDevices } from "../remote/devices";
 import type { SidecarPool } from "../sidecar-pool";
 import { sshTerminalCommand } from "../ssh/ipc";
 import { stockHelperHost } from "../stock-helper";
-import { isWebWindow } from "../web/client-window";
 import type { IpcCaller } from "../web/ipc-registry";
 import { terminalReadOptions } from "./agent-tool";
-import { disposeTerminals, readTerminalOutput, terminalRequest, validPageOperation } from "./requests";
-import { detectShells } from "./shells";
+import { disposeTerminals, readTerminalOutput, terminalRequest } from "./requests";
 
-const owners = new Set<string>();
+const owners = new Map<string, object>();
 /** The tabs of this computer whose terminals run now (the cleanup scan's `running-terminal`). */
 export function tabsWithTerminals(): string[] {
-	return [...owners].map(owner => owner.slice(owner.indexOf(":") + 1));
+	return [...owners.keys()].map(owner => owner.slice(owner.indexOf(":") + 1));
 }
 export function closeTabTerminals(windowId: number, tabId: string): void {
 	const owner = terminalOwnerKey(windowId, tabId);
@@ -92,7 +86,7 @@ export async function agentTerminals(
 	const titles = new Map(tabs.map(tab => [tab.tabId, tab.title]));
 	const offsets = query.offsets ?? {};
 	const terminals: unknown[] = [];
-	for (const owner of [...(seams.owners ?? owners)]) {
+	for (const owner of [...(seams.owners ?? owners.keys())]) {
 		const tab = owner.slice(owner.indexOf(":") + 1);
 		const title = titles.get(tab);
 		if (title === undefined || (query.tab && query.tab !== tab)) continue;
@@ -127,16 +121,15 @@ export interface TerminalIpcPortCall {
 	};
 }
 
-/** Terminal IPC (`terminal:shells`, `terminal:request`) routes directly from tauri-shell to momo-core (`termhistory.rs`). */
+/** Terminal IPC (`terminal:shells`, `terminal:request`) routes directly from tauri-shell to momo-core (`ipc/terminal.rs`). */
 export function registerTerminalIpc(
 	bindCorePort: (rpcMethod: string, handlers: PortHandlers) => CorePort,
 	callerFromPort: (call: TerminalIpcPortCall) => IpcCaller,
 	pool: SidecarPool,
-	remoteDevices: Pick<RemoteDevices, "request">,
 ): void {
 	const released = pool.onTabReleased;
 	pool.onTabReleased = (tabId, exited) => {
-		for (const owner of owners) {
+		for (const owner of owners.keys()) {
 			if (!owner.endsWith(`:${tabId}`)) continue;
 			owners.delete(owner);
 			disposeTerminals(owner);
@@ -144,61 +137,45 @@ export function registerTerminalIpc(
 		released?.(tabId, exited);
 	};
 	bindCorePort("terminal.ipcPort", {
-		// A paired host's tab lists and runs the host's shells (C114).
-		shells: async (call: TerminalIpcPortCall): Promise<TerminalShell[]> => {
-			const caller = callerFromPort(call);
+		tabDevice: (call: TerminalIpcPortCall) => {
+			const { win } = callerFromPort(call);
 			const tabId = call.args?.[0];
-			const win = caller.win;
-			const target = win && typeof tabId === "string" ? pool.tabTarget(win, tabId) : null;
-			if (target?.device) return remoteDevices.request<TerminalShell[]>(target.device, "terminal.shells", {});
-			return detectShells();
+			return win && typeof tabId === "string" ? (pool.tabTarget(win, tabId)?.device ?? null) : null;
 		},
-		request: async (call: TerminalIpcPortCall) => {
+		bindLocal: async (call: TerminalIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const [tabId, operation] = (call.args ?? []) as [string, TerminalOperation];
+			const [tabId, operation] = call.args as [string, TerminalOperation];
 			const win = caller.win;
-			if (!validPageOperation(operation)) throw new Error("Invalid terminal operation");
 			const viewer = caller.sender.id;
 			// The quick terminal (Orca's floating terminal): this window's own, in the home folder, kept by no session.
 			const scratch = tabId === SCRATCH_TERMINAL_TAB;
 			const target = !scratch && win && typeof tabId === "string" ? pool.tabTarget(win, tabId) : null;
 			if (!scratch && !target) throw new Error("Terminal tab not found");
 			// The host owns the PTYs of its tabs and disposes them with the tab; its saved SSH hosts are not this computer's.
-			if (target?.device) {
-				if (operation.action === "create" && operation.ssh) throw new Error("Invalid terminal operation");
-				return remoteDevices.request<TerminalSnapshot[]>(target.device, "terminal.request", {
-					rtab: tabId,
-					operation,
-				});
-			}
+			if (target?.device) return target.device;
 			// The tab's PTYs are one set whichever window shows it (multi-viewer), keyed by its owner window;
 			// the owner's page going away closes them, a viewer's does not.
 			const ownerWin = target?.winId ?? viewer;
 			const owner = terminalOwnerKey(ownerWin, tabId);
-			if (!owners.has(owner)) {
-				owners.add(owner);
+			let binding = owners.get(owner);
+			if (!binding) {
+				binding = {};
+				owners.set(owner, binding);
 				if (caller.sender.id === ownerWin)
-					caller.sender.once("destroyed", () => closeTabTerminals(ownerWin, tabId));
+					caller.sender.once("destroyed", () => {
+						if (owners.get(owner) === binding) closeTabTerminals(ownerWin, tabId);
+					});
 			}
-			// A list is a long poll with an output budget (the acknowledgement is the viewer's next request): a web
-			// viewer's whatever it asked for, a desktop window's as its viewport asks (bounded by validTerminalOperation).
-			let forwarded: TerminalOperation = operation;
-			if (operation.action === "list" && isWebWindow(viewer)) {
-				forwarded = {
-					...operation,
-					waitMs: Math.min(operation.waitMs ?? 0, TERMINAL_POLL_MAX_WAIT_MS),
-					budget: Math.min(operation.budget ?? TERMINAL_OUTPUT_BUDGET, TERMINAL_OUTPUT_BUDGET),
-				};
-			}
+			let forwarded = operation;
 			// A saved SSH host's terminal runs its `ssh` (Settings › SSH, the core's checked arguments) in place of a shell.
 			if (operation.action === "create" && operation.ssh) {
 				const { ssh, ...create } = operation;
 				const { bin, args } = await sshTerminalCommand(ssh);
+				if (owners.get(owner) !== binding) return [];
 				forwarded = { ...create, program: { path: bin, args } };
 			}
 			// Every terminal is told where the control socket is, a phone page's tab's too, as its omp is. A tab that closes
 			// while this is on its way (the lazy Bun worker starting) gets nothing back and keeps no terminal (`terminalRequest`).
-			const host = stockHelperHost();
 			const result = await terminalRequest(
 				owner,
 				target?.sidecar.cwd ?? os.homedir(),
@@ -207,17 +184,7 @@ export function registerTerminalIpc(
 				viewer,
 				target ? target.sessionFile : undefined,
 			);
-			if (!result.length) return result;
-			const standings = await core().call<TerminalLeaseState[]>("terminal.viewerSeen", {
-				host,
-				owner,
-				viewer,
-				ids: result.map(snapshot => snapshot.id),
-				now: Date.now(),
-			});
-			if (!owners.has(owner)) return [];
-			for (const [i, snapshot] of result.entries()) snapshot.lease = standings.result[i];
-			return result;
+			return owners.get(owner) === binding ? result : [];
 		},
 	});
 }

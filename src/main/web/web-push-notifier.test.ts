@@ -10,6 +10,8 @@ import {
 	type WebPushPayload,
 	type WebPushSubscriptionJson,
 } from "../../shared/web-push";
+import { hub } from "../core/hub";
+import { core } from "../core/process";
 import type { TabFacts } from "../sidecar-pool";
 import { type WebDevice, WebDevices } from "./devices-store";
 import type { PushOptions, PushResult } from "./push";
@@ -24,11 +26,15 @@ interface Sent {
 
 let dir: string;
 
-beforeEach(() => {
+const notifiers: WebPushNotifier[] = [];
+beforeEach(async () => {
+	await core().call("clock.manual", { nowMs: 0 });
 	dir = mkdtempSync(join(tmpdir(), "push-notifier-"));
 });
 const opened: WebDevices[] = [];
 afterEach(async () => {
+	for (const notifier of notifiers.splice(0)) notifier.dispose();
+	await core().call("clock.real", {});
 	for (const devices of opened.splice(0)) {
 		await devices.flush();
 		devices.close();
@@ -86,6 +92,7 @@ function rig(options: { language?: UiLanguage; away?: () => boolean | undefined;
 			...(options.away ? { desktopAway: options.away } : {}),
 			...(options.muted ? { muted: (tabId: string) => options.muted?.has(tabId) === true } : {}),
 		});
+		notifiers.push(notifier);
 	};
 	return {
 		ready: open,
@@ -119,16 +126,21 @@ function rig(options: { language?: UiLanguage; away?: () => boolean | undefined;
 			});
 			return record.deviceId;
 		},
-		advance(ms: number) {
+		async advance(ms: number) {
+			const advanceBatchClock = async (at: number) => {
+				await core().call("clock.advance", { ms: at - now });
+				hub().barrier();
+				now = at;
+			};
 			const target = now + ms;
 			for (;;) {
 				const due = [...timers].filter(([, timer]) => timer.at <= target).sort(([, a], [, b]) => a.at - b.at)[0];
 				if (!due) break;
 				timers.delete(due[0]);
-				now = Math.max(now, due[1].at);
+				await advanceBatchClock(Math.max(now, due[1].at));
 				due[1].fn();
 			}
-			now = target;
+			await advanceBatchClock(target);
 		},
 		settle: () => new Promise<void>(resolve => setImmediate(resolve)),
 		setResult(next: PushResult) {
@@ -167,9 +179,9 @@ describe("completion", () => {
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done("## Summary\n- **Fixed** the `parser`.") });
 		expect(r.sent).toEqual([]);
-		r.advance(COMPLETION_DEBOUNCE_MS - 1);
+		await r.advance(COMPLETION_DEBOUNCE_MS - 1);
 		expect(r.sent).toEqual([]);
-		r.advance(1);
+		await r.advance(1);
 		expect(r.sent).toEqual([
 			{
 				deviceId: id,
@@ -193,7 +205,7 @@ describe("completion", () => {
 		r.tab("t1", { title: "" });
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: { stopReason: "stop" } });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent[0]?.payload).toMatchObject({ title: "Momo", body: "Complete" });
 	});
 
@@ -203,13 +215,13 @@ describe("completion", () => {
 		r.tab("t1");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
-		r.advance(1000);
+		await r.advance(1000);
 		r.notifier.handle({ type: "busy", tabId: "t1" });
-		r.advance(5000);
+		await r.advance(5000);
 		expect(r.sent).toEqual([]);
 		// The run that follows ends on its own and is announced on its own.
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done("Second.") });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent.map(item => item.payload.body)).toEqual(["Second."]);
 	});
 
@@ -220,14 +232,14 @@ describe("completion", () => {
 			r.tab("t1", facts);
 			await r.ready();
 			r.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
-			r.advance(COMPLETION_DEBOUNCE_MS);
+			await r.advance(COMPLETION_DEBOUNCE_MS);
 			expect(r.sent, JSON.stringify(facts)).toEqual([]);
 		}
 		const gone = rig();
 		gone.phone("iPhone");
 		await gone.ready();
 		gone.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
-		gone.advance(COMPLETION_DEBOUNCE_MS);
+		await gone.advance(COMPLETION_DEBOUNCE_MS);
 		expect(gone.sent).toEqual([]);
 	});
 
@@ -238,14 +250,14 @@ describe("completion", () => {
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: { stopReason: "aborted" } });
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: undefined });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent).toEqual([]);
 		const outcome = done();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.handle({ type: "busy", tabId: "t1" });
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent).toHaveLength(1);
 	});
 
@@ -259,7 +271,7 @@ describe("completion", () => {
 			tabId: "t1",
 			outcome: { stopReason: "error", errorMessage: "429\n  rate   limited" },
 		});
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent[0]?.payload).toMatchObject({
 			kind: "error",
 			body: "Stopped with error: 429 rate limited",
@@ -274,7 +286,7 @@ describe("completion", () => {
 		r.tab("t1");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: { stopReason: "stop" } });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent[0]?.payload.body).toBe("완료");
 	});
 });
@@ -320,7 +332,7 @@ describe("asks", () => {
 		r.tab("t2");
 		await r.ready();
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q1", text: "Go?" });
-		r.advance(10_000);
+		await r.advance(10_000);
 		r.notifier.handle({ type: "askClosed", tabId: "t1", requestId: "q1" });
 		expect(r.sent.at(-1)).toEqual({
 			deviceId: id,
@@ -332,7 +344,7 @@ describe("asks", () => {
 		expect(r.sent).toHaveLength(2);
 		// A tab that ends with an ask open retracts it too.
 		r.notifier.handle({ type: "ask", tabId: "t2", requestId: "q2", text: "Go?" });
-		r.advance(10_000);
+		await r.advance(10_000);
 		r.notifier.handle({ type: "released", tabId: "t2" });
 		expect(r.sent.at(-1)?.payload).toMatchObject({ kind: "clear", tag: "tab:t2" });
 	});
@@ -366,7 +378,7 @@ describe("asks", () => {
 		r.tab("t1");
 		await r.ready();
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q1", text: "One?" });
-		r.advance(10_000);
+		await r.advance(10_000);
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q2", text: "Two?" });
 		r.notifier.handle({ type: "askClosed", tabId: "t1", requestId: "q1" });
 		expect(r.sent.some(item => item.payload.kind === "clear")).toBe(false);
@@ -395,10 +407,10 @@ describe("who is told", () => {
 		r.tab("t1");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent.map(item => item.deviceId)).toEqual([all]);
 		r.sent.length = 0;
-		r.advance(4000);
+		await r.advance(4000);
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q1", text: "Go?" });
 		expect(r.sent.map(item => item.deviceId).sort()).toEqual([all, askOnly].sort());
 		expect([none, unsubscribed].some(deviceId => r.sent.some(item => item.deviceId === deviceId))).toBe(false);
@@ -429,7 +441,7 @@ describe("who is told", () => {
 		r.notifier.handle({ type: "ask", tabId: "b", requestId: "q2", text: "B?" });
 		expect(r.sent).toHaveLength(1);
 		r.visible.add(id);
-		r.advance(4000);
+		await r.advance(4000);
 		expect(r.sent).toHaveLength(1);
 	});
 
@@ -440,8 +452,8 @@ describe("who is told", () => {
 		r.tab("t1", { title: "Secret migration" });
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done("Dropped the production table.") });
-		r.advance(COMPLETION_DEBOUNCE_MS);
-		r.advance(4000);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(4000);
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q1", text: "Drop users?" });
 		const forPrivate = r.sent.filter(item => item.deviceId === id).map(item => item.payload);
 		expect(forPrivate).toEqual([
@@ -458,7 +470,7 @@ describe("who is told", () => {
 		r.tab("t1");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: { stopReason: "error", errorMessage: "boom" } });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent[0]?.payload).toMatchObject({ title: "작업이 오류로 중단됐어요", body: "" });
 	});
 });
@@ -470,13 +482,13 @@ describe("batching (notification-batch.ts)", () => {
 		for (const tab of ["a", "b", "c"]) r.tab(tab);
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done("A done.") });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent).toHaveLength(1);
 		r.notifier.handle({ type: "idle", tabId: "b", outcome: done("B done.") });
 		r.notifier.handle({ type: "idle", tabId: "c", outcome: { stopReason: "error", errorMessage: "boom" } });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent).toHaveLength(1);
-		r.advance(4000 - COMPLETION_DEBOUNCE_MS);
+		await r.advance(4000 - COMPLETION_DEBOUNCE_MS);
 		expect(r.sent).toHaveLength(2);
 		expect(r.sent[1]).toEqual({
 			deviceId: r.sent[0]?.deviceId,
@@ -500,9 +512,9 @@ describe("batching (notification-batch.ts)", () => {
 		r.tab("b");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.handle({ type: "ask", tabId: "b", requestId: "q1", text: "Go?" });
-		r.advance(4000);
+		await r.advance(4000);
 		const summary = r.sent.at(-1);
 		expect(summary?.payload).toMatchObject({ kind: "batch", title: "1 task finished · 1 needs you" });
 		expect(summary?.options).toEqual({ ttl: 6 * 60 * 60, urgency: "high" });
@@ -518,10 +530,10 @@ describe("batching (notification-batch.ts)", () => {
 		await r.ready();
 		r.notifier.handle({ type: "ask", tabId: "a", requestId: "q1", text: "Go?" });
 		r.notifier.handle({ type: "idle", tabId: "b", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
-		r.advance(4000);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(4000);
 		expect(r.sent.at(-1)?.payload.title).toBe("1 task finished · 1 needs you");
 	});
 
@@ -533,10 +545,10 @@ describe("batching (notification-batch.ts)", () => {
 		r.tab("b");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.handle({ type: "idle", tabId: "b", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
-		r.advance(4000);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(4000);
 		expect(r.sent.filter(item => item.deviceId === askOnly)).toEqual([]);
 		expect(r.sent.filter(item => item.deviceId === everything).map(item => item.payload.kind)).toEqual([
 			"completion",
@@ -551,10 +563,10 @@ describe("batching (notification-batch.ts)", () => {
 		r.tab("b");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.handle({ type: "ask", tabId: "b", requestId: "q1", text: "Go?" });
 		r.notifier.handle({ type: "askClosed", tabId: "b", requestId: "q1" });
-		r.advance(4000);
+		await r.advance(4000);
 		expect(r.sent.at(-1)?.payload).toMatchObject({ kind: "batch", title: "1 task finished", tabId: "a" });
 	});
 
@@ -568,7 +580,7 @@ describe("batching (notification-batch.ts)", () => {
 		r.notifier.handle({ type: "ask", tabId: "b", requestId: "q2", text: "B?" });
 		r.notifier.handle({ type: "askClosed", tabId: "a", requestId: "q1" });
 		r.notifier.handle({ type: "askClosed", tabId: "b", requestId: "q2" });
-		r.advance(4000);
+		await r.advance(4000);
 		expect(r.sent.filter(item => item.payload.kind === "batch")).toEqual([]);
 	});
 
@@ -580,7 +592,7 @@ describe("batching (notification-batch.ts)", () => {
 		await r.ready();
 		r.notifier.handle({ type: "ask", tabId: "a", requestId: "q1", text: "Go?" });
 		r.notifier.handle({ type: "ask", tabId: "b", requestId: "q2", text: "Go?" });
-		r.advance(4000);
+		await r.advance(4000);
 		expect(r.sent.at(-1)?.payload).toMatchObject({ kind: "batch", title: "2 need you", body: "" });
 		expect(JSON.stringify(r.sent)).not.toMatch(/Secret/);
 	});
@@ -636,7 +648,7 @@ describe("subscription lifecycle", () => {
 		r.devices.onRevoked(deviceId => r.notifier.dropDevice(deviceId));
 		r.devices.revoke(id);
 		r.sent.length = 0;
-		r.advance(4000);
+		await r.advance(4000);
 		expect(r.sent.map(item => item.deviceId)).toEqual([other]);
 		r.notifier.handle({ type: "ask", tabId: "a", requestId: "q3", text: "Again?" });
 		expect(r.sent.some(item => item.deviceId === id)).toBe(false);
@@ -650,7 +662,7 @@ describe("subscription lifecycle", () => {
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
 		r.notifier.handle({ type: "released", tabId: "t1" });
 		r.dropTab("t1");
-		r.advance(COMPLETION_DEBOUNCE_MS * 2);
+		await r.advance(COMPLETION_DEBOUNCE_MS * 2);
 		expect(r.sent).toEqual([]);
 	});
 
@@ -661,7 +673,7 @@ describe("subscription lifecycle", () => {
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done() });
 		r.notifier.dispose();
-		r.advance(10_000);
+		await r.advance(10_000);
 		expect(r.sent).toEqual([]);
 	});
 });
@@ -675,15 +687,15 @@ describe("who is at a desktop (presence.ts)", () => {
 		await r.ready();
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q1", text: "Go?" });
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
-		r.advance(10_000);
+		await r.advance(10_000);
 		expect(r.sent).toEqual([]);
 		away = undefined;
 		r.notifier.handle({ type: "ask", tabId: "t1", requestId: "q2", text: "Still there?" });
 		expect(r.sent.map(item => item.payload.kind)).toEqual(["ask"]);
-		r.advance(4000);
+		await r.advance(4000);
 		away = true;
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done("Done now.") });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		expect(r.sent.at(-1)?.payload).toMatchObject({ kind: "completion", body: "Done now." });
 	});
 
@@ -707,7 +719,7 @@ describe("seen (the person looked at the tab)", () => {
 		r.tab("t1");
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "t1", outcome: done() });
-		r.advance(COMPLETION_DEBOUNCE_MS + 4000);
+		await r.advance(COMPLETION_DEBOUNCE_MS + 4000);
 		r.sent.length = 0;
 		r.notifier.seen("t1");
 		expect(r.sent).toEqual([
@@ -727,11 +739,11 @@ describe("seen (the person looked at the tab)", () => {
 		for (const tab of ["a", "b"]) r.tab(tab);
 		await r.ready();
 		r.notifier.handle({ type: "idle", tabId: "a", outcome: done("A done.") });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.handle({ type: "idle", tabId: "b", outcome: done("B done.") });
-		r.advance(COMPLETION_DEBOUNCE_MS);
+		await r.advance(COMPLETION_DEBOUNCE_MS);
 		r.notifier.seen("b");
-		r.advance(4000);
+		await r.advance(4000);
 		expect(r.sent.at(-1)?.payload).toMatchObject({ kind: "batch", title: "1 task finished", body: "Tab a" });
 	});
 
@@ -742,7 +754,7 @@ describe("seen (the person looked at the tab)", () => {
 		await r.ready();
 		r.notifier.handle({ type: "ask", tabId: "a", requestId: "q1", text: "One?" });
 		r.notifier.handle({ type: "ask", tabId: "a", requestId: "q2", text: "Two?" });
-		r.advance(4000);
+		await r.advance(4000);
 		r.notifier.handle({ type: "ask", tabId: "b", requestId: "q3", text: "Three?" });
 		expect(r.sent.map(item => [item.payload.kind, item.payload.badge])).toEqual([
 			["ask", 1],
