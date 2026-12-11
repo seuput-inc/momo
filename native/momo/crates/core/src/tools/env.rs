@@ -137,14 +137,38 @@ async fn omp_run_env_method(call: Call) -> Result<Reply, Fault> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SpawnEnvOverAsk {
     env: BTreeMap<String, String>,
+    /// The login shell's proxy variables too (an omp tab, which applies Momo's proxy policy over them).
+    #[serde(default)]
+    include_proxy: bool,
 }
 
-/// `tools.spawnEnvOver {env}`: the whole spawn environment with `env` (a process's own variables) over it.
+/// `tools.spawnEnvOver {env, includeProxy?}`: the whole spawn environment with `env` (a process's own variables) over
+/// it, ambient repository selectors and test switches dropped. Main's own spawns (the stock helper's sign-in terminal,
+/// the land check's shell, memory's commands, the omp tabs) read it whole: main computes no spawn environment.
 async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
     let ask: SpawnEnvOverAsk = call.params()?;
-    Reply::json(&crate::run::over_spawn_env(&ask.env).await)
+    let mut env = if ask.include_proxy {
+        crate::run::over_env(super::ipc::base_env_map(true).await, &ask.env)
+    } else {
+        crate::run::over_spawn_env(&ask.env).await
+    };
+    keep_hidden(&mut env, &process_env());
+    Reply::json(&env)
+}
+
+/// [`HIDE_SYSTEM_GIT`]'s folders as `process` (main's environment) has them, hidden: the install check's omp must find
+/// only the managed Git (`scripts/setup-install-check.ts`), as main's own spawns did when they kept main's variables
+/// over the core's (the core's installs get the real folders back).
+fn keep_hidden(env: &mut BTreeMap<String, String>, process: &BTreeMap<String, String>) {
+    for name in hidden_program_files(process).into_keys() {
+        match process.get(&name) {
+            Some(value) => env.insert(name, value.clone()),
+            None => env.remove(&name),
+        };
+    }
 }
 
 #[derive(Deserialize)]
@@ -154,25 +178,36 @@ struct FindBinAsk {
     /// Homebrew's bin dirs too, after the PATH (macOS; `MOMO_TEST_BREW_DIRS` replaces them).
     #[serde(default)]
     brew: bool,
+    /// Bun's own bin folder too, after the PATH (`BUN_INSTALL`'s, else `.bun` in the home folder: where setup
+    /// installs Bun; was main's `findBun`).
+    #[serde(default)]
+    bun: bool,
 }
 
-/// `tools.findBin {names, brew?}`: the first of `names` along the spawn PATH, then in Homebrew's bin dirs; null when
-/// none is there.
+/// `tools.findBin {names, brew?, bun?}`: the first of `names` along the spawn PATH, then in Homebrew's bin dirs and
+/// Bun's; null when none is there.
 async fn find_bin_method(call: Call) -> Result<Reply, Fault> {
     let ask: FindBinAsk = call.params()?;
     let path = super::ipc::spawn_path().await;
-    let brew = if ask.brew && cfg!(target_os = "macos") {
+    let mut dirs = if ask.brew && cfg!(target_os = "macos") {
         super::spawn::brew_bin_dirs()
     } else {
         Vec::new()
     };
-    let found = off_hub(move || find_bin(&ask.names, &path, &brew)).await;
+    if ask.bun {
+        let env = crate::run::spawn_env_base().await;
+        dirs.push(crate::fs::path::host_join(&[
+            &crate::run::bun_install_dir(&env),
+            "bin",
+        ]));
+    }
+    let found = off_hub(move || find_bin(&ask.names, &path, &dirs)).await;
     Reply::json(&found)
 }
 
-/// The first of `names` along `path`, then in the `brew` dirs.
-fn find_bin(names: &[String], path: &str, brew: &[String]) -> Option<String> {
-    let extra: Vec<String> = brew
+/// The first of `names` along `path`, then in the `extra` dirs.
+fn find_bin(names: &[String], path: &str, extra: &[String]) -> Option<String> {
+    let extra: Vec<String> = extra
         .iter()
         .flat_map(|dir| {
             names
@@ -500,6 +535,37 @@ mod tests {
         );
         assert_eq!(without_hidden_git("A;B", &BTreeMap::new()), "A;B");
         assert!(hidden_program_files(&BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn main_s_spawns_keep_the_hidden_program_files_main_has() {
+        let process: BTreeMap<String, String> = [
+            (
+                HIDE_SYSTEM_GIT.to_owned(),
+                r#"{"ProgramFiles":"C:\\Program Files","ProgramW6432":"C:\\Program Files"}"#
+                    .to_owned(),
+            ),
+            ("ProgramFiles".to_owned(), "C:\\empty".to_owned()),
+        ]
+        .into();
+        let mut env: BTreeMap<String, String> = [
+            ("ProgramFiles".to_owned(), "C:\\Program Files".to_owned()),
+            ("ProgramW6432".to_owned(), "C:\\Program Files".to_owned()),
+            ("PATH".to_owned(), "C:\\bun".to_owned()),
+        ]
+        .into();
+        keep_hidden(&mut env, &process);
+        assert_eq!(
+            env,
+            [
+                ("ProgramFiles".to_owned(), "C:\\empty".to_owned()),
+                ("PATH".to_owned(), "C:\\bun".to_owned()),
+            ]
+            .into()
+        );
+        let mut untouched = env.clone();
+        keep_hidden(&mut untouched, &BTreeMap::new());
+        assert_eq!(untouched, env);
     }
 
     #[cfg(unix)]
