@@ -2462,6 +2462,68 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 });
 
 describe("SidecarPool session cwd tracking", () => {
+	it("keeps the desktop project's lifetime with the window, including before its first tab and after core loss", async () => {
+		const { pool } = fakePool();
+		const a = fakeWindow(81);
+		const b = fakeWindow(82);
+		const phone = fakeWindow(-81);
+		const projects = async () => (await core().call("pool.windowCwds", { windows: [82, -81, 81, 99] })).result;
+		pool.registerWindow(a.win, "/one");
+		pool.registerWindow(b.win, "/two");
+		pool.registerWindow(phone.win, "/phone");
+		expect(await projects()).toEqual(["/two", null, "/one", null]);
+		pool.setWindowCwd(a.win, "/new");
+		pool.acquire("/tab", a.win, "tab");
+		pool.releaseTab("tab");
+		expect(a.win.listenerCount("closed")).toBe(1);
+		core().abandon("replace the core while both windows have no tabs");
+		// Shell entry may be the first reader, with only the page id of a window still awaiting its first tab.
+		expect(pool.windowCwd(82)).toBe("/two");
+		expect(pool.windowCwd(81)).toBe("/new");
+		expect(pool.windowCwd(99)).toBeNull();
+		expect(await projects()).toEqual(["/two", null, "/new", null]);
+
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-window-log-"));
+		try {
+			const file = path.join(dir, "gui-runtime.jsonl");
+			await core().call("logs.runtime", {
+				file,
+				context: { appVersion: "1", platform: "darwin", pid: 1, windowId: 81 },
+				report: { source: "preload", message: "page failed" },
+			});
+			expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({ windowId: 81, cwd: "/new" });
+		} finally {
+			fs.rmSync(dir, { force: true, recursive: true });
+		}
+		a.close();
+		pool.setWindowCwd(a.win, "/late");
+		expect(await projects()).toEqual(["/two", null, null, null]);
+		b.close();
+	});
+
+	it("saves registered desktop windows in live order, preserving the stored session on quit or the last close", () => {
+		const { pool } = fakePool();
+		const a = fakeWindow(83);
+		const b = fakeWindow(84);
+		const phone = fakeWindow(-83);
+		pool.registerWindow(a.win, "/a");
+		pool.registerWindow(b.win, "/b");
+		pool.acquire("/tab-a", a.win, "a");
+		pool.acquire("/tab-b", b.win, "b");
+		pool.acquire("/phone", phone.win, "p");
+		const order = [b.win, phone.win, a.win];
+		const stored = pool.desktopLayoutsToSave(order, false, null);
+		expect(stored?.map(layout => layout.tabs[0]?.cwd)).toEqual(["/tab-b", "/tab-a"]);
+		expect(pool.desktopLayoutsToSave(order, false, stored)).toBeNull();
+		// Main has taken A off its live list, before its close reaches the pool.
+		expect(pool.desktopLayoutsToSave([b.win], false, stored)?.map(layout => layout.tabs[0]?.cwd)).toEqual(["/tab-b"]);
+		expect(pool.desktopLayoutsToSave([b.win], true, stored)).toBeNull();
+		a.close();
+		b.close();
+		expect(pool.desktopLayoutsToSave([], false, stored)).toBeNull();
+		phone.close();
+	});
+
 	it("adoptSessionCwd re-roots the tab and pushes the live cwd over TAB_STATUS", () => {
 		const { pool, sidecars } = fakePool();
 		const fw = fakeWindow(1);

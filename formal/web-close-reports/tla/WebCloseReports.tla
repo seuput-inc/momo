@@ -203,7 +203,7 @@ HostRefuses(t) ==
 
 \* After the read or host ACK, the router holds its lock through removal. Reports may arrive during either await.
 \* @code src/main/agent-control/host.ts:1837-1844 release: the guard names the page's router and device
-\* @code native/momo/crates/core/src/pool/windows.rs:631-658 release_entry: removal inside unless_dirty
+\* @code native/momo/crates/core/src/pool/windows.rs:653-689 release_entry: removal inside unless_dirty
 \* @code native/momo/crates/remote/src/web/router.rs:669-685 unless_dirty: check and removal under the router's lock
 CloseRelease(t) ==
     /\ t \in deciding

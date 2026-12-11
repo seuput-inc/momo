@@ -94,6 +94,14 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
 /// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
 /// `tabInventory` through `rules::assess_quit_risk`. Read on the hub thread, where the pools live.
 pub fn register(registry: &mut crate::server::Registry) {
+    #[derive(serde::Deserialize)]
+    struct WindowCwds {
+        windows: Vec<i64>,
+    }
+    registry.add("pool.windowCwds", |call| {
+        let cwds = call.params::<WindowCwds>().map(|p| window_cwds(p.windows));
+        Box::pin(async move { crate::server::Reply::json(&cwds?.await?) })
+    });
     registry.add("pool.mcpChanged", |call| {
         Box::pin(async move {
             let change: Value = call.params()?;
@@ -113,6 +121,24 @@ pub fn register(registry: &mut crate::server::Registry) {
             crate::server::Reply::json(&risk)
         })
     });
+}
+
+/// The shell supplies its live page ids in window creation order. Queue the snapshot as the frame arrives, before
+/// the server schedules the wait, so a following close cannot overtake the read on the hub.
+pub(crate) fn window_cwds(
+    windows: Vec<i64>,
+) -> impl Future<Output = Result<Vec<Option<String>>, Fault>> + Send {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    crate::hub::post(move || {
+        let cwds = main_pool()
+            .map(|ctx| windows.into_iter().map(|win| ctx.window_cwd(win)).collect())
+            .ok_or_else(|| Fault::new("no_instance", "The desktop pool is not open"));
+        let _ = tx.send(cwds);
+    });
+    async move {
+        rx.await
+            .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?
+    }
 }
 
 /// `pool.mcpChanged` `{names, all?}` (main's local MCP handlers, once a change succeeded): every live session of this
@@ -151,6 +177,21 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     let opts: Value = serde_json::from_str(opts.get()).unwrap_or(Value::Null);
     let pool = Pool {
         epoch: id,
+        // Seed the windows before publishing a replacement pool: the shell can read them before the tabs are reseeded.
+        windows: opts["windowCwds"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, cwd)| {
+                Some((
+                    id.parse().ok()?,
+                    state::Window {
+                        cwd: Some(cwd.as_str()?.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect(),
         layout_version: opts["layoutVersion"].as_i64().unwrap_or(1),
         max_former_tab_ids: opts["maxFormerTabIds"]
             .as_u64()
@@ -712,6 +753,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .map_or(Value::Null, |owner| Value::from(owner.tab_id.clone()))
         })),
         // ---- windows ----
+        "setWindowCwd" => Outcome::Now(ctx.set_window_cwd(&p)),
+        "windowCwd" => Outcome::Now(p.i("win").map(|win| json!(ctx.window_cwd(win)))),
         "attachViewer" => later(async move {
             Ok(Value::from(
                 ctx.attach_viewer(p.i("win")?, &p.s("tab")?).await?,
@@ -958,6 +1001,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             later(async move { Ok(Value::from(ctx.apply_extension_update(&p.v("plan")).await?)) })
         }
         "tabLayoutForWindow" => later(async move { ctx.tab_layout_for_window(p.i("win")?).await }),
+        "desktopLayoutsToSave" => later(async move { ctx.desktop_layouts_to_save(p.0).await }),
         "restoreLayout" => later(async move {
             Ok(Value::from(
                 ctx.restore_layout(p.i("win")?, &p.v("layout")).await?,

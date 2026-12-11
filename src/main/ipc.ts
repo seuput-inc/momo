@@ -497,7 +497,7 @@ function cwdFor(deps: IpcDeps, caller: IpcCaller, tabId?: string): string | null
 	const target = deps.sidecarPool.tabTarget(win, tabId);
 	if (tabId) return target && !target.device ? target.sidecar.cwd : null;
 	if (target && !target.device) return target.sidecar.cwd;
-	return deps.windowManager.recordFor(win)?.cwd ?? null;
+	return win.isDestroyed() ? null : deps.sidecarPool.windowCwd(win.webContents.id);
 }
 
 /** The quick terminal's files are its scratch notes, `<userData>/notes` (made at first use, this user's alone). */
@@ -903,18 +903,18 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	};
 
 	// A closed window's benchmark and model setup stop with it.
-	windowManager.subscribeWindowClosed(record => {
-		const caller = benchCaller(record.id);
+	windowManager.subscribeWindowClosed(wcId => {
+		const caller = benchCaller(wcId);
 		void deps.machine.abortBenchmark(caller);
-		const device = remoteBenchmarks.get(record.id);
-		remoteBenchmarks.delete(record.id);
+		const device = remoteBenchmarks.get(wcId);
+		remoteBenchmarks.delete(wcId);
 		if (device)
 			void pickMachine(device, deps.machine, remoteMachine)
 				.abortBenchmark(caller)
 				.catch(() => false);
 		void deps.machine.abortModelSetup(caller);
-		const setupDevice = remoteModelSetups.get(record.id);
-		remoteModelSetups.delete(record.id);
+		const setupDevice = remoteModelSetups.get(wcId);
+		remoteModelSetups.delete(wcId);
 		if (setupDevice)
 			void pickMachine(setupDevice, deps.machine, remoteMachine)
 				.abortModelSetup(caller)
@@ -1677,12 +1677,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						sidecarPool.noteSessionFile(issuerTabId, state?.sessionFile ?? null);
 						// switch_session re-roots the agent with no main-observable
 						// event; get_state (run by every hydrate) carries the live
-						// cwd. Adopt it so the tab chip tracks the session, and sync
-						// the window record (menu "New Window" reads cwd from it) —
-						// the same tail as a project switch, minus the respawn. The
-						// record keeps local paths: a host's cwd means nothing here.
+						// cwd. Update the tab chip and, for a local tab, the desktop
+						// folder that New Window opens.
 						if (state?.cwd && sidecarPool.adoptSessionCwd(issuerTabId, state.cwd) && !sidecar.device) {
-							windowManager.setRecordCwd(win, state.cwd);
+							sidecarPool.setWindowCwd(win, state.cwd);
 						}
 					}
 				}
@@ -3760,8 +3758,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const cwd = canonicalCwd(result.filePaths[0]);
 			prefsStore.set("lastProject", cwd);
 			// Per-window project switch: restart only this window's sidecar and keep
-			// the window record in sync (menu "New Window" reads cwd from it).
-			windowManager.setRecordCwd(win, cwd);
+			// the pool's local folder for New Window in sync.
+			sidecarPool.setWindowCwd(win, cwd);
 			sidecar.restart(cwd);
 			// The folder the person picked is a project of the sidebar from now on (src/main/sidebar-projects.ts).
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
@@ -3771,7 +3769,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// workspace manager to jump to a recent project. Validates the directory
 		// exists, then restarts the sidecar there (same tail as select-project).
 		// On a paired host the directory is checked there, and this machine's
-		// last-project pref and window record keep local paths only.
+		// last-project pref and window folder keep local paths only.
 		setProject: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { cwd?: string } | undefined;
@@ -3800,7 +3798,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 			prefsStore.set("lastProject", cwd);
 			const win = caller.win;
-			if (win) windowManager.setRecordCwd(win, cwd);
+			if (win) sidecarPool.setWindowCwd(win, cwd);
 			target.sidecar.restart(cwd);
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
 			return true;
