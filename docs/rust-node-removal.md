@@ -535,6 +535,20 @@ For a bot move, the core identifies sessions and unwritten tabs, refuses running
 A ready local stock lane admits an ordinary page `abort` against its process ID. The pool records the stop in the resume state and the existing turn-stop log, and the running-change callback cancels main's pending account failover and notifies Autopilot. Only then does the lane send the command, with the page's origin removed. A changed process after admission returns a delivery error. Startup waits, other backends, the queue-restoring stop and external tabs retain their dispatchers.
 
 Simple fresh agent tabs in registered desktop windows acquire directly in the pool. Stored sessions, bot opens, account and worktree inputs still reach the tab spawn dispatcher. An empty registered window answers its initial sidecar status from its folder. The tab release hook already closes its terminals, so an owner close no longer issues a second `tabs.ipcPort.closed` callback.
+### Stage 2 B3-29 · Remote device records (#410)
+
+`remote:revoke-peer` and `remote:set-peer-limits` now change the core's records before main sees them. Revoke checks the device id, removes the peer record and destroys that device's host links on the core's one devices instance (`Devices::revoke`, the same code as `remote.devices.revoke`). Main is then asked `peerRevoked`, which ends the benchmarks, model setup and host tabs it ran for the device (`dropPeer`) and answers the state. Limits are checked as `PeerLimitsPayload` did: a non-empty id and whole numbers from 0 to `Number.MAX_SAFE_INTEGER`, with other keys ignored. The core writes them to the shared peers store through the quota's own record edit (`quota::set_peer_limits`), so the next quota `view` reads them. Main is then asked `peerLimitsSet`, which checks the device's bot homes again and answers the state. A bad payload or an unknown device is still `remote_unknown_device`.
+
+`remote.ipcPort` keeps the following methods because each needs a live object that only main holds:
+
+- `getState` uses the RemoteHost connections and app versions, the host tabs running turns, and the keep-awake hold.
+- `setHostEnabled` builds and starts RemoteHost.
+- `blockPeer` uses Mobile web's synchronous blocks copy and its ordered `web.blocks.add` sequence. It revokes through `remote.devices.revoke`.
+- `watchTailnet` uses the window's close hook and the watcher list that `SharingCore` restores after a core loss.
+- `connect` and `removeHost` swap or drop main's `RemoteClient` link and its tabs, and tell the bots mirror and the session lists.
+- `tailscaleAction` runs `MobileWebService`'s `start-app` step chain.
+
+`peerRevoked` and `peerLimitsSet` replace `revokePeer` and `setPeerLimits`. They do only main's part and change no record.
 
 ### Stage 2 B3-33 · Open in Preview and profile changes without main (#414)
 
