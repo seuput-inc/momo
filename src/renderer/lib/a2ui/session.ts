@@ -8,6 +8,7 @@
  */
 
 import {
+	type ActionListener,
 	type ActionPayload,
 	MessageProcessor,
 	RELAXED_VALIDATION,
@@ -151,7 +152,7 @@ export class A2uiSession {
 	#owners = new Map<string, string>();
 	#version = 0;
 	readonly #listeners = new Set<() => void>();
-	readonly #actionListeners = new Set<(action: ActionPayload) => void>();
+	readonly #actionListeners = new Set<ActionListener>();
 
 	constructor(locale: string) {
 		this.#locale = locale;
@@ -169,7 +170,7 @@ export class A2uiSession {
 	};
 
 	/** Hears every action a surface fires; whether it may reach the agent is the caller's decision. */
-	onAction(listener: (action: ActionPayload) => void): () => void {
+	onAction(listener: ActionListener): () => void {
 		this.#actionListeners.add(listener);
 		return () => this.#actionListeners.delete(listener);
 	}
@@ -231,8 +232,8 @@ export class A2uiSession {
 		});
 	}
 
-	#action(action: ActionPayload): void {
-		for (const listener of this.#actionListeners) listener(action);
+	async #action(action: ActionPayload): Promise<void> {
+		await Promise.all(Array.from(this.#actionListeners, listener => listener(action)));
 	}
 
 	#reset(): void {

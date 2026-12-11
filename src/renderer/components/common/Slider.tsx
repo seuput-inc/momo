@@ -9,9 +9,8 @@
  * at their size.
  */
 
-import { useId } from "react";
 import { cx, uiLocale } from "../../lib/format";
-import { FieldLabel } from "./Input";
+import { FieldLabel, FieldShell, useFieldIds } from "./Input";
 
 export interface SliderProps {
 	label: string;
@@ -21,33 +20,37 @@ export interface SliderProps {
 	max: number;
 	step?: number;
 	disabled?: boolean;
+	error?: string;
 	id?: string;
 	className?: string;
 }
 
-export function Slider({ label, value, onChange, min = 0, max, step, disabled, id, className }: SliderProps) {
-	const autoId = useId();
-	const controlId = id ?? autoId;
+export function Slider({ label, value, onChange, min = 0, max, step, disabled, error, id, className }: SliderProps) {
+	const ids = useFieldIds(id, undefined, Boolean(error));
 	return (
-		<div className={cx(disabled && "opacity-50", className)} data-slider>
-			<div className="flex items-baseline justify-between gap-2">
-				<FieldLabel htmlFor={controlId}>{label}</FieldLabel>
-				{/* The slider announces its own value; this is the sighted reading of it. */}
-				<span aria-hidden className="text-sc-sm text-(--sc-text-muted) tabular-nums">
-					{value.toLocaleString(uiLocale())}
-				</span>
+		<FieldShell controlId={ids.controlId} error={error} noteId={ids.noteId} className={className}>
+			<div className={cx(disabled && "opacity-50")} data-slider>
+				<div className="flex items-baseline justify-between gap-2">
+					<FieldLabel htmlFor={ids.controlId}>{label}</FieldLabel>
+					{/* The slider announces its own value; this is the sighted reading of it. */}
+					<span aria-hidden className="text-sc-sm text-(--sc-text-muted) tabular-nums">
+						{value.toLocaleString(uiLocale())}
+					</span>
+				</div>
+				<input
+					aria-invalid={error ? true : undefined}
+					aria-describedby={ids.describedBy}
+					className="block w-full cursor-pointer accent-(--sc-accent) disabled:cursor-not-allowed"
+					disabled={disabled}
+					id={ids.controlId}
+					max={max}
+					min={min}
+					onChange={event => onChange(Number(event.target.value))}
+					step={step}
+					type="range"
+					value={value}
+				/>
 			</div>
-			<input
-				className="block w-full cursor-pointer accent-(--sc-accent) disabled:cursor-not-allowed"
-				disabled={disabled}
-				id={controlId}
-				max={max}
-				min={min}
-				onChange={event => onChange(Number(event.target.value))}
-				step={step}
-				type="range"
-				value={value}
-			/>
-		</div>
+		</FieldShell>
 	);
 }
