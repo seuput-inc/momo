@@ -114,6 +114,15 @@ struct Limits {
 }
 
 impl Limits {
+    /// The record's change: these limits, or none when neither is set.
+    fn patch(self) -> Patch {
+        let none = self.requests_per_day.is_none() && self.tokens_per_day.is_none();
+        Patch {
+            limits: Some((!none).then(|| self.json())),
+            usage: None,
+        }
+    }
+
     fn json(self) -> Value {
         let mut limits = Map::new();
         if let Some(requests) = self.requests_per_day {
@@ -145,6 +154,70 @@ impl Record {
     }
 }
 
+impl Records {
+    /// `apply` on `device`'s record (its pairing time, limits and usage); None for a device not paired.
+    fn edit(
+        &self,
+        device: &str,
+        apply: impl FnOnce(f64, Option<&Value>, Option<&Value>) -> Result<(Value, Patch), Fault>,
+    ) -> Result<Option<Value>, Fault> {
+        match self {
+            Records::Peers(peers) => {
+                let result = peers.relock().edit_quota(device, apply)?;
+                if result.as_ref().is_some_and(|(_, changed)| *changed) {
+                    store::save_later(peers);
+                }
+                Ok(result.map(|(answer, _)| answer))
+            }
+            Records::Web(devices) => devices.edit_quota(device, apply),
+        }
+    }
+}
+
+/// `Number.MAX_SAFE_INTEGER`: the largest limit `PeerLimitsPayload` let through.
+const MAX_LIMIT: f64 = 9_007_199_254_740_991.0;
+
+/// `PeerLimitsPayload` (was devices.ts'): `{deviceId, limits: {requestsPerDay?, tokensPerDay?}}`, the id a non-empty
+/// string and each limit, when there, a whole number from 0 to `Number.MAX_SAFE_INTEGER`. Other keys are ignored.
+fn peer_limits(payload: &Value) -> Option<(String, Limits)> {
+    let device = payload
+        .get("deviceId")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let limits = payload.get("limits")?.as_object()?;
+    let limit = |key: &str| -> Result<Option<u64>, ()> {
+        match limits.get(key) {
+            None => Ok(None),
+            Some(value) => {
+                let n = value.as_f64().ok_or(())?;
+                if n.fract() != 0.0 || !(0.0..=MAX_LIMIT).contains(&n) {
+                    return Err(());
+                }
+                Ok(Some(n as u64))
+            }
+        }
+    };
+    Some((
+        device.to_owned(),
+        Limits {
+            requests_per_day: limit("requestsPerDay").ok()?,
+            tokens_per_day: limit("tokensPerDay").ok()?,
+        },
+    ))
+}
+
+/// `remote:set-peer-limits` (was `RemoteDevices.setPeerLimits`, asked through main's `remote.ipcPort`): a paired
+/// computer's daily model-use limits (D65) on its record in `peers`, the devices instance's store and the quota's;
+/// `{}` removes them. Answers the device's id; `remote_unknown_device` for a bad payload or a device not paired.
+pub fn set_peer_limits(peers: &Arc<Mutex<Store>>, payload: &Value) -> Result<String, Fault> {
+    let (device, limits) = peer_limits(payload)
+        .ok_or_else(|| Fault::new("remote_unknown_device", "Invalid device limits"))?;
+    Records::Peers(Arc::clone(peers))
+        .edit(&device, |_, _, _| Ok((json!(true), limits.patch())))?
+        .ok_or_else(|| Fault::new("remote_unknown_device", "Unknown device"))?;
+    Ok(device)
+}
+
 impl Quota {
     fn new(which: Which, dir: &Path) -> Self {
         let records = match which {
@@ -160,28 +233,12 @@ impl Quota {
     fn run(&self, device: &str, action: Action<'_>, day: &str) -> Result<Value, Fault> {
         let apply = |pairing, limits: Option<&Value>, usage: Option<&Value>| {
             if let Action::SetLimits(new) = action {
-                let none = new.requests_per_day.is_none() && new.tokens_per_day.is_none();
-                return Ok((
-                    json!(true),
-                    Patch {
-                        limits: Some((!none).then(|| new.json())),
-                        usage: None,
-                    },
-                ));
+                return Ok((json!(true), new.patch()));
             }
             let record = Record::new(pairing, limits, usage);
             ledger::apply(&ledger_path(&self.path, device), record, action, day)
         };
-        let result = match &self.records {
-            Records::Peers(peers) => {
-                let result = peers.relock().edit_quota(device, apply)?;
-                if result.as_ref().is_some_and(|(_, changed)| *changed) {
-                    store::save_later(peers);
-                }
-                result.map(|(answer, _)| answer)
-            }
-            Records::Web(devices) => devices.edit_quota(device, apply)?,
-        };
+        let result = self.records.edit(device, apply)?;
         match (result, action) {
             (Some(answer), _) => Ok(answer),
             (None, Action::Reserve { .. }) => {
