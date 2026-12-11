@@ -168,7 +168,9 @@ function Probe() {
 	return null;
 }
 
+/** A phone: the web shell's phone mode, and a rail as wide as a phone's composer, which alone makes the line. */
 function asPhone(): void {
+	layout.width = 370;
 	document.documentElement.dataset.platform = "web";
 	Object.assign(window, {
 		matchMedia: (query: string) => ({
@@ -337,7 +339,7 @@ describe("WorkRail hides while idle (#73)", () => {
 	const IDLE_WORKER: BotWorker = { session: "s9", title: "Done", cwd: "/w", branch: null, since: "", state: "idle" };
 
 	for (const phone of [false, true])
-		describe(phone ? "on a phone" : "on a narrow desktop window", () => {
+		describe(phone ? "on a phone" : "in a wide desktop rail", () => {
 			beforeEach(() => {
 				if (phone) asPhone();
 			});
@@ -432,7 +434,6 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		bots.items = [OPEN];
 		linked.titles = { s1: "#72 Phone rail" };
 		await mount();
-		expect(rail()?.hasAttribute("data-phone")).toBe(true);
 		expect(rail()?.hasAttribute("data-compact")).toBe(true);
 		expect(line()).toBe("Workers 3·#72 Phone railItems 1");
 		// No part is a control of its own: the whole line is the one button, and no board disclosure stands beside it
@@ -585,7 +586,7 @@ describe("WorkRail on a phone: one way into one sheet (#121)", () => {
 	});
 });
 
-describe("WorkRail in a narrow desktop window: the phone's line and sheet (#415)", () => {
+describe("WorkRail: its own width is the one switch, on a phone and a desktop alike (#415)", () => {
 	const opener = () => pane.querySelector<HTMLElement>("[data-rail-open-sheet]");
 	const SESSION = {
 		changes: { isRepo: true, head: { branch: "feat/rail" }, files: [] },
@@ -598,7 +599,6 @@ describe("WorkRail in a narrow desktop window: the phone's line and sheet (#415)
 		useTodoStore.getState().setPhases(PLAN);
 		await mount();
 		expect(rail()?.hasAttribute("data-compact")).toBe(true);
-		expect(rail()?.hasAttribute("data-phone")).toBe(false);
 		expect(part("branch")?.textContent).toBe("feat/rail↑2");
 		expect(part("todos")?.textContent).toBe("Todos 1/3");
 		expect(part("diff")?.textContent).toBe("+12 −3");
@@ -638,11 +638,43 @@ describe("WorkRail in a narrow desktop window: the phone's line and sheet (#415)
 		await mount();
 		expect(opener()?.textContent).toBe("Workers 1·Session cleanupItems 1");
 		expect(railHoldsWorkers).toBe(true);
+		// Wide, the rail still counts them and its panel lists them: the transcript's lines stay aside at every width.
 		await resizeRail(800);
-		expect(railHoldsWorkers).toBe(false);
+		expect(part("running")?.tagName).toBe("BUTTON");
+		expect(railHoldsWorkers).toBe(true);
 	});
 
-	it("says a failing check or a port on the line, the facts that raise a desktop rail alone", async () => {
+	it("keeps the parts on a phone whose rail is 600 px or wider: no platform branch", async () => {
+		asPhone();
+		layout.width = 760;
+		repo.value = SESSION;
+		await mount();
+		expect(rail()?.hasAttribute("data-compact")).toBe(false);
+		expect(pane.querySelector("[data-board-host]")).not.toBeNull();
+		expect(part("diff")?.tagName).toBe("BUTTON");
+	});
+
+	it("puts a session's child sessions at work in the rail alone, wide or narrow", async () => {
+		layout.width = 900;
+		repo.value = SESSION;
+		await mount();
+		expect(railHoldsWorkers).toBe(false);
+		await act(async () => {
+			useTabsStore.setState({
+				tabs: [
+					{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false },
+					{ id: "c1", cwd: "/w", status: "running", kind: "agent", unreadDone: false, openedBy: "t1" },
+				],
+			} as never);
+		});
+		expect(part("agents")?.textContent).toBe("1");
+		expect(railHoldsWorkers).toBe(true);
+		await resizeRail(480);
+		expect(part("agents")?.textContent).toBe("Agents 1");
+		expect(railHoldsWorkers).toBe(true);
+	});
+
+	it("says a failing check or a port on the line when it has nothing else to say", async () => {
 		layout.width = 560;
 		turnChecks.value = [{ state: "passed" }, { state: "failed" }];
 		await mount();
@@ -701,7 +733,7 @@ describe("work-rail-model", () => {
 	});
 
 	it("holds a session's rail for work alone: open todos, changes, live checks, a port, agents (#73)", () => {
-		const idle = { todo: null, files: 0, ahead: 0, behind: 0, checks: [], port: false, agents: 0, phone: false };
+		const idle = { todo: null, files: 0, ahead: 0, behind: 0, checks: [], port: false, agents: 0 };
 		expect(sessionRailActive(idle)).toBe(false);
 		expect(sessionRailActive({ ...idle, checks: [{ state: "passed" }] })).toBe(false);
 		expect(sessionRailActive({ ...idle, todo: { done: 2, total: 2 } })).toBe(false);
@@ -713,8 +745,5 @@ describe("work-rail-model", () => {
 		expect(sessionRailActive({ ...idle, checks: [{ state: "running" }] })).toBe(true);
 		expect(sessionRailActive({ ...idle, port: true })).toBe(true);
 		expect(sessionRailActive({ ...idle, agents: 1 })).toBe(true);
-		// A phone's line names neither checks nor ports: they raise no line with nothing on it.
-		expect(sessionRailActive({ ...idle, port: true, checks: [{ state: "failed" }], phone: true })).toBe(false);
-		expect(sessionRailActive({ ...idle, agents: 1, phone: true })).toBe(true);
 	});
 });
