@@ -5979,6 +5979,7 @@ export const en: Record<string, string> = {
 	"composerTarget.failed": "Couldn't open the session",
 	"addToChat.label": "Add to chat",
 	"addToChat.selection": "Add the selection to a chat",
+	"selectionActions.quote": "Quote",
 	"selectionActions.label": "Selection actions",
 	"panel.preview.visual.version": "Visual version",
 	"panel.preview.visual.versionOf": "Version {version} of {count}",
