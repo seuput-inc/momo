@@ -57,17 +57,118 @@ pub fn register(registry: &mut Registry) {
         Box::pin(spawn_env_over_method(call))
     });
     registry.add("tools.findBin", |call| Box::pin(find_bin_method(call)));
+    registry.add("tools.ompCandidates", |call| {
+        Box::pin(omp_candidates_method(call))
+    });
+    registry.add("tools.ompRunEnv", |call| Box::pin(omp_run_env_method(call)));
+}
+
+/// `tools.ompCandidates {}`: every omp the spawn environment holds, in main's lookup order (was `ompCandidates` and
+/// the spawn PATH of `src/main/omp-runtime.ts`): each PATH folder with omp's launcher names, then the well-known
+/// install places, only the files this platform can start. Main reads no PATH to resolve omp.
+async fn omp_candidates_method(_call: Call) -> Result<Reply, Fault> {
+    let env = crate::run::spawn_env_base().await;
+    let base = super::spawn::base();
+    let found = off_hub(move || {
+        let platform = this_platform();
+        let windows = platform == "win32";
+        let path = crate::run::env_any_case(&env, "PATH").unwrap_or("");
+        let home = std::env::home_dir()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let profile = env
+            .get("USERPROFILE")
+            .filter(|profile| !profile.is_empty())
+            .map_or(home.as_str(), String::as_str);
+        omp_candidates(path, &home, profile, platform)
+            .into_iter()
+            .filter(|file| {
+                let at = momo_base::launch::resolve_against(file, &base, windows);
+                momo_base::launch::is_executable_file(Path::new(&at), windows)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    Reply::json(&found)
+}
+
+/// Every place omp may be installed at, in lookup order (`ompCandidates`): along `path_env`, then Bun's global bin
+/// (the profile folder's on Windows) and Homebrew's prefixes.
+fn omp_candidates(path_env: &str, home: &str, profile: &str, platform: &str) -> Vec<String> {
+    let windows = platform == "win32";
+    let names = momo_base::launch::launcher_names("omp", platform);
+    let delimiter = if windows { ';' } else { ':' };
+    let mut candidates: Vec<String> = path_env
+        .split(delimiter)
+        .filter(|dir| !dir.is_empty())
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| crate::fs::path::join(windows, &[dir, name]))
+        })
+        .collect();
+    if windows {
+        candidates.push(crate::fs::path::join(
+            true,
+            &[profile, ".bun", "bin", "omp.exe"],
+        ));
+    } else {
+        candidates.push(crate::fs::path::join(false, &[home, ".bun", "bin", "omp"]));
+        candidates.extend(["/opt/homebrew/bin/omp", "/usr/local/bin/omp"].map(str::to_owned));
+    }
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|file| seen.insert(file.clone()));
+    candidates
 }
 
 #[derive(Deserialize)]
-struct SpawnEnvOverAsk {
+struct OmpRunEnvAsk {
+    bin: String,
+    #[serde(default)]
     env: BTreeMap<String, String>,
 }
 
-/// `tools.spawnEnvOver {env}`: the whole spawn environment with `env` (a process's own variables) over it.
+/// `tools.ompRunEnv {bin, env?}`: the whole environment an omp main still starts runs with (`runOmp`):
+/// `env` (main's since the core started, the call's own) laid out as every omp the core starts gets it
+/// (`momo_base::run::omp_run_env`).
+async fn omp_run_env_method(call: Call) -> Result<Reply, Fault> {
+    let ask: OmpRunEnvAsk = call.params()?;
+    Reply::json(&crate::run::omp_run_env(&ask.bin, &ask.env).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpawnEnvOverAsk {
+    env: BTreeMap<String, String>,
+    /// The login shell's proxy variables too (an omp tab, which applies Momo's proxy policy over them).
+    #[serde(default)]
+    include_proxy: bool,
+}
+
+/// `tools.spawnEnvOver {env, includeProxy?}`: the whole spawn environment with `env` (a process's own variables) over
+/// it, ambient repository selectors and test switches dropped. Main's own spawns (the stock helper's sign-in terminal,
+/// the land check's shell, memory's commands, the omp tabs) read it whole: main computes no spawn environment.
 async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
     let ask: SpawnEnvOverAsk = call.params()?;
-    Reply::json(&crate::run::over_spawn_env(&ask.env).await)
+    let mut env = if ask.include_proxy {
+        crate::run::over_env(super::ipc::base_env_map(true).await, &ask.env)
+    } else {
+        crate::run::over_spawn_env(&ask.env).await
+    };
+    keep_hidden(&mut env, &process_env());
+    Reply::json(&env)
+}
+
+/// [`HIDE_SYSTEM_GIT`]'s folders as `process` (main's environment) has them, hidden: the install check's omp must find
+/// only the managed Git (`scripts/setup-install-check.ts`), as main's own spawns did when they kept main's variables
+/// over the core's (the core's installs get the real folders back).
+fn keep_hidden(env: &mut BTreeMap<String, String>, process: &BTreeMap<String, String>) {
+    for name in hidden_program_files(process).into_keys() {
+        match process.get(&name) {
+            Some(value) => env.insert(name, value.clone()),
+            None => env.remove(&name),
+        };
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,24 +178,36 @@ struct FindBinAsk {
     /// Homebrew's bin dirs too, after the PATH (macOS; `MOMO_TEST_BREW_DIRS` replaces them).
     #[serde(default)]
     brew: bool,
+    /// Bun's own bin folder too, after the PATH (`BUN_INSTALL`'s, else `.bun` in the home folder: where setup
+    /// installs Bun; was main's `findBun`).
+    #[serde(default)]
+    bun: bool,
 }
 
-/// `tools.findBin {names, brew?}`: the first of `names` along the spawn PATH, then in Homebrew's bin dirs; null when
-/// none is there.
+/// `tools.findBin {names, brew?, bun?}`: the first of `names` along the spawn PATH, then in Homebrew's bin dirs and
+/// Bun's; null when none is there.
 async fn find_bin_method(call: Call) -> Result<Reply, Fault> {
     let ask: FindBinAsk = call.params()?;
-    Reply::json(&find_tool(ask.names, ask.brew).await)
+    Reply::json(&find_tool(ask.names, ask.brew, ask.bun).await)
 }
 
-/// `tools.findBin` in the core: the first of `names` along the spawn PATH, then (`brew`, macOS) in Homebrew's bin dirs.
-pub(crate) async fn find_tool(names: Vec<String>, brew: bool) -> Option<String> {
+/// `tools.findBin` in the core: the first of `names` along the spawn PATH, then (`brew`, macOS) in Homebrew's bin dirs
+/// and (`bun`) in Bun's.
+pub(crate) async fn find_tool(names: Vec<String>, brew: bool, bun: bool) -> Option<String> {
     let path = super::ipc::spawn_path().await;
-    let brew = if brew && cfg!(target_os = "macos") {
+    let mut dirs = if brew && cfg!(target_os = "macos") {
         super::spawn::brew_bin_dirs()
     } else {
         Vec::new()
     };
-    off_hub(move || find_bin(&names, &path, &brew)).await
+    if bun {
+        let env = crate::run::spawn_env_base().await;
+        dirs.push(crate::fs::path::host_join(&[
+            &crate::run::bun_install_dir(&env),
+            "bin",
+        ]));
+    }
+    off_hub(move || find_bin(&names, &path, &dirs)).await
 }
 
 /// `resolveBin(name)`: `<name>.exe`, then the bare name, on Windows; Homebrew's dirs after the PATH.
@@ -104,7 +217,7 @@ pub(crate) async fn resolve_bin(name: &str) -> Option<String> {
     } else {
         vec![name.to_owned()]
     };
-    find_tool(names, true).await
+    find_tool(names, true, false).await
 }
 
 /// git, unless it is macOS's `/usr/bin/git` stub without the Command Line Tools: running that opens Apple's install
@@ -124,9 +237,9 @@ pub(crate) async fn usable_git() -> Option<String> {
     }
 }
 
-/// The first of `names` along `path`, then in the `brew` dirs.
-fn find_bin(names: &[String], path: &str, brew: &[String]) -> Option<String> {
-    let extra: Vec<String> = brew
+/// The first of `names` along `path`, then in the `extra` dirs.
+fn find_bin(names: &[String], path: &str, extra: &[String]) -> Option<String> {
+    let extra: Vec<String> = extra
         .iter()
         .flat_map(|dir| {
             names
@@ -139,13 +252,7 @@ fn find_bin(names: &[String], path: &str, brew: &[String]) -> Option<String> {
 
 /// This computer's platform as node names it.
 fn this_platform() -> &'static str {
-    if cfg!(windows) {
-        "win32"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    }
+    crate::run::host_platform()
 }
 
 #[derive(Deserialize)]
@@ -350,6 +457,28 @@ fn with_managed_tools(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn omp_is_looked_for_along_the_path_then_where_bun_and_homebrew_install_it() {
+        assert_eq!(
+            super::omp_candidates("/a::/b:/a", "/h", "/h", "darwin"),
+            [
+                "/a/omp",
+                "/b/omp",
+                "/h/.bun/bin/omp",
+                "/opt/homebrew/bin/omp",
+                "/usr/local/bin/omp",
+            ]
+        );
+        assert_eq!(
+            super::omp_candidates(r"C:\bin", r"C:\h", r"D:\p", "win32"),
+            [
+                r"C:\bin\omp.exe",
+                r"C:\bin\omp.cmd",
+                r"D:\p\.bun\bin\omp.exe",
+            ]
+        );
+    }
+
     use super::*;
 
     fn place(platform: &str, tools_dir: Option<&str>) -> Place {
@@ -438,6 +567,37 @@ mod tests {
         );
         assert_eq!(without_hidden_git("A;B", &BTreeMap::new()), "A;B");
         assert!(hidden_program_files(&BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn main_s_spawns_keep_the_hidden_program_files_main_has() {
+        let process: BTreeMap<String, String> = [
+            (
+                HIDE_SYSTEM_GIT.to_owned(),
+                r#"{"ProgramFiles":"C:\\Program Files","ProgramW6432":"C:\\Program Files"}"#
+                    .to_owned(),
+            ),
+            ("ProgramFiles".to_owned(), "C:\\empty".to_owned()),
+        ]
+        .into();
+        let mut env: BTreeMap<String, String> = [
+            ("ProgramFiles".to_owned(), "C:\\Program Files".to_owned()),
+            ("ProgramW6432".to_owned(), "C:\\Program Files".to_owned()),
+            ("PATH".to_owned(), "C:\\bun".to_owned()),
+        ]
+        .into();
+        keep_hidden(&mut env, &process);
+        assert_eq!(
+            env,
+            [
+                ("ProgramFiles".to_owned(), "C:\\empty".to_owned()),
+                ("PATH".to_owned(), "C:\\bun".to_owned()),
+            ]
+            .into()
+        );
+        let mut untouched = env.clone();
+        keep_hidden(&mut untouched, &BTreeMap::new());
+        assert_eq!(untouched, env);
     }
 
     #[cfg(unix)]

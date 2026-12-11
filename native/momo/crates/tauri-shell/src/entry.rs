@@ -1,8 +1,7 @@
 //! The app's entry points (docs/rust-node-removal.md, W2): a second launch, macOS `open-url`/`open-file` and the Dock's
 //! `activate`, the window shortcut, and the `momo://` links they carry; and the windows the app menu and the tray act on
-//! (W3). The shell decides which window shows, a folder's included: it resolves the path and finds the window on it from
-//! the cwds Node tells it (`window.cwd`, `app_window::cwd`). A window it does not have it asks Node for
-//! (`session.spawnWindow`), which owns the windows' tabs.
+//! (W3). The shell resolves a folder and matches its live windows against the core pool's current cwds. Node still
+//! answers `session.spawnWindow` while it owns the tab acquisition callbacks.
 
 use crate::{log, native_sink, page_push, registry::Identity, runtime};
 use serde_json::{Value, json};
@@ -23,13 +22,13 @@ const NODE_WAIT: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Open {
     Link(String),
-    /// A folder to show: the window already on it, else a new one there ([`resolve_absolute`], [`window_on`]).
+    /// A folder to show: the window already on it, else a new one there ([`resolve_absolute`], [`window_projects`]).
     Path(String),
     /// A second launch with nothing to open: the target window comes forward.
     Show,
     /// A Dock click or the shortcut with no window left.
     Spawn,
-    /// New Window: a window in this window's project (its cwd as Node told it, else none).
+    /// New Window: a window in this window's project (its cwd in the pool, else none).
     Window(u64),
     /// A menu item for a page with no window left: a new window's page gets `{action}` once it is up.
     Menu(Value),
@@ -129,7 +128,7 @@ fn activate_action(quit_approved: bool, windows: usize, any_visible: bool) -> Ac
 }
 
 /// One open at a time, in arrival order: the next must see the window the one before it asked Node for. Opens that come
-/// before Node serves its two commands (`session.ready`) wait and run after, in order; a spawn then is dropped, as the
+/// before Node serves the spawn command (`session.ready`) wait and run after, in order; a spawn then is dropped, as the
 /// startup is opening its windows anyway.
 struct Queue {
     send: mpsc::Sender<Open>,
@@ -194,7 +193,7 @@ pub fn activate() {
     let any_visible = windows
         .iter()
         .any(|(_, window)| window.is_visible().unwrap_or(false));
-    let approved = runtime().quit.lock().expect("quit chain").approved();
+    let approved = quit_approved();
     match activate_action(approved, windows.len(), any_visible) {
         Activate::Spawn => push(Open::Spawn),
         Activate::Show => {
@@ -332,32 +331,83 @@ fn ask_node(method: &str, params: Value) -> Value {
     })
 }
 
+fn quit_approved() -> bool {
+    runtime().quit.lock().expect("quit chain").approved()
+}
+
 /// A new window from Node: at `cwd`, else with none (the saved layout, or the app's workspace).
 fn spawn_window(cwd: Option<String>) -> Option<u64> {
+    if quit_approved() {
+        return None;
+    }
     let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd":cwd}));
     ask_node("session.spawnWindow", params)["win"].as_u64()
 }
 
-/// The cwd Node last told for window `win` (`window.cwd`): New Window opens beside it in that project.
-fn window_cwd(
-    pages: &[(u64, u64)],
-    win: u64,
-    cwd_of: impl Fn(u64) -> Option<String>,
-) -> Option<String> {
-    let (_, wc) = pages.iter().find(|(w, _)| *w == win)?;
-    cwd_of(*wc)
+/// Reads the projects of the supplied live windows in one hub turn, on the entry queue's thread. A failed read
+/// must not turn an open of an existing project into a duplicate window.
+fn window_projects(pages: &[(u64, u64)]) -> Option<Vec<(u64, String)>> {
+    if pages.is_empty() {
+        return Some(Vec::new());
+    }
+    let windows: Vec<u64> = pages.iter().map(|(_, wc)| *wc).collect();
+    let params = json!({ "windows": windows });
+    let read = crate::core_ipc::call_method("pool.windowCwds", params.clone())
+        .and_then(|call| call.wait_for(NODE_WAIT))
+        .map(|result| result.unwrap_or(Value::Null));
+    let read = projects_after_core_loss(read, quit_approved, || {
+        ask_node("session.restoreWindowCwds", params)
+    })
+    .and_then(|result| {
+        serde_json::from_value(result).map_err(|error| json!({"message": error.to_string()}))
+    })
+    .and_then(|cwds| match_projects(pages, cwds));
+    read.map_err(|error| log::log("entry.projects_failed", json!({"error":error})))
+        .ok()
 }
 
-/// The first window (in the order they were made) whose cwd is `cwd`, as main's `openPath` found it among
-/// `getAllWindows()` by `recordFor(win).cwd === target`.
-fn window_on(
+/// Main opens its pool lazily after a core loss. When this entry is its first reader, main reads the same window
+/// folders through its reattached pool client. Both paths return positional cwd values for the same page ids.
+fn projects_after_core_loss(
+    read: Result<Value, Value>,
+    quitting: impl Fn() -> bool,
+    restore: impl FnOnce() -> Value,
+) -> Result<Value, Value> {
+    match read {
+        Err(error)
+            if matches!(error["code"].as_str(), Some("core_exited" | "no_instance"))
+                && !quitting() =>
+        {
+            let folders = restore();
+            if folders.is_null() || quitting() {
+                Err(error)
+            } else {
+                Ok(folders)
+            }
+        }
+        result => result,
+    }
+}
+
+fn match_projects(
     pages: &[(u64, u64)],
-    cwd: &str,
-    cwd_of: impl Fn(u64) -> Option<String>,
-) -> Option<u64> {
-    pages
+    cwds: Vec<Option<String>>,
+) -> Result<Vec<(u64, String)>, Value> {
+    if cwds.len() != pages.len() {
+        return Err(json!({"message": "Missing window folder results"}));
+    }
+    Ok(pages
         .iter()
-        .find(|(_, wc)| cwd_of(*wc).as_deref() == Some(cwd))
+        .zip(cwds)
+        .filter_map(|((win, _), cwd)| Some((*win, cwd?)))
+        .collect())
+}
+
+/// The first live window with exactly the normalized target folder, in creation order.
+fn window_on(projects: &[(u64, String)], target: &str) -> Option<u64> {
+    projects
+        .iter()
+        .find(|(_, cwd)| cwd == target)
         .map(|(win, _)| *win)
 }
 
@@ -437,13 +487,13 @@ fn run(open: Open) {
                 log::log("entry.path_refused", json!({"path":path}));
                 return;
             };
-            match window_on(&app_pages(), &target, crate::app_window::cwd) {
-                Some(win) => {
-                    on_ui(move || reveal(win));
-                }
-                None => {
-                    spawn_window(Some(target));
-                }
+            let Some(projects) = window_projects(&app_pages()) else {
+                return;
+            };
+            if let Some(win) = window_on(&projects, &target) {
+                on_ui(move || reveal(win));
+            } else {
+                spawn_window(Some(target));
             }
         }
         Open::Show => {
@@ -457,7 +507,12 @@ fn run(open: Open) {
             spawn_window(None);
         }
         Open::Window(from) => {
-            spawn_window(window_cwd(&app_pages(), from, crate::app_window::cwd));
+            let pages = app_pages();
+            let source = pages.into_iter().find(|(win, _)| *win == from);
+            let Some(projects) = window_projects(source.as_slice()) else {
+                return;
+            };
+            spawn_window(projects.into_iter().next().map(|(_, cwd)| cwd));
         }
         Open::Menu(payload) => {
             if let Some(win) = spawn_window(None) {
@@ -629,26 +684,76 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_finds_the_first_window_on_it_and_new_window_its_project() {
-        let cwds: HashMap<u64, String> = [
-            (11, "/work".to_owned()),
-            (12, "/other".to_owned()),
-            (13, "/work".to_owned()),
-        ]
-        .into();
-        let cwd_of = |wc: u64| cwds.get(&wc).cloned();
-        // (win, wc) by window id, as `app_pages` lists them; wc 14 has not been told its cwd yet.
-        let pages = [(1, 11), (2, 12), (3, 13), (4, 14)];
-        assert_eq!(window_on(&pages, "/work", cwd_of), Some(1));
-        assert_eq!(window_on(&pages, "/other", cwd_of), Some(2));
-        assert_eq!(window_on(&pages[2..], "/work", cwd_of), Some(3));
-        assert_eq!(window_on(&pages, "/work/", cwd_of), None);
-        assert_eq!(window_on(&pages, "/elsewhere", cwd_of), None);
-        assert_eq!(window_on(&[], "/work", cwd_of), None);
-        assert_eq!(window_cwd(&pages, 2, cwd_of).as_deref(), Some("/other"));
-        // A window with no cwd told, or one gone: New Window opens as with no window chosen.
-        assert_eq!(window_cwd(&pages, 4, cwd_of), None);
-        assert_eq!(window_cwd(&pages, 9, cwd_of), None);
+    fn the_first_entry_after_core_loss_reads_the_folders_from_the_reopened_pool() {
+        let folders = json!(["/work", null]);
+        for code in ["core_exited", "no_instance"] {
+            let result =
+                projects_after_core_loss(Err(json!({"code": code})), || false, || folders.clone());
+            assert_eq!(result, Ok(folders.clone()));
+        }
+        assert_eq!(
+            projects_after_core_loss(Ok(folders.clone()), || unreachable!(), || unreachable!()),
+            Ok(folders)
+        );
+        let other = json!({"code": "timeout"});
+        assert_eq!(
+            projects_after_core_loss(Err(other.clone()), || unreachable!(), || unreachable!()),
+            Err(other)
+        );
+    }
+
+    #[test]
+    fn an_approved_quit_or_failed_recovery_never_opens_another_project() {
+        use std::cell::Cell;
+        let error = json!({"code":"no_instance"});
+        assert_eq!(
+            projects_after_core_loss(Err(error.clone()), || true, || unreachable!()),
+            Err(error.clone())
+        );
+        assert_eq!(
+            projects_after_core_loss(Err(error.clone()), || false, || Value::Null),
+            Err(error.clone())
+        );
+        let quitting = Cell::new(false);
+        assert_eq!(
+            projects_after_core_loss(
+                Err(error.clone()),
+                || quitting.get(),
+                || {
+                    quitting.set(true);
+                    json!(["/work"])
+                }
+            ),
+            Err(error)
+        );
+    }
+
+    #[test]
+    fn pool_folders_match_the_requested_pages_in_creation_order() {
+        let pages = [(1, 14), (2, 11), (3, 12), (4, 15)];
+        let cwds = vec![
+            Some("/work".into()),
+            None,
+            Some("/work".into()),
+            Some("/other".into()),
+        ];
+        let projects = match_projects(&pages, cwds).unwrap();
+        assert_eq!(
+            projects,
+            [
+                (1, "/work".into()),
+                (3, "/work".into()),
+                (4, "/other".into())
+            ]
+        );
+        assert_eq!(window_on(&projects, "/work"), Some(1));
+        assert_eq!(window_on(&projects[1..], "/work"), Some(3));
+        assert_eq!(window_on(&projects, "/other"), Some(4));
+        assert_eq!(window_on(&projects, "/work/"), None);
+        assert_eq!(window_on(&projects, "/elsewhere"), None);
+        assert_eq!(window_on(&[], "/work"), None);
+        assert!(match_projects(&pages, vec![]).is_err());
+        assert!(match_projects(&pages[..1], vec![None]).unwrap().is_empty());
     }
 
     #[test]

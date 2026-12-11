@@ -53,6 +53,7 @@ export type WindowOpenHandler = (details: WindowOpenDetails) => { action: "allow
 export class Debugger extends EventEmitter {
 	readonly #contents: WebContents;
 	#attached = false;
+	#attachment = 0;
 
 	constructor(contents: WebContents) {
 		super();
@@ -60,9 +61,19 @@ export class Debugger extends EventEmitter {
 	}
 
 	attach(_protocolVersion?: string): void {
+		this.#attach(false);
+	}
+
+	/** Attach the Preview relay. The shell sends completed relay frames alongside target membership events. */
+	attachRelay(binding?: string): void {
+		this.#attach(true, binding);
+	}
+
+	#attach(relay: boolean, binding?: string): void {
 		if (this.#attached) throw new Error("Another debugger is already attached to this WebContents.");
 		this.#attached = true;
-		this.#contents.post("wc.cdp.attach");
+		this.#attachment++;
+		this.#contents.post("wc.cdp.attach", relay ? { previewRelay: this.#attachment, localRelay: binding } : {});
 	}
 
 	isAttached(): boolean {
@@ -81,14 +92,24 @@ export class Debugger extends EventEmitter {
 		return this.#contents.cdp(method, params, sessionId, true);
 	}
 
+	onRelayFrame(post: (frame: object) => void): () => void {
+		this.on("relay-frame", post);
+		return () => this.off("relay-frame", post);
+	}
+
+	deliverRelayFrame(attachment: number, frame: object): void {
+		if (this.#attached && attachment === this.#attachment) this.emit("relay-frame", frame);
+	}
+
 	/** The shell's `wc.cdp.message`. */
-	deliver(method: string, params: unknown, sessionId: string | undefined): void {
-		if (this.#attached) this.emit("message", makeEvent(), method, params, sessionId);
+	deliver(method: string, params: unknown, sessionId: string | undefined, attachment = this.#attachment): void {
+		if (this.#attached && attachment === this.#attachment)
+			this.emit("message", makeEvent(), method, params, sessionId);
 	}
 
 	/** The shell's `wc.cdp.detached`: the page went away or DevTools took it. */
-	detachedByShell(reason: string): void {
-		if (!this.#attached) return;
+	detachedByShell(reason: string, attachment = this.#attachment): void {
+		if (!this.#attached || attachment !== this.#attachment) return;
 		this.#attached = false;
 		this.emit("detach", makeEvent(), reason);
 	}
@@ -207,12 +228,12 @@ export class WebContents extends EventEmitter implements PageRecord {
 		else this.emit(name, makeEvent(), ...args);
 	}
 
-	handleCdp(method: string, params: unknown, sessionId: string | undefined): void {
-		this.debugger.deliver(method, params, sessionId);
+	handleCdp(method: string, params: unknown, sessionId: string | undefined, attachment?: number): void {
+		this.debugger.deliver(method, params, sessionId, attachment);
 	}
 
-	handleCdpDetached(reason: string): void {
-		this.debugger.detachedByShell(reason);
+	handleCdpDetached(reason: string, attachment?: number): void {
+		this.debugger.detachedByShell(reason, attachment);
 	}
 
 	/** `wc.windowOpen`: the page asked to open a window; the app's handler decides (it only ever denies). */
@@ -592,13 +613,22 @@ export function servePages(host: Host): void {
 	});
 	client.on(
 		"wc.cdp.message",
-		({ wcId, method, params, sessionId }: { wcId: number; method: string; params: unknown; sessionId?: string }) => {
-			(host.pages.get(wcId) as WebContents | undefined)?.handleCdp(method, params, sessionId);
+		(
+			data:
+				| { wcId: number; relayFrame: object; attachment: number }
+				| { wcId: number; method: string; params: unknown; sessionId?: string; attachment?: number },
+		) => {
+			const page = host.pages.get(data.wcId) as WebContents | undefined;
+			if ("relayFrame" in data) page?.debugger.deliverRelayFrame(data.attachment, data.relayFrame);
+			else page?.handleCdp(data.method, data.params, data.sessionId, data.attachment);
 		},
 	);
-	client.on("wc.cdp.detached", ({ wcId, reason }: { wcId: number; reason: string }) => {
-		(host.pages.get(wcId) as WebContents | undefined)?.handleCdpDetached(reason);
-	});
+	client.on(
+		"wc.cdp.detached",
+		({ wcId, reason, attachment }: { wcId: number; reason: string; attachment?: number }) => {
+			(host.pages.get(wcId) as WebContents | undefined)?.handleCdpDetached(reason, attachment);
+		},
+	);
 	client.handle("wc.windowOpen", (params: { wcId: number } & WindowOpenDetails) => {
 		const page = host.pages.get(params.wcId) as WebContents | undefined;
 		return page ? page.windowOpen(params) : { action: "deny" };

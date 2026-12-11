@@ -38,6 +38,8 @@ class Lane<T> {
 	/** Pushes up to here are settled without an `ack`: they were sent before the open request of the current core. */
 	#floor = 0;
 	#version = 0;
+	#applied = 0;
+	#changed: PromiseWithResolvers<void> | null = null;
 	#loaded = false;
 	/** The newest snapshot an event brought before the open request's answer. */
 	#held: Snapshot<T> | null = null;
@@ -46,6 +48,9 @@ class Lane<T> {
 	reset(): void {
 		this.#loaded = false;
 		this.#version = 0;
+		this.#applied = 0;
+		this.#changed?.reject(new Error("Web stores restarted"));
+		this.#changed = null;
 		this.#held = null;
 		this.#floor = this.seq;
 	}
@@ -70,18 +75,28 @@ class Lane<T> {
 		if (held) this.#take(held);
 	}
 
+	async observed(version: number): Promise<void> {
+		while (this.#applied < version) {
+			this.#changed ??= Promise.withResolvers<void>();
+			await this.#changed.promise;
+		}
+	}
+
 	#take(snapshot: Snapshot<T>): boolean {
 		if (snapshot.version <= this.#version) return false;
 		this.#version = snapshot.version;
 		if (Math.max(snapshot.ack, this.#floor) < this.seq) return false;
 		this.list = snapshot.list;
+		this.#applied = snapshot.version;
+		this.#changed?.resolve();
+		this.#changed = null;
 		return true;
 	}
 }
 
 type DevicesChanged = Told & { devices: WebDevice[]; version: number; ack: number; notify: boolean };
 type DevicesRevoked = Told & { deviceId: string };
-type BlocksChanged = Told & { blocks: WebBlockedInfo[]; version: number; ack: number };
+type BlocksChanged = Told & { blocks: WebBlockedInfo[]; version: number; ack: number; notify?: boolean };
 
 export class StoresChannel {
 	readonly userData: string;
@@ -163,6 +178,7 @@ export class StoresChannel {
 
 	blocksChanged(told: BlocksChanged): void {
 		this.blocks.offer({ list: told.blocks, version: told.version, ack: told.ack });
+		if (told.notify) for (const listener of [...this.blocksListeners]) listener();
 	}
 
 	/** A core started after the one this opened against (it crashed, or was stopped): open against the new one. */
@@ -206,6 +222,17 @@ export function acquireChannel(userData: string): StoresChannel {
 	}
 	channel.retain();
 	return channel;
+}
+
+/** Desktop edits settle after main's synchronous sharing gates can see both authoritative versions. */
+export async function webStoresObserved(
+	userData: string,
+	versions: { devices: number; blocks: number },
+): Promise<void> {
+	const channel = channels.get(userData);
+	if (!channel) throw new Error("Web stores closed");
+	await channel.ready();
+	await Promise.all([channel.devices.observed(versions.devices), channel.blocks.observed(versions.blocks)]);
 }
 
 export function releaseChannel(channel: StoresChannel): void {

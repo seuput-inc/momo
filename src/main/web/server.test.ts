@@ -21,8 +21,12 @@ import {
 	WEB_BLOCKS_REMOVE,
 	WEB_DEVICE_CONNECTED,
 	WEB_DEVICES_LIST,
+	WEB_DEVICES_RENAME,
 	WEB_DEVICES_REVOKE,
+	WEB_DEVICES_SET_GRANTS,
+	WEB_DEVICES_SET_LIMITS,
 	WEB_PAIRING_REQUEST,
+	WEB_PAIRING_RESPOND,
 	type WebBlockedInfo,
 	type WebDeviceInfo,
 	type WebPairingRequest,
@@ -698,6 +702,51 @@ describe("headers forged on the loopback", () => {
 			socket.once("error", () => resolve(0));
 		});
 		expect(status).toBe(404);
+	});
+});
+
+describe("desktop web settings", () => {
+	it("answers an approval through IPC and publishes only the public device fields after a grant edit", async () => {
+		confirmNew = true;
+		holdDesktop = true;
+		const waiting = pair();
+		await until(() => sent(WEB_PAIRING_REQUEST).length > 0);
+		const { id } = sent(WEB_PAIRING_REQUEST)[0] as WebPairingRequest;
+		await invokeCore(WEB_PAIRING_RESPOND, { id, approve: true, grants: ["workspace"] });
+		const { deviceId } = await waiting;
+		await host.stop();
+		await expect(invokeCore(WEB_DEVICES_RENAME, deviceId, "  tablet  ")).resolves.toMatchObject([{ name: "tablet" }]);
+		const grants = ["workspace", "device-self"];
+		const rows = await invokeCore(WEB_DEVICES_SET_GRANTS, deviceId, grants);
+		expect(rows).toMatchObject([{ id: deviceId, tier: "chat-view", connected: false }]);
+		expect(Object.keys((rows as WebDeviceInfo[])[0]!).sort()).toEqual(
+			[
+				"id",
+				"name",
+				"userAgent",
+				"tailscaleLogin",
+				"createdAt",
+				"lastSeenAt",
+				"connected",
+				"grants",
+				"tier",
+				"limits",
+				"usage",
+				"blockScope",
+			].sort(),
+		);
+		expect(new Set(host.devices.get(deviceId)?.grants)).toEqual(new Set(grants));
+		await expect(invokeCore(WEB_DEVICES_SET_GRANTS, deviceId, ["unknown"])).rejects.toThrow();
+		await expect(invokeCore(WEB_DEVICES_SET_LIMITS, deviceId, { tokensPerDay: -1 })).rejects.toThrow();
+		await expect(invokeCore(WEB_DEVICES_SET_LIMITS, deviceId, { tokensPerDay: 0 })).resolves.toMatchObject([
+			{ limits: { tokensPerDay: 0 } },
+		]);
+		expect(host.devices.get(deviceId)?.limits).toEqual({ tokensPerDay: 0 });
+		await invokeCore(WEB_DEVICES_REVOKE, deviceId);
+		expect(host.devices.get(deviceId)).toBeUndefined();
+		expect(host.blocks.check({ nodeId: "nPHONE1", login: LOGIN })).toMatchObject({ scope: "node" });
+		await invokeCore(WEB_BLOCKS_REMOVE, "node:nPHONE1");
+		expect(host.blocks.check({ nodeId: "nPHONE1", login: LOGIN })).toBeNull();
 	});
 });
 

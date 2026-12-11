@@ -3,7 +3,7 @@
  * `turn-resume.ts`, `ipc.ts`, `remote/`) share it without importing one another.
  */
 import type { EventEmitter } from "node:events";
-import type { HostCloseTurn, IpcAgentBackendId } from "../shared/ipc-types";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { OrchestrationRoleKey } from "../shared/orchestration";
 import type { SidecarStatus, SidecarStatusPayload } from "../shared/rpc-types";
 import type { ApprovalMode } from "../shared/tool-approval";
@@ -176,10 +176,6 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	syncAccountRotation(): void;
 	/** Local sidecars only: push this machine's credit-use switch to the live omp. */
 	syncCreditSpend?(): void;
-	/** Remote owner only. A refusal or lost reply keeps the proxy; a manual dispose is unconditional. */
-	closeHostTurn?(expected: HostCloseTurn | null): Promise<boolean>;
-	/** Remote owner only. Asks the remote host to close only when idle (rejectIfBusy); false keeps both intact. */
-	closeHostIfIdle?(): Promise<boolean>;
 	dispose(): void;
 	/** Local sidecars: hold the first spawn at `starting` until `gate` settles (worktree.onStart). */
 	setStartGate?(gate: SidecarStartGate): void;

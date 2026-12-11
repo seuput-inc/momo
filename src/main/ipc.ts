@@ -55,14 +55,12 @@ import type {
 	CustomProviderInput,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
-	IpcCloseTabPayload,
 	IpcExtensionUiRespondPayload,
 	IpcFsChanged,
 	IpcFsFormatResult,
 	IpcFsListPayload,
 	IpcFsListResult,
 	IpcFsMediaStreamPayload,
-	IpcFsMediaStreamResult,
 	IpcFsMutateResult,
 	IpcFsMutation,
 	IpcFsReadBinaryPayload,
@@ -106,7 +104,6 @@ import type {
 	IpcSpawnTabPayload,
 	IpcStatsFetchPayload,
 	IpcUpdateLaunchProfilePayload,
-	IpcWorktreePromptAnswer,
 	NotificationClickPayload,
 	ResourcesAction,
 	ResourcesActionResult,
@@ -207,13 +204,13 @@ import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import type { MailAccounts } from "./mail-accounts";
-import type { MediaStreams } from "./media-stream";
+import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
-import { systemOmp } from "./omp-runtime";
+import { spawnEnvOver, systemOmp } from "./omp-runtime";
 import { existingLocalPath, openLocalPath } from "./open-path";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
@@ -263,7 +260,6 @@ import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls"
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
-import { shellSpawnEnv } from "./spawn-env";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperRequest } from "./stock-helper";
@@ -276,7 +272,6 @@ import {
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
-import { prepareTabClose, type TabClosePrep, type TabReleaseDeps } from "./tab-release";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import {
@@ -311,9 +306,9 @@ import {
 	resolveWorkspaceFile,
 	resolveWorkspaceMedia,
 	statWorkspacePath,
+	type WorkspaceMediaResult,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
-import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
 import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -391,12 +386,6 @@ export interface IpcDeps {
 	/** Where to start when the caller has no cwd. Never the volume root: a
 	 * Finder-launched app's `process.cwd()` is "/", which no session belongs in. */
 	initialCwd: () => Promise<string>;
-	/** omp's `worktree.onStart` / `worktree.onExit` for this machine's tabs. */
-	worktreeLifecycle: WorktreeLifecycle;
-	/** The questions it asks in the windows. */
-	worktreePrompts: WorktreePrompts;
-	/** `momo-media://` URLs handed to players (registered as a protocol in index.ts). */
-	mediaStreams: MediaStreams;
 	/**
 	 * Where a file attached to a prompt of this computer's own tab lands when it has no path here (pasted, dragged out
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
@@ -503,7 +492,7 @@ function cwdFor(deps: IpcDeps, caller: IpcCaller, tabId?: string): string | null
 	const target = deps.sidecarPool.tabTarget(win, tabId);
 	if (tabId) return target && !target.device ? target.sidecar.cwd : null;
 	if (target && !target.device) return target.sidecar.cwd;
-	return deps.windowManager.recordFor(win)?.cwd ?? null;
+	return win.isDestroyed() ? null : deps.sidecarPool.windowCwd(win.webContents.id);
 }
 
 /** The quick terminal's files are its scratch notes, `<userData>/notes` (made at first use, this user's alone). */
@@ -617,8 +606,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 const notificationBatcher = new NotificationBatcher({
 	show: showNotification,
 	language: () => getMainLanguage(),
-	setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
-	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
 });
 app.once("will-quit", () => notificationBatcher.dispose());
 
@@ -668,7 +655,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return port;
 	};
 
-	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
+	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool);
 	registerSshToolsIpc();
 
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
@@ -911,18 +898,18 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	};
 
 	// A closed window's benchmark and model setup stop with it.
-	windowManager.subscribeWindowClosed(record => {
-		const caller = benchCaller(record.id);
+	windowManager.subscribeWindowClosed(wcId => {
+		const caller = benchCaller(wcId);
 		void deps.machine.abortBenchmark(caller);
-		const device = remoteBenchmarks.get(record.id);
-		remoteBenchmarks.delete(record.id);
+		const device = remoteBenchmarks.get(wcId);
+		remoteBenchmarks.delete(wcId);
 		if (device)
 			void pickMachine(device, deps.machine, remoteMachine)
 				.abortBenchmark(caller)
 				.catch(() => false);
 		void deps.machine.abortModelSetup(caller);
-		const setupDevice = remoteModelSetups.get(record.id);
-		remoteModelSetups.delete(record.id);
+		const setupDevice = remoteModelSetups.get(wcId);
+		remoteModelSetups.delete(wcId);
 		if (setupDevice)
 			void pickMachine(setupDevice, deps.machine, remoteMachine)
 				.abortModelSetup(caller)
@@ -1685,12 +1672,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						sidecarPool.noteSessionFile(issuerTabId, state?.sessionFile ?? null);
 						// switch_session re-roots the agent with no main-observable
 						// event; get_state (run by every hydrate) carries the live
-						// cwd. Adopt it so the tab chip tracks the session, and sync
-						// the window record (menu "New Window" reads cwd from it) —
-						// the same tail as a project switch, minus the respawn. The
-						// record keeps local paths: a host's cwd means nothing here.
+						// cwd. Update the tab chip and, for a local tab, the desktop
+						// folder that New Window opens.
 						if (state?.cwd && sidecarPool.adoptSessionCwd(issuerTabId, state.cwd) && !sidecar.device) {
-							windowManager.setRecordCwd(win, state.cwd);
+							sidecarPool.setWindowCwd(win, state.cwd);
 						}
 					}
 				}
@@ -2539,15 +2524,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		if (activity.type === "busy" || activity.type === "idle" || activity.type === "released") refreshCheckoutPeers();
 	});
 
-	// Main's step of closing a tab (`tabs.ipcPort.prepareClose` below), for the window's own close and an agent's.
-	const tabRelease: TabReleaseDeps = {
-		sidecarPool: deps.sidecarPool,
-		worktreeLifecycle: deps.worktreeLifecycle,
-	};
-	// An agent's close in flight in the core (`tabs.agentClose`): its "still wanted" test, asked after the exit-policy
-	// read by `prepareClose` under the `check` it was sent with.
-	const agentCloseChecks = new Map<number, () => boolean>();
-	let nextAgentCloseCheck = 0;
 	const fileEditReports = deps.fileEditReports;
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
@@ -2561,23 +2537,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				released: (owner: string) => ledger.released(owner),
 			};
 		})(),
-		// The core closes the tab as the window's own close does (`crates/core/src/ipc/tabs.rs`): it asks `prepareClose`
-		// and `closed` below, keeps a tab the page names dirty in the step that removes it, and tells the window.
+		// The unsaved-worker cleanup's predicate is also enforced in the core when removing the entry.
 		releaseTab: async (win, tabId, unlessDirty, expectedTurn, stillUnsaved) => {
-			const check = stillUnsaved ? ++nextAgentCloseCheck : undefined;
-			if (check !== undefined && stillUnsaved) agentCloseChecks.set(check, stillUnsaved);
-			try {
-				const closed = await core().call<boolean>("tabs.agentClose", {
-					win: win.webContents.id,
-					tab: tabId,
-					...(unlessDirty ? { unlessDirty } : {}),
-					...(expectedTurn !== undefined ? { expectedTurn } : {}),
-					...(check !== undefined ? { check } : {}),
-				});
-				return closed.result === true;
-			} finally {
-				if (check !== undefined) agentCloseChecks.delete(check);
-			}
+			if (stillUnsaved && !stillUnsaved()) return false;
+			const closed = await core().call<boolean>("tabs.agentClose", {
+				win: win.webContents.id,
+				tab: tabId,
+				unlessDirty,
+				expectedTurn,
+				requireUnsaved: !!stillUnsaved,
+			});
+			return closed.result === true;
 		},
 		isStopping: callerTabId => autopilot.isStopping(callerTabId),
 		beforeFirstPrompt: child => autopilot.beforeFirstPrompt(child),
@@ -3161,20 +3131,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// (`crates/core/src/ipc/tabs.rs`).
 	// ========================================================================
 
-	// The calling window's open `worktree.onStart` / `worktree.onExit` questions route directly from tauri-shell to
-	// momo-core (`crates/base/src/git/project.rs`).
-	bindCorePort("git.worktreePromptsIpcPort", {
-		promptsGet: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			return win ? deps.worktreePrompts.forWindow(win.webContents.id) : [];
-		},
-		answer: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			const payload = call.args?.[0] as IpcWorktreePromptAnswer | undefined;
-			if (!win || typeof payload?.id !== "string") return false;
-			return deps.worktreePrompts.answer(win.webContents.id, payload.id, payload.accept === true);
-		},
-	});
+	// The calling window's open `worktree.onStart` / `worktree.onExit` questions (`worktree-lifecycle:prompts-get` and
+	// `worktree-lifecycle:answer`) are the core's own (`crates/core/src/worktree_prompts.rs`).
 
 	// `project-origin:get` routes directly from tauri-shell to momo-core (`crates/base/src/git/project.rs`).
 
@@ -3284,18 +3242,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				// The person's own open from a window: never an agent's background tab.
 				payload?.background ? { ...payload, background: undefined } : payload,
 			);
-		},
-		// `tab:close` and an agent's close (`tabs.agentClose`) are the core pool's (`crates/core/src/ipc/tabs.rs`): a
-		// viewer window's close and every refusal end there, and so does the release. The owner's close asks here first
-		// for what only main holds (`prepareTabClose`: the `worktree.onExit` re-read, a paired host's close; an agent's
-		// close adds its page's guard and its "still wanted" test). False refuses the close.
-		prepareClose: (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
-			const win = callerFromPort(call).win;
-			const { tabId, expectedTurn, rejectIfBusy, unlessDirty, check } = (call.args?.[0] ??
-				{}) as Partial<IpcCloseTabPayload> & Pick<TabClosePrep, "unlessDirty"> & { check?: number };
-			if (!win || typeof tabId !== "string") return Promise.resolve(false);
-			const stillUnsaved = check === undefined ? undefined : (agentCloseChecks.get(check) ?? (() => false));
-			return prepareTabClose(tabRelease, win, tabId, { expectedTurn, rejectIfBusy, unlessDirty, stillUnsaved });
 		},
 		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
 		closed: (call: CoreIpcPortCall) => {
@@ -3795,8 +3741,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const cwd = canonicalCwd(result.filePaths[0]);
 			prefsStore.set("lastProject", cwd);
 			// Per-window project switch: restart only this window's sidecar and keep
-			// the window record in sync (menu "New Window" reads cwd from it).
-			windowManager.setRecordCwd(win, cwd);
+			// the pool's local folder for New Window in sync.
+			sidecarPool.setWindowCwd(win, cwd);
 			sidecar.restart(cwd);
 			// The folder the person picked is a project of the sidebar from now on (src/main/sidebar-projects.ts).
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
@@ -3806,7 +3752,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// workspace manager to jump to a recent project. Validates the directory
 		// exists, then restarts the sidecar there (same tail as select-project).
 		// On a paired host the directory is checked there, and this machine's
-		// last-project pref and window record keep local paths only.
+		// last-project pref and window folder keep local paths only.
 		setProject: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { cwd?: string } | undefined;
@@ -3835,7 +3781,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 			prefsStore.set("lastProject", cwd);
 			const win = caller.win;
-			if (win) windowManager.setRecordCwd(win, cwd);
+			if (win) sidecarPool.setWindowCwd(win, cwd);
 			target.sidecar.restart(cwd);
 			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
 			return true;
@@ -3856,7 +3802,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		signedIn: async () => {
 			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return false;
 			try {
-				const env = await shellSpawnEnv();
+				// The core's whole spawn environment (`tools.spawnEnvOver`); the worker takes only what it lacks.
+				const env = await spawnEnvOver();
 				const result = await stockHelperRequest<{ signedIn: boolean }>(
 					"accounts.signedIn",
 					{ env },
@@ -4310,10 +4257,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			shell.showItemInFolder(savedTo);
 			return { ok: true };
 		},
-		// A player's stream URL: same resolution and roots as FS_READ_BINARY, audio/video only.
+		// A player's file: same resolution and roots as FS_READ_BINARY, audio/video only. The core turns the path into
+		// the page's `momo-media://` URL (`fs/media.rs`) and forgets the page's URLs when main says it went away.
 		// A paired host's tab has none (`remote_path_native`): the renderer reads it through
 		// `host.fs.readBinary` under the host's cap instead.
-		mediaStream: async (call: CoreIpcPortCall): Promise<IpcFsMediaStreamResult> => {
+		mediaStream: async (call: CoreIpcPortCall): Promise<WorkspaceMediaResult> => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as IpcFsMediaStreamPayload;
 			const target = targetFor(deps, caller, payload?.tabId);
@@ -4327,19 +4275,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamOwners.add(owner);
 				caller.sender.once("destroyed", () => {
 					streamOwners.delete(owner);
-					deps.mediaStreams.releaseOwner(owner);
+					releaseMediaOwner(owner);
 				});
 			}
-			return {
-				ok: true,
-				url: deps.mediaStreams.open(media.abs, media.mime, owner),
-				mime: media.mime,
-				size: media.size,
-			};
-		},
-		mediaRelease: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			deps.mediaStreams.release(call.args?.[0], caller.sender.id);
+			return media;
 		},
 		// A picture models refuse (HEIC, TIFF, BMP, ...) converted by stock's own image path, as a phone's photo is.
 		imageToModel: async (call: CoreIpcPortCall) => {
