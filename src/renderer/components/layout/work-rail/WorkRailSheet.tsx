@@ -38,7 +38,7 @@ function SheetBoard({
 }) {
 	// A sheet a reveal opened ("show the run") starts on the run's zone.
 	const [zones, setZones] = useState<ZoneOpen>(() => (reveal > 0 ? { autopilot: true } : {}));
-	// The docked board's folds as the rail read them before this open (`PhoneLine` hydrates them).
+	// The docked board's folds as the rail read them before this open (`SummaryLine` hydrates them).
 	const [folded] = useState(() => useWorkBoardStore.getState().collapsed);
 	useEffect(() => {
 		if (reveal > 0) setZones(previous => ({ ...previous, autopilot: true }));
