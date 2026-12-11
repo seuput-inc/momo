@@ -3,7 +3,10 @@
 //! are no longer current. No lock is held while a step is sent or answered. A quit the shell asks for itself (the
 //! app menu, the tray, the last window, a restart dialog, a signal) is written to `gui-runtime.jsonl` here, with who
 //! asked, and the chain's next step tells Node it was asked (`asked`), so main logs no second asker and freezes for an
-//! approved one.
+//! approved one. A quit the system asks for (⌘Q handled by macOS, the Dock's Quit, a logout: Tauri's `ExitRequested`)
+//! is logged here too, as the `shell` asker, when it starts a quit nobody logged (`system_ask`), where main's
+//! `before-quit` listener wrote it before. The hang watchdog's steps for the quit's teardown and settle (main's
+//! `markMainStep` in `app-quit.ts` before) are marked here when the step is sent and when its answer arrives.
 //!
 //! A committed quit is bounded: the first `teardown` sent starts a countdown (`FORCE_EXIT_AFTER`, main's
 //! `quit-watchdog.ts` before). From there nothing may keep the process alive: a wedged teardown (a sidecar that never
@@ -14,6 +17,7 @@
 //! `app.exit(0)`), and a Node that has not asked for the exit `FORCED_GRACE` later is ended by the shell itself.
 //! The same idea as Orca's `update-install-exit-watchdog.ts` (MIT), reimplemented.
 
+use crate::native_services::watchdog;
 use crate::wire::WireError;
 use crate::{lifecycle, log, native_sink};
 use serde_json::{Value, json};
@@ -219,6 +223,12 @@ impl Chain {
         Some(self.commit(Stage::TornDown { update: true }, Step::Teardown))
     }
 
+    /// A system ask now starts a quit nobody logged: no quit is committed, none runs and no install's quit is
+    /// pending (main logged that one as the update's). Main's `before-quit` wrote the `shell` asker on the same terms.
+    fn shell_line_due(&self) -> bool {
+        self.stage == Stage::Open && self.running.is_none() && !self.installer_pending
+    }
+
     pub fn ordinary_teardown(&self) -> bool {
         self.stage == Stage::TornDown { update: false }
     }
@@ -343,6 +353,18 @@ pub fn ask(asker: &str) {
     asked(asker, &json!({}), Admission::Ask);
 }
 
+/// A quit the system asked for (Tauri's `ExitRequested` with no code: ⌘Q handled by macOS, the Dock's Quit, a logout).
+/// One that starts a quit nobody logged is written as the `shell` asker; one that joins a running or committed quit
+/// writes nothing.
+pub fn system_ask() {
+    let chain = &crate::runtime().quit;
+    if chain.lock().expect("quit chain").shell_line_due() {
+        asked("shell", &json!({}), Admission::Ask);
+    } else {
+        admit(chain, Admission::Ask);
+    }
+}
+
 /// A quit the shell starts itself (`asker`; `ask`: main's `QuitAsk`, `{relaunch?, detail?}`): who asked is written to
 /// `gui-runtime.jsonl` (main's `app-quit` line, which main wrote on `app.quitAsked`) before the chain's step is sent,
 /// and that step tells Node (`asked`): an approved one (a restart dialog's "Restart now", a signal) freezes main's state
@@ -363,6 +385,7 @@ fn asked_report(asker: &str, ask: &Value) -> Value {
         "restart-prompt" => "the restart prompt",
         "crash-recovery" => "the window crash prompt",
         "signal" => "a signal",
+        "shell" => "the shell (Dock Quit, logout or the system)",
         other => other,
     };
     let relaunch = ask["relaunch"] == true;
@@ -383,7 +406,10 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
     let Some(hook) = hook else {
         return;
     };
-    let ticket = hook.ticket;
+    let (ticket, step, update) = (hook.ticket, hook.step, hook.update);
+    if let Some((phase, label)) = sent_mark(step, update) {
+        watchdog::mark(phase, label);
+    }
     // Node's teardown destroyed its tray; the shell's goes at the same step.
     if hook.step == Step::Teardown {
         crate::tray::remove();
@@ -392,9 +418,42 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
         }
     }
     native_sink::request("app.quitHook", hook.params(), None, move |result| {
+        if let Some((phase, label)) = answered_mark(step, update, &result) {
+            watchdog::mark(phase, label);
+        }
         let next = chain.lock().expect("quit chain").answer(ticket, result);
         send(chain, next);
     });
+}
+
+/// The watchdog step marked as `step` is sent: what main is about to run that could block.
+fn sent_mark(step: Step, update: bool) -> Option<(&'static str, &'static str)> {
+    match step {
+        Step::Teardown if update => Some(("update", "installer started: teardown")),
+        Step::Teardown => Some(("quit", "teardown")),
+        Step::Settle => Some(("quit", "will-quit: waiting for omps, schedules and core")),
+        _ => None,
+    }
+}
+
+/// The watchdog step marked as `step`'s answer arrives: an update's teardown returned, or how the last stops went.
+fn answered_mark(
+    step: Step,
+    update: bool,
+    result: &Result<Value, WireError>,
+) -> Option<(&'static str, &'static str)> {
+    let value = result.as_ref().ok()?;
+    match step {
+        Step::Teardown if update && value.is_null() => {
+            Some(("update", "teardown-done: closing windows for the installer"))
+        }
+        Step::Settle => match value.as_i64() {
+            Some(0) => Some(("quit", "omps exited, schedules saved, core stopped")),
+            Some(1) => Some(("quit", "last stops failed")),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The countdown of a committed quit (the module's doc). Its thread never holds the process: the exit ends it.
@@ -771,6 +830,76 @@ mod tests {
                 json!(format!("Quit asked by {who}"))
             );
         }
+    }
+
+    #[test]
+    fn the_shell_asker_is_written_only_for_a_quit_nobody_logged() {
+        let mut chain = Chain::default();
+        assert!(
+            chain.shell_line_due(),
+            "an idle app: the system's ask starts the quit"
+        );
+        let before = chain.admit(Admission::Ask).expect("a quit starts");
+        assert!(!chain.shell_line_due(), "it joins the running step");
+        let confirm = chain
+            .answer(before.ticket, Ok(json!(true)))
+            .expect("confirm");
+        assert!(chain.answer(confirm.ticket, Ok(json!(false))).is_none());
+        assert!(chain.shell_line_due(), "a declined quit is asked again");
+
+        let mut chain = Chain::default();
+        until(&mut chain, Admission::Approved, Close);
+        assert!(
+            !chain.shell_line_due(),
+            "a committed quit's own window closes"
+        );
+
+        let mut chain = Chain::default();
+        assert!(chain.begin_installer());
+        assert!(!chain.shell_line_due(), "the update's quit is main's");
+
+        let mut chain = Chain::default();
+        chain.terminate();
+        assert!(!chain.shell_line_due());
+        assert_eq!(
+            asked_report("shell", &json!({})),
+            json!({"source":"app-quit","message":"Quit asked by the shell (Dock Quit, logout or the system)","details":{"asker":"shell","relaunch":false}})
+        );
+    }
+
+    #[test]
+    fn the_watchdog_steps_are_mains() {
+        assert_eq!(sent_mark(Teardown, false), Some(("quit", "teardown")));
+        assert_eq!(
+            sent_mark(Teardown, true),
+            Some(("update", "installer started: teardown"))
+        );
+        assert_eq!(
+            sent_mark(Settle, true),
+            Some(("quit", "will-quit: waiting for omps, schedules and core"))
+        );
+        for step in [Before, Confirm, Finalize, Close, Will, Exit, Forced] {
+            assert_eq!(sent_mark(step, false), None, "{step:?}");
+        }
+        assert_eq!(
+            answered_mark(Teardown, true, &Ok(Value::Null)),
+            Some(("update", "teardown-done: closing windows for the installer"))
+        );
+        assert_eq!(answered_mark(Teardown, false, &Ok(Value::Null)), None);
+        assert_eq!(
+            answered_mark(Teardown, true, &Err(WireError::new("failed", "threw"))),
+            None
+        );
+        assert_eq!(
+            answered_mark(Settle, false, &Ok(json!(0))),
+            Some(("quit", "omps exited, schedules saved, core stopped"))
+        );
+        assert_eq!(
+            answered_mark(Settle, false, &Ok(json!(1))),
+            Some(("quit", "last stops failed"))
+        );
+        assert_eq!(answered_mark(Settle, false, &Ok(json!(2))), None);
+        assert_eq!(answered_mark(Close, false, &Ok(json!(true))), None);
     }
 
     #[test]

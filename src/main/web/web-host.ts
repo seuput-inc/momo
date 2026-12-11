@@ -5,18 +5,10 @@
  * `WebHost`; Mobile web's service (src/main/tailscale/) starts and stops its server and tells it the published
  * address and the secret path of its serve handler.
  */
-import { z } from "zod";
-import type { IpcPushTestResult, PeerLimits } from "../../shared/ipc-types";
-import {
-	WEB_DEVICE_CONNECTED,
-	WEB_DEVICES_CHANGED,
-	WEB_PAIRING_REQUEST,
-	type WebBlockedInfo,
-	type WebDeviceInfo,
-	webDeviceTier,
-} from "../../shared/mobile-web";
+import type { IpcPushTestResult } from "../../shared/ipc-types";
+import { WEB_DEVICE_CONNECTED, WEB_GRANT_PRESETS, WEB_PAIRING_REQUEST } from "../../shared/mobile-web";
 import type { UiLanguage } from "../../shared/ui-language";
-import { WEB_PERMISSIONS, type WebFeatures } from "../../shared/web-protocol";
+import type { WebFeatures } from "../../shared/web-protocol";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
 import { MAIN_TEXT } from "../i18n-text";
@@ -28,7 +20,7 @@ import type { TailnetPeer } from "../tailscale/whois";
 import { BlobStore } from "./blobs";
 import { WebBlocks } from "./blocks-store";
 import type { ClientWindow } from "./client-window";
-import { pushSettingsOf, type WebDevice, WebDevices } from "./devices-store";
+import { pushSettingsOf, WebDevices } from "./devices-store";
 import type { FileEditTarget } from "./file-edit-reports";
 import { createHostActions } from "./host-actions";
 import type { IpcRegistry } from "./ipc-registry";
@@ -39,6 +31,7 @@ import { type RequestPolicy, WebServer, type WebServerDeps } from "./server";
 import { UploadStore } from "./uploads";
 import { WebClientWindow, WebWindows } from "./web-client-window";
 import { WebPushNotifier } from "./web-push-notifier";
+import { webStoresObserved } from "./web-stores-client";
 import { CLOSE_REVOKED, type InlineImage, WsRouter } from "./ws-router";
 
 /** How often old uploads are looked for. */
@@ -62,7 +55,7 @@ export interface WebHostDeps {
 		/** The window missed pushes: its tabs' next streamed update carries the whole message (`SidecarPool.resnapshotWindow`). */
 		resnapshot(win: ClientWindow): void;
 	};
-	/** `MediaStreams.handle`: answers a range request for an `momo-media://` stream. */
+	/** `openMedia` (media-stream.ts): answers a range request for an `momo-media://` stream. */
 	openMedia: (url: string, range: string | undefined) => Promise<Response>;
 	/** The host's own screen: open a file (launcher types are only revealed), reveal it, open a link. */
 	shell: {
@@ -97,14 +90,6 @@ export interface WebHostDeps {
 	notifyMuted?: (tabId: string) => boolean;
 }
 
-const DeviceId = z.string().min(1).max(128);
-const Name = z.string().min(1).max(200);
-const Grants = z.array(z.enum(WEB_PERMISSIONS)).max(WEB_PERMISSIONS.length);
-const Count = z.number().int().nonnegative();
-const Limits = z.object({ requestsPerDay: Count.optional(), tokensPerDay: Count.optional() });
-const PairingResponse = z.object({ id: z.string().min(1), approve: z.boolean(), grants: Grants.optional() });
-const BlockId = z.string().min(1).max(400);
-
 export class WebHost {
 	readonly devices: WebDevices;
 	readonly blocks: WebBlocks;
@@ -123,7 +108,7 @@ export class WebHost {
 	#sweeping: Promise<number> | null = null;
 	#sweeper: ReturnType<typeof setInterval> | undefined;
 	#storesReady = false;
-	#ipcPort!: CorePort;
+	readonly #ipcPort: CorePort;
 	#offCoreReady: (() => void) | null = null;
 	#ipcConnect: Promise<void> = Promise.resolve();
 
@@ -207,7 +192,9 @@ export class WebHost {
 			this.notifier.dropDevice(deviceId);
 			this.#release(deviceId);
 		});
-		this.devices.onChanged(() => this.#toDesktop(WEB_DEVICES_CHANGED, this.list()));
+		this.#ipcPort = new CorePort({
+			observed: (versions: { devices: number; blocks: number }) => webStoresObserved(deps.userData, versions),
+		});
 		// A block added or lifted changes what the device list's block scopes mean: the desktop reads both again.
 		this.blocks.onChanged(() => this.devices.notifyChanged());
 		this.#register();
@@ -223,7 +210,7 @@ export class WebHost {
 		this.#storesReady = true;
 	}
 
-	/** Closes the core IPC port and stops reconnecting it across core restarts (call on app quit / test teardown). */
+	/** Releases this host’s Settings registration across core restarts (call on app quit / test teardown). */
 	disposeIpc(): void {
 		this.#offCoreReady?.();
 		this.#offCoreReady = null;
@@ -346,51 +333,6 @@ export class WebHost {
 		return win ? { host: this.router.host, device: win.deviceId } : null;
 	}
 
-	/** The paired devices as Settings lists them. */
-	list(): WebDeviceInfo[] {
-		return this.devices.list().map(device => this.#info(device));
-	}
-
-	#info(device: WebDevice): WebDeviceInfo {
-		const quota = this.quota.view(device.deviceId);
-		return {
-			id: device.deviceId,
-			name: device.name,
-			userAgent: device.userAgent,
-			tailscaleLogin: device.tailscaleLogin,
-			createdAt: device.createdAt,
-			lastSeenAt: device.lastSeenAt ?? null,
-			connected: this.router.isConnected(device.deviceId),
-			grants: device.grants,
-			tier: webDeviceTier(device.grants),
-			limits: quota?.limits ?? {},
-			usage: quota?.usage ?? { requests: 0, tokens: 0 },
-			blockScope: device.nodeId ? "node" : "login",
-		};
-	}
-
-	/**
-	 * Block a device: the record of its Tailscale node (or, with no node identity, of its login) is kept apart so the
-	 * next visit cannot make a new one, and every record of that node or login is revoked. False when it is unknown.
-	 */
-	block(deviceId: string): boolean {
-		const device = this.devices.get(deviceId);
-		if (!device) return false;
-		const nodeId = device.nodeId ?? null;
-		const login = device.tailscaleLogin;
-		const sameKey = (other: WebDevice): boolean =>
-			nodeId !== null ? other.nodeId === nodeId : other.tailscaleLogin?.toLowerCase() === login?.toLowerCase();
-		if (nodeId !== null) {
-			this.blocks.add({ scope: "node", key: nodeId, name: device.name, tailscaleLogin: login });
-		} else if (login !== null) {
-			this.blocks.add({ scope: "login", key: login, name: device.name, tailscaleLogin: login });
-		} else {
-			return this.devices.revoke(deviceId);
-		}
-		for (const other of this.devices.list()) if (sameKey(other)) this.devices.revoke(other.deviceId);
-		return true;
-	}
-
 	/** A revoked or expired device: its sockets close, its tabs and files are released. */
 	#release(deviceId: string): void {
 		this.router.closeDevice(deviceId, CLOSE_REVOKED, "revoked");
@@ -405,51 +347,21 @@ export class WebHost {
 		}
 	}
 
-	/**
-	 * `mobile-web:devices-*`, `mobile-web:blocks-*`, and `mobile-web:pairing-respond` route directly from tauri-shell
-	 * to momo-core (`crates/remote/src/web/ipc.rs`, `web.hostIpcPort`).
-	 */
+	/** Settings still works when the HTTP listener is off. Re-register this profile and its pairing host on restart. */
 	#register(): void {
-		interface PortCall {
-			args?: unknown[];
-		}
-		this.#ipcPort = new CorePort({
-			listDevices: () => this.list(),
-			revokeDevice: (call: PortCall) => {
-				this.block(DeviceId.parse(call.args?.[0]));
-				return this.list();
-			},
-			listBlocks: (): WebBlockedInfo[] => this.blocks.list(),
-			removeBlock: (call: PortCall): WebBlockedInfo[] => {
-				this.blocks.remove(BlockId.parse(call.args?.[0]));
-				return this.blocks.list();
-			},
-			renameDevice: (call: PortCall) => {
-				this.devices.rename(DeviceId.parse(call.args?.[0]), Name.parse(call.args?.[1]));
-				return this.list();
-			},
-			setDeviceGrants: (call: PortCall) => {
-				this.devices.setGrants(DeviceId.parse(call.args?.[0]), Grants.parse(call.args?.[1]));
-				return this.list();
-			},
-			setDeviceLimits: (call: PortCall) => {
-				const parsed: PeerLimits = Limits.parse(call.args?.[1]);
-				this.quota.setLimits(DeviceId.parse(call.args?.[0]), parsed);
-				this.devices.notifyChanged();
-				return this.list();
-			},
-			respondPairing: async (call: PortCall) => {
-				await this.confirmations.respond(PairingResponse.parse(call.args?.[0]));
-			},
-		});
-		const connect = (): Promise<void> =>
-			core()
-				.call("web.hostIpcPort", { port: this.#ipcPort.id })
-				.then(() => undefined)
-				.catch(() => undefined);
-		this.#ipcConnect = connect();
-		this.#offCoreReady = core().on("ready", () => {
-			this.#ipcConnect = connect();
-		});
+		const connect = () => {
+			this.#ipcConnect = Promise.all([
+				this.devices.ready(),
+				core().call("web.hostIpcPort", {
+					port: this.#ipcPort.id,
+					host: this.router.host,
+					userData: this.#deps.userData,
+					presets: WEB_GRANT_PRESETS,
+				}),
+			]).then(() => undefined);
+			void this.#ipcConnect.catch(error => this.#deps.log?.(`Could not open web settings: ${error}`));
+		};
+		this.#offCoreReady = core().on("ready", connect);
+		connect();
 	}
 }

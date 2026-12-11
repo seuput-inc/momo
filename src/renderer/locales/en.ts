@@ -5220,6 +5220,7 @@ export const en: Record<string, string> = {
 	"bridgeHealth.feature.models": "Model catalog",
 	"bridgeHealth.feature.providers": "Providers",
 	"bridgeHealth.feature.providerLogout": "Disconnect a provider",
+	"bridgeHealth.feature.providerAccountPin": "Choose the sign-in for this session",
 	"bridgeHealth.feature.providerAccounts": "Provider accounts (quota, health)",
 	"bridgeHealth.feature.storedCredentials": "Connected providers outside a session",
 	"bridgeHealth.feature.modelRoles": "Model roles",

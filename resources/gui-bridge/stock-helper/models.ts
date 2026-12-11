@@ -1,4 +1,5 @@
 /** Main-side worker: stock models.yml schemas/catalog need Bun, not Electron's Node runtime. */
+import { availableLoginProviders } from "../login-providers";
 import { ompModuleFile } from "../omp-package";
 
 interface CatalogModel {
@@ -71,10 +72,11 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 	"catalog.roster": async () => {
 		const schema = await stockSchema();
 		// Runtime-selected: catalog modules belong to the resolved omp installation.
-		const [providers, auth, models] = await Promise.all([
+		const [providers, auth, models, oauth] = await Promise.all([
 			import(ompModuleFile("pi-catalog/compat/providers")),
 			import(ompModuleFile("pi-catalog/compat/auth")),
 			import(ompModuleFile("pi-catalog/models")),
+			import(ompModuleFile("pi-ai/oauth")),
 		]);
 		if (typeof providers.providerEntries !== "function" || typeof auth.authProviders !== "function") {
 			throw new Error("Installed omp cannot determine built-in providers");
@@ -82,6 +84,7 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 		const provider = schema.get("providers", "_gui");
 		const options = (...keys: Array<string | number>) => literals(provider.get(...keys).ir);
 		return {
+			loginProviders: availableLoginProviders(oauth).map(({ id, name }) => ({ id, name })),
 			builtinProviders: [
 				...new Set([
 					...Object.keys(providers.providerEntries()),

@@ -201,7 +201,7 @@ pub fn auth_keys(ikm: &[u8], transcript: &[u8]) -> DirectionKeys {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::Value;
 
@@ -209,7 +209,7 @@ mod tests {
         serde_json::from_str(include_str!("crypto-captured.json")).unwrap()
     }
 
-    fn unhex(s: &str) -> Vec<u8> {
+    pub(in crate::remote) fn unhex(s: &str) -> Vec<u8> {
         (0..s.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())

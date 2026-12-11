@@ -319,12 +319,7 @@ fn is_branch(text: &str) -> bool {
 
 /// JavaScript's truthiness of a parsed JSON value.
 pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
+    value.is_some_and(crate::json::truthy)
 }
 
 /// `Number.isInteger(value)` and its value.

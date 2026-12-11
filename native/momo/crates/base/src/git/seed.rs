@@ -37,7 +37,7 @@ use super::run::Git;
 use super::worktree::real;
 use crate::disk::tree;
 use crate::fs::error::Codes;
-use crate::fs::order::js_trim;
+use crate::fs::order::{is_js_line_terminator, js_trim};
 use crate::server::{Fault, Scope};
 
 const INCLUDE_FILE: &str = ".worktreeinclude";
@@ -129,11 +129,6 @@ fn glob(pattern: &str) -> Vec<Step> {
     steps
 }
 
-/// What ends a line for a regular expression's `.`.
-fn ends_line(unit: u16) -> bool {
-    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
-}
-
 /// `at[p]` says the steps so far can end before unit `p`; this extends every such end over units `through` allows.
 fn extend(at: &mut [bool], path: &[u16], through: impl Fn(u16) -> bool) {
     for (position, unit) in path.iter().enumerate() {
@@ -166,11 +161,11 @@ fn glob_matches(steps: &[Step], path: &str) -> bool {
             }
             Step::Deep => {
                 next.copy_from_slice(&at);
-                extend(&mut next, &path, |unit| !ends_line(unit));
+                extend(&mut next, &path, |unit| !is_js_line_terminator(unit));
             }
             Step::DeepSlash => {
                 let mut deep = at.clone();
-                extend(&mut deep, &path, |unit| !ends_line(unit));
+                extend(&mut deep, &path, |unit| !is_js_line_terminator(unit));
                 next.copy_from_slice(&at);
                 for (position, &unit) in path.iter().enumerate() {
                     if deep[position] && unit == SLASH {

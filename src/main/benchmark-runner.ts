@@ -5,7 +5,6 @@ import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcBenchmarkRunOptions, IpcBenchmarkRunResult, IpcBenchmarkSummary } from "../shared/ipc-types";
 import { modelNotStarted } from "../shared/rpc-types";
 import { nativeBinPath } from "./native-bin";
-import { OMP_TELEMETRY_OFF, ompPathEnv } from "./omp-runtime";
 
 const execute = promisify(execFile);
 export const BENCHMARK_TIMEOUT_MS = 15 * 60 * 1000;
@@ -131,12 +130,9 @@ export class BenchmarkRunner {
 		let stderr: string | undefined;
 		try {
 			const supervisor = execute(nativeBinPath("momo-core"), ["--supervise"], {
-				env: {
-					...env,
-					PATH: ompPathEnv(ompBin, env.PATH ?? ""),
-					...OMP_TELEMETRY_OFF,
-					MOMO_SETUP_SPEC: JSON.stringify({ benchmark }),
-				},
+				// `env` is the omp's whole environment, laid out by the core (`benchmarkEnv`, `tools.ompRunEnv`: omp's
+				// folders after the spawn PATH, telemetry off); the supervisor hands it on.
+				env: { ...env, MOMO_SETUP_SPEC: JSON.stringify({ benchmark }) },
 				windowsHide: true,
 				// 8 MiB of stock output plus the supervisor's private header.
 				encoding: "buffer",

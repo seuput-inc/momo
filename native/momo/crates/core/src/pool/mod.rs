@@ -21,6 +21,8 @@
 
 mod api;
 mod claims;
+mod close_tab;
+pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod later;
 pub mod layout;
@@ -92,6 +94,14 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
 /// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
 /// `tabInventory` through `rules::assess_quit_risk`. Read on the hub thread, where the pools live.
 pub fn register(registry: &mut crate::server::Registry) {
+    #[derive(serde::Deserialize)]
+    struct WindowCwds {
+        windows: Vec<i64>,
+    }
+    registry.add("pool.windowCwds", |call| {
+        let cwds = call.params::<WindowCwds>().map(|p| window_cwds(p.windows));
+        Box::pin(async move { crate::server::Reply::json(&cwds?.await?) })
+    });
     registry.add("pool.mcpChanged", |call| {
         Box::pin(async move {
             let change: Value = call.params()?;
@@ -111,6 +121,24 @@ pub fn register(registry: &mut crate::server::Registry) {
             crate::server::Reply::json(&risk)
         })
     });
+}
+
+/// The shell supplies its live page ids in window creation order. Queue the snapshot as the frame arrives, before
+/// the server schedules the wait, so a following close cannot overtake the read on the hub.
+pub(crate) fn window_cwds(
+    windows: Vec<i64>,
+) -> impl Future<Output = Result<Vec<Option<String>>, Fault>> + Send {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    crate::hub::post(move || {
+        let cwds = main_pool()
+            .map(|ctx| windows.into_iter().map(|win| ctx.window_cwd(win)).collect())
+            .ok_or_else(|| Fault::new("no_instance", "The desktop pool is not open"));
+        let _ = tx.send(cwds);
+    });
+    async move {
+        rx.await
+            .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?
+    }
 }
 
 /// `pool.mcpChanged` `{names, all?}` (main's local MCP handlers, once a change succeeded): every live session of this
@@ -149,6 +177,21 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     let opts: Value = serde_json::from_str(opts.get()).unwrap_or(Value::Null);
     let pool = Pool {
         epoch: id,
+        // Seed the windows before publishing a replacement pool: the shell can read them before the tabs are reseeded.
+        windows: opts["windowCwds"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, cwd)| {
+                Some((
+                    id.parse().ok()?,
+                    state::Window {
+                        cwd: Some(cwd.as_str()?.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect(),
         layout_version: opts["layoutVersion"].as_i64().unwrap_or(1),
         max_former_tab_ids: opts["maxFormerTabIds"]
             .as_u64()
@@ -228,7 +271,14 @@ pub(crate) fn main_reads_whole(pool: u64, tab: &str) -> bool {
 }
 
 fn close(id: u64) {
-    POOLS.with(|pools| pools.borrow_mut().remove(&id));
+    if let Some(ctx) = POOLS.with(|pools| pools.borrow_mut().remove(&id)) {
+        // A close waiting for a remote handle holds this pool alive; wake it when its hub is gone.
+        ctx.with(|pool| {
+            for entry in &mut pool.entries {
+                entry.remote_handle = None;
+            }
+        });
+    }
 }
 
 /// The pool main's `SidecarPool` opened (one per main; the latest when a test opened several), on the hub thread.
@@ -264,6 +314,16 @@ async fn on_pool<T: Send + 'static>(
 pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {
     on_pool(id, |ctx| {
         Box::pin(async move { ctx.map_or_else(|| json!([]), |ctx| json!(ctx.seen_since_run())) })
+    })
+    .await
+}
+
+/// `wsl-host:project-get/set` served by the core itself (was main's `createWslProjectIpc` over
+/// `sidecar.wslProjectIpcPort`): whether window `win`'s active tab is this computer's own tab of that window. No pool
+/// yet: no.
+pub(crate) async fn ipc_window_has_own_tab(win: i64) -> Result<bool, Fault> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move { ctx.is_some_and(|ctx| ctx.window_has_own_tab(win)) })
     })
     .await
 }
@@ -362,86 +422,6 @@ pub(crate) async fn ipc_backend_plan(
                 api::BackendPlan::Unchanged => Some(true),
                 api::BackendPlan::Switch { .. } => None,
             })
-        })
-    })
-    .await?
-}
-
-/// How `tab:close` of `tab` from window `win` goes (`ipc_close_plan`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TabClose {
-    /// Not the window's tab (or, for an automatic close, not its owner's; or an `expectedTurn` the core cannot read).
-    Refused,
-    /// A viewer window left another window's tab: the tab and its sidecar stay for the others.
-    Left,
-    /// The owner closes it: main re-reads its exit policy, then the pool releases it.
-    Release,
-}
-
-/// `tab:close`'s first step: `expected_turn` (an automatic close's turn) is the owner's only, so a viewer never leaves
-/// on it; any other close from a viewer window only leaves the tab there. No pool yet: a refusal.
-pub(crate) async fn ipc_close_plan(
-    id: Option<u64>,
-    win: i64,
-    tab: String,
-    expected_turn: Option<Value>,
-) -> Result<TabClose, Fault> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else {
-                return Ok(TabClose::Refused);
-            };
-            let shown = ctx.with(|pool| {
-                pool.entry(&tab)
-                    .map(|entry| (entry.shown_in(win), entry.win_id))
-            });
-            let Some((true, owner)) = shown else {
-                return Ok(TabClose::Refused);
-            };
-            if let Some(expected) = expected_turn {
-                let owns = owner == win && AutoCloseTurn::parse(&expected).is_some();
-                return Ok(if owns {
-                    TabClose::Release
-                } else {
-                    TabClose::Refused
-                });
-            }
-            Ok(if ctx.detach_viewer(win, &tab).await? {
-                TabClose::Left
-            } else {
-                TabClose::Release
-            })
-        })
-    })
-    .await?
-}
-
-/// `tab:close`'s release: only the same idle entry and turn for an automatic close, refused atomically while a turn
-/// or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a paired page's tab): refused while a
-/// live connection of that page names the tab dirty, checked in the step that removes it. A turn or guard the core
-/// cannot read keeps the tab. No pool yet: false.
-pub(crate) async fn ipc_release_tab(
-    id: Option<u64>,
-    tab: String,
-    expected_turn: Option<Value>,
-    unless_dirty: Option<Value>,
-    reject_if_busy: bool,
-) -> Result<bool, Fault> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else {
-                return Ok(false);
-            };
-            let expected = match expected_turn.as_ref().map(AutoCloseTurn::parse) {
-                Some(None) => return Ok(false),
-                parsed => parsed.flatten(),
-            };
-            let guard = match unless_dirty.as_ref().map(FileEditGuard::parse) {
-                Some(None) => return Ok(false),
-                parsed => parsed.flatten(),
-            };
-            ctx.release_tab(&tab, expected, guard.as_ref(), reject_if_busy)
-                .await
         })
     })
     .await?
@@ -618,7 +598,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             Outcome::done()
         }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
-        "windowSpawnTarget" => Outcome::Now(windows::spawn_target(&p)),
+        "spawnPlan" => later(async move { windows::spawn_plan(&p).await }),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),
         "tabSeen" => {
@@ -783,6 +763,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .map_or(Value::Null, |owner| Value::from(owner.tab_id.clone()))
         })),
         // ---- windows ----
+        "setWindowCwd" => Outcome::Now(ctx.set_window_cwd(&p)),
+        "windowCwd" => Outcome::Now(p.i("win").map(|win| json!(ctx.window_cwd(win)))),
         "attachViewer" => later(async move {
             Ok(Value::from(
                 ctx.attach_viewer(p.i("win")?, &p.s("tab")?).await?,
@@ -808,13 +790,6 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await?,
             ))
         }),
-        "canReleaseTab" => now(Value::Bool(ctx.with(|pool| {
-            let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry(tab)) else {
-                return false;
-            };
-            AutoCloseTurn::parse(&p.0["expectedTurn"])
-                .is_some_and(|expected| pool.can_release(entry, &expected))
-        }))),
         // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {
             let released = ctx.release_tab(&p.s("tab")?, None, None, false).await?;
@@ -838,7 +813,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         "bindWorktree" => later(async move {
             Ok(Value::from(
-                ctx.bind_worktree(&p.s("tab")?, p.v("worktree")).await?,
+                ctx.bind_worktree(&p.s("tab")?, p.v("worktree"), p.0["ownsWorktree"] == true)
+                    .await?,
             ))
         }),
         "activeTabForWindow" => now(ctx.active_tab_for_window(p.i("win").unwrap_or(0))),
@@ -1035,11 +1011,26 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             later(async move { Ok(Value::from(ctx.apply_extension_update(&p.v("plan")).await?)) })
         }
         "tabLayoutForWindow" => later(async move { ctx.tab_layout_for_window(p.i("win")?).await }),
+        "desktopLayoutsToSave" => later(async move { ctx.desktop_layouts_to_save(p.0).await }),
         "restoreLayout" => later(async move {
             Ok(Value::from(
                 ctx.restore_layout(p.i("win")?, &p.v("layout")).await?,
             ))
         }),
+        "remoteHandle" => {
+            ctx.with(|pool| {
+                if let Some(entry) = pool.entry_mut(p.0["tab"].as_str().unwrap_or_default()) {
+                    if let Some(handle) = p.0["handle"].as_u64() {
+                        if let Some(tx) = &entry.remote_handle {
+                            tx.send_replace(Some(handle));
+                        }
+                    } else {
+                        entry.remote_handle = None;
+                    }
+                }
+            });
+            Outcome::done()
+        }
         "seed" => {
             ctx.seed(p.v("tabs").as_array().map_or(&[][..], Vec::as_slice));
             Outcome::done()

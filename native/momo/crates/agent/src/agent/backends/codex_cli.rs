@@ -28,9 +28,9 @@ use super::codex_shared::{
     CodexAppServerIo, CodexLeaseEvent, CodexServerKey, CodexServerLease, CodexSharedServerPool,
 };
 use super::detect::{
-    CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
-    finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, run_version_probe,
-    spawn_bounded_stderr, spawn_cli_child,
+    CliBinary, CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, finish_cli_child,
+    format_nonzero_exit, resolve_effective_cli_env, run_version_probe, spawn_bounded_stderr,
+    spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
@@ -39,8 +39,8 @@ use crate::agent::parsers::codex_stream::{
 };
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
-    DiscoverySource, InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState,
-    SessionSpec, TurnFinishReason, TurnInput,
+    InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec,
+    TurnFinishReason, TurnInput,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -1064,27 +1064,7 @@ pub async fn pump_codex_stream<R: AsyncBufRead + Unpin>(
     parser: &mut CodexStreamParser,
     tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<Option<ResumeHandle>, AgentError> {
-    let mut reader = reader;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).await?;
-        if read == 0 {
-            break;
-        }
-        match parser.parse_line(&line) {
-            Ok(events) => {
-                for event in events {
-                    if tx.send(event).await.is_err() {
-                        return Ok(parser.resume_handle());
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = tx.send(AgentEvent::failed(&error)).await;
-            }
-        }
-    }
+    super::pump_cli_lines(reader, tx, |line| parser.parse_line(line)).await?;
     Ok(parser.resume_handle())
 }
 
@@ -2183,10 +2163,8 @@ async fn probe_codex_version(
 /// (or when configured as `AppServer`), `exec --json` for the other modes.
 pub struct CodexCliAdapter {
     mode: CodexTransportMode,
-    binary_override: Option<PathBuf>,
-    discovery_env: Option<DiscoveryEnv>,
+    binary: CliBinary,
     journal_store: Option<Arc<JournalStore>>,
-    idle_timeout: Duration,
     app_server_io: CodexAppServerIo,
     shared_pool: Arc<CodexSharedServerPool>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<CodexSessionRuntime>>>>,
@@ -2205,10 +2183,8 @@ impl CodexCliAdapter {
         let shared_pool = CodexSharedServerPool::new(app_server_io.clone(), idle_timeout);
         Self {
             mode: CodexTransportMode::ExecJson,
-            binary_override: None,
-            discovery_env: None,
+            binary: CliBinary::Host,
             journal_store: None,
-            idle_timeout,
             app_server_io,
             shared_pool,
             sessions: Arc::new(StdMutex::new(HashMap::new())),
@@ -2218,7 +2194,6 @@ impl CodexCliAdapter {
     /// Configures the idle auto-shutdown timeout for shared `codex app-server` processes after
     /// their last lease is released (defaults to 60 s; injectable for deterministic tests).
     pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
-        self.idle_timeout = timeout;
         self.shared_pool = CodexSharedServerPool::new(self.app_server_io.clone(), timeout);
         self
     }
@@ -2254,7 +2229,7 @@ impl CodexCliAdapter {
     ) -> Self {
         self.app_server_io = CodexAppServerIo::Loopback(Arc::new(connect));
         self.shared_pool =
-            CodexSharedServerPool::new(self.app_server_io.clone(), self.idle_timeout);
+            CodexSharedServerPool::new(self.app_server_io.clone(), self.shared_pool.idle_timeout);
         self
     }
 
@@ -2265,14 +2240,14 @@ impl CodexCliAdapter {
 
     pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
         Self {
-            binary_override: Some(binary.into()),
+            binary: CliBinary::Path(binary.into()),
             ..Self::new()
         }
     }
 
     pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
         Self {
-            discovery_env: Some(env),
+            binary: CliBinary::Environment(env),
             ..Self::new()
         }
     }
@@ -2302,28 +2277,6 @@ impl CodexCliAdapter {
             caps.mid_turn_steer = false;
         }
         caps
-    }
-
-    fn resolve_binary(&self) -> Result<(PathBuf, bool), AgentError> {
-        let is_windows = self
-            .discovery_env
-            .as_ref()
-            .map_or(cfg!(windows), |env| env.is_windows);
-        if let Some(path) = &self.binary_override {
-            return Ok((path.clone(), is_windows));
-        }
-        let info = match &self.discovery_env {
-            Some(env) => detect_cli_in(self.id(), env),
-            None => detect_cli(self.id()),
-        };
-        info.binary_path
-            .map(|path| (path, is_windows))
-            .ok_or_else(|| AgentError::NotInstalled {
-                backend: self.id(),
-                detail: info
-                    .detail
-                    .unwrap_or_else(|| "codex CLI binary not found on PATH".to_owned()),
-            })
     }
 
     fn lookup_session(&self, instance_id: u64) -> Result<Arc<CodexSessionRuntime>, AgentError> {
@@ -2528,24 +2481,13 @@ impl AgentAdapter for CodexCliAdapter {
     }
 
     fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-        let report = if let Some(path) = &self.binary_override {
-            let mut installed =
-                InstalledBackend::available(self.id(), DiscoverySource::UserInstall);
-            installed.executable_path = Some(path.clone());
-            installed
-        } else {
-            let info = match &self.discovery_env {
-                Some(env) => detect_cli_in(self.id(), env),
-                None => detect_cli(self.id()),
-            };
-            info.to_installed_backend()
-        };
+        let report = self.binary.installed(self.id());
         Box::pin(async move { report })
     }
 
     fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        let resolved = self.resolve_binary();
-        let injected = self.binary_override.is_some() || self.discovery_env.is_some();
+        let resolved = self.binary.resolve(self.id());
+        let injected = !matches!(self.binary, CliBinary::Host);
         let backend = self.id();
         let mode = self.transport_for(spec.approval_mode);
         let caps = Self::capabilities_for(mode);
@@ -5551,7 +5493,7 @@ after restart"
     }
 
     fn installed_codex() -> PathBuf {
-        detect_cli(BackendId::ProviderCli(ProviderCliKind::Codex))
+        super::super::detect::detect_cli(BackendId::ProviderCli(ProviderCliKind::Codex))
             .binary_path
             .expect("codex on PATH")
     }

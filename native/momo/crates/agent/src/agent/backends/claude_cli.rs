@@ -17,9 +17,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::detect::{
-    CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
-    finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, spawn_bounded_stderr,
-    spawn_cli_child,
+    CliBinary, CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, finish_cli_child,
+    format_nonzero_exit, resolve_effective_cli_env, spawn_bounded_stderr, spawn_cli_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
@@ -350,27 +349,7 @@ pub async fn pump_claude_stream<R: AsyncBufRead + Unpin>(
     parser: &mut ClaudeStreamParser,
     tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<Option<ResumeHandle>, AgentError> {
-    let mut reader = reader;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).await?;
-        if read == 0 {
-            break;
-        }
-        match parser.parse_line(&line) {
-            Ok(events) => {
-                for event in events {
-                    if tx.send(event).await.is_err() {
-                        return Ok(parser.resume_handle());
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = tx.send(AgentEvent::failed(&error)).await;
-            }
-        }
-    }
+    super::pump_cli_lines(reader, tx, |line| parser.parse_line(line)).await?;
     Ok(parser.resume_handle())
 }
 
@@ -689,8 +668,7 @@ impl ClaudeSessionRuntime {
 
 /// Concrete [`AgentAdapter`] driving Claude Code over `--output-format stream-json`.
 pub struct ClaudeCliAdapter {
-    binary_override: Option<PathBuf>,
-    discovery_env: Option<DiscoveryEnv>,
+    binary: CliBinary,
     journal_store: Option<Arc<JournalStore>>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<ClaudeSessionRuntime>>>>,
     stream_idle_timeout: Duration,
@@ -708,8 +686,7 @@ impl Default for ClaudeCliAdapter {
 impl ClaudeCliAdapter {
     pub fn new() -> Self {
         Self {
-            binary_override: None,
-            discovery_env: None,
+            binary: CliBinary::Host,
             journal_store: None,
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
@@ -722,7 +699,7 @@ impl ClaudeCliAdapter {
     /// Pins an explicit `claude` binary path (useful for tests and custom installs).
     pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
         Self {
-            binary_override: Some(binary.into()),
+            binary: CliBinary::Path(binary.into()),
             ..Self::new()
         }
     }
@@ -730,7 +707,7 @@ impl ClaudeCliAdapter {
     /// Uses a custom [`DiscoveryEnv`] instead of reading the host environment.
     pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
         Self {
-            discovery_env: Some(env),
+            binary: CliBinary::Environment(env),
             ..Self::new()
         }
     }
@@ -755,28 +732,6 @@ impl ClaudeCliAdapter {
         self
     }
 
-    fn resolve_binary(&self) -> Result<(PathBuf, bool), AgentError> {
-        let is_windows = self
-            .discovery_env
-            .as_ref()
-            .map_or(cfg!(windows), |env| env.is_windows);
-        if let Some(path) = &self.binary_override {
-            return Ok((path.clone(), is_windows));
-        }
-        let info = match &self.discovery_env {
-            Some(env) => detect_cli_in(self.id(), env),
-            None => detect_cli(self.id()),
-        };
-        info.binary_path
-            .map(|path| (path, is_windows))
-            .ok_or_else(|| AgentError::NotInstalled {
-                backend: self.id(),
-                detail: info
-                    .detail
-                    .unwrap_or_else(|| "claude CLI binary not found on PATH".to_owned()),
-            })
-    }
-
     fn lookup_session(&self, instance_id: u64) -> Result<Arc<ClaudeSessionRuntime>, AgentError> {
         self.sessions
             .relock()
@@ -798,26 +753,13 @@ impl AgentAdapter for ClaudeCliAdapter {
     }
 
     fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-        let report = if let Some(path) = &self.binary_override {
-            let mut installed = InstalledBackend::available(
-                self.id(),
-                crate::agent::types::DiscoverySource::UserInstall,
-            );
-            installed.executable_path = Some(path.clone());
-            installed
-        } else {
-            let info = match &self.discovery_env {
-                Some(env) => detect_cli_in(self.id(), env),
-                None => detect_cli(self.id()),
-            };
-            info.to_installed_backend()
-        };
+        let report = self.binary.installed(self.id());
         Box::pin(async move { report })
     }
 
     fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-        let resolved = self.resolve_binary();
-        let injected = self.binary_override.is_some() || self.discovery_env.is_some();
+        let resolved = self.binary.resolve(self.id());
+        let injected = !matches!(self.binary, CliBinary::Host);
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);

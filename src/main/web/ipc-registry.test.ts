@@ -203,11 +203,11 @@ describe("IpcRegistry: the channels the shell serves", () => {
 		"demo:pushed": { dir: "push" },
 	};
 
-	it("hands the shell main's channels and policy, and reaches the shell's handler with the caller's identity", async () => {
+	it("hands the shell main's channels, and reaches the shell's handler with the caller's identity", async () => {
 		const { ipc, invokes, sends } = registry();
 		const { fake, calls, routes } = shell();
 		await ipc.routeShell(fake, policy);
-		expect(routes).toEqual([{ invoke: ["demo:main"], send: ["demo:report"], policy }]);
+		expect(routes).toEqual([{ invoke: ["demo:main"], send: ["demo:report"] }]);
 		// An app page's call never comes to main: nothing is registered on ipcMain.
 		expect([...invokes.keys(), ...sends.keys()]).toEqual([]);
 		const pageWin = new WebClientWindow("phone-1", -1, () => {});

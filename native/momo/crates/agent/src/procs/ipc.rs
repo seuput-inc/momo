@@ -67,26 +67,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ipc::Caller;
     use crate::ports::{Port, apply_answer};
     use crate::server::Events;
-
-    fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
-        IpcContext {
-            caller: Caller {
-                key: match conn_id {
-                    Some(id) => format!("c{id}"),
-                    None => format!("w{}", window.unwrap_or(0)),
-                },
-                window,
-                conn_id: conn_id.map(str::to_owned),
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        }
-    }
+    use crate::test_ipc_context as ctx;
 
     #[tokio::test]
     async fn forwards_system_and_app_remove_channels_over_port() {

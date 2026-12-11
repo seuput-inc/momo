@@ -13,6 +13,7 @@ export const OMP_PACKAGE_MODULES = [
 	"omp-stats/db",
 	"omp-stats/live",
 	"pi-ai",
+	"pi-ai/oauth",
 	"pi-catalog/compat/auth",
 	"pi-catalog/compat/providers",
 	"pi-catalog/models",

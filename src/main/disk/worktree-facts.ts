@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { agentDir } from "../agent-paths";
 import { coreGit, coreHeld } from "../local/git/exec";
 import { stepStalled } from "../serial-chain";
-import { isInside, realFolder } from "../worktree-removals";
+import { foldersInside, realFolder } from "../worktree-removals";
 
 export type RegenerableReason =
 	| "cachedir-tag"
@@ -102,6 +102,5 @@ export function processWorkingFolders(): Promise<string[] | null> {
 /** Whether a process works in the worktree; null (unknown) counts as yes for every caller. */
 export function processInside(worktree: string, folders: readonly string[] | null): boolean {
 	if (folders === null) return true;
-	const real = realFolder(worktree);
-	return folders.some(folder => folder === real || isInside(real, folder));
+	return foldersInside(worktree, folders);
 }
