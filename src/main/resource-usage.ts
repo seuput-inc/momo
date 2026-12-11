@@ -4,10 +4,9 @@
  * workspace and chat holds in memory (`procs.workspaceFootprints`) and what each workspace takes on disk
  * (`disk.spaceScan`, kept in `<userData>/disk-care/space.json`). Actions reuse the existing host-owned removal, sleep and process controls.
  *
- * Memory: main supplies live session tags, hosted tab labels and the workspaces it knows
- * (the last space measurement's worktrees and the sidebar's projects); the core attributes the processes in one scan
- * against its local tabs and keeps the short history. Disk: one measurement at a time; a call asking for one while one runs joins it, and
- * the answer is always the kept measurement with whether one runs now, so the page polls instead of waiting.
+ * Main supplies the live tag ledger, hosted labels and known workspaces. The core matches local tabs to the
+ * sessions, attributes processes in one scan and keeps the short history. Disk measurements are shared across
+ * callers. The page gets the kept snapshot and whether a scan is running so it can poll without waiting.
  */
 
 import { promises as fs } from "node:fs";
