@@ -49,7 +49,7 @@
 				"src/main/shell-host/electron/app.ts#relaunch",
 				"src/main/shell-host/electron/app.ts#exit",
 				"src/main/shell-host/electron/index.ts#endMain",
-				"src/main/shell-host/electron/index.ts:178-179",
+				"src/main/shell-host/electron/index.ts:214-215",
 				"src/main/shell-host/client.ts#request",
 				"src/main/shell-host/client.ts#call",
 				"src/main/shell-host/client.ts#event",
@@ -57,17 +57,18 @@
 				"src/main/shell-host/client.ts#receive",
 				"src/main/shell-host/client.ts#dispatch",
 				"src/main/shell-host/client.ts#answer",
-				"native/momo/crates/shell/src/dispatch.rs:19-25",
-				"native/momo/crates/tauri-shell/src/main.rs:1453-1465",
-				"native/momo/crates/shell/src/dispatch.rs:55-62",
 				"native/momo/crates/tauri-shell/src/host.rs#spawn_writer",
 				"native/momo/crates/tauri-shell/src/host.rs#read_loop",
-				"native/momo/crates/shell/src/lifecycle.rs:64-107",
+				"native/momo/crates/tauri-shell/src/node_host/wire.rs#request",
+				"native/momo/crates/tauri-shell/src/node_host/wire.rs#event",
+				"native/momo/crates/tauri-shell/src/node_host.rs#gone",
 				"native/momo/crates/tauri-shell/src/node_host/process.rs#stop",
-				"native/momo/crates/shell/src/main.rs:343-362",
-				"native/momo/crates/shell/src/main.rs#finish_exit"
+				"native/momo/crates/tauri-shell/src/main.rs:1477-1499",
+				"native/momo/crates/tauri-shell/src/main.rs#exit_after_preview",
+				"native/momo/crates/tauri-shell/src/main.rs:2285-2295",
+				"native/momo/crates/tauri-shell/src/main.rs:2313-2325"
 			],
-			"syncCommit": "55764dfa71cdbd8e2318943d127eb03f5168eacc"
+			"syncCommit": "a837f8e6736111d26906aea49ac556a243ed4b46"
 		},
 		{
 			"id": "turn-resume",

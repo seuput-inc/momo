@@ -1,30 +1,11 @@
-/**
- * "Save diagnostic bundle": stock's `/dump all|anon` zip of one open session, every member redacted, with Momo's
- * own redacted diagnostics text (the report Settings › Updates & about › Copy diagnostics copies) added as
- * `momo-diagnostics.txt`, saved where the person chose.
- *
- * The tab's own omp writes stock's archive (`dump_session_archive`, local handler `src/main/local/session-dump.ts`
- * over the bridge's `session_dump`), so a tab on a paired host dumps on the host through the ordinary tab RPC path
- * and its bytes come back over `host.fs.readBinary`, the route a remote tab's file viewer reads with. That handler
- * redacts every member on the machine that wrote it; an archive not marked `redacted` (an older host) is refused,
- * never saved. The archive is deleted on the machine that wrote it (`discard_session_archive`) whether the save
- * worked or not. The core opens the local file (or the paired host's byte frame), adds the report and saves it.
- *
- * Electron-free: the dialog, the Downloads folder, the pool and the host link come in as `DiagnosticBundleDeps`.
- */
-import path from "node:path";
-import { z } from "zod";
-import {
-	DIAGNOSTICS_MEMBER,
-	type DiagnosticBundleRequest,
-	type DiagnosticBundleResult,
-} from "../shared/diagnostic-bundle";
-import { codedError, type IpcErrorCode, ipcErrorCode, isIpcErrorCode } from "../shared/ipc-error-codes";
+/** Live stock and paired-host handles for the core's diagnostic bundle export. */
+import type { DiagnosticBundleRequest } from "../shared/diagnostic-bundle";
+import { ipcErrorCode, isIpcErrorCode } from "../shared/ipc-error-codes";
 import type { IpcFsReadBinaryResult } from "../shared/ipc-types";
 import { timeoutForCommand } from "../shared/rpc-client";
 import type { RpcCommand } from "../shared/rpc-types";
 import { CorePort } from "./core/ports";
-import { core } from "./core/process";
+import { CORE_EXITED, core } from "./core/process";
 import type { SidecarPool } from "./sidecar-pool";
 import type { SidecarLike } from "./sidecar-types";
 import type { CoreIpcPortCall, IpcCaller } from "./web/ipc-registry";
@@ -35,161 +16,8 @@ export interface BundleTab {
 }
 
 export interface DiagnosticBundleDeps {
-	/** The tab a request names: its `tabId` among the caller's window's tabs, else the tab running `sessionPath`. */
 	tabFor(caller: IpcCaller, request: DiagnosticBundleRequest): BundleTab | null;
-	/** Session files the person hid from agents. */
-	agentHidden(): ReadonlySet<string>;
-	/** The redacted report Copy diagnostics copies. */
-	diagnosticsText(): Promise<string>;
-	/** A file on the paired host `device` (`host.fs.readBinary`: the host's cap applies). */
 	readHostFile(tab: BundleTab & { device: string }, file: string): Promise<IpcFsReadBinaryResult>;
-	fileName(params: { title: string; localDate: [number, number, number]; anonymized: boolean }): Promise<string>;
-	/** The native save dialog; null when the person cancelled. */
-	chooseFile(caller: IpcCaller, defaultPath: string): Promise<string | null>;
-	downloadsDir(): string;
-	now?(): Date;
-}
-
-const Request = z
-	.object({
-		tabId: z.string().min(1).max(256).optional(),
-		sessionPath: z.string().min(1).max(4096).optional(),
-		device: z.string().min(1).max(256).optional(),
-		anonymized: z.boolean(),
-		title: z.string().max(1000).optional(),
-		destination: z
-			.discriminatedUnion("kind", [
-				z.object({ kind: z.literal("dialog") }),
-				z.object({ kind: z.literal("downloads") }),
-				z.object({ kind: z.literal("path"), path: z.string().min(1).max(4096) }),
-			])
-			.optional(),
-		forAgent: z.literal(true).optional(),
-	})
-	.refine(request => request.tabId !== undefined || request.sessionPath !== undefined);
-
-/** What a tab's omp answered; a host newer or older than this build is checked, not trusted. */
-const Archive = z.object({
-	path: z.string().min(1),
-	files: z.array(z.string()),
-	subagentCount: z.number().int().nonnegative(),
-	anonymized: z.boolean(),
-	redacted: z.literal(true),
-	dropped: z.array(z.string()).optional(),
-	subagentError: z.string().optional(),
-});
-
-function failure(code: IpcErrorCode | undefined, error: string): DiagnosticBundleResult {
-	return { ok: false, error, ...(code ? { code } : {}) };
-}
-
-/** Where the zip goes, or the result that ends the call (cancelled, no window, a path that is not absolute). */
-async function destinationFile(
-	deps: DiagnosticBundleDeps,
-	caller: IpcCaller,
-	request: z.infer<typeof Request>,
-): Promise<{ file: string; unique?: true } | { result: DiagnosticBundleResult }> {
-	const destination = request.destination ?? { kind: "dialog" };
-	if (destination.kind === "path") {
-		if (!path.isAbsolute(destination.path)) {
-			return { result: failure("not_absolute_path", "The bundle's path must be absolute") };
-		}
-		const file = /\.zip$/i.test(destination.path) ? destination.path : `${destination.path}.zip`;
-		return { file: path.normalize(file) };
-	}
-	if (destination.kind === "dialog" && !caller.browserWindow) {
-		return { result: failure("no_window", "No window to show the save dialog in") };
-	}
-	const day = deps.now?.() ?? new Date();
-	const name = await deps.fileName({
-		title: request.title?.toWellFormed() ?? "",
-		localDate: [day.getFullYear(), day.getMonth() + 1, day.getDate()],
-		anonymized: request.anonymized,
-	});
-	const defaultPath = path.join(deps.downloadsDir(), name);
-	if (destination.kind === "downloads") return { file: defaultPath, unique: true };
-	const chosen = await deps.chooseFile(caller, defaultPath);
-	return chosen === null ? { result: { ok: false, cancelled: true } } : { file: chosen };
-}
-
-async function saveArchive(
-	deps: DiagnosticBundleDeps,
-	tab: BundleTab,
-	anonymized: boolean,
-	target: { file: string; unique?: true },
-): Promise<DiagnosticBundleResult> {
-	const client = tab.sidecar.rpcClient;
-	if (!client) return failure("sidecar_not_connected", "The session's omp is not connected");
-	const dump: RpcCommand = { type: "dump_session_archive", anonymized };
-	const response = await client.command(dump, timeoutForCommand(dump));
-	if (!response.success) return failure(isIpcErrorCode(response.code) ? response.code : undefined, response.error);
-	const archive = Archive.safeParse(response.data);
-	const written = z.object({ path: z.string().min(1) }).safeParse(response.data);
-	try {
-		// An older host answers its raw, unredacted archive: refused unread (and still deleted below).
-		if (!archive.success)
-			return failure("remote_protocol", "The omp answered the dump in a form this app does not know");
-		const { device } = tab.sidecar;
-		let bin: Uint8Array | undefined;
-		if (device !== undefined) {
-			const read = await deps.readHostFile({ ...tab, device }, archive.data.path);
-			if (!read.ok) return failure(read.code, read.error ?? "The host's archive could not be read");
-			if (read.truncated) return failure("file_too_large", "The host's archive was truncated");
-			bin = read.data;
-		}
-		const { result: file } = await core().call<string>(
-			"diagnosticBundle.save",
-			{
-				...target,
-				source: device === undefined ? archive.data.path : undefined,
-				diagnostics: await deps.diagnosticsText(),
-			},
-			{ bin, timeoutMs: timeoutForCommand(dump) },
-		);
-		const { files, subagentCount, anonymized: anon, subagentError, dropped } = archive.data;
-		return {
-			ok: true,
-			path: file,
-			files: [...files, DIAGNOSTICS_MEMBER],
-			subagentCount,
-			anonymized: anon,
-			...(subagentError ? { subagentError } : {}),
-			...(dropped?.length ? { dropped } : {}),
-		};
-	} finally {
-		// Best effort: a link that dropped meanwhile leaves the host's temp file to its own cleanup.
-		if (written.success) {
-			const discard: RpcCommand = { type: "discard_session_archive", path: written.data.path };
-			await client.command(discard).catch(() => undefined);
-		}
-	}
-}
-
-/** Save one open session's diagnostic bundle (see the module comment). Failures come back as results; a malformed request throws. */
-export async function saveDiagnosticBundle(
-	deps: DiagnosticBundleDeps,
-	caller: IpcCaller,
-	raw: unknown,
-): Promise<DiagnosticBundleResult> {
-	const parsed = Request.safeParse(raw);
-	if (!parsed.success) throw codedError("invalid_content", "Invalid diagnostic bundle request");
-	const request = parsed.data;
-	if (request.forAgent && request.sessionPath && !request.device && deps.agentHidden().has(request.sessionPath)) {
-		return failure("session_hidden", "The user hid that session from agents.");
-	}
-	const tab = deps.tabFor(caller, request);
-	if (!tab) {
-		return request.tabId
-			? failure("unknown_tab", "That tab is not open")
-			: failure("session_not_open", "That session is not open in a tab");
-	}
-	try {
-		const target = await destinationFile(deps, caller, request);
-		if ("result" in target) return target.result;
-		return await saveArchive(deps, tab, request.anonymized, target);
-	} catch (error) {
-		return failure(ipcErrorCode(error), error instanceof Error ? error.message : String(error));
-	}
 }
 
 /** `DiagnosticBundleDeps.tabFor` over the pool: a tab id means this window's tab, a session file means whichever tab runs it. */
@@ -206,25 +34,117 @@ export function poolTabFor(
 	};
 }
 
-/** `sessions:dump-bundle` routes directly from tauri-shell to momo-core (`diagnostic_bundle.rs`). */
+let nextHandle = 0;
+
+/** Pin the sidecar across the native dialog, and the exact RPC client that produced an archive until its discard. */
+function bindArchives(
+	deps: DiagnosticBundleDeps,
+	resolveCaller: (call: CoreIpcPortCall) => IpcCaller,
+	generation: number,
+) {
+	interface Held {
+		tab: BundleTab;
+		discard?: () => Promise<void>;
+	}
+	const held = new Map<number, Held>();
+	const release = async (id: number) => {
+		const handle = held.get(id);
+		held.delete(id);
+		await handle?.discard?.();
+	};
+	const releaseAll = () => {
+		for (const id of held.keys()) void release(id);
+	};
+	const port = new CorePort({
+		openTab: (call: CoreIpcPortCall) => {
+			if (core().generation !== generation) return null;
+			const tab = deps.tabFor(resolveCaller(call), call.args?.[0] as DiagnosticBundleRequest);
+			if (!tab) return null;
+			const id = ++nextHandle;
+			held.set(id, { tab });
+			return { id, remote: tab.sidecar.device !== undefined };
+		},
+		dump: async ({ args: [id, anonymized] }: { args: [number, boolean] }) => {
+			const handle = held.get(id);
+			const client = handle?.tab.sidecar.rpcClient;
+			if (!handle || !client) return { error: "The session's omp is not connected", code: "sidecar_not_connected" };
+			const dump: RpcCommand = { type: "dump_session_archive", anonymized };
+			try {
+				const response = await client.command(dump, timeoutForCommand(dump));
+				if (!response.success)
+					return { error: response.error, code: isIpcErrorCode(response.code) ? response.code : undefined };
+				const data = response.data;
+				if (data && typeof data === "object" && "path" in data && typeof data.path === "string" && data.path) {
+					const command: RpcCommand = { type: "discard_session_archive", path: data.path };
+					const discard = async () => {
+						await client.command(command).catch(() => undefined);
+					};
+					// The core can die while stock is still writing. Its old handle cannot attach to the next generation.
+					if (held.has(id)) handle.discard = discard;
+					else await discard();
+				}
+				return { archive: data };
+			} catch (error) {
+				return { error: error instanceof Error ? error.message : String(error), code: ipcErrorCode(error) };
+			}
+		},
+		readHost: async ({ args: [id, file] }: { args: [number, string] }) => {
+			const tab = held.get(id)?.tab;
+			const device = tab?.sidecar.device;
+			if (!tab || device === undefined) throw new Error("The paired session is no longer connected");
+			try {
+				return await deps.readHostFile({ ...tab, device }, file);
+			} catch (error) {
+				return {
+					ok: false,
+					error: error instanceof Error ? error.message : String(error),
+					code: ipcErrorCode(error),
+				};
+			}
+		},
+		release: ({ args: [id] }: { args: [number] }) => release(id),
+	});
+	const connect = () => {
+		void core()
+			.call("diagnosticBundle.ipcPort", { port: port.id }, { generation })
+			.catch(() => {});
+	};
+	connect();
+	return {
+		generation,
+		connect,
+		releaseAll,
+		close() {
+			releaseAll();
+			port.close();
+		},
+	};
+}
+
 export function registerDiagnosticBundleIpc(
 	deps: DiagnosticBundleDeps,
 	resolveCaller: (call: CoreIpcPortCall) => IpcCaller,
 ): { close(): void } {
-	const port = new CorePort({
-		dumpBundle: (call: CoreIpcPortCall) => saveDiagnosticBundle(deps, resolveCaller(call), call.args?.[0]),
-	});
-	const connect = () => {
-		void core()
-			.call("diagnosticBundle.ipcPort", { port: port.id })
-			.catch(() => {});
+	let binding: ReturnType<typeof bindArchives> | undefined;
+	const connect = (generation: number) => {
+		if (!generation || generation !== core().generation) return;
+		if (binding?.generation === generation) return binding.connect();
+		binding?.close();
+		binding = bindArchives(deps, resolveCaller, generation);
 	};
-	connect();
-	const offReady = core().on("ready", connect);
+	const offReady = core().on("ready", (_event, _bin, generation) => connect(generation));
+	const offExited = core().on(CORE_EXITED, (_event, _bin, generation) => {
+		if (binding?.generation === generation) binding.releaseAll();
+	});
+	void core()
+		.waitReady()
+		.catch(() => {});
+	connect(core().generation);
 	return {
 		close() {
 			offReady();
-			port.close();
+			offExited();
+			binding?.close();
 		},
 	};
 }
