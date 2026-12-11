@@ -76,6 +76,7 @@ function LocalEnginesRow({ device }: { device?: string }) {
 
 function ConnectedProviderRows(p: {
 	group: ProviderGroup;
+	embedded?: boolean;
 	config: CustomProviderView | undefined;
 	keyName: (id: string) => string;
 	onEdit: (config: CustomProviderView) => void;
@@ -100,6 +101,7 @@ function ConnectedProviderRows(p: {
 		return (
 			<ProviderAccountRows
 				adding={p.login.state.running || p.login.busy}
+				embedded={p.embedded}
 				group={p.group}
 				keyName={p.keyName}
 				layout={p.layout}
@@ -143,7 +145,12 @@ function ConnectedProviderRows(p: {
 		<ProviderGroupItem
 			addDisabled={!p.sidecarReady || p.login.busy}
 			after={claudeApi && p.config?.hasApiKey ? <ClaudeApiBilling /> : undefined}
-			badges={provider.disabled && <Badge variant="warning">{t("providers.badge.disabled")}</Badge>}
+			badges={
+				<>
+					<Badge data-account-connection>{provider.authKind === "oauth" ? "OMP" : "API"}</Badge>
+					{provider.disabled && <Badge variant="warning">{t("providers.badge.disabled")}</Badge>}
+				</>
+			}
 			busy={p.busyProvider === provider.id || (p.login.state.running && p.login.state.providerId === provider.id)}
 			detail={[
 				provider.account ?? authLabel(provider, t),
@@ -152,6 +159,7 @@ function ConnectedProviderRows(p: {
 				.filter(Boolean)
 				.join(" · ")}
 			detailTitle={provider.baseUrl}
+			embedded={p.embedded}
 			group={p.group}
 			menu={menu}
 			onAdd={claudeApi ? () => void p.login.start("anthropic") : undefined}
@@ -262,14 +270,24 @@ function CustomEndpoints({
 	);
 }
 
+export interface CredentialRow {
+	providerId: string;
+	row: ReactNode;
+}
+
 export function ProvidersSection({
 	pollMs = 2_500,
 	advancedSettings,
 	modelSettings,
+	accountList,
 }: {
 	pollMs?: number;
 	advancedSettings?: ReactNode;
 	modelSettings?: ReactNode;
+	accountList?: {
+		actions: (refresh: () => Promise<unknown>) => ReactNode;
+		render: (rows: CredentialRow[]) => ReactNode;
+	};
 }) {
 	const t = useT();
 	const tabRpc = useTabRpc();
@@ -422,22 +440,54 @@ export function ProvidersSection({
 	const loginProvider = providers.find(row => row.id === login.state.providerId);
 	const loginName = loginProvider ? shortProviderName(loginProvider) : (login.state.providerId ?? "");
 
+	const credentialRows = groups.map(group => ({
+		providerId: group.provider.id,
+		row: (
+			<ConnectedProviderRows
+				busyProvider={busyProvider}
+				config={configById.get(group.provider.id)}
+				embedded={Boolean(accountList)}
+				group={group}
+				key={group.provider.id}
+				keyName={id => claudeApiKeyLabel(id, providerNames.get(id), t)}
+				layout={rowLayout}
+				login={login}
+				onAccounts={onAccounts}
+				onChanged={() => load(true)}
+				onConnect={provider => void login.start(provider.id)}
+				onDelete={deleteConfirm.ask}
+				onEdit={openProviderConfig}
+				onLogout={logoutConfirm.ask}
+				revision={accountsRevision}
+				sidecarReady={catalog.sidecarReady}
+				usagePolls={usagePolls}
+			/>
+		),
+	}));
+
 	return (
 		<>
 			{claudePanel}
 			<SettingsSection
 				actions={
-					<IconButton
-						disabled={!catalog.sidecarReady}
-						icon={<RefreshCw />}
-						label={catalog.sidecarReady ? t("settings.models.providersRefresh") : t("providers.notConnected")}
-						loading={catalog.loading}
-						onClick={() => void load(true)}
-						size="sm"
-					/>
+					accountList ? (
+						accountList.actions(async () => {
+							await load(true);
+							setAccountsRevision(revision => revision + 1);
+						})
+					) : (
+						<IconButton
+							disabled={!catalog.sidecarReady}
+							icon={<RefreshCw />}
+							label={catalog.sidecarReady ? t("settings.models.providersRefresh") : t("providers.notConnected")}
+							loading={catalog.loading}
+							onClick={() => void load(true)}
+							size="sm"
+						/>
+					)
 				}
 				id="settings-models-accounts"
-				title={t("settings.models.providers")}
+				title={t(accountList ? "accounts.section.title" : "settings.models.providers")}
 			>
 				{catalog.error && (
 					<RetryNotice
@@ -461,34 +511,17 @@ export function ProvidersSection({
 				)}
 				{catalog.refreshPending && <InlineNotice title={t("providers.refreshPending")} tone="pending" />}
 
-				{connected.length > 0 && (
-					<ul
-						aria-label={t("providerList.section.connected")}
-						className="flex flex-col divide-y divide-(--sc-line)"
-						data-provider-list
-					>
-						{groups.map(group => (
-							<ConnectedProviderRows
-								busyProvider={busyProvider}
-								config={configById.get(group.provider.id)}
-								group={group}
-								key={group.provider.id}
-								keyName={id => claudeApiKeyLabel(id, providerNames.get(id), t)}
-								layout={rowLayout}
-								login={login}
-								onAccounts={onAccounts}
-								onChanged={() => load(true)}
-								onConnect={provider => void login.start(provider.id)}
-								onDelete={deleteConfirm.ask}
-								onEdit={openProviderConfig}
-								onLogout={logoutConfirm.ask}
-								revision={accountsRevision}
-								sidecarReady={catalog.sidecarReady}
-								usagePolls={usagePolls}
-							/>
-						))}
-					</ul>
-				)}
+				{accountList
+					? accountList.render(credentialRows)
+					: connected.length > 0 && (
+							<ul
+								aria-label={t("providerList.section.connected")}
+								className="flex flex-col divide-y divide-(--sc-line)"
+								data-provider-list
+							>
+								{credentialRows.map(item => item.row)}
+							</ul>
+						)}
 				{login.state.providerId !== null && (
 					<div className="px-2.5 pt-1 pb-2" data-login-panel>
 						<ProviderLoginPanel login={login} onRetry={retryLogin} providerName={loginName} />
