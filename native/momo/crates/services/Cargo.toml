@@ -29,7 +29,6 @@ workspace = true
 # scanner the scrollback reads with (`momo-remote`).
 momo-base = { path = "../base" }
 momo-remote = { path = "../remote" }
-tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
@@ -51,3 +50,4 @@ libc = "0.2"
 momo-base = { path = "../base", features = ["test-support"] }
 momo-remote = { path = "../remote", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
+tempfile = "3"

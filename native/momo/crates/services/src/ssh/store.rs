@@ -2,17 +2,16 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use super::rules::{Target, refused};
-use super::{blocking, params};
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::fs::error::{Codes, NodeError};
 use crate::json::whole_surrogates;
-use crate::server::{Call, Fault, Reply};
+use crate::server::Fault;
 
 const FILE: &str = "ssh-forwards.json";
 
@@ -93,34 +92,6 @@ fn load(file: &Path) -> Result<Option<Store>, Fault> {
     fs::rename(file, file.with_added_extension("corrupt"))
         .map_err(|e| NodeError::new(&e, "rename", file.to_str()).fault(Codes::None))?;
     Ok(None)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Read {
-    user_data: PathBuf,
-}
-
-pub(super) async fn read(call: Call) -> Result<Reply, Fault> {
-    let Read { user_data } = params(&call)?;
-    blocking(move || Reply::json(&load_from(&user_data)?)).await
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Save {
-    user_data: PathBuf,
-    data: Value,
-}
-
-pub(super) async fn save(call: Call) -> Result<Reply, Fault> {
-    let Save { user_data, data } = params(&call)?;
-    blocking(move || {
-        let store = normalize(data).ok_or_else(|| refused("Invalid saved SSH forwards"))?;
-        write(&user_data, &store)?;
-        Reply::json(&())
-    })
-    .await
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use momo_base::relock::Relock;
 use serde::{Deserialize as _, Serialize};
@@ -54,12 +54,6 @@ fn invalid() -> Fault {
 
 fn unknown_forward() -> Fault {
     Fault::new("unknown_forward", "Unknown forward")
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// The wait before reconnect attempt `attempt + 1`.
@@ -1055,7 +1049,7 @@ impl SshTools {
         if !runtime.active {
             return;
         }
-        match runtime.dropped(failure, now_ms(), grace_ms) {
+        match runtime.dropped(failure, momo_base::clock::wall_ms(), grace_ms) {
             Next::Stopped => {
                 self.tell_state(&state);
                 drop(state);
