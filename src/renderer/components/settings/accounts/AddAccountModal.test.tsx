@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -7,6 +8,7 @@ import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n
 import { createAccountsStore } from "../../../stores/accounts";
 import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../../stores/tabs";
+import { useProviderConnection } from "../providers/ClaudeConnection";
 import type { ProviderLogin } from "../providers/ProviderLogin";
 import { AddAccountModal } from "./AddAccountModal";
 
@@ -16,43 +18,28 @@ const signIn = vi.hoisted(() => ({
 	start: null as unknown as ReturnType<typeof import("vitest").vi.fn<(id: string) => Promise<boolean>>>,
 	connected: null as null | ((id: string) => Promise<void>),
 }));
-vi.mock("../providers/ClaudeConnection", () => ({
-	useProviderConnection: (onConnected: (id: string) => Promise<void>) => {
-		signIn.connected = onConnected;
-		const login: ProviderLogin = {
-			state: {
-				providerId: null,
-				running: false,
-				since: 0,
-				link: null,
-				prompt: null,
-				progress: null,
-				error: null,
-				resumed: false,
-			},
-			busy: false,
-			start: signIn.start,
-			submit: () => {},
-			cancel: () => {},
-		};
-		return { login, claudePanel: null, retryLogin: () => {} };
-	},
-}));
-vi.mock("../providers/ProviderList", async original => ({
-	...(await original<typeof import("../providers/ProviderList")>()),
-	useProviderCatalog: () => ({
-		providers: [],
-		customConfigs: [],
-		options: null,
-		loading: false,
-		error: null,
-		configError: null,
-		refreshPending: false,
-		sidecarReady: true,
-		loginReady: true,
-		load: async () => undefined,
-	}),
-}));
+vi.mock("../providers/ClaudeConnection", () => ({ useProviderConnection: vi.fn() }));
+
+function stubConnection(onConnected: (id: string) => Promise<void>) {
+	signIn.connected = onConnected;
+	const login: ProviderLogin = {
+		state: {
+			providerId: null,
+			running: false,
+			since: 0,
+			link: null,
+			prompt: null,
+			progress: null,
+			error: null,
+			resumed: false,
+		},
+		busy: false,
+		start: signIn.start,
+		submit: () => {},
+		cancel: () => {},
+	};
+	return { login, claudePanel: null, retryLogin: () => {} };
+}
 const runtimeCommand = vi.hoisted(() => ({ fn: null as unknown as ReturnType<typeof import("vitest").vi.fn> }));
 vi.mock("../../../stores/tab-runtime", () => ({
 	ensureTabRuntime: (tabId: string) => ({ tabId, command: runtimeCommand.fn, stores: new Map() }),
@@ -96,7 +83,17 @@ const ompAccount: RegisteredAccount = {
 	lastVerifiedAtMs: 1,
 };
 
-function fakeHost() {
+const loginProviders = [
+	"openai-codex",
+	"anthropic",
+	"google",
+	"antigravity-cli",
+	"openrouter",
+	"xai-oauth",
+	"github-copilot",
+].map(id => ({ id, name: id, available: true }));
+
+function fakeHost(installed = loginProviders) {
 	const accounts = {
 		list: vi.fn(async () => ({ accounts: [ompAccount], revision: 2 })),
 		probeHost: vi.fn(async () => ({ clis: [], ompInstalled: true })),
@@ -108,11 +105,12 @@ function fakeHost() {
 		setSelection: vi.fn(async (): Promise<{ ok: boolean; error: string | null }> => ({ ok: true, error: null })),
 		close: vi.fn(async () => true),
 	};
-	Reflect.set(window, "omp", { accounts, tabs });
-	return { accounts, tabs, store: createAccountsStore(() => accounts as never) };
+	const listProviders = vi.fn(async () => ({ options: { loginProviders: installed } }));
+	Reflect.set(window, "omp", { accounts, tabs, models: { listProviders } });
+	return { accounts, tabs, listProviders, store: createAccountsStore(() => accounts as never) };
 }
 
-async function mount(host: ReturnType<typeof fakeHost>, props: { deviceName?: string } = {}) {
+async function mount(host: ReturnType<typeof fakeHost>, props: { deviceName?: string; device?: string } = {}) {
 	const onAdded = vi.fn();
 	const onClose = vi.fn();
 	const container = document.createElement("div");
@@ -138,9 +136,15 @@ const click = async (selector: string) => {
 const dialogText = () => document.body.querySelector('[role="dialog"]')?.textContent ?? "";
 
 beforeEach(() => {
+	vi.mocked(useProviderConnection).mockImplementation(stubConnection);
 	signIn.start = vi.fn(async () => true);
 	signIn.connected = null;
-	runtimeCommand.fn = vi.fn(async () => ({ type: "response", command: "set_model", success: true }));
+	runtimeCommand.fn = vi.fn(async command => ({
+		type: "response",
+		command: command.type,
+		success: true,
+		data: { providers: loginProviders },
+	}));
 });
 
 afterEach(async () => {
@@ -172,7 +176,15 @@ describe("AddAccountModal › OMP", () => {
 			expect(dialogText()).toContain(heading);
 			expect(dialogText()).toContain(skip);
 			// Stock's roster: the popular ones as cards, the rest as rows, each with its own connect action.
-			for (const id of ["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth", "github-copilot"])
+			for (const id of [
+				"openai-codex",
+				"anthropic",
+				"antigravity-cli",
+				"google",
+				"openrouter",
+				"xai-oauth",
+				"github-copilot",
+			])
 				expect(document.querySelector(`[data-provider-connect="${id}"]`), id).not.toBeNull();
 			expect(document.querySelector('input[type="search"], [role="searchbox"], input')).not.toBeNull();
 			for (const gone of ["분리", "isolat", "Isolat", "가져오기", "Import", "existing", "비-OMP", "non-OMP"])
@@ -259,6 +271,77 @@ describe("AddAccountModal › OMP", () => {
 		expect(onAdded).toHaveBeenCalledWith("acct_omp_new");
 	});
 
+	it.each([undefined, "mini"])(
+		"checks the sign-in session's Google methods on %s before dispatching login",
+		async device => {
+			const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
+			const host = fakeHost([...loginProviders, ultra]);
+			await mount(host, { device, deviceName: device });
+			await click('[data-wizard-category="omp"]');
+			expect(host.listProviders).toHaveBeenCalledWith(device);
+			await click('[data-provider-connect="google-ai-ultra"]');
+			expect(signIn.start).not.toHaveBeenCalled();
+			expect(document.querySelector('[data-provider-connect="google-ai-ultra"]')).toBeNull();
+			await click('[data-provider-connect="antigravity-cli"]');
+			expect(signIn.start).toHaveBeenCalledWith("antigravity-cli");
+		},
+	);
+
+	it.each([undefined, "mini"])(
+		"forwards every audited stock login ID to the selected session on %s",
+		async device => {
+			const actual = await vi.importActual<typeof import("../providers/ClaudeConnection")>(
+				"../providers/ClaudeConnection",
+			);
+			vi.mocked(useProviderConnection).mockImplementation(actual.useProviderConnection);
+			const audit = readFileSync("docs/design/settings-account-login-roster.csv", "utf8")
+				.trim()
+				.split("\n")
+				.slice(1)
+				.map(row => {
+					const [ui, helper, localLogin, pairedLogin] = row.split(",");
+					return { ui, helper, localLogin, pairedLogin };
+				});
+			const providers = audit.map(({ helper }) => ({ id: helper, name: helper, available: true }));
+			const host = fakeHost(providers);
+			runtimeCommand.fn.mockImplementation(async command => ({
+				type: "response",
+				// End the simulated login without a credential so the next provider can be exercised in the same dialog.
+				success: command.type !== "login",
+				data: { providers },
+			}));
+			await mount(host, { device });
+			await click('[data-wizard-category="omp"]');
+			expect(
+				Array.from(document.querySelectorAll("[data-provider-connect]"), row =>
+					row.getAttribute("data-provider-connect"),
+				).sort(),
+			).toEqual(audit.map(row => row.ui));
+			for (const { ui } of audit) {
+				await click(`[data-provider-connect="${ui}"]`);
+				if (ui === "anthropic") await click("[data-claude-connect] button");
+			}
+			const commands = runtimeCommand.fn.mock.calls
+				.map(([command]) => command)
+				.filter(command => command.type === "login");
+			expect(commands).toEqual(
+				audit.map(row => ({ type: "login", providerId: device ? row.pairedLogin : row.localLogin })),
+			);
+			expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true, ...(device && { device }) });
+		},
+		45_000,
+	);
+
+	it("starts AI Ultra when the installed and running omp both advertise it", async () => {
+		const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
+		const host = fakeHost([ultra]);
+		runtimeCommand.fn.mockResolvedValue({ type: "response", success: true, data: { providers: [ultra] } });
+		await mount(host);
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="google-ai-ultra"]');
+		expect(signIn.start).toHaveBeenCalledWith("google-ai-ultra");
+	});
+
 	it("runs a paired computer's sign-in in a session on that computer", async () => {
 		const host = fakeHost();
 		useTabsStore.setState({
@@ -266,7 +349,7 @@ describe("AddAccountModal › OMP", () => {
 			activeTabId: "tab-mini",
 		});
 		setFocusedSessionRuntime("tab-mini");
-		await mount(host, { deviceName: "Mac mini" });
+		await mount(host, { deviceName: "Mac mini", device: "mini" });
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="openai-codex"]');
 
