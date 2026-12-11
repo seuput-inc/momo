@@ -189,7 +189,7 @@ pub enum Command {
         action: DesktopProcessAction,
         reply: oneshot::Sender<bool>,
     },
-    TurnEdits {
+    SpawnBridge {
         spawn_id: u64,
         reply: oneshot::Sender<(Bridge, String)>,
     },
@@ -2480,7 +2480,7 @@ impl Lane {
             } if method.starts_with("item_work.") => {
                 let _ = reply.send(Err(no_bridge()));
             }
-            Command::TurnEdits { spawn_id, reply } => {
+            Command::SpawnBridge { spawn_id, reply } => {
                 if let Some(running) = self.running.as_ref().filter(|r| r.spawn_id == spawn_id) {
                     let _ = reply.send((running.bridge.clone(), self.cwd.clone()));
                 }
