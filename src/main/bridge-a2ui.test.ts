@@ -8,6 +8,7 @@ import {
 } from "../../resources/gui-bridge/modes/a2ui-contracts";
 import {
 	A2UI_COMPONENT_NAMES,
+	A2UI_USE_HINT,
 	a2uiAnswer,
 	a2uiPriorCalls,
 	a2uiToolDescription,
@@ -214,6 +215,16 @@ describe("the tool description", () => {
 		const description = a2uiToolDescription();
 		for (const name of A2UI_COMPONENT_NAMES) expect(description).toContain(`${name}(`);
 		expect(description.length).toBeLessThanOrEqual(4_800);
+	});
+
+	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {
+		const description = a2uiToolDescription();
+		expect(description).toContain(A2UI_USE_HINT);
+		for (const name of ["Progress", "Stat", "Table", "Chart", "Card", "ChoicePicker"]) {
+			expect(A2UI_USE_HINT).toContain(`(${name}`);
+			expect(A2UI_COMPONENT_NAMES).toContain(name);
+		}
+		expect(A2UI_USE_HINT).toContain("momo_item");
 	});
 });
 

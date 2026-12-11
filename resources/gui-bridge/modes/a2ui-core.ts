@@ -624,9 +624,17 @@ const EXAMPLE = [
 ];
 
 /** The tool's description: when to use it, the rules, Momo's catalog in one line per component, one example. */
+/**
+ * When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of falling
+ * back to a markdown table. A bot's owner-approval question still goes through `momo_item`.
+ */
+export const A2UI_USE_HINT =
+	"Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
+
 export function a2uiToolDescription(): string {
 	return [
 		"Show the person a small UI in the chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures. For one quick question use ask; for free drawing use gui_visualize or an svg block.",
+		A2UI_USE_HINT,
 		'messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface\'s data model.',
 		'A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once.',
 		"Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
