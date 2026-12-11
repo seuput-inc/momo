@@ -68,7 +68,6 @@ pub enum StoredToken<R> {
     /// Missing file / no OAuth sign-in present.
     None,
     /// Store could not be read (e.g. locked macOS Keychain); never taken for signed out.
-    #[allow(dead_code)]
     Unknown,
 }
 
@@ -86,7 +85,6 @@ pub enum EnsureOutcome<T> {
     /// No OAuth credentials are stored for this account.
     Missing,
     /// Credentials could not be read (e.g. macOS Keychain locked/timed out).
-    #[allow(dead_code)]
     Unknown,
     /// Temporary network / timeout / 5xx error during refresh; NEVER treated as signed out.
     Transient(String),
@@ -94,6 +92,21 @@ pub enum EnsureOutcome<T> {
     RateLimited(Option<u64>),
     /// Confirmed permanent OAuth expiry (`invalid_grant`, revoked, or expired with no refresh token).
     AuthExpired(String),
+}
+
+impl<T> EnsureOutcome<T> {
+    /// A missing sign-in has no quota to read unless the account requires OAuth (isolated Claude).
+    pub(super) fn into_usage_credentials(self, requires_oauth: bool) -> Result<T, Box<Outcome>> {
+        Err(Box::new(match self {
+            Self::Ready(credentials) => return Ok(credentials),
+            Self::Missing if requires_oauth => Outcome::signed_out("signed_out"),
+            Self::Unknown if requires_oauth => Outcome::failed("credential"),
+            Self::Missing | Self::Unknown => Outcome::Skipped,
+            Self::RateLimited(retry_after_ms) => Outcome::rate_limited_for(retry_after_ms),
+            Self::Transient(code) => Outcome::failed(code),
+            Self::AuthExpired(code) => Outcome::signed_out(code),
+        }))
+    }
 }
 
 /// Outcome of a single HTTP POST to an OAuth token refresh endpoint.

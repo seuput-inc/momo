@@ -34,6 +34,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::crypto::is_raw_key;
+use super::events::js::write_string;
 use crate::disk::saves::write_kept;
 use crate::git::parse::js_number;
 use crate::server::{Call, Fault, Registry, Reply};
@@ -274,31 +275,13 @@ fn read(file: &Path, kind: Kind) -> Vec<Row> {
     rows
 }
 
-fn quote(text: &str, out: &mut String) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 /// `JSON.stringify(value, null, "\t")`: numbers spelled as JavaScript spells them, `[]` and `{}` for empty ones.
 pub fn stringify(value: &Value, depth: usize, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
         Value::Number(n) => out.push_str(&js_number(n.as_f64().unwrap_or(0.0))),
-        Value::String(text) => quote(text, out),
+        Value::String(text) => write_string(text, out),
         Value::Array(items) if items.is_empty() => out.push_str("[]"),
         Value::Object(object) if object.is_empty() => out.push_str("{}"),
         Value::Array(items) => {
@@ -321,7 +304,7 @@ pub fn stringify(value: &Value, depth: usize, out: &mut String) {
                     out.push_str(",\n");
                 }
                 out.extend(std::iter::repeat_n('\t', depth + 1));
-                quote(key, out);
+                write_string(key, out);
                 out.push_str(": ");
                 stringify(item, depth + 1, out);
             }

@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use serde_json::{Number, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::disk::tree::write_atomic_if;
@@ -44,7 +43,7 @@ const FOLDER: &str = "web-assets";
 /// The build a renderer folder holds: the hash of its `web.html` (it names that build's entry chunks); None without one.
 fn build_id(static_root: &Path) -> Option<String> {
     let page = fs::read(static_root.join(super::assets::PAGE_FILE)).ok()?;
-    Some(super::hex(&Sha256::digest(page))[..12].to_owned())
+    Some(crate::sha256_hex(&page)[..12].to_owned())
 }
 
 fn is_build(name: &str) -> bool {

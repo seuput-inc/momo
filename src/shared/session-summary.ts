@@ -197,22 +197,6 @@ export function applySummaryChange(
 	return { version: change.version, sessions: [...byPath.values()] };
 }
 
-/** What turns `before` into `after`; null when they hold the same summaries. */
-export function diffSummaries(
-	before: readonly SessionSummary[],
-	after: readonly SessionSummary[],
-): Pick<SummaryDelta, "set" | "remove"> | null {
-	const old = new Map(before.map(session => [session.sessionPath, JSON.stringify(session)]));
-	const set: SessionSummary[] = [];
-	for (const session of after) {
-		const prior = old.get(session.sessionPath);
-		old.delete(session.sessionPath);
-		if (prior !== JSON.stringify(session)) set.push(session);
-	}
-	const remove = [...old.keys()];
-	return set.length === 0 && remove.length === 0 ? null : { set, remove };
-}
-
 /** A summary's subagent as the roster rows read one (`SubagentSnapshot`): its label stands in the description. */
 export function summaryAgentSnapshot(agent: SummaryAgent): SubagentSnapshot {
 	return {

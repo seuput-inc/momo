@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 use super::accounting::{
     OrphanGroup, SessionFootprint, SessionMeta, TrackedProcess, aggregate, sum_rates,
 };
-use super::{Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_tag, cpu_ns, scan};
+use super::{
+    Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_tag, children_by_parent,
+    cpu_ns, scan,
+};
 use crate::memory::series::series;
 use crate::server::{Call, Fault, Registry, Reply};
 
@@ -45,7 +48,10 @@ struct RuntimeTab {
     label: String,
     pid: Option<u32>,
     backend: Option<crate::agent::BackendId>,
+    #[serde(alias = "botChatId")]
     bot_id: Option<String>,
+    #[serde(default)]
+    quiet: bool,
     #[serde(default)]
     alive: bool,
     /// The lane its sidecar runs now (`SidecarManager`'s lane id, a new one on each reopen): the key a provider CLI
@@ -82,6 +88,8 @@ struct Params {
 pub struct SessionUse {
     #[serde(flatten)]
     pub footprint: SessionFootprint,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     pub history: Vec<u64>,
 }
 
@@ -190,9 +198,6 @@ pub(super) fn register(registry: &mut Registry) {
         .await?;
         Reply::json(&())
     });
-    registry.add("procs.workspaceFootprints", |call| {
-        Box::pin(workspace_footprints(call))
-    });
 }
 
 /// A folder as compared: on Windows case and slashes do not matter.
@@ -249,13 +254,10 @@ fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     let Some(root) = rows.iter().position(|row| row.pid == app_pid) else {
         return Vec::new();
     };
-    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        children.entry(row.ppid).or_default().push(index);
-    }
     if rows[root].tag.is_some() {
         return Vec::new();
     }
+    let children = children_by_parent(rows);
     let mut found = vec![root];
     let mut seen: HashSet<u32> = HashSet::from([app_pid]);
     for (index, row) in rows.iter().enumerate() {
@@ -266,11 +268,7 @@ fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     let mut queue: VecDeque<usize> = found.iter().copied().collect();
     while let Some(index) = queue.pop_front() {
         let parent = &rows[index];
-        for &child in children
-            .get(&parent.pid)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        for &child in children.get(&parent.pid).into_iter().flatten() {
             let row = &rows[child];
             if row.tag.is_some() || !begot(parent, row) || !seen.insert(row.pid) {
                 continue;
@@ -394,6 +392,7 @@ fn attribute(
         bucket.process_count += footprint.process_count;
         bucket.sessions.push(SessionUse {
             footprint,
+            quiet: false,
             history: Vec::new(),
         });
     }
@@ -625,6 +624,34 @@ async fn cpu_rates(
     Ok(rates)
 }
 
+/// The running omp identifies a tagged session first. A session without a matching pid can still
+/// belong to an open tab by its saved file.
+fn name_sessions(sessions: &mut [SessionMeta], tabs: &[RuntimeTab]) {
+    for session in sessions {
+        let tab = session
+            .omp_pid
+            .and_then(|pid| tabs.iter().find(|tab| tab.pid == Some(pid)))
+            .or_else(|| {
+                session
+                    .session_path
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|path| {
+                        tabs.iter()
+                            .find(|tab| tab.session_path.as_deref() == Some(path))
+                    })
+            });
+        if let Some(tab) = tab {
+            session.tab_id = Some(tab.tab_id.clone());
+            session.label = Some(tab.label.clone());
+            session.backend = tab.backend;
+            if let Some(bot) = tab.bot_id.as_ref().filter(|id| !id.is_empty()) {
+                session.bot_id = Some(bot.clone());
+            }
+        }
+    }
+}
+
 /// A live tab of another backend (a provider CLI such as `claude`, `codex` or `agy acp`, a Direct API tab) carries no
 /// omp session tag: it becomes a session of its own, rooted at the process its lane started, so a window with no omp
 /// tab at all still lists its agents.
@@ -690,8 +717,16 @@ fn attach_ptys(ptys: &mut [PtyUse], tabs: &[RuntimeTab], sessions: &[SessionMeta
     }
 }
 
-async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
+/// Local pool tabs take precedence over the externally hosted tabs supplied with the tag ledger.
+pub async fn workspace_footprints(
+    call: Call,
+    local_tabs: serde_json::Value,
+) -> Result<Reply, Fault> {
     let mut params: Params = call.params()?;
+    let mut tabs: Vec<RuntimeTab> = serde_json::from_value(local_tabs).map_err(Fault::internal)?;
+    tabs.append(&mut params.tabs);
+    params.tabs = tabs;
+    name_sessions(&mut params.sessions, &params.tabs);
     for session in &mut params.sessions {
         check_tag(&session.tag)?;
         // A tagged stock session pre-dating the backend field runs omp (the pool contract).
@@ -739,10 +774,7 @@ async fn footprints(
     .await?;
     // Follow parentage even when a child scrubbed its environment. Explicit PTY handles take
     // precedence over the app tree: these shells belong to the person using the terminal.
-    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (i, row) in rows.iter().enumerate() {
-        children.entry(row.ppid).or_default().push(i);
-    }
+    let children = children_by_parent(&rows);
     // A session is rooted at its omp (or the lane's process) and at every provider CLI its tab's lane runs right now:
     // a Claude Code or Antigravity tab starts its CLI per turn, after the lane reported no pid.
     let roots: HashMap<_, _> = params
@@ -880,6 +912,23 @@ async fn footprints(
         crate::clock::now_ms(),
     );
     let mut report = report;
+    let quiet: HashSet<_> = params
+        .tabs
+        .iter()
+        .filter(|tab| tab.quiet)
+        .map(|tab| tab.tab_id.as_str())
+        .collect();
+    for session in report
+        .workspaces
+        .iter_mut()
+        .flat_map(|workspace| &mut workspace.sessions)
+    {
+        session.quiet = session
+            .footprint
+            .tab_id
+            .as_deref()
+            .is_some_and(|id| quiet.contains(id));
+    }
     // The machine's RAM and what it can still hand out, read now: the summary bar's "other" and "free". A reading
     // that fails leaves both unknown; the processes the scan found still answer.
     let reading = crate::memory::reading(DEFAULT_TIMEOUT_MS, scope)
@@ -1417,6 +1466,29 @@ mod tests {
         let mut found = app_rows(&rows, Some(10));
         found.sort_unstable();
         assert_eq!(found, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn names_tagged_sessions_by_pid_before_file_and_never_by_a_missing_identity() {
+        let mut params: Params = serde_json::from_value(serde_json::json!({
+            "sessions": [
+                {"tag": "one", "ompPid": 41, "sessionPath": "/same"},
+                {"tag": "two", "sessionPath": "/same"},
+                {"tag": "three"}
+            ],
+            "tabs": [
+                {"tabId": "by-file", "label": "File", "sessionPath": "/same", "botChatId":"bot"},
+                {"tabId": "by-pid", "label": "Hosted chat", "pid": 41}
+            ]
+        }))
+        .unwrap();
+        name_sessions(&mut params.sessions, &params.tabs);
+        let sessions = params.sessions;
+        assert_eq!(sessions[0].tab_id.as_deref(), Some("by-pid"));
+        assert_eq!(sessions[0].label.as_deref(), Some("Hosted chat"));
+        assert_eq!(sessions[1].tab_id.as_deref(), Some("by-file"));
+        assert_eq!(sessions[1].bot_id.as_deref(), Some("bot"));
+        assert_eq!(sessions[2].tab_id, None);
     }
 
     /// A window with no omp tab at all: each live provider CLI and Direct API tab is a session of its own rooted at

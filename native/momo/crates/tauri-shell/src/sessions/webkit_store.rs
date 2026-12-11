@@ -80,7 +80,7 @@ pub fn adopt_for(identifier: [u8; 16]) {
 
 /// The identifier's 16 bytes in the 8-4-4-4-12 form NSUUID and WebKit print them.
 fn uuid(identifier: [u8; 16]) -> String {
-    let hex: String = identifier.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = crate::hex(&identifier);
     format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],

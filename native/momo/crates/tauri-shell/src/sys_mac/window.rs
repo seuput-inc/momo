@@ -1,6 +1,7 @@
 //! The Dock icon's progress bar (`app_window.rs`' run progress, main thread) and where an app window's traffic
 //! lights sit.
 
+use crate::relock::Relock;
 use std::ptr::null_mut;
 
 use objc2::runtime::AnyObject;
@@ -79,7 +80,7 @@ pub fn traffic_light_position() -> LogicalPosition {
 /// and a bar-style `NSProgressIndicator`. `fraction`: `None` removes the bar, `Some(None)` indeterminate,
 /// `Some(Some(f))` determinate 0..=1.
 pub fn set_dock_progress(fraction: Option<Option<f64>>) {
-    let mut slot = DOCK_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = DOCK_PROGRESS.relock();
     // SAFETY: AppKit messages on the main thread with objects created here or fetched from NSApplication; the
     // indicator is kept alive by the tile's content view, and `slot` holds its address only while that view is set.
     unsafe {

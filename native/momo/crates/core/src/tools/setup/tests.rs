@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -21,6 +20,7 @@ use super::ledger::BACKOFF_MS;
 use super::plans::OMP_PACKAGE;
 use super::*;
 use crate::hub::LocalFuture;
+use crate::sha256_hex;
 use crate::tools::queue::{Ctx, STEP_MAX_MS, StepKind};
 use crate::tools::runner::{FailedBy, Ran, RunOutcome, SpawnSpec, Supervisor};
 use crate::tools::{Main, Tools, call_tools};
@@ -229,10 +229,6 @@ impl Main for FakeMain {
     }
 }
 
-fn spawn_local(task: LocalFuture<()>) {
-    tokio::task::spawn_local(task);
-}
-
 // ---- the harness --------------------------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -385,7 +381,7 @@ fn harness_in(dir: &Path, found: Machine, options: Options, mirror: Option<&Mirr
     let tools = Tools::new(
         opts,
         main.clone(),
-        spawn_local,
+        crate::tools::tests::spawn_local,
         Supervisor::this_binary(),
         options.bound_ms,
     );
@@ -692,10 +688,6 @@ fn sub(dir: &Path, name: &str) -> PathBuf {
     sub
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    crate::hex(&Sha256::digest(bytes))
-}
-
 async fn until(what: &str, done: impl Fn() -> bool) {
     crate::tools::spawn::until(what, done).await;
 }
@@ -705,6 +697,29 @@ fn exits(pairs: &[(&'static str, i32)]) -> HashMap<&'static str, i32> {
 }
 
 // ---- SetupService ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn detection_pushes_the_installed_version_to_omp_subscribers_even_without_scheduled_updates() {
+    local(|dir| async move {
+        let h = harness(
+            &dir,
+            machine(&[("omp", present("19.4.1"))]),
+            Options::default(),
+        );
+        assert_eq!(crate::tools::omp::state(&h.tools)["installed"], Value::Null);
+        detect(&h.tools).await;
+        detect(&h.tools).await;
+        let pushes: Vec<Value> = h
+            .main
+            .items
+            .borrow()
+            .iter()
+            .filter(|item| item["k"] == "state" && item["part"] == "omp")
+            .map(|item| item["state"]["installed"].clone())
+            .collect();
+        assert_eq!(pushes, vec![json!("19.4.1")]);
+    });
+}
 
 #[test]
 fn configured_proxy_overrides_shell_routes_and_preserves_no_proxy() {
@@ -1754,7 +1769,7 @@ fn downloads_a_plans_file_with_byte_progress_then_removes_it() {
     local(|dir| async move {
         let mirror = Mirror::start().await;
         let (a, b) = (vec![1u8; 3000], vec![2u8; 1000]);
-        let sha = sha256(&[a.clone(), b.clone()].concat());
+        let sha = sha256_hex(&[a.clone(), b.clone()].concat());
         let rest = Arc::new(tokio::sync::Notify::new());
         mirror.serve({
             let rest = Arc::clone(&rest);
@@ -3376,7 +3391,7 @@ fn run_tool_update_installs_the_managed_agent_desktop_from_its_release() {
     local(|dir| async move {
         let mirror = Mirror::start().await;
         let bytes = b"agent-desktop archive".to_vec();
-        let sha = sha256(&bytes);
+        let sha = sha256_hex(&bytes);
         mirror.serve({
             let (bytes, sha) = (bytes.clone(), sha.clone());
             move |url| {
@@ -3685,7 +3700,7 @@ fn tailscale_runs_the_real_macos_plan_after_a_verified_download() {
     local(|dir| async move {
         let mirror = Mirror::start().await;
         let bytes = vec![9u8, 8, 7];
-        let sha = sha256(&bytes);
+        let sha = sha256_hex(&bytes);
         mirror.serve(move |url| {
             Some(if url.ends_with(".sha256") {
                 Answer::Text(sha.clone())

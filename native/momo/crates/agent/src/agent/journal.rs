@@ -752,51 +752,35 @@ impl JournalStore {
     /// Fails with an `AlreadyExists` error if a journal file for `header.journal_id` already
     /// exists on disk, preventing silent collision or corruption of an existing conversation.
     pub fn create_new(&self, header: &JournalHeader) -> Result<PathBuf, AgentError> {
-        let path = self.path_for(&header.journal_id)?;
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
-        fs::create_dir_all(&self.root)?;
-        let mut line = serde_json::to_vec(&JournalEntry::Header(header.clone()))?;
-        line.push(b'\n');
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
-                    AgentError::InvalidSpec {
-                        message: format!(
-                            "journal `{}` already exists (AlreadyExists): {err}",
-                            header.journal_id
-                        ),
-                    }
-                } else {
-                    AgentError::from(err)
-                }
-            })?;
-        if let Err(err) = file
-            .write_all(&line)
-            .and_then(|()| file.flush())
-            .and_then(|()| file.sync_all())
-        {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(AgentError::from(err));
-        }
-        Ok(path)
+        self.create(header, false)
     }
 
     /// Creates a new journal file atomically with `header` if no journal file exists yet.
     pub fn create_if_absent(&self, header: &JournalHeader) -> Result<PathBuf, AgentError> {
+        self.create(header, true)
+    }
+
+    fn create(&self, header: &JournalHeader, allow_existing: bool) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&header.journal_id)?;
         let lock = journal_lock_for(&path);
         let _guard = lock.relock();
         fs::create_dir_all(&self.root)?;
-        let mut line = serde_json::to_vec(&JournalEntry::Header(header.clone()))?;
-        line.push(b'\n');
+        let mut line = Vec::new();
+        encode_jsonl_line(&mut line, &JournalEntry::Header(header.clone()))?;
         let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(path),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                return if allow_existing {
+                    Ok(path)
+                } else {
+                    Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "journal `{}` already exists (AlreadyExists): {err}",
+                            header.journal_id
+                        ),
+                    })
+                };
+            }
             Err(err) => return Err(AgentError::from(err)),
         };
         if let Err(err) = file
@@ -825,8 +809,8 @@ impl JournalStore {
         let lock = journal_lock_for(&path);
         let _guard = lock.relock();
         fs::create_dir_all(&self.root)?;
-        let mut line = serde_json::to_vec(entry)?;
-        line.push(b'\n');
+        let mut line = Vec::new();
+        encode_jsonl_line(&mut line, entry)?;
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -3693,7 +3677,10 @@ mod tests {
 
         // v0.7.4's reader (`checkpoint` without `turn`) still parses every lifecycle record.
         #[derive(Deserialize)]
-        #[allow(dead_code)]
+        #[expect(
+            dead_code,
+            reason = "deserializing these fields checks the legacy reader schema"
+        )]
         struct LegacyCheckpoint {
             seq: u64,
             timestamp_ms: u64,

@@ -4,6 +4,7 @@
  * paths route to the fs:read-image IPC (SSR shows the path placeholder —
  * resolution is an effect), and hostile protocols stay stripped.
  */
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vitest";
 import { I18nProvider } from "./i18n";
@@ -115,5 +116,57 @@ describe("markdown images", () => {
 			kind: "local",
 			path: "C:\\Users\\me\\my shot.png",
 		});
+	});
+});
+
+// #380: `**Title**⏎![shot](a.png)` put a large picture to the right of its title, since the thumbnail button is an
+// inline box. A reply's picture beside text is a row of its own under that text.
+describe("a picture written beside text", () => {
+	const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
+	const rule = (selector: string): string => {
+		const start = css.indexOf(`\n${selector} {`);
+		expect(start, selector).toBeGreaterThanOrEqual(0);
+		return css.slice(start, css.indexOf("}", start));
+	};
+	const ROW = ".markdown-body :is(.omp-md-image, :not(.omp-md-figure) > .omp-md-image-chip)";
+
+	it("marks the thumbnail of a picture right under a title, and of one inside a list item, as a row", () => {
+		for (const content of [
+			`**2. 단가 변경 이력**\n![미리보기](${TINY_PNG})`,
+			`- 항목 설명 ![미리보기](${TINY_PNG})`,
+		]) {
+			const html = render(content);
+			expect(html).toMatch(/<button[^>]*class="[^"]*\bomp-md-image\b[^"]*"[^>]*data-zoomable-image/);
+			expect(html).not.toContain("omp-md-figures");
+		}
+	});
+
+	it("marks the chip that stands for a local picture while it is read, so the row does not jump", () => {
+		const html = render("**제목**\n![미리보기](/tmp/shot.png)");
+		expect(html).toMatch(/<span[^>]*class="omp-md-image-chip /);
+	});
+
+	it("leaves a remote picture's link chip in the line", () => {
+		const html = render("**제목** ![shot](https://example.com/shot.png)");
+		expect(html).not.toContain("omp-md-image");
+	});
+
+	it("leaves a paragraph of pictures only as its figure row", () => {
+		const html = render(`![a](${TINY_PNG})\n![b](${TINY_PNG})`);
+		expect(html).toContain('data-figure-row="2"');
+		expect(html).not.toMatch(/class="[^"]*\bomp-md-image\b/);
+	});
+
+	it("lays the row out as a block at the left edge, no wider than the column", () => {
+		const row = rule(ROW);
+		expect(row).toMatch(/display:\s*block;/);
+		expect(row).toMatch(/width:\s*fit-content;/);
+		expect(row).toMatch(/max-width:\s*100%;/);
+		expect(row).toMatch(/margin-block:\s*var\(--sc-space-2\);/);
+		expect(rule(".markdown-body .omp-md-image > img")).toMatch(/display:\s*block;/);
+	});
+
+	it("hides the line break written after the row, which would add an empty line", () => {
+		expect(rule(`${ROW} + br`)).toMatch(/display:\s*none;/);
 	});
 });
