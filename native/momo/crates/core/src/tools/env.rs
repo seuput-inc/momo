@@ -211,21 +211,53 @@ struct FindBinAsk {
 /// Bun's; null when none is there.
 async fn find_bin_method(call: Call) -> Result<Reply, Fault> {
     let ask: FindBinAsk = call.params()?;
+    Reply::json(&find_tool(ask.names, ask.brew, ask.bun).await)
+}
+
+/// `tools.findBin` in the core: the first of `names` along the spawn PATH, then (`brew`, macOS) in Homebrew's bin dirs
+/// and (`bun`) in Bun's.
+pub(crate) async fn find_tool(names: Vec<String>, brew: bool, bun: bool) -> Option<String> {
     let path = super::ipc::spawn_path().await;
-    let mut dirs = if ask.brew && cfg!(target_os = "macos") {
+    let mut dirs = if brew && cfg!(target_os = "macos") {
         super::spawn::brew_bin_dirs()
     } else {
         Vec::new()
     };
-    if ask.bun {
+    if bun {
         let env = crate::run::spawn_env_base().await;
         dirs.push(crate::fs::path::host_join(&[
             &crate::run::bun_install_dir(&env),
             "bin",
         ]));
     }
-    let found = off_hub(move || find_bin(&ask.names, &path, &dirs)).await;
-    Reply::json(&found)
+    off_hub(move || find_bin(&names, &path, &dirs)).await
+}
+
+/// `resolveBin(name)`: `<name>.exe`, then the bare name, on Windows; Homebrew's dirs after the PATH.
+pub(crate) async fn resolve_bin(name: &str) -> Option<String> {
+    let names = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_owned()]
+    } else {
+        vec![name.to_owned()]
+    };
+    find_tool(names, true, false).await
+}
+
+/// git, unless it is macOS's `/usr/bin/git` stub without the Command Line Tools: running that opens Apple's install
+/// dialog (`usableGit`, the check setup's git detection makes).
+pub(crate) async fn usable_git() -> Option<String> {
+    let git = resolve_bin("git").await?;
+    if !cfg!(target_os = "macos") || git != "/usr/bin/git" {
+        return Some(git);
+    }
+    let cwd = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let env = std::env::vars().collect();
+    match crate::setup::developer_dir(&cwd, env, 5_000, crate::server::Scope::detached()).await {
+        Ok(Some(_)) => Some(git),
+        _ => None,
+    }
 }
 
 /// The first of `names` along `path`, then in the `extra` dirs.

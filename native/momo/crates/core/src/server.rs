@@ -33,6 +33,11 @@ pub fn registry() -> Registry {
         crate::agent::registry::default_profile_journal_dir,
     );
     crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
+    crate::gh::auth::natives::install(crate::gh::auth::natives::Natives {
+        find_gh: || Box::pin(crate::tools::env::resolve_bin("gh")),
+        find_git: || Box::pin(crate::tools::env::usable_git()),
+        install_gh: || Box::pin(crate::tools::ipc::install_gh_for_connection()),
+    });
     crate::run::set_shell_spawn_env(|| Box::pin(crate::tools::env::shell_spawn_env()));
     crate::run::set_find_on_path(crate::tools::spawn::find_on_path);
     crate::hub::install();
