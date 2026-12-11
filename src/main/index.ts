@@ -168,7 +168,6 @@ import type { GithubAuthService } from "./github-auth/service";
 import { applyLaunchDecision } from "./gpu-fallback";
 import { installHangWatchdog, markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
-import { canGiveBack } from "./idle-release";
 import { startupCwd } from "./initial-cwd";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
 import { primaryRoot } from "./local/git/changes";
@@ -2946,7 +2945,7 @@ const appStartup = app.whenReady().then(async () => {
 		userData: app.getPath("userData"),
 		ompSessions: () => join(agentDir(), "sessions"),
 		sessions: () => sessionProcesses.liveMeta(),
-		tabs: () => [...sidecarPool.memoryTabs(), ...hostServices.memoryTabs()],
+		hostedTabs: () => hostServices.memoryTabs(),
 		projects: () => sidebarProjects.state().projects.map(project => project.path),
 		spaceTargets: () => care.spaceTargets(),
 		appPid: () => (process.env.MOMO_SHELL_SOCKET ? process.ppid : process.pid),
@@ -3093,21 +3092,8 @@ const appStartup = app.whenReady().then(async () => {
 			goneIn: (text, cwd) => hostUploads().goneIn(text, cwd),
 		},
 		resources: {
-			use: async () => {
-				const use = await sessionProcesses.use();
-				if (!use) return null;
-				const tabs = sidecarPool.memoryTabs();
-				return use.map(entry => {
-					const tab = tabs.find(candidate => candidate.pid !== undefined && candidate.pid === entry.ompPid);
-					return tab ? { ...entry, tabId: tab.tabId, quiet: tab.quiet } : entry;
-				});
-			},
+			use: () => sessionProcesses.use(),
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
-			giveBack: async tabId => {
-				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				if (!(await canGiveBack(tab))) return "busy";
-				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
-			},
 			workspaces: () => resourceUsage.workspaces(),
 			space: scan => resourceUsage.space(scan),
 			cleanup: view => resourceUsage.cleanup(view),
