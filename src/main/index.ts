@@ -2422,7 +2422,7 @@ const appStartup = app.whenReady().then(async () => {
 	// the link comes up (`sessions.deleted`, the paths `heldSessions` names; an older host answers none).
 	devices.onHostSessionsDeleted((host, paths, backend) => closeHostDeletedTabs(host, paths, backend));
 	aiMemorySync.start();
-	const aiMemoryIpc = registerAiMemoryIpc(aiMemory, {
+	const aiMemoryIpc = registerAiMemoryIpc({
 		openExternal: url => shell.openExternal(url),
 		openPath: path => shell.openPath(path),
 		copyPassword: clipboard.writePassword,
@@ -2442,17 +2442,13 @@ const appStartup = app.whenReady().then(async () => {
 	try {
 		toolsClient.start();
 	} catch {}
-	githubAuthService = createGithubAuthService(
-		state => {
-			for (const win of BrowserWindow.getAllWindows()) {
-				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.GITHUB_AUTH_STATE, state);
-			}
-		},
-		{
-			// A sign-in that finds gh missing installs it right then through setup's gh item (no back-off).
-			installGh: () => toolsClient.installForConnection("gh"),
-		},
-	);
+	// The core pushes the card's changes itself and installs a missing gh through setup's gh item; main resets the
+	// windows' card when the core ended.
+	githubAuthService = createGithubAuthService(state => {
+		for (const win of BrowserWindow.getAllWindows()) {
+			if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.GITHUB_AUTH_STATE, state);
+		}
+	});
 	registerGithubAuthIpc(githubAuthService);
 	const launchScheduledRun = scheduleRunLauncher({
 		select: model => accountsBridge.scheduleSelection(model),
