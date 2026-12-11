@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcOmpUpdateResult, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useModelStore } from "../../stores/model";
 import { useUpdaterStore } from "../../stores/updater";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -120,6 +121,7 @@ let root: Root | null = null;
 const hostStates = new Map<string, OmpUpdateState>();
 
 beforeEach(() => {
+	useModelStore.setState({ nativeBackend: false });
 	useUpdaterStore.getState().setStatus({ state: "not-available", version: "0.3.0" });
 	Object.assign(window as unknown as Record<string, unknown>, {
 		omp: {
@@ -195,6 +197,16 @@ describe("UpdatesSection device scope", () => {
 		await act(async () => setShown({ status: "ready" }));
 		await settle();
 		expect(getOmpUpdate).not.toHaveBeenCalled();
+		expect(banner()).toBe(false);
+	});
+
+	it("uses the host updater directly when its ready tab runs a provider CLI", async () => {
+		useModelStore.setState({ nativeBackend: true });
+		const getOmpUpdate = vi.fn(async () => core("1.0.0", "2.0.0"));
+		shown.value = { host: MINI, status: "ready", getOmpUpdate };
+		await mount();
+		expect(getOmpUpdate).not.toHaveBeenCalled();
+		expect(versions()).toBe("v19.4.1");
 		expect(banner()).toBe(false);
 	});
 
