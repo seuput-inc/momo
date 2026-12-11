@@ -12,6 +12,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
@@ -192,6 +193,68 @@ afterEach(async () => {
 	useToolsStore.getState().reset();
 	useTodoStore.getState().reset();
 	useTabsStore.getState().reset();
+});
+
+describe("a completed A2UI call in the compact transcript", () => {
+	const payload = {
+		messages: [
+			{ version: "1.0", createSurface: { surfaceId: "report", catalogId: A2UI_CATALOG_ID } },
+			{
+				version: "1.0",
+				updateComponents: {
+					surfaceId: "report",
+					components: [{ id: "root", component: "Text", text: "Weekly totals" }],
+				},
+			},
+		],
+	};
+	const wrapped = { ServerName: "momo", ToolName: "momo_a2ui", Arguments: payload };
+	it.each([
+		["a2ui", payload],
+		["momo_a2ui", payload],
+		["mcp__momo__momo_a2ui", payload],
+		["momo:momo_a2ui", payload],
+		["momo/momo_a2ui", payload],
+		["call_mcp_tool", wrapped],
+		["default_api:call_mcp_tool", wrapped],
+	] as const)("draws %s once beside the folded work card", async (name, args) => {
+		const read = { type: "toolCall" as const, name: "read", id: "read", arguments: { path: "report.json" } };
+		const view = { type: "toolCall" as const, name, id: "view", arguments: args };
+		served = [
+			{ role: "user", content: "Show the report.", timestamp: 1 },
+			{ role: "assistant", content: [read, view], timestamp: 2 },
+			{
+				role: "toolResult",
+				toolCallId: "read",
+				toolName: "read",
+				content: [{ type: "text", text: "{}" }],
+				timestamp: 3,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "view",
+				toolName: name,
+				content: [{ type: "text", text: "Shown to the person: report. It needs no answer." }],
+				timestamp: 4,
+			},
+			{ role: "assistant", content: [{ type: "text", text: "Done." }], timestamp: 5 },
+		];
+		await import("../tools/renderers/A2uiRenderer");
+		await open();
+		await act(async () => hydrateSession());
+		const card = host.querySelector(".omp-execution-group");
+		const toggle = card?.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+		if (!card || !toggle) throw new Error("missing work card");
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		const surfaces = host.querySelectorAll('[data-a2ui-surface="report"]');
+		expect(surfaces).toHaveLength(1);
+		expect(surfaces[0]?.textContent).toBe("Weekly totals");
+		expect(card.contains(surfaces[0] ?? null)).toBe(false);
+		await act(async () => toggle.click());
+		expect(
+			[...card.querySelectorAll("[data-tool-call-id]")].map(step => step.getAttribute("data-tool-call-id")),
+		).toEqual(["read"]);
+	});
 });
 
 describe("a Provider CLI turn's work card", () => {

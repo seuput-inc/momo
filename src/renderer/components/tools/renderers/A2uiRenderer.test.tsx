@@ -211,12 +211,13 @@ describe("A2uiCard answers", () => {
 		expect((card.querySelector("input") as HTMLInputElement | null)?.value).toBe("Ann");
 	});
 
-	it("renders non-OMP MCP momo_a2ui calls, matches surface: fallback markers, and parses text-only answers", async () => {
+	it.each([
+		["mcp__momo__momo_a2ui", { messages: MESSAGES }],
+		["call_mcp_tool", { ServerName: "momo", ToolName: "momo_a2ui", Arguments: { messages: MESSAGES } }],
+	] as const)("matches %s to its surface marker and replays its text-only answer", async (name, args) => {
 		const mcpCall: AgentMessage = {
 			role: "assistant",
-			content: [
-				{ type: "toolCall", id: "mcp_call_9", name: "mcp__momo__momo_a2ui", arguments: { messages: MESSAGES } },
-			],
+			content: [{ type: "toolCall", id: "mcp_call_9", name, arguments: args }],
 			timestamp: 1,
 		};
 		respond = vi.fn(async () => {});
@@ -255,7 +256,7 @@ describe("A2uiCard answers", () => {
 		const textOnlyResult: AgentMessage = {
 			role: "toolResult",
 			toolCallId: "mcp_call_9",
-			toolName: "mcp__momo__momo_a2ui",
+			toolName: name,
 			isError: false,
 			content: [
 				{ type: "text", text: `The person pressed send (action "submit") on surface contact.\n${actionJson}` },

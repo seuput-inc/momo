@@ -19,7 +19,7 @@ import {
 	type A2uiAction,
 	a2uiMarkerSurfaceId,
 	a2uiMarkerToolCallId,
-	isA2uiToolName,
+	a2uiToolArgs,
 	parseA2uiToolResult,
 } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { useExtensionUiResponder } from "../../../hooks/use-extension-ui";
@@ -54,8 +54,9 @@ function usePendingForm(callId: string, ownedSurfaces: readonly string[]): strin
 function entryKeyForSurface(entries: Iterable<[string, ToolEntry]>, surfaceId: string): string | undefined {
 	let matched: string | undefined;
 	for (const [key, entry] of entries) {
-		if (!isA2uiToolName(entry.toolName) || !Array.isArray(entry.args.messages)) continue;
-		for (const msg of entry.args.messages) {
+		const messages = a2uiToolArgs(entry.toolName, entry.args)?.messages;
+		if (!Array.isArray(messages)) continue;
+		for (const msg of messages) {
 			if (!msg || typeof msg !== "object") continue;
 			for (const kind of ["createSurface", "updateComponents", "updateDataModel"]) {
 				const body = (msg as Record<string, unknown>)[kind];
