@@ -39,6 +39,24 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::server::{Answer, Call, Fault, Registry, Reply};
 
+/// Main's callerFromCorePort resolves live windows for the remaining port-backed calls. The shell supplies a desktop
+/// page's id; WebWindows registers its negative id with the router for the lifetime of a paired device's window.
+fn local_read_window(ctx: &IpcContext) -> Option<i64> {
+    let caller = &ctx.caller;
+    let win = caller.window?;
+    let page = if win > 0 {
+        caller.conn_id.is_none()
+            && caller.device_id.is_none()
+            && caller.native_window != Some(false)
+    } else {
+        win < 0
+            && caller.conn_id.as_deref().is_some_and(|id| !id.is_empty())
+            && caller.device_id.as_deref().is_some_and(|id| !id.is_empty())
+            && crate::web::router::names(win)
+    };
+    page.then_some(win)
+}
+
 pub fn register(registry: &mut Registry) {
     registry.add("win.create", windows::create);
     rpc::register(registry);

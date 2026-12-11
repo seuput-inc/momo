@@ -1,7 +1,7 @@
 //! Web Push's sending side (unit 8d; was `src/main/web/push.ts`, `vapid-store.ts` and the `web-push` package): the
 //! host's VAPID keypair (RFC 8292), one message encrypted for one subscription (RFC 8291, `aes128gcm` of RFC 8188)
-//! and its single POST to the push service. Main decides whether and what to push (`web-push-notifier.ts` with its
-//! batcher) and forgets the subscription only if a `gone` answer still names its current endpoint.
+//! and delivery to the push service. The notifier and the Settings test push share subscription lookup, retry
+//! ordering by tag and removal of the same endpoint after a 404/410.
 //!
 //! Methods: `push.vapid` `{userData}` → `{publicKey, subject, created}` reads `<userData>/web-push.json` (a missing,
 //! damaged or mismatched file makes a new pair, `created: true`, and clears obsolete subscriptions). `web.start`
@@ -184,7 +184,7 @@ pub fn load_vapid(user_data: &Path) -> io::Result<(Arc<Vapid>, bool)> {
     Ok((vapid, created))
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub enum Urgency {
     #[serde(rename = "very-low")]
     VeryLow,
@@ -629,11 +629,17 @@ fn send(call: Call) -> crate::server::Answer {
     })
 }
 
-pub(super) async fn test_push(
+/// Capture the current subscription and claim the tag in notification order, before scheduling network I/O.
+fn device_delivery(
     folder: &Path,
+    device_id: &str,
     sub: super::devices::PushSubscription,
     payload: Value,
-) -> &'static str {
+    ttl: u32,
+    urgency: Urgency,
+) -> Option<impl Future<Output = &'static str> + Send + use<>> {
+    let stores = super::store::stores(folder);
+    let tag = payload.get("tag")?.as_str()?;
     let params = SendParams {
         user_data: folder.to_owned(),
         subscription: Subscription {
@@ -644,25 +650,62 @@ pub(super) async fn test_push(
             },
         },
         payload: payload.to_string(),
-        ttl: 60,
-        urgency: Urgency::Normal,
+        ttl,
+        urgency,
         topic: None,
         timeout_ms: 10_000,
         tag: None,
     };
-    match tagged(&params, Pending::new(&params, "test")).await {
-        Delivery::Sent => "sent",
-        Delivery::Gone => "gone",
-        Delivery::Failed { message, .. } => {
-            eprintln!("momo-core: {message}");
-            "failed"
+    let pending = Pending::new(&params, tag);
+    let id = device_id.to_owned();
+    Some(async move {
+        match tagged(&params, pending).await {
+            Delivery::Sent => "sent",
+            Delivery::Gone => {
+                stores.devices.apply(None, |book| {
+                    book.forget_push(&id, &params.subscription.endpoint)
+                });
+                "gone"
+            }
+            Delivery::Failed { message, .. } => {
+                eprintln!("momo-core: {message}");
+                "failed"
+            }
         }
+    })
+}
+
+pub(super) fn send_notice(
+    folder: &Path,
+    device_id: &str,
+    sub: super::devices::PushSubscription,
+    payload: Value,
+    ttl: u32,
+    urgency: Urgency,
+) {
+    if let Some(delivery) = device_delivery(folder, device_id, sub, payload, ttl, urgency) {
+        tokio::spawn(delivery);
+    }
+}
+
+pub(super) async fn test_push(folder: &Path, device_id: &str, payload: Value) -> &'static str {
+    let Some(sub) = super::store::stores(folder)
+        .devices
+        .get(device_id)
+        .and_then(|d| d.push?.subscription)
+    else {
+        return "none";
+    };
+    match device_delivery(folder, device_id, sub, payload, 60, Urgency::Normal) {
+        Some(delivery) => delivery.await,
+        None => "none",
     }
 }
 
 pub fn register(registry: &mut Registry) {
     registry.add("push.vapid", |call| Box::pin(vapid(call)));
     registry.add("push.send", send);
+    super::notifier::register(registry);
 }
 
 #[cfg(test)]
