@@ -1,8 +1,7 @@
 /**
- * `ipcMain`: the shell forwards an app page's `ipc.invoke`/`ipc.send` and its Preview dialog owner's `ipc.sendSync`
- * request to main's handlers, with the canonical `WebContents` as `event.sender`.
- * Only an app window page may invoke or send. A Preview page has no `window.omp`; its native dialog owner uses
- * the existing synchronous dialog channel and waits asynchronously for main's answer.
+ * `ipcMain`: the shell forwards an app page's `ipc.invoke`/`ipc.send` to main's handlers, with the canonical
+ * `WebContents` as `event.sender`. Only an app window page may invoke or send. A Preview page has no `window.omp`;
+ * its own JS dialogs are the shell's (a paired viewer's stream asks the viewer, `tauri-shell/src/preview/stream.rs`).
  */
 import { EventEmitter } from "node:events";
 import { decodeBin, encodeBin } from "./binary-json";
@@ -15,12 +14,10 @@ export interface IpcMainEvent {
 	frameId: number;
 	processId: number;
 	returnValue?: unknown;
-	/** `ipc.sendSync` only: aborts when the shell stops waiting (the page navigated, closed, or its dialog ended). */
-	signal?: AbortSignal;
 	reply(channel: string, ...args: unknown[]): void;
 }
 
-export type IpcMainInvokeEvent = Omit<IpcMainEvent, "returnValue" | "reply" | "signal">;
+export type IpcMainInvokeEvent = Omit<IpcMainEvent, "returnValue" | "reply">;
 
 type InvokeListener = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
@@ -92,27 +89,4 @@ export function serveIpc(host: Host, ipcMain: IpcMain): void {
 			...(decodeBin(params.args ?? []) as unknown[]),
 		);
 	});
-	// `event.returnValue` may be set later (the Preview's dialog waits for a person): the answer is the first value set,
-	// null when nothing handles the channel or the page stops waiting (the shell cancels the request).
-	host.client.handle(
-		"ipc.sendSync",
-		(params: { wcId: number; frameUrl: string; channel: string; args?: unknown[] }, { signal }) => {
-			const event = eventFor(params.wcId, params.frameUrl);
-			if (!event) throw new Error(`IPC from an unknown page: ${params.wcId}`);
-			const { promise, resolve } = Promise.withResolvers<{ value: unknown }>();
-			let value: unknown;
-			Object.defineProperty(event, "returnValue", {
-				get: () => value,
-				set: (next: unknown) => {
-					value = next;
-					resolve({ value: encodeBin(next) ?? null });
-				},
-			});
-			Object.defineProperty(event, "signal", { value: signal });
-			signal.addEventListener("abort", () => resolve({ value: null }), { once: true });
-			if (!ipcMain.emit(params.channel, event, ...(decodeBin(params.args ?? []) as unknown[])))
-				resolve({ value: null });
-			return promise;
-		},
-	);
 }

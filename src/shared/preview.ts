@@ -21,7 +21,7 @@ export const PREVIEW_DEVICE = "preview:device";
 export const PREVIEW_PROFILES = "preview:profiles";
 /**
  * Web viewers only (a paired phone or tablet): its page is an offscreen page on this computer streamed as JPEG
- * frames over the socket (main/web/preview-stream.ts). `POLL` acknowledges the last frame and holds until the
+ * frames over the socket (the shell's stream, tauri-shell/src/preview/stream.rs). `POLL` acknowledges the last frame and holds until the
  * next one (the pacer sends none before the ack); the rest carry the viewer's input, a JS dialog's answer, the
  * page's selected text and its PDF. An Electron window never calls them.
  */

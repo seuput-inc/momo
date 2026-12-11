@@ -1,7 +1,7 @@
 /**
  * The Node main of e2e/preview-stream.e2e.ts, run by the Tauri host as its main script: the real preview host
- * (src/main/preview/host.ts) with a paired viewer's virtual window behind the real WsRouter, driven by a fake
- * WebSocket client, against a local test page. The spec bundles this file with bun, `electron` mapped to the shim
+ * (src/main/preview/host.ts) and the shell's page stream (`tauri-shell/src/preview/stream.rs`) with a paired viewer's
+ * virtual window behind the real WsRouter, driven by a fake WebSocket client, against a local test page. The spec bundles this file with bun, `electron` mapped to the shim
  * (`preview-stream.tsconfig.json`), prints `RESULT <json>` and exits.
  *
  * What it proves, on real offscreen pages: frames arrive as JPEGs of the size the viewer's surface asks for,
@@ -14,6 +14,7 @@ import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, screen } from "electron";
 import { type PreviewHostRequest, registerPreviewHost } from "../../src/main/preview/host";
+import { previewStreamHost } from "../../src/main/shell-host/shell-calls";
 import { BlobStore } from "../../src/main/web/blobs";
 import type { WebDevice } from "../../src/main/web/devices-store";
 import { IpcRegistry } from "../../src/main/web/ipc-registry";
@@ -32,6 +33,9 @@ import {
 	PREVIEW_STREAM_PDF,
 	PREVIEW_STREAM_POLL,
 } from "../../src/shared/preview";
+
+/** A viewer's poll before its panel made its page is answered empty after this (the core's `NO_PAGE_RETRY`). */
+const NO_PAGE_RETRY_MS = 500;
 
 const userData = process.env.OMP_PREVIEW_E2E_USERDATA;
 if (!userData) throw new Error("OMP_PREVIEW_E2E_USERDATA is required");
@@ -128,7 +132,10 @@ interface Reply {
 	e?: { message: string };
 }
 
-/** CPU seconds this main process has spent (the page's own Chromium runs in the host's Preview browser, not here). */
+/**
+ * CPU seconds this main process has spent (the page's own Chromium runs in the host's Preview browser, and its frames
+ * are paced and encoded in the shell, not here).
+ */
 function cpuSeconds(): number {
 	const { user, system } = process.cpuUsage();
 	return (user + system) / 1e6;
@@ -144,15 +151,33 @@ async function main() {
 	const origin = `http://127.0.0.1:${port}`;
 
 	const ipc = new IpcRegistry({ handle: () => {}, on: () => {} });
+	const streams = previewStreamHost();
+	if (!streams) throw new Error("The shell's page streams are missing");
 
 	registerPreviewHost(
 		handlers => {
 			ipc.handle(PREVIEW_COMMAND, (caller, request: PreviewHostRequest) => handlers.command(caller, request));
 			ipc.handle(PREVIEW_SAVE_PDF, caller => handlers.savePdf(caller));
 			ipc.handle(PREVIEW_PAGE, (caller, raw: unknown) => handlers.page(caller, raw));
-			ipc.handle(PREVIEW_STREAM_POLL, (caller, raw: unknown) => handlers.streamPoll(caller, raw));
-			ipc.on(PREVIEW_STREAM_INPUT, (caller, raw: unknown) => handlers.streamInput(caller, raw));
-			ipc.handle(PREVIEW_STREAM_DIALOG, (caller, raw: unknown) => handlers.streamDialog(caller, raw));
+			// The app's core names the viewer's page from main's tab table and asks the shell's stream (B3-48, #436);
+			// this fixture has no core, so it does both here, as `crates/core/src/ipc/preview.rs` does.
+			ipc.handle(PREVIEW_STREAM_POLL, async (caller, raw: unknown) => {
+				const target = handlers.pageTarget(caller, "stream");
+				if (!target) {
+					await sleep(NO_PAGE_RETRY_MS);
+					return { frame: null, dialogs: [] };
+				}
+				return streams.poll(target.page, raw);
+			});
+			ipc.on(PREVIEW_STREAM_INPUT, (caller, raw: unknown) => {
+				const target = handlers.pageTarget(caller, "stream");
+				if (target) void streams.input(target.page, raw).catch(() => {});
+			});
+			ipc.handle(PREVIEW_STREAM_DIALOG, (caller, raw: unknown) => {
+				const target = handlers.pageTarget(caller, "stream");
+				if (!target) throw new Error("No streamed preview page");
+				return streams.dialog(target.page, raw);
+			});
 			ipc.handle(PREVIEW_STREAM_COPY, caller => handlers.streamCopy(caller));
 			ipc.handle(PREVIEW_STREAM_PDF, caller => handlers.streamPdf(caller));
 		},

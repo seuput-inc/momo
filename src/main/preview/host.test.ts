@@ -339,6 +339,8 @@ describe("preview host", () => {
 		);
 		// An app window has no streamed page; an unknown purpose names nothing.
 		expect(() => preview.pageTarget(caller, "streamCopy")).toThrow("No streamed preview page");
+		// A viewer's stream (B3-48): an app window is no viewer, so the core never asks the shell for it.
+		expect(() => preview.pageTarget(caller, "stream")).toThrow("No streamed preview page");
 		expect(() => preview.pageTarget(caller, "capture")).toThrow("Invalid Preview page purpose");
 	});
 
