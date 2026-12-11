@@ -1138,9 +1138,9 @@ describe("session and protocol", () => {
 
 	it("serves a scheme through the partition's handler: head as the answer, the body as chunks, then the end", async () => {
 		const { session } = electron;
-		const visual = session.fromPartition("preview-visual-1");
-		visual.protocol.handle("omp-visual", request => {
-			expect(request.url).toBe("omp-visual://v/1");
+		const media = session.fromPartition("app");
+		media.protocol.handle("momo-media", request => {
+			expect(request.url).toBe("momo-media://stream/1");
 			return new Response(new Blob(["ab", "cd"]).stream(), {
 				status: 206,
 				headers: { "content-range": "bytes 0-3/10" },
@@ -1148,7 +1148,7 @@ describe("session and protocol", () => {
 		});
 		await settle();
 		expect(fake.callsOf("session.op").map(call => [call.params.partition, call.params.op])).toContainEqual([
-			"preview-visual-1",
+			"app",
 			"handleScheme",
 		]);
 		const ended = Promise.withResolvers<void>();
@@ -1156,9 +1156,9 @@ describe("session and protocol", () => {
 		const head = await shell.call<{ status: number; headers: Array<[string, string]>; streamId: number }>(
 			"protocol.request",
 			{
-				scheme: "omp-visual",
-				partition: "preview-visual-1",
-				url: "omp-visual://v/1",
+				scheme: "momo-media",
+				partition: "app",
+				url: "momo-media://stream/1",
 				method: "GET",
 				headers: [["range", "bytes=0-3"]],
 				window: { bytes: 4, chunks: 2, chunkBytes: 2 },
@@ -1173,14 +1173,54 @@ describe("session and protocol", () => {
 		expect(fake.eventsOf("protocol.end")[0].data).toEqual({ streamId: head.streamId });
 		await expect(
 			shell.call("protocol.request", {
-				scheme: "omp-visual",
-				partition: "app",
-				url: "omp-visual://v/1",
+				scheme: "momo-media",
+				partition: "preview-1",
+				url: "momo-media://stream/1",
 				method: "GET",
 				headers: [],
 				window: { bytes: 4, chunks: 2, chunkBytes: 2 },
 			}),
 		).rejects.toThrow(/No handler/);
+	});
+
+	it("opts a partition in to a scheme the shell serves itself, keeping no handler in main for it", async () => {
+		const visual = electron.session.fromPartition("preview-visual-1");
+		const protocol = visual.protocol as unknown as {
+			handleNative(scheme: string): void;
+			isProtocolHandled(scheme: string): boolean;
+			handle(scheme: string, handler: () => Response): void;
+			unhandle(scheme: string): void;
+		};
+		protocol.handleNative("omp-visual");
+		await settle();
+		expect(
+			fake
+				.callsOf("session.op")
+				.filter(call => call.params.partition === "preview-visual-1")
+				.map(call => [call.params.op, call.params.args]),
+		).toContainEqual(["handleScheme", { scheme: "omp-visual" }]);
+		expect(protocol.isProtocolHandled("OMP-VISUAL")).toBe(true);
+		expect(() => protocol.handle("omp-visual", () => new Response(null))).toThrow(/has been registered/);
+		// The shell asks the core's `visual.file` for it (`sessions/protocol_visual.rs`); a relay here finds nothing.
+		await expect(
+			shell.call("protocol.request", {
+				scheme: "omp-visual",
+				partition: "preview-visual-1",
+				url: "omp-visual://v1-0123456789abcdef/index.html",
+				method: "GET",
+				headers: [],
+				window: { bytes: 4, chunks: 2, chunkBytes: 2 },
+			}),
+		).rejects.toThrow(/No handler/);
+		protocol.unhandle("omp-visual");
+		await settle();
+		expect(protocol.isProtocolHandled("omp-visual")).toBe(false);
+		expect(
+			fake
+				.callsOf("session.op")
+				.filter(call => call.params.partition === "preview-visual-1")
+				.map(call => call.params.op),
+		).toContain("unhandleScheme");
 	});
 
 	it("waits for actual consumption credit, including partial native reads, before sending beyond the window", async () => {

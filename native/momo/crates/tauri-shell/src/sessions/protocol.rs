@@ -1,4 +1,6 @@
-//! One Node custom-scheme relay. Consumers receive binary chunks, never a collected full response body.
+//! The custom-scheme responses. `omp-visual:` is the core's (`protocol_visual.rs`, no Node); every other scheme
+//! (`momo-media:`, main's `MediaStreams`) is one Node relay. Consumers receive binary chunks, never a collected full
+//! response body.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +14,8 @@ use crate::native_sink;
 
 #[path = "protocol_credit.rs"]
 mod credit;
+#[path = "protocol_visual.rs"]
+mod visual;
 
 static DECLARED_SCHEMES: OnceLock<Vec<String>> = OnceLock::new();
 static GATEWAY_INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -258,14 +262,17 @@ fn head(value: Value) -> Result<Response, String> {
 
 pub async fn open(request: Request) -> Result<Response, String> {
     let host_end = HOST_END.notified();
-    if HOST_ENDED.load(Ordering::Acquire) {
-        return Err("Node protocol connection ended".into());
-    }
     if !super::handles_scheme(&request.partition, &request.scheme) {
         return Err(format!(
             "No handler for {} in {}",
             request.scheme, request.partition
         ));
+    }
+    if request.scheme.eq_ignore_ascii_case(visual::SCHEME) {
+        return Ok(visual::open(request.url).await);
+    }
+    if HOST_ENDED.load(Ordering::Acquire) {
+        return Err("Node protocol connection ended".into());
     }
     let has_body = !request.body.is_empty() && request.method != "GET" && request.method != "HEAD";
     let params = json!({"scheme":request.scheme,"partition":super::canonical(&request.partition),
