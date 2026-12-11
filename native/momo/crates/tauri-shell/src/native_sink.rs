@@ -1865,7 +1865,7 @@ mod tests {
             )]
         );
         assert!(take().is_empty());
-        // Before `ipc.routes` named `<userData>` there is nothing to write to: the core is not asked, Node neither.
+        // Before `route_core` named `<userData>` there is nothing to write to: the core is not asked, Node neither.
         let ((), calls) = with_test_core(
             None,
             |_, _| Ok(Value::Null),

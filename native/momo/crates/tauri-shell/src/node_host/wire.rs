@@ -110,7 +110,7 @@ pub(super) fn request(call: host::Call) {
         return;
     };
     if call.method == "ipc.routes" {
-        match ipc_router::hand_over(&call.params, &runtime().user_data) {
+        match ipc_router::hand_over(&call.params) {
             Ok(()) => call.ok(json!({})),
             Err(message) => call.err("invalid", message),
         }

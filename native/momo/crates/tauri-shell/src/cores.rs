@@ -7,6 +7,8 @@
 //! ends them (`end_all`). Deleting `node_host` leaves this module whole. `start_own` is the Node-free start B4 (#361)
 //! calls once `node_host` is gone: the shell mints the generation, the clients endpoint and the environment main mints
 //! today (`CoreProcess.#start`, `src/main/core/process.ts`), and the same `start` hands the endpoint to `core_ipc`.
+//! It also keeps main's two other start rules: where the binary is (`core_binary`, `src/main/native-bin.ts`) and when
+//! a core that keeps dying is not started again (`Restarts`, `CoreProcess`'s failed-start rest).
 
 use crate::{core_ipc, core_pages, log};
 use serde_json::{Map, Value, json};
@@ -15,6 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 // The owner of the momo-core processes (the same file `momo-core --own` runs; its stdio server is that binary's only).
 #[allow(dead_code)]
@@ -47,6 +50,7 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
                 {
                     core_ipc::ended(generation);
                     forget_place(generation);
+                    own_ended(generation);
                 }
                 if let Some(forward) = FORWARD.get() {
                     forward(event, data);
@@ -217,9 +221,142 @@ fn own_start_params(
     })
 }
 
-/// Starts a core without Node: `binary` (the app's `momo-bin/momo-core`) in `cwd`, for the profile at `user_data`, with
-/// the shell's environment. `core_ipc` connects once the owner answers; `reply` gets the owner's answer. The generation
-/// it started, or why no start was asked (no private place for the endpoint).
+/// Where the app's `momo-core` is (`nativeBinPath("momo-core")`, `src/main/native-bin.ts`): a packaged app's
+/// `<resources>/momo-bin/`, a checkout's `.cache/momo-bin/<platform>-<arch>/` beside its `resources` (where
+/// `bun run build:native` stages it), with Node's platform and arch names.
+#[allow(dead_code)] // B4 (#361) passes it to `start_own`.
+pub(crate) fn core_binary(resources: &Path, packaged: bool) -> PathBuf {
+    core_binary_for(resources, packaged, node_platform(), node_arch())
+}
+
+fn core_binary_for(resources: &Path, packaged: bool, platform: &str, arch: &str) -> PathBuf {
+    let file = if platform == "win32" {
+        "momo-core.exe"
+    } else {
+        "momo-core"
+    };
+    if packaged {
+        return resources.join("momo-bin").join(file);
+    }
+    resources
+        .join("..")
+        .join(".cache")
+        .join("momo-bin")
+        .join(format!("{platform}-{arch}"))
+        .join(file)
+}
+
+/// `process.platform` of this build.
+fn node_platform() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+/// `process.arch` of this build.
+fn node_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+/// Starts in a row that end before the core answered anything, after which no core starts for `REST`.
+const MAX_FAILED_STARTS: u32 = 3;
+const REST: Duration = Duration::from_secs(30);
+
+/// When a core may start again (`CoreProcess`: `MAX_FAILED_STARTS`, `FAILED_START_REST_MS`): a start is refused while
+/// resting; a core that answers resets the count; one that ends (or never ran) without answering counts one, and the
+/// third in a row rests the starts for 30 s, so a broken binary is never spawned per request. Only the latest start
+/// counts: an older generation's end or answer changes nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Restarts {
+    failed: u32,
+    rest_until: Option<Instant>,
+    current: Option<(u64, bool)>,
+}
+
+impl Restarts {
+    /// Whether a core may start at `now`; the refusal's text is main's.
+    fn may_start(&self, now: Instant) -> Result<(), String> {
+        match self.rest_until {
+            Some(until) if now < until => Err(format!(
+                "momo-core ended {MAX_FAILED_STARTS} times in a row before answering; it is not started again for {} s",
+                REST.as_secs()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn starting(&mut self, generation: u64) {
+        self.current = Some((generation, false));
+    }
+
+    fn answered(&mut self, generation: u64) {
+        if let Some((current, answered)) = &mut self.current
+            && *current == generation
+        {
+            *answered = true;
+            self.failed = 0;
+        }
+    }
+
+    /// `generation` ended at `now`: true when this end starts a rest.
+    fn ended(&mut self, generation: u64, now: Instant) -> bool {
+        let Some((current, answered)) = self.current else {
+            return false;
+        };
+        if current != generation {
+            return false;
+        }
+        self.current = None;
+        if answered {
+            return false;
+        }
+        self.failed += 1;
+        if self.failed < MAX_FAILED_STARTS {
+            return false;
+        }
+        self.failed = 0;
+        self.rest_until = Some(now + REST);
+        true
+    }
+}
+
+/// The restart rule of the cores the shell starts itself (`start_own`).
+static OWN_RESTARTS: Mutex<Restarts> = Mutex::new(Restarts {
+    failed: 0,
+    rest_until: None,
+    current: None,
+});
+
+fn own_restarts() -> std::sync::MutexGuard<'static, Restarts> {
+    OWN_RESTARTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `core_ipc` reached `generation` (its `ipc.start` answered): the core answered.
+pub(crate) fn answered(generation: u64) {
+    own_restarts().answered(generation);
+}
+
+fn own_ended(generation: u64) {
+    if own_restarts().ended(generation, Instant::now()) {
+        log::log(
+            "core.rest",
+            json!({ "failedStarts": MAX_FAILED_STARTS, "restMs": REST.as_millis() as u64 }),
+        );
+    }
+}
+
+/// Starts a core without Node: `binary` (the app's `momo-bin/momo-core`, `core_binary`) in `cwd`, for the profile at
+/// `user_data`, with the shell's environment. `core_ipc` connects once the owner answers; `reply` gets the owner's
+/// answer. The generation it started, or why no start was asked: resting after failed starts (`Restarts`), or no
+/// private place for the endpoint.
 #[allow(dead_code)] // B4 (#361) calls it when it deletes node_host.
 pub(crate) fn start_own(
     binary: &Path,
@@ -227,8 +364,12 @@ pub(crate) fn start_own(
     user_data: &Path,
     reply: owner::Reply,
 ) -> io::Result<u64> {
+    own_restarts()
+        .may_start(Instant::now())
+        .map_err(io::Error::other)?;
     let clients = place("clients", &std::env::temp_dir())?;
     let generation = NEXT_OWN.fetch_add(1, Ordering::Relaxed);
+    own_restarts().starting(generation);
     let params = own_start_params(
         generation,
         binary,
@@ -245,14 +386,17 @@ pub(crate) fn start_own(
             .get_or_insert_with(HashMap::new)
             .insert(generation, folder);
     }
+    // A start that never ran is an end without an answer, as main's `#start` counts it.
     let reply: owner::Reply = Box::new(move |result| {
         if result.is_err() {
             forget_place(generation);
+            own_ended(generation);
         }
         reply(result);
     });
     if !start(&params, reply) {
         forget_place(generation);
+        own_ended(generation);
     }
     Ok(generation)
 }
@@ -310,6 +454,73 @@ mod tests {
         // The same fields `start` reads to hand the endpoint to core_ipc and the owner reads to spawn.
         assert_eq!(params["env"]["MOMO_CLIENTS"], "/tmp/momo-clients-x/s");
         assert_eq!(params["env"]["MOMO_CLIENTS_TOKEN"], "t0k");
+    }
+
+    #[test]
+    fn the_core_binary_is_where_main_looks_for_it() {
+        let resources = Path::new("/app/Contents/Resources");
+        assert_eq!(
+            core_binary_for(resources, true, "darwin", "arm64"),
+            resources.join("momo-bin").join("momo-core")
+        );
+        assert_eq!(
+            core_binary_for(resources, true, "win32", "x64"),
+            resources.join("momo-bin").join("momo-core.exe")
+        );
+        let checkout = Path::new("/src/momo/resources");
+        assert_eq!(
+            core_binary_for(checkout, false, "darwin", "x64"),
+            checkout.join("../.cache/momo-bin/darwin-x64/momo-core")
+        );
+        assert_eq!(
+            core_binary_for(checkout, false, "win32", "arm64"),
+            checkout
+                .join("..")
+                .join(".cache")
+                .join("momo-bin")
+                .join("win32-arm64")
+                .join("momo-core.exe")
+        );
+        assert_eq!(
+            core_binary(checkout, false),
+            core_binary_for(checkout, false, node_platform(), node_arch())
+        );
+    }
+
+    #[test]
+    fn three_starts_that_never_answer_rest_the_next_for_30_s() {
+        let t0 = Instant::now();
+        let mut restarts = Restarts::default();
+        assert!(restarts.may_start(t0).is_ok());
+        // Two failed starts, then one that answers: the count starts over.
+        for generation in [1, 2] {
+            restarts.starting(generation);
+            assert!(!restarts.ended(generation, t0));
+        }
+        restarts.starting(3);
+        restarts.answered(3);
+        assert!(!restarts.ended(3, t0));
+        for generation in [4, 5] {
+            restarts.starting(generation);
+            assert!(!restarts.ended(generation, t0));
+        }
+        // An older generation's answer or second end changes nothing.
+        restarts.answered(4);
+        assert!(!restarts.ended(5, t0));
+        restarts.starting(6);
+        assert!(restarts.ended(6, t0));
+        assert_eq!(
+            restarts.may_start(t0 + Duration::from_secs(29)),
+            Err(
+                "momo-core ended 3 times in a row before answering; it is not started again for 30 s"
+                    .into()
+            )
+        );
+        assert!(restarts.may_start(t0 + REST).is_ok());
+        // The rest reset the count: the next failure is the first of three again.
+        restarts.starting(7);
+        assert!(!restarts.ended(7, t0 + REST));
+        assert!(restarts.may_start(t0 + REST).is_ok());
     }
 
     #[test]
