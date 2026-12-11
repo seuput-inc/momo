@@ -3,8 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { THIS_COMPUTER_PATH_TAB } from "../shared/ipc-types";
+import { hub } from "./core/hub";
+import { CorePort } from "./core/ports";
+import { core } from "./core/process";
 import { existingLocalPath, isLauncherPath, openLocalPath, type PathTabs } from "./open-path";
 import { itWithFileSymlinks } from "./test-symlinks";
+import { IPC_POLICY } from "./web/ipc-policy";
+import type { CoreIpcPortCall } from "./web/ipc-registry";
 
 let dir: string;
 beforeEach(() => {
@@ -232,4 +237,75 @@ describe("existingLocalPath", () => {
 			code: "path_escapes_workspace",
 		});
 	});
+});
+
+it("resolves the shown local tab from the restored pool and keeps another window and a paired tab separate", async () => {
+	const id = hub().nextId();
+	const asks = vi.fn(() => null);
+	const remoteRead = vi.fn((call: CoreIpcPortCall) => call.args);
+	const watchMediaOwner = vi.fn();
+	const port = new CorePort({ remoteRead, watchMediaOwner });
+	const own = path.join(dir, "own");
+	const other = path.join(dir, "other");
+	mkdirSync(own);
+	mkdirSync(other);
+	writeFileSync(path.join(own, "note"), "own");
+	writeFileSync(path.join(own, "clip.wav"), "sound");
+	writeFileSync(path.join(other, "note"), "other");
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
+	await core().call("fs.ipcPort", { port: port.id });
+	hub().open(id, "pool", {}, { ask: asks, item: () => {}, lost: () => {} });
+	try {
+		hub().call(id, "seed", {
+			tabs: [
+				{ win: 1, tab: "local", cwd: own },
+				{ win: 2, tab: "foreign", cwd: other },
+				{ win: 3, tab: "peer", cwd: own, device: "peer" },
+				{ win: -7, tab: "web-peer", cwd: own, device: "peer" },
+			],
+		});
+		hub().call(id, "setWindowCwd", { win: 4, cwd: other, register: true });
+		const invoke = async (win: number, channel: string, args: unknown[], connId?: string) =>
+			(
+				await core().call<{ value: Record<string, unknown> }>("ipc.call", {
+					caller: {
+						key: connId ?? `w${win}`,
+						window: win,
+						connId: connId ?? null,
+						deviceId: connId ? "phone" : null,
+					},
+					dir: "invoke",
+					channel,
+					args,
+				})
+			).result.value;
+		const read = (win: number, tabId?: string) => invoke(win, "fs:read", [{ path: "note", tabId }]);
+		expect(await read(1)).toMatchObject({ ok: true, content: "own" });
+		expect(await read(2, "foreign")).toMatchObject({ ok: true, content: "other" });
+		expect(await read(1, "foreign")).toMatchObject({ ok: false, code: "no_workspace" });
+		expect(await read(4)).toMatchObject({ ok: true, content: "other" });
+		expect(await invoke(3, "system:open-path", [path.join(own, "note")])).toMatchObject({
+			ok: false,
+			code: "remote_path_native",
+		});
+		expect(
+			await invoke(-7, "system:reveal-path", [path.join(own, "note"), THIS_COMPUTER_PATH_TAB], "web"),
+		).toMatchObject({ ok: false, code: "remote_path_native" });
+		await invoke(3, "fs:list", [{ path: "src", cwd: own }]);
+		expect(remoteRead.mock.calls[0][0].args?.slice(0, 4)).toEqual(["fs.list", { path: "src" }, "peer", "peer"]);
+		const media = await invoke(1, "fs:media-stream", [{ path: "clip.wav" }]);
+		expect(media).toMatchObject({ ok: true, mime: "audio/wav", url: expect.stringMatching(/^momo-media:\/\//) });
+		expect(media).not.toHaveProperty("abs");
+		expect(watchMediaOwner).toHaveBeenCalledOnce();
+		await core().call("ipc.call", {
+			caller: { key: "w1", window: 1 },
+			channel: "fs:media-release",
+			dir: "send",
+			args: [media.url],
+		});
+		expect(asks).not.toHaveBeenCalled();
+	} finally {
+		hub().close(id);
+		port.close();
+	}
 });
