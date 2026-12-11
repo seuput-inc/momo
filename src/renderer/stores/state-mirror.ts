@@ -12,20 +12,29 @@ export function mirrorState<State>(
 	failed?: (error: unknown) => void,
 ) {
 	let stop: (() => void) | undefined;
+	let lastRead = 0;
+	let pushes = 0;
 	return {
 		load: async () => {
+			const read = ++lastRead;
+			const before = pushes;
 			reading?.(true);
 			try {
-				stop ??= source().onState(apply);
-				apply(await source().getState());
+				stop ??= source().onState(state => {
+					pushes++;
+					apply(state);
+				});
+				const snapshot = await source().getState();
+				if (read === lastRead && before === pushes) apply(snapshot);
 			} catch (error) {
 				// Keep the last snapshot on IPC failure. The next open reads again.
-				failed?.(error);
+				if (read === lastRead && before === pushes) failed?.(error);
 			} finally {
-				reading?.(false);
+				if (read === lastRead) reading?.(false);
 			}
 		},
 		reset: () => {
+			lastRead++;
 			stop?.();
 			stop = undefined;
 			clear();
