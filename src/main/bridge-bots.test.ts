@@ -117,6 +117,13 @@ describe("the coordinator's command boundary", () => {
 		"git -C ../repo status -sb && git -C ../repo log -n3 --oneline && git diff --stat && git show --name-only && git worktree list",
 		"gh run list --limit 3 && gh release view && gh pr view 417 --json title",
 		"ps aux | grep momo | wc -l && df -h && rg -n hello src | tail -n 5",
+		// #443: quoted search patterns, remote syncs and gh queries a coordinator runs to look around.
+		"grep -n 'bindCorePort(' /Volumes/BACKUP/github/momo/src/main/ipc.ts",
+		'grep -rn "fn (a|b)" src | head -n 20',
+		"rg -n 'fn \\w+\\(' native | wc -l",
+		"git -C /tmp/yuyu-mos fetch origin test main && gh pr view 12 --json state,title",
+		"gh pr list --json number,title --jq '.[] | .title' && gh issue view 443 --comments && gh pr checks 12",
+		"git rev-parse --abbrev-ref HEAD && git branch --list -a",
 	])("allows %s", command => {
 		expect(coordinatorQueries(command)).toBe(true);
 	});
@@ -132,6 +139,17 @@ describe("the coordinator's command boundary", () => {
 		"git branch -d dev",
 		"git worktree remove --force ../dirty",
 		"cat list | git worktree remove ../tree",
+		"git fetch origin main:main",
+		"git fetch origin +refs/heads/main",
+		"git fetch --upload-pack=evil origin",
+		"git branch new-feature",
+		'grep -n "$(touch x)" file',
+		'grep -n "%PATH%" file',
+		"grep -n 'unclosed file",
+		"grep -n 'a' file > out.txt",
+		"rg --pre 'sh' src",
+		"gh pr merge 12",
+		"npm test",
 	])("refuses %s", command => {
 		expect(coordinatorQueries(command)).toBe(false);
 	});
