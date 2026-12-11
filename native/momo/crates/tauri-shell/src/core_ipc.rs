@@ -911,53 +911,72 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
+/// Where the shell answers an ask the core sends on the shell's port: on the UI thread (a window, the OS's shell) or
+/// on a blocking worker (reads that may wait on the disk or a dialog of their own).
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum AskThread {
+    Ui,
+    Blocking,
+}
+
+type PortAsk = fn(&str, &Value) -> Result<Value, crate::wire::WireError>;
+
+/// The asks the core may send on the shell's port (PROTOCOL.md › "core → shell port"); `None` answers
+/// `unknown_method`.
+fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
+    Some(match method {
+        "win.create" => (AskThread::Ui, |_, params| {
+            crate::window_create::create(params).map(Value::Bool)
+        }),
+        method if crate::core_shell::asks(method) => (AskThread::Ui, crate::core_shell::run),
+        "diagnostics.facts" => (AskThread::Blocking, |_, _| {
+            Ok(crate::native_services::diagnostic_logs::facts())
+        }),
+        "diagnosticBundle.destination" => (AskThread::Blocking, |_, params| {
+            crate::page_dialogs::bundle_destination(params)
+        }),
+        _ => return None,
+    })
+}
+
 impl CoreIpc {
     fn deliver_event(self: &Arc<Self>, generation: u64, frame: &Value) {
         let data = &frame["data"];
         match frame["event"].as_str() {
             Some("prefs.changed") => crate::last_close::prefs_changed(data),
             Some("pages.broadcast") => crate::page_push::core_broadcast(data),
-            Some("port") if data["port"] == 0 && data["method"] == "win.create" => {
-                let Some(ask) = data["ask"].as_u64() else {
-                    return;
-                };
-                let params = data["args"].clone();
-                let target = Arc::clone(self);
-                let queued = crate::runtime().app.run_on_main_thread(move || {
-                    if matches!(target.lock().phase, Phase::Ready { generation: active, .. } if active == generation) {
-                        let result = crate::window_create::create(&params);
-                        target.port_answer(generation, ask, result.map(Value::Bool));
-                    }
-                });
-                if let Err(error) = queued {
-                    self.port_answer(generation, ask, Err(crate::failed(error)));
-                }
-            }
             Some("port") if data["port"] == 0 => {
                 let Some(ask) = data["ask"].as_u64() else {
                     return;
                 };
                 let method = data["method"].as_str().unwrap_or("");
-                let run: fn(&Value) -> Result<Value, crate::wire::WireError> = match method {
-                    "diagnostics.facts" => |_| Ok(crate::native_services::diagnostic_logs::facts()),
-                    "diagnosticBundle.destination" => crate::page_dialogs::bundle_destination,
-                    _ => {
-                        self.port_answer(
-                            generation,
-                            ask,
-                            Err(crate::wire::WireError::new("unknown_method", method)),
-                        );
-                        return;
-                    }
+                let Some((thread, run)) = port_ask(method) else {
+                    self.port_answer(
+                        generation,
+                        ask,
+                        Err(crate::wire::WireError::new("unknown_method", method)),
+                    );
+                    return;
                 };
+                let method = method.to_owned();
                 let params = data["args"].clone();
                 let target = Arc::clone(self);
-                tokio::task::spawn_blocking(move || {
+                let work = move || {
                     if matches!(target.lock().phase, Phase::Ready { generation: active, .. } if active == generation)
                     {
-                        target.port_answer(generation, ask, run(&params));
+                        target.port_answer(generation, ask, run(&method, &params));
                     }
-                });
+                };
+                match thread {
+                    AskThread::Ui => {
+                        if let Err(error) = crate::runtime().app.run_on_main_thread(work) {
+                            self.port_answer(generation, ask, Err(crate::failed(error)));
+                        }
+                    }
+                    AskThread::Blocking => {
+                        tokio::task::spawn_blocking(work);
+                    }
+                }
             }
             _ => {}
         }
@@ -1354,6 +1373,24 @@ mod tests {
             pump.await.unwrap(),
             [(json!({"id":1234,"bin":12}), Some(b"0123456789ab".to_vec()))]
         );
+    }
+
+    #[test]
+    fn port_asks_run_on_the_thread_their_work_needs() {
+        let thread = |method| port_ask(method).map(|(thread, _)| thread);
+        for method in [
+            "win.create",
+            "shell.openPath",
+            "shell.revealPath",
+            "shell.openExternal",
+        ] {
+            assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
+        }
+        for method in ["diagnostics.facts", "diagnosticBundle.destination"] {
+            assert_eq!(thread(method), Some(AskThread::Blocking), "{method}");
+        }
+        assert_eq!(thread("shell.trashItem"), None);
+        assert_eq!(thread(""), None);
     }
 
     #[test]

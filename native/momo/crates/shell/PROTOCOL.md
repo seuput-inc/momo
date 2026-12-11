@@ -336,6 +336,7 @@ when no item has that label; any other run answers `unsupported`.
 | `shell.openPageExternal` | Node | `{url}` | Like `shell.openExternal` for a link a page supplied, through the same `external_open::open`, but only `http:`, `https:` and a non-empty `mailto:` draft with no whitespace, control character or BOM open (`shell_args::page_external_url`, the same rule as the page's `system:open-external`). Anything else, a missing `url` included, answers `{}` without opening anything |
 | `shell.openPath` | Node | `{path}` | `{error: string}` ("" on success), as Electron |
 | `shell.showItemInFolder` | Node | `{path}` | `{}` |
+| `shell.openPath` / `shell.revealPath` / `shell.openExternal` | core → shell port | `{path}` / `{path}` / `{url}` | Tauri: the core's own way to the OS's shell, with no Node (`crates/core/src/ipc/shell.rs`, which also serves them as core methods of the same names and params to any client): the core asks on the shell's port (port 0, opened by `ipc.start {windowCreates: true}`, as `win.create`; an ask before the shell attached waits up to 30 s for it). The shell answers on the UI thread (`tauri-shell/src/core_shell.rs`) with the OS calls of the Node requests above: `openPath` answers `{error}` as `shell.openPath` does; `revealPath` is `shell.showItemInFolder` and answers `{}`; `openExternal` goes through `external_open::open` and answers `{}`. A refusal of `revealPath`/`openExternal` → `failed`; a missing argument → `invalid`; the shell's connection lost → `port_closed`. Any other port ask → `unknown_method` |
 | `shell.trashItem` | Node | `{path}` | `{}`; failure → `error.code "failed"` |
 | `shell.beep` | Node | `{}` | `{}` |
 | `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}`. Tauri: a card in the shell's popup (`tauri-shell/src/notification_popup/`), or the OS banner (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`) when Windows refuses notifications, the popup's window cannot be made or its page is not up within 3 s; muted from the popup's gear → only a `close` event with `reason: "muted"`. `tab`: a banner about that tab, kept until clicked, closed or failed |
@@ -471,6 +472,11 @@ and `ipc.sendSync` from Preview partitions only for their registered preload (`_
 
 Main decides when an `momo-core` starts; the shell (`crates/core/src/owner.rs`) spawns it, holds its stdio and
 ends it. Main speaks to the core over its own connection (`MOMO_CLIENTS`), never over the shell.
+
+Without Node (B4) the shell asks itself: `cores::start_own` (`tauri-shell/src/cores.rs`) builds the same `core.start`
+from the shell's environment less the control and per-start variables main drops, with a new private clients endpoint
+(`MOMO_CLIENTS`, `MOMO_CLIENTS_TOKEN`), `MOMO_LEFT_BEHIND` and `MOMO_USER_DATA` under the profile, and no hub. Its
+generations count from 2^32, above main's. The clients socket's folder is removed when that core ends.
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
