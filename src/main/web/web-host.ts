@@ -24,12 +24,11 @@ import type { FileEditTarget } from "./file-edit-reports";
 import { createHostActions } from "./host-actions";
 import type { IpcRegistry } from "./ipc-registry";
 import { PairingConfirmations } from "./pairing";
-import { PushSender, type PushTransport } from "./push";
 import { ServeSecretStore } from "./serve-secret";
 import { type RequestPolicy, WebServer, type WebServerDeps } from "./server";
 import { UploadStore } from "./uploads";
 import { WebClientWindow, WebWindows } from "./web-client-window";
-import { WebPushNotifier } from "./web-push-notifier";
+import { type WebPushCapture, WebPushNotifier } from "./web-push-notifier";
 import { webStoresObserved } from "./web-stores-client";
 import { CLOSE_REVOKED, type InlineImage, WsRouter } from "./ws-router";
 
@@ -71,9 +70,8 @@ export interface WebHostDeps {
 	onUnpairedAuth: (info: { address: string }) => void;
 	features?: Partial<WebFeatures>;
 	now?: () => number;
-	/** The wire for Web Push; the core's HTTPS request when absent (tests pass a fake push service). */
-	pushTransport?: PushTransport | undefined;
-	/** The notifier's debounce and batch timers; real unref'd timers when absent. */
+	pushCapture?: WebPushCapture;
+	/** The tab settle debounce, an unref'd timer in the app. */
 	pushTimers?:
 		| { setTimer: (fn: () => void, ms: number) => unknown; clearTimer: (handle: unknown) => void }
 		| undefined;
@@ -156,9 +154,11 @@ export class WebHost {
 			now,
 		});
 		this.notifier = new WebPushNotifier({
-			devices: this.devices,
-			sender: new PushSender({ userData: deps.userData, transport: deps.pushTransport, log: deps.log }),
-			visible: deviceId => this.router.isDeviceVisible(deviceId),
+			userData: deps.userData,
+			host: this.router.host,
+			fallback: uiLanguageFromLocale(deps.systemLocale),
+			log: deps.log,
+			capture: deps.pushCapture,
 			tabFacts: deps.tabs.facts,
 			language: deps.language,
 			setTimer: deps.pushTimers?.setTimer ?? ((fn, ms) => setTimeout(fn, ms).unref()),
