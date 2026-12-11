@@ -43,13 +43,14 @@ function viaBridge(method: string): LocalHandler {
 
 /**
  * A dictation command: the bridge's (stock's speech model on this computer, the default), or, while the person chose
- * an OpenAI-compatible service (`transcription-target.ts`), its answer (`EXTERNAL_DICTATION`). Nothing leaves the
+ * an OpenAI-compatible service (the core's choice, `transcription-target.ts`), its answer (`EXTERNAL_DICTATION`). Nothing leaves the
  * computer otherwise.
  */
 function dictation(method: keyof typeof EXTERNAL_DICTATION): LocalHandler {
 	const local = viaBridge(method);
 	const external = EXTERNAL_DICTATION[method];
-	return (command, ctx) => (transcriptionTargets()?.external() ? external(command) : local(command, ctx));
+	return async (command, ctx) =>
+		(await transcriptionTargets()?.external()) ? external(command) : local(command, ctx);
 }
 
 /** A take sent whole to the service; its failures keep their `transcription_*` code for the composer. */
@@ -102,7 +103,7 @@ export async function speechWithoutOmp(command: Parameters<LocalHandler>[0]): Pr
 	const external = Object.hasOwn(EXTERNAL_DICTATION, command.type)
 		? EXTERNAL_DICTATION[command.type as keyof typeof EXTERNAL_DICTATION]
 		: undefined;
-	if (external && transcriptionTargets()?.external()) return external(command);
+	if (external && (await transcriptionTargets()?.external())) return external(command);
 	throw new LocalCommandError(
 		"Voice runs on omp's speech model, and no omp session runs on this computer. Open an omp session, or choose a speech service in Settings.",
 		"omp_required",
