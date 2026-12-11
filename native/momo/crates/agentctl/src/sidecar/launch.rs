@@ -414,6 +414,8 @@ mod tests {
         let base = map(&[
             ("PATH", &["/shell/bin", "/usr/bin"].join(&d)),
             ("HOME", "/home/me"),
+            // Bun's home on Windows (`bun_install_dir` reads it there, not HOME).
+            ("USERPROFILE", "/home/me"),
             ("SHELL_KEY", "present"),
             ("HTTPS_PROXY", "http://rc.invalid:8000"),
             ("NO_PROXY", ".internal.invalid"),
