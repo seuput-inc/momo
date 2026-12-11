@@ -1091,7 +1091,7 @@ describe("peer bot homes", () => {
 		const accountId = await testOmpAccount();
 		await writeFixtureSettings(workDir, { MOMO_TEST_SESSION_FILES: "1" });
 		const bin = await fixtureOmp(workDir);
-		const omp = await resolveOmpAmong([bin], process.env.PATH ?? "");
+		const omp = await resolveOmpAmong([bin]);
 		const root = ompPackageRoot(bin);
 		if (!omp?.ok || !root) throw new Error("Could not resolve the fixture omp");
 		const bridgeDir = resolve("resources/gui-bridge");
@@ -1135,7 +1135,7 @@ describe("peer bot homes", () => {
 					omp: async () => omp,
 					bridgeDir,
 					controlEnv: () => ({ MOMO_CONTROL_DIR: join(workDir, "control") }),
-					shellEnv: async () => ({ PI_CODING_AGENT_DIR: workDir }),
+					ownEnv: () => ({ PI_CODING_AGENT_DIR: workDir }),
 				});
 				return lane;
 			},

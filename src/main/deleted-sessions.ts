@@ -40,6 +40,8 @@ export function deletedSessionsOpen(): void {
 	instance();
 }
 
+export type HandoffSettlement = { state: "moved"; sessionPath: string } | { state: "aborted" } | { state: "pending" };
+
 export class DeletedSessions {
 	readonly #file: string | null;
 
@@ -102,9 +104,9 @@ export class DeletedSessions {
 		this.#call("handoffBegin", { path, id, host });
 	}
 
-	/** Ends the pending transfer `id`: `to` is where the other computer keeps the session it took; absent, it refused. */
-	settleHandoff(path: string, id: string, to?: string): boolean {
-		return this.#call<boolean>("handoffSettle", { path, id, to: to ?? null });
+	/** Applies the peer’s answer only while this exact transfer is pending. */
+	settleHandoff(path: string, id: string, request: "commit" | "abort", reply: unknown): HandoffSettlement {
+		return this.#call("handoffSettle", { path, id, request, reply });
 	}
 
 	/** The transfers still pending, oldest first. */

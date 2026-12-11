@@ -1,4 +1,7 @@
-//! Shared supervisor for fixed stock CLI operations. No request supplies an argument list.
+//! Shared supervisor for fixed stock CLI operations. No request supplies an argument list. A launch's `env` is the
+//! omp's own variables (main's since the core started): the core lays them out as every omp it starts gets them
+//! (`momo_base::run::omp_run_env`), so main resolves no PATH for an omp call. A whole environment still works: the
+//! layout keeps what it names and adds omp's folders only where they are missing.
 
 use std::collections::BTreeMap;
 use std::fmt::Arguments;
@@ -115,6 +118,7 @@ async fn execute<const N: usize>(
         return Err(Fault::cancelled());
     }
     let Launch { bin, cwd, env } = launch;
+    let env = &crate::run::omp_run_env(bin, env).await;
     #[cfg(windows)]
     // A rename carries a path, not just fixed flags. Let std escape it for a batch shim.
     let shell = !matches!(input, Input::Rename { .. })

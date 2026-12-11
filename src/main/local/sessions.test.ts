@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { transcriptPageMessages, transcriptRunStart } from "../../../resources/gui-bridge/transcript-page";
 import type { AgentMessage, MessagesPage } from "../../shared/rpc-types";
 import { GuiBridgeClient } from "../bridge-client";
-import { BACKWARD_PAGE_BUDGET, handlers } from "./sessions";
+import { handlers } from "./sessions";
 import type { LocalCommandContext } from "./types";
 
+const BACKWARD_PAGE_BUDGET = 256 * 1024;
 const T = "2026-01-01T00:00:00.000Z";
 
 function message(id: string, parentId: string | null, body: AgentMessage) {
@@ -330,6 +331,14 @@ it("refuses a WSL key before resolving a stored rename against a Windows directo
 	await expect(
 		handlers.set_session_name!({ type: "set_session_name", name: "renamed", sessionPath: "momo-wsl:bad.jsonl" }, ctx),
 	).rejects.toThrow("[wsl_session_unavailable]");
+});
+
+it("returns the original bridge tree without sending its contents through the command coordinator", async () => {
+	const { ctx } = pagedBridge([], () => "");
+	const tree = { entries: [{ id: "one", label: "Root" }] };
+	vi.mocked(ctx.bridge.request).mockResolvedValue(tree);
+	await expect(handlers.get_session_tree!({ type: "get_session_tree" }, ctx)).resolves.toBe(tree);
+	expect(ctx.bridge.request).toHaveBeenCalledWith("sessions.tree", undefined);
 });
 
 describe("switch_session", () => {
