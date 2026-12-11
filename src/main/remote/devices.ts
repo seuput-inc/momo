@@ -97,12 +97,6 @@ const QUOTA_BROADCAST_MS = 1_000;
 /** A shared artifact's record as the host keeps it. */
 type SharedArtifact = z.infer<typeof SharedArtifactAnswer>["artifact"];
 
-const Limit = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
-const PeerLimitsPayload = z.object({
-	deviceId: z.string().min(1),
-	limits: z.object({ requestsPerDay: Limit, tokensPerDay: Limit }),
-});
-
 /** The one "approve new devices" switch, shared with Mobile web (`MOBILE_WEB_PREFS.confirmNewDevices`, written there). */
 const CONFIRM_KEY = "mobileWeb.confirmNewDevices";
 
@@ -460,11 +454,13 @@ export class RemoteDevices {
 		this.#broadcastState();
 	}
 
-	/** Forget a device: it may come back while its login is allowed (a block keeps it out). */
-	async revokePeer(deviceId: unknown): Promise<RemoteState> {
+	/**
+	 * The core forgot a device and dropped its links (`remote:revoke-peer`, `Devices::revoke` in
+	 * `crates/remote/src/remote/devices/mod.rs`): what this computer ran for it ends. It may come back while its login
+	 * is allowed (a block keeps it out).
+	 */
+	peerRevoked(deviceId: unknown): RemoteState {
 		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
-		if (this.#host) await this.#host.revoke(deviceId);
-		else await (await this.#sharing).revoke(deviceId);
 		this.#deps.services.dropPeer(deviceId);
 		return this.#broadcastState();
 	}
@@ -481,17 +477,17 @@ export class RemoteDevices {
 		} else if (peer.login) {
 			blocks.add({ scope: "login", key: peer.login, name: peer.name, tailscaleLogin: peer.login });
 		}
-		return this.revokePeer(deviceId);
+		await (await this.#sharing).revoke(deviceId);
+		return this.peerRevoked(deviceId);
 	}
 
-	/** Daily model-use limits for a device (D65); `{}` removes them. */
-	setPeerLimits(payload: unknown): RemoteState {
-		const parsed = PeerLimitsPayload.safeParse(payload);
-		if (!parsed.success) throw codedError("remote_unknown_device", "Invalid device limits");
-		if (!this.#quota.setLimits(parsed.data.deviceId, parsed.data.limits)) {
-			throw codedError("remote_unknown_device", "Unknown device");
-		}
-		this.#deps.services.observeBotHomes(parsed.data.deviceId);
+	/**
+	 * The core stored a device's daily model-use limits (D65; `remote:set-peer-limits`, `quota::set_peer_limits` in
+	 * `crates/remote/src/remote/quota.rs`): its tabs' bot homes are looked at again.
+	 */
+	peerLimitsSet(deviceId: unknown): RemoteState {
+		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
+		this.#deps.services.observeBotHomes(deviceId);
 		return this.#broadcastState();
 	}
 

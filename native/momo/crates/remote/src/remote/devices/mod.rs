@@ -1336,30 +1336,38 @@ struct DeviceParams {
     device_id: String,
 }
 
-/// Forget a device and drop its connections; it may come back while its login is allowed.
+impl Devices {
+    /// Forget a device and drop its connections; it may come back while its login is allowed. True when it was known.
+    pub fn revoke(&self, device: &str) -> Result<bool, Fault> {
+        let removed = self.peers.relock().remove(device).map_err(Fault::io)?;
+        let links: Vec<u64> = self
+            .inner()
+            .host
+            .links
+            .iter()
+            .filter(|(_, linked)| *linked == device)
+            .map(|(link, _)| *link)
+            .collect();
+        for link in links {
+            if let Some(handle) = super::state().links.get(&link) {
+                handle.command(super::link::Command::Destroy(super::link::Reason::Local));
+            }
+        }
+        self.tell();
+        Ok(removed)
+    }
+
+    /// A device's daily model-use limits (`quota::set_peer_limits` on this instance's records); its id. Main's state
+    /// reads them from the quota, so nothing is told here.
+    pub fn set_peer_limits(&self, payload: &Value) -> Result<String, Fault> {
+        super::quota::set_peer_limits(&self.peers, payload)
+    }
+}
+
+/// `remote.devices.revoke`: [`Devices::revoke`] (main's `blockPeer`, after it blocked the device).
 async fn revoke(call: Call) -> Result<Reply, Fault> {
     let params: DeviceParams = call.params()?;
-    let devices = instance_or_fault(params.devices)?;
-    let removed = devices
-        .peers
-        .relock()
-        .remove(&params.device_id)
-        .map_err(Fault::io)?;
-    let links: Vec<u64> = devices
-        .inner()
-        .host
-        .links
-        .iter()
-        .filter(|(_, device)| **device == params.device_id)
-        .map(|(link, _)| *link)
-        .collect();
-    for link in links {
-        if let Some(handle) = super::state().links.get(&link) {
-            handle.command(super::link::Command::Destroy(super::link::Reason::Local));
-        }
-    }
-    devices.tell();
-    Reply::json(&removed)
+    Reply::json(&instance_or_fault(params.devices)?.revoke(&params.device_id)?)
 }
 
 /// A known host removed here: its link ends and its record goes.
