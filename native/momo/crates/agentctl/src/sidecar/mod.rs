@@ -183,6 +183,7 @@ fn subscribe_with_capacity(tab: &str, capacity: usize) -> mpsc::Receiver<LaneEve
     receiver
 }
 
+#[cfg(test)]
 /// Cumulative count of tap events dropped because a subscriber's bounded queue was full.
 pub fn tap_dropped_count() -> u64 {
     TAP_DROPPED.load(std::sync::atomic::Ordering::Relaxed)
