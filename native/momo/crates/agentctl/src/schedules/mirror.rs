@@ -1,9 +1,9 @@
 //! A bot's Slack thread chats as main reaches them (`routines/slack_mirror.rs` holds the rules):
 //! - `schedules.threadChat {service, run, session}`: the chat main opened for a thread's first ask.
-//! - `schedules.mirror {service, session, text, botToken}`: the owner typed `text` in `session`; when it is a thread's
+//! - `schedules.mirror {service, session, text, slackApp}`: the owner typed `text` in `session`; when it is a thread's
 //!   chat set to post, it posts there (checking Slack Connect before each post). Answers
-//!   `{posted: bool}`. The bot token comes from main's keystore for this one call and is never kept.
-//! - `schedules.mirrorAction {service, id, key, op, post?, on?, botToken?}`: the owner's `set` (the chat's switch),
+//!   `{posted: bool}`. The bot token is read from the core's vault for this one call (`routines::accounts`, #408).
+//! - `schedules.mirrorAction {service, id, key, op, post?, on?, slackApp?}`: the owner's `set` (the chat's switch),
 //!   `retry` and `dismiss` of a failed post, `delete` of a posted one from Slack.
 //!
 //! After Orca `main/external-conversations/slack-mirror.ts:80-217` (`admitted`, `retry`, `dismiss`, `deleteFromSlack`).
@@ -31,7 +31,11 @@ struct ThreadChatParams {
 struct MirrorParams {
     session: String,
     text: String,
-    bot_token: String,
+    /// The bot's Slack app (`slack-…`), whose bot token the core's vault keeps (#408).
+    #[serde(default)]
+    slack_app: Option<String>,
+    #[serde(default)]
+    bot_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -45,7 +49,16 @@ struct ActionParams {
     #[serde(default)]
     on: Option<bool>,
     #[serde(default)]
+    slack_app: Option<String>,
+    #[serde(default)]
     bot_token: Option<String>,
+}
+
+/// The bot token a post goes with: the one handed in, else the kept app's (`routines::accounts`).
+fn bot_token(given: Option<String>, app: Option<&str>) -> Option<String> {
+    given
+        .filter(|token| !token.is_empty())
+        .or_else(|| crate::routines::accounts::slack_tokens(app?).map(|tokens| tokens.bot_token))
 }
 
 fn post_row(id: &str, text: &str, state: &str, now: i64) -> Object {
@@ -127,16 +140,12 @@ async fn mirror(call: Call) -> Result<Reply, Fault> {
     if params.text.trim().is_empty() || !slack_mirror::may_post(&row) {
         return Reply::json(&json!({ "posted": false }));
     }
+    // A vault that cannot be read now posts nothing; its card says so once the owner opens the bot's page.
+    let Some(token) = bot_token(params.bot_token, params.slack_app.as_deref()) else {
+        return Reply::json(&json!({ "posted": false }));
+    };
     let post_id = format!("post-{now}-{}", super::uuid());
-    let posted = send(
-        &service,
-        &id,
-        &key,
-        &post_id,
-        &params.text,
-        &params.bot_token,
-    )
-    .await;
+    let posted = send(&service, &id, &key, &post_id, &params.text, &token).await;
     Reply::json(&json!({ "posted": posted }))
 }
 
@@ -153,7 +162,14 @@ async fn action(call: Call) -> Result<Reply, Fault> {
         .as_deref()
         .and_then(|post| slack_mirror::post_of(&row, post))
         .cloned();
-    let token = params.bot_token.as_deref().unwrap_or_default();
+    let token = bot_token(params.bot_token.clone(), params.slack_app.as_deref());
+    if token.is_none() && params.op != "set" && params.op != "dismiss" {
+        return Err(Fault::new(
+            "schedule_error",
+            "The Slack app's bot token is not kept on this computer",
+        ));
+    }
+    let token = token.as_deref().unwrap_or_default();
     match params.op.as_str() {
         "set" => {
             let on = params.on == Some(true);

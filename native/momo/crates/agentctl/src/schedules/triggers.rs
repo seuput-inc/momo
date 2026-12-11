@@ -345,12 +345,25 @@ impl Context {
         });
     }
 
-    /// Only the lookup is in main. The answer is a private request, never a credential-bearing event.
+    /// An account's credential (`email`, `slack`, `linear`, `google`) is read from the core's vault
+    /// (`routines::accounts`, #408); only the other lookups (`git`, `github`) are in main. The answer is a private
+    /// request, never a credential-bearing event.
     pub async fn ask<T: DeserializeOwned>(
         &self,
         kind: &str,
         account: Option<&str>,
     ) -> Result<T, Fault> {
+        if let Some(value) = crate::routines::accounts::routine_value(kind, account).await {
+            return serde_json::from_value(
+                value.map_err(|fault| Fault::new("routine_host", fault.message))?,
+            )
+            .map_err(|_| {
+                Fault::new(
+                    "routine_host",
+                    "The routine host returned invalid launch parameters",
+                )
+            });
+        }
         let answered = {
             let service = self.service.upgrade().ok_or_else(Fault::cancelled)?;
             let mut triggers = service.triggers.relock();

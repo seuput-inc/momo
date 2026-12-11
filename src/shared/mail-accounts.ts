@@ -1,9 +1,9 @@
 /**
  * Mailboxes the owner adds for email routines (Settings › Schedules › Email accounts): an IMAP server reached over TLS,
- * polled by this computer's Rust routine service. Main keeps them
- * (`src/main/mail-accounts.ts`): the account in `<userData>/mail-accounts.json`, its password encrypted with the OS
- * keystore (Electron `safeStorage`) beside it. A password goes one way: typed in Settings, sent to main once, never
- * read back by a window, an agent or a log. Each computer keeps its own (a paired host's are set on the host).
+ * polled by this computer's Rust routine service. The core keeps them
+ * (`crates/agentctl/src/routines/accounts/mail.rs`): the account in `<userData>/mail-accounts.json`, its password in
+ * the core's secret vault. A password goes one way: typed in Settings, sent to the core once, never read back by a
+ * window, an agent or a log. Each computer keeps its own (a paired host's are set on the host).
  */
 
 export const MAIL_ACCOUNTS_COMMAND = "mail-accounts:command";

@@ -1024,10 +1024,15 @@ impl Host {
         .await
     }
 
-    /// `connectorCredential {service, account}`: what one reply through a bot's connector posts with (`slack`: the
-    /// app's bot token; `github`: main's gh runner and home; `linear`: the tracker account with its header), from
-    /// main's keystore for that post only, never kept or told.
+    /// What one reply through a bot's connector posts with, for that post only, never kept or told: `slack` (the
+    /// app's bot token) and `linear` (the tracker account with its header) from the core's vault; `github` (main's gh
+    /// runner and home) as `connectorCredential {service, account}` of main.
     pub async fn connector_credential(&self, service: &str, account: &str) -> R<Value> {
+        // A Slack app's token and a Linear account are the core's own (`routines::accounts`, #408).
+        if let Some(credential) = crate::routines::accounts::connector_credential(service, account)
+        {
+            return credential.map_err(|fault| Fail::other(fault.message));
+        }
         self.ask(
             "connectorCredential",
             json!({ "service": service, "account": account }),

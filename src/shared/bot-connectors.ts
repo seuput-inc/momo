@@ -4,9 +4,9 @@
  * the bot's routines that wakes its home chat (`ScheduleEvent` `slack`, `github` with `ask`, `linear`, `google`); the
  * core makes it from the bot's page (`BotsRequest` `connect`) and the bot answers with `momo_bot reply`.
  *
- * What a connector needs that is not a routine lives in main (`src/main/connector-accounts.ts`): a Slack app's bot
- * token, app-level token and signing secret, a Google sign-in's client secret and refresh token, each encrypted by the
- * OS keystore and never sent back to a window, an agent or a log. Linear uses a Settings › Trackers account; GitHub
+ * What a connector needs that is not a routine lives in the core (`routines/accounts/bot_connectors.rs`): a Slack
+ * app's bot token, app-level token and signing secret, a Google sign-in's client secret and refresh token, each in the
+ * core's secret vault and never sent back to a window, an agent or a log. Linear uses a Settings › Trackers account; GitHub
  * the person's own `gh`.
  */
 import type { Bot } from "./bots";
