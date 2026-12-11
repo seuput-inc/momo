@@ -99,6 +99,28 @@ describe("a2uiCalls", () => {
 		]);
 	});
 
+	it("reads JSON dispatcher arguments and ignores another wrapped tool reusing its call id", () => {
+		const wrapped = (ServerName: string, ToolName: string): AgentMessage => ({
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					id: "shared",
+					name: "call_mcp_tool",
+					arguments: { ServerName, ToolName, Arguments: JSON.stringify({ messages: CHART }) },
+				},
+			],
+		});
+		const calls = a2uiCalls([
+			wrapped("momo", "momo_a2ui"),
+			wrapped("momo", "momo_item"),
+			{ ...result("shared", { errors: [] }, true), toolName: "call_mcp_tool" },
+			wrapped("another-server", "momo_a2ui"),
+		]);
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({ messages: CHART, refused: false });
+	});
+
 	it("pairs a reused call id with the newest call of that id, each keyed as the tools store keys it", () => {
 		const transcript = [
 			{
