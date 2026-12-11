@@ -2457,7 +2457,7 @@ const appStartup = app.whenReady().then(async () => {
 	const launchScheduledRun = scheduleRunLauncher({
 		select: model => accountsBridge.scheduleSelection(model),
 		omp: systemOmp,
-		env: async () => ({ ...process.env, ...(await shellSpawnEnv()), ...(await resolveProxyEnvForSpawn()) }),
+		env: async () => ({ ...core().envSinceStart(), ...(await resolveProxyEnvForSpawn()) }),
 		extensionArgs: cwd => aiMemoryService?.extensionArgs(cwd) ?? Promise.resolve([]),
 		extensionEnv: () => mcpHub?.ompEnv() ?? Promise.resolve({}),
 		creditSpend: () => creditSpendRun(bridgeDir, creditSpendEnabled(prefsStore().get(CREDIT_SPEND_PREF))),
