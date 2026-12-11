@@ -17,16 +17,24 @@ export function connectCliTools(
 	client: CliToolsCoreClient,
 	opts: { userData: string; scheduled: boolean; push: (state: CliToolsState) => void },
 ): () => void {
-	const off = client.on("cliTools.state", data => opts.push(data as CliToolsState));
+	let revision = 0;
+	const off = client.on("cliTools.state", data => {
+		revision++;
+		opts.push(data as CliToolsState);
+	});
 	const subscribe = () => {
+		const read = ++revision;
 		client
 			.call<CliToolsState>("cliTools.subscribe", { userData: opts.userData, scheduled: opts.scheduled })
-			.then(({ result }) => opts.push(result))
+			.then(({ result }) => {
+				if (revision === read) opts.push(result);
+			})
 			.catch((error: unknown) => console.warn("[cli-tools] subscribe failed", error));
 	};
 	const offReady = client.on("ready", subscribe);
 	subscribe();
 	return () => {
+		revision++;
 		off();
 		offReady();
 	};
