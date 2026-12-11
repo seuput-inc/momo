@@ -13,7 +13,7 @@ mod input_scale;
 #[cfg(any(windows, test))]
 pub(super) mod media;
 mod navigation;
-mod profiles;
+pub(crate) mod profiles;
 pub(crate) mod routing;
 mod surface;
 mod target;
@@ -281,7 +281,7 @@ enum Message {
         done: oneshot::Sender<Result<(), WireError>>,
     },
     /// A `previewProfile.*` call: on this queue, so no page of a profile is made while it is deleted.
-    Profile(node_host::Call),
+    Profile(profiles::ProfileCall),
     /// A persistent profile's page closed: its browser ends when no page of it is left (checked on this queue, so a
     /// page being made for it is never cut off).
     ProfileIdle(String),
@@ -422,12 +422,12 @@ impl Service {
             }
         }
     }
-    /// Queues one `previewProfile.*` call from main.
-    fn profile(&self, call: node_host::Call) {
+    /// Queues one `previewProfile.*` call, main's or the core's.
+    fn profile(&self, call: profiles::ProfileCall) {
         if let Err(error) = self.send.send(Message::Profile(call))
             && let Message::Profile(call) = error.0
         {
-            call.err("gone", "Preview service stopped");
+            call.refuse("gone", "Preview service stopped");
         }
     }
     fn native(&self, task: NativeTask) -> Result<(), native::SurfaceError> {
@@ -660,7 +660,7 @@ async fn serve(
                 continue;
             }
             Message::Profile(call) => {
-                call.err("gone", "Preview service is stopping");
+                call.refuse("gone", "Preview service is stopping");
                 continue;
             }
             Message::Native(_) | Message::ProfileIdle(_) => continue,
@@ -2964,7 +2964,9 @@ fn request_identity(call: &node_host::Call) -> Option<Identity> {
 }
 pub fn dispatch(call: node_host::Call) -> Option<node_host::Call> {
     if call.method.starts_with("previewProfile.") {
-        runtime().preview.profile(call);
+        runtime()
+            .preview
+            .profile(profiles::ProfileCall::from_main(call));
         return None;
     }
     let app_edit = call.method == "wc.op"

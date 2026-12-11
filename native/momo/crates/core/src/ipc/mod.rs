@@ -20,6 +20,7 @@ pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, po
 use momo_base::relock::Relock;
 mod aimemory_os;
 pub(crate) mod fs;
+mod preview;
 pub(crate) mod resources;
 mod rpc;
 mod runtime;
@@ -662,7 +663,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:open-file",
-        handler: crate::browsing::ipc_open_file,
+        handler: preview::ipc_open_file,
     },
     Owned {
         channel: "preview:page",
@@ -670,7 +671,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "preview:profiles",
-        handler: crate::browsing::ipc_profiles,
+        handler: preview::ipc_profiles,
     },
     Owned {
         channel: "preview:save-pdf",
