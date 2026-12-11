@@ -215,6 +215,7 @@ impl Ctx {
 
     /// The window closed: every tab it owns is released and every tab it viewed is left, in the order they were added.
     pub(super) async fn window_closed(&self, win: i64) -> R<()> {
+        crate::ipc::terminal::window_closed(win);
         let Some(window) = self.with(|pool| pool.windows.remove(&win)) else {
             return Ok(());
         };
@@ -913,6 +914,7 @@ impl Ctx {
             .announce_release(tab, seq, session_file.as_deref())
             .await;
         self.not_when_closed(win, Closer::Entry(seq));
+        crate::ipc::terminal::tab_released(tab);
         let stop = self.ask(
             "dispose",
             json!({
