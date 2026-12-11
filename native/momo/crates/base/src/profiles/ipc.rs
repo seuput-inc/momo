@@ -1,7 +1,8 @@
 //! `profiles:command` (H(c), routed `tauri-shell -> momo-core`): the page's profile management and project transfer,
 //! served here from the profile files (`mod.rs`). Main hears of each change through `profiles.ipcPort`
-//! (`profilesChanged`: it re-reads the sidebar's view and tells every window, so none acts on a list it read before),
-//! and is asked before a transfer whether a tab in that project is working (`profilesGuard`).
+//! (`profilesChanged`: it re-reads the sidebar's view and tells its paired devices), then the core tells every desktop
+//! window (`profiles:changed`, `pages::broadcast`), so none acts on a list it read before. Main is asked before a
+//! transfer whether a tab in that project is working (`profilesGuard`).
 //!
 //! Only this computer's own windows may call it: a paired page or device is refused here as well as by its policy
 //! (`mode: "boundary"` in `ipc-policy.ts`), so no remote client changes this computer's profiles or moves its projects.
@@ -24,6 +25,8 @@ use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Reply};
 
 static PORT: IpcPort = IpcPort::new("profiles_unavailable", "Profiles service is not connected");
+/// Every desktop window's push after a profile change (`IPC_EVENTS.PROFILES_CHANGED`).
+const PROFILES_CHANGED: &str = "profiles:changed";
 
 pub fn register(registry: &mut Registry) {
     registry.add("profiles.ipcPort", |call| PORT.open_call(call));
@@ -160,14 +163,19 @@ pub fn ipc_profiles_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 json!(blocking(move || run(&Profiles::new(&user_data), other)).await?)
             }
         };
-        // Every window and the sidebar list read again; a page left on an older list is refused by the checks above.
+        // The sidebar list reads again, then every window hears the change; a page left on an older list is refused by
+        // the checks above.
         let state = answer.get("state").cloned().unwrap_or(Value::Null);
-        if let Err(fault) = PORT.ask_value("profilesChanged", ctx, vec![state]).await {
+        if let Err(fault) = PORT
+            .ask_value("profilesChanged", ctx, vec![state.clone()])
+            .await
+        {
             eprintln!(
                 "momo-core: profiles changed, main not told: {}",
                 fault.message
             );
         }
+        crate::ipc::pages::broadcast(PROFILES_CHANGED, state);
         Ok(Some(answer))
     })
 }

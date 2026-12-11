@@ -667,13 +667,47 @@ Checked and kept, with the owner each still needs:
 
 - `prefs.ipcPort`, `procs.systemIpcPort` and `procs.resourcesIpcPort` are served from `crates/agent/` (`prefs/ipc.rs`, `procs/ipc.rs`), which a parallel worker owns in this round. Their remaining methods need main's live state in any case: generic preference writes with their side effects, the browser relay install, macOS permissions, the quit guard, notification batching and the tag ledger.
 - `models.ipcPort`: `stockHost` and `signInProbe` read main's rotating stock-helper host and its startup account mirror; provider edits share the account registration queue; rotation and credit spend reach running sidecars.
-- `omp.hostIpcPort`: the desktop version, appearance and updater state, and bridge-health results, are main's.
+- `omp.hostIpcPort`: the desktop version, appearance and updater state, and bridge-health results, are main's (B3-43 moves the desktop state and updates to the core).
 - `profiles.ipcPort`: `profilesGuard` and `profilesChanged` need the live sidebar, session index, running sidecars and paired session lists.
 - `stats.ipcPort`: `statsDown` is main's translated text (the core has no UI catalog); benchmark and research runs keep main's per-window job tracking.
-- `fs.ipcPort`: `listLocale` is Node's ICU collation locale, which no native read reproduces exactly; `changed` reaches paired pages too, and the core's broadcast (`pages.broadcast`) is desktop-only; the rest are the paired link, trash, dialogs and page lifetime.
+- `fs.ipcPort`: `listLocale` is Node's ICU collation locale, which no native read reproduces exactly; `changed` reaches paired pages too, and the core's broadcast (`pages.broadcast`) is desktop-only (B3-43 sends it to both); the rest are the paired link, trash, dialogs and page lifetime.
 - `preview.ipcPort` keeps `hostPort` (the paired host's forward on `RemoteDevices`), and `preview.hostIpcPort` keeps the eight live page and stream methods and `profiles` `delete`, until the Preview page owner moves into `tauri-shell`.
 
 Tests: core `ipc::runtime::tests::a_page_mark_is_claimed_on_the_shells_clock_and_stepped_there` and `ipc::terminal::tests::local_shells_and_invalid_requests_need_no_main_port`; shell `watchdog::startup::tests` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`; Vitest `src/main/terminal/requests.test.ts`.
+
+### Stage 2 B3-43 · models, omp.host, profiles and fs ports cut to their live owners (#427)
+
+Every method left on the four ports was checked. What the core already owns moved; what stays needs a live object only main holds.
+
+- **Desktop state and updates (`omp.hostIpcPort`).** `host-desktop:get` for this computer is the core's (`crates/core/src/omp/ipc.rs`): the running version and the updater's status come from the `app_update` owner (its new `version` method, and `status`), the theme and language from the prefs file. `host-desktop:update` runs `check` (manual), `download` and `postpone` on that owner. `install` and `restart-now` need a downloaded release in relaunch or automatic mode that is not a local build (`restartable`, main's `restartableUpdate() && !localStaged()`: relaunch mode has its own bundle by construction, and its status is `downloaded` only once the bundle is staged), refuse `update_not_ready` otherwise, and refuse `host_busy` while work runs here unless `restart-now` answers a countdown. The answer leaves first; 500 ms later the owner's `begin {trigger: "user click"}` restarts unless a local build was staged meanwhile. `getHostDesktop` and `updateHostDesktop` are gone; main answers only `desktopBusy` (its tabs and the device tabs it hosts, `quitRisk` and `runningPeers`). A paired computer asking this one (`host.desktop.*`) is still served by `LocalMachine.desktop`/`desktopUpdate` in `remote/host-services.ts`, outside this round; it moves to the core's two functions with that file.
+- **Files (`fs.ipcPort`).** `changed` is gone: the core sends `fs:changed` to every desktop window (`pages::broadcast`) and every paired page (`pages::send` to the router's `paired_windows`), which is main's `everywhere`. That closes B3-37's reason for keeping it. The core also works out what a landed write took away (`change_gone`, main's `fsChangeGone`), so `localMoveOrTrash` only runs the move or trash in main and answers its result. `revealCopy` is gone: the core remembers the `savedTo` of each `saveCopy` answer and reveals it through the shell's `shell.revealPath`; any other path is refused as before (`invalid_path`).
+- **Profiles (`profiles.ipcPort`).** After `profilesChanged` answers, the core sends `profiles:changed` to every desktop window itself (main's `broadcast(windowManager, …)` was desktop-only too). Main still re-reads the sidebar list and tells paired devices.
+- **Models (`models.ipcPort`).** Unchanged.
+
+What each port keeps:
+
+| Port | Method | State main still owns |
+| --- | --- | --- |
+| `models.ipcPort` | `stockHost` | The lazy stock-helper host id, which main rotates at each omp update. |
+| | `signInProbe` | AccountsCoreBridge's startup account mirror and the omp setup gate. |
+| | `upsertProvider`, `deleteProvider` | Claude key edits share the account registration receipt and intent queue. |
+| | `getAccountRotation`, `setAccountRotation` | The bridge self-check verdict (`evenSupported`), prefsStore's answer cache, AccountsCoreBridge's mirror and the push to main's sidecars and hosted tabs (`account-rotation.ts`; the core's own lanes follow `pool.accountRotation` since B3-39). |
+| | `setCreditSpend` | The push to each local sidecar (`syncCreditSpend`) and to hosted tabs. |
+| `omp.hostIpcPort` | `desktopBusy` | Working tabs (`quitRisk`) and the tabs this computer runs for paired devices. |
+| | `getBridgeHealth` | `BridgeHealth`'s probe results and the held omp update. |
+| `profiles.ipcPort` | `profilesGuard` | The live sidebar worktree map, the session index and running sidecars. |
+| | `profilesChanged` | `SidebarProjects` re-read and the paired session list push. |
+| `fs.ipcPort` | `notebook` | The notebook kernels, per page. |
+| | `remoteRead`, `remoteMutate` | `RemoteDevices`' link, the paired image cache, binary decoding and the paired tab's cwd. |
+| | `localMoveOrTrash` | The move operation-id journal shared with paired-host calls, and the OS trash. |
+| | `listLocale` | Node's ICU collation locale, which no native read reproduces exactly. |
+| | `formatEnv` | Main's `process.env` changes since the core started (`envSinceStart`). |
+| | `prepareSearch` | V8's RegExp syntax and errors, the stock-helper host and the omp setup gate. |
+| | `watchMediaOwner` | The page's `destroyed` hook that releases its media URLs. |
+| | `imageToModel` | The stock helper's image path. |
+| | `saveCopy`, `uploadToHost` | The native save dialog, the paired link's streamed reads and the window's `closed` hook. |
+
+Tests: core `omp::ipc::tests` (`only_a_relaunch_or_automatic_release_download_restarts_from_a_device`, the port now asked only for bridge health), `ipc::fs::tests::a_landed_write_names_what_it_took_away_as_main_did`.
 
 ### Stage 2 B3-41 · This computer's terminals without main (#425)
 
