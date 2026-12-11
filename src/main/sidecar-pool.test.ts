@@ -2477,7 +2477,10 @@ describe("SidecarPool session cwd tracking", () => {
 		pool.releaseTab("tab");
 		expect(a.win.listenerCount("closed")).toBe(1);
 		core().abandon("replace the core while both windows have no tabs");
-		expect(pool.windowCwd(a.win)).toBe("/new");
+		// Shell entry may be the first reader, with only the page id of a window still awaiting its first tab.
+		expect(pool.windowCwd(82)).toBe("/two");
+		expect(pool.windowCwd(81)).toBe("/new");
+		expect(pool.windowCwd(99)).toBeNull();
 		expect(await projects()).toEqual(["/two", null, "/new", null]);
 
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-window-log-"));
