@@ -1,7 +1,8 @@
 /**
  * `session` and `protocol`: a partition is a CEF request context in the shell (PROTOCOL.md §6). Main's use of it is
  * small and all declarative: a proxy, languages, "deny every permission", "cancel every download", a preload script
- * for the Preview's dialogs, and custom schemes served by main (`momo-media://`, `omp-visual://`). The permission
+ * for the Preview's dialogs, and custom schemes: `momo-media://` served by main, `omp-visual://` served by the shell
+ * from the core (`handleNative`; `sessions/protocol_visual.rs`). The permission
  * handlers Electron takes as functions are probed once (main's are `callback(false)`), because a function cannot
  * cross the socket; a handler that would grant something is refused loudly.
  */
@@ -43,6 +44,7 @@ export class Protocol {
 	readonly #host: Host;
 	readonly #partition: string;
 	readonly #handlers = new Map<string, ProtocolHandler>();
+	readonly #native = new Set<string>();
 
 	constructor(host: Host, partition: string) {
 		this.#host = host;
@@ -50,20 +52,36 @@ export class Protocol {
 	}
 
 	handle(scheme: string, handler: ProtocolHandler): void {
-		const name = scheme.toLowerCase();
-		if (this.#handlers.has(name)) throw new Error(`The scheme '${name}' has been registered`);
+		const name = this.#claim(scheme);
 		this.#handlers.set(name, handler);
 		this.#host.post("session.op", { partition: this.#partition, op: "handleScheme", args: { scheme: name } });
 	}
 
+	/**
+	 * Opts this partition in to a scheme the shell answers itself, never asking main (`omp-visual`: the core's
+	 * `visual.file`). Main keeps no handler for it; only which partitions get it is main's word.
+	 */
+	handleNative(scheme: string): void {
+		const name = this.#claim(scheme);
+		this.#native.add(name);
+		this.#host.post("session.op", { partition: this.#partition, op: "handleScheme", args: { scheme: name } });
+	}
+
+	#claim(scheme: string): string {
+		const name = scheme.toLowerCase();
+		if (this.isProtocolHandled(name)) throw new Error(`The scheme '${name}' has been registered`);
+		return name;
+	}
+
 	unhandle(scheme: string): void {
 		const name = scheme.toLowerCase();
-		if (!this.#handlers.delete(name)) return;
+		if (!this.#handlers.delete(name) && !this.#native.delete(name)) return;
 		this.#host.post("session.op", { partition: this.#partition, op: "unhandleScheme", args: { scheme: name } });
 	}
 
 	isProtocolHandled(scheme: string): boolean {
-		return this.#handlers.has(scheme.toLowerCase());
+		const name = scheme.toLowerCase();
+		return this.#handlers.has(name) || this.#native.has(name);
 	}
 
 	handlerFor(scheme: string): ProtocolHandler | undefined {

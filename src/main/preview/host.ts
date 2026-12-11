@@ -247,6 +247,11 @@ interface AgentLink {
 	page: PreviewPage;
 }
 
+/** The shell-host `Protocol`'s opt-in for a scheme the shell serves itself (`shell-host/electron/session.ts`). */
+interface NativeSchemes {
+	handleNative(scheme: string): void;
+}
+
 /** A window's two in-memory sessions, shared by its tabs and by every host of the window. */
 interface PreviewSessions {
 	/** Web pages: what the user, the agent's browser or a web visual browses. */
@@ -463,7 +468,7 @@ export interface PreviewHostHandlers {
 export function registerPreviewHost(
 	bind: (handlers: PreviewHostHandlers) => void,
 	isRemote: (senderId: number, tabId?: string) => boolean,
-	visuals: Pick<VisualStore, "serve" | "forTab">,
+	visuals: Pick<VisualStore, "forTab">,
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
 	history?: BrowsingHistory,
@@ -1256,8 +1261,9 @@ export function registerPreviewHost(
 			partition.setPermissionCheckHandler(() => false);
 		}
 		// Pages see the user's languages: the shell sets each Preview session's Accept-Language at its creation.
-		// Visual pages (C135): only the files `visuals` resolves for that visual, never cached across versions.
-		visual.protocol.handle(VISUAL_SCHEME, request => visuals.serve(request.url));
+		// Visual pages (C135): only the files the core's `visual.file` resolves for that visual, never cached across
+		// versions. The shell asks the core itself (`sessions/protocol_visual.rs`); main only opts this session in.
+		(visual.protocol as unknown as NativeSchemes).handleNative(VISUAL_SCHEME);
 		// Neither session saves files. A web page's download may go to the system browser instead; a visual's
 		// never does (its address could carry what the page read).
 		visual.on("will-download", download => download.preventDefault());

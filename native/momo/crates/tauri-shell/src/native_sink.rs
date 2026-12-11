@@ -2203,7 +2203,7 @@ mod node_owned {
             "protocol.request",
             Request,
             All,
-            "session.ts: the protocol.handle registry per partition",
+            "session.ts: the protocol.handle registry per partition (momo-media only; omp-visual is protocol_visual.rs)",
         ),
         (
             "session.spawnWindow",
@@ -2239,13 +2239,13 @@ mod node_owned {
             "protocol.ack",
             Event,
             All,
-            "session.ts: the protocol stream controllers by streamId",
+            "session.ts: the momo-media protocol stream controllers by streamId",
         ),
         (
             "protocol.cancel",
             Event,
             All,
-            "session.ts: the protocol stream controllers by streamId",
+            "session.ts: the momo-media protocol stream controllers by streamId",
         ),
         (
             "session.download",

@@ -280,8 +280,9 @@ today. A Preview page's alert/confirm/prompt are answered over CDP, not by a scr
 | `protocol.chunk` / `protocol.end` (events) | Node | as above | |
 | `protocol.cancel` (event) | shell→Node | `{streamId}` | |
 
-A scheme is served by Node only on partitions that called `handleScheme` for it (`momo-media` on the app session,
-`omp-visual` on a window's visual partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
+A scheme is served only on partitions that called `handleScheme` for it (`momo-media` on the app session, by Node;
+`omp-visual` on a window's visual partition, by the shell from the core's `visual.file`, never sent as
+`protocol.request`); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
 
 ### 6a. `previewProfile.*`: opt-in persistent Preview profiles (Tauri)
 
