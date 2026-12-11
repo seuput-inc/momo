@@ -58,7 +58,7 @@ import {
 	withCreditSpendRuns,
 } from "./omp-launch";
 import { ompLogTail } from "./omp-log-tail";
-import type { OmpResolution } from "./omp-runtime";
+import { type OmpResolution, ompTabOwnEnv } from "./omp-runtime";
 import { createLinkEventDecoder } from "./remote/link-events";
 import { RpcClient, RpcTimeoutError } from "./rpc-client";
 import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
@@ -2600,7 +2600,7 @@ export class SidecarManager extends EventEmitter {
 			if (!runtime) throw new Error("omp is not resolved");
 			const { bridgeDir, cwd, extraFlags } = this.#options;
 			this.#openProcesses();
-			const own = { ...core().envSinceStart(), ...this.#options.ownEnv?.() };
+			const own = { ...ompTabOwnEnv(), ...this.#options.ownEnv?.() };
 			const launch: OmpLaunch = {
 				...(bridgeDir && ask.bridgeAddress ? { bridge: { dir: bridgeDir, address: ask.bridgeAddress } } : {}),
 				builtin: this.#builtinMcp,
