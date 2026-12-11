@@ -536,6 +536,28 @@
 	border-radius: var(--sc-radius-lg);
 	border: var(--sc-hairline) solid var(--sc-line);
 }
+/* A picture written beside text (markdown.tsx `MARKDOWN_IMAGE_ROW_CLASS`) is a row of its own under that text, at the
+   column's left edge and never wider than it (#380): the thumbnail button is an inline box elsewhere, which put a large
+   picture to the right of the title before it. The chip that stands for the picture while its file is read, or once
+   it failed, takes the same row, so nothing jumps when the picture arrives. A remote picture's chip (a link, never a
+   picture) stays in the line. */
+.markdown-body :is(.omp-md-image, :not(.omp-md-figure) > .omp-md-image-chip) {
+	display: block;
+	width: fit-content;
+	max-width: 100%;
+	margin-block: var(--sc-space-2);
+}
+.markdown-body :not(.omp-md-figure) > .omp-md-image-chip {
+	display: flex;
+}
+.markdown-body .omp-md-image > img {
+	display: block;
+	margin-block: 0;
+}
+/* The line break written after such a picture would add an empty line under its row. */
+.markdown-body :is(.omp-md-image, :not(.omp-md-figure) > .omp-md-image-chip) + br {
+	display: none;
+}
 /* A diagram or SVG figure sits in its own box; no second frame around the picture. */
 .markdown-body :is([data-figure], [data-svg-preview]) img {
 	border: 0;
