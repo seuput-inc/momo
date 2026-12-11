@@ -522,6 +522,12 @@ The app binds its bridge directory and environment delta to the core's desktop s
 
 A non-omp spawn now holds one cancellable `stock.mcpHold` request. Live holds in one folder share the same immediate tick and interval. Each pass uses the desktop host in the core, follows worker replacement and can retry a failed refresh. The GitHub login, terminal and models IPC adapters still supply their other caller-specific facts.
 
+### Stage 2 B3-30 · Agent-control tab and bot coordination (#411)
+
+The agent-control service builds its control tabs from the pool’s window rows and the host’s live observations. It selects the first view of each tab, derives start, retry and auto-close state, and reads the profile’s control powers and hidden sessions from the Rust preference store. The control socket still captures visible tabs synchronously at the pool event.
+
+For a bot move, the core identifies sessions and unwritten tabs, refuses running chats or descendants before release, checks again after process exit and verifies an already-moved journal by its identity and destination. For bot deletion or release it matches device, current and former tab ids, saved family and tombstone before selecting an action. Main performs live sidecar actions, the stock journal move and the final guarded tab close. A local spawn resolves default and relative folders against the caller's current core pool cwd when available. Paired paths stay on their destination computer.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
