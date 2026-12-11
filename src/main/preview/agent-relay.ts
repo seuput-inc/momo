@@ -5,9 +5,10 @@
  *
  * The core's `previewRelay` hub kind (`crates/services/src/browsing/relay.rs`) speaks the extension wire protocol,
  * decides which commands and sessions the agent may reach and words every frame posted back; this file only carries
- * those decisions out on the page's debugger, and keeps the announced child sessions as the core's checkpoint. When
- * the core cannot answer, nothing is forwarded.
+ * those decisions out on the page's debugger. The core tracks announced sessions at its socket for local attachments.
+ * Main holds the paired attachment's checkpoint and forwards its frames over the link.
  */
+import { randomUUID } from "node:crypto";
 import type { Debugger } from "electron";
 import { hub, sharedInstance } from "../core/hub";
 
@@ -18,7 +19,10 @@ function ask<T>(method: string, params: unknown): T {
 }
 
 /** The slice of Electron's per-page debugger the relay drives. */
-export type RelayDebugger = Pick<Debugger, "attach" | "detach" | "isAttached" | "sendCommand" | "on" | "off">;
+export type RelayDebugger = Pick<Debugger, "attach" | "detach" | "isAttached" | "sendCommand" | "on" | "off"> & {
+	attachRelay?(binding?: string): void;
+	onRelayFrame?(post: (frame: object) => void): () => void;
+};
 
 /** The preview page as the relay sees it. */
 interface RelayPage {
@@ -65,6 +69,9 @@ export class PreviewRelayExtension {
 	readonly #onActivity: RelayActivity;
 	readonly #blockLoopback: boolean;
 	readonly #persistentProfile: boolean;
+	readonly #localSocket?: number;
+	#binding?: string;
+	readonly #stopFrames?: () => void;
 	#relayDetaching = false;
 	#disposed = false;
 	/** Sessions this page's own debugger announced (its frames and workers), as the core last returned them. */
@@ -92,6 +99,7 @@ export class PreviewRelayExtension {
 		const relayInitiated = this.#relayDetaching;
 		this.#relayDetaching = false;
 		this.#sessions = [];
+		this.#unbind();
 		try {
 			this.#post(ask<EventStep>("detached", { tab: this.#page.id, reason, relayInitiated }).post!);
 		} catch {
@@ -109,13 +117,15 @@ export class PreviewRelayExtension {
 		page: RelayPage,
 		post: (message: object) => void,
 		onActivity: RelayActivity,
-		options: { blockLoopback?: boolean; persistentProfile?: boolean } = {},
+		options: { blockLoopback?: boolean; persistentProfile?: boolean; localSocket?: number } = {},
 	) {
 		this.#page = page;
 		this.#post = post;
 		this.#onActivity = onActivity;
 		this.#blockLoopback = options.blockLoopback === true;
 		this.#persistentProfile = options.persistentProfile === true;
+		this.#localSocket = options.localSocket;
+		this.#stopFrames = page.debugger.onRelayFrame?.(post);
 		page.debugger.on("message", this.#onMessage);
 		page.debugger.on("detach", this.#onDetach);
 	}
@@ -156,6 +166,7 @@ export class PreviewRelayExtension {
 				frame: raw,
 				tab: this.#page.id,
 				sessions: this.#sessions,
+				binding: this.#binding,
 				blockLoopback: this.#blockLoopback,
 				persistentProfile: this.#persistentProfile,
 				disposed: this.#disposed,
@@ -187,7 +198,27 @@ export class PreviewRelayExtension {
 		const debuggerApi = this.#page.debugger;
 		if (step.run === "attach") {
 			await this.#page.ensureRenderer();
-			if (!debuggerApi.isAttached()) debuggerApi.attach("1.3");
+			if (this.#disposed) throw new Error("The preview stopped sharing this page");
+			if (!debuggerApi.isAttached()) {
+				if (debuggerApi.attachRelay) {
+					if (this.#localSocket !== undefined) {
+						const binding = randomUUID();
+						ask("bind", {
+							tab: this.#page.id,
+							socket: this.#localSocket,
+							binding,
+							persistentProfile: this.#persistentProfile,
+						});
+						this.#binding = binding;
+					}
+					try {
+						debuggerApi.attachRelay(this.#binding);
+					} catch (error) {
+						this.#unbind();
+						throw error;
+					}
+				} else debuggerApi.attach("1.3");
+			}
 			this.#onActivity("attach");
 			return {};
 		}
@@ -209,11 +240,24 @@ export class PreviewRelayExtension {
 		return debuggerApi.sendCommand(method, params, sessionId);
 	}
 
+	#unbind(): void {
+		const binding = this.#binding;
+		if (binding === undefined) return;
+		this.#binding = undefined;
+		try {
+			ask("unbind", { tab: this.#page.id, binding });
+		} catch {
+			// A lost core dropped both the binding and the socket.
+		}
+	}
+
 	/** Release the debugger and stop forwarding (take over, stop, or the relay went away). */
 	dispose(): void {
 		if (this.#disposed) return;
 		this.#disposed = true;
+		this.#unbind();
 		const debuggerApi = this.#page.debugger;
+		this.#stopFrames?.();
 		debuggerApi.off("message", this.#onMessage);
 		debuggerApi.off("detach", this.#onDetach);
 		if (debuggerApi.isAttached()) {

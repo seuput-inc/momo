@@ -391,6 +391,14 @@ The Windows 10 check without WinHTTP option 195 (v0.141.2, `2f727c5f6`: the shel
 **7. Order.** U1 first (C4 landed; it needs no page sends of its own). U2 and U3 after U1, either order. U4 after U1 (its status pushes use C4's sender). U5 last.
 
 
+### Preview outbound routes (Stage 2 B3-1, #360)
+
+The Preview panel selects the web or visual policy when it creates a view or an offscreen page. A DevTools frontend shares the inspected page's partition but does not inherit those listeners. The shell asks `preview.webDestination` on its core connection for the relay's URL and loopback rules. A managed web frame can navigate to a public web address and is refused an invalid address without asking the WebContents shim. Loopback still needs the active tab's host and the live port-tunnel map. Visual navigations need the ID the panel is showing and the most recent trusted gesture to offer a refused link. An unavailable URL classification preserves the existing host gate.
+
+Invalid popup and download destinations, a visual's downloads and credentials challenges, a desktop panel's JavaScript dialogs, and console messages below warning finish in the shell. The remaining popup handler chooses a tab in the opener's profile against the current tab count, burst window and agent ownership. A web download updates the initiating tab's notice. A web login owns an outstanding credentials callback and timeout. A streamed dialog needs the viewer's pending poll, reply and withdrawal in `PageStream`. Load promises, page mirrors, retry timers and panel updates still subscribe to `wc.event`.
+
+For a local relay the host binds its core socket number to the exact debugger attachment. The shell sends CDP events straight to `preview.localRelayEvent` in wire order. The core tracks child sessions, filters persistent-profile cookies and writes to the socket. A replacement attachment gets a fresh binding, so late events and withdrawals from the old one have no effect. For a paired relay, ordinary CDP events go through `preview.relayFrame` before the attachment's `LinkRelaySocket` posts them on the device link. Paired Target events need the host's session checkpoint. The `wc.cdp.detached` listener still owns the shim's attachment flag, relay-initiated detach notice and the panel's activity. Unmanaged WebContents keep their registered listeners. Seven of the eight names have both a native route and a narrower Node fallback. Only `wc.cdp.detached` remains entirely Node-owned.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

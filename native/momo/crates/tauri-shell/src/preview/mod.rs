@@ -14,6 +14,7 @@ mod input_scale;
 pub(super) mod media;
 mod navigation;
 mod profiles;
+pub(crate) mod routing;
 mod surface;
 mod target;
 mod text_queries;
@@ -75,6 +76,8 @@ struct Entry {
     /// The browser the page lives in: the shared ephemeral one, or its persistent profile's own.
     browser: Arc<Browser>,
     partition: String,
+    /// The Preview panel explicitly selects its policy. Other shell clients keep their own listeners.
+    panel: Option<routing::Panel>,
     /// The actual BrowserContext this page lives in: a per-page one for an `omp-visual` partition,
     /// otherwise the partition's shared canonical context.
     context: shell_preview::Partition,
@@ -100,7 +103,13 @@ struct Entry {
 struct Route {
     wc: u64,
     debugger: Option<String>,
+    relay: Option<Relay>,
     iframe: bool,
+}
+#[derive(Clone)]
+struct Relay {
+    attachment: u64,
+    local_binding: Option<String>,
 }
 #[derive(Default)]
 struct Pages {
@@ -171,17 +180,24 @@ impl NavigationHandler for NavigationGate {
                 if kind == "will-navigate" && !main {
                     continue;
                 }
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                let destination =
+                    if entry.panel == Some(routing::Panel::Web) && kind == "will-frame-navigate" {
+                        routing::web_destination(&url).await
+                    } else {
+                        None
+                    };
                 let (send, receive) = oneshot::channel();
                 native_sink::request(
                     "wc.navigate",
-                    json!({"wcId":route.wc,"kind":kind,"url":url,
-                    "isMainFrame":main,"isSameDocument":false,"isRedirect":kind=="will-redirect"}),
+                    json!({"wcId":route.wc,"kind":kind,"url":url,"panel":entry.panel,
+                    "destination":destination,"isMainFrame":main,"isSameDocument":false,"isRedirect":kind=="will-redirect"}),
                     None,
                     move |answer| {
                         let _ = send.send(answer);
                     },
                 );
-                if !matches!(tokio::time::timeout(Duration::from_secs(2), receive).await,
+                if !matches!(tokio::time::timeout_at(deadline, receive).await,
                     Ok(Ok(Ok(answer))) if answer["prevent"].as_bool() == Some(false))
                 {
                     return false;
@@ -214,10 +230,11 @@ impl NavigationHandler for NavigationGate {
                 .get(&challenge.session_id)
                 .cloned()?;
             pages.current(route.wc).ok()?;
+            let entry = pages.entry(route.wc).ok()?;
             let (send, receive) = oneshot::channel();
             native_sink::request(
                 "wc.login",
-                json!({"wcId":route.wc,"url":challenge.url,"origin":challenge.origin,
+                json!({"wcId":route.wc,"panel":entry.panel,"url":challenge.url,"origin":challenge.origin,
                     "scheme":challenge.scheme,"realm":challenge.realm}),
                 None,
                 move |answer| {
@@ -927,11 +944,19 @@ async fn execute(
                 .map_err(wire)?;
             let session = crate::string(&answer, "sessionId")?.to_owned();
             original(identity)?;
+            let relay = params["previewRelay"]
+                .as_u64()
+                .filter(|_| entry.panel == Some(routing::Panel::Web))
+                .map(|attachment| Relay {
+                    attachment,
+                    local_binding: params["localRelay"].as_str().map(str::to_owned),
+                });
             pages.routes.lock().expect("Preview routes").insert(
                 session.clone(),
                 Route {
                     wc,
                     debugger: Some(session.clone()),
+                    relay,
                     iframe: false,
                 },
             );
@@ -1394,7 +1419,16 @@ async fn create(pages: &Arc<Pages>, method: &str, params: &Value) -> Result<Valu
             }
         };
         register(
-            pages, browser, method, wc, partition, context, None, viewport, page,
+            pages,
+            browser,
+            method,
+            wc,
+            partition,
+            context,
+            None,
+            routing::Panel::from_preferences(preferences),
+            viewport,
+            page,
         )
         .await
     }
@@ -1475,6 +1509,7 @@ async fn create_devtools(
         partition,
         context,
         Some(inspected),
+        None,
         viewport,
         page,
     )
@@ -1518,6 +1553,7 @@ async fn register(
     partition: &str,
     context: shell_preview::Partition,
     inspects: Option<u64>,
+    panel: Option<routing::Panel>,
     viewport: Viewport,
     page: Page,
 ) -> Result<Value, WireError> {
@@ -1526,6 +1562,7 @@ async fn register(
         page: Arc::clone(&page),
         browser: Arc::clone(browser),
         partition: partition.to_owned(),
+        panel,
         context,
         inspects,
         closing: tokio::sync::Mutex::new(()),
@@ -1570,6 +1607,7 @@ async fn register(
         Route {
             wc,
             debugger: None,
+            relay: None,
             iframe: false,
         },
     );
@@ -2216,10 +2254,11 @@ async fn observe(
                             .lock()
                             .expect("Preview routes")
                             .retain(|_, child| child.debugger.as_deref() != Some(session));
-                        crate::native_sink::emit(
-                            "wc.cdp.detached",
-                            json!({"wcId":route.wc,"reason":"target closed"}),
-                        );
+                        let mut detached = json!({"wcId":route.wc,"reason":"target closed"});
+                        if let Some(relay) = route.relay {
+                            detached["attachment"] = json!(relay.attachment);
+                        }
+                        crate::native_sink::emit("wc.cdp.detached", detached);
                     }
                     if route.iframe && route.debugger.is_none() {
                         entry
@@ -2235,7 +2274,19 @@ async fn observe(
                     }
                 }
             }
-            continue;
+            // A child detach is also a message on its parent's debugger session. Let it
+            // retire the relay's announced session before processing the next CDP event.
+            let from_debugger = event.session_id.as_ref().is_some_and(|parent| {
+                pages
+                    .routes
+                    .lock()
+                    .expect("Preview routes")
+                    .get(parent)
+                    .is_some_and(|route| route.debugger.is_some())
+            });
+            if !from_debugger {
+                continue;
+            }
         }
         let route = event
             .session_id
@@ -2263,6 +2314,7 @@ async fn observe(
                         (entry.page.target_id == target).then_some(Route {
                             wc: *wc,
                             debugger: None,
+                            relay: None,
                             iframe: false,
                         })
                     })
@@ -2313,12 +2365,27 @@ async fn observe(
             if let Some(nested) = nested {
                 message["sessionId"] = json!(nested);
             }
+            if let Some(relay) = route.relay {
+                if let Some(binding) = relay.local_binding {
+                    message["binding"] = json!(binding);
+                    message["persistentProfile"] =
+                        json!(shell_preview::profiles::profile_of(&entry.partition).is_some());
+                } else {
+                    if !event.method.starts_with("Target.") {
+                        let frame =
+                            routing::relay_frame(route.wc, &entry.partition, &mut message).await;
+                        message = json!({"wcId":route.wc,"relayFrame":frame});
+                    }
+                    // Both a prepared frame and a change to the paired checkpoint belong to this attachment.
+                    message["attachment"] = json!(relay.attachment);
+                }
+            }
             crate::native_sink::emit("wc.cdp.message", message);
             continue;
         }
         if event.method == "Target.targetCrashed" {
             if let Some(update) = events::decode(&event) {
-                update_page(&entry, route.wc, update);
+                update_page(&entry, route.wc, update).await;
             }
             continue;
         }
@@ -2331,10 +2398,15 @@ async fn observe(
         if event.method == "Page.downloadWillBegin" {
             // Chromium has refused it already (`Browser.setDownloadBehavior` deny); the page's own session names it,
             // as Electron's `will-download` named the page, so the panel can offer the address to the system browser.
+            let destination = if entry.panel == Some(routing::Panel::Web) {
+                routing::web_destination(event.params["url"].as_str().unwrap_or_default()).await
+            } else {
+                None
+            };
             crate::native_sink::emit(
                 "session.download",
-                json!({"partition":entry.partition,"wcId":route.wc,"url":event.params["url"],
-                    "filename":event.params["suggestedFilename"],"mimeType":"","totalBytes":-1}),
+                json!({"partition":entry.partition,"wcId":route.wc,"panel":entry.panel,"url":event.params["url"],
+                    "destination":destination,"filename":event.params["suggestedFilename"],"mimeType":"","totalBytes":-1}),
             );
             continue;
         }
@@ -2599,7 +2671,7 @@ async fn observe(
                 .map(str::to_owned);
         }
         if let Some(update) = update {
-            update_page(&entry, route.wc, update);
+            update_page(&entry, route.wc, update).await;
         }
         if matches!(
             event.method.as_str(),
@@ -2609,7 +2681,7 @@ async fn observe(
         }
     }
 }
-fn update_page(entry: &Entry, wc: u64, update: events::Update) {
+async fn update_page(entry: &Entry, wc: u64, update: events::Update) {
     match update {
         events::Update::Navigation {
             frame_id,
@@ -2692,10 +2764,10 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
                     "debug" => "debug",
                     _ => "info",
                 };
-                wc_event(
-                    wc,
-                    "console-message",
-                    json!([{"level":level,"message":message,"lineNumber":line,"sourceId":source}]),
+                native_sink::emit(
+                    "wc.event",
+                    json!({"wcId":wc,"panel":entry.panel,"name":"console-message",
+                        "args":[{"level":level,"message":message,"lineNumber":line,"sourceId":source}]}),
                 );
             }
         }
@@ -2714,9 +2786,14 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             frame_name,
             user_gesture,
         } => {
+            let destination = if entry.panel.is_some() {
+                routing::web_destination(&url).await
+            } else {
+                None
+            };
             native_sink::request(
                 "wc.windowOpen",
-                json!({"wcId":wc,"url":url,"frameName":frame_name,
+                json!({"wcId":wc,"url":url,"panel":entry.panel,"frameName":frame_name,"destination":destination,
                 "disposition":if user_gesture{"foreground-tab"}else{"new-popup"},"features":""}),
                 None,
                 |_| {},
