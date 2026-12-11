@@ -68,14 +68,18 @@ pub(super) struct Workspace {
 /// The workspace of chats without a project (`paths::chats_dir`, `~/momo/chats`); made when `create`. Nothing of
 /// omp's folder is made here.
 pub(super) fn workspace(input: Workspace) -> Result<Reply, Fault> {
-    let dir = crate::paths::chats_dir(&input.home);
-    if input.create {
+    Reply::json(&default_workspace(&input.home, input.create)?)
+}
+
+pub fn default_workspace(home: &Path, create: bool) -> Result<PathBuf, Fault> {
+    let dir = crate::paths::chats_dir(home);
+    if create {
         std::fs::create_dir_all(&dir).map_err(|err| {
             let error = NodeError::new(&err, "mkdir", dir.to_str());
             Fault::new(error.code, error.message)
         })?;
     }
-    Reply::json(&dir)
+    Ok(dir)
 }
 
 #[cfg(test)]

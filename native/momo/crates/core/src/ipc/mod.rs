@@ -821,7 +821,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "sessions:held",
-        handler: crate::sessions::ipc::ipc_sessions_held,
+        handler: tabs::ipc_sessions_held,
     },
     Owned {
         channel: "sessions:links",
@@ -845,7 +845,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "sessions:remote-opened",
-        handler: crate::sessions::ipc::ipc_sessions_remote_opened,
+        handler: tabs::ipc_sessions_remote_opened,
     },
     Owned {
         channel: "sessions:rename",

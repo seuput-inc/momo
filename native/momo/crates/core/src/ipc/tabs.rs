@@ -1,4 +1,4 @@
-//! Direct core IPC handlers for all 10 `tab:*` session-tab channels (H(c), routed `tauri-shell -> momo-core`).
+//! IPC for the window pool: tab commands, the held session files and the children opened on paired hosts.
 //!
 //! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
 //! pool owns, so the core answers them itself. `tab:set-view`, `tab:set-active` and `tab:get-session-owner` (#204)
@@ -162,6 +162,15 @@ pub(super) fn ipc_get_all(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     })
 }
 
+/// The session files this computer's windows hold, and their child tabs running on paired hosts.
+pub(super) fn ipc_sessions_held(_: IpcContext, _: Vec<Value>) -> Handled {
+    Box::pin(async { Ok(Some(crate::pool::ipc_held_sessions(None).await?)) })
+}
+
+pub(super) fn ipc_sessions_remote_opened(_: IpcContext, _: Vec<Value>) -> Handled {
+    Box::pin(async { Ok(Some(crate::pool::ipc_remote_opened(None).await?)) })
+}
+
 /// `{sessionPath, device?}`: the pool's tab and window holding the file; on this computer, a paired device's tab here
 /// running it reads `{tabId: "", winId: 0, hosted: true}` (main's `hostedHolds`). Null otherwise.
 pub(super) fn ipc_get_session_owner(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -192,7 +201,25 @@ pub(super) fn ipc_get_session_owner(ctx: IpcContext, args: Vec<Value>) -> Handle
 }
 
 pub(super) fn ipc_open_bot_chat(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openBotChat", ctx, args)
+    if ctx.caller.window.is_none_or(|win| win <= 0)
+        || ctx.caller.conn_id.is_some()
+        || ctx.caller.native_window == Some(false)
+    {
+        return Box::pin(async { Ok(Some(Value::Null)) });
+    }
+    let payload = args.first().unwrap_or(&Value::Null);
+    if let Some(id) = payload["botId"].as_str() {
+        if let Some(home @ ("home" | "new")) = payload["home"].as_str() {
+            return open_home(ctx, id, home == "new", None, true, None);
+        }
+        if let Some(path) = payload["sessionPath"]
+            .as_str()
+            .filter(|path| momo_agentctl::schedules::rules::native_session_id(path))
+        {
+            return open_home(ctx, id, false, None, true, Some(path));
+        }
+    }
+    PORT.ask_value("openBotChat", ctx, vec![json!({"request": payload})])
 }
 
 /// `{tabIds}` from a window: false without a window or with anything but strings, else the pool's answer.
@@ -317,7 +344,50 @@ async fn set_view(
 }
 
 pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("spawn", ctx, args)
+    let mut payload = args.into_iter().next().unwrap_or(Value::Null);
+    if ctx.caller.window.is_none() {
+        return Box::pin(async { Ok(Some(Value::Null)) });
+    }
+    if momo_base::json::truthy(&payload["botHome"]) {
+        let home = &payload["botHome"];
+        let (Some(id), Some(rotate)) = (home["id"].as_str(), home["rotate"].as_bool()) else {
+            return Box::pin(async { Ok(Some(Value::Null)) });
+        };
+        return open_home(
+            ctx,
+            id,
+            rotate,
+            payload["device"].as_str().filter(|id| !id.is_empty()),
+            false,
+            payload["sessionPath"].as_str(),
+        );
+    }
+    // A page opens its own tab. Agent-only background spawn flags never reach the lane factory.
+    if momo_base::json::truthy(&payload["background"])
+        && let Some(fields) = payload.as_object_mut()
+    {
+        fields.remove("background");
+    }
+    PORT.ask_value("spawn", ctx, vec![payload])
+}
+
+fn open_home(
+    ctx: IpcContext,
+    id: &str,
+    rotate: bool,
+    device: Option<&str>,
+    dedicated: bool,
+    session: Option<&str>,
+) -> Handled {
+    PORT.ask_value("openBotChat", ctx, vec![json!({"id":id,"rotate":rotate,"device":device,"dedicated":dedicated,"session":session})])
+}
+
+/// After a core restart the sidecar handles and window folders that seed the replacement still live in main.
+pub(crate) async fn recover_pool() -> Result<Option<u64>, crate::server::Fault> {
+    let Ok(port) = PORT.connected() else {
+        return Ok(None);
+    };
+    Ok(Some(port.ask("recoverPool", &json!({})).await?))
 }
 
 pub(crate) fn is_connected() -> bool {
@@ -377,10 +447,14 @@ mod tests {
         let port = Port::open(&events, 93_201, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
 
-        let spawn = tokio::spawn(ipc_spawn(ctx(Some(2), None), vec![json!({"cwd": "/repo"})]));
+        let spawn = tokio::spawn(ipc_spawn(
+            ctx(Some(2), None),
+            vec![json!({"cwd": "/repo", "background": true})],
+        ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "spawn");
+        assert_eq!(parsed["data"]["args"]["args"], json!([{"cwd":"/repo"}]));
         assert_eq!(parsed["data"]["args"]["caller"]["window"], 2);
         apply_answer(
             &port,
@@ -402,6 +476,51 @@ mod tests {
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(close_answer.await.unwrap().unwrap(), None);
 
+        for (call, expected) in [
+            (
+                ipc_spawn(
+                    ctx(Some(-2), Some("phone")),
+                    vec![
+                        json!({"botHome":{"id":"b","rotate":true},"device":"peer","sessionPath":"s.jsonl"}),
+                    ],
+                ),
+                json!({"id":"b","rotate":true,"device":"peer","dedicated":false,"session":"s.jsonl"}),
+            ),
+            (
+                ipc_open_bot_chat(
+                    ctx(Some(2), None),
+                    vec![json!({"botId":"b","home":"new","sessionPath":"ignored"})],
+                ),
+                json!({"id":"b","rotate":true,"device":null,"dedicated":true,"session":null}),
+            ),
+            (
+                ipc_open_bot_chat(
+                    ctx(Some(2), None),
+                    vec![json!({"botId":"b","sessionPath":"thread_1"})],
+                ),
+                json!({"id":"b","rotate":false,"device":null,"dedicated":true,"session":"thread_1"}),
+            ),
+        ] {
+            let call = tokio::spawn(call);
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "openBotChat");
+            assert_eq!(parsed["data"]["args"]["args"][0], expected);
+            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+            assert_eq!(call.await.unwrap().unwrap(), Some(Value::Null));
+        }
+        assert_eq!(
+            ipc_open_bot_chat(ctx(Some(-2), Some("phone")), vec![])
+                .await
+                .unwrap(),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            ipc_spawn(ctx(Some(2), None), vec![json!({"botHome":{"id":2}})])
+                .await
+                .unwrap(),
+            Some(Value::Null)
+        );
         let bot_chat = tokio::spawn(ipc_open_bot_chat(
             ctx(Some(2), None),
             vec![json!({"botId": "bot-1", "sessionPath": null})],
