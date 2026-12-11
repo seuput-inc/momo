@@ -95,14 +95,14 @@ pub fn ipc_schedules_log(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// A bot service is scoped to this profile's journals. Main opens it at launch and after core replacement.
 async fn bot_service(ctx: &IpcContext) -> Result<crate::agentctl::service::AgentControl, Fault> {
     let dir = profile_dir(ctx, "Bots")?;
-    if let Some(control) = crate::agentctl::service::for_items_file(&dir.join("items.json")) {
+    let journal = dir.join("items.json");
+    if let Some(control) = crate::agentctl::service::for_items_file(&journal) {
         return Ok(control);
     }
-    let port = PORT.ask("openingBotService", ctx.clone(), vec![]).await?;
-    let id = port
-        .as_u64()
-        .ok_or_else(|| Fault::internal("Invalid bot service port"))?;
-    crate::agentctl::service::instance(id)
+    PORT.ask_void("openingBotService", ctx.clone(), vec![])
+        .await?;
+    crate::agentctl::service::for_items_file(&journal)
+        .ok_or_else(|| Fault::new("routines_unavailable", "The bot service is not open"))
 }
 
 pub fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
