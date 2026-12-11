@@ -24,9 +24,15 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stopCore } from "../src/main/core/process";
-import { MIN_OMP_VERSION, refreshSystemOmp, resolveOmp, systemOmp, TESTED_OMP_VERSION } from "../src/main/omp-runtime";
+import {
+	MIN_OMP_VERSION,
+	refreshSystemOmp,
+	resolveOmp,
+	spawnEnvOver,
+	systemOmp,
+	TESTED_OMP_VERSION,
+} from "../src/main/omp-runtime";
 import { bunInstallDir, managedToolsDir, setupPlatform } from "../src/main/setup/paths";
-import { shellSpawnEnv, spawnPath } from "../src/main/spawn-env";
 import type { SetupState } from "../src/shared/setup";
 import { isNewer } from "../src/shared/version";
 import { electronOutside } from "./electron-outside";
@@ -180,7 +186,7 @@ async function check(root: string): Promise<void> {
 
 	if (windows) {
 		const bunBin = join(bunInstallDir(process.env, home), "bin");
-		const spawnPathNow = await spawnPath();
+		const spawnPathNow = (await spawnEnvOver()).PATH ?? "";
 		if (!spawnPathNow.toLowerCase().includes(bunBin.toLowerCase())) {
 			fail(`the core's spawn PATH did not pick up ${bunBin} from the registry: ${spawnPathNow}`);
 		}
@@ -197,9 +203,9 @@ async function check(root: string): Promise<void> {
 		);
 		if (!existsSync(procmgr)) fail(`stock procmgr not found at ${procmgr}`);
 		const script = `import { resolveWindowsShell } from ${JSON.stringify(procmgr)};\nconsole.log(resolveWindowsShell(process.env));`;
-		// As main spawns omp: the core's spawn PATH and what it adds (the managed Git's GIT_INSTALL_ROOT) over this
-		// process's own variables, Program Files still hidden.
-		const env = { ...process.env, ...(await shellSpawnEnv()) };
+		// As main spawns omp: the core's whole spawn environment (its PATH, the managed Git's GIT_INSTALL_ROOT) over
+		// this process's own variables, Program Files still hidden (the core keeps main's, `keep_hidden`).
+		const env = { ...process.env, ...(await spawnEnvOver(undefined, true)) };
 		const shell = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", env }).stdout.trim();
 		console.log(`  stock omp's shell → ${shell}`);
 		if (!/bash\.exe$/i.test(shell)) fail(`omp's shell resolves to ${shell}, not Git Bash`);

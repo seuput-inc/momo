@@ -97,7 +97,8 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 						"17",
 					],
 					"fixture",
-					"true",
+					// The core lays the omp's environment out (`tools.ompRunEnv`, its Rust tests); the runner adds none.
+					null,
 				]);
 				await expect(runner.run(bin, cwd, { ...OPTIONS, models: ["--help"] }, env)).resolves.toMatchObject({
 					success: false,

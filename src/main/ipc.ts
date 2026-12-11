@@ -211,7 +211,7 @@ import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-sess
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
-import { systemOmp } from "./omp-runtime";
+import { spawnEnvOver, systemOmp } from "./omp-runtime";
 import { existingLocalPath, openLocalPath } from "./open-path";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
@@ -261,7 +261,6 @@ import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls"
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
-import { shellSpawnEnv } from "./spawn-env";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperRequest } from "./stock-helper";
@@ -3822,7 +3821,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		signedIn: async () => {
 			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return false;
 			try {
-				const env = await shellSpawnEnv();
+				// The core's whole spawn environment (`tools.spawnEnvOver`); the worker takes only what it lacks.
+				const env = await spawnEnvOver();
 				const result = await stockHelperRequest<{ signedIn: boolean }>(
 					"accounts.signedIn",
 					{ env },
