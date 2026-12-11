@@ -87,29 +87,32 @@ pub fn open_file_args(args: &[Value]) -> Result<(String, String), Fault> {
 
 /// `[tabId, port]` of `preview:host-port`: a tab id and a TCP port (1–65535, a whole number), else nothing reaches
 /// main.
-fn host_port_args(args: &[Value]) -> Result<Vec<Value>, Fault> {
+pub fn host_port_args(args: &[Value]) -> Result<(String, u16), Fault> {
     let invalid = || Fault::new("invalid_params", "Invalid port");
     let [Value::String(tab), port, ..] = args else {
         return Err(invalid());
     };
     let port = port
-        .as_u64()
-        .or_else(|| {
-            let f = port.as_f64()?;
-            (f.is_finite() && f.fract() == 0.0 && f >= 0.0).then_some(f as u64)
-        })
-        .filter(|port| (1..=65_535).contains(port))
+        .as_f64()
+        .filter(|port| port.fract() == 0.0 && (1.0..=65_535.0).contains(port))
         .ok_or_else(invalid)?;
-    Ok(vec![Value::from(tab.as_str()), Value::from(port)])
+    Ok((tab.clone(), port as u16))
 }
 
-/// Direct core IPC `preview:host-port`: the arguments are checked here; main asks the tab's paired host for the
-/// forward.
-pub fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    match host_port_args(&args) {
-        Ok(args) => PREVIEW_HOST_PORT.ask_value("hostPort", ctx, args),
-        Err(fault) => Box::pin(async move { Err(fault) }),
-    }
+/// The pool has resolved the caller's remote tab. Main owns its live tunnel on this device.
+pub async fn open_host_port(device: &str, tab: &str, port: u16) -> Result<String, Fault> {
+    let host = PREVIEW_HOST_PORT.connected().map_err(|_| {
+        Fault::new(
+            "preview_unavailable",
+            "Preview helper service is not connected",
+        )
+    })?;
+    Ok(host
+        .ask(
+            "hostPort",
+            &serde_json::json!({ "device": device, "tab": tab, "port": port }),
+        )
+        .await?)
 }
 
 /// The one host policy for a persistent profile's sign-ins and extensions: only this computer's own app window uses
@@ -128,7 +131,15 @@ fn profile_refusal(caller: &Caller) -> Option<Fault> {
     })
 }
 
-/// Direct core IPC `preview:command`. A `newTab` that names a profile opens in its sign-ins, so its caller is held to
+/// Check the logical page host is still connected before adding a visual to a tab's catalog membership.
+pub fn require_page_host() -> Result<(), Fault> {
+    if PREVIEW_HOST_PORT.connected()?.is_closed() {
+        return Err(Fault::new("port_closed", "the port to main closed"));
+    }
+    Ok(())
+}
+
+/// Forward the core's prepared `preview:command`. A `newTab` that names a profile opens in its sign-ins, so its caller is held to
 /// the profile policy here and main never sees the request; the profile is looked up here too (`profile_ref`), and
 /// main gets its `PreviewProfileRef` (`{id, name}`) in place of the id.
 pub fn ipc_command(ctx: IpcContext, mut args: Vec<Value>) -> Handled {
@@ -829,37 +840,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_preview_helper_channels_over_port() {
+    async fn host_port_sends_only_the_resolved_remote_tab_and_port() {
         use std::sync::Arc;
 
         use serde_json::json;
 
-        use crate::ipc::Caller;
         use crate::ports::{Port, apply_answer};
         use crate::server::Events;
 
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         PREVIEW_HOST_PORT.replace(None);
 
-        let ctx = IpcContext {
-            caller: Caller {
-                key: "w3".into(),
-                window: Some(3),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-
         assert_eq!(
-            ipc_host_port(ctx.clone(), vec![json!("tab-2"), json!(3000)])
+            open_host_port("device", "tab-2", 3000)
                 .await
                 .err()
                 .unwrap()
                 .code,
-            "preview_host_unavailable"
+            "preview_unavailable"
         );
         // Malformed arguments are refused here, before main is asked (no frame is sent for them below).
         for args in [
@@ -889,7 +887,7 @@ mod tests {
             vec![json!("tab-2"), json!(80.5)],
             vec![json!("tab-2"), json!("3000")],
         ] {
-            let fault = ipc_host_port(ctx.clone(), args).await.err().unwrap();
+            let fault = host_port_args(&args).unwrap_err();
             assert_eq!(
                 (&*fault.code, fault.message.as_str()),
                 ("invalid_params", "Invalid port")
@@ -901,23 +899,24 @@ mod tests {
         PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
 
         // A whole number sent as a float (a JS number) reaches main as the integer port; extra arguments are dropped.
-        let host_port = tokio::spawn(ipc_host_port(
-            ctx,
-            vec![json!("tab-2"), json!(3000.0), json!("extra")],
-        ));
+        assert_eq!(
+            host_port_args(&[json!(""), json!(3000.0), json!("extra")]).unwrap(),
+            (String::new(), 3000)
+        );
+        let host_port = tokio::spawn(open_host_port("device", "tab-2", 3000));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "hostPort");
-        assert_eq!(parsed["data"]["args"]["args"], json!(["tab-2", 3000]));
+        assert_eq!(
+            parsed["data"]["args"],
+            json!({"device": "device", "tab": "tab-2", "port": 3000})
+        );
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
             Ok(r#""http://localhost:41234/""#),
         );
-        assert_eq!(
-            host_port.await.unwrap().unwrap(),
-            Some(json!("http://localhost:41234/"))
-        );
+        assert_eq!(host_port.await.unwrap().unwrap(), "http://localhost:41234/");
 
         PREVIEW_HOST_PORT.replace(None);
     }

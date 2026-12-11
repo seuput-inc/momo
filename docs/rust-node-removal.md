@@ -558,7 +558,7 @@ Simple fresh agent tabs in registered desktop windows acquire directly in the po
 - **Profile changes.** The core answers `list`. `create`, `pickExtension`, `addExtension`, `discardExtension` and `revokeExtension` are each one ask on the shell's port. The shell answers them in `tauri-shell/src/preview/profiles.rs` `core_ask`, on the blocking pool (`core_ipc.rs` `port_ask`). Each call waits its turn on the Preview queue like main's `previewProfile.*` calls, now one `ProfileCall` type whether main or the core asks. For `pickExtension {profile, wc}` the shell first shows the folder dialog over the asking page's window (`page_dialogs::extension_folder`, the presenter `system:open-dialog` uses) and then runs `stageExtension`. A cancelled dialog answers null. The other changes answer with the list the shell wrote before it answered (`profiles_list`). Only `delete` goes to main's `preview.hostIpcPort` `profiles`, because its tabs close in main's Preview pages first. `PreviewProfileHost` drops to `list` and `delete`. Without a shell, a change fails with `shell_unavailable`.
 - **Tests.** Core `ipc::preview::tests`: each change's shell ask; create, pick, a refused revoke and a paired caller against a captured shell port; refusals before any open. Base `visuals::store::tests::a_persons_open_is_the_agents_open_and_names_the_visual_to_reveal`. Shell: `preview::profiles::tests::the_core_asks_every_change_but_delete_and_never_a_list` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`. Services: the argument checks and the `delete` forward. Vitest `src/main/preview/host.test.ts`: main answers only a `delete`.
 
-### Stage 2 B3-40 · Preview profile deletion, visits and remaining page operations (#424)
+### Stage 2 B3-40 · Preview tab commands, profile deletion and host-port forwarding (#424)
 
 The core checks a profile deletion, asks main to close the profile's logical tabs in every window, then asks the shell for `previewProfile.delete`. The shell closes any remaining DevTools and pages on its Preview queue, stops the profile browser and removes the profile directory. A failed tab close stops the deletion. A concurrent profiled `newTab` cannot slip between cleanup and deletion. The core reads the saved profile list for the reply.
 
@@ -573,7 +573,9 @@ A managed web page's committed URL and title now go straight from the shell to `
 | `closeProfileTabs` | Logical tab cleanup before the shell deletes a profile. This includes background and freed tabs. |
 | `hostPort` | The live paired-device tunnel, its link-loss cleanup and the tab's loopback stand-in. |
 
-The visual catalog, file responses and a person's Open in Preview already run in Rust. The host still matches a visual to a live tab, captures the selected version and accepts choices from trusted input on that page. The shell's Chromium target registry alone cannot identify a logical tab after Memory Saver has released it.
+For `host-port` the core resolves the tab in the caller's window. Main receives the remote device, host tab and validated port to open the live tunnel.
+
+For `openVisual`, `showVisual` and `restoreVisuals` the core checks the calling window's tab and resolves the ordered views with the same catalog operation as `visual.tab`. The host receives those views from the core, waits for the visual session's network policy and rechecks the live window and tab before displaying them. The core checks the host connection before changing the catalog. If the host disconnects or session setup fails after that check, the selected visual can stay in the tab's in-memory list for a later restore. It still captures the selected version and accepts choices from trusted input on that page. The shell's Chromium target registry alone cannot identify a logical tab after Memory Saver has released it.
 
 ### Stage 2 B3-34 · Held prompts in the core and the sidecar boundary that stays (#418)
 
