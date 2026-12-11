@@ -816,6 +816,19 @@ The factory asks the pool for the ordered account candidates. Main probes them l
 
 Tests: agentctl `routines::ipc::tests::a_schedule_command_waits_for_mains_opening_of_the_journal` (a command before the open waits and applies once it opens) and `a_bot_package_and_the_model_catalog_come_from_the_shell_and_the_pool` (the JSON sheet over the caller's window, the pick held only for that window, a cancelled sheet, no active tab refused), with the existing refusals for paired pages and delegated callers.
 
+### Stage 2 B3-52 · Host updates, machine resources and workspace files (#441)
+
+`omp.hostIpcPort` is removed at both ends. A local desktop install reads the pool’s quit inventory and the device service’s running peers, including disconnected peers with work in progress. During pool or device recovery, the existing system port reads main’s quit guard. The existing bridge-health port answers both the compatibility report and pending warnings. The report still includes the live omp versions and any update held by this computer.
+
+| Remaining port | What the core now handles | What main still supplies |
+| --- | --- | --- |
+| `models.ipcPort` | The bound desktop stock worker for provider files and the sign-in probe, the active profile’s enabled omp accounts, and worker admission during setup. The rotation channel and its paired reply accept the current `drain` mode. | Environment changes since core startup, Claude key registration and receipt ordering, rotation capability and live settings propagation. |
+| `profiles.ipcPort` | A transfer checks the project's sessions together on the pool, including a pending turn. Changes broadcast after the sidebar and paired session views have been updated. | Project membership from the live sidebar and session index, then the acknowledged sidebar refresh and host session invalidation. |
+| `prefs.ipcPort` | The sidebar store sends the page writer only its log entry and whether projects need a refresh. | The project refresh, log context, settings fan-out, inspector overrides, browser relay and macOS permission UI. |
+| `procs.systemIpcPort` | After a banner is delivered the core checks OS Focus. Explicit inspector results pass through. | The quit guard, uninstall workflow, notification mute, delivery, batching and inspector. |
+| `procs.resourcesIpcPort` | Paired machine readings are projected to the page contract, including older optional fields, missing histories and unfamiliar backends. | Local readings, workspace actions, cleanup state and PID ownership. |
+| `fs.ipcPort` | Peer directory, text, stat, search and mutation calls use the selected tab's host and folder. A landed mutation broadcasts to desktop and paired pages. The binding supplies the ICU locale once. Local search and image conversion use the bound desktop stock worker. | Cached peer images, binary decoding and streaming, native dialogs and trash, the shared move journal, notebooks, upload and media lifetimes, formatter environment and V8 search validation. |
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

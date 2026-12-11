@@ -256,15 +256,11 @@ pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 "window"
             };
             let applied = with_file(ctx.clone(), move |file| {
-                let change =
-                    super::sidebar::update(file, args.first().unwrap_or(&Value::Null), from)?;
-                serde_json::to_value(change)
-                    .map(Some)
-                    .map_err(Fault::internal)
+                super::sidebar::update(file, args.first().unwrap_or(&Value::Null), from)
+                    .map(|change| change.page_effects())
             })
             .await?;
-            PORT.ask_void("sidebarChanged", ctx, applied.into_iter().collect())
-                .await
+            PORT.ask_void("sidebarChanged", ctx, vec![applied]).await
         }),
     )
 }
@@ -468,10 +464,7 @@ mod tests {
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["event"], "port");
         assert_eq!(parsed["data"]["method"], "sidebarChanged");
-        assert_eq!(
-            parsed["data"]["args"]["args"][0]["change"]["op"],
-            "touch-workspace"
-        );
+        assert_eq!(parsed["data"]["args"]["args"][0]["refreshProjects"], false);
         assert_eq!(parsed["data"]["args"]["caller"]["window"], -4);
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-p");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));

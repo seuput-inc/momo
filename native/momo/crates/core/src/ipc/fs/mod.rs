@@ -47,11 +47,20 @@ pub(crate) fn change_gone(mutation: &Value, result: &Value) -> Option<Value> {
 }
 
 /// Tells every page what a landed write under `cwd` took away.
-fn tell_changed(cwd: &str, mutation: &Value, result: &Value, origin: Option<String>) {
+fn tell_changed(
+    cwd: &str,
+    device: Option<&str>,
+    mutation: &Value,
+    result: &Value,
+    origin: Option<String>,
+) {
     let Some(gone) = change_gone(mutation, result) else {
         return;
     };
     let mut event = json!({"cwd": cwd, "gone": gone});
+    if let Some(device) = device {
+        event["device"] = device.into();
+    }
     if let Some(origin) = origin {
         event["origin"] = origin.into();
     }
@@ -147,6 +156,43 @@ fn payload(args: Vec<Value>) -> Value {
     args.into_iter().next().unwrap_or_default()
 }
 
+/// Use only the host and folder of the tab the calling window shows. The page supplies neither.
+async fn peer_file_call(
+    ctx: &IpcContext,
+    device: &str,
+    tab: &str,
+    method: &str,
+    mut params: Value,
+    mut failure: Value,
+) -> Result<(Value, Option<String>), Fault> {
+    let cwd = match ctx.caller.window {
+        Some(win) => crate::pool::file_peer_cwd(win, device.to_owned(), tab.to_owned()).await?,
+        None => None,
+    };
+    let Some(cwd) = cwd else {
+        return Ok((failure, None));
+    };
+    params["cwd"] = json!(cwd);
+    params["rtab"] = json!(tab);
+    let result = crate::remote::devices::host_call::page_result(device, method, params, None)
+        .await
+        .unwrap_or_else(|error| {
+            let shape = failure.as_object_mut().expect("file failure is an object");
+            shape.remove("code");
+            shape.extend(error.as_object().expect("host error is an object").clone());
+            if method == "fs.mutate"
+                && matches!(
+                    error["code"].as_str(),
+                    Some("remote_offline" | "remote_timeout")
+                )
+            {
+                failure["uncertain"] = true.into();
+            }
+            failure
+        });
+    Ok((result, Some(cwd)))
+}
+
 async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::BinOutcome {
     let p = payload(args);
     let (value, bytes) = match workspace(&ctx, p["tabId"].as_str()).await? {
@@ -166,6 +212,11 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
                     .filter_map(|&key| p.get(key).map(|v| (key.to_owned(), v.clone())))
                     .collect(),
             );
+            if !matches!(op, Read::Binary | Read::Image) {
+                let (result, _) =
+                    peer_file_call(&ctx, &device, &tab_id, op.method(), request, failure).await?;
+                return Ok((Some(result), None));
+            }
             let args = vec![
                 json!(op.method()),
                 request,
@@ -179,7 +230,7 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
         }
         Workspace::Local(root) => {
             let locale = if matches!(op, Read::List) {
-                files::ipc::list_locale().await.unwrap_or_default()
+                files::ipc::list_locale()
             } else {
                 String::new()
             };
@@ -247,13 +298,20 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let origin = p.get("origin").and_then(Value::as_str).map(str::to_owned);
         let root = match ws {
             Workspace::Remote { device, tab_id } => {
-                return files::ipc::PORT
-                    .ask_value(
-                        "remoteMutate",
-                        ctx,
-                        vec![device.into(), tab_id.into(), mutation, json!(origin)],
-                    )
-                    .await;
+                let missing = json!({"ok":false,"code":"unknown_tab","error":"Tab not found"});
+                let (result, cwd) = peer_file_call(
+                    &ctx,
+                    &device,
+                    &tab_id,
+                    "fs.mutate",
+                    json!({"mutation":mutation}),
+                    missing,
+                )
+                .await?;
+                if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
+                    tell_changed(&cwd, Some(&device), &mutation, &result, origin);
+                }
+                return Ok(Some(result));
             }
             Workspace::Local(Some(root)) if !root.is_empty() => root,
             _ => return Ok(Some(workspace::failure(workspace::no_workspace()))),
@@ -271,14 +329,19 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 )
                 .await?;
             if let Some(result) = &result {
-                tell_changed(&root, &mutation, result, origin);
+                tell_changed(&root, None, &mutation, result, origin);
             }
             return Ok(result);
         }
         let result = workspace::edit(root.clone(), mutation.clone()).await;
-        tell_changed(&root, &mutation, &result, origin);
+        tell_changed(&root, None, &mutation, &result, origin);
         Ok(Some(result))
     })
+}
+
+fn desktop_stock() -> Result<(&'static str, crate::server::Events), Fault> {
+    crate::stock::desktop()
+        .ok_or_else(|| Fault::new("fs_unavailable", "The desktop stock host is not connected"))
 }
 
 pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -287,14 +350,16 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let root = match workspace(&ctx, p["tabId"].as_str()).await? {
             Workspace::Remote { device, tab_id } => {
                 let missing = json!({"ok":false,"error":"Tab not found","code":"unknown_tab","matches":[],"files":0,"limited":false});
-                let args = vec![
-                    "fs.search".into(),
+                let (result, _) = peer_file_call(
+                    &ctx,
+                    &device,
+                    &tab_id,
+                    "fs.search",
                     json!({"request":p["request"]}),
-                    device.into(),
-                    tab_id.into(),
                     missing,
-                ];
-                return files::ipc::PORT.ask_value("remoteRead", ctx, args).await;
+                )
+                .await?;
+                return Ok(Some(result));
             }
             Workspace::Local(root) => root,
         };
@@ -303,19 +368,20 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 json!({"ok":false,"code":"no_workspace","error":"No workspace","files":0,"matches":[],"limited":false}),
             ));
         };
-        // V8 owns RegExp syntax/errors. Main also owns the rotating stock-host id and the omp setup gate.
-        let port = files::ipc::PORT.connected()?;
-        let search: Value = port.ask("prepareSearch", &p["request"]).await?;
-        if search.get("host").is_none() {
+        // The V8 syntax check supplies the same error text as the paired host's search.
+        let search: Value = files::ipc::PORT
+            .connected()?
+            .ask("prepareSearch", &p["request"])
+            .await?;
+        if search["ok"] != true {
             return Ok(Some(search));
         }
+        let (host, events) = desktop_stock()?;
         let mut params = search["params"].clone();
         params["root"] = root.into();
         match crate::stock::request_in_process(
-            port.connection(),
-            search["host"]
-                .as_str()
-                .ok_or_else(|| Fault::internal("Missing stock host"))?,
+            &events,
+            host,
             "search.text",
             &params,
             std::time::Duration::from_secs(30),
@@ -330,6 +396,33 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 json!({"ok":false,"files":0,"matches":[],"limited":false,"error":fault.message}),
             )),
         }
+    })
+}
+
+/// Convert the attachment through the installed omp worker, the same image path used for a phone photo.
+pub(super) fn image_to_model(_: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let image = args.first().unwrap_or(&Value::Null);
+        let (Some(data), Some(mime)) = (image["data"].as_str(), image["mimeType"].as_str()) else {
+            return Err(Fault::new("invalid_path", "No picture to convert").marked());
+        };
+        let (host, events) = desktop_stock()?;
+        crate::stock::request_in_process(
+            &events,
+            host,
+            "image.toModel",
+            &json!({"type":"image", "data":data, "mimeType":mime}),
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .map_err(|fault| {
+            if fault.code.starts_with("stock_") {
+                Fault::new("port_error", fault.message)
+            } else {
+                fault
+            }
+        })
+        .map(Some)
     })
 }
 
