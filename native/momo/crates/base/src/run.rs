@@ -65,6 +65,14 @@ pub fn set_spawn_env(source: SpawnEnv) {
     let _ = SPAWN_ENV.set(source);
 }
 
+static SHELL_SPAWN_ENV: OnceLock<SpawnEnv> = OnceLock::new();
+
+/// Installs the source of the spawn environment with the login shell's proxy variables (once; a later call keeps the
+/// first): `momo-core` installs `tools.spawnEnvOver {includeProxy}`'s base (`server::registry`).
+pub fn set_shell_spawn_env(source: SpawnEnv) {
+    let _ = SHELL_SPAWN_ENV.set(source);
+}
+
 /// How a tool is found along a PATH: `momo-core` installs its `tools` hub's lookup at start (`server::registry`,
 /// `tools::spawn::find_on_path`), which resolves a relative entry against main's working directory as main's
 /// `findOnPath` did. Unset, [`crate::launch::find_on_path`] against this process's own.
@@ -137,6 +145,15 @@ pub async fn spawn_env_base() -> BTreeMap<String, String> {
     without_selectors(env)
 }
 
+/// The spawn environment with the login shell's proxy variables ([`set_shell_spawn_env`]), without the ambient
+/// repository selectors: what an omp tab starts over, applying Momo's proxy policy itself. Unset, [`spawn_env_base`].
+pub async fn shell_spawn_env_base() -> BTreeMap<String, String> {
+    match SHELL_SPAWN_ENV.get() {
+        Some(source) => without_selectors(source().await),
+        None => spawn_env_base().await,
+    }
+}
+
 /// `env` without the ambient repository selectors ([`GIT_SELECTOR_VARS`], any case).
 pub fn without_selectors(env: BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.into_iter()
@@ -168,6 +185,12 @@ pub fn over_env(
 
 /// `basePath` plus the omp folder and Bun's bin folder (`ompPathEnv`).
 pub fn omp_path_env(bin: &str, base: &str, bun_install: &str) -> String {
+    omp_path_env_with(bin, base, bun_install, &[])
+}
+
+/// [`omp_path_env`] with `extra` folders after Bun's, each once: a folder a session's tools need that the login shell's
+/// PATH may lack (ego-browser's).
+pub fn omp_path_env_with(bin: &str, base: &str, bun_install: &str, extra: &[String]) -> String {
     use crate::fs::path::{DELIMITER, dirname, host_join};
     let mut entries: Vec<String> = base
         .split(DELIMITER)
@@ -177,7 +200,10 @@ pub fn omp_path_env(bin: &str, base: &str, bun_install: &str) -> String {
     for dir in [
         dirname(cfg!(windows), bin),
         host_join(&[bun_install, "bin"]),
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().cloned())
+    {
         if !entries.contains(&dir) {
             entries.push(dir);
         }

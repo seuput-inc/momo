@@ -858,16 +858,17 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
                 "MOMO_FAKE_LOG".into(),
                 json!(behaviour.log.to_string_lossy()),
             );
+            let mut session = serde_json::Map::new();
             if behaviour.mode == "item-tree" {
-                env.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
+                session.insert(crate::procs::SESSION_TAG_ENV.into(), json!(tab));
             }
             if let Some(file) = &behaviour.session_file {
                 env.insert("FAKE_SESSION_FILE".into(), json!(file));
             }
-            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own).
-            env.remove("MOMO_BRIDGE");
+            // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own): the
+            // lane drops an inherited one (a session-owned variable).
             if let Some(address) = event.data["bridgeAddress"].as_str() {
-                env.insert("MOMO_BRIDGE".into(), json!(address));
+                session.insert("MOMO_BRIDGE".into(), json!(address));
             }
             let mut args = vec![
                 json!("sidecar::tests::fake_omp_stand_in"),
@@ -882,7 +883,8 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
             Some((
                 "sidecar.launched",
                 json!({ "tab": tab, "ask": ask, "hostTools": [{ "name": "terminal_read" }], "start": {
-                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "env": env,
+                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "own": env,
+                    "session": session,
                     "cwd": behaviour.dir.to_string_lossy(),
                 } }),
             ))

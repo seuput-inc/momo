@@ -366,6 +366,41 @@ function poolError(error: unknown): unknown {
 	return error;
 }
 
+/** What a new window is asked to open (`SidecarPool.spawnPlan`); none of it: the saved session, else Work. */
+export interface SpawnRequest {
+	cwd?: string;
+	sessionPath?: string;
+	kind?: SessionKind;
+	/** The paired device the window's tab runs on, at `cwd`. */
+	device?: string;
+	page?: "board";
+	/** The saved window restored nothing: plan the window as if there were none. */
+	skipLayout?: boolean;
+}
+
+/** Main's facts the plan reads: the preference file, the bots registry, and the startup folder's inputs. */
+export interface SpawnInputs {
+	prefs: string;
+	bots: { root: string; file: string };
+	argv: string[];
+	processCwd: string;
+	home: string;
+	momoHome: string;
+}
+
+/** The tab a planned window starts (`acquire`'s inputs). */
+export interface SpawnTab {
+	cwd: string;
+	kind: SessionKind;
+	fresh: boolean;
+	placeholder: boolean;
+	sessionPath?: string;
+	device?: string;
+}
+
+/** A new window's folder and either the saved layout it restores or the one tab it starts. */
+export type SpawnPlan = { window: string; layout: PersistedTabLayout } | { window: string; tab: SpawnTab };
+
 export class SidecarPool {
 	readonly #hub: Hub = hub();
 	#id = 0;
@@ -1306,15 +1341,13 @@ export class SidecarPool {
 	}
 
 	/**
-	 * The tab a newly created window starts (pool/windows.rs `spawn_target`), from the window's request and main's two
-	 * lookups: `fallback` (the initial cwd) and `work` (the GUI-owned Work workspace).
+	 * What a new desktop window opens, decided by the core (`spawnPlan`, `crates/core/src/pool/windows.rs`): the first saved
+	 * window of the desktop session when nothing is asked, a paired device's tab, the asked folder, or a fresh Work
+	 * placeholder. The pool reads the saved layouts and `lastProject` from `inputs.prefs` itself; main creates the window
+	 * at `window` and restores `layout` or acquires `tab` there.
 	 */
-	windowSpawnTarget(
-		request: { cwd?: string; sessionPath?: string; kind?: SessionKind },
-		fallback: string,
-		work: string,
-	): { cwd: string; kind: SessionKind; fresh: boolean; placeholder: boolean } {
-		return this.#call("windowSpawnTarget", { ...request, fallback, work });
+	spawnPlan(request: SpawnRequest, inputs: SpawnInputs): Promise<SpawnPlan> {
+		return this.#later("spawnPlan", { ...request, ...inputs });
 	}
 
 	/** What the turn-wait line logs: stock's own settle predicate inputs and the pool's run flags. */

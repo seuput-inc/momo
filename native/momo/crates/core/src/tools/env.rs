@@ -140,14 +140,20 @@ async fn omp_run_env_method(call: Call) -> Result<Reply, Fault> {
 #[serde(rename_all = "camelCase")]
 struct SpawnEnvOverAsk {
     env: BTreeMap<String, String>,
-    /// The login shell's proxy variables too (an omp tab, which applies Momo's proxy policy over them).
+    /// The login shell's proxy variables too.
     #[serde(default)]
     include_proxy: bool,
+    /// An omp's binary: its folder and Bun's bin folder go after the PATH (`omp_path_env`; the stock helper's workers,
+    /// which keep the person's telemetry setting, so not `tools.ompRunEnv`).
+    #[serde(default)]
+    omp_bin: Option<String>,
 }
 
-/// `tools.spawnEnvOver {env, includeProxy?}`: the whole spawn environment with `env` (a process's own variables) over
-/// it, ambient repository selectors and test switches dropped. Main's own spawns (the stock helper's sign-in terminal,
-/// the land check's shell, memory's commands, the omp tabs) read it whole: main computes no spawn environment.
+/// `tools.spawnEnvOver {env, includeProxy?, ompBin?}`: the whole spawn environment with `env` (a process's own
+/// variables) over it, ambient repository selectors and test switches dropped, with `ompBin` omp's and Bun's folders
+/// after its PATH. Main's own spawns (the stock helper's workers and sign-in terminal, the land check's shell, memory's
+/// commands) read it whole: main computes no spawn environment. An omp tab's lane lays its own out
+/// ([`shell_spawn_env`]).
 async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
     let ask: SpawnEnvOverAsk = call.params()?;
     let mut env = if ask.include_proxy {
@@ -156,7 +162,24 @@ async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
         crate::run::over_spawn_env(&ask.env).await
     };
     keep_hidden(&mut env, &process_env());
+    if let Some(bin) = &ask.omp_bin {
+        let path = crate::run::omp_path_env(
+            bin,
+            env.get("PATH").map_or("", String::as_str),
+            &crate::run::bun_install_dir(&env),
+        );
+        env.insert("PATH".to_owned(), path);
+    }
     Reply::json(&env)
+}
+
+/// The base `tools.spawnEnvOver {includeProxy}` lays a process's own variables over: the spawn environment with the
+/// login shell's proxy variables, [`HIDE_SYSTEM_GIT`]'s folders kept hidden. An omp tab's lane starts over it
+/// (`momo_base::run::shell_spawn_env_base`, installed by `server::registry`).
+pub(crate) async fn shell_spawn_env() -> BTreeMap<String, String> {
+    let mut env = super::ipc::base_env_map(true).await;
+    keep_hidden(&mut env, &process_env());
+    env
 }
 
 /// [`HIDE_SYSTEM_GIT`]'s folders as `process` (main's environment) has them, hidden: the install check's omp must find
@@ -188,21 +211,53 @@ struct FindBinAsk {
 /// Bun's; null when none is there.
 async fn find_bin_method(call: Call) -> Result<Reply, Fault> {
     let ask: FindBinAsk = call.params()?;
+    Reply::json(&find_tool(ask.names, ask.brew, ask.bun).await)
+}
+
+/// `tools.findBin` in the core: the first of `names` along the spawn PATH, then (`brew`, macOS) in Homebrew's bin dirs
+/// and (`bun`) in Bun's.
+pub(crate) async fn find_tool(names: Vec<String>, brew: bool, bun: bool) -> Option<String> {
     let path = super::ipc::spawn_path().await;
-    let mut dirs = if ask.brew && cfg!(target_os = "macos") {
+    let mut dirs = if brew && cfg!(target_os = "macos") {
         super::spawn::brew_bin_dirs()
     } else {
         Vec::new()
     };
-    if ask.bun {
+    if bun {
         let env = crate::run::spawn_env_base().await;
         dirs.push(crate::fs::path::host_join(&[
             &crate::run::bun_install_dir(&env),
             "bin",
         ]));
     }
-    let found = off_hub(move || find_bin(&ask.names, &path, &dirs)).await;
-    Reply::json(&found)
+    off_hub(move || find_bin(&names, &path, &dirs)).await
+}
+
+/// `resolveBin(name)`: `<name>.exe`, then the bare name, on Windows; Homebrew's dirs after the PATH.
+pub(crate) async fn resolve_bin(name: &str) -> Option<String> {
+    let names = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_owned()]
+    } else {
+        vec![name.to_owned()]
+    };
+    find_tool(names, true, false).await
+}
+
+/// git, unless it is macOS's `/usr/bin/git` stub without the Command Line Tools: running that opens Apple's install
+/// dialog (`usableGit`, the check setup's git detection makes).
+pub(crate) async fn usable_git() -> Option<String> {
+    let git = resolve_bin("git").await?;
+    if !cfg!(target_os = "macos") || git != "/usr/bin/git" {
+        return Some(git);
+    }
+    let cwd = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let env = std::env::vars().collect();
+    match crate::setup::developer_dir(&cwd, env, 5_000, crate::server::Scope::detached()).await {
+        Ok(Some(_)) => Some(git),
+        _ => None,
+    }
 }
 
 /// The first of `names` along `path`, then in the `extra` dirs.
