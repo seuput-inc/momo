@@ -17,6 +17,8 @@ const TOP_SESSIONS: usize = 6;
 struct Sample {
     port: u64,
     timeout_ms: u64,
+    main_pid: u32,
+    locale: String,
 }
 
 #[derive(Deserialize)]
@@ -34,13 +36,9 @@ struct Tab {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Snapshot {
+struct LiveOwners {
     owners: Vec<TagOwner>,
     tabs: Vec<Tab>,
-    main_pid: u32,
-    now: u64,
-    locale: String,
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -58,13 +56,19 @@ async fn sample(call: Call) -> Result<Reply, Fault> {
     )
     .await?;
     let port = Port::open(&call.events, params.port, ())?;
-    let snapshot = tokio::select! {
+    let owners = tokio::select! {
         biased;
         () = call.scope.on_cancel() => Err(Fault::cancelled()),
-        answer = port.ask::<Snapshot, _>("snapshot", &()) => answer.map_err(Fault::from),
+        answer = port.ask::<LiveOwners, _>("liveOwners", &()) => answer.map_err(Fault::from),
     };
     port.close();
-    Reply::json(&record(&rows, &snapshot?))
+    Reply::json(&record(
+        &rows,
+        &owners?,
+        params.main_pid,
+        crate::clock::wall_ms(),
+        &params.locale,
+    ))
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -134,14 +138,20 @@ fn write_mb<S: serde::Serializer>(bytes: &u128, serializer: S) -> Result<S::Ok, 
     serializer.serialize_u128(mb(*bytes))
 }
 
-fn record<'a>(rows: &'a [Row], snapshot: &'a Snapshot) -> Record<'a> {
+fn record<'a>(
+    rows: &'a [Row],
+    owners: &'a LiveOwners,
+    main_pid: u32,
+    now: u64,
+    locale: &str,
+) -> Record<'a> {
     let by_pid: HashMap<_, _> = rows.iter().map(|r| (r.pid, r)).collect();
-    let tabs: HashMap<_, _> = snapshot
+    let tabs: HashMap<_, _> = owners
         .tabs
         .iter()
         .filter_map(|tab| Some((tab.pid?, tab.label.as_str())))
         .collect();
-    let tags: HashMap<_, _> = snapshot
+    let tags: HashMap<_, _> = owners
         .owners
         .iter()
         .map(|tag| {
@@ -167,7 +177,7 @@ fn record<'a>(rows: &'a [Row], snapshot: &'a Snapshot) -> Record<'a> {
             if let Some(&title) = tabs.get(&at.pid) {
                 return Owner::Session(Session::titled(title));
             }
-            if at.pid == snapshot.main_pid {
+            if at.pid == main_pid {
                 return Owner::Momo;
             }
             let Some(parent) = by_pid.get(&at.ppid).filter(|p| begot(p, at)) else {
@@ -234,7 +244,7 @@ fn record<'a>(rows: &'a [Row], snapshot: &'a Snapshot) -> Record<'a> {
         sessions[index].bytes += bytes;
         sessions[index].processes += 1;
     }
-    let order = NameOrder::text(&snapshot.locale);
+    let order = NameOrder::text(locale);
     sessions.sort_by(|a, b| {
         b.bytes
             .cmp(&a.bytes)
@@ -255,7 +265,7 @@ fn record<'a>(rows: &'a [Row], snapshot: &'a Snapshot) -> Record<'a> {
                 pid: row.pid,
                 mb: mb(u128::from(row.bytes)),
                 age_min: row.started_ms.map(|start| {
-                    let age = snapshot.now.saturating_sub(start);
+                    let age = now.saturating_sub(start);
                     age / 60_000 + u64::from(age % 60_000 >= 30_000)
                 }),
                 owner,
@@ -278,18 +288,28 @@ mod tests {
     use serde_json::Value;
 
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Case {
         rows: Vec<Row>,
         expected: Value,
         #[serde(flatten)]
-        snapshot: Snapshot,
+        owners: LiveOwners,
+        main_pid: u32,
+        now: u64,
+        locale: String,
     }
 
     #[test]
     fn matches_records_captured_from_typescript() {
         let cases: Vec<Case> = serde_json::from_str(include_str!("captured.json")).unwrap();
         for case in cases {
-            let record = record(&case.rows, &case.snapshot);
+            let record = record(
+                &case.rows,
+                &case.owners,
+                case.main_pid,
+                case.now,
+                &case.locale,
+            );
             assert_eq!(serde_json::to_value(record).unwrap(), case.expected);
         }
     }
@@ -306,14 +326,11 @@ mod tests {
                 ..Row::default()
             })
             .collect();
-        let snapshot = Snapshot {
+        let owners = LiveOwners {
             owners: Vec::new(),
             tabs: Vec::new(),
-            main_pid: 100,
-            now: 60_000_000,
-            locale: "en-US".into(),
         };
-        let record = record(&rows, &snapshot);
+        let record = record(&rows, &owners, 100, 60_000_000, "en-US");
         assert_eq!(record.top.len(), 8);
         assert_eq!((record.top[0].pid, record.top[0].mb), (1399, 399));
     }

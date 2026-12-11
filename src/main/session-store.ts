@@ -4,6 +4,7 @@ import type { SessionInfo } from "../shared/ipc-types";
 import type { AgentMessage } from "../shared/rpc-types";
 import { canonicalCwd } from "./canonical-cwd";
 import { core } from "./core/process";
+import type { LeasePoll } from "./session-free";
 import { configureStockHelper, stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 
 const sessionRows = z.array(
@@ -128,6 +129,14 @@ export class StockSessionStore {
 			requireFreeLease,
 		});
 		return requireFreeLease ? result !== false : result === true;
+	}
+
+	pollOwner(sessionPath: string, started: number): Promise<LeasePoll> {
+		return stockHelperRequest(
+			"sessions.owned",
+			{ sessionsRoot: this.#sessionsRoot, sessionPath },
+			{ pollStartedMs: started },
+		);
 	}
 
 	stop(): void {

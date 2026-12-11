@@ -6,20 +6,20 @@
 import type { RpcOmpUpdateResult, RpcPluginDoctorResult, RpcWebPeek } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees, type OmpCliLaunch } from "../agent-worktrees";
 import { CoreError, core } from "../core/process";
-import { ompRunEnv } from "../omp-runtime";
+import { ompOwnEnv } from "../omp-runtime";
 import { TranscriptionError, transcriptionTargets } from "../transcription-target";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
-export function ompLaunch({ omp }: Pick<LocalCommandContext, "omp">, action: string): OmpCliLaunch {
-	if (omp.basePath === undefined) throw new Error(`No resolved omp launcher for ${action}`);
-	return { bin: omp.bin, env: ompRunEnv(omp.bin, omp.basePath) };
+/** The omp's own variables only: the core lays them out over its spawn environment (`omp/cli.rs`). */
+export function ompLaunch({ omp }: Pick<LocalCommandContext, "omp">): OmpCliLaunch {
+	return { bin: omp.bin, env: ompOwnEnv() };
 }
 
 export async function ompFact(
 	method: "omp.pluginDoctor" | "omp.checkUpdate",
 	ctx: Pick<LocalCommandContext, "omp" | "cwd">,
 ) {
-	const launch = ompLaunch(ctx, method);
+	const launch = ompLaunch(ctx);
 	try {
 		// Stock has 60 seconds. Leave the core time to return its own timeout.
 		const { result } = await core().call<RpcOmpUpdateResult | RpcPluginDoctorResult>(
@@ -158,7 +158,7 @@ export const handlers: Record<string, LocalHandler> = {
 	get_omp_update: (_command, ctx) => ompFact("omp.checkUpdate", ctx),
 	get_plugin_doctor: (_command, ctx) => ompFact("omp.pluginDoctor", ctx),
 	// Agent-managed worktrees under ~/.omp/wt (stock `omp worktree list|clear --json`, orphaned only).
-	get_agent_worktrees: (_command, ctx) => listAgentWorktrees(ompLaunch(ctx, "worktrees"), ctx.cwd),
-	clear_agent_worktrees: (_command, ctx) => clearAgentWorktrees(ompLaunch(ctx, "worktrees"), ctx.cwd),
+	get_agent_worktrees: (_command, ctx) => listAgentWorktrees(ompLaunch(ctx), ctx.cwd),
+	clear_agent_worktrees: (_command, ctx) => clearAgentWorktrees(ompLaunch(ctx), ctx.cwd),
 	web_peek: async command => webPeek(command),
 };

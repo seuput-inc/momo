@@ -1,0 +1,29 @@
+{
+	"actions": {
+		"list": ["?offsets", "?waitMs", "?budget"],
+		"create": ["cols", "rows", "?shell", "?from", "?title", "?ssh", "?program"],
+		"resize": ["id", "cols", "rows"],
+		"write": ["id", "data"],
+		"rename": ["id", "title"],
+		"close": ["id"],
+		"restart": ["id"],
+		"clear": ["id"],
+		"claim": ["id"],
+		"redraw": ["id"],
+		"busy": ["id"]
+	},
+	"fields": {
+		"offsets": "offsets",
+		"waitMs": { "integer": { "min": 0, "max": 1000 } },
+		"budget": { "integer": { "min": 1, "max": 65536 } },
+		"cols": { "integer": { "min": 1, "max": 1000 } },
+		"rows": { "integer": { "min": 1, "max": 1000 } },
+		"id": "string",
+		"shell": "string",
+		"from": { "text": { "min": 1, "max": 200 } },
+		"title": { "text": { "min": 0, "max": 200 } },
+		"data": { "text": { "min": 0, "max": 1000000 } },
+		"ssh": "object",
+		"program": "trustedProgram"
+	}
+}

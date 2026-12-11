@@ -1,48 +1,32 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AiMemoryState } from "../../shared/ai-memory";
 import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "../shell-policy-test-rig";
-import { type AiMemoryIpcDeps, createAiMemoryOsActions } from "./ipc";
+import { type AiMemoryIpcDeps, aiMemoryOsHandlers } from "./ipc";
 
-type Service = Parameters<typeof createAiMemoryOsActions>[0];
-
-function setup(webUrl: string | null = "http://127.0.0.1:49374/web") {
-	const service = {
-		state: vi.fn(() => ({ webUrl, dataDir: "/data/ai-memory" }) as AiMemoryState),
-		token: vi.fn(async () => "tok" as string | null),
-	} satisfies Service;
+// What the core refuses before it asks (a console that is not loopback http, no token yet, no data folder yet) is
+// pinned by `crates/services/src/aimemory/ipc.rs`' tests; these are the effects main still makes.
+function setup() {
 	const deps = {
 		openExternal: vi.fn(async (_url: string) => {}),
 		openPath: vi.fn(async (_path: string) => ""),
 		copyPassword: vi.fn<(text: string) => Promise<void>>(),
 	} satisfies AiMemoryIpcDeps;
-	const actions = createAiMemoryOsActions(service, deps);
-	return { service, deps, actions };
+	const handlers = aiMemoryOsHandlers(deps);
+	return {
+		deps,
+		actions: {
+			openWeb: (url = "http://127.0.0.1:49374/web") => handlers.openExternal({ args: [url] }),
+			copyWebPassword: (token = "tok") => handlers.copyPassword({ args: [token] }),
+			revealData: (dir = "/data/ai-memory") => handlers.openPath({ args: [dir] }),
+		},
+	};
 }
 
 describe("ai-memory OS action port handlers", () => {
 	describe("open-web", () => {
-		it("opens the loopback console", async () => {
-			const { deps, actions } = setup("http://127.0.0.1:49374/web");
+		it("opens the address the core checked", async () => {
+			const { deps, actions } = setup();
 			await actions.openWeb();
 			expect(deps.openExternal).toHaveBeenCalledWith("http://127.0.0.1:49374/web");
-			const localhost = setup("http://localhost:1/web");
-			await localhost.actions.openWeb();
-			expect(localhost.deps.openExternal).toHaveBeenCalledOnce();
-		});
-
-		it("refuses a non-loopback host, a non-http scheme, and a missing URL", async () => {
-			for (const url of [
-				"http://192.168.1.5:49374/web",
-				"http://example.com/web",
-				"https://127.0.0.1:49374/web",
-				"file:///etc/passwd",
-				"http://127.0.0.1.evil.test/web",
-			]) {
-				const { deps, actions } = setup(url);
-				await expect(actions.openWeb()).rejects.toThrow("Refusing to open a non-local address");
-				expect(deps.openExternal).not.toHaveBeenCalled();
-			}
-			await expect(setup(null).actions.openWeb()).rejects.toThrow("Memory is not running");
 		});
 	});
 
@@ -94,22 +78,15 @@ describe("ai-memory OS action port handlers", () => {
 			await advance(59_000);
 			expect(await clipboard()).toBe("");
 		});
-
-		it("refuses while there is no token yet and writes nothing", async () => {
-			const { service, actions, clipboard } = copySetup();
-			service.token.mockResolvedValueOnce(null);
-			await expect(actions.copyWebPassword()).rejects.toThrow("Memory has no token yet");
-			expect(await clipboard()).toBe("");
-		});
 	});
 
 	describe("reveal-data", () => {
-		it("opens the data dir and turns a failure string into an error", async () => {
+		it("opens the data dir and answers the shell's failure text for the core to refuse with", async () => {
 			const { deps, actions } = setup();
-			await actions.revealData();
+			expect(await actions.revealData()).toBe("");
 			expect(deps.openPath).toHaveBeenCalledWith("/data/ai-memory");
 			deps.openPath.mockResolvedValueOnce("no such folder");
-			await expect(actions.revealData()).rejects.toThrow("no such folder");
+			expect(await actions.revealData()).toBe("no such folder");
 		});
 	});
 });

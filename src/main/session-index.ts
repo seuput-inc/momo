@@ -29,6 +29,7 @@ import { deletedSessions } from "./deleted-sessions";
 import { deleteNativeSessionJournalDetailed } from "./native-session-delete";
 import { OmpUnavailableError } from "./omp-availability";
 import type { AgentSessionRow } from "./remote/agent-session-list";
+import type { LeasePoll } from "./session-free";
 import { SessionListShare } from "./session-list-share";
 import { type Pace, readPace } from "./session-pace";
 import { StockSessionStore, wslListedAnswer } from "./session-store";
@@ -547,10 +548,19 @@ export class SessionIndex {
 
 	/** Whether another live omp process owns this computer's stored session (stock's ownership lease). */
 	async ownedElsewhere(sessionPath: string, requireFreeLease = false): Promise<boolean> {
+		const target = this.#localStockPath(sessionPath);
+		return target ? this.#store.owned(target, requireFreeLease) : requireFreeLease;
+	}
+
+	async pollOwner(sessionPath: string, started: number): Promise<LeasePoll> {
+		const target = this.#localStockPath(sessionPath);
+		return target ? this.#store.pollOwner(target, started) : "free";
+	}
+
+	#localStockPath(sessionPath: string): string | null {
 		requireFileSession(sessionPath);
 		const target = resolve(sessionPath);
-		if (!isWithinSessionsRoot(target, this.#sessionsDir)) return requireFreeLease;
-		return this.#store.owned(target, requireFreeLease);
+		return isWithinSessionsRoot(target, this.#sessionsDir) ? target : null;
 	}
 
 	/** A stored session's transcript, read-only (the control tools' `momo_session_read` of a session no tab holds). */
@@ -573,9 +583,8 @@ export class SessionIndex {
 	}
 
 	#stockFile(sessionPath: string): string {
-		requireFileSession(sessionPath);
-		const target = resolve(sessionPath);
-		if (!isWithinSessionsRoot(target, this.#sessionsDir)) {
+		const target = this.#localStockPath(sessionPath);
+		if (!target) {
 			throw codedError("invalid_session_path", "Invalid session path");
 		}
 		return target;

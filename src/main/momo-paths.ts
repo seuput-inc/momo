@@ -1,35 +1,47 @@
 /**
- * Momo's own folders on this computer (`src/shared/momo-paths.ts`; the core's `paths.rs` is their source): its bots
- * under `~/.momo/bots`, its chats without a project in `~/momo/chats` and its worktrees in `~/momo/workspaces`.
- * `agentDir()` (`agent-paths.ts`) is only the external omp runtime's folder, never one of these.
+ * Momo's own folders on this computer, as the native shell resolved them at launch from the core's `paths.rs` (their
+ * single source; the page's matchers are `src/shared/momo-paths.ts`): its bots under `~/.momo/bots`, its chats without
+ * a project in `~/momo/chats` and its worktrees in `~/momo/workspaces`, all under the person's home or an end-to-end
+ * run's own (`MOMO_TEST_MOMO_HOME`, e2e/harness.ts). `agentDir()` (`agent-paths.ts`) is only the external omp
+ * runtime's folder, never one of these.
  */
-import * as os from "node:os";
 import * as path from "node:path";
 
-import { BOTS_FOLDER, LEGACY_WORKTREES_FOLDER, WORKSPACES_FOLDER } from "../shared/momo-paths";
+import type { HostFacts } from "./shell-host/facts";
 
-/**
- * The home folder Momo's own folders go under: the person's, or an end-to-end run's own (`MOMO_TEST_MOMO_HOME`,
- * e2e/harness.ts), so a test app never makes or changes the person's `~/momo/chats`, `~/momo/workspaces` or
- * `~/.momo/bots`.
- */
+type MomoPaths = Pick<HostFacts, "momoPaths">;
+
+/** The roots the native shell resolves at launch, before main constructs any services. */
+let host: MomoPaths | undefined;
+
+export function bindMomoPaths(facts: MomoPaths): void {
+	host = facts;
+}
+
+function roots(): HostFacts["momoPaths"] {
+	const resolved = host?.momoPaths;
+	if (!resolved) throw new Error("Missing Momo folders from the native shell");
+	return resolved;
+}
+
+/** The home folder Momo's own folders go under. */
 export function momoHome(): string {
-	return process.env.MOMO_TEST_MOMO_HOME || os.homedir();
+	return roots().home;
 }
 
 /** `~/.momo/bots`: where a new bot's folder goes. */
 export function momoBotsRoot(): string {
-	return path.join(momoHome(), ...BOTS_FOLDER.split("/"));
+	return roots().botsRoot;
 }
 
 /** `~/momo/workspaces`: where a new worktree goes, in its repository's folder (the core picks it, `git/worktree.rs`). */
 export function momoWorkspacesRoot(): string {
-	return path.join(momoHome(), ...WORKSPACES_FOLDER.split("/"));
+	return roots().workspacesRoot;
 }
 
 /** `~/.omp/wt`: where an older Momo's worktrees (`gui-<name>-<hash7>`) are, still Momo's to list and remove. */
 export function legacyWorktreesRoot(): string {
-	return path.join(momoHome(), ...LEGACY_WORKTREES_FOLDER.split("/"));
+	return roots().legacyWorktreesRoot;
 }
 
 /** The folders Momo's worktrees are in, the new one first. */

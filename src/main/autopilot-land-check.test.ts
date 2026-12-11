@@ -41,7 +41,7 @@ describe("checkLandCandidate", () => {
 	);
 
 	// A Finder-launched app has launchd's bare PATH; the cycle's command ran in the session's bash, whose PATH is the
-	// login shell's (shellSpawnEnv), so `bun run check` passed there and must find `bun` here too.
+	// login shell's (the core's spawnEnvOver), so `bun run check` passed there and must find `bun` here too.
 	it.skipIf(process.platform === "win32")(
 		"runs the command with the login shell's PATH, as the session did",
 		async () => {

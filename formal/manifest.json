@@ -49,7 +49,7 @@
 				"src/main/shell-host/electron/app.ts#relaunch",
 				"src/main/shell-host/electron/app.ts#exit",
 				"src/main/shell-host/electron/index.ts#endMain",
-				"src/main/shell-host/electron/index.ts:178-179",
+				"src/main/shell-host/electron/index.ts:214-215",
 				"src/main/shell-host/client.ts#request",
 				"src/main/shell-host/client.ts#call",
 				"src/main/shell-host/client.ts#event",
@@ -57,17 +57,18 @@
 				"src/main/shell-host/client.ts#receive",
 				"src/main/shell-host/client.ts#dispatch",
 				"src/main/shell-host/client.ts#answer",
-				"native/momo/crates/shell/src/dispatch.rs:19-25",
-				"native/momo/crates/tauri-shell/src/main.rs:1453-1465",
-				"native/momo/crates/shell/src/dispatch.rs:55-62",
 				"native/momo/crates/tauri-shell/src/host.rs#spawn_writer",
 				"native/momo/crates/tauri-shell/src/host.rs#read_loop",
-				"native/momo/crates/shell/src/lifecycle.rs:64-107",
+				"native/momo/crates/tauri-shell/src/node_host/wire.rs#request",
+				"native/momo/crates/tauri-shell/src/node_host/wire.rs#event",
+				"native/momo/crates/tauri-shell/src/node_host.rs#gone",
 				"native/momo/crates/tauri-shell/src/node_host/process.rs#stop",
-				"native/momo/crates/shell/src/main.rs:343-362",
-				"native/momo/crates/shell/src/main.rs#finish_exit"
+				"native/momo/crates/tauri-shell/src/main.rs:1477-1499",
+				"native/momo/crates/tauri-shell/src/main.rs#exit_after_preview",
+				"native/momo/crates/tauri-shell/src/main.rs:2285-2295",
+				"native/momo/crates/tauri-shell/src/main.rs:2313-2325"
 			],
-			"syncCommit": "55764dfa71cdbd8e2318943d127eb03f5168eacc"
+			"syncCommit": "a837f8e6736111d26906aea49ac556a243ed4b46"
 		},
 		{
 			"id": "turn-resume",
@@ -123,14 +124,19 @@
 				"src/main/ipc.ts",
 				"src/renderer/stores/session-list.ts",
 				"src/main/session-list-share.ts",
+				"native/momo/crates/core/src/hub/session_list.rs",
+				"native/momo/crates/core/src/hub/session_rows.rs#diff",
+				"native/momo/crates/remote/src/remote/devices/notices.rs#older_version",
+				"native/momo/crates/remote/src/remote/devices/notices.rs#split",
 				"src/shared/session-list-delta.ts",
 				"src/main/remote/host-session-list.ts",
 				"src/main/remote/client.ts#told",
 				"src/main/remote/client.ts#answered",
-				"src/main/remote/client.ts#onMessage",
+				"src/main/remote/client.ts#noticed",
+				"src/main/remote/client.ts#route",
 				"native/momo/crates/remote/src/remote/devices/client.rs#route",
 				"native/momo/crates/remote/src/remote/devices/client.rs#dropped",
-				"src/main/remote/wire.ts:161-166",
+				"native/momo/crates/remote/src/remote/devices/notices.rs:103",
 				"src/main/core/process.ts#FrameReader.push",
 				"native/momo/crates/remote/src/remote/link.rs:543-605",
 				"src/main/remote/devices.ts#hostSessions",
@@ -167,8 +173,9 @@
 				"native/momo/crates/remote/src/web/router.rs#unless_dirty",
 				"native/momo/crates/core/src/pool/windows.rs#release_entry",
 				"native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs#close_tab",
-				"src/main/tab-release.ts#closeWindowTab",
-				"src/main/agent-control/host.ts:1240-1247"
+				"native/momo/crates/core/src/pool/close_tab.rs",
+				"native/momo/crates/remote/src/remote/devices/tab.rs#close_host_turn",
+				"src/main/agent-control/host.ts:1837-1844"
 			],
 			"syncCommit": "c08ca9e738baf8368a91a765938e9cda118dfca0",
 			"verifySkill": ".momo/skills/web-close-reports-verify/SKILL.md"
@@ -251,7 +258,7 @@
 				"src/main/session-processes.ts",
 				"native/momo/crates/agentctl/src/sidecar/lane.rs"
 			],
-			"syncCommit": "2b09c3dfbdf583027dbb69fc9693e3c0e82b27b5",
+			"syncCommit": "f8ca9731ca7408fc6f1b6f8abd06e3c72c1bb543",
 			"verifySkill": ".momo/skills/session-processes-verify/SKILL.md"
 		},
 		{
