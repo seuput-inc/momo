@@ -1119,9 +1119,7 @@ pub struct Lane {
     suggest_file: Option<std::path::PathBuf>,
 }
 
-fn now_ms() -> u64 {
-    crate::clock::wall_ms()
-}
+use crate::clock::wall_ms as now_ms;
 
 /// Leading stderr line of the crashed spawn: a fatal message comes first (`dyld: Library not loaded …`, `error:
 /// ENOENT …`) and whatever follows is stack or warning noise. The full tail rides on the runtime-log report.
