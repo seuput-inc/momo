@@ -1200,6 +1200,18 @@ impl Ctx {
         })
     }
 
+    /// Whether window `win`'s active tab is this computer's own: shown and owned by `win`, no paired device's and no
+    /// paired device's view of it (main's `tabTarget` and `isHostedView` checks in the former `wsl-project-ipc.ts`).
+    pub(super) fn window_has_own_tab(&self, win: i64) -> bool {
+        self.with(|pool| {
+            Ctx::entry_for_window(pool, win)
+                .filter(|entry| entry.shown_in(win))
+                .is_some_and(|entry| {
+                    entry.device.is_none() && entry.win_id == win && !entry.hosted_view
+                })
+        })
+    }
+
     pub(super) fn window_of_tab(&self, tab: &str) -> Value {
         self.with(|pool| {
             pool.entry(tab)

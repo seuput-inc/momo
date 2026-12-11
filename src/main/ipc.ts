@@ -314,7 +314,6 @@ import {
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
 import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
-import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
 function agentCaller(win: ClientWindow): IpcCaller {
@@ -694,19 +693,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (hosted.device === undefined) hosted.invalidateAccount?.(accountId);
 		}
 	});
-	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
-	// (`crates/core/src/ipc/sidecar.rs`).
-	const wslProjectIpc = createWslProjectIpc(deps, process.platform === "win32" ? app.getPath("userData") : null);
-	bindCorePort("sidecar.wslProjectIpcPort", {
-		get: (call: CoreIpcPortCall) => {
-			const [cwd, ...extra] = call.args ?? [];
-			return wslProjectIpc.get(callerFromPort(call), cwd, ...extra);
-		},
-		set: (call: CoreIpcPortCall) => {
-			const [cwd, id, ...extra] = call.args ?? [];
-			return wslProjectIpc.set(callerFromPort(call), cwd, id, ...extra);
-		},
-	});
+	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
+	// main's pool and the project list from prefs, and keeps the choice itself.
 	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
 	// All 9 preview host/stream/profile channels route directly from tauri-shell to momo-core (`browsing.rs`).
 	const visualPages = registerPreviewHost(
@@ -3941,7 +3929,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
-	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`).
+	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`), which reads this computer's run log itself; the
+	// rest is main's to answer (docs/rust-node-removal.md › B3-11).
 	bindCorePort("routines.ipcPort", {
 		botsItemsChange: async (call: CoreIpcPortCall) => {
 			const [source, raw] = call.args ?? [];
@@ -3981,6 +3970,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				caller.scheduleReservationId,
 			);
 		},
+		// Only a paired host's run log reaches here: the core reads this computer's (`schedules::local_log`).
 		schedulesLog: (call: CoreIpcPortCall) => {
 			const [runId, device] = call.args ?? [];
 			if (typeof runId !== "string") throw new Error("Invalid run id");
