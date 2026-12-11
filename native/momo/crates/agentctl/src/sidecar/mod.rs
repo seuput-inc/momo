@@ -62,7 +62,7 @@ mod wsl_transport;
 
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
 pub use frames::strip_vt_control_characters;
-pub use lane::stock_session_tail;
+pub use lane::{COMMAND_TIMEOUT as READ_TIMEOUT, stock_session_tail};
 use lane::{Command, Msg, OpenParams, Plan, StockReply};
 use launch::LaunchInputs;
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
@@ -308,6 +308,81 @@ fn inbox_of(tab: &str) -> Option<mpsc::UnboundedSender<Msg>> {
         .live
         .get(tab)
         .and_then(|entry| entry.inbox.clone())
+}
+
+/// The mailbox of one local sidecar. A retained handle cannot reach a replacement lane.
+#[derive(Clone)]
+pub struct LocalLane {
+    inbox: mpsc::UnboundedSender<Msg>,
+}
+
+pub fn local_lane(id: &str) -> Option<LocalLane> {
+    inbox_of(id).map(|inbox| LocalLane { inbox })
+}
+
+type ReadResult = Result<Option<Value>, Fault>;
+
+/// If the caller drops a read or its deadline passes, remove its waiter even when omp never answers.
+struct WaitingRead<'a> {
+    answer: oneshot::Receiver<ReadResult>,
+    cancel: Option<&'a mpsc::UnboundedSender<Msg>>,
+}
+
+impl Drop for WaitingRead<'_> {
+    fn drop(&mut self) {
+        if let Some(inbox) = self.cancel {
+            self.answer.close();
+            let _ = inbox.send(Msg::ForgetClosedReads);
+        }
+    }
+}
+
+fn read_timeout(timeout: Duration, kind: &str) -> Fault {
+    Fault::new(
+        "timeout",
+        format!("RPC timeout ({}ms): {kind}", timeout.as_millis()),
+    )
+}
+
+impl LocalLane {
+    /// Read a ready native omp directly. `None` leaves unsupported commands and execution hosts
+    /// to their dispatcher. A request sent to omp always ends in its own response or a fault.
+    pub async fn read(&self, command: Value, timeout: Duration) -> ReadResult {
+        let Some(kind @ ("get_messages" | "get_state")) = command["type"].as_str() else {
+            return Ok(None);
+        };
+        // A host-issued gui-m id belongs to its issuing dispatcher. Only lane-allocated ids
+        // are safe to forget on cancellation: no later read may reuse one for a late answer.
+        if command
+            .get("id")
+            .is_some_and(|id| id.as_str().is_none_or(|id| id.starts_with("gui-m-")))
+            || !command.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "type" | "id"))
+            })
+        {
+            return Ok(None);
+        }
+        let timeout_fault = read_timeout(timeout, kind);
+        let (reply, answer) = oneshot::channel();
+        self.inbox
+            .send(Msg::LocalRead {
+                command,
+                timeout,
+                reply,
+            })
+            .map_err(|_| lane::disconnected())?;
+        let mut waiting = WaitingRead {
+            answer,
+            cancel: Some(&self.inbox),
+        };
+        let result = tokio::time::timeout(timeout, &mut waiting.answer)
+            .await
+            .map_err(|_| timeout_fault)?;
+        waiting.cancel = None;
+        result.map_err(|_| lane::disconnected())?
+    }
 }
 
 /// Revocation is a board operation. The lane checks its own assignment before acting on a queued stop.

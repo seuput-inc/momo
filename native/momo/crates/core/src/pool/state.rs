@@ -38,6 +38,12 @@ pub(super) struct Entry {
     /// Identity: the TypeScript compared entry objects, and a tab id can come back after a release.
     pub seq: u64,
     pub tab_id: String,
+    /// The canonical folder of an owned local sidecar, even before its lane opens.
+    pub cwd: Option<String>,
+    /// The sidecar's full last status, including failure and restart details.
+    pub local_status: Option<Value>,
+    /// The inbox of this exact local lane, from its open until replacement or disposal.
+    pub local_lane: Option<crate::sidecar::LocalLane>,
     /// The owner window: it spawned the tab, persists it in its layout, and closing it releases the tab.
     pub win_id: i64,
     /// Paired host deviceId the tab runs on; none = this machine.
@@ -152,6 +158,9 @@ impl Entry {
         Entry {
             seq,
             tab_id,
+            cwd: None,
+            local_status: None,
+            local_lane: None,
             win_id,
             device: None,
             viewers: Vec::new(),
@@ -217,6 +226,19 @@ impl Entry {
             settled_at: 0,
             bot_chat_id: None,
             page: super::page::PageStream::default(),
+        }
+    }
+
+    /// Spawn, seed and the mirror's fenced status feed supply the same local facts.
+    pub(super) fn sync_local_status(&mut self, facts: &Value) {
+        if self.device.is_none() && !self.hosted_view {
+            if let Some(cwd) = facts["cwd"].as_str() {
+                self.cwd = Some(cwd.to_owned());
+            }
+            self.local_status = facts
+                .get("statusPayload")
+                .filter(|v| v.is_object())
+                .cloned();
         }
     }
 
@@ -954,13 +976,47 @@ impl Ctx {
         ))
     }
 
-    /// The facts main reads off each tab's sidecar: `cwd`, `status`, `processAlive`, `shared`, `pid`, `sleep`, `bridge`.
+    /// Fill a facts response with the local folders the pool owns. A mixed query can wait for
+    /// remote views; take local values after that wait.
+    fn with_local_cwds(&self, tabs: &[String], mut facts: Value) -> Value {
+        self.with(|pool| {
+            for tab in tabs {
+                if let Some(cwd) = pool.entry_any(tab).and_then(|entry| entry.cwd.as_deref()) {
+                    facts[tab]["cwd"] = Value::from(cwd);
+                }
+            }
+        });
+        facts
+    }
+
+    /// The remaining live-handle facts (pid, bridge, remote cwd, …).
     pub(super) async fn facts(&self, tabs: &[String]) -> R<Value> {
-        self.ask("facts", json!({"tabs": tabs})).await
+        let facts = self.ask("facts", json!({"tabs": tabs})).await?;
+        Ok(self.with_local_cwds(tabs, facts))
+    }
+
+    /// Folders and the shared-sidecar bit need a handle read only for external views
+    /// (or a tab seeded by a client that supplied no local folder).
+    pub(super) async fn location_facts(&self, tabs: &[String]) -> R<Value> {
+        let unknown = self.with(|pool| {
+            tabs.iter()
+                .filter(|tab| pool.entry(tab).is_some_and(|entry| entry.cwd.is_none()))
+                .collect::<Vec<_>>()
+        });
+        let facts = if unknown.is_empty() {
+            json!({})
+        } else {
+            self.ask("facts", json!({"tabs": unknown})).await?
+        };
+        Ok(self.with_local_cwds(tabs, facts))
     }
 
     pub(super) async fn cwd_of(&self, tab_id: &str) -> R<String> {
-        let facts = self.facts(&[tab_id.to_string()]).await?;
+        if let Some(cwd) = self.with(|pool| pool.entry(tab_id).and_then(|entry| entry.cwd.clone()))
+        {
+            return Ok(cwd);
+        }
+        let facts = self.facts(&[tab_id.to_owned()]).await?;
         Ok(facts[tab_id]["cwd"].as_str().unwrap_or("").to_string())
     }
 

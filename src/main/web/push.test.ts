@@ -52,7 +52,7 @@ describe("PushSender", () => {
 			},
 		};
 		return {
-			push: new PushSender({ userData: dir, transport, log: message => log.push(message) }),
+			push: new PushSender(transport, message => log.push(message)),
 			calls,
 		};
 	}
@@ -72,7 +72,7 @@ describe("PushSender", () => {
 		for (const status of [404, 410]) {
 			const log: string[] = [];
 			const { endpoint } = await pushService(status);
-			const push = new PushSender({ userData: dir, log: message => log.push(message) });
+			const push = new PushSender(coreTransport(dir), message => log.push(message));
 			expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("gone");
 			expect(log).toEqual([]);
 		}
@@ -83,7 +83,7 @@ describe("PushSender", () => {
 		for (const status of [300, 400, 401, 413]) {
 			const log: string[] = [];
 			const { endpoint, seen } = await pushService(status);
-			const push = new PushSender({ userData: dir, log: message => log.push(message) });
+			const push = new PushSender(coreTransport(dir), message => log.push(message));
 			expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("failed");
 			expect(seen.requests).toBe(1);
 			expect(log).toEqual([`web push refused with status ${status}`]);
@@ -94,7 +94,7 @@ describe("PushSender", () => {
 		await loadVapid(dir);
 		const { endpoint, seen } = await pushService(status);
 		const log: string[] = [];
-		const push = new PushSender({ userData: dir, log: message => log.push(message) });
+		const push = new PushSender(coreTransport(dir), message => log.push(message));
 		const started = performance.now();
 		expect(await push.send(browser(endpoint).subscription, payload, options)).toBe("failed");
 		expect(performance.now() - started).toBeGreaterThanOrEqual(1950);
@@ -105,7 +105,7 @@ describe("PushSender", () => {
 	it("delivers when the second attempt succeeds", async () => {
 		await loadVapid(dir);
 		const { endpoint, seen } = await pushService(n => (n === 1 ? 502 : 201));
-		expect(await new PushSender({ userData: dir }).send(browser(endpoint).subscription, payload, options)).toBe(
+		expect(await new PushSender(coreTransport(dir)).send(browser(endpoint).subscription, payload, options)).toBe(
 			"sent",
 		);
 		expect(seen.requests).toBe(2);
@@ -114,7 +114,7 @@ describe("PushSender", () => {
 	it("retries a push service that closed without an HTTP reply", async () => {
 		await loadVapid(dir);
 		const { endpoint, seen } = await pushService(n => (n === 1 ? "disconnect" : 201));
-		expect(await new PushSender({ userData: dir }).send(browser(endpoint).subscription, payload, options)).toBe(
+		expect(await new PushSender(coreTransport(dir)).send(browser(endpoint).subscription, payload, options)).toBe(
 			"sent",
 		);
 		expect(seen.requests).toBe(2);
@@ -128,7 +128,7 @@ describe("PushSender", () => {
 			return n === 1 ? 502 : 201;
 		});
 		const log: string[] = [];
-		const push = new PushSender({ userData: dir, log: message => log.push(message) });
+		const push = new PushSender(coreTransport(dir), message => log.push(message));
 		const { subscription } = browser(endpoint);
 		const first = push.send(subscription, payload, options);
 		await firstReceived.promise;
@@ -149,7 +149,7 @@ describe("PushSender", () => {
 		const log: string[] = [];
 		const { endpoint, seen } = await pushService(201);
 		const { subscription } = browser(endpoint);
-		const push = new PushSender({ userData: dir, log: message => log.push(message) });
+		const push = new PushSender(coreTransport(dir), message => log.push(message));
 		const exact = { ...payload, body: '가𝄞\n"' };
 		exact.body += "x".repeat(3800 - Buffer.byteLength(JSON.stringify(exact)));
 		expect(await push.send(subscription, { ...exact, body: `${exact.body}x` }, options)).toBe("failed");

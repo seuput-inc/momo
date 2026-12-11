@@ -1,11 +1,4 @@
-/**
- * One Web Push message to one subscription: the core signs it with the host's VAPID key, encrypts it for the
- * subscription (RFC 8291) and POSTs it (`crates/remote/src/web/push.rs`), behind an injectable transport so tests put a
- * fake push service where the network would be. A send that got no answer, or a push service fault or rate limit
- * (5xx, 429; the core marks it `retry`), is tried once more after 2 s unless a newer push with the same tag went out
- * meanwhile; a 404/410 means the browser dropped the subscription (the caller forgets it); any other failure is logged
- * and the notice is lost (a push is a courtesy; the page shows the state when opened).
- */
+/** Transport adapter for exercising native Web Push delivery against a test service. */
 import type { WebPushPayload, WebPushSubscriptionJson } from "../../shared/web-push";
 import { core } from "../core/process";
 
@@ -30,9 +23,6 @@ export interface PushTransport {
 	): Promise<PushDelivery>;
 }
 
-/** The core waits `timeoutMs` for the push service; this side waits a little longer for the core's answer. */
-const CORE_SLACK_MS = 5_000;
-
 /** The core classifies HTTP replies and oversized payloads. An attempt without an HTTP reply rejects. */
 export function coreTransport(userData: string): PushTransport {
 	return {
@@ -46,8 +36,7 @@ export function coreTransport(userData: string): PushTransport {
 					...options,
 				},
 				{
-					timeoutMs:
-						(options.tag === undefined ? options.timeoutMs : 2 * options.timeoutMs + 2000) + CORE_SLACK_MS,
+					timeoutMs: (options.tag === undefined ? options.timeoutMs : 2 * options.timeoutMs + 2000) + 5_000,
 				},
 			);
 			return answer.result;
@@ -55,21 +44,13 @@ export function coreTransport(userData: string): PushTransport {
 	};
 }
 
-const SEND_TIMEOUT_MS = 10_000;
-
-export interface PushSenderDeps {
-	/** The folder the core keeps the VAPID keypair in (`web-push.json`). */
-	userData: string;
-	transport?: PushTransport | undefined;
-	log?: ((message: string) => void) | undefined;
-}
-
 export class PushSender {
-	readonly #deps: PushSenderDeps;
 	readonly #transport: PushTransport;
-	constructor(deps: PushSenderDeps) {
-		this.#deps = deps;
-		this.#transport = deps.transport ?? coreTransport(deps.userData);
+	readonly #log: ((message: string) => void) | undefined;
+
+	constructor(transport: PushTransport, log?: (message: string) => void) {
+		this.#transport = transport;
+		this.#log = log;
 	}
 
 	/** Never throws: `gone` (404/410) tells the caller to forget the subscription. */
@@ -82,12 +63,12 @@ export class PushSender {
 			const result = await this.#transport.send(subscription, JSON.stringify(payload), {
 				...options,
 				tag: payload.tag,
-				timeoutMs: SEND_TIMEOUT_MS,
+				timeoutMs: 10_000,
 			});
-			if (result.outcome === "failed") this.#deps.log?.(result.message);
+			if (result.outcome === "failed") this.#log?.(result.message);
 			return result.outcome;
 		} catch (error) {
-			this.#deps.log?.(`web push failed: ${error instanceof Error ? error.message : String(error)}`);
+			this.#log?.(`web push failed: ${error instanceof Error ? error.message : String(error)}`);
 			return "failed";
 		}
 	}
