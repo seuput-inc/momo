@@ -318,6 +318,16 @@ pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> 
     .await
 }
 
+/// `wsl-host:project-get/set` served by the core itself (was main's `createWslProjectIpc` over
+/// `sidecar.wslProjectIpcPort`): whether window `win`'s active tab is this computer's own tab of that window. No pool
+/// yet: no.
+pub(crate) async fn ipc_window_has_own_tab(win: i64) -> Result<bool, Fault> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move { ctx.is_some_and(|ctx| ctx.window_has_own_tab(win)) })
+    })
+    .await
+}
+
 /// `tab:get-all` served by the core itself (was main's `tabsForWindow` over `tabs.ipcPort`): window `win`'s tabs in
 /// acquisition order, each row with its `botChatId`. No pool yet: none.
 pub(crate) async fn ipc_tabs_for_window(id: Option<u64>, win: i64) -> Result<Value, Fault> {
