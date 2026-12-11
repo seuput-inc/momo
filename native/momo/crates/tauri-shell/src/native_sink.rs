@@ -820,6 +820,7 @@ pub(crate) fn install(runtime_log: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relock::Relock;
     use std::cell::RefCell;
 
     /// What reached the fallback (`HOST` stand-in) or a native handler, in order.
@@ -1057,7 +1058,7 @@ mod tests {
         use crate::labels::Lang;
         use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
 
-        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang_guard = LANG_TEST_LOCK.relock();
         let _ = take();
         for (lang, expected_title, expected_body) in [
             (
@@ -1241,7 +1242,7 @@ mod tests {
     fn window_notice_crash_is_handled_natively_for_ordinary_and_oom_in_english_and_korean() {
         use crate::labels::Lang;
 
-        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang_guard = LANG_TEST_LOCK.relock();
         let _ = take();
         let log_path = "/Users/test/Library/Application Support/momo/logs/gui-runtime.jsonl";
         with_test_runtime_log_path(Some(log_path), || {
@@ -1369,7 +1370,7 @@ mod tests {
     fn window_notice_resources_reads_the_cores_pool_and_never_reaches_node() {
         use crate::labels::Lang;
 
-        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang_guard = LANG_TEST_LOCK.relock();
         let _ = take();
         for (lang, risk, detail, buttons) in [
             (
@@ -1445,7 +1446,7 @@ mod tests {
 
     #[test]
     fn window_notice_resources_without_the_core_counts_no_tabs() {
-        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang_guard = LANG_TEST_LOCK.relock();
         crate::tray::set_language(crate::labels::Lang::En);
         let _ = take();
         let (blocking, calls) = with_test_core(
@@ -1916,7 +1917,7 @@ mod tests {
         use crate::labels::Lang;
         use crate::notification_popup::window::{NotifyIconPolicy, test_click, with_test_capture};
 
-        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang_guard = LANG_TEST_LOCK.relock();
         let _ = take();
         let prompt = json!({"service": "kTCCServiceSystemPolicyDocumentsFolder", "responsible": "com.seuput.momo"});
         for (lang, title, body_start) in [

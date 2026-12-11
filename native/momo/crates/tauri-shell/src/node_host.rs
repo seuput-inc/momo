@@ -58,7 +58,7 @@ fn host_socket(user_data: &Path, instance_name: &str, pid: u32) -> String {
 fn new_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("OS entropy: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::hex(&bytes))
 }
 
 fn node_facts(mut facts: Value, core_owner: String) -> Value {

@@ -7,6 +7,7 @@
 use crate::conn;
 use crate::core_ipc;
 use crate::cores::{self, owner};
+use crate::relock::Relock;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -15,9 +16,7 @@ static FRAMES: std::sync::Mutex<Option<owner::Frames>> = std::sync::Mutex::new(N
 
 /// The cores' events after the shell has seen them (`cores::forward_events`): written to main's connection, if open.
 fn forward(event: &str, data: Value) {
-    let frames = FRAMES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = FRAMES.relock();
     if let Some(frames) = frames.as_ref() {
         let _ = frames.send(Some(owner::event(event, data)));
     }
@@ -71,9 +70,7 @@ fn serve(mut listener: conn::Listener, token: String) {
             }
             let (frames, writer) = owner::writer(out);
             let set = |value| {
-                *FRAMES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+                *FRAMES.relock() = value;
             };
             set(Some(frames.clone()));
             serve_lines(input, &frames);
