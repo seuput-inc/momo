@@ -22,7 +22,7 @@ import { useToolsStore } from "../../../stores/tools";
 import { A2uiCard } from "./A2uiRenderer";
 
 const { document, window } = parseHTML("<html><body></body></html>");
-Object.assign(globalThis, { document, window, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
 
 const v = (body: Record<string, unknown>) => ({ version: "1.0", ...body });
 const MESSAGES = [
@@ -151,6 +151,41 @@ describe("A2uiCard answers", () => {
 			dataModel: { name: "Ann" },
 		});
 		expect(useExtensionUiStore.getState().pendingRequests).toEqual([]);
+	});
+
+	it("closes an action dialog only after the live form response is delivered", async () => {
+		const messages = [
+			...MESSAGES,
+			v({
+				updateComponents: {
+					surfaceId: "contact",
+					components: [
+						{ id: "root", component: "Modal", trigger: "trigger", content: "send" },
+						{ id: "trigger", component: "Text", text: "Review" },
+					],
+				},
+			}),
+			v({ updateDataModel: { surfaceId: "contact", value: { name: "Ann" } } }),
+		];
+		const modalCall: AgentMessage = {
+			...call,
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call_1", name: "a2ui", arguments: { messages } }],
+		};
+		const card = await show([modalCall], { live: true, pending: true });
+		await click([...card.querySelectorAll("button")].find(b => b.textContent === "Review"));
+		const dialog = () => document.querySelector('[role="dialog"]');
+		const submit = () => dialog()?.querySelector("button:not([data-dialog-close])");
+		respond.mockRejectedValueOnce(new Error("offline"));
+		await click(submit());
+		expect(respond).toHaveBeenCalledTimes(1);
+		expect(dialog()).not.toBeNull();
+		const delivery = Promise.withResolvers<void>();
+		respond.mockReturnValueOnce(delivery.promise);
+		await click(submit());
+		expect(dialog()).not.toBeNull();
+		await act(async () => delivery.resolve());
+		expect(dialog()).toBeNull();
 	});
 
 	it("is inert without a pending form, and a folded copy never answers one", async () => {
