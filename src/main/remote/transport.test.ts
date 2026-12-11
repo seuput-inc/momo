@@ -17,12 +17,14 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codedError } from "../../shared/ipc-error-codes";
+import { core } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
 import { normalizeRuntimeErrorReport } from "../runtime-log-core";
 import type { TailscaleStatus } from "../tailscale/status";
 import {
 	connectFirst,
+	HELLO_CAPABILITIES,
 	type LinkState,
 	probeAny,
 	probeHost,
@@ -103,7 +105,8 @@ function visitor(nodeId = "nLAPTOP", login = LOGIN): GateResult {
 interface HostRig {
 	b: Side;
 	peers: ReturnType<typeof peerStore>;
-	host: RemoteHost;
+	host: SharingCore;
+	readonly state: SharingCore["snapshot"]["host"];
 	port: number;
 	/** Who Tailscale says connects; tests change it. */
 	gate: { next: (ip: string) => GateResult };
@@ -206,17 +209,27 @@ async function startHost(
 	const host = new RemoteHost({
 		sharing,
 		services,
-		name: () => "Studio",
-		appVersion: APP_VERSION,
 		hello: () => MACHINE,
 		logLink,
 	});
-	await host.start();
+	await sharing.setHost(true);
 	cleanups.push(async () => {
-		await host.stop();
+		await sharing.setHost(false);
+		host.dispose();
 		await sharing.dispose();
 	});
-	return { b, peers: peerStore(b.dir), host, port: host.port ?? 0, gate, admit, addresses };
+	return {
+		b,
+		peers: peerStore(b.dir),
+		host: sharing,
+		get state() {
+			return sharing.snapshot.host;
+		},
+		port: sharing.snapshot.host.port ?? 0,
+		gate,
+		admit,
+		addresses,
+	};
 }
 
 async function connectedClient(
@@ -237,22 +250,30 @@ async function connectedClient(
 	return { a, hosts, paired };
 }
 
-function client(
+/** Standalone clients use stored test addresses. Paired clients are opened by the devices instance. */
+async function client(
 	a: Side,
 	paired: PairedHost,
 	hosts?: ReturnType<typeof hostStore>,
 	log?: RemoteClientOptions["log"],
-): RemoteClient {
-	const remote = new RemoteClient({
-		identity: a.identity,
+): Promise<RemoteClient> {
+	const remote = new RemoteClient({ host: paired, log });
+	const { result, generation } = await core().call<{ client: number }>("remote.client.open", {
+		identity: a.identity.deviceId,
 		host: paired,
 		appVersion: APP_VERSION,
-		name: () => "Laptop",
+		name: "Laptop",
+		capabilities: HELLO_CAPABILITIES,
 		...(hosts ? { userData: a.dir } : {}),
-		log,
 	});
-	cleanups.push(() => remote.close());
+	remote.attach(result.client, generation);
+	cleanups.push(() => closeClient(remote));
 	return remote;
+}
+
+async function closeClient(remote: RemoteClient): Promise<void> {
+	core().push("remote.client.close", { client: await remote.coreId() });
+	remote.close();
 }
 
 interface LinkLine {
@@ -447,7 +468,7 @@ describe("first contact, gated by Tailscale", () => {
 		rig.admit.answer = true;
 		const { a, hosts, paired } = await connectedClient(rig);
 		expect(rig.admit.asked.map(seen => seen.nodeId)).toEqual(["nLAPTOP", "nLAPTOP"]);
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 		expect(rig.admit.asked).toHaveLength(2);
@@ -503,7 +524,7 @@ describe("first contact, gated by Tailscale", () => {
 	it("the client refuses a host that answers with another key than the one it pinned", async () => {
 		const rig = await startHost();
 		const { a, paired } = await connectedClient(rig);
-		const remote = client(a, { ...paired, staticPub: generateKeyPair().publicKey });
+		const remote = await client(a, { ...paired, staticPub: generateKeyPair().publicKey });
 		remote.connect();
 		expect(await untilError(remote)).toBe("key_mismatch");
 		// And a first contact for a node pinned to another key fails the same way.
@@ -520,12 +541,12 @@ describe("first contact, gated by Tailscale", () => {
 describe("listening", () => {
 	it("listens only on the addresses it is given, and nowhere without them", async () => {
 		const rig = await startHost();
-		expect(rig.host.addresses()).toEqual([`${LOOPBACK}:${rig.port}`]);
+		expect(rig.state.addresses).toEqual([`${LOOPBACK}:${rig.port}`]);
 		rig.addresses.hosts = [];
 		await rig.host.rebind();
-		expect(rig.host.port).toBeNull();
-		expect(rig.host.addresses()).toEqual([]);
-		expect(rig.host.listenError).toBeNull();
+		expect(rig.state.port).toBeNull();
+		expect(rig.state.addresses).toEqual([]);
+		expect(rig.state.listenError).toBeNull();
 	});
 
 	it("skips a port the system reserves as it skips a busy one (Windows answers EACCES for its excluded ranges)", async () => {
@@ -534,16 +555,16 @@ describe("listening", () => {
 		await held.release(1);
 		const base = held.base;
 		const rig = await startHost(await side(), base, [LOOPBACK], undefined, { refusePorts: { [base]: "EACCES" } });
-		expect(rig.host.port).toBe(base + 1);
-		expect(rig.host.listenError).toBeNull();
+		expect(rig.state.port).toBe(base + 1);
+		expect(rig.state.listenError).toBeNull();
 	});
 
 	it("listens on the address devices dial when another of its addresses cannot be bound", async () => {
 		// A tailnet address this computer does not have: binding it fails as a Windows IPv6 tailnet address once did.
 		const rig = await startHost(await side(), 0, [LOOPBACK, ABSENT_TAILNET]);
-		expect(rig.host.port).not.toBeNull();
-		expect(rig.host.addresses()).toEqual([`${LOOPBACK}:${rig.host.port}`]);
-		expect((await probeHost(`${LOOPBACK}:${rig.host.port}`)).ok).toBe(true);
+		expect(rig.state.port).not.toBeNull();
+		expect(rig.state.addresses).toEqual([`${LOOPBACK}:${rig.state.port}`]);
+		expect((await probeHost(`${LOOPBACK}:${rig.state.port}`)).ok).toBe(true);
 	});
 
 	it("takes the next port of its list when the first is busy, and says so when all are", async () => {
@@ -551,19 +572,19 @@ describe("listening", () => {
 		for (const index of [1, 2, 3, 4]) await one.release(index);
 		const base = one.base;
 		const next = await startHost(await side(), base);
-		expect(next.host.port).toBe(base + 1);
-		await next.host.stop();
+		expect(next.state.port).toBe(base + 1);
+		await next.host.setHost(false);
 
 		const held = await heldRun(5);
 		const all = held.base;
 		const rig = await startHost(await side(), all);
-		expect(rig.host.port).toBeNull();
-		expect(rig.host.listenError).toEqual({ code: "port_in_use", ports: [all, all + 1, all + 2, all + 3, all + 4] });
+		expect(rig.state.port).toBeNull();
+		expect(rig.state.listenError).toEqual({ code: "port_in_use", ports: [all, all + 1, all + 2, all + 3, all + 4] });
 		// A port coming free is taken on the next rebind (devices.ts runs one every 15 s).
 		await held.release(0);
 		await rig.host.rebind();
-		expect(rig.host.port).toBe(all);
-		expect(rig.host.listenError).toBeNull();
+		expect(rig.state.port).toBe(all);
+		expect(rig.state.listenError).toBeNull();
 	});
 });
 
@@ -585,14 +606,14 @@ describe("a host whose addresses change while a device is connected", () => {
 		);
 		const { a, hosts, paired } = await connectedClient(rig);
 		await firstContactClosed.promise;
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 		return { rig, remote, lines };
 	}
 
 	async function answers(rig: HostRig): Promise<boolean> {
-		const port = rig.host.port;
+		const port = rig.state.port;
 		return port !== null && (await probeHost(`${LOOPBACK}:${port}`)).ok;
 	}
 
@@ -600,12 +621,12 @@ describe("a host whose addresses change while a device is connected", () => {
 		const { rig, remote } = await linkedHost();
 		rig.addresses.hosts = [];
 		await rig.host.rebind();
-		expect(rig.host.port).toBeNull();
+		expect(rig.state.port).toBeNull();
 
 		rig.addresses.hosts = [LOOPBACK];
 		await rig.host.rebind();
 
-		expect(rig.host.port).toBe(rig.port);
+		expect(rig.state.port).toBe(rig.port);
 		expect(await answers(rig)).toBe(true);
 		expect(remote.state).toBe("online");
 		expect(await remote.request("echo", "kept")).toBe("kept");
@@ -630,7 +651,7 @@ describe("a host whose addresses change while a device is connected", () => {
 		rig.addresses.hosts = [ABSENT_TAILNET];
 		await rig.host.rebind();
 		await rig.host.rebind();
-		expect(rig.host.port).toBeNull();
+		expect(rig.state.port).toBeNull();
 		// Each poll tries again; only the first says it listens nowhere.
 		expect(lines.filter(line => line.message === "not-listening")).toEqual([
 			{ message: "not-listening", details: { wanted: 1, links: 1, ms: expect.any(Number) } },
@@ -693,7 +714,7 @@ describe("a host's ports, one of them silent", () => {
 		const rig = await startHost();
 		const { a, paired } = await connectedClient(rig);
 		// The record's own addresses, the silent one first (no store: the client dials what it was given).
-		const remote = client(a, { ...paired, addresses: [SILENT, `${LOOPBACK}:${rig.port}`] });
+		const remote = await client(a, { ...paired, addresses: [SILENT, `${LOOPBACK}:${rig.port}`] });
 		const started = Date.now();
 		remote.connect();
 		await untilState(remote, "online", 2_500);
@@ -719,12 +740,12 @@ describe("authenticated link", () => {
 	it("round-trips requests", async () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 
 		expect(remote.hello).toEqual({ protocol: 1, appVersion: APP_VERSION, name: "Studio", ...MACHINE });
-		expect(rig.host.connections().map(peer => peer.deviceId)).toEqual([a.identity.deviceId]);
+		expect(rig.state.peers.filter(peer => peer.online).map(peer => peer.deviceId)).toEqual([a.identity.deviceId]);
 		expect(await remote.request("echo", { nested: [1, "two"] })).toEqual({ nested: [1, "two"] });
 		// The host's event ends in the core (`devices/client.rs`); its reply still comes after it.
 		expect(await remote.request("push", { n: 7 })).toBe("sent");
@@ -738,7 +759,7 @@ describe("authenticated link", () => {
 	it("a request the device gives up on stops at the host, and a closed link stops the rest", async () => {
 		const rig = await startHost();
 		const { a, paired } = await connectedClient(rig);
-		const remote = client(a, paired);
+		const remote = await client(a, paired);
 		remote.connect();
 		await untilState(remote, "online");
 		heldReads.length = 0;
@@ -749,7 +770,7 @@ describe("authenticated link", () => {
 		const second = remote.request("held", null, 60_000).catch(() => undefined);
 		await vi.waitFor(() => expect(heldReads).toHaveLength(2));
 		expect(heldReads[1]?.aborted).toBe(false);
-		await rig.host.stop();
+		await rig.host.setHost(false);
 		await second;
 		expect(heldReads[1]?.aborted).toBe(true);
 	});
@@ -757,12 +778,12 @@ describe("authenticated link", () => {
 	it("rejects requests with remote_offline when not online", async () => {
 		const rig = await startHost();
 		const { a, paired } = await connectedClient(rig);
-		const remote = client(a, paired);
+		const remote = await client(a, paired);
 		expect((await rejection(remote.request("echo", 1))).code).toBe("remote_offline");
 
 		remote.connect();
 		await untilState(remote, "online");
-		await rig.host.stop();
+		await rig.host.setHost(false);
 		await untilState(remote, "offline");
 		expect((await rejection(remote.request("echo", 1))).code).toBe("remote_offline");
 	});
@@ -770,13 +791,13 @@ describe("authenticated link", () => {
 	it("a blocked node is dropped and refused on its next connection", async () => {
 		const rig = await startHost();
 		const { a, paired } = await connectedClient(rig);
-		const remote = client(a, paired);
+		const remote = await client(a, paired);
 		remote.connect();
 		await untilState(remote, "online");
 
 		rig.gate.next = () => ({ ok: false, code: "blocked" });
 		await rig.host.revoke(a.identity.deviceId);
-		expect(rig.host.connections()).toEqual([]);
+		expect(rig.state.peers.filter(peer => peer.online)).toEqual([]);
 		expect(await rig.peers.get(a.identity.deviceId)).toBeUndefined();
 		await untilState(remote, "offline");
 		remote.connect();
@@ -788,7 +809,7 @@ describe("authenticated link", () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
 		await fakeLinkClock();
-		const remote = client(a, paired, hosts, log);
+		const remote = await client(a, paired, hosts, log);
 		remote.connect();
 		await untilState(remote, "online");
 		rig.gate.next = () => ({ ok: false, code: "blocked" });
@@ -818,7 +839,7 @@ describe("authenticated link", () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
 		await fakeLinkClock();
-		const remote = client(a, paired, hosts, log);
+		const remote = await client(a, paired, hosts, log);
 		remote.connect();
 		await untilState(remote, "online");
 		rig.gate.next = () => ({ ok: false, code: "blocked" });
@@ -863,7 +884,7 @@ describe("authenticated link", () => {
 			inbound.on("error", () => {});
 			outbound.on("error", () => {});
 		});
-		const remote = client(a, { ...paired, addresses: [`${LOOPBACK}:${relay.port}`] });
+		const remote = await client(a, { ...paired, addresses: [`${LOOPBACK}:${relay.port}`] });
 		remote.connect();
 		await untilState(remote, "online");
 		expect(await remote.request("echo", "clean")).toBe("clean");
@@ -871,18 +892,18 @@ describe("authenticated link", () => {
 		armed = true;
 		const error = await rejection(remote.request("echo", "tampered"));
 		expect(error.code).toBe("remote_offline");
-		expect(rig.host.connections()).toEqual([]);
+		expect(rig.state.peers.filter(peer => peer.online)).toEqual([]);
 	});
 
 	// Real time: the client's 1 s backoff runs against real sockets, which fake timers would stall.
 	it("reconnects after the host restarts", async () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 
-		await rig.host.stop();
+		await rig.host.setHost(false);
 		await untilState(remote, "offline");
 		const restarted = await startHost(rig.b, rig.port);
 		expect(restarted.port).toBe(rig.port);
@@ -896,7 +917,7 @@ describe("authenticated link", () => {
 		const { port: dead } = await listenFake(socket => socket.destroy());
 		const working = `${LOOPBACK}:${rig.port}`;
 		await hosts.update(paired.deviceId, { addresses: [`${LOOPBACK}:${dead}`, working] });
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 		expect((await hostStore(a.dir).get(paired.deviceId))?.addresses).toEqual([working, `${LOOPBACK}:${dead}`]);
@@ -912,10 +933,10 @@ describe("a link that dropped or went silent", () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
 		await fakeLinkClock();
-		const remote = client(a, paired, hosts, log);
+		const remote = await client(a, paired, hosts, log);
 		remote.connect();
 		await untilState(remote, "online");
-		await rig.host.stop();
+		await rig.host.setHost(false);
 		const dropping = await listenFake(socket => socket.destroy(), rig.port);
 		await untilState(remote, "offline");
 		for (const delay of [1_000, 2_000, 4_000, 8_000]) await failedRetry(remote, delay);
@@ -991,7 +1012,7 @@ describe("a link that dropped or went silent", () => {
 		});
 		await fakeLinkClock();
 		const { lines, log } = linkLog();
-		const remote = client(a, { ...paired, addresses: [`${LOOPBACK}:${relay.port}`] }, undefined, log);
+		const remote = await client(a, { ...paired, addresses: [`${LOOPBACK}:${relay.port}`] }, undefined, log);
 		remote.connect();
 		await untilState(remote, "online");
 		await advanceCoreTimers(5_000);
@@ -1037,7 +1058,7 @@ describe("a link that dropped or went silent", () => {
 			for (const socket of held) socket.destroy();
 		});
 		const { lines, log } = linkLog();
-		const remote = client(a, { ...paired, addresses: [`${LOOPBACK}:${relay.port}`] }, undefined, log);
+		const remote = await client(a, { ...paired, addresses: [`${LOOPBACK}:${relay.port}`] }, undefined, log);
 		const dialStarted = performance.now();
 		remote.connect();
 		await handshakeStarted.promise;
@@ -1060,11 +1081,11 @@ describe("a link that dropped or went silent", () => {
 		const { a, hosts, paired } = await connectedClient(rig);
 		await fakeLinkClock();
 		const { lines, log } = linkLog();
-		const remote = client(a, paired, hosts, log);
+		const remote = await client(a, paired, hosts, log);
 		remote.connect();
 		await untilState(remote, "online");
 		await advanceCoreTimers(2_000);
-		await rig.host.stop();
+		await rig.host.setHost(false);
 		const dropping = await listenFake(socket => socket.destroy(), rig.port);
 		await untilState(remote, "offline");
 		await failedRetry(remote, 1_000);
@@ -1091,10 +1112,10 @@ describe("a link that dropped or went silent", () => {
 		const rig = await startHost();
 		const { a, hosts, paired } = await connectedClient(rig);
 		await fakeLinkClock();
-		const remote = client(a, paired, hosts, log);
+		const remote = await client(a, paired, hosts, log);
 		remote.connect();
 		await untilState(remote, "online");
-		await rig.host.stop();
+		await rig.host.setHost(false);
 		await untilState(remote, "offline");
 		return { rig, remote };
 	}
@@ -1150,10 +1171,10 @@ describe("a link that dropped or went silent", () => {
 			if (message === "closed" && ++closes === 2) settled.resolve();
 		});
 		const { a, hosts, paired } = await connectedClient(rig);
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
-		remote.close();
+		await closeClient(remote);
 		await settled.promise;
 
 		expect(lines.map(line => line.message).sort()).toEqual(["closed", "closed", "open", "open"]);
@@ -1186,7 +1207,7 @@ describe("the host's traffic line", () => {
 		const rig = await startHost(await side(), 0, [LOOPBACK], log, { trafficMs: TRAFFIC_MS });
 		const { a, hosts, paired } = await connectedClient(rig);
 		await fakeLinkClock();
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 		lines.length = 0;
@@ -1244,11 +1265,11 @@ describe("the host's traffic line", () => {
 		const { lines, log } = linkLog();
 		const rig = await startHost(await side(), 0, [LOOPBACK], log);
 		const { a, hosts, paired } = await connectedClient(rig);
-		const remote = client(a, paired, hosts);
+		const remote = await client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 		await remote.request("push", { pad: "x".repeat(300_000) });
-		remote.close();
+		await closeClient(remote);
 		await vi.waitFor(() => expect(lines.filter(line => line.message === "closed")).toHaveLength(2));
 		expect(lines.filter(line => line.message === "traffic")).toHaveLength(1);
 	});
@@ -1298,7 +1319,7 @@ describe("protocol versions", () => {
 				link.send({ t: "hello", protocol: 2, appVersion: "9.0.0", name: "Future", ...MACHINE });
 			})().catch(() => link.destroy());
 		});
-		const remote = client(a, {
+		const remote = await client(a, {
 			deviceId: b.identity.deviceId,
 			name: "Future",
 			staticPub: b.identity.publicKey,
@@ -1341,6 +1362,6 @@ describe("protocol versions", () => {
 		link.send({ t: "hello", protocol: 2, appVersion: "9.0.0", name: "Future" });
 		expect(await link.receive(2_000)).toEqual({ t: "error", code: "protocol" });
 		link.destroy();
-		expect(rig.host.connections()).toEqual([]);
+		expect(rig.state.peers.filter(peer => peer.online)).toEqual([]);
 	});
 });

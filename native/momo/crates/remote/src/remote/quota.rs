@@ -250,6 +250,25 @@ impl Quota {
     }
 }
 
+/// Read the ledger for each captured pairing generation. Keep the same local day for
+/// every row, including when midnight passes while this snapshot is being read.
+pub(super) fn peer_views(dir: &Path, peers: &[Map<String, Value>]) -> Result<Vec<Value>, Fault> {
+    let path = dir.join(Which::Peers.file());
+    let day = today();
+    peers
+        .iter()
+        .map(|peer| {
+            let id = peer["deviceId"].as_str().unwrap_or_default();
+            let pairing = peer
+                .get("pairedAt")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| Fault::new("unknown_device", "Missing pairing generation"))?;
+            let record = Record::new(pairing, peer.get("limits"), peer.get("usage"));
+            ledger::apply(&ledger_path(&path, id), record, Action::View, &day).map(|(view, _)| view)
+        })
+        .collect()
+}
+
 /// Settings uses the same journal and day boundary as a web quota reservation.
 pub(crate) fn web_view(dir: &Path, id: &str) -> Result<Value, Fault> {
     Quota::new(Which::Web, dir).run(id, Action::View, &today())
