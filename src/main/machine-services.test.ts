@@ -120,6 +120,7 @@ function localMachine(
 		bridgeHealth: () => ({ results: [] }),
 		cliTools: {
 			state: async () => ({ autoUpdate: true, tools: [] }),
+			setAutoUpdate: async () => {},
 			run: async () => ({ autoUpdate: true, tools: [] }),
 		},
 	});
@@ -388,6 +389,15 @@ describe("machineFor", () => {
 			statsText,
 		});
 		await expect(garbled.ompUpdate()).rejects.toThrow();
+	});
+
+	it("writes the tool update switch on the named host", async () => {
+		const host = fakeHost();
+		const remote = new RemoteMachine({ request: host.request, device: "host-b", statsText });
+		await remote.setToolsAutoUpdate(false);
+		expect(host.calls).toEqual([
+			{ device: "host-b", method: "host.cliTools.setAutoUpdate", params: { enabled: false }, timeoutMs: undefined },
+		]);
 	});
 });
 
