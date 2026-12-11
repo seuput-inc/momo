@@ -121,16 +121,18 @@ pub fn is_launcher(file: &Path, windows: bool) -> bool {
     let Ok(real) = file.canonicalize() else {
         return false;
     };
-    if launcher_name(&real, windows) {
-        return true;
-    }
-    #[cfg(unix)]
-    if !windows {
-        use std::os::unix::fs::PermissionsExt;
-        return real
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    }
+    launcher_name(&real, windows) || (!windows && executable(&real))
+}
+
+#[cfg(unix)]
+fn executable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) -> bool {
     false
 }
 

@@ -581,9 +581,13 @@ mod tests {
     #[tokio::test]
     async fn a_replacement_core_still_answers_an_accepted_delivery_without_sending_it() {
         let dir = std::env::temp_dir().join(format!(
-            "momo-delivery-ledger-{}-{:?}",
+            "momo-delivery-ledger-{}-{}",
             std::process::id(),
+            // A number: `SystemTime`'s Debug form holds `:`, which no Windows file name may.
             std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let lost = fresh_ledger();
