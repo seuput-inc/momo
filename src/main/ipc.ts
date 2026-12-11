@@ -238,7 +238,6 @@ import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
-import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperHost, stockHelperRequest } from "./stock-helper";
 import {
 	applyTabAccountSelection,
@@ -1024,11 +1023,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// IPC Command Handlers
 	// ========================================================================
 	// `runtime:error-report` is the shell's own (`tauri-shell/src/native_sink.rs`, written through the core's
-	// `logs.runtime`). `runtime:startup-mark` routes from tauri-shell to momo-core (`crates/core/src/ipc/runtime.rs`)
-	// and back here: the mark's `sinceLaunchMs` is main's clock and it moves main's hang-watchdog step.
-	bindCorePort("runtime.ipcPort", {
-		startupMark: (call: CoreIpcPortCall) => markStartupFromRenderer(call.args?.[0]),
-	});
+	// `logs.runtime`). `runtime:startup-mark` is the core's (`crates/core/src/ipc/runtime.rs`): the shell keeps main's
+	// clock, the marks written this launch and the hang watchdog (`tauri-shell/src/watchdog/startup.rs`).
 
 	// `log:snapshot` routes directly from tauri-shell to momo-core (`crates/services/src/logs/mod.rs`).
 

@@ -1,5 +1,11 @@
-//! Renderer marks reach main through the IPC port for a sample on the same monotonic clock as host marks.
-//! The core admits each mark and builds its `logs.runtime` report. Main carries the checkpoint across restarts.
+//! Launch timing marks and the runtime log's writes.
+//!
+//! Main's own marks (`src/main/startup-timing.ts`) ask `runtime.startupMark` with their checkpoint and clock. A page's
+//! mark (`runtime:startup-mark`, B3-37) never reaches main: the core admits it and asks the shell's port twice. First,
+//! `runtime.startupMark {mark}` claims the mark for this launch of main and reads main's clock. The shell keeps both
+//! across core restarts, as main's checkpoint did, and a claimed mark is not claimed again. Then, after the core has
+//! built the report and phase as for main's marks, `runtime.startupStep {phase, step, report}` moves the shell's hang
+//! watchdog and writes the line with main's context (`tauri-shell/src/watchdog/startup.rs`).
 
 use std::sync::Mutex;
 
@@ -7,23 +13,16 @@ use momo_base::relock::Relock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
+use crate::ipc::{Handled, IpcContext, shell_request};
 use crate::logs::runtime::RuntimeLine;
 use crate::server::{Answer, Fault, Registry, Reply};
 use tokio::sync::oneshot;
-
-static PORT: IpcPort = IpcPort::new(
-    "runtime_unavailable",
-    "Runtime logging IPC service is not connected",
-);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add("logs.runtime", |call| write_log_line(call.params()));
     registry.add("runtime.startupMark", |call| {
         Box::pin(async move { startup_mark(call.params()?) })
     });
-    registry.add("runtime.ipcPort", |call| PORT.open_call(call));
 }
 
 /// Take this line's place at receipt. A desktop line reads the folder in the same order on the pool's hub. Later
@@ -71,9 +70,14 @@ struct Mark {
 const RENDERER_STARTUP_MARKS: &[&str] =
     &["renderer-mounted", "first-run-check", "first-run-visible"];
 
-fn startup_mark(mut sample: Mark) -> Result<Reply, Fault> {
+fn startup_mark(sample: Mark) -> Result<Reply, Fault> {
+    Reply::json(&mark_report(sample))
+}
+
+/// The checkpoint with the mark, its watchdog phase and its `logs.runtime` report; null for a mark already written.
+fn mark_report(mut sample: Mark) -> Value {
     if sample.written.contains(&sample.mark) {
-        return Reply::json(&Value::Null);
+        return Value::Null;
     }
     sample
         .details
@@ -84,33 +88,57 @@ fn startup_mark(mut sample: Mark) -> Result<Reply, Fault> {
         "startup"
     };
     sample.written.push(sample.mark.clone());
-    Reply::json(&json!({
+    json!({
         "written": sample.written, "phase": phase,
         "report": {"source": "startup-timing", "message": sample.mark, "details": sample.details}
-    }))
+    })
 }
 
-pub(super) fn ipc_startup_mark(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if args
+/// The shell's answer to `runtime.startupMark`: main's clock when the mark was claimed, or null when this launch of
+/// main already wrote it.
+#[derive(Deserialize)]
+struct Claimed {
+    elapsed: f64,
+}
+
+pub(super) fn ipc_startup_mark(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let mark = args
         .first()
         .and_then(Value::as_str)
-        .is_some_and(|name| RENDERER_STARTUP_MARKS.contains(&name))
-    {
-        PORT.ask_void("startupMark", ctx, args)
-    } else {
-        Box::pin(async { Ok(None) })
-    }
+        .filter(|name| RENDERER_STARTUP_MARKS.contains(name))
+        .map(str::to_owned);
+    Box::pin(async move {
+        let Some(mark) = mark else {
+            return Ok(None);
+        };
+        let claimed: Option<Claimed> =
+            shell_request("runtime.startupMark", &json!({ "mark": mark })).await?;
+        let Some(Claimed { elapsed }) = claimed else {
+            return Ok(None);
+        };
+        let sample = Mark {
+            written: Vec::new(),
+            mark: mark.clone(),
+            elapsed,
+            details: Map::new(),
+        };
+        let built = mark_report(sample);
+        shell_request::<Value>(
+            "runtime.startupStep",
+            &json!({ "phase": built["phase"], "step": mark, "report": built["report"] }),
+        )
+        .await?;
+        Ok(None)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
+    use crate::ports::apply_answer;
     use crate::server::Events;
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
@@ -193,10 +221,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_startup_mark_over_port() {
+    async fn a_page_mark_is_claimed_on_the_shells_clock_and_stepped_there() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
+        crate::ipc::windows::SHELL.send_replace(None);
 
+        // Only the renderer's marks are admitted; nothing is asked for the rest.
         for value in [
             Value::Null,
             json!(["renderer-mounted"]),
@@ -210,33 +239,54 @@ mod tests {
                     .is_none()
             );
         }
-        for name in ["renderer-mounted", "first-run-check", "first-run-visible"] {
-            assert_eq!(
-                ipc_startup_mark(ctx(Some(1), None), vec![json!(name)])
-                    .await
-                    .err()
-                    .unwrap()
-                    .code,
-                "runtime_unavailable"
-            );
-        }
+        // An admitted mark with no shell fails at once.
+        let fault = ipc_startup_mark(ctx(Some(1), None), vec![json!("renderer-mounted")])
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, "shell_unavailable");
 
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_203, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
+        let (shell, _out, mut frames) = Events::capture();
+        crate::ipc::windows::attach(&shell).unwrap();
+        let port = crate::ipc::windows::SHELL.borrow().clone().unwrap();
+        let mut next_ask = async |method: &str| {
+            let frame = frames.recv().await.unwrap();
+            let request: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(request["event"], "port");
+            assert_eq!(request["data"]["method"], method);
+            (
+                request["data"]["ask"].as_u64().unwrap(),
+                request["data"]["args"].clone(),
+            )
+        };
 
+        // A paired page's mark is the same claim as a window's.
         let mark = tokio::spawn(ipc_startup_mark(
             ctx(Some(-1), Some("conn-rt")),
-            vec![json!("renderer-mounted")],
+            vec![json!("first-run-check")],
         ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "startupMark");
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-rt");
-        assert_eq!(parsed["data"]["args"]["args"], json!(["renderer-mounted"]));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        let (ask, args) = next_ask("runtime.startupMark").await;
+        assert_eq!(args, json!({"mark": "first-run-check"}));
+        apply_answer(&port, ask, Ok(r#"{"elapsed": 41.6}"#));
+        let (ask, args) = next_ask("runtime.startupStep").await;
+        assert_eq!(
+            args,
+            json!({"phase": "running", "step": "first-run-check", "report": {
+                "source": "startup-timing", "message": "first-run-check", "details": {"sinceLaunchMs": 42}
+            }})
+        );
+        apply_answer(&port, ask, Ok("null"));
         assert_eq!(mark.await.unwrap().unwrap(), None);
 
-        PORT.replace(None);
+        // A mark this launch already wrote: the shell answers null and nothing more is asked.
+        let again = tokio::spawn(ipc_startup_mark(
+            ctx(Some(1), None),
+            vec![json!("renderer-mounted")],
+        ));
+        let (ask, _) = next_ask("runtime.startupMark").await;
+        apply_answer(&port, ask, Ok("null"));
+        assert_eq!(again.await.unwrap().unwrap(), None);
+        assert!(frames.try_recv().is_err());
+
+        crate::ipc::windows::SHELL.send_replace(None);
     }
 }
