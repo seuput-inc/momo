@@ -691,7 +691,7 @@ What each port keeps:
 | `models.ipcPort` | `stockHost` | The lazy stock-helper host id, which main rotates at each omp update. |
 | | `signInProbe` | AccountsCoreBridge's startup account mirror and the omp setup gate. |
 | | `upsertProvider`, `deleteProvider` | Claude key edits share the account registration receipt and intent queue. |
-| | `getAccountRotation`, `setAccountRotation` | The bridge self-check verdict (`evenSupported`) and the push to each sidecar's bridge relay and hosted tabs (`account-rotation.ts`). |
+| | `getAccountRotation`, `setAccountRotation` | The bridge self-check verdict (`evenSupported`), prefsStore's answer cache, AccountsCoreBridge's mirror and the push to main's sidecars and hosted tabs (`account-rotation.ts`; the core's own lanes follow `pool.accountRotation` since B3-39). |
 | | `setCreditSpend` | The push to each local sidecar (`syncCreditSpend`) and to hosted tabs. |
 | `omp.hostIpcPort` | `desktopBusy` | Working tabs (`quitRisk`) and the tabs this computer runs for paired devices. |
 | | `getBridgeHealth` | `BridgeHealth`'s probe results and the held omp update. |
