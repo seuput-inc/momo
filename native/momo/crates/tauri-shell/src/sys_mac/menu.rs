@@ -144,16 +144,12 @@ fn modifier_mask(accelerator: &Accelerator) -> usize {
         | (if mods.meta { COMMAND } else { 0 })
 }
 
-fn nsstring(text: &str) -> Retained<NSString> {
-    NSString::from_str(text)
-}
-
 fn new_menu(title: &str) -> Retained<AnyObject> {
     // SAFETY: `new` creates an NSMenu (+1); the title is an NSString; the menu is left to enable its items itself
     // off, because every item's state comes from the template.
     unsafe {
         let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
-        let _: () = msg_send![&*menu, setTitle: &*nsstring(title)];
+        let _: () = msg_send![&*menu, setTitle: &*NSString::from_str(title)];
         let _: () = msg_send![&*menu, setAutoenablesItems: Bool::NO];
         menu
     }
@@ -164,7 +160,7 @@ fn new_item(entry: &ItemEntry, target: &MenuTarget, tag: isize) -> Retained<AnyO
     // SAFETY: messages to a freshly created NSMenuItem; every argument matches the selector's type.
     unsafe {
         let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
-        let _: () = msg_send![&*item, setTitle: &*nsstring(&entry.label)];
+        let _: () = msg_send![&*item, setTitle: &*NSString::from_str(&entry.label)];
         match entry.role.as_deref().and_then(selector_of) {
             // A role acts on the app or the key window through the responder chain: no target.
             Some(action) => {
@@ -178,7 +174,7 @@ fn new_item(entry: &ItemEntry, target: &MenuTarget, tag: isize) -> Retained<AnyO
         if let Some(accelerator) = &entry.accelerator
             && let Some(key) = accelerator.mac_key_equivalent()
         {
-            let _: () = msg_send![&*item, setKeyEquivalent: &*nsstring(&key.to_string())];
+            let _: () = msg_send![&*item, setKeyEquivalent: &*NSString::from_str(&key.to_string())];
             let _: () = msg_send![&*item, setKeyEquivalentModifierMask: modifier_mask(accelerator)];
         }
         let state: isize = if matches!(entry.mark, Mark::Checkbox(true) | Mark::Radio(true)) {
@@ -190,13 +186,13 @@ fn new_item(entry: &ItemEntry, target: &MenuTarget, tag: isize) -> Retained<AnyO
         let _: () = msg_send![&*item, setEnabled: Bool::new(entry.enabled)];
         let _: () = msg_send![&*item, setTag: tag];
         if let Some(tip) = &entry.tool_tip {
-            let _: () = msg_send![&*item, setToolTip: &*nsstring(tip)];
+            let _: () = msg_send![&*item, setToolTip: &*NSString::from_str(tip)];
         }
         if let Some(sublabel) = &entry.sublabel {
             // NSMenuItem.subtitle exists from macOS 14.4.
             let responds: Bool = msg_send![&*item, respondsToSelector: sel!(setSubtitle:)];
             if responds.as_bool() {
-                let _: () = msg_send![&*item, setSubtitle: &*nsstring(sublabel)];
+                let _: () = msg_send![&*item, setSubtitle: &*NSString::from_str(sublabel)];
             }
         }
         item
@@ -226,7 +222,7 @@ fn fill_menu(menu: &AnyObject, entries: &[Entry], target: &MenuTarget, tag_base:
                     entries,
                 } => {
                     let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
-                    let _: () = msg_send![&*item, setTitle: &*nsstring(label)];
+                    let _: () = msg_send![&*item, setTitle: &*NSString::from_str(label)];
                     let _: () = msg_send![&*item, setEnabled: Bool::new(*enabled)];
                     let sub = new_menu(label);
                     fill_menu(&sub, entries, target, tag_base);

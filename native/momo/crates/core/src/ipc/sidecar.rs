@@ -1,7 +1,7 @@
 //! Direct core IPC handlers for all `sidecar:*` and `wsl-host:project-*` channels
 //! (7 channels, H(c), routed `tauri-shell -> momo-core`):
 //! `sidecar:restart`, `sidecar:status-get`, `sidecar:select-project`, `sidecar:set-project`,
-//! `sidecar:default-workspace` over main's `sidecar.ipcPort`; `wsl-host:project-get`, `wsl-host:project-set` answered
+//! over main's `sidecar.ipcPort`; `sidecar:default-workspace` resolves here locally or on its host; `wsl-host:project-get`, `wsl-host:project-set` answered
 //! here (they were main's `sidecar.wslProjectIpcPort`, `src/main/wsl-project-ipc.ts`): the caller's window and active
 //! tab are read from main's pool in the core, the sidebar's project list from `<userData>/prefs.json`, and the choice
 //! is kept by `setup/wsl/project.rs`.
@@ -26,8 +26,30 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add("sidecar.ipcPort", |call| PORT.open_call(call));
 }
 
-pub(super) fn ipc_default_workspace(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("defaultWorkspace", ctx, args)
+pub(super) fn ipc_default_workspace(_: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        if let Some(device) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            return Ok(Some(
+                crate::remote::devices::host_call::request(
+                    device,
+                    "workspace.default",
+                    serde_json::json!({}),
+                    None,
+                )
+                .await?,
+            ));
+        }
+        let dir = crate::server::on_pool(
+            || momo_base::fs::default_workspace(&momo_base::paths::momo_home(), true),
+            "The file system call panicked",
+        )
+        .await??;
+        Ok(Some(serde_json::json!(dir)))
+    })
 }
 
 pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -274,12 +296,6 @@ mod tests {
                 "true",
                 json!(true),
             ),
-            (
-                "defaultWorkspace",
-                tokio::spawn(ipc_default_workspace(ctx(Some(4), None), vec![Value::Null])),
-                r#""/home/user""#,
-                json!("/home/user"),
-            ),
         ] {
             let frame = frames.recv().await.unwrap();
             let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
@@ -291,6 +307,9 @@ mod tests {
             );
             assert_eq!(call.await.unwrap().unwrap(), Some(expected));
         }
+
+        let remote = ipc_default_workspace(ctx(Some(4), None), vec![json!("missing")]).await;
+        assert_eq!(remote.unwrap_err().code, "remote_unknown_device");
 
         let restart = tokio::spawn(ipc_restart(
             ctx(Some(4), None),
