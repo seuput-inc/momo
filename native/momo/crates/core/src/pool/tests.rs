@@ -4124,32 +4124,106 @@ async fn a_tab_that_settles_in_time_or_goes_away_writes_nothing_and_a_new_stretc
     );
 }
 
+/// Main's `spawnWindow` decisions, now the pool's (`spawnPlan`): an untargeted window restores the first saved one (at
+/// its active tab's folder, this computer's startup folder for a paired device's), else starts fresh in Work; an asked
+/// folder stays (an empty one is the startup folder); a paired device's tab keeps the startup folder for the window.
 #[tokio::test]
-async fn a_window_spawn_target_starts_an_untargeted_window_fresh_in_work_and_keeps_an_asked_one() {
+async fn a_spawn_plan_restores_the_saved_window_else_starts_fresh_in_work_and_keeps_an_asked_target()
+ {
     let mut main = Main::start(opts()).await;
-    let lookups = json!({"fallback": "/last-project", "work": "/neutral-home"});
-    let mut ask = lookups.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    for folder in ["last", "saved", "momo-home"] {
+        std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+    }
+    let prefs = path("prefs.json");
+    let saved = json!({"version": 1, "activeIndex": 1, "tabs": [
+        {"cwd": path("saved"), "kind": "agent"},
+        {"cwd": path("saved"), "kind": "chat"},
+    ]});
+    std::fs::write(
+        &prefs,
+        json!({"lastProject": path("last"), "tabLayouts": [saved]}).to_string(),
+    )
+    .unwrap();
+    let inputs = json!({
+        "prefs": prefs, "argv": [], "processCwd": "/", "home": path("home"), "momoHome": path("momo-home"),
+    });
+    let ask = |extra: Value| {
+        let mut ask = inputs.clone();
+        ask.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        ask
+    };
+    let plan = main.call("spawnPlan", ask(json!({}))).await;
+    assert_eq!(plan["window"], path("saved"), "{plan}");
     assert_eq!(
-        main.call("windowSpawnTarget", ask.clone()).await,
-        json!({"cwd": "/neutral-home", "kind": "agent", "fresh": true, "placeholder": true})
+        plan["layout"]["tabs"].as_array().unwrap().len(),
+        2,
+        "{plan}"
     );
-    ask["cwd"] = json!("/selected-project");
+    assert!(plan.get("tab").is_none());
+
+    let work = main
+        .call("spawnPlan", ask(json!({"skipLayout": true})))
+        .await;
+    let work_dir = momo_base::paths::chats_dir(&dir.path().join("momo-home"));
     assert_eq!(
-        main.call("windowSpawnTarget", ask).await,
-        json!({"cwd": "/selected-project", "kind": "agent", "fresh": false, "placeholder": false})
+        work,
+        json!({"window": work_dir.to_string_lossy(), "tab": {
+            "cwd": work_dir.to_string_lossy(), "kind": "agent", "fresh": true, "placeholder": true,
+        }})
     );
-    let mut ask = lookups.clone();
-    ask["sessionPath"] = json!("/sessions/chat.jsonl");
-    ask["kind"] = json!("chat");
+    assert!(work_dir.is_dir(), "the Work folder is made for the window");
+    // A board page never restores the saved window.
     assert_eq!(
-        main.call("windowSpawnTarget", ask.clone()).await,
-        json!({"cwd": "/last-project", "kind": "chat", "fresh": false, "placeholder": false})
+        main.call("spawnPlan", ask(json!({"page": "board"}))).await["tab"]["placeholder"],
+        true
     );
-    ask["cwd"] = json!("");
+
     assert_eq!(
-        main.call("windowSpawnTarget", ask).await["cwd"],
-        "/last-project"
+        main.call("spawnPlan", ask(json!({"cwd": path("asked")})))
+            .await,
+        json!({"window": path("asked"), "tab": {
+            "cwd": path("asked"), "kind": "agent", "fresh": false, "placeholder": false,
+        }})
     );
+    let chat = main
+        .call(
+            "spawnPlan",
+            ask(json!({"cwd": "", "kind": "chat", "sessionPath": "/s/chat.jsonl"})),
+        )
+        .await;
+    assert_eq!(
+        chat,
+        json!({"window": path("last"), "tab": {
+            "cwd": path("last"), "kind": "chat", "fresh": false, "placeholder": false,
+            "sessionPath": "/s/chat.jsonl",
+        }})
+    );
+
+    let paired = main
+        .call(
+            "spawnPlan",
+            ask(json!({"cwd": "/host/project", "device": "phone"})),
+        )
+        .await;
+    assert_eq!(
+        paired,
+        json!({"window": path("last"), "tab": {
+            "cwd": "/host/project", "kind": "agent", "fresh": true, "placeholder": false, "device": "phone",
+        }})
+    );
+
+    // The saved window's active tab runs on a paired device: the window keeps this computer's startup folder.
+    let remote = json!({"version": 1, "activeIndex": 0, "tabs": [
+        {"cwd": "/host/project", "kind": "agent", "device": "phone", "sessionPath": "/host/s.jsonl"},
+    ]});
+    crate::prefs::set(&prefs, "tabLayouts", json!([remote])).unwrap();
+    let plan = main.call("spawnPlan", ask(json!({}))).await;
+    assert_eq!(plan["window"], path("last"), "{plan}");
+    assert_eq!(plan["layout"]["tabs"][0]["device"], "phone", "{plan}");
 }
 
 fn model_wait_locals(main: &Main) -> Vec<Value> {

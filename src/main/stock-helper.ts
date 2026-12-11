@@ -10,7 +10,7 @@ import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
-import { installedOmpForProfile, ompPackageRoot, ompPathEnv, spawnEnvOver } from "./omp-runtime";
+import { installedOmpForProfile, ompPackageRoot, spawnEnvOver } from "./omp-runtime";
 import { tookStep } from "./slow-steps";
 
 /** How long one request may wait (queued behind others included) before only that request fails. */
@@ -79,8 +79,10 @@ function answerLaunches(): void {
 async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise<WorkerLaunch> {
 	// The whole spawn environment is the core's (`spawnEnvOver`). Not `ompRunEnv`: the terminals worker's shells are the
 	// person's own, and keep whatever telemetry setting the person's environment has.
-	const [omp, host] = await Promise.all([installedOmpForProfile(), spawnEnvOver()]);
+	const omp = await installedOmpForProfile();
 	if (!omp.ok) throw refuseWithoutOmp(omp.error);
+	// omp's folder and Bun's bin folder go after the PATH there (`ompBin`), so the CLI's `env bun` shebang resolves.
+	const host = await spawnEnvOver(undefined, false, omp.runtime.bin);
 	const root = ompPackageRoot(omp.runtime.bin);
 	if (!root) throw new Error("Cannot locate omp package");
 	return {
@@ -89,7 +91,6 @@ async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise
 		// The control socket's variables reach a terminal only per request (`terminalRequest`), never from here.
 		env: {
 			...withoutControlEnv(withoutTestEnv(host)),
-			PATH: ompPathEnv(omp.runtime.bin, host.PATH ?? process.env.PATH ?? ""),
 			OMP_PACKAGE_ROOT: root,
 			PI_NOTIFICATIONS: "off",
 		},

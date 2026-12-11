@@ -192,7 +192,7 @@ import { McpHub } from "./mcp-hub";
 import { MEDIA_SCHEME, openMedia } from "./media-stream";
 import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
-import { botStorage } from "./momo-paths";
+import { botStorage, momoHome } from "./momo-paths";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
 import { quietBotTurn } from "./notify-triage";
 import { createOmpAccountSwitchHandler } from "./omp-account-switch";
@@ -263,7 +263,7 @@ import { macBundlePath } from "./shell-host/update-bundle";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
 import { freshPeerTabBackend, freshWorkerBackend, type LocalSidecarDeps, localSidecarFactory } from "./sidecar-factory";
-import { FORWARDED_TAB_EVENT_KEYS, SidecarPool } from "./sidecar-pool";
+import { FORWARDED_TAB_EVENT_KEYS, SidecarPool, type SpawnInputs, type SpawnRequest } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
 import { nextSnowflake } from "./snowflake";
@@ -712,10 +712,22 @@ async function spawnWindowWithLayout(layout: PersistedTabLayout): Promise<Browse
 	return openSessionWindow(cwd, win => sidecarPool.restoreLayout(win, layout) > 0);
 }
 
+/** What the pool's window plan reads of main (`SpawnInputs`): the preference file, the bots registry, the startup folder's inputs. */
+function spawnInputs(): SpawnInputs {
+	return {
+		prefs: join(app.getPath("userData"), "prefs.json"),
+		bots: botStorage(app.getPath("userData")),
+		argv: process.argv.slice(2),
+		processCwd: process.cwd(),
+		home: homedir(),
+		momoHome: momoHome(),
+	};
+}
+
 /** Spawn a window with its own sidecar (the pool's 1:1 owner). Null when the sidecar cannot be created.
- *  With no target, start a fresh agent in the default workspace; explicit
- *  workspace/session requests retain their selected/fallback cwd and requested
- *  session kind. `device` runs the window's tab on that paired host, at its `cwd`. */
+ *  What it opens is the core's plan (`SidecarPool.spawnPlan`): with no target the saved session's first window, else a
+ *  fresh agent in the Work workspace; explicit workspace/session requests keep their selected/fallback cwd and
+ *  requested session kind. `device` runs the window's tab on that paired host, at its `cwd`. */
 async function spawnWindow(
 	cwd?: string,
 	pendingSessionPath?: string,
@@ -726,56 +738,44 @@ async function spawnWindow(
 	// An approved quit has torn the services down (or is doing so): a window built now has nothing to run on, and
 	// restoring the layout on it would drop what a disposed `RemoteDevices` cannot open from the saved session.
 	if (quitApproved()) return null;
-	if (device && cwd) {
-		const localCwd = await resolveInitialCwd();
-		return openSessionWindow(localCwd, win =>
-			Boolean(
-				sidecarPool.acquire(
-					cwd,
-					win,
-					undefined,
-					pendingSessionPath,
-					kind ?? "agent",
-					undefined,
-					pendingSessionPath === undefined,
-					false,
-					false,
-					undefined,
-					device,
-				),
-			),
-		);
-	}
-	const restoreSavedLayout =
-		cwd === undefined && pendingSessionPath === undefined && kind === undefined && page === undefined;
-	if (restoreSavedLayout) {
-		const [saved] = readSavedTabLayouts();
-		if (saved) {
-			const restored = await spawnWindowWithLayout(saved);
-			if (restored) return restored;
-		}
-	}
-	const [fallback, work] = await Promise.all([resolveInitialCwd(), defaultWorkspace()]);
+	const request: SpawnRequest = {
+		...(cwd === undefined ? {} : { cwd }),
+		...(pendingSessionPath === undefined ? {} : { sessionPath: pendingSessionPath }),
+		...(kind === undefined ? {} : { kind }),
+		...(device && cwd ? { device } : {}),
+		...(page && !(device && cwd) ? { page } : {}),
+	};
+	let plan = await sidecarPool.spawnPlan(request, spawnInputs());
 	if (quitApproved()) return null;
-	const target = sidecarPool.windowSpawnTarget({ cwd, sessionPath: pendingSessionPath, kind }, fallback, work);
+	if ("layout" in plan) {
+		const { layout } = plan;
+		const restored = await openSessionWindow(plan.window, win => sidecarPool.restoreLayout(win, layout) > 0);
+		if (restored || quitApproved()) return restored;
+		plan = await sidecarPool.spawnPlan({ ...request, skipLayout: true }, spawnInputs());
+		if (quitApproved() || "layout" in plan) return null;
+	}
+	const { tab } = plan;
 	// The tab's omp starts on the session file (`--session`), as a tab spawn's does: the renderer's boot switch it
 	// used to wait for never ran in a window whose tab list had not named its tab yet.
 	return openSessionWindow(
-		target.cwd,
+		plan.window,
 		win =>
 			Boolean(
 				sidecarPool.acquire(
-					target.cwd,
+					tab.cwd,
 					win,
 					undefined,
-					pendingSessionPath,
-					target.kind,
+					tab.sessionPath,
+					tab.kind,
 					undefined,
-					target.fresh,
-					target.placeholder,
+					tab.fresh,
+					tab.placeholder,
+					false,
+					undefined,
+					tab.device,
 				),
 			),
-		page,
+		request.page,
 	);
 }
 

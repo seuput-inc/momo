@@ -35,7 +35,7 @@ import { builtinPackDirs } from "./builtin-packs";
 import { controlEnv } from "./control-socket/env";
 import { mainT, ompFailureText } from "./i18n";
 import { detectedDefaultAgentBackend, ompAvailability } from "./omp-availability";
-import { spawnEnvOver, systemOmp } from "./omp-runtime";
+import { systemOmp } from "./omp-runtime";
 import { writeRuntimeLog } from "./runtime-log";
 import type { SessionKindStore } from "./session-kinds";
 import type { SessionProcesses } from "./session-processes";
@@ -578,7 +578,6 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			promptOrigin: origin,
 			controlEnv,
 			proxyEnv: deps.proxyEnv,
-			shellEnv: () => spawnEnvOver(undefined, true),
 			...(sessionFree ? { sessionFree, sessionOwnedText: () => mainT("omp.sessionOwned") } : {}),
 			replyLanguage: () => resolveReplyLanguage(deps.replyLanguagePref(), replyLanguageName(deviceLanguage())),
 			...(deps.defaultBrowserPref

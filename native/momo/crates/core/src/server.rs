@@ -38,6 +38,7 @@ pub fn registry() -> Registry {
         find_git: || Box::pin(crate::tools::env::usable_git()),
         install_gh: || Box::pin(crate::tools::ipc::install_gh_for_connection()),
     });
+    crate::run::set_shell_spawn_env(|| Box::pin(crate::tools::env::shell_spawn_env()));
     crate::run::set_find_on_path(crate::tools::spawn::find_on_path);
     crate::hub::install();
     momo_remote::hooks::install(momo_remote::hooks::Hooks {

@@ -48,25 +48,30 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./i18n", () => ({ ompFailureText: (reason: string) => reason, mainT: (key: string) => key }));
 vi.mock("./runtime-log", () => ({ writeRuntimeLog: () => {} }));
-vi.mock("./omp-runtime", async importOriginal => ({
-	...(await importOriginal<typeof OmpRuntimeModule>()),
-	spawnEnvOver: async () => ({
-		SHELL_ONLY: "from-login-shell",
-		...hostTools,
-		MOMO_TEST_PRIVATE: "internal",
-	}),
-	systemOmp: async () =>
-		spawned.ompInstalled
-			? {
-					ok: true,
-					runtime: {
-						bin: spawned.bin,
-						version: "18.13.3",
-						run: async () => ({ code: 0, stdout: "", stderr: "" }),
-					},
-				}
-			: { ok: false, error: "omp is not installed" },
-}));
+vi.mock("./omp-runtime", async importOriginal => {
+	const original = await importOriginal<typeof OmpRuntimeModule>();
+	return {
+		...original,
+		// Main's own variables over the spawn environment the lane lays the tab's out on (`tab_env`), with the shell's.
+		ompTabOwnEnv: () => ({
+			...original.ompTabOwnEnv(),
+			SHELL_ONLY: "from-login-shell",
+			...hostTools,
+			MOMO_TEST_PRIVATE: "internal",
+		}),
+		systemOmp: async () =>
+			spawned.ompInstalled
+				? {
+						ok: true,
+						runtime: {
+							bin: spawned.bin,
+							version: "18.13.3",
+							run: async () => ({ code: 0, stdout: "", stderr: "" }),
+						},
+					}
+				: { ok: false, error: "omp is not installed" },
+	};
+});
 
 import { BridgeHealth } from "./bridge-health";
 import { initDeletedSessions } from "./deleted-sessions";
