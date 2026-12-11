@@ -1,11 +1,17 @@
 //! Direct core IPC handlers for schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar
 //! projects (10 channels, H(c), routed `tauri-shell -> momo-core`).
 //!
-//! The open agent-control and schedules services serve their own journals. A paired schedule call uses the host's
-//! link. Main still owns the startup gates, bot package picker, active tab lookup, item feed subscriptions and the
-//! sidebar's project service. The shell opens connector files and Google's sign-in page for the accounts service.
+//! The open agent-control and schedules services serve their own journals; a call that comes before main opened them
+//! waits for the opening here. A paired schedule call uses the host's link. The shell opens a bot package's and a
+//! connector's file sheet and Google's sign-in page; the pool names a window's active tab (`BotsShell`, installed by
+//! `momo-core`). `routines.ipcPort` keeps only what lives with main's windows and pages: the item feed subscriptions
+//! (`readItemsFeed`, `legacyItemsRead`: per window and paired page, forgotten on reload or disconnect) and the
+//! sidebar's live project service (`sidebarProjectsCommand`, with its request and reply validators).
 
-use std::path::PathBuf;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -49,24 +55,21 @@ pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .map(Some);
         }
         let dir = profile_dir(&ctx, "Scheduled runs")?;
-        if let Some(state) = crate::schedules::local_command(
+        crate::schedules::local_command(
             &dir,
             request.clone(),
             native_window(&ctx),
             reservation.cloned(),
         )
         .await
+        .map(Some)
         .map_err(|f| {
             if f.code == "remote_limit_reached" {
                 f.marked()
             } else {
                 f
             }
-        })? {
-            return Ok(Some(state));
-        }
-        // Main's startup lane queues a command behind the opening journal (also after a core restart).
-        PORT.ask_value("openingScheduleCommand", ctx, args).await
+        })
     })
 }
 
@@ -92,20 +95,41 @@ pub fn ipc_schedules_log(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// A bot service is scoped to this profile's journals. Main opens it at launch and after core replacement.
+/// How long a bot call waits for main to open the profile's agent control (a launch, a core restart).
+const OPENING_WAIT: Duration = Duration::from_secs(35);
+const OPENING_POLL: Duration = Duration::from_millis(50);
+
+/// A bot service is scoped to this profile's journals. Main opens it at launch and after core replacement; a call
+/// that comes first waits for it (was `routines.ipcPort.openingBotService`, main's opening promise).
 async fn bot_service(ctx: &IpcContext) -> Result<crate::agentctl::service::AgentControl, Fault> {
-    let dir = profile_dir(ctx, "Bots")?;
-    let journal = dir.join("items.json");
-    if let Some(control) = crate::agentctl::service::for_items_file(&journal) {
-        return Ok(control);
+    let journal = profile_dir(ctx, "Bots")?.join("items.json");
+    let deadline = tokio::time::Instant::now() + OPENING_WAIT;
+    loop {
+        if let Some(control) = crate::agentctl::service::for_items_file(&journal) {
+            return Ok(control);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Fault::new(
+                "routines_unavailable",
+                "The bot service is not open",
+            ));
+        }
+        tokio::time::sleep(OPENING_POLL).await;
     }
-    PORT.ask_void("openingBotService", ctx.clone(), vec![])
-        .await?;
-    crate::agentctl::service::for_items_file(&journal)
-        .ok_or_else(|| Fault::new("routines_unavailable", "The bot service is not open"))
 }
 
-pub fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
+/// What a bot command asks of the layer above: the shell's file sheet over the caller's window for a bot package
+/// (`botConnectors.pickFile` with the JSON filter) and the pool's active tab of a window (`createModels`'s catalog).
+#[derive(Clone, Copy)]
+pub struct BotsShell {
+    pub pick: fn(i64, bool) -> accounts::bot_connectors::Picked,
+    pub active_tab: fn(i64) -> ActiveTab,
+}
+
+/// The tab window `win` shows as its active one, if any.
+pub type ActiveTab = Pin<Box<dyn Future<Output = Result<Option<String>, Fault>> + Send>>;
+
+pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell) -> Handled {
     Box::pin(async move {
         let mut request = args
             .into_iter()
@@ -115,12 +139,15 @@ pub fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let native = native_window(&ctx);
         match request["action"].as_str() {
             Some("pickPackage") => {
-                if !native {
-                    return Err(Fault::invalid_params(
-                        "Choose from this computer's package list.",
-                    ));
-                }
-                return PORT.ask_value("pickBotPackage", ctx, vec![request]).await;
+                let wc = ctx.caller.window.filter(|_| native).ok_or_else(|| {
+                    Fault::invalid_params("Choose from this computer's package list.")
+                })?;
+                // The picked file is held for this window's next import (`fs::bot_package_pick`); only its id leaves.
+                let Some(file) = (shell.pick)(wc, true).await? else {
+                    return Ok(Some(Value::Null));
+                };
+                let id = crate::fs::bot_package_pick::offer(&format!("w{wc}"), Path::new(&file))?;
+                return Ok(Some(Value::String(id)));
             }
             Some("importPackage") => {
                 let owner = if native {
@@ -151,7 +178,11 @@ pub fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 ));
             }
             Some("createModels") => {
-                let tab = PORT.ask("activeBotTab", ctx.clone(), vec![]).await?;
+                let tab = match ctx.caller.window {
+                    Some(win) => (shell.active_tab)(win).await?,
+                    None => None,
+                }
+                .ok_or_else(|| Fault::new("failed", "No session for the model catalog."))?;
                 let mut params = json!({"action":"createModels","callerTabId":tab});
                 if let Some(device) = request.get("device") {
                     if !device.is_string() {
@@ -305,6 +336,23 @@ mod tests {
 
     use super::*;
     use crate::ipc::Caller;
+
+    fn no_pick(_: i64, _: bool) -> accounts::bot_connectors::Picked {
+        panic!("unexpected picker")
+    }
+
+    fn no_tab(_: i64) -> ActiveTab {
+        panic!("unexpected tab lookup")
+    }
+
+    const NO_SHELL: BotsShell = BotsShell {
+        pick: no_pick,
+        active_tab: no_tab,
+    };
+
+    fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
+        ipc_bots_command_with(ctx, args, NO_SHELL)
+    }
     use crate::ports::{Port, apply_answer};
     use crate::server::Events;
 
@@ -362,6 +410,78 @@ mod tests {
             assert!(fault.message.contains("[remote_unknown_device]"));
         }
         crate::schedules::close_for_test(&service);
+    }
+
+    #[tokio::test]
+    async fn a_schedule_command_waits_for_mains_opening_of_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut local = ctx(Some(2), None);
+        local.user_data = Some(dir.path().to_owned());
+        let waiting = tokio::spawn(ipc_schedules_command(
+            local,
+            vec![json!({"action":"setPaused","paused":true})],
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        let service =
+            crate::schedules::open_for_test(&dir.path().join("schedules.json"), &json!({}));
+        assert_eq!(waiting.await.unwrap().unwrap().unwrap()["paused"], true);
+        crate::schedules::close_for_test(&service);
+    }
+
+    static PACKAGE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+    #[tokio::test]
+    async fn a_bot_package_and_the_model_catalog_come_from_the_shell_and_the_pool() {
+        fn pick(wc: i64, json: bool) -> accounts::bot_connectors::Picked {
+            assert_eq!(wc, 37);
+            assert!(json);
+            let file = PACKAGE.get().map(|p| p.to_string_lossy().into_owned());
+            Box::pin(async move { Ok(file) })
+        }
+        fn none(_: i64, _: bool) -> accounts::bot_connectors::Picked {
+            Box::pin(async { Ok(None) })
+        }
+        fn no_active(win: i64) -> ActiveTab {
+            assert_eq!(win, 37);
+            Box::pin(async { Ok(None) })
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bot.json");
+        std::fs::write(&file, "{}").unwrap();
+        PACKAGE.set(file).unwrap();
+        let shell = BotsShell {
+            pick,
+            active_tab: no_active,
+        };
+        let native = ctx(Some(37), None);
+        let id =
+            ipc_bots_command_with(native.clone(), vec![json!({"action":"pickPackage"})], shell)
+                .await
+                .unwrap()
+                .unwrap();
+        // Only this window's import takes the held file.
+        let id = id.as_str().unwrap();
+        assert!(crate::fs::bot_package_pick::take("w38", id).is_none());
+        assert!(crate::fs::bot_package_pick::take("w37", id).is_some());
+        let cancelled = BotsShell {
+            pick: none,
+            ..shell
+        };
+        assert_eq!(
+            ipc_bots_command_with(
+                native.clone(),
+                vec![json!({"action":"pickPackage"})],
+                cancelled
+            )
+            .await
+            .unwrap(),
+            Some(Value::Null)
+        );
+        let fault = ipc_bots_command_with(native, vec![json!({"action":"createModels"})], shell)
+            .await
+            .unwrap_err();
+        assert_eq!(fault.message, "No session for the model catalog.");
     }
 
     #[tokio::test]
