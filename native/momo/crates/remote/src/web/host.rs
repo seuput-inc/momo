@@ -16,6 +16,7 @@ use serde_json::json;
 use super::archive::{self, AssetArchive};
 use super::assets::Assets;
 use super::auth::Policy;
+use super::now_ms;
 use super::relay::Relay;
 use super::router;
 use super::server::{Deps, Edge, Running, SERVER_HOST};
@@ -54,10 +55,6 @@ struct StartParams {
     build_meta: String,
     /// The page sockets' router: `IPC_POLICY`, the web-only channels, the protocol and features.
     router: router::Config,
-}
-
-fn now_ms() -> i64 {
-    momo_base::clock::wall_ms() as i64
 }
 
 /// The PWA plugin's nonempty meta content, not the archive's hash of web.html.

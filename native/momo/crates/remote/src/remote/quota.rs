@@ -17,7 +17,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::store::{self, Store};
 use crate::hub::{Kind, Outcome, params};
@@ -196,7 +195,7 @@ impl Quota {
 
 /// A device id is not a file name, even on a case-insensitive file system.
 fn ledger_path(dir: &Path, device: &str) -> PathBuf {
-    dir.join(crate::hex(&Sha256::digest(device.as_bytes())))
+    dir.join(crate::sha256_hex(device.as_bytes()))
         .with_extension("json")
 }
 

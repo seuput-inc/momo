@@ -10,12 +10,10 @@ use momo_base::relock::Relock;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Map, Number, Value};
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 
 use super::auth::{PublicKey, base64url, js_space, parse_public_key_jwk};
-use super::hex;
-use crate::sys;
+use crate::{sys, take_units};
 
 pub const SLIDING_EXPIRY_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 pub const ABSOLUTE_EXPIRY_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -209,21 +207,6 @@ pub trait Devices: Send + Sync {
     /// Pair a device; the cookie is the only time its secret exists in the clear.
     fn create(&self, device: NewDevice, now: i64) -> (Device, String);
     fn set_push(&self, device_id: &str, push: PushSettings) -> bool;
-}
-
-fn sha256_hex(text: &str) -> String {
-    hex(&Sha256::digest(text.as_bytes()))
-}
-
-/// The first `max` UTF-16 units of `text`, never splitting a character.
-fn take_units(text: &str, max: usize) -> String {
-    let mut units = 0;
-    text.chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= max
-        })
-        .collect()
 }
 
 /// `sanitizeGrants`: the known permissions a caller asks for, `pairing-admin` included, in the order
@@ -497,7 +480,7 @@ impl Book {
         let Some(device) = self.find(&cookie[..separator]) else {
             return (AuthResult::Unknown, Effect::default());
         };
-        let given = hex(&Sha256::digest(&cookie.as_bytes()[separator + 1..]));
+        let given = crate::sha256_hex(&cookie.as_bytes()[separator + 1..]);
         if !bool::from(given.as_bytes().ct_eq(device.secret_sha256.as_bytes())) {
             return (AuthResult::Mismatch, Effect::default());
         }
@@ -533,7 +516,7 @@ impl Book {
             user_agent: take_units(&init.user_agent, USER_AGENT_MAX),
             tailscale_login: init.tailscale_login,
             node_id: init.node_id,
-            secret_sha256: sha256_hex(&secret),
+            secret_sha256: crate::sha256_hex(secret.as_bytes()),
             public_key_jwk: init.public_key.as_ref().map(|key| {
                 let mut jwk = Map::new();
                 jwk.insert("kty".into(), "EC".into());
@@ -913,7 +896,7 @@ mod tests {
     fn seeded(now: i64) -> (MemoryDevices, i64) {
         let doc = json!({"v": 1, "devices": [
             {"deviceId": "d1", "name": "n", "userAgent": "u", "tailscaleLogin": "me@example.com", "nodeId": "n1",
-             "secretSha256": sha256_hex("sekret"), "publicKeyJwk": null, "grants": ["workspace"], "uiPrefs": {},
+             "secretSha256": crate::sha256_hex(b"sekret"), "publicKeyJwk": null, "grants": ["workspace"], "uiPrefs": {},
              "createdAt": now - 1000, "lastSeenAt": now - 1000},
             {"deviceId": "bad", "name": 1}
         ]});
@@ -926,7 +909,7 @@ mod tests {
         assert!(DEFAULT_GRANTS.contains(&"pairing-admin"));
         let record = |id: &str, grants: Value| {
             json!({"deviceId": id, "name": "n", "userAgent": "u", "tailscaleLogin": null, "nodeId": null,
-                   "secretSha256": sha256_hex(id), "publicKeyJwk": null, "grants": grants, "uiPrefs": {},
+                   "secretSha256": crate::sha256_hex(id.as_bytes()), "publicKeyJwk": null, "grants": grants, "uiPrefs": {},
                    "createdAt": 1})
         };
         let devices = MemoryDevices::from_json(&json!({"v": 1, "devices": [

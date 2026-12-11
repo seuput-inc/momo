@@ -40,6 +40,7 @@ use tokio::sync::mpsc;
 
 use super::body::Out;
 use super::deps::{Blobs, BoxFuture};
+use super::now_ms;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply as WireReply};
 
 pub const URL_PREFIX: &str = "/blob/";
@@ -250,10 +251,6 @@ pub fn open(user_data: &Path) -> Arc<BlobStore> {
             IDLE_TTL_MS,
         ))
     }))
-}
-
-fn now_ms() -> i64 {
-    momo_base::clock::wall_ms() as i64
 }
 
 /// A header list in the order it is written; setting a name that is there keeps its place.
@@ -1074,12 +1071,11 @@ pub fn register(registry: &mut Registry) {
 
 /// A token minted the way main does (24 random bytes, base64url).
 pub(super) fn mint() -> String {
-    use base64::Engine as _;
     let mut bytes = [0; 24];
     // The OS's random source does not fail on the platforms Momo runs on; a zeroed token would still be unique enough
     // for one device's pictures but is never reached.
     let _ = crate::sys::random(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    super::auth::base64url(&bytes)
 }
 
 #[cfg(test)]
