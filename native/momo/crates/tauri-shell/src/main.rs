@@ -2269,7 +2269,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             log::log("exit.requested", json!({"code":code,"quitAsked":ask}));
             if ask {
                 api.prevent_exit();
-                quit_chain::admit(&runtime().quit, quit_chain::Admission::Ask);
+                quit_chain::system_ask();
             }
         }
         RunEvent::Exit => {

@@ -338,7 +338,7 @@ describe("the quit hooks the shell calls", () => {
 		const order: string[] = [];
 		electron.app.on("before-quit", () => order.push("before-quit"));
 		electron.app.setQuitEffects({
-			asked: (before, approved) => order.push(`asked:${String(before)}:${String(approved)}`),
+			asked: approved => order.push(`asked:${String(approved)}`),
 			confirm: async () => true,
 			finalize: async () => {
 				order.push("finalize");
@@ -350,7 +350,7 @@ describe("the quit hooks the shell calls", () => {
 		expect(await hook("before", { asked: { approved: false } })).toBe(true);
 		expect(await hook("before")).toBe(true);
 		expect(await hook("finalize", { asked: { approved: true } })).toBeNull();
-		expect(order).toEqual(["asked:true:false", "before-quit", "before-quit", "asked:false:true", "finalize"]);
+		expect(order).toEqual(["asked:false", "before-quit", "before-quit", "asked:true", "finalize"]);
 	});
 
 	it("runs main's effects: confirm, finalize, teardown (named for an update) and settle's code", async () => {
