@@ -623,7 +623,7 @@ Tests: core `ipc::runtime::tests::a_page_mark_is_claimed_on_the_shells_clock_and
 
 ### Stage 2 B3-38 · Autopilot approval cards (#422)
 
-`autopilot.decideApproval` and `autopilot.decideQuestion` run in `momo-autopilot` through the core's existing Autopilot registry. The approval scanner reads the whole card, its prompt-prefixed lines and embedded JSON commands in bridge order. It checks nested shell commands, Git and publish limits, path writes and release scope, and returns the first refusal reason. The bridge still checks live stock tool calls in omp. The Direct API tool guard has its own backend rules.
+`autopilot.decideApproval` and `autopilot.decideQuestion` run in `momo-autopilot` through the core's existing Autopilot registry. The approval scanner reads the whole card, its prompt-prefixed lines and embedded JSON commands in bridge order. A compiled Rust `RegexSet` checks the 16 banned phrases in bridge priority order, with ECMAScript whitespace and ASCII word boundaries. The scanner then checks nested shell commands, Git and publish limits, path writes and release scope. The bridge still checks live stock tool calls in omp. The Direct API tool guard has its own backend rules.
 
 Main uses the run mirror and the shared stock select shape to claim each extension-UI event synchronously. It passes the card and its event-time run scope to the core, then starts the replies in event order for their original tabs and request ids. `Autopilot.idle()` waits for those sends. A core failure denies a tool card or cancels a question. A child’s questions and the control tools’ confirmation cards keep their existing recipients.
 
