@@ -345,10 +345,21 @@ mod tests {
     /// no session's, and macOS hides its environment. It is still the session's, learned when it was started, and End
     /// all ends it by its id and start.
     #[cfg(target_os = "macos")]
+    #[test]
+    fn end_all_ends_a_detached_system_program_whose_starter_and_leader_are_gone() {
+        use super::super::tests::run_core_fixture;
+        run_core_fixture(
+            "procs::leftovers::tests::ending_a_detached_system_program",
+            &[],
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn end_all_ends_a_detached_system_program_whose_starter_and_leader_are_gone() {
+    #[ignore = "run in a fresh core by the detached system program test"]
+    async fn ending_a_detached_system_program() {
         const ENV_DETACHED: &str = "MOMO_TEST_LEFTOVERS_DETACHED";
-        const TAG: &str = "55555555555555555555555555555555";
+        let tag = super::super::tests::new_tag();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -357,7 +368,7 @@ mod tests {
                 "--ignored",
                 "--nocapture",
             ])
-            .env(ENV_DETACHED, TAG)
+            .env(ENV_DETACHED, &tag)
             .env(DETACHING, "leader")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -368,7 +379,7 @@ mod tests {
         }
         let mut leader = command.spawn().unwrap();
         // One scan sees the tagged leader, as the core's scans of a live session do.
-        wait_tagged(ENV_DETACHED, &[(leader.id(), TAG)]).await;
+        wait_tagged(ENV_DETACHED, &[(leader.id(), &tag)]).await;
         std::io::Write::write_all(leader.stdin.as_mut().unwrap(), b"go\n").unwrap();
         let program = named_program(leader.stdout.take().unwrap())
             .expect("the child names the program it started");
@@ -384,7 +395,7 @@ mod tests {
             AllParams {
                 env: Some(ENV_DETACHED.into()),
                 live: vec![],
-                owned: vec![TAG.into()],
+                owned: vec![tag],
                 grace_ms: Some(500),
                 timeout_ms: Some(10_000),
             },

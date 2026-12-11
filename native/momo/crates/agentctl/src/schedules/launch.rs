@@ -5,8 +5,10 @@
 //! (`schedules.launchStop`), or the end of this process, however it ends.
 //!
 //! Main hands how to run with the request, as it does for git and gh: the supervisor's path, the omp and its
-//! arguments (already spelled for a shell where a `.cmd` needs one), the whole environment, the folder. It names the
-//! run. `schedules.launch` answers once the supervisor was started (or could not be: then the run ends at once, as
+//! arguments (already spelled for a shell where a `.cmd` needs one), the run's own variables, the folder. It names the
+//! run. With `omp` (the omp's own path) the core builds the whole environment (`momo_base::run::omp_run_env`): those
+//! variables (main's since the core started, the proxy's, the extensions' and the Credit use switch's) over its spawn
+//! environment, omp's and Bun's folders after its PATH, telemetry off; main reads no PATH for a run. `schedules.launch` answers once the supervisor was started (or could not be: then the run ends at once, as
 //! node told a spawn's failure); `schedules.launchEnded` `{run, code, error?}` says how it ended.
 //!
 //! The supervisor leads a session of its own on POSIX: main kills this process's group once it is gone, and a
@@ -43,6 +45,9 @@ struct LaunchParams {
     file: String,
     args: Vec<String>,
     shell: bool,
+    /// The omp itself (`file` may be a shell that runs it): `env` is then only the run's own variables.
+    #[serde(default)]
+    omp: Option<String>,
     env: BTreeMap<String, String>,
     cwd: String,
     /// The run's log, appended to.
@@ -70,8 +75,14 @@ struct Ended<'a> {
     error: Option<String>,
 }
 
-fn launch(call: &Call) -> Result<Reply, Fault> {
-    let params: LaunchParams = call.params()?;
+/// The run's whole environment: with `omp`, its own variables laid out as every omp the core starts gets them.
+async fn run_env(params: &mut LaunchParams) {
+    if let Some(bin) = &params.omp {
+        params.env = crate::run::omp_run_env(bin, &params.env).await;
+    }
+}
+
+fn launch(call: &Call, params: LaunchParams) -> Result<Reply, Fault> {
     let mut session = crate::agent::SessionSpec::new(&params.run, &params.cwd);
     session.account_id = Some(params.account_id);
     session.env = params.env;
@@ -271,11 +282,11 @@ struct StopParams {
 }
 
 pub fn register(registry: &mut Registry) {
-    momo_base::handle!(
-        registry,
-        "schedules.launch",
-        |call| async move { launch(&call) }
-    );
+    momo_base::handle!(registry, "schedules.launch", |call| async move {
+        let mut params: LaunchParams = call.params()?;
+        run_env(&mut params).await;
+        launch(&call, params)
+    });
     momo_base::handle!(registry, "schedules.launchAgent", |call| async move {
         super::agent_run::launch(&call).await
     });
@@ -284,4 +295,49 @@ pub fn register(registry: &mut Registry) {
         // The supervisor ends omp's tree as its stdin closes; a run that ended already has none.
         Reply::json(&(RUNS.relock().remove(&run).is_some() || super::agent_run::stop(&run)))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(omp: Option<&str>) -> LaunchParams {
+        serde_json::from_value(serde_json::json!({
+            "run": "1.1",
+            "accountId": "a",
+            "supervisor": "momo-core",
+            "file": "/shell",
+            "args": [],
+            "shell": true,
+            "omp": omp,
+            "env": {"PATH": "/own/bin", "PI_NO_PTY": "1"},
+            "cwd": "/",
+            "log": "/log",
+            "prompt": "/prompt",
+            "header": "",
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_omp_runs_over_the_spawn_environment_its_folder_after_the_path_and_telemetry_off()
+     {
+        use crate::fs::path::{DELIMITER, dirname};
+        let bin = std::env::temp_dir()
+            .join("momo-scheduled-omp")
+            .join("omp")
+            .to_string_lossy()
+            .into_owned();
+        let mut with_omp = params(Some(&bin));
+        run_env(&mut with_omp).await;
+        let path: Vec<&str> = with_omp.env["PATH"].split(DELIMITER).collect();
+        assert_eq!(path.first(), Some(&"/own/bin"));
+        assert!(path.contains(&dirname(cfg!(windows), &bin).as_str()));
+        assert_eq!(with_omp.env["OTEL_SDK_DISABLED"], "true");
+        assert_eq!(with_omp.env["PI_NO_PTY"], "1");
+        // Without `omp` the environment is main's whole one, as it was.
+        let mut whole = params(None);
+        run_env(&mut whole).await;
+        assert_eq!(whole.env.len(), 2);
+    }
 }

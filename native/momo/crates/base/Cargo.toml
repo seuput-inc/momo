@@ -28,6 +28,8 @@ momo-checks = { path = "../checks" }
 # The system proxy a check, an update or a tab spawn goes through when no other is set (`proxy.rs`).
 momo-sysproxy = { path = "../sysproxy" }
 tempfile = "3"
+# Scratch ownership keeps the insertion order of the existing on-disk session ledger.
+indexmap = "2"
 # Repository thumbnails decode bounded raster inputs and normalize them to small PNGs; no SVG or default codecs.
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 # The process's base: requests run concurrently (a slow listing never holds a small read behind it). Only the

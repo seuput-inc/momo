@@ -51,7 +51,6 @@ import {
 } from "../shared/agent-control";
 import { codedError } from "../shared/ipc-error-codes";
 import {
-	type AutoCloseTurn,
 	type HostCloseTurn,
 	IPC_EVENTS,
 	type IpcAgentBackendId,
@@ -120,7 +119,7 @@ import { MovesInFlight, type ResumeFact } from "./turn-resume";
 import { recordTurnStop, type TurnStopBy } from "./turn-stop-log";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
 import type { FileEdits, FileEditTarget } from "./web/file-edit-reports";
-import type { TabSpawnFacts } from "./worktree-lifecycle";
+import type { TabSpawnFacts, WorktreeLifecycle } from "./worktree-lifecycle";
 import { removalHolds } from "./worktree-removals";
 
 /** `device` = paired host deviceId (absent = this machine); `tabId` names the tab on that host. */
@@ -367,6 +366,41 @@ function poolError(error: unknown): unknown {
 	return error;
 }
 
+/** What a new window is asked to open (`SidecarPool.spawnPlan`); none of it: the saved session, else Work. */
+export interface SpawnRequest {
+	cwd?: string;
+	sessionPath?: string;
+	kind?: SessionKind;
+	/** The paired device the window's tab runs on, at `cwd`. */
+	device?: string;
+	page?: "board";
+	/** The saved window restored nothing: plan the window as if there were none. */
+	skipLayout?: boolean;
+}
+
+/** Main's facts the plan reads: the preference file, the bots registry, and the startup folder's inputs. */
+export interface SpawnInputs {
+	prefs: string;
+	bots: { root: string; file: string };
+	argv: string[];
+	processCwd: string;
+	home: string;
+	momoHome: string;
+}
+
+/** The tab a planned window starts (`acquire`'s inputs). */
+export interface SpawnTab {
+	cwd: string;
+	kind: SessionKind;
+	fresh: boolean;
+	placeholder: boolean;
+	sessionPath?: string;
+	device?: string;
+}
+
+/** A new window's folder and either the saved layout it restores or the one tab it starts. */
+export type SpawnPlan = { window: string; layout: PersistedTabLayout } | { window: string; tab: SpawnTab };
+
 export class SidecarPool {
 	readonly #hub: Hub = hub();
 	#id = 0;
@@ -377,6 +411,8 @@ export class SidecarPool {
 	readonly #acquiring = new Map<string, PendingAcquire>();
 	/** Window id (`webContents.id`) → the window: the core names windows by id; a send finds the object here. */
 	readonly #windows = new Map<number, ClientWindow>();
+	/** Last acknowledged folders, used only to seed a replacement core (including windows still awaiting a tab). */
+	readonly #windowCwdSeeds = new Map<number, string>();
 	readonly #windowIds = new WeakMap<ClientWindow, number>();
 	readonly #listeningForClose = new WeakSet<ClientWindow>();
 	/** Moves whose command is on its way, per tab (`beginMove`). */
@@ -435,6 +471,7 @@ export class SidecarPool {
 	onCancelWait: ((tabId: string) => void) | null = null;
 	/** A paired device's Continue or Dismiss on the cut-off row of a window's tab it views: this computer's resume rules. */
 	onCutOff: ((tabId: string, choice: "continue" | "dismiss") => void) | null = null;
+	worktreeLifecycle: Pick<WorktreeLifecycle, "owns" | "applyExitSettings"> | null = null;
 	/** `worktree.onStart` (worktree-lifecycle.ts): the gate for a new tab, or null when the tab is not a candidate. */
 	worktreeStartGate: ((tabId: string, winId: number, facts: TabSpawnFacts) => SidecarStartGate | null) | null = null;
 	/** A tab was released (closed, or its window closed); `exited` settles once its omp is gone. */
@@ -507,6 +544,7 @@ export class SidecarPool {
 				this.#id,
 				"pool",
 				{
+					windowCwds: Object.fromEntries(this.#windowCwdSeeds),
 					layoutVersion: TAB_LAYOUT_VERSION,
 					maxFormerTabIds: MAX_FORMER_TAB_IDS,
 					stopSessionWaitMs: STOP_SESSION_WAIT_MS,
@@ -559,6 +597,8 @@ export class SidecarPool {
 				win: this.#windowId(handle.win),
 				device: handle.device ?? null,
 				hosted: handle.hosted,
+				ownsWorktree: this.worktreeLifecycle?.owns(tab),
+				openingRemote: handle.sidecar.coreFed === true,
 				acquiring: this.#acquiring.get(tab)?.handle === handle,
 				kind: handle.sidecar.kind,
 				status: handle.sidecar.status,
@@ -583,8 +623,8 @@ export class SidecarPool {
 		if (id === undefined) {
 			id = win.webContents.id;
 			this.#windowIds.set(win, id);
+			this.#windows.set(id, win);
 		}
-		this.#windows.set(id, win);
 		return id;
 	}
 
@@ -657,6 +697,9 @@ export class SidecarPool {
 				}
 				return;
 			}
+			case "worktreeExitSettings":
+				this.worktreeLifecycle?.applyExitSettings(item.tab as string, item.settings);
+				return;
 			case "gone": {
 				const handle = this.#handles.get(item.tab as string);
 				if (handle) handle.gone = true;
@@ -826,6 +869,7 @@ export class SidecarPool {
 				const botChatId = botChat?.botChatId ?? sidecar.restoredBotId;
 				return {
 					status,
+					...(sidecar.coreFed ? { openingRemote: true } : {}),
 					...(sidecar.laneId !== undefined ? { lane: sidecar.laneId } : {}),
 					...(botChatId ? { botChatId } : {}),
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
@@ -1076,11 +1120,14 @@ export class SidecarPool {
 
 	/** The window's one "closed" listener (registered at the core's word): every tab it owned or viewed goes. */
 	#windowClosed(id: number): void {
+		this.#windowCwdSeeds.delete(id);
 		try {
 			this.#call("windowClosed", { win: id });
 		} catch (error) {
 			// The quit closes every window after it ended the core, whose pool (and this window's tabs) went with it.
 			if (!isCoreShutdown(error)) throw error;
+		} finally {
+			this.#windows.delete(id);
 		}
 	}
 
@@ -1088,6 +1135,12 @@ export class SidecarPool {
 
 	/** Per-tab light wiring, attached for the entry's whole life: each event is fed to the core as the sidecar emits it. */
 	#wireLight(tab: string, sidecar: SidecarLike): void {
+		if (sidecar.coreFed) {
+			sidecar.on("remoteHandle", (instance: number, handle: number | null) => {
+				if (this.#id === instance && this.#live(tab)?.sidecar === sidecar)
+					this.#hub.call(instance, "remoteHandle", { tab, handle, wt: this.onWindowTabsChanged !== null });
+			});
+		}
 		const feed = (event: string, payload: unknown = null): void => {
 			// A device's tab in the core feeds its pool there, before main hears it (`remote/devices/tabs.rs`).
 			if (sidecar.coreFed === true) return;
@@ -1270,16 +1323,31 @@ export class SidecarPool {
 
 	// ---- the pool's methods ---------------------------------------------------------------------------------------
 
+	/** Register a desktop window before acquiring its first tab, after its layout-close listener is in place. */
+	registerWindow(win: ClientWindow, cwd: string): void {
+		this.setWindowCwd(win, cwd, true);
+	}
+
+	setWindowCwd(win: ClientWindow, cwd: string, register = false): void {
+		if (win.isDestroyed()) return;
+		const id = register ? this.#windowId(win) : win.webContents.id;
+		if (!isWebWindow(id) && this.#call<boolean>("setWindowCwd", { win: id, cwd, register })) {
+			this.#windowCwdSeeds.set(id, cwd);
+		}
+	}
+
+	windowCwd(wcId: number): string | null {
+		return this.#call("windowCwd", { win: wcId });
+	}
+
 	/**
-	 * The tab a newly created window starts (pool/windows.rs `spawn_target`), from the window's request and main's two
-	 * lookups: `fallback` (the initial cwd) and `work` (the GUI-owned Work workspace).
+	 * What a new desktop window opens, decided by the core (`spawnPlan`, `crates/core/src/pool/windows.rs`): the first saved
+	 * window of the desktop session when nothing is asked, a paired device's tab, the asked folder, or a fresh Work
+	 * placeholder. The pool reads the saved layouts and `lastProject` from `inputs.prefs` itself; main creates the window
+	 * at `window` and restores `layout` or acquires `tab` there.
 	 */
-	windowSpawnTarget(
-		request: { cwd?: string; sessionPath?: string; kind?: SessionKind },
-		fallback: string,
-		work: string,
-	): { cwd: string; kind: SessionKind; fresh: boolean; placeholder: boolean } {
-		return this.#call("windowSpawnTarget", { ...request, fallback, work });
+	spawnPlan(request: SpawnRequest, inputs: SpawnInputs): Promise<SpawnPlan> {
+		return this.#later("spawnPlan", { ...request, ...inputs });
 	}
 
 	/** What the turn-wait line logs: stock's own settle predicate inputs and the pool's run flags. */
@@ -1906,10 +1974,6 @@ export class SidecarPool {
 		});
 	}
 
-	canReleaseTab(tabId: string, expectedTurn: AutoCloseTurn): boolean {
-		return this.#call<boolean>("canReleaseTab", { tab: tabId, expectedTurn });
-	}
-
 	/**
 	 * Main's own release of a tab no window asked to close: `releaseTabWhenExited` (Autopilot's `release`, worktree
 	 * finalize) and a dormant Bots tab (`bot-chat-tab.ts`). A window's close goes through the core's `tab:close`, an
@@ -1942,7 +2006,11 @@ export class SidecarPool {
 	 * TAB_STATUS so the chip shows it. False when the tab is gone.
 	 */
 	bindWorktree(tabId: string, worktree: IpcTabWorktree): boolean {
-		return this.#call<boolean>("bindWorktree", { tab: tabId, worktree });
+		return this.#call<boolean>("bindWorktree", {
+			tab: tabId,
+			worktree,
+			ownsWorktree: this.worktreeLifecycle?.owns(tabId),
+		});
 	}
 
 	/** A tab's sidecar, any window (main-side flows that start from a tab id). */
@@ -2483,6 +2551,18 @@ export class SidecarPool {
 	 */
 	tabLayoutForWindow(win: ClientWindow): PersistedTabLayout | null {
 		return this.#call<PersistedTabLayout | null>("tabLayoutForWindow", { win: this.#windowId(win) });
+	}
+
+	desktopLayoutsToSave(
+		windows: readonly ClientWindow[],
+		quitApproved: boolean,
+		stored: PersistedTabLayout[] | null,
+	): PersistedTabLayout[] | null {
+		return this.#call("desktopLayoutsToSave", {
+			windows: windows.map(win => this.#windowId(win)),
+			quitApproved,
+			stored,
+		});
 	}
 
 	/**

@@ -1693,6 +1693,33 @@ mod tests {
         hex(16)
     }
 
+    /// Run a scenario as its own Momo core. macOS fork watches outlive a test and can claim the next
+    /// fixture's detached children. Even with fresh watches, a tagged libtest parent supplies its
+    /// own tag before a system binary's process group is consulted when macOS hides its environment.
+    pub(super) fn run_core_fixture(test: &str, env: &[(&str, &str)]) {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([test, "--exact", "--ignored", "--nocapture"])
+            .env_remove(SESSION_TAG_ENV)
+            .env_remove(LEGACY_SESSION_TAG_ENV)
+            .envs(env.iter().copied());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command.output().unwrap();
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && printed.contains("1 passed"),
+            "{printed}"
+        );
+    }
+
     /// Processes a test started. Whatever of them still runs is ended when the test ends, failed or not: its children
     /// through their handles, a process it found (`strays`) only while it still carries the tag it was found by.
     struct Started {
@@ -1920,8 +1947,14 @@ mod tests {
         )
     }
 
+    #[test]
+    fn revoked_worker_cleanup_confirms_its_tag_is_empty_and_leaves_other_sessions_running() {
+        run_core_fixture("procs::tests::cleaning_a_revoked_worker", &[]);
+    }
+
     #[tokio::test]
-    async fn revoked_worker_cleanup_confirms_its_tag_is_empty_and_leaves_other_sessions_running() {
+    #[ignore = "run in a fresh core by the revoked worker cleanup test"]
+    async fn cleaning_a_revoked_worker() {
         let env = SESSION_TAG_ENV;
         let (mine, other) = (new_tag(), new_tag());
         let mut started = Started::new(env);
@@ -2364,30 +2397,9 @@ mod tests {
     fn refuses_a_tag_this_process_carries() {
         let env = new_env();
         let tag = new_tag();
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "procs::tests::carrying_its_own_tag",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env(OWN_ENV, &env)
-            .env(&env, &tag);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = command.output().unwrap();
-        let printed = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.status.success() && printed.contains("1 passed"),
-            "{printed}"
+        run_core_fixture(
+            "procs::tests::carrying_its_own_tag",
+            &[(OWN_ENV, &env), (&env, &tag)],
         );
     }
 
