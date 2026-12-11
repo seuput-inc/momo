@@ -359,11 +359,11 @@ export interface SidecarOptions {
 	 */
 	proxyEnv?: () => Promise<Record<string, string>>;
 	/**
-	 * Resolves the login-shell PATH overlay injected at spawn. Finder-launched
-	 * apps inherit launchd's bare PATH, so agent-spawned tools configured by
-	 * bare name (MCP servers, CLI helpers) die with ENOENT while the terminal
-	 * TUI works. Same point-of-use pattern as proxyEnv: called on every
-	 * start()/restart(), failure degrades to the inherited PATH.
+	 * Resolves the spawn environment the omp starts over, laid out by the core with the login shell's exports and PATH
+	 * and its proxy variables (`spawnEnvOver`, `tools.spawnEnvOver`). Finder-launched apps inherit launchd's bare PATH,
+	 * so agent-spawned tools configured by bare name (MCP servers, CLI helpers) die with ENOENT while the terminal TUI
+	 * works. Same point-of-use pattern as proxyEnv: called on every start()/restart(), failure degrades to main's own
+	 * environment.
 	 */
 	shellEnv?: () => Promise<Record<string, string>>;
 	/**
