@@ -1882,6 +1882,17 @@ const appStartup = app.whenReady().then(async () => {
 	// Stats dashboard: omp's own dashboard API from the user's omp install. A
 	// missing or too-old omp already surfaces on every tab; the dashboard just
 	// stays unavailable until setup installs omp (launchStats runs again then).
+	// The page reads the selected manager inside the core. A replacement remembers its launch
+	// here and starts the worker only on demand. Account removal and quit withdraw it.
+	const shareStatsDashboard = () => {
+		void core()
+			.call("stats.configurePage", {
+				launch: statsServer?.launchFacts() ?? null,
+				stopped: statsLaunchSettled,
+			})
+			.catch(error => console.warn("[stats-server] could not register dashboard", error));
+	};
+	core().on("ready", shareStatsDashboard);
 	const launchStats = async () => {
 		if (!hasOmpAccount()) return;
 		await afterFirstTab()
@@ -1901,10 +1912,12 @@ const appStartup = app.whenReady().then(async () => {
 					env: { OMP_PACKAGE_ROOT: packageRoot },
 					omp: resolution.runtime.bin,
 				});
+				shareStatsDashboard();
 				return statsServer.start();
 			})
 			.finally(() => {
 				statsLaunchSettled = true;
+				shareStatsDashboard();
 			});
 	};
 	// Both services open stock files. Start them only when this profile owns an enabled omp account.
@@ -1915,6 +1928,7 @@ const appStartup = app.whenReady().then(async () => {
 			localEngines = createDetector();
 			localEngines.open();
 			statsLaunchSettled = false;
+			shareStatsDashboard();
 			void launchStats().catch(error => console.warn("[stats-server] could not start", error));
 		} else {
 			if (localEngines) sessionIndex.relist();
@@ -1923,6 +1937,7 @@ const appStartup = app.whenReady().then(async () => {
 			void statsServer?.kill().catch(error => console.warn("[stats-server] could not stop", error));
 			statsServer = null;
 			statsLaunchSettled = true;
+			shareStatsDashboard();
 			hostOmpVersion = null;
 		}
 	};
@@ -2020,6 +2035,7 @@ const appStartup = app.whenReady().then(async () => {
 			releaseHelpers: async () => {
 				const stats = statsServer;
 				statsServer = null;
+				shareStatsDashboard();
 				await Promise.all([stats?.kill(), stopStockHelper()]);
 			},
 			resume: async updated => {
@@ -3289,6 +3305,8 @@ installQuitGuard(
 				"stats-server",
 				() => {
 					statsStopped = statsServer?.kill() ?? Promise.resolve();
+					statsServer = null;
+					statsLaunchSettled = true;
 				},
 			],
 			[
