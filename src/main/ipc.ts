@@ -656,7 +656,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
 				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
-				// The core refused every caller but this computer's own window and checked the request (`ipc_profiles`).
+				// The core refused every caller but this computer's own window, checked the request and answered a `list`
+				// itself from the shell's list (`ipc_profiles`): main sees only the changes.
 				profiles: (call: CoreIpcPortCall) =>
 					handlers.profiles(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.profiles>[1]),
 			}),

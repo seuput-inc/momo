@@ -192,6 +192,75 @@ async fn profile_ref(ctx: &IpcContext, id: &Value) -> Result<Value, Fault> {
     .await
 }
 
+/// `preview:profiles` `list`, answered here from the shell's list (`PROFILES_REGISTRY`): every profile with its
+/// extensions, as the shell's `previewProfile.list` words them (`tauri-shell` `preview/profiles.rs` `profile_json`, no
+/// Chromium extension id). The shell writes the list whole after each change it keeps, so the file is what the shell
+/// holds. A list the shell could not read (`momo-shell-preview` `parse_registry`: any id or key that is not 32 lowercase
+/// hex, a missing name or version) is no profiles, as the shell then holds none; no file is none too.
+fn listed_profiles(registry: &[u8]) -> Value {
+    use serde_json::json;
+
+    let strings = |value: &Value| -> Vec<Value> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item.is_string())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let parse = || -> Option<Vec<Value>> {
+        let list: Value = serde_json::from_slice(registry).ok()?;
+        let mut profiles = Vec::new();
+        for item in list["profiles"].as_array()? {
+            let id = profile_key(Some(&item["id"]))?;
+            let mut extensions = Vec::new();
+            for ext in item["extensions"].as_array().map_or(&[][..], Vec::as_slice) {
+                extensions.push(json!({
+                    "key": profile_key(Some(&ext["key"]))?,
+                    "name": ext["name"].as_str()?,
+                    "version": ext["version"].as_str()?,
+                    "permissions": strings(&ext["permissions"]),
+                    "dangerous": strings(&ext["dangerous"]),
+                }));
+            }
+            profiles.push(json!({
+                "id": id,
+                "name": item["name"].as_str()?,
+                "created": item["created"].as_u64().unwrap_or(0),
+                "deleting": item["deleting"].as_bool().unwrap_or(false),
+                "extensions": extensions,
+            }));
+        }
+        Some(profiles)
+    };
+    Value::Array(parse().unwrap_or_default())
+}
+
+/// `preview:profiles` `list` read from the shell's list in `userData`.
+async fn profiles_list(ctx: &IpcContext) -> Result<Value, Fault> {
+    let user_data = ctx
+        .user_data
+        .clone()
+        .ok_or_else(|| Fault::new("internal", "momo-core IPC started without userData"))?;
+    blocking(
+        move || match std::fs::read(user_data.join(PROFILES_REGISTRY)) {
+            Ok(registry) => Ok(listed_profiles(&registry)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Value::Array(Vec::new()))
+            }
+            Err(error) => Err(Fault::new(
+                "internal",
+                format!("Could not read the Preview profiles list: {error}"),
+            )),
+        },
+    )
+    .await
+}
+
 /// The longest name a Preview profile may have, in characters (`PREVIEW_PROFILE_NAME_MAX`, the shell's `MAX_NAME`).
 const PROFILE_NAME_MAX: usize = 40;
 
@@ -268,8 +337,9 @@ fn profiles_request(raw: Option<&Value>) -> Option<Value> {
 
 /// Direct core IPC `preview:profiles`: opt-in persistent Preview profiles and their extensions. Only this computer's
 /// own app window manages them (`profile_refusal`; `IPC_POLICY` already makes it a `boundary`), and a malformed
-/// request (or a `pickExtension` for a profile not listed) never reaches main. Main gets the checked request alone and
-/// answers with the shell's profiles.
+/// request (or a `pickExtension` for a profile not listed) never reaches main. A `list` is answered here from the
+/// shell's list (`profiles_list`); main gets every other checked request alone (each needs its Preview pages, a folder
+/// dialog or the shell's `previewProfile.*` change) and answers with the shell's profiles.
 pub fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
     if let Some(fault) = profile_refusal(&ctx.caller) {
         return Box::pin(async move { Err(fault) });
@@ -282,6 +352,9 @@ pub fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
             ))
         });
     };
+    if request["action"] == "list" {
+        return Box::pin(async move { profiles_list(&ctx).await.map(Some) });
+    }
     if request["action"] != "pickExtension" {
         return PREVIEW_HOST_PORT.ask_value("profiles", ctx, vec![request]);
     }
@@ -1025,6 +1098,67 @@ mod tests {
     }
 
     #[test]
+    fn profiles_list_words_the_shells_list_and_reads_an_unreadable_one_as_none() {
+        use serde_json::json;
+
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        const KEY: &str = "fedcba9876543210fedcba9876543210";
+        let registry = json!({"version": 1, "profiles": [{
+            "id": ID, "name": "Work", "created": 7, "deleting": false,
+            "extensions": [{"key": KEY, "id": "chromium-id", "name": "Ext", "version": "1.0",
+                "permissions": ["tabs", 3], "dangerous": []}],
+        }], "revoked": [{"profile": ID, "id": "old"}]});
+        assert_eq!(
+            listed_profiles(registry.to_string().as_bytes()),
+            json!([{"id": ID, "name": "Work", "created": 7, "deleting": false, "extensions": [
+                {"key": KEY, "name": "Ext", "version": "1.0", "permissions": ["tabs"], "dangerous": []},
+            ]}])
+        );
+        // Optional fields as the shell reads them.
+        assert_eq!(
+            listed_profiles(
+                json!({"profiles": [{"id": ID, "name": "W"}]})
+                    .to_string()
+                    .as_bytes()
+            ),
+            json!([{"id": ID, "name": "W", "created": 0, "deleting": false, "extensions": []}])
+        );
+        for unreadable in [
+            "not json".to_owned(),
+            json!({"version": 1}).to_string(),
+            json!({"profiles": [{"id": ID, "name": "W"}, {"id": "../x", "name": "X"}]}).to_string(),
+            json!({"profiles": [{"id": ID}]}).to_string(),
+            json!({"profiles": [{"id": ID, "name": "W", "extensions": [{"key": KEY, "name": "E"}]}]})
+                .to_string(),
+            json!({"profiles": [{"id": ID, "name": "W", "extensions": [{"key": "K", "name": "E", "version": "1"}]}]})
+                .to_string(),
+        ] {
+            assert_eq!(listed_profiles(unreadable.as_bytes()), json!([]), "{unreadable}");
+        }
+    }
+
+    #[tokio::test]
+    async fn profiles_list_without_a_list_is_none() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let user_data = tempfile::tempdir().unwrap();
+        let ctx = IpcContext {
+            caller: crate::ipc::Caller {
+                key: "w5".into(),
+                window: Some(5),
+                conn_id: None,
+                device_id: None,
+                schedule_reservation_id: None,
+                native_window: None,
+            },
+            user_data: Some(user_data.path().to_path_buf()),
+        };
+        let listed = ipc_profiles(ctx, vec![serde_json::json!({"action": "list"})])
+            .await
+            .unwrap();
+        assert_eq!(listed, Some(serde_json::json!([])));
+    }
+
+    #[test]
     fn profiles_request_accepts_exactly_one_well_formed_request() {
         use serde_json::json;
 
@@ -1166,6 +1300,18 @@ mod tests {
             assert_eq!(fault.code, "invalid_params");
         }
         assert!(frames.try_recv().is_err(), "nothing reached main");
+
+        // The own window's `list` is the shell's list, read here: main is not asked.
+        let listed = ipc_profiles(
+            caller(Some(5), None, None, None),
+            vec![json!({"action": "list"})],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(listed[0]["id"], WORK);
+        assert_eq!(listed[1]["deleting"], true);
+        assert!(frames.try_recv().is_err(), "a list never reaches main");
 
         let listed = tokio::spawn(ipc_profiles(
             caller(Some(5), None, None, None),
