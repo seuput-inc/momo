@@ -365,7 +365,7 @@ pub(super) enum HostSignIn {
     /// Neither token file nor Keychain item exists (`security` exited 44).
     Missing,
     /// Token file absent and macOS Keychain did not answer (locked/busy/timeout): never signed out.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(any(test, target_os = "macos"))]
     Unreadable,
 }
 
@@ -439,6 +439,7 @@ pub fn token_file_has_refresh(path: &Path) -> bool {
 /// Outcome when checking a host Antigravity sign-in finds it missing or unreadable.
 pub(super) fn without_host_sign_in(sign_in: HostSignIn) -> Outcome {
     match sign_in {
+        #[cfg(any(test, target_os = "macos"))]
         HostSignIn::Unreadable => Outcome::failed("credential"),
         HostSignIn::Missing => Outcome::signed_out("signed_out"),
         HostSignIn::Present => Outcome::Skipped,
