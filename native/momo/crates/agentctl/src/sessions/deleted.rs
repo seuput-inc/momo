@@ -493,6 +493,12 @@ pub fn has_of(path: &str, device: Option<&str>, backend: Option<BackendId>) -> b
     })
 }
 
+/// Every tombstone of the profile's record, oldest first (the agent-control service's `Tombstones::of_record`).
+pub fn list() -> Vec<Value> {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| store.list())
+}
+
 /// Records a deletion in the profile's record; with `backend`, it blocks only that backend's session at `path`.
 pub fn add_of(path: &str, device: Option<&str>, backend: Option<BackendId>) {
     let current = stores().current.clone();

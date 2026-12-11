@@ -62,6 +62,7 @@ import type {
 	IpcScheduledRetry,
 	IpcTabRunOutcome,
 	IpcTabWorktree,
+	SessionInfo,
 	TabStatus,
 } from "../../shared/ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
@@ -181,11 +182,6 @@ export interface ControlTab {
 	viewing?: true;
 	/** The tab's window's latest answer to an agent close (`AgentControlViewEvent.closeId`). */
 	closeAnswer?: { closeId: number; outcome: AgentCloseOutcome };
-	/**
-	 * A tab here not started since a relaunch (`asleep`) on a paired host's session a tab on that host holds: who holds
-	 * it there and what that tab does, from the host's summary every row reads. Its lines say that, never "not started".
-	 */
-	hostOpen?: OpenElsewhere;
 	/** Its turn ended and stock's background work (subagents, async jobs) still runs (`IpcTabInfo.settling`). */
 	settling?: true;
 	/** Stock's auto-retry saga its running turn is in (`IpcTabInfo.retrySaga`). */
@@ -230,6 +226,24 @@ export interface StoredSession {
 	elsewhere?: OpenElsewhere;
 	/** Text around a search hit. */
 	snippet?: string;
+}
+
+/**
+ * A saved session as main's index (or a paired host's) lists it, with main's reads of the same moment: `hidden` from
+ * agents there or by this computer's sidebar, the tab here holding it, a search's excerpt (`HostState::stored_rows`).
+ */
+export type ListedSession = SessionInfo & {
+	hidden: boolean;
+	/** A paired host's name as main names it on its tabs (`deviceName`). */
+	deviceName?: string;
+	tabId?: string;
+	snippet?: string;
+};
+
+/** What a process calling over the control socket is shown as (`HostState.outside_callers`). */
+export interface OutsideStandIn {
+	title: string;
+	cwd: string;
 }
 
 /** Where a saved session no tab of this app holds is open (`StoredSession.elsewhere`). */
@@ -323,14 +337,6 @@ export interface MailAnswer {
 	itemSession?: string;
 }
 
-/** The sessions deleted outside the control tools (`deleted-sessions.ts`), by file and computer and by saved id. */
-export interface Tombstones {
-	byPath: { path: string; device?: string; at: number }[];
-	byId: Record<string, number>;
-	/** Saved ids deleted on this computer only (excludes remote/paired host tombstones). */
-	localById?: Record<string, number>;
-}
-
 /** The Schedules service of one computer (`ScheduleService`'s `command` and `create`, or a paired host's over the link). */
 export interface SchedulesHost {
 	command(request: SchedulesRequest): Promise<SchedulesState>;
@@ -416,9 +422,9 @@ export interface AgentControlHost {
 	approveEnabled(): boolean;
 	/**
 	 * What every row shows of the sessions a computer runs (this one when `device` is undefined, else that paired host's
-	 * as this computer holds them): its windows' tabs and the ones it runs for paired devices. Empty while not known.
+	 * as this computer holds them): its windows' tabs and the ones it runs for paired devices. Null while not known.
 	 */
-	summaries(device?: string): readonly SessionSummary[];
+	summaries(device?: string): readonly SessionSummary[] | null;
 	/** `agentControlManage` (default on) or full control: an agent may stop or close sessions it did not open, merge, schedule and start Autopilot without a card; deleting a saved session it did not open asks unless full control is on. */
 	manageEnabled(): boolean;
 	/** The tag the open carried (Autopilot passes `autopilot-child`), if any. */
@@ -446,16 +452,19 @@ export interface AgentControlHost {
 	/** Every open tab of this app once, in the pool's order, with the window it is in (a tab of any window). */
 	tabs(): HostTab[];
 	/**
-	 * Processes outside Momo calling over the control socket (src/main/control-socket), by id: each has no tab, so it
-	 * is this stand-in, never listed among `tabs`.
+	 * Processes outside Momo calling over the control socket (src/main/control-socket), by id: each has no tab, so the
+	 * core stands in a ready, idle tab of this title and folder for it, never listed among `tabs`.
 	 */
-	outsideCallers?(): Record<string, ControlTab>;
+	outsideCallers?(): Record<string, OutsideStandIn>;
 	/** The window an outside caller acts through; undefined while the app has none open (its calls are refused). */
 	outsideWindow?(): string | undefined;
 	/** The paired hosts (Settings › Devices). */
 	devices(): ControlDevice[];
-	/** Saved sessions on this computer (device undefined) or a paired host; `query` searches titles and conversations. */
-	stored(device: string | undefined, query?: string): Promise<StoredSession[]>;
+	/**
+	 * Saved sessions on this computer (device undefined) or a paired host as its index lists them; `query` searches
+	 * conversations (`snippet`). The core keeps a search's hits and says where a row no tab here holds is open.
+	 */
+	stored(device: string | undefined, query?: string): Promise<ListedSession[]>;
 	/** A saved session's transcript, read-only (this computer's stock helper, or the paired host). */
 	storedMessages(session: StoredSession): Promise<AgentMessage[]>;
 	/** How a saved or open session spent its time (session-pace.ts); undefined when unreadable. Never blocks a caller. */
@@ -570,11 +579,6 @@ export interface AgentControlHost {
 	 * omp's `host_tool_call` runs (ipc.ts).
 	 */
 	guiTool?(tabId: string, tool: string, args: Record<string, unknown>): Promise<ToolOutcome>;
-	/**
-	 * Every tombstone (`deleted-sessions.ts`): when the session was deleted, from any path and any launch (the
-	 * sidebar's Delete, `/delete`, a paired device), by its file and computer, or by its saved id alone.
-	 */
-	tombstones?(): Tombstones;
 	/** Whether the Schedules service of this computer (no `device`) or of the paired host `device` exists. */
 	hasSchedules?(device?: string): boolean;
 	/** The Schedules service of this computer (no `device`) or of the paired host `device`, or null where there is none. */
@@ -768,10 +772,9 @@ interface HostSnapshot {
 		peers: readonly string[];
 		stopping?: boolean;
 	}[];
-	outsideCallers: Record<string, ControlTab>;
+	outsideCallers: Record<string, OutsideStandIn>;
 	outsideWindow: string | null;
 	summaries: Record<string, readonly SessionSummary[]>;
-	deleted: Tombstones;
 	scheduleDevices: string[];
 	texts: Record<string, string>;
 	app?: {
@@ -1291,8 +1294,12 @@ export class AgentControl {
 		// This computer's rows, each paired host's, and a host a tab still runs on that is no longer paired.
 		const computers = new Set<string>(devices.map(device => device.id));
 		for (const tab of tabs) if (tab.device) computers.add(tab.device);
-		const summaries: HostSnapshot["summaries"] = { "": host.summaries() };
-		for (const device of computers) summaries[device] = host.summaries(device);
+		// A computer whose summaries are not known is left out: the core tells it from one that runs nothing.
+		const summaries: HostSnapshot["summaries"] = {};
+		for (const device of [undefined, ...computers]) {
+			const rows = host.summaries(device);
+			if (rows) summaries[device ?? ""] = rows;
+		}
 		const texts: Record<string, string> = {};
 		for (const key of TEXT_KEYS) texts[key] = host.text(key, {});
 		const app = host.appPorts;
@@ -1307,7 +1314,6 @@ export class AgentControl {
 			outsideCallers: host.outsideCallers?.() ?? {},
 			outsideWindow: host.outsideWindow?.() ?? null,
 			summaries,
-			deleted: host.tombstones?.() ?? { byPath: [], byId: {}, localById: {} },
 			scheduleDevices: ["", ...devices.map(device => device.id)].filter(
 				device => host.hasSchedules?.(device === "" ? undefined : device) === true,
 			),
