@@ -211,7 +211,7 @@ Announce(f2, r2) ==
 \* ===== the host's tabs change: each handler ends by calling listingChanged() in the same synchronous block =====
 
 \* @code src/main/remote/host-services.ts:2365-2398 #createTab records the session file and calls listingChanged().
-\* @code native/momo/crates/core/src/pool/windows.rs:329-363 Ctx::finish_acquire registers the window tab's session file and notifies its window.
+\* @code native/momo/crates/core/src/pool/windows.rs:517-551 Ctx::finish_acquire registers the window tab's session file and notifies its window.
 \* @code native/momo/crates/core/src/pool/routes.rs:98-136 Ctx::register_session_file_of records the file and owner, then calls on_session_files_changed if the file changed.
 Open(t, s) ==
     /\ ~Busy
@@ -221,8 +221,8 @@ Open(t, s) ==
     /\ UNCHANGED <<pendReg, rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
 \* @code src/main/remote/host-services.ts:3199-3229 #closeTab removes the tab and calls listingChanged().
-\* @code native/momo/crates/core/src/pool/windows.rs:452-484 Ctx::release_entry removes only the matching entry and awaits release_detached.
-\* @code native/momo/crates/core/src/pool/windows.rs:486-573 Ctx::release_detached calls unregister_session_file_of.
+\* @code native/momo/crates/core/src/pool/windows.rs:650-686 Ctx::release_entry removes only the matching entry and awaits release_detached.
+\* @code native/momo/crates/core/src/pool/windows.rs:688-775 Ctx::release_detached calls unregister_session_file_of.
 \* @code native/momo/crates/core/src/pool/api.rs:1418-1429 Ctx::release_tab notifies the window after a successful removal.
 Close(t) ==
     /\ ~Busy
@@ -243,7 +243,7 @@ Switch(t, s) ==
 
 \* @code native/momo/crates/core/src/pool/listen.rs:234-269 Ctx::feed_session_info unregisters the tab's file if a known session ID changes.
 \* @code native/momo/crates/core/src/pool/routes.rs:147-166 Ctx::unregister_session_file_of drops the owner and calls on_session_files_changed.
-\* @code src/main/index.ts:1954-1957 onSessionFilesChanged calls hostServices.listingChanged().
+\* @code src/main/index.ts:1933-1935 onSessionFilesChanged calls hostServices.listingChanged().
 IdChange(t) ==
     /\ ~Busy
     /\ t \in WinTabs /\ file[t] # NoS /\ nChanges < MaxChanges
@@ -261,8 +261,8 @@ Reregister(t, s) ==
     /\ pendReg' = pendReg \ {t}
     /\ UNCHANGED <<rec, idx, hs, lkv, hsl, ip, fd, post, cn, seen>>
 
-\* @code src/main/index.ts:1776-1781 sessionOpeners merges closed-child records with the current tab openers.
-\* @code src/main/ipc.ts:1396 A change to AGENT_CLOSED_CHILDREN_PREF calls hostedTabs.listingChanged().
+\* @code src/main/index.ts:1765-1769 sessionOpeners merges closed-child records with the current tab openers.
+\* @code src/main/ipc.ts:2602 A change to AGENT_CLOSED_CHILDREN_PREF calls hostedTabs.listingChanged().
 Record ==
     /\ ~Busy
     /\ nChanges < MaxChanges
@@ -296,7 +296,7 @@ IdxCreate(s) ==
 \* @code src/main/session-index.ts:174-184 #onChanged handles a changed journal.
 \* @code src/main/session-index.ts:250-252 relist marks the shared list changed after a rename.
 \* @code src/main/remote/host-services.ts:3169-3180 renameSession awaits the rename, then calls sessionIndex.relist().
-\* @code src/main/ipc.ts:1591-1597 SESSIONS_RENAME marks the copy stale after the host answers.
+\* @code src/main/ipc.ts:2958-2964 SESSIONS_RENAME marks the copy stale after the host answers.
 IdxBump(s, by) ==
     /\ ~Busy
     /\ Listed(idx, s) /\ idx[s] < MaxJ /\ nIdx < MaxIdx /\ Free(by)
@@ -319,7 +319,7 @@ IdxDelete(s, by) ==
 \* @code native/momo/crates/base/src/fs/read.rs:359-368 stat follows links to check the move destination before stock moves the session.
 \* @code src/main/session-index.ts:350-362 moveSession awaits the move and calls #notifyChange.
 \* @code src/main/remote/host-services.ts:1435-1442 sessions.move moves the host's session.
-\* @code src/main/ipc.ts:1609-1617 SESSIONS_MOVE requests sessions.move, then calls hostSessionsStale(device).
+\* @code src/main/ipc.ts:2977-2985 SESSIONS_MOVE requests sessions.move, then calls hostSessionsStale(device).
 IdxMove(s, t, by) ==
     /\ ~Busy
     /\ Listed(idx, s) /\ idx[t] = Absent /\ nIdx < MaxIdx /\ Free(by)
@@ -617,8 +617,8 @@ FeedRetry(d) ==
 
 \* A device's delete, rename or move: main answered after the host did, and marked the device computer's copy stale (a bare event goes to the windows) ...
 \* @code src/main/ipc.ts:540-548 deleteStoredSession calls hostSessionsStale after sessions.delete answers.
-\* @code src/main/ipc.ts:1591-1597 SESSIONS_RENAME calls hostSessionsStale after the rename.
-\* @code src/main/ipc.ts:1609-1617 SESSIONS_MOVE calls hostSessionsStale after the move.
+\* @code src/main/ipc.ts:2958-2964 SESSIONS_RENAME calls hostSessionsStale after the rename.
+\* @code src/main/ipc.ts:2977-2985 SESSIONS_MOVE calls hostSessionsStale after the move.
 \* @code src/main/remote/devices.ts:693-695 hostSessionsStale calls HostSessionList.stale().
 PostMain(d) ==
     /\ ~Busy

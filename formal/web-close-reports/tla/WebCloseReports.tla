@@ -178,7 +178,7 @@ CloseDecide(t) ==
 \* meanwhile. The pool's removal asks the store again under the router's lock, in the step that removes the tab.
 \* @code src/main/tab-release.ts:30-64 refreshExitPolicy, the page's word before closeHostTurn, releaseTab with the guard
 \* @code src/main/agent-control/host.ts:1240-1247 release: the guard names the page's router and device
-\* @code native/momo/crates/core/src/pool/windows.rs:421-453 release_entry: removal inside unless_dirty
+\* @code native/momo/crates/core/src/pool/windows.rs:650-686 release_entry: removal inside unless_dirty
 \* @code native/momo/crates/remote/src/web/router.rs:652-671 unless_dirty: check and removal under the router's lock
 CloseRelease(t) ==
     /\ t \in deciding

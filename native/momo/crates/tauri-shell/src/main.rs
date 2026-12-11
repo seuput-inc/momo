@@ -94,6 +94,7 @@ mod web_view_keys;
 mod window_activation;
 mod window_bounds;
 mod window_control;
+mod window_create;
 mod window_state;
 #[cfg(windows)]
 mod windows_chrome;
@@ -749,7 +750,7 @@ fn close_record(wc: u64) {
         }
     }
 }
-fn create_window(params: &Value) -> Result<Value, WireError> {
+fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
     let win = number(params, "winId")?;
     let wc = number(params, "wcId")?;
     let options = &params["options"];
@@ -776,9 +777,12 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
     );
     let label = {
         let mut registry = runtime().registry.lock().expect("registry");
-        let label = registry
-            .create(win, wc)
-            .map_err(|e| WireError::new("invalid", e))?;
+        let label = if reserved {
+            registry.create_reserved(win, wc)
+        } else {
+            registry.create(win, wc)
+        }
+        .map_err(|e| WireError::new("invalid", e))?;
         registry.page_mut(wc).expect("created app").chrome_key = Some(key);
         label
     };
@@ -1494,7 +1498,9 @@ fn dispatch_ui(call: node_host::Call) {
             Ok(json!({}))
         }
         "app.getGPUInfo" => Ok(gpu::info()),
-        "win.create" => create_window(&call.params),
+        "win.reserveCreate" => window_create::reserve(&call.params),
+        "win.abandonCreate" => window_create::abandon(&call.params),
+        "win.create" => create_window(&call.params, false),
         "win.op" => win_op(&call.params),
         _ => Err(unsupported(&call.method)),
     };
