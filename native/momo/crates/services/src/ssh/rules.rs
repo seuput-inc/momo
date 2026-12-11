@@ -49,7 +49,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 /// A saved host as the page sent it (`SshTarget`). Unchecked: only `destination` makes arguments of it.
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
     name: String,
@@ -94,6 +94,11 @@ pub struct Destination {
 }
 
 impl Target {
+    /// The host's alias in Settings, unchecked: what forwards and watches are kept by.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn destination(self) -> Result<Destination, Fault> {
         if !(1..=200).contains(&units(&self.name)) {
             return Err(refused("Invalid name"));

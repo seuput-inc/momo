@@ -14,15 +14,9 @@ use super::{
 };
 use crate::clock::now_ms;
 use crate::fs::disk::spelled;
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::run::Runner;
 use crate::server::{Fault, Registry, Reply, Scope};
-
-static WORKTREE_PORT: IpcPort = IpcPort::new(
-    "worktree_prompts_unavailable",
-    "Worktree lifecycle prompt service is not connected",
-);
 
 #[derive(Clone, Serialize)]
 struct Project {
@@ -157,19 +151,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add("git.projectOrigin", |call| {
         Box::pin(async move { answer(call.params()?, true, call.scope).await })
     });
-    registry.add("git.worktreePromptsIpcPort", |call| {
-        WORKTREE_PORT.open_call(call)
-    });
-}
-
-/// Direct core IPC `worktree-lifecycle:prompts-get`.
-pub fn ipc_worktree_prompts_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    WORKTREE_PORT.ask_value("promptsGet", ctx, args)
-}
-
-/// Direct core IPC `worktree-lifecycle:answer`.
-pub fn ipc_worktree_prompt_answer(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    WORKTREE_PORT.ask_value("answer", ctx, args)
 }
 
 fn worktree_kind_of(branch: Option<&str>) -> &'static str {
@@ -459,60 +440,5 @@ mod tests {
                 .unwrap(),
             Some(json!({ missing: null }))
         );
-    }
-
-    #[tokio::test]
-    async fn forwards_worktree_lifecycle_channels_over_port() {
-        use crate::ipc::Caller;
-        use crate::ports::{Port, apply_answer};
-        use crate::server::Events;
-
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        WORKTREE_PORT.replace(None);
-
-        let ctx = IpcContext {
-            caller: Caller {
-                key: "w7".into(),
-                window: Some(7),
-                conn_id: None,
-                device_id: None,
-                schedule_reservation_id: None,
-                native_window: None,
-            },
-            user_data: None,
-        };
-
-        assert_eq!(
-            ipc_worktree_prompts_get(ctx.clone(), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "worktree_prompts_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_106, Value::Null).unwrap();
-        WORKTREE_PORT.replace(Some(Arc::clone(&port)));
-
-        let get = tokio::spawn(ipc_worktree_prompts_get(ctx.clone(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "promptsGet");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 7);
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(get.await.unwrap().unwrap(), Some(json!([])));
-
-        let ans = tokio::spawn(ipc_worktree_prompt_answer(
-            ctx,
-            vec![json!({"id": "p-1", "accept": true})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "answer");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
-        assert_eq!(ans.await.unwrap().unwrap(), Some(json!(true)));
-
-        WORKTREE_PORT.replace(None);
     }
 }

@@ -172,7 +172,7 @@ pub(crate) fn set_base(base: Base) {
     *BASE.rewrite() = Some(base);
 }
 
-fn base() -> Base {
+pub(crate) fn base() -> Base {
     BASE.reread().clone().unwrap_or_else(|| Base {
         cwd: std::env::current_dir()
             .map(|dir| dir.to_string_lossy().into_owned())

@@ -19,6 +19,7 @@ pub mod relay;
 pub mod router;
 mod save;
 pub mod server;
+mod settings;
 pub mod store;
 pub mod uploads;
 pub mod ws;

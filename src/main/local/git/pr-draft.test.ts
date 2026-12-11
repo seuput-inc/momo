@@ -36,7 +36,7 @@ process.stdout.write('{"nameWithOwner":"o/r","defaultBranchRef":{"name":"main"}}
 			stderr: "",
 		});
 		const omp = withCreditSpendRuns(
-			{ bin: "fixture-omp", basePath, version: "test", run },
+			{ bin: "fixture-omp", version: "test", run },
 			{
 				bridgeDir: bin,
 				enabled: () => !existsSync(policyOff),
