@@ -19,27 +19,27 @@ const LIST_DIRS_MAX_ENTRIES: usize = 2000;
 /// Files one listing returns: `default` without a `maxEntries`, never more than `max`.
 #[derive(Deserialize)]
 pub struct FileCaps {
-    default: f64,
-    max: f64,
+    pub(super) default: f64,
+    pub(super) max: f64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListParams {
     /// The workspace root (its `.gitignore` applies).
-    root: String,
+    pub(super) root: String,
     /// The folder to walk, `root` joined with `prefix`, resolved and confined by main.
-    dir: String,
+    pub(super) dir: String,
     /// `dir` relative to `root`, `/`-separated, without leading or trailing `/`.
-    prefix: String,
-    max_depth: Option<Value>,
-    max_entries: Option<Value>,
+    pub(super) prefix: String,
+    pub(super) max_depth: Option<Value>,
+    pub(super) max_entries: Option<Value>,
     #[serde(default)]
-    hide_dotfiles: bool,
+    pub(super) hide_dotfiles: bool,
     #[serde(default)]
-    show_ignored: bool,
-    caps: FileCaps,
-    locale: String,
+    pub(super) show_ignored: bool,
+    pub(super) caps: FileCaps,
+    pub(super) locale: String,
 }
 
 struct Node {

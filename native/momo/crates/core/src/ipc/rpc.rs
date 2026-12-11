@@ -1,6 +1,6 @@
 //! Direct core IPC handlers for `rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 //! `extension-ui:open`, `extension-ui:state`, and `extension-ui:submit-work-question`
-//! The pool owns request routing, replay and reads of a ready local lane. Main handles commands that need its
+//! The pool owns request routing, replay and plain stock commands of a ready local lane. Main handles commands that need its
 //! dispatcher (including startup waits, GUI-side handlers and session bookkeeping).
 
 use std::time::Duration;
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry};
+use crate::sidecar::LocalCommand;
 
 static PORT: IpcPort = IpcPort::new(
     "rpc_unavailable",
@@ -32,13 +33,14 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     // Only the channel selects the explicit-tab dispatcher, regardless of extra page arguments.
     let payload = args.into_iter().next().unwrap_or(Value::Null);
     Box::pin(async move {
-        if let Some((win, tab, timeout)) = message_read(&ctx, &payload, for_tab)
+        if let Some(command) = LocalCommand::from_page(&payload["command"])
+            && let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab)
             && let Some(lane) =
                 crate::pool::ipc_local_lane(None, win, tab.map(str::to_owned)).await?
         {
-            match lane.read(payload["command"].clone(), timeout).await {
+            match lane.command(command, timeout).await {
                 Ok(Some(response)) => return Ok(Some(response)),
-                Err(fault) => return Ok(Some(read_failure(&payload["command"], fault))),
+                Err(fault) => return Ok(Some(delivery_failure(&payload["command"], fault))),
                 Ok(None) => {} // The lane declined before dispatch (e.g. it was starting).
             }
         }
@@ -47,15 +49,12 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     })
 }
 
-/// Stock's message read has no GUI handler or post-response work. The lane checks the command shape before sending.
-fn message_read<'a>(
+/// A window may address its active or an explicitly shown tab. Unusual timers keep the JS dispatcher's semantics.
+fn local_target<'a>(
     ctx: &IpcContext,
     payload: &'a Value,
     for_tab: bool,
 ) -> Option<(i64, Option<&'a str>, Duration)> {
-    if payload["command"]["type"] != "get_messages" {
-        return None;
-    }
     let win = super::local_read_window(ctx)?;
     let tab = if for_tab {
         Some(payload["tabId"].as_str().filter(|tab| !tab.is_empty())?)
@@ -63,7 +62,7 @@ fn message_read<'a>(
         None
     };
     let timeout = match payload.get("timeoutMs") {
-        None | Some(Value::Null) => crate::sidecar::READ_TIMEOUT,
+        None | Some(Value::Null) => crate::sidecar::COMMAND_TIMEOUT,
         Some(value) => {
             let ms = value
                 .as_u64()
@@ -74,10 +73,10 @@ fn message_read<'a>(
     Some((win, tab, timeout))
 }
 
-/// The dispatched read gets the same failure frame as dispatchRpcCommand, with its original optional page id.
-fn read_failure(command: &Value, fault: Fault) -> Value {
+/// The dispatched command gets the same failure frame as dispatchRpcCommand, with its original optional page id.
+fn delivery_failure(command: &Value, fault: Fault) -> Value {
     let mut frame = json!({
-        "type": "response", "command": "get_messages", "success": false,
+        "type": "response", "command": command["type"], "success": false,
         "code": "rpc_delivery_unknown", "error": fault.message,
     });
     if let Some(id) = command.get("id") {
@@ -180,21 +179,21 @@ mod tests {
     }
 
     #[test]
-    fn message_read_takes_its_target_from_the_channel_and_its_window_from_the_shell() {
+    fn local_target_takes_its_target_from_the_channel_and_its_window_from_the_shell() {
         let page = ctx(Some(3), None);
         let payload = json!({"command":{"type":"get_messages","id":"same-in-two-windows"}, "tabId":"background"});
         assert_eq!(
-            message_read(&page, &payload, false),
-            Some((3, None, crate::sidecar::READ_TIMEOUT))
+            local_target(&page, &payload, false),
+            Some((3, None, crate::sidecar::COMMAND_TIMEOUT))
         );
         assert_eq!(
-            message_read(&page, &payload, true),
-            Some((3, Some("background"), crate::sidecar::READ_TIMEOUT))
+            local_target(&page, &payload, true),
+            Some((3, Some("background"), crate::sidecar::COMMAND_TIMEOUT))
         );
         for tab in [Value::Null, json!(false), json!("")] {
             let mut invalid = payload.clone();
             invalid["tabId"] = tab;
-            assert!(message_read(&page, &invalid, true).is_none());
+            assert!(local_target(&page, &invalid, true).is_none());
         }
         let mut synthetic = page.clone();
         synthetic.caller.native_window = Some(false);
@@ -206,16 +205,16 @@ mod tests {
             ctx(Some(3), Some("conn")),
             ctx(None, None),
         ] {
-            assert!(message_read(&caller, &payload, false).is_none());
+            assert!(local_target(&caller, &payload, false).is_none());
         }
     }
 
     #[test]
-    fn message_read_preserves_the_dispatcher_for_other_commands_and_nonstandard_timers() {
+    fn local_target_preserves_the_dispatcher_for_nonstandard_timers() {
         let page = ctx(Some(4), None);
         let mut payload = json!({"command":{"type":"get_messages"}, "timeoutMs":123});
         assert_eq!(
-            message_read(&page, &payload, false),
+            local_target(&page, &payload, false),
             Some((4, None, Duration::from_millis(123)))
         );
         for ms in [
@@ -226,24 +225,23 @@ mod tests {
             json!("123"),
         ] {
             payload["timeoutMs"] = ms;
-            assert!(message_read(&page, &payload, false).is_none());
+            assert!(local_target(&page, &payload, false).is_none());
         }
-        assert!(message_read(&page, &json!({"command":{"type":"get_state"}}), false).is_none());
     }
 
     #[test]
-    fn a_dispatched_read_failure_keeps_its_page_id_and_reports_the_deadline() {
-        let expected = json!({"id":"request","type":"response","command":"get_messages",
-            "success":false,"code":"rpc_delivery_unknown","error":"RPC timeout (123ms): get_messages"});
+    fn a_dispatched_delivery_failure_keeps_its_page_id_and_reports_the_deadline() {
+        let expected = json!({"id":"request","type":"response","command":"cycle_thinking_level",
+            "success":false,"code":"rpc_delivery_unknown","error":"RPC timeout (123ms): cycle_thinking_level"});
         assert_eq!(
-            read_failure(
-                &json!({"id":"request"}),
-                Fault::new("timeout", "RPC timeout (123ms): get_messages"),
+            delivery_failure(
+                &json!({"type":"cycle_thinking_level", "id":"request"}),
+                Fault::new("timeout", "RPC timeout (123ms): cycle_thinking_level"),
             ),
             expected,
         );
-        let disconnected = read_failure(
-            &json!({}),
+        let disconnected = delivery_failure(
+            &json!({"type":"abort_retry"}),
             Fault::new("sidecar_disconnected", "Sidecar disconnected"),
         );
         assert!(disconnected.get("id").is_none());

@@ -105,7 +105,7 @@ pub fn registry() -> Registry {
     crate::tailscale::register(&mut registry);
     crate::termhistory::register(&mut registry);
     crate::trackers::register(&mut registry);
-    crate::transcription::register(&mut registry);
+    crate::transcription_target::register(&mut registry);
     crate::ssh::register(&mut registry);
     crate::stats::register(&mut registry);
     crate::stock::register(&mut registry);
