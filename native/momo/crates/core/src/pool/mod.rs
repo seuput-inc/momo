@@ -21,6 +21,8 @@
 
 mod api;
 mod claims;
+mod close_tab;
+pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod later;
 pub mod layout;
@@ -228,7 +230,14 @@ pub(crate) fn main_reads_whole(pool: u64, tab: &str) -> bool {
 }
 
 fn close(id: u64) {
-    POOLS.with(|pools| pools.borrow_mut().remove(&id));
+    if let Some(ctx) = POOLS.with(|pools| pools.borrow_mut().remove(&id)) {
+        // A close waiting for a remote handle holds this pool alive; wake it when its hub is gone.
+        ctx.with(|pool| {
+            for entry in &mut pool.entries {
+                entry.remote_handle = None;
+            }
+        });
+    }
 }
 
 /// The pool main's `SidecarPool` opened (one per main; the latest when a test opened several), on the hub thread.
@@ -362,86 +371,6 @@ pub(crate) async fn ipc_backend_plan(
                 api::BackendPlan::Unchanged => Some(true),
                 api::BackendPlan::Switch { .. } => None,
             })
-        })
-    })
-    .await?
-}
-
-/// How `tab:close` of `tab` from window `win` goes (`ipc_close_plan`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TabClose {
-    /// Not the window's tab (or, for an automatic close, not its owner's; or an `expectedTurn` the core cannot read).
-    Refused,
-    /// A viewer window left another window's tab: the tab and its sidecar stay for the others.
-    Left,
-    /// The owner closes it: main re-reads its exit policy, then the pool releases it.
-    Release,
-}
-
-/// `tab:close`'s first step: `expected_turn` (an automatic close's turn) is the owner's only, so a viewer never leaves
-/// on it; any other close from a viewer window only leaves the tab there. No pool yet: a refusal.
-pub(crate) async fn ipc_close_plan(
-    id: Option<u64>,
-    win: i64,
-    tab: String,
-    expected_turn: Option<Value>,
-) -> Result<TabClose, Fault> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else {
-                return Ok(TabClose::Refused);
-            };
-            let shown = ctx.with(|pool| {
-                pool.entry(&tab)
-                    .map(|entry| (entry.shown_in(win), entry.win_id))
-            });
-            let Some((true, owner)) = shown else {
-                return Ok(TabClose::Refused);
-            };
-            if let Some(expected) = expected_turn {
-                let owns = owner == win && AutoCloseTurn::parse(&expected).is_some();
-                return Ok(if owns {
-                    TabClose::Release
-                } else {
-                    TabClose::Refused
-                });
-            }
-            Ok(if ctx.detach_viewer(win, &tab).await? {
-                TabClose::Left
-            } else {
-                TabClose::Release
-            })
-        })
-    })
-    .await?
-}
-
-/// `tab:close`'s release: only the same idle entry and turn for an automatic close, refused atomically while a turn
-/// or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a paired page's tab): refused while a
-/// live connection of that page names the tab dirty, checked in the step that removes it. A turn or guard the core
-/// cannot read keeps the tab. No pool yet: false.
-pub(crate) async fn ipc_release_tab(
-    id: Option<u64>,
-    tab: String,
-    expected_turn: Option<Value>,
-    unless_dirty: Option<Value>,
-    reject_if_busy: bool,
-) -> Result<bool, Fault> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else {
-                return Ok(false);
-            };
-            let expected = match expected_turn.as_ref().map(AutoCloseTurn::parse) {
-                Some(None) => return Ok(false),
-                parsed => parsed.flatten(),
-            };
-            let guard = match unless_dirty.as_ref().map(FileEditGuard::parse) {
-                Some(None) => return Ok(false),
-                parsed => parsed.flatten(),
-            };
-            ctx.release_tab(&tab, expected, guard.as_ref(), reject_if_busy)
-                .await
         })
     })
     .await?
@@ -808,23 +737,6 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await?,
             ))
         }),
-        "canReleaseTab" => now(Value::Bool(ctx.with(|pool| {
-            let Some(tab) = p.0["tab"].as_str() else {
-                return false;
-            };
-            let (Some(entry), Some(turn)) =
-                (pool.entry(tab), AutoCloseTurn::parse(&p.0["expectedTurn"]))
-            else {
-                return false;
-            };
-            pool.can_release(entry, &turn)
-                && p.0.get("unlessDirty").is_none_or(|value| {
-                    FileEditGuard::parse(value).is_some_and(|guard| {
-                        crate::web::router::file_edits(guard.host, &guard.device, tab)
-                            != crate::web::file_edits::FileEdits::Dirty
-                    })
-                })
-        }))),
         // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {
             let released = ctx.release_tab(&p.s("tab")?, None, None, false).await?;
@@ -848,7 +760,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         "bindWorktree" => later(async move {
             Ok(Value::from(
-                ctx.bind_worktree(&p.s("tab")?, p.v("worktree")).await?,
+                ctx.bind_worktree(&p.s("tab")?, p.v("worktree"), p.0["ownsWorktree"] == true)
+                    .await?,
             ))
         }),
         "activeTabForWindow" => now(ctx.active_tab_for_window(p.i("win").unwrap_or(0))),
@@ -1050,6 +963,20 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 ctx.restore_layout(p.i("win")?, &p.v("layout")).await?,
             ))
         }),
+        "remoteHandle" => {
+            ctx.with(|pool| {
+                if let Some(entry) = pool.entry_mut(p.0["tab"].as_str().unwrap_or_default()) {
+                    if let Some(handle) = p.0["handle"].as_u64() {
+                        if let Some(tx) = &entry.remote_handle {
+                            tx.send_replace(Some(handle));
+                        }
+                    } else {
+                        entry.remote_handle = None;
+                    }
+                }
+            });
+            Outcome::done()
+        }
         "seed" => {
             ctx.seed(p.v("tabs").as_array().map_or(&[][..], Vec::as_slice));
             Outcome::done()

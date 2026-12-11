@@ -335,6 +335,23 @@ pub async fn revoke_item_worker(
         .ok()?
 }
 
+/// Stock reads worktree.onExit at shutdown. Give the pool the settings of this live lane's bridge,
+/// bounded even if the lane itself cannot service its inbox. A missed read keeps the last policy.
+pub async fn worktree_lifecycle_settings(tab: &str) -> Option<Value> {
+    let (reply, answer) = oneshot::channel();
+    inbox_of(tab)?
+        .send(Msg::WorktreeLifecycleSettings(reply))
+        .ok()?;
+    let raw = tokio::time::timeout(WORKTREE_EXIT_TIMEOUT, answer)
+        .await
+        .ok()?
+        .ok()?
+        .ok()??;
+    serde_json::from_str(raw.get()).ok()
+}
+
+const WORKTREE_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Returns `true` when `tab` has a live sidecar lane registered in this core.
 pub fn has_live_lane(tab: &str) -> bool {
     inbox_of(tab).is_some()

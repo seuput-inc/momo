@@ -172,8 +172,9 @@
 				"native/momo/crates/remote/src/web/router.rs#unless_dirty",
 				"native/momo/crates/core/src/pool/windows.rs#release_entry",
 				"native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs#close_tab",
-				"src/main/tab-release.ts#closeWindowTab",
-				"src/main/agent-control/host.ts:1240-1247"
+				"native/momo/crates/core/src/pool/close_tab.rs",
+				"native/momo/crates/remote/src/remote/devices/tab.rs#close_host_turn",
+				"src/main/agent-control/host.ts:1837-1844"
 			],
 			"syncCommit": "c08ca9e738baf8368a91a765938e9cda118dfca0",
 			"verifySkill": ".momo/skills/web-close-reports-verify/SKILL.md"
