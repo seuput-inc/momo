@@ -227,7 +227,7 @@ src/main/routines/github.test.ts	exception	Test coverage for GitHub event baseli
 src/main/routines/imap.test.ts	exception	Test coverage for IMAP exchanges against a fake server.
 src/main/routines/imap.ts	native-client	The native email trigger reads the mailbox in process. This typed client exposes the same read to the Settings account test without a second IMAP implementation.
 src/main/routines/marks.test.ts	exception	Test coverage for configuration-keyed marks across relaunch.
-src/main/routines/ports.ts	mixed	Rust owns live sources, recursive watches, polls and marks, and (#408) the accounts a routine reads with: email, slack, linear and google are answered from the core's vault (routines/accounts). Main supplies the installed git/gh runner, observes pool activity and reads tab ancestry in the same turn (§1.3c). Receiver: the pool and machine launch owners.
+src/main/routines/ports.ts	mixed	Rust owns live sources, recursive watches, polls and marks, and (#408) the accounts a routine reads with: email, slack, linear and google are answered from the core's vault (routines/accounts). Main supplies the installed git/gh runner, observes pool activity and reads tab ancestry in the same turn (§1.3c). Receiver: the pool and machine launch owners. Credential file selection reaches the shell directly (#420).
 src/main/routines/sessions.test.ts	exception	Test coverage for session event triggering and filtering.
 src/main/routines/source.test.ts	exception	Test coverage for text clipping at capture limits.
 src/main/routines/test-context.ts	exception	Test harness observes real schedule runs and marks with temporary repositories, synthetic mail, a fixture gh executable and a controlled session pool.
