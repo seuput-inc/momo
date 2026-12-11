@@ -105,6 +105,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("sidecar.queue", queue_command);
     registry.add("sidecar.guiBridge", bridge_request::<GuiBridgeParams>);
     registry.add("sidecar.turnEdits", turn_edits);
+    registry.add("sidecar.transcript", transcript);
     registry.add("sidecar.desktopProcess", desktop_process);
     registry.add("sidecar.barrier", |call| waited(call, Command::Barrier));
     registry.add("sidecar.whenExited", |call| {
@@ -632,30 +633,78 @@ fn command(call: Call) -> Answer {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TurnEditsParams {
+struct SpawnRead {
     tab: String,
     seq: u64,
     spawn_id: u64,
 }
 
-fn turn_edits(call: Call) -> Answer {
-    let params: TurnEditsParams = match call.params() {
-        Ok(params) => params,
+impl SpawnRead {
+    fn bridge(&self) -> oneshot::Receiver<(bridge::Bridge, String)> {
+        let (reply, target) = oneshot::channel();
+        deliver(
+            &self.tab,
+            self.seq,
+            Command::SpawnBridge {
+                spawn_id: self.spawn_id,
+                reply,
+            },
+        );
+        target
+    }
+}
+
+#[derive(Serialize)]
+struct ReadAnswer<T> {
+    result: T,
+}
+
+fn transcript(call: Call) -> Answer {
+    use crate::sessions::transcript::{Cached, read};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Transcript {
+        tab: String,
+        seq: u64,
+        spawn_id: u64,
+        command: Value,
+        cached: Option<Cached>,
+    }
+    let Transcript {
+        tab,
+        seq,
+        spawn_id,
+        command,
+        cached,
+    } = match call.params() {
+        Ok(p) => p,
         Err(fault) => return failed(fault),
     };
-    let (reply, target) = oneshot::channel();
-    deliver(
-        &params.tab,
-        params.seq,
-        Command::TurnEdits {
-            spawn_id: params.spawn_id,
-            reply,
-        },
-    );
-    #[derive(Serialize)]
-    struct TurnAnswer<T> {
-        result: T,
-    }
+    let target = SpawnRead { tab, seq, spawn_id }.bridge();
+    Box::pin(async move {
+        tokio::select! {
+            biased;
+            () = call.scope.on_cancel() => Err(Fault::cancelled()),
+            result = async {
+                let (bridge, _) = target.await.map_err(|_| lane::no_bridge())?;
+                let bridge = &bridge;
+                let result = read(&command, cached.as_ref(), |params| async move {
+                    let raw = serde_json::value::to_raw_value(&params).map_err(Fault::internal)?;
+                    bridge.request("sessions.transcript", Some(raw), None).await?
+                        .ok_or_else(|| Fault::internal("Empty stock transcript page"))
+                }).await?;
+                Reply::json(&ReadAnswer { result })
+            } => result,
+        }
+    })
+}
+
+fn turn_edits(call: Call) -> Answer {
+    let params: SpawnRead = match call.params() {
+        Ok(p) => p,
+        Err(fault) => return failed(fault),
+    };
+    let target = params.bridge();
     Box::pin(async move {
         tokio::select! {
             biased;
@@ -663,7 +712,7 @@ fn turn_edits(call: Call) -> Answer {
             read = async {
                 let (bridge, cwd) = target.await.map_err(|_| lane::no_bridge())?;
                 let result = crate::turn_edits::live(&bridge, cwd).await?;
-                Reply::json(&TurnAnswer { result })
+                Reply::json(&ReadAnswer { result })
             } => read,
         }
     })

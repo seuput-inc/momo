@@ -26,6 +26,7 @@ pub use listen::listen_from_env;
 pub fn kinds() -> &'static [Kind] {
     &[
         probe::KIND,
+        crate::agentctl::target_answer::KIND,
         momo_base::control::HOST_COMMANDS,
         momo_base::disk::deferred::KIND,
         momo_base::disk::SCRATCH_OWNERS,
