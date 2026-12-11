@@ -241,8 +241,75 @@ describe("get_turn_edits through a live sidecar", () => {
 	});
 });
 
+describe("a local pool lane", () => {
+	it("defers its gate and start, releases its own process, and refuses its launch after the tab ID is reused", async () => {
+		const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "momo-pool-lane-"));
+		const bin = await writeFakeOmp(
+			cwd,
+			[
+				'import { createServer } from "node:net";',
+				'createServer().listen(process.env.MOMO_BRIDGE, () => console.log(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }))).unref();',
+				ANSWERS_COMMANDS,
+			].join("\n"),
+		);
+		const manager = () => createSidecar({ cwd, fresh: true, bridgeDir: cwd, omp: ompAt(bin) });
+		const pool = new SidecarPool(manager);
+		const win = {
+			webContents: { id: 52, send: vi.fn() },
+			isDestroyed: () => false,
+			once: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		const tab = "pool-lifecycle";
+		const acquired = () => pool.acquire(cwd, win, tab, undefined, "agent", undefined, true, false, true);
+		const gate = Promise.withResolvers<string | null>();
+		const entered = Promise.withResolvers<void>();
+		pool.worktreeStartGate = () => async () => {
+			entered.resolve();
+			return gate.promise;
+		};
+		const calls = vi.spyOn(core(), "call");
+		try {
+			const first = acquired();
+			expect(first).toBeInstanceOf(SidecarManager);
+			if (!(first instanceof SidecarManager)) throw new Error("Missing local sidecar");
+			expect(first.status).toBe("asleep");
+			expect(calls.mock.calls.some(([method]) => method === "pool.openLane" || method === "sidecar.open")).toBe(
+				false,
+			);
+			const ready = waitForReady(first);
+			expect(pool.startTab(tab)).toBe(first);
+			await entered.promise;
+			expect(first.status).toBe("starting");
+			gate.resolve(null);
+			await ready;
+			const launch = calls.mock.calls.find(([method]) => method === "pool.openLane")?.[1];
+			expect(launch).toMatchObject({
+				pool: pool.coreInstance(),
+				poolTab: tab,
+				tab: first.laneId,
+				gateOnOpen: true,
+				startOnOpen: {},
+			});
+			expect(pool.releaseTab(tab)).toBe(true);
+			await pool.whenTabExited(tab);
+			const next = acquired();
+			expect(next?.laneId).not.toBe(first.laneId);
+			await expect(core().call("pool.openLane", launch)).rejects.toMatchObject({ code: "tab_closed" });
+			expect(next?.status).toBe("asleep");
+			expect(calls.mock.calls.map(([method]) => method)).not.toContain("sidecar.dispose");
+		} finally {
+			gate.resolve(null);
+			pool.releaseTab(tab);
+			await pool.whenTabExited(tab);
+			calls.mockRestore();
+			await fs.rm(cwd, RM_TEMP);
+		}
+	});
+});
+
 describe("SidecarManager", () => {
-	it("serves a window's active and addressed message reads from its live local lane", async () => {
+	it("serves plain stock commands once on the window's active or addressed local lane", async () => {
 		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-pool-read-")));
 		const messages = [{ role: "user", content: "read from the local omp" }];
 		const bin = await writeFakeOmp(
@@ -250,9 +317,17 @@ describe("SidecarManager", () => {
 			`
 			import { createInterface } from "node:readline";
 			console.log(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }));
+			let cycles = 0;
+			let autoRetry = true;
 			createInterface({ input: process.stdin }).on("line", line => {
-				const { type, id } = JSON.parse(line);
-				const data = type === "get_messages" ? { messages: ${JSON.stringify(messages)} } : {};
+				const { type, id, enabled } = JSON.parse(line);
+				if (type === "cycle_thinking_level") {
+					cycles++;
+					return; // Applied, but the caller never hears the answer.
+				}
+				if (type === "set_auto_retry") autoRetry = enabled;
+				const data = type === "get_messages" ? { messages: ${JSON.stringify(messages)} }
+					: type === "get_last_assistant_text" ? { text: String(autoRetry) + "/" + cycles } : {};
 				console.log(JSON.stringify({ type: "response", id, command: type, success: true, data }));
 			});
 		`,
@@ -276,7 +351,7 @@ describe("SidecarManager", () => {
 			).result.value;
 		const tab = "local-read";
 		try {
-			// Bind only the shell IPC table. No rpc.ipcPort or sidecar.ipcPort answers these reads.
+			// Bind only the shell IPC table. A Node fallback rejects with rpc_unavailable.
 			await core().call("ipc.start", { policy: IPC_POLICY });
 			const ready = waitForReady(sidecar);
 			expect(pool.acquire(cwd, win, tab)).toBe(sidecar);
@@ -291,10 +366,44 @@ describe("SidecarManager", () => {
 			};
 			await expect(invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ tabId: "ignored", command }])).resolves.toEqual(read);
 			await expect(invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command }])).resolves.toEqual(read);
-			await expect(invoke(IPC_COMMANDS.SIDECAR_STATUS_GET, 51, [])).resolves.toMatchObject({ cwd, status: "ready" });
-			await expect(invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 52, [{ tabId: tab, command }])).rejects.toMatchObject({
+			const set = { type: "set_auto_retry", enabled: false };
+			await expect(
+				invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command: set }]),
+			).resolves.toMatchObject({
+				success: true,
+				command: "set_auto_retry",
+			});
+			await expect(
+				invoke(IPC_COMMANDS.RPC_COMMAND, 51, [
+					{
+						command: { type: "cycle_thinking_level", id: "cycle" },
+						timeoutMs: 500,
+					},
+				]),
+			).resolves.toEqual({
+				type: "response",
+				command: "cycle_thinking_level",
+				id: "cycle",
+				success: false,
+				code: "rpc_delivery_unknown",
+				error: "RPC timeout (500ms): cycle_thinking_level",
+			});
+			await expect(
+				invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 52, [{ tabId: tab, command: { ...set, enabled: true } }]),
+			).rejects.toMatchObject({
 				code: "rpc_unavailable",
 			});
+			for (const guarded of [{ type: "abort" }, { type: "set_thinking_level", level: "high" }]) {
+				await expect(invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: guarded }])).rejects.toMatchObject({
+					code: "rpc_unavailable",
+				});
+			}
+			await expect(
+				invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: { type: "get_last_assistant_text" } }]),
+			).resolves.toMatchObject({
+				data: { text: "false/1" },
+			});
+			await expect(invoke(IPC_COMMANDS.SIDECAR_STATUS_GET, 51, [])).resolves.toMatchObject({ cwd, status: "ready" });
 		} finally {
 			pool.releaseTab(tab);
 			await pool.whenTabExited(tab);

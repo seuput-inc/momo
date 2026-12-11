@@ -1,9 +1,9 @@
 /**
  * Where a dictation take is transcribed (Settings › Agent behavior › Dictation): on this computer by stock's speech
  * model (the default, nothing leaves the computer), or by an OpenAI-compatible service the person set up (a base URL, a
- * model and an optional API key). Main keeps the choice (`src/main/transcription-target.ts`): the service in
- * `<userData>/transcription-target.json`, its API key encrypted by the OS keystore beside it. A key goes one way: typed
- * in Settings, sent to main once, never read back by a window, an agent or a log. Each computer keeps its own (a paired
+ * model and an optional API key). The core keeps the choice (`crates/core/src/transcription_target.rs`): the service in
+ * `<userData>/transcription-target.json`, its API key in the core's secret vault. A key goes one way: typed
+ * in Settings, sent to the core once, never read back by a window, an agent or a log. Each computer keeps its own (a paired
  * host's tab is transcribed where its omp runs, by that host's choice).
  *
  * The endpoint rules are Orca's (`src/shared/speech/openai-compatible-endpoint.ts`, MIT, commit d75eb51c).
