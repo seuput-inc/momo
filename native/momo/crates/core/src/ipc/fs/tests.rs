@@ -1,0 +1,122 @@
+use super::*;
+use crate::ipc::Caller;
+use tempfile::tempdir;
+
+fn ctx(profile: &std::path::Path) -> IpcContext {
+    IpcContext {
+        user_data: Some(profile.to_owned()),
+        caller: Caller {
+            key: "w406".into(),
+            window: Some(406),
+            conn_id: None,
+            device_id: None,
+            native_window: None,
+            schedule_reservation_id: None,
+        },
+    }
+}
+
+#[tokio::test]
+async fn local_fs_channels_need_no_main_port_and_use_the_resolved_workspace() {
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let request = |p: Value| {
+        let mut p = p;
+        p["tabId"] = "~scratch".into();
+        vec![p]
+    };
+    let root = profile.path().join("notes");
+    assert_eq!(
+        list(ctx.clone(), request(json!({})))
+            .await
+            .unwrap()
+            .unwrap()["entries"],
+        json!([])
+    );
+    std::fs::write(root.join("a.txt"), "before").unwrap();
+    let read_result = read(ctx.clone(), request(json!({"path":"a.txt"})))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_result["content"], "before");
+    let update = mutate(ctx.clone(),request(json!({"mutation":{"op":"write","path":"a.txt","content":"after","expectedVersion":read_result["version"],"expectedMtimeMs":0}}))).await.unwrap().unwrap();
+    assert_eq!(update["ok"], true, "{update}");
+    let stat_result = stat(ctx.clone(), request(json!({"path":"a.txt"})))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stat_result["size"], 5);
+    assert!(stat_result.get("file").is_none());
+    let (meta, bin) = read_binary(
+        ctx.clone(),
+        request(json!({"path":"a.txt","maxBytes":2})),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(meta.unwrap()["data"], json!({"$binRef":[0,2]}));
+    assert_eq!(bin.unwrap(), b"af");
+    let (meta, bin) = read_binary(ctx.clone(), request(json!({"path":"../outside"})), None)
+        .await
+        .unwrap();
+    assert_eq!(meta.unwrap()["code"], "path_escapes_workspace");
+    assert_eq!(bin.unwrap(), Vec::<u8>::new());
+    let refused = format(
+        ctx.clone(),
+        request(json!({"request":{"action":"inspect","path":"../outside"}})),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(refused["code"], "path_refused");
+    assert_eq!(
+        open_path(ctx.clone(), vec![json!("~/a"), json!("~this-computer")])
+            .await
+            .unwrap()
+            .unwrap()["code"],
+        "no_workspace"
+    );
+    assert_eq!(
+        reveal_path(ctx, vec![json!("../outside"), json!("~scratch")])
+            .await
+            .unwrap()
+            .unwrap()["code"],
+        "path_escapes_workspace"
+    );
+}
+
+#[tokio::test]
+async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
+    use crate::ipc::windows;
+    use crate::server::Events;
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let dir = tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (events, _tx, mut frames) = Events::capture();
+    windows::attach(&events).unwrap();
+    let port = windows::SHELL.borrow().clone().unwrap();
+    for (name, methods) in [
+        ("code.exe", vec!["shell.revealPath"]),
+        ("data.txt", vec!["shell.openPath", "shell.revealPath"]),
+    ] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, "content").unwrap();
+        let action = tokio::spawn(open_path(
+            ctx.clone(),
+            vec![json!(file), json!("~this-computer")],
+        ));
+        for method in methods {
+            let frame = frames.recv().await.unwrap();
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(event["data"]["method"], method);
+            assert_eq!(event["data"]["args"]["path"], json!(file));
+            crate::ports::apply_answer(
+                &port,
+                event["data"]["ask"].as_u64().unwrap(),
+                Ok(r#"{"error":"no association"}"#),
+            );
+        }
+        assert_eq!(action.await.unwrap().unwrap(), Some(json!({"ok":true})));
+    }
+    windows::SHELL.send_replace(None);
+}
