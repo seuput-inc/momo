@@ -5965,6 +5965,7 @@ export const ko: Record<string, string> = {
 	"composerTarget.failed": "세션을 열지 못했어요",
 	"addToChat.label": "채팅에 넣기",
 	"addToChat.selection": "고른 글을 채팅에 넣기",
+	"selectionActions.quote": "인용",
 	"selectionActions.label": "고른 글 작업",
 	"panel.preview.visual.version": "시각화 버전",
 	"panel.preview.visual.versionOf": "버전 {version} / {count}",
