@@ -69,6 +69,12 @@ pub(super) fn output(host: &str) -> Option<Events> {
     CURRENT.relock().as_ref().map(|(owner, _)| owner.clone())
 }
 
+/// The desktop host's name and the connection its workers start through (`terminal/`'s own requests), once main
+/// has bound it to this core.
+pub fn desktop() -> Option<(&'static str, Events)> {
+    output(DESKTOP).map(|events| (DESKTOP, events))
+}
+
 pub(super) fn close(events: &Events) {
     let mut current = CURRENT.relock();
     if current

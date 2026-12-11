@@ -1,19 +1,110 @@
-//! Terminal targets need the live window and sidecar. Main either binds the local PTY in the same
-//! tick as that lookup (so a release cannot overtake it), or returns the name of the paired host.
-//! Which shells a tab offers needs no main (B3-37): the pool says whether the window's tab is a paired host's
-//! (`fs::workspace`, main's `tabTarget(win, tab).device` before).
-use crate::ipc::{Handled, IpcContext, port::IpcPort};
+//! The Terminal panel's page calls (B3-41: no `terminal.ipcPort` left in main). A tab's terminals are its owner window's
+//! and run on the computer the tab runs on: a paired host's tab sends the call over the link, this computer's binds its
+//! owner and asks the terminals worker (`crate::terminal`). The pool tells this module when a tab is released or a
+//! window closes (`tab_released`, `window_closed`), which ends their terminals.
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::ipc::{Handled, IpcContext};
 use crate::remote::devices::host_call;
-use crate::server::{Fault, Registry};
-use serde_json::{Value, json};
+use crate::server::{Fault, Registry, Reply};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
-static PORT: IpcPort = IpcPort::new("terminal_unavailable", "Terminal service is not connected");
-
-/// `SCRATCH_TERMINAL_TAB` (`src/shared/terminal-types.ts`): the window's quick terminal, kept by no session.
+/// `SCRATCH_TERMINAL_TAB` (`src/shared/terminal-types.ts`): the window's quick terminal, in the home folder, kept by
+/// no session.
 const SCRATCH: &str = "~scratch";
 
+/// What the pool says of the tab a terminal call names (`pool::terminal_target`).
+pub(crate) struct TabTarget {
+    pub tab: String,
+    pub device: Option<String>,
+    /// The window that owns the tab, which keys its terminals whichever window shows it.
+    pub owner_win: i64,
+    pub session_file: Option<String>,
+    /// This computer's tab's folder ("" for a paired host's).
+    pub cwd: String,
+}
+
+/// `terminalOwnerKey`.
+fn owner_key(win: i64, tab: &str) -> String {
+    format!("{win}:{tab}")
+}
+
+/// The pool released `tab` (closed, or its window closed): its terminals end, whichever window owned them.
+pub(crate) fn tab_released(tab: &str) {
+    let suffix = format!(":{tab}");
+    crate::terminal::local().release(|owner| owner.ends_with(&suffix));
+}
+
+/// Window `win` closed: its quick terminal and any tab terminals it still owned end.
+pub(crate) fn window_closed(win: i64) {
+    let prefix = format!("{win}:");
+    crate::terminal::local().release(|owner| owner.starts_with(&prefix));
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryParams {
+    user_data: Option<PathBuf>,
+    #[serde(default)]
+    notices: BTreeMap<String, String>,
+    /// The language main falls back to when the preference names none (the system locale's).
+    #[serde(default)]
+    language: String,
+}
+
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("terminal.ipcPort", |call| PORT.open_call(call));
+    // Main's `configureTerminalHistory`, again on every core it starts.
+    registry.add("terminal.history", |call| {
+        let configured = call.params::<HistoryParams>().map(|params| {
+            crate::terminal::local().configure(params.user_data.map(|user_data| {
+                let prefs = user_data.join("prefs.json").to_string_lossy().into_owned();
+                crate::terminal::History {
+                    user_data,
+                    notice: Box::new(move || {
+                        let chosen = crate::prefs::get(&prefs, "language")
+                            .ok()
+                            .flatten()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .filter(|lang| params.notices.contains_key(lang))
+                            .unwrap_or_else(|| params.language.clone());
+                        params
+                            .notices
+                            .get(&chosen)
+                            .or_else(|| params.notices.get("en"))
+                            .cloned()
+                            .unwrap_or_default()
+                    }),
+                }
+            }));
+        });
+        Box::pin(async move {
+            configured?;
+            Reply::json(&())
+        })
+    });
+    registry.add("terminal.saveForQuit", |_| {
+        Box::pin(async {
+            crate::terminal::local().save_for_quit().await;
+            Reply::json(&())
+        })
+    });
+    // The owners whose terminals run on this computer now (main's cleanup facts, `momo terminal`, `gui_terminal_read`).
+    registry.add("terminal.localOwners", |_| {
+        Box::pin(async { Reply::json(&crate::terminal::local().owners()) })
+    });
+}
+
+async fn target(ctx: &IpcContext, tab: &str) -> Result<Option<TabTarget>, Fault> {
+    // As `fs::workspace` (callerFromCorePort): a paired connection cannot select a native window.
+    let Some(win) = ctx.caller.window.filter(|win| {
+        *win != 0
+            && (*win < 0 || ctx.caller.conn_id.is_none() || ctx.caller.native_window == Some(false))
+    }) else {
+        return Ok(None);
+    };
+    crate::pool::terminal_target(win, tab.to_owned()).await
 }
 
 pub(super) fn shells(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -38,6 +129,20 @@ fn invalid() -> Fault {
     Fault::new("port_error", "Invalid terminal operation")
 }
 
+/// Every terminal is told where the control socket is, a phone page's tab's too, as its omp is (`controlEnv`).
+fn control_env() -> Map<String, Value> {
+    let name = if cfg!(windows) { "momo.exe" } else { "momo" };
+    let cli = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(name)))
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_owned());
+    crate::control::spawn_env(cli)
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), Value::from(value)))
+        .collect()
+}
+
 pub(super) fn request(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let op = args
@@ -57,11 +162,18 @@ pub(super) fn request(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 fields.entry("budget").or_insert(range.max.into());
             }
         }
-        let answer = PORT
-            .ask_value("bindLocal", ctx, vec![Value::from(tab), local])
-            .await?
-            .ok_or_else(invalid)?;
-        if let Some(device) = answer.as_str() {
+        let viewer = ctx.caller.window.unwrap_or(0);
+        let found = if tab == SCRATCH {
+            None
+        } else {
+            Some(
+                target(&ctx, tab)
+                    .await?
+                    .ok_or_else(|| Fault::new("port_error", "Terminal tab not found"))?,
+            )
+        };
+        // The host owns the PTYs of its tabs and disposes them with the tab; its saved SSH hosts are not this computer's.
+        if let Some(device) = found.as_ref().and_then(|t| t.device.as_deref()) {
             if op["action"] == "create" && op.get("ssh").is_some() {
                 return Err(invalid());
             }
@@ -75,7 +187,45 @@ pub(super) fn request(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 .await?,
             ));
         }
-        Ok(Some(answer))
+        let (owner, cwd, session) = match found {
+            Some(t) => (
+                owner_key(t.owner_win, &t.tab),
+                t.cwd,
+                Some(t.session_file.unwrap_or_default()),
+            ),
+            None => (
+                owner_key(viewer, tab),
+                std::env::home_dir()
+                    .map(|home| home.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                None,
+            ),
+        };
+        let terminals = crate::terminal::local();
+        // Bound before anything awaits: a release from now on wins over this request.
+        let binding = terminals.bind(&owner);
+        // A saved SSH host's terminal runs its `ssh` (Settings › SSH, the core's checked arguments) in place of a shell.
+        if op["action"] == "create"
+            && let Some(ssh) = local.as_object_mut().and_then(|op| op.remove("ssh"))
+        {
+            let program = crate::ssh::terminal_program(&ssh).await?;
+            local["program"] = json!({"path": program.bin, "args": program.args});
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let local_terminal = crate::terminal::Local {
+            owner,
+            cwd,
+            session,
+            env: control_env(),
+            viewer,
+        };
+        Ok(Some(
+            terminals
+                .request(local_terminal, local, binding, now)
+                .await?,
+        ))
     })
 }
 
@@ -187,12 +337,45 @@ mod tests {
                 "Invalid terminal operation"
             );
         }
+        // No pool knows the tab: nothing is bound for it.
         assert_eq!(
-            request(ctx, vec![json!("tab"), json!({"action":"list"})])
+            request(ctx.clone(), vec![json!("tab"), json!({"action":"list"})])
+                .await
+                .unwrap_err()
+                .message,
+            "Terminal tab not found"
+        );
+        assert!(
+            !crate::terminal::local()
+                .owners()
+                .contains(&"1:tab".to_owned())
+        );
+        // The quick terminal is the window's own; without a bound worker host it is unavailable, and the window's
+        // close lets its binding go.
+        assert_eq!(
+            request(ctx, vec![json!(SCRATCH), json!({"action":"list"})])
                 .await
                 .unwrap_err()
                 .code,
             "terminal_unavailable"
         );
+        assert!(
+            crate::terminal::local()
+                .owners()
+                .contains(&"1:~scratch".to_owned())
+        );
+        window_closed(1);
+        assert!(
+            !crate::terminal::local()
+                .owners()
+                .contains(&"1:~scratch".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_terminal_gets_the_cli_beside_the_core() {
+        let env = control_env();
+        let cli = env["MOMO_CLI_COMMAND"].as_str().unwrap();
+        assert!(cli.ends_with(if cfg!(windows) { "momo.exe" } else { "momo" }));
     }
 }

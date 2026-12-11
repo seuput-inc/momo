@@ -28,7 +28,7 @@ mod runtime;
 mod shell;
 mod sidecar;
 pub(crate) mod tabs;
-mod terminal;
+pub(crate) mod terminal;
 mod updater;
 mod windows;
 pub(crate) use windows::shell_request;
