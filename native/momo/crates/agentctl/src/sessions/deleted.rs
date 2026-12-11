@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -62,6 +62,25 @@ struct Handoff {
     id: String,
     device: String,
     to: Option<String>,
+}
+
+/// A commit acknowledges the destination path. An abort additionally says who kept the session.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HandoffRequest {
+    Commit,
+    Abort,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum Settlement {
+    Moved {
+        #[serde(rename = "sessionPath")]
+        path: String,
+    },
+    Aborted,
+    Pending,
 }
 
 impl Tombstone {
@@ -355,6 +374,35 @@ impl Store {
         true
     }
 
+    /// Only the reply for the current pending record may authorize cleanup of the local copy.
+    fn settle_reply(
+        &mut self,
+        path: &str,
+        id: &str,
+        request: HandoffRequest,
+        reply: &Value,
+    ) -> Settlement {
+        let to = match (request, reply["state"].as_str()) {
+            (HandoffRequest::Commit, _) | (HandoffRequest::Abort, Some("moved")) => {
+                let Some(to) = reply["sessionPath"].as_str().filter(|to| !to.is_empty()) else {
+                    return Settlement::Pending;
+                };
+                Some(to)
+            }
+            (HandoffRequest::Abort, Some("aborted")) => None,
+            _ => return Settlement::Pending,
+        };
+        if !self.settle_handoff(path, id, to) {
+            return Settlement::Pending;
+        }
+        match to {
+            Some(to) => Settlement::Moved {
+                path: to.to_owned(),
+            },
+            None => Settlement::Aborted,
+        }
+    }
+
     /// The transfers still pending, oldest first.
     fn pending_handoffs(&self) -> Vec<Value> {
         self.order
@@ -501,15 +549,30 @@ struct Of {
     /// A hand-over's paired computer (`handoffBegin`).
     #[serde(default)]
     host: String,
-    /// Where that computer keeps the session it took (`handoffSettle`); absent: it refused it.
-    #[serde(default)]
-    to: Option<String>,
     /// The Provider CLI / Direct API backend a native session id belongs to (`has`, `which`, `at`, `add`).
     #[serde(default)]
     backend: Option<BackendId>,
 }
 
 fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
+    if method == "handoffSettle" {
+        #[derive(Deserialize)]
+        struct Answer {
+            file: Option<PathBuf>,
+            path: String,
+            id: String,
+            request: HandoffRequest,
+            #[serde(default)]
+            reply: Value,
+        }
+        let answer: Answer = match params(raw) {
+            Ok(answer) => answer,
+            Err(fault) => return Outcome::Now(Err(fault)),
+        };
+        return Outcome::ok(&with(answer.file.as_deref(), |store| {
+            store.settle_reply(&answer.path, &answer.id, answer.request, &answer.reply)
+        }));
+    }
     let of: Of = match params(raw) {
         Ok(of) => of,
         Err(fault) => return Outcome::Now(Err(fault)),
@@ -576,11 +639,6 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
             }
             Value::Null
         }
-        "handoffSettle" => json!(with(file, |store| store.settle_handoff(
-            &of.path,
-            &of.id,
-            of.to.as_deref()
-        ))),
         "handoffsPending" => Value::Array(with(file, |store| store.pending_handoffs())),
         _ => return Outcome::fault("no_method", format!("deleted has no {method}")),
     };
@@ -698,6 +756,46 @@ mod tests {
                 json!({ "path": path, "at": 9, "handoff": { "id": "t3", "device": "mini", "to": "/m/a.jsonl" } })
             ]
         );
+    }
+
+    #[test]
+    fn only_a_confirmed_reply_for_the_current_handoff_allows_cleanup() {
+        let mut store = Store::load(None);
+        let path = "/s/local.jsonl";
+        store.begin_handoff(path, "current", "mini", 0.0).unwrap();
+        for reply in [
+            Value::Null,
+            json!({"state": "moved"}),
+            json!({"state": "moved", "sessionPath": ""}),
+            json!({"sessionPath": "/taken"}),
+        ] {
+            assert_eq!(
+                store.settle_reply(path, "current", HandoffRequest::Abort, &reply),
+                Settlement::Pending
+            );
+        }
+        let moved = json!({"state": "moved", "sessionPath": "/taken"});
+        assert_eq!(
+            store.settle_reply(path, "stale", HandoffRequest::Commit, &moved),
+            Settlement::Pending
+        );
+        assert_eq!(store.pending_handoffs().len(), 1);
+        assert_eq!(
+            store.settle_reply(path, "current", HandoffRequest::Abort, &moved),
+            Settlement::Moved {
+                path: "/taken".into()
+            }
+        );
+        assert_eq!(
+            store.settle_reply(
+                path,
+                "current",
+                HandoffRequest::Abort,
+                &json!({"state": "aborted"})
+            ),
+            Settlement::Pending
+        );
+        assert!(store.get(path, None).is_some());
     }
 
     #[test]

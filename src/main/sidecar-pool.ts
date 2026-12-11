@@ -51,7 +51,6 @@ import {
 } from "../shared/agent-control";
 import { codedError } from "../shared/ipc-error-codes";
 import {
-	type AutoCloseTurn,
 	type HostCloseTurn,
 	IPC_EVENTS,
 	type IpcAgentBackendId,
@@ -120,7 +119,7 @@ import { MovesInFlight, type ResumeFact } from "./turn-resume";
 import { recordTurnStop, type TurnStopBy } from "./turn-stop-log";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
 import type { FileEdits, FileEditTarget } from "./web/file-edit-reports";
-import type { TabSpawnFacts } from "./worktree-lifecycle";
+import type { TabSpawnFacts, WorktreeLifecycle } from "./worktree-lifecycle";
 import { removalHolds } from "./worktree-removals";
 
 /** `device` = paired host deviceId (absent = this machine); `tabId` names the tab on that host. */
@@ -437,6 +436,7 @@ export class SidecarPool {
 	onCancelWait: ((tabId: string) => void) | null = null;
 	/** A paired device's Continue or Dismiss on the cut-off row of a window's tab it views: this computer's resume rules. */
 	onCutOff: ((tabId: string, choice: "continue" | "dismiss") => void) | null = null;
+	worktreeLifecycle: Pick<WorktreeLifecycle, "owns" | "applyExitSettings"> | null = null;
 	/** `worktree.onStart` (worktree-lifecycle.ts): the gate for a new tab, or null when the tab is not a candidate. */
 	worktreeStartGate: ((tabId: string, winId: number, facts: TabSpawnFacts) => SidecarStartGate | null) | null = null;
 	/** A tab was released (closed, or its window closed); `exited` settles once its omp is gone. */
@@ -562,6 +562,8 @@ export class SidecarPool {
 				win: this.#windowId(handle.win),
 				device: handle.device ?? null,
 				hosted: handle.hosted,
+				ownsWorktree: this.worktreeLifecycle?.owns(tab),
+				openingRemote: handle.sidecar.coreFed === true,
 				acquiring: this.#acquiring.get(tab)?.handle === handle,
 				kind: handle.sidecar.kind,
 				status: handle.sidecar.status,
@@ -660,6 +662,9 @@ export class SidecarPool {
 				}
 				return;
 			}
+			case "worktreeExitSettings":
+				this.worktreeLifecycle?.applyExitSettings(item.tab as string, item.settings);
+				return;
 			case "gone": {
 				const handle = this.#handles.get(item.tab as string);
 				if (handle) handle.gone = true;
@@ -829,6 +834,7 @@ export class SidecarPool {
 				const botChatId = botChat?.botChatId ?? sidecar.restoredBotId;
 				return {
 					status,
+					...(sidecar.coreFed ? { openingRemote: true } : {}),
 					...(sidecar.laneId !== undefined ? { lane: sidecar.laneId } : {}),
 					...(botChatId ? { botChatId } : {}),
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
@@ -1094,6 +1100,12 @@ export class SidecarPool {
 
 	/** Per-tab light wiring, attached for the entry's whole life: each event is fed to the core as the sidecar emits it. */
 	#wireLight(tab: string, sidecar: SidecarLike): void {
+		if (sidecar.coreFed) {
+			sidecar.on("remoteHandle", (instance: number, handle: number | null) => {
+				if (this.#id === instance && this.#live(tab)?.sidecar === sidecar)
+					this.#hub.call(instance, "remoteHandle", { tab, handle, wt: this.onWindowTabsChanged !== null });
+			});
+		}
 		const feed = (event: string, payload: unknown = null): void => {
 			// A device's tab in the core feeds its pool there, before main hears it (`remote/devices/tabs.rs`).
 			if (sidecar.coreFed === true) return;
@@ -1929,10 +1941,6 @@ export class SidecarPool {
 		});
 	}
 
-	canReleaseTab(tabId: string, expectedTurn: AutoCloseTurn): boolean {
-		return this.#call<boolean>("canReleaseTab", { tab: tabId, expectedTurn });
-	}
-
 	/**
 	 * Main's own release of a tab no window asked to close: `releaseTabWhenExited` (Autopilot's `release`, worktree
 	 * finalize) and a dormant Bots tab (`bot-chat-tab.ts`). A window's close goes through the core's `tab:close`, an
@@ -1965,7 +1973,11 @@ export class SidecarPool {
 	 * TAB_STATUS so the chip shows it. False when the tab is gone.
 	 */
 	bindWorktree(tabId: string, worktree: IpcTabWorktree): boolean {
-		return this.#call<boolean>("bindWorktree", { tab: tabId, worktree });
+		return this.#call<boolean>("bindWorktree", {
+			tab: tabId,
+			worktree,
+			ownsWorktree: this.worktreeLifecycle?.owns(tabId),
+		});
 	}
 
 	/** A tab's sidecar, any window (main-side flows that start from a tab id). */

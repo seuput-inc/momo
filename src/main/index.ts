@@ -190,7 +190,7 @@ import { MachineState } from "./machine-state";
 import { MailAccounts } from "./mail-accounts";
 import { cutOffCallers, installMainFailureLogging } from "./main-failures";
 import { McpHub } from "./mcp-hub";
-import { MEDIA_SCHEME, MediaStreams } from "./media-stream";
+import { MEDIA_SCHEME, openMedia } from "./media-stream";
 import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading } from "./memory-sampler";
 import { startMemoryWatch } from "./memory-watch";
 import { botStorage } from "./momo-paths";
@@ -353,7 +353,6 @@ app.commandLine.appendSwitch(
 	"blink-settings",
 	[blinkSettings, "dnsPrefetchingEnabled=false"].filter(Boolean).join(","),
 );
-const mediaStreams = new MediaStreams();
 // Test seam (unpackaged only, the parity sheet's launch): the mail accounts read as if the macOS keychain would ask for
 // the login password, so an account saved through the page shows the re-entry notice (e2e/responsive-surfaces.ts).
 const keychainWouldAskForTests = !app.isPackaged && process.env.MOMO_TEST_KEYCHAIN_WOULD_ASK === "1";
@@ -1237,7 +1236,7 @@ const appStartup = app.whenReady().then(async () => {
 		sessionFree: async sessionPath => {
 			const started = Date.now();
 			const outcome = await whenSessionFree(sessionPath, {
-				owned: path => sessionIndex.ownedElsewhere(path),
+				poll: (path, started) => sessionIndex.pollOwner(path, started),
 				// Fail-open: a stock helper that does not answer must not hold every start for a minute, so the start goes
 				// on; the line says a second owner was not ruled out.
 				unknown: error =>
@@ -1478,6 +1477,7 @@ const appStartup = app.whenReady().then(async () => {
 	);
 	worktreePrompts = prompts;
 	worktreeLifecycle = lifecycle;
+	sidecarPool.worktreeLifecycle = lifecycle;
 	sidecarPool.worktreeStartGate = (tabId, winId, facts) =>
 		isWorktreeStartCandidate(facts) ? lifecycle.startGate(tabId, winId) : null;
 	sidecarPool.onTabReleased = (tabId, exited) => lifecycle.released(tabId, exited);
@@ -3113,13 +3113,11 @@ const appStartup = app.whenReady().then(async () => {
 		webPages: () => webHost?.windows.all() ?? [],
 		spawnWindow,
 		initialCwd: resolveInitialCwd,
-		worktreeLifecycle: lifecycle,
 		worktreePrompts: prompts,
 		autopilotRef,
 		desktopSlotRef,
 		checkoutFilesRef,
 		relaunchContinuation: tabId => turnResume.relaunchContinuation(tabId),
-		mediaStreams,
 		uploads: {
 			attachHere: (name, bytes) => hostUploads().attachHere(name, bytes),
 			goneIn: (text, cwd) => hostUploads().goneIn(text, cwd),
@@ -3175,7 +3173,9 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	protocol.handle(MEDIA_SCHEME, request => mediaStreams.handle(request));
+	// The shell streams a desktop page's `momo-media://` requests itself (sessions/protocol_media.rs); registering the
+	// scheme here admits it in the app session.
+	protocol.handle(MEDIA_SCHEME, request => openMedia(request.url, request.method, request.headers.get("range")));
 	const createdWebHost = new WebHost({
 		ipc,
 		onFileEditReport: () => fileEditReports.reported(),
@@ -3192,7 +3192,7 @@ const appStartup = app.whenReady().then(async () => {
 			facts: tabId => sidecarPool.tabFacts(tabId),
 			resnapshot: win => sidecarPool.resnapshotWindow(win),
 		},
-		openMedia: (url, range) => mediaStreams.handle(new Request(url, range ? { headers: { range } } : undefined)),
+		openMedia: (url, range) => openMedia(url, "GET", range),
 		shell: {
 			openPath: abs => openLocalPath(abs, shell),
 			reveal: abs => shell.showItemInFolder(abs),
