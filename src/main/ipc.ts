@@ -53,7 +53,6 @@ import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error
 import type {
 	CleanupScan,
 	CustomProviderInput,
-	IpcFsChanged,
 	IpcFsMutation,
 	IpcFsReadBinaryResult,
 	IpcFsReadImageResult,
@@ -173,18 +172,12 @@ import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-sess
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
-import { ompAvailability, refuseWithoutOmp } from "./omp-availability";
 import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
 import { createTabCheck } from "./preview/preview-check";
 import { servePreviewTabs } from "./preview/tabs";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
-import {
-	decodeBinaryRead,
-	HOST_FS_READ_BINARY_TIMEOUT_MS,
-	MachineResourcesSchema,
-	ProjectsCommandParams,
-} from "./remote/app-protocol";
+import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS, ProjectsCommandParams } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
 import type { LocalHostServices } from "./remote/host-services";
 import { uploadToHost } from "./remote/host-upload";
@@ -215,7 +208,6 @@ import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
-import { stockHelperHost, stockHelperRequest } from "./stock-helper";
 import {
 	applyTabAccountSelection,
 	applyTabBackend,
@@ -237,14 +229,7 @@ import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegis
 import type { UploadStore } from "./web/uploads";
 import type { WsRouter } from "./web/ws-router";
 import type { SpawnWindow, WindowManager } from "./window";
-import {
-	FS_BINARY_LOCAL_MAX_BYTES,
-	fsChangeGone,
-	mutateLinkFailure,
-	mutateWorkspace,
-	readWorkspaceBinary,
-	resolveWorkspaceFile,
-} from "./workspace-fs";
+import { FS_BINARY_LOCAL_MAX_BYTES, mutateWorkspace, readWorkspaceBinary, resolveWorkspaceFile } from "./workspace-fs";
 import { prepareSearch } from "./workspace-search";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -2786,15 +2771,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// disk care and the live tag ledger used by End process still have owners in main.
 	bindCorePort("procs.resourcesIpcPort", {
 		read: (call: CoreIpcPortCall) => readResources(call.args?.[0], deps.resources),
-		hostReading: (call: CoreIpcPortCall) => {
-			const reading = MachineResourcesSchema.safeParse(call.args?.[0]);
-			return reading.success ? reading.data : null;
-		},
 		// The person's Remove, Sleep workspace, End and Ignore: each behind its confirm in the page.
 		act: async (call: CoreIpcPortCall) => {
 			const action = call.args?.[0];
-			if (!deps.resources || typeof action !== "object" || action === null)
-				return { kind: "failed", message: "Nothing to do." };
+			if (!deps.resources) return { kind: "failed", message: "Nothing to do." };
 			// A paired phone's page (a connection) never starts an automatic cleanup run.
 			return deps.resources.act(action as ResourcesAction, { page: Boolean(call.caller?.connId) });
 		},
@@ -3009,6 +2989,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// The system and app-quit/remove channels route directly from tauri-shell to momo-core
 	// (`crates/agent/src/procs/ipc.rs`); `system:open-external` is the shell's own (`tauri-shell/src/external_open.rs`).
 	bindCorePort("procs.systemIpcPort", {
+		desktopBusy: () => deps.machine.desktopBusy(),
 		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
 		// `window.close()`: closing the focused window only hides the rest of the
 		// session behind it.
@@ -3019,22 +3000,23 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		notify: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const args = call.args ?? [];
-			const result = await ipc.runOrOverride<IpcNotifyResult>(IPC_COMMANDS.SYSTEM_NOTIFY, caller, args, async () => {
-				const payload = args[0] as IpcNotifyPayload;
-				if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
-				// No banner can show at all; the window says so once and plays its sound.
-				if (!Notification.isSupported()) return "blocked";
-				// The system refused the last banner (the shell's `app.bannersFailing`): the window says so once.
-				const failing = await bannersFailing();
-				// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
-				if (!(await notifyHandler(caller, payload))) return "dropped";
-				if (failing) return "blocked";
-				// The OS's Focus holds banners back: no app sound over it (core `notify.focus`; unreadable = not quiet).
-				const focus = await core()
-					.call<{ quiet: boolean }>("notify.focus", {})
-					.catch(() => null);
-				return focus?.result.quiet ? "quiet" : "shown";
-			});
+			const result = await ipc.runOrOverride<IpcNotifyResult | { checkFocus: true }>(
+				IPC_COMMANDS.SYSTEM_NOTIFY,
+				caller,
+				args,
+				async () => {
+					const payload = args[0] as IpcNotifyPayload;
+					if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
+					// No banner can show at all; the window says so once and plays its sound.
+					if (!Notification.isSupported()) return "blocked";
+					// The system refused the last banner (the shell's `app.bannersFailing`): the window says so once.
+					const failing = await bannersFailing();
+					// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
+					if (!(await notifyHandler(caller, payload))) return "dropped";
+					if (failing) return "blocked";
+					return { checkFocus: true };
+				},
+			);
 			return wrapOptionalValue(result);
 		},
 	});
@@ -3211,17 +3193,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			},
 			sidebarChanged: (call: CoreIpcPortCall) => {
 				const caller = callerFromPort(call);
-				const applied = call.args?.[0] as SidebarApplied | undefined;
-				if (!applied) throw new Error("Missing applied sidebar change");
-				const { change, log } = applied;
+				const [effects] = (call.args ?? []) as [{ log: SidebarApplied["log"]; refreshProjects: boolean }?];
+				if (!effects) throw new Error("Missing applied sidebar change");
+				const { log, refreshProjects } = effects;
 				if (log) writeRuntimeLog(log);
-				if (
-					change &&
-					change.op !== "touch-workspace" &&
-					change.op !== "set-rail-pin" &&
-					change.op !== "set-group-alias"
-				)
-					deps.sidebarProjects?.layoutChanged();
+				if (refreshProjects) deps.sidebarProjects?.layoutChanged();
 				prefChanged(caller.win, SIDEBAR_PREFS_KEY);
 			},
 			updateLaunchProfile: async (call: CoreIpcPortCall) => {
@@ -3362,12 +3338,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// models.yml custom providers, account rotation, local engines, and credit spend route directly from
 	// tauri-shell to momo-core (`crates/core/src/models/ipc.rs`).
 	bindCorePort("models.ipcPort", {
-		stockHost: () => stockHelperHost(),
-		signInProbe: () => {
-			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return null;
-			if (ompAvailability() === "missing") throw refuseWithoutOmp("omp is not installed yet");
-			return { host: stockHelperHost(), env: core().envSinceStart() };
-		},
+		probeEnv: () => core().envSinceStart(),
 		// Claude key edits share the receipt and intent queue with account registration in main.
 		upsertProvider: (call: CoreIpcPortCall) => deps.machine.upsertProvider(call.args?.[0] as CustomProviderInput),
 		deleteProvider: (call: CoreIpcPortCall) => deps.machine.deleteProvider(call.args?.[0] as string),
@@ -3375,13 +3346,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		setAccountRotation: (call: CoreIpcPortCall) =>
 			deps.machine.setAccountRotation(call.args?.[0] as AccountRotationMode),
 		setCreditSpend: (call: CoreIpcPortCall) => deps.machine.setCreditSpend(call.args?.[0] as boolean),
-	});
-	// Paired-host desktop/omp updates and bridge-health read route directly from tauri-shell to momo-core
-	// (`crates/core/src/omp/ipc.rs`), which owns this computer's desktop state and updater actions (`app_update`). Main
-	// answers whether work runs here (its tabs, the device tabs it hosts) and its bridge self-check.
-	bindCorePort("omp.hostIpcPort", {
-		desktopBusy: () => deps.machine.desktopBusy(),
-		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
 	// Rust serves the schedules, bot journals and connector picker. Main still owns the opening service lane,
 	// item viewers, the active tab lookup, the package sheet and the sidebar's live projects.
@@ -3461,9 +3425,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// `profiles:command` is the core's (crates/base/src/profiles/ipc.rs); main answers what only it knows.
 	bindCorePort("profiles.ipcPort", {
-		// Before a project moves to another profile: whether a session of it (its folder, a subfolder, a worktree of
-		// it) is working here, and the worktree folders that go with it.
-		profilesGuard: async (call: CoreIpcPortCall) => {
+		// The sidebar supplies project membership. The core checks every matching session against one pool snapshot.
+		projectSessions: async (call: CoreIpcPortCall) => {
 			const project = (call.args?.[0] as { path?: unknown } | undefined)?.path;
 			if (typeof project !== "string" || !project) throw new Error("Invalid profiles guard request");
 			const state = deps.sidebarProjects?.state();
@@ -3472,10 +3435,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				.map(([cwd]) => cwd);
 			const folders = { foreign: [project], worktrees: Object.fromEntries(worktrees.map(cwd => [cwd, project])) };
 			const sessions = (await sessionIndex.listKnown()) ?? [];
-			const busy = sessions.some(
-				session => inForeignProject(folders, session.cwd) && sidecarPool.sessionRunning(session.path),
-			);
-			return { busy, worktrees };
+			return {
+				sessions: sessions.filter(session => inForeignProject(folders, session.cwd)).map(session => session.path),
+				worktrees,
+			};
 		},
 		// A profile was made, renamed, switched or deleted, or a project moved: the sidebar list is read again and paired
 		// devices hear it. The core then tells every window (`profiles:changed`), so none keeps acting on what it read.
@@ -3515,7 +3478,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const notebooks = createNotebookIpc(deps.sidecarPool);
 
 	// The core owns local file IPC. Main supplies live page services and the paired-host transport.
-	bindCorePort("fs.ipcPort", {
+	const fileServices: PortHandlers = {
 		notebook: async (call: CoreIpcPortCall): Promise<NotebookResult> => {
 			const caller = callerFromPort(call);
 			const [tabId, operation, target] = call.args as [unknown, unknown, { root: string | null; remote: boolean }];
@@ -3554,42 +3517,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				binary ? { timeoutMs: HOST_FS_READ_BINARY_TIMEOUT_MS, decode: decodeBinaryRead } : {},
 			);
 		},
-		remoteMutate: async (call: CoreIpcPortCall) => {
-			const [device, tabId, mutation, origin] = call.args as [string, string, IpcFsMutation, string | null];
-			const target = targetFor(deps, callerFromPort(call), tabId);
-			if (!target || target.device !== device) return { ok: false, code: "unknown_tab", error: "Tab not found" };
-			const cwd = target.sidecar.cwd;
-			const result = await remoteFs({ ...target, device }, "fs.mutate", { mutation }, mutateLinkFailure);
-			const gone = fsChangeGone(mutation, result);
-			if (gone && cwd)
-				everywhere(IPC_EVENTS.FS_CHANGED, {
-					device,
-					cwd,
-					gone,
-					...(origin !== null ? { origin } : {}),
-				} satisfies IpcFsChanged);
-			return result;
-		},
 		// Moves keep main's operation-id journal and trash uses the OS service; the core tells every page what went.
 		localMoveOrTrash: (call: CoreIpcPortCall) => {
 			const [cwd, mutation] = call.args as [string, IpcFsMutation];
 			return mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
 		},
-		listLocale: () => new Intl.Collator().resolvedOptions().locale,
 		formatEnv: () => ownEnv(),
-		prepareSearch: (request: unknown) => {
-			const prepared = prepareSearch(request);
-			if (!prepared.ok) return prepared;
-			if (ompAvailability() === "missing")
-				return {
-					ok: false,
-					matches: [],
-					files: 0,
-					limited: false,
-					error: refuseWithoutOmp("omp is not installed yet").message,
-				};
-			return { host: stockHelperHost(), params: prepared.params };
-		},
+		prepareSearch,
 		watchMediaOwner: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			if (!caller.win || caller.win.isDestroyed()) throw new Error("The media window closed");
@@ -3601,17 +3535,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					releaseMediaOwner(owner);
 				});
 			}
-		},
-		// A picture models refuse (HEIC, TIFF, BMP, ...) converted by stock's own image path, as a phone's photo is.
-		imageToModel: async (call: CoreIpcPortCall) => {
-			const image = call.args?.[0] as { data?: unknown; mimeType?: unknown } | undefined;
-			if (typeof image?.data !== "string" || typeof image?.mimeType !== "string")
-				throw codedError("invalid_path", "No picture to convert");
-			return stockHelperRequest<{ data: string; mimeType: string }>("image.toModel", {
-				type: "image",
-				data: image.data,
-				mimeType: image.mimeType,
-			});
 		},
 		// "Save a copy" of a file a transcript names: this window's save dialog, then the bytes from the computer the tab
 		// runs on (copied here, or streamed part by part from a paired host). A web page's phone saves its own copy.
@@ -3697,7 +3620,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				caller.win?.removeListener("closed", abort);
 			}
 		},
-	});
+	};
+	bindCorePort("fs.ipcPort", fileServices, { listLocale: new Intl.Collator().resolvedOptions().locale });
 
 	// ========================================================================
 	// The Rust devices instance owns Settings (no `remote.ipcPort`): main supplies window-close notifications.
