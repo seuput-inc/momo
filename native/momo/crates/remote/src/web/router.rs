@@ -575,6 +575,10 @@ struct Conn {
 }
 
 impl Conn {
+    fn is_visible(&self) -> bool {
+        self.visible && !self.closed
+    }
+
     /// The page had every event this connection was sent: none queued, none dropped, all acknowledged.
     fn clean(&self) -> bool {
         !self.missed && self.queue.is_empty() && self.acked >= self.seq
@@ -652,6 +656,18 @@ fn hosts() -> MutexGuard<'static, HashMap<u64, Arc<Host>>> {
 
 pub(super) fn host_of(host: u64) -> Option<Arc<Host>> {
     hosts().get(&host).cloned()
+}
+
+pub(super) fn visible_devices(host: u64) -> std::collections::HashSet<String> {
+    host_of(host).map_or_else(Default::default, |router| {
+        router
+            .state()
+            .conns
+            .values()
+            .filter(|conn| conn.is_visible())
+            .map(|conn| conn.device.clone())
+            .collect()
+    })
 }
 
 /// What `device`'s live connections on router `host` report of `tab`; `unreported` while that router is not open.
@@ -1156,7 +1172,7 @@ impl Host {
             .state()
             .conns
             .values()
-            .any(|conn| conn.device == device && conn.visible && !conn.closed);
+            .any(|conn| conn.device == device && conn.is_visible());
         if !visible {
             return text;
         }
