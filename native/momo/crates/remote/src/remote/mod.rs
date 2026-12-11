@@ -5,8 +5,9 @@
 //! client). Main keeps what only it can say (Mobile web's lists and blocks, the person's approval, the hello's
 //! answer) and every request and event on a link, which it holds by the link's number.
 //!
-//! Settings commands run on the devices instance. Its renderer view is projected here. The two remaining
-//! main-port asks wait for the previous writes to a host's bot mirror and Mobile web's Tailscale step.
+//! Settings commands run on the devices instance. Its renderer view is projected here. Mobile web's Tailscale step
+//! goes to Mobile web's own port (`web/ipc.rs`); a removed host's bot mirror is forgotten by main on
+//! `remote.devices.hostRemoved`, after its earlier mirror writes. No `remote.ipcPort` remains.
 //!
 //! Methods: `remote.identity`, `remote.connect` and `remote.handshake` (one handshake, cancellable: the
 //! cross-implementation tests'), `remote.probe`, `remote.probeHost`, `remote.answer` (main's answer to an ask),
@@ -36,7 +37,6 @@ pub mod tailnet;
 pub mod traffic;
 mod upload_parts;
 
-use momo_base::handle;
 use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -49,7 +49,6 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use crate::ipc::{Handled, IpcContext};
-use crate::ports::Port;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply};
 use handshake::{Expected, Failure, Probe};
 use identity::Identity;
@@ -259,29 +258,6 @@ pub fn register(registry: &mut Registry) {
             .unwrap_or(Reason::Local);
         on_link(&push, Command::Destroy(reason));
     });
-    handle!(registry, "remote.ipcPort", |call| async move {
-        let IpcPortParams { port } = call.params()?;
-        bind_ipc_port(&call.events, port)?;
-        Reply::json(&Value::Null)
-    });
-}
-
-/// `remote.ipcPort {port}`: main binds again on every `ready` of the core, so the port it already holds here stays
-/// (and so do its asks); another id, or the same id after main lost track of it, takes the slot.
-fn bind_ipc_port(events: &Events, port: u64) -> Result<(), Fault> {
-    if IPC_PORT
-        .relock()
-        .as_ref()
-        .is_some_and(|open| open.id() == port && open.serves(events))
-    {
-        return Ok(());
-    }
-    let opened = Port::open(events, port, Value::Null)?;
-    let prev = IPC_PORT.relock().replace(opened);
-    if let Some(prev) = prev {
-        prev.close();
-    }
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -294,23 +270,6 @@ struct TabEventParams {
 #[derive(Deserialize)]
 struct TabParams {
     tab: u64,
-}
-
-#[derive(Deserialize)]
-struct IpcPortParams {
-    port: u64,
-}
-
-static IPC_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
-
-async fn ask_ipc(method: &'static str, arg: &str) -> Result<Value, Fault> {
-    let port = IPC_PORT.relock().clone().ok_or_else(|| {
-        Fault::new(
-            "remote_unavailable",
-            "Remote devices service is not connected",
-        )
-    })?;
-    Ok(port.ask(method, &json!({ "arg": arg })).await?)
 }
 
 /// An account or orchestration channel on the paired computer `device` (its id), as the Settings device strip sends it
@@ -440,13 +399,13 @@ pub fn ipc_connect(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// `remote:tailscale-action`: main runs Mobile web's step (`tailscaleStep`: install or open Tailscale), the core reads
-/// Tailscale again at once and answers the state.
-pub fn ipc_tailscale_action(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+/// `remote:tailscale-action`: Mobile web runs its step (`mobile-web:command {action}`: install or open Tailscale), the
+/// core reads Tailscale again at once and answers the state.
+pub fn ipc_tailscale_action(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let action = devices::commands::tailscale_action(&first_arg(args))?;
         let devices = devices::naming::sole()?;
-        ask_ipc("tailscaleStep", action).await?;
+        crate::web::ipc::mobile_command(ctx, json!({ "action": action })).await?;
         devices.poll_now().await;
         Ok(Some(devices.settings_state().await?))
     })
@@ -721,7 +680,6 @@ async fn test_link(call: Call) -> Result<Reply, Fault> {
 mod ipc_tests {
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::apply_answer;
 
     fn ctx(window: Option<i64>) -> IpcContext {
         IpcContext {
@@ -738,27 +696,9 @@ mod ipc_tests {
     }
 
     #[tokio::test]
-    async fn main_only_steps_use_the_port_and_settings_commands_validate_their_own_input() {
+    async fn settings_commands_validate_their_own_input() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = IPC_PORT.relock().take() {
-            prev.close();
-        }
-        assert_eq!(
-            ask_ipc("tailscaleStep", "install").await.unwrap_err().code,
-            "remote_unavailable"
-        );
-        let (events, _tx, mut frames) = Events::capture();
-        bind_ipc_port(&events, 91_002).unwrap();
-        let port = IPC_PORT.relock().clone().unwrap();
-        let step = tokio::spawn(ask_ipc("tailscaleStep", "install"));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "tailscaleStep");
-        assert_eq!(parsed["data"]["args"], json!({"arg":"install"}));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(step.await.unwrap().unwrap(), Value::Null);
-
-        // The commands the core decides refuse a malformed argument before they reach its instance or main.
+        // The commands the core decides refuse a malformed argument before they reach its instance or Mobile web.
         let refused = |result: Result<Option<Value>, Fault>| result.err().unwrap().code;
         assert_eq!(
             refused(ipc_connect(ctx(Some(1)), vec![json!(1)]).await),
@@ -772,51 +712,5 @@ mod ipc_tests {
             refused(ipc_tailscale_action(ctx(Some(1)), vec![json!("login")]).await),
             "invalid_params"
         );
-        assert!(frames.try_recv().is_err());
-
-        if let Some(prev) = IPC_PORT.lock().unwrap().take() {
-            prev.close();
-        }
-    }
-
-    /// #254: main binds `remote.ipcPort` again with the same id (every `ready`, or after it lost track of the first
-    /// bind): that never fails with "port N is already open", keeps the live port and its asks, and a stale port of the
-    /// id (its connection gone) gives way.
-    #[tokio::test]
-    async fn binding_the_same_port_again_never_fails_and_keeps_what_waits() {
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = IPC_PORT.lock().unwrap().take() {
-            prev.close();
-        }
-        let (events, _tx, mut frames) = Events::capture();
-        bind_ipc_port(&events, 91_254).unwrap();
-        let first = IPC_PORT.lock().unwrap().clone().unwrap();
-        let step = tokio::spawn(ask_ipc("tailscaleStep", "install"));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-
-        bind_ipc_port(&events, 91_254).unwrap();
-        let kept = IPC_PORT.lock().unwrap().clone().unwrap();
-        assert!(Arc::ptr_eq(&first, &kept));
-        assert!(!first.is_closed());
-        apply_answer(
-            &first,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":1}"#),
-        );
-        assert_eq!(step.await.unwrap().unwrap(), json!({"ok": 1}));
-
-        // The old connection ended without closing it: the next main's bind of the same number takes its place.
-        drop(_tx);
-        let (next, _next_tx, _next_frames) = Events::capture();
-        bind_ipc_port(&next, 91_254).unwrap();
-        let replaced = IPC_PORT.lock().unwrap().clone().unwrap();
-        assert!(!Arc::ptr_eq(&first, &replaced));
-        assert!(first.is_closed());
-        assert!(!replaced.is_closed());
-
-        if let Some(prev) = IPC_PORT.lock().unwrap().take() {
-            prev.close();
-        }
     }
 }

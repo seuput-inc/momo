@@ -139,8 +139,6 @@ export interface RemoteDevicesDeps {
 	blocks: () => WebBlocks | null;
 	/** Ask on this computer whether a new device may use it (only while "approve new devices" is on). */
 	confirm: (details: { name: string; login: string; ip: string; nodeName: string | null }) => Promise<boolean>;
-	/** Get Tailscale going: Mobile web's own install and start-the-app steps. */
-	tailscaleAction: (action: "install" | "start-app") => Promise<void>;
 	/**
 	 * Tests only (an unpackaged build with `MOMO_TEST_REMOTE_LOOPBACK=1`): a loopback address counts as a tailnet
 	 * address, so two apps on one machine can share through the fake Tailscale CLI.
@@ -254,7 +252,9 @@ export class RemoteDevices {
 				this.#links.get(host.deviceId)?.client.attach(id, generation);
 			},
 			onHostRemoved: device => {
+				// The feed stops first; the forget follows every mirror write already started for the host.
 				this.#unlink(device);
+				void this.#tellBots(device, { forget: true });
 				this.#deps.broadcast(IPC_EVENTS.SESSIONS_CHANGED, { device } satisfies IpcSessionsChanged);
 			},
 			onPeerRevoked: device => deps.services.dropPeer(device),
@@ -503,23 +503,13 @@ export class RemoteDevices {
 		return answer.host;
 	}
 
-	/** Install or open Tailscale, then read it again (a window's `remote:tailscale-action` asks `tailscaleStep`). */
-	async tailscaleAction(action: unknown): Promise<RemoteState> {
-		await this.tailscaleStep(action);
+	/**
+	 * Tailscale read again now, as the core does after a window's `remote:tailscale-action` (whose step Mobile web's
+	 * port runs); answers the state after it.
+	 */
+	async pollTailnet(): Promise<RemoteState> {
 		await (await this.#sharing).poll();
 		return this.state();
-	}
-
-	/** Mobile web's Tailscale step: the core reads Tailscale again after it (`remote:tailscale-action`). */
-	async tailscaleStep(action: unknown): Promise<void> {
-		if (action !== "install" && action !== "start-app") throw new Error("Unknown Tailscale action");
-		await this.#deps.tailscaleAction(action);
-	}
-
-	/** Stop reading this host's feeds and wait until the forget follows all earlier mirror writes. */
-	async forgetHostBots(device: string): Promise<void> {
-		this.#unlink(device);
-		await this.#tellBots(device, { forget: true });
 	}
 
 	/**

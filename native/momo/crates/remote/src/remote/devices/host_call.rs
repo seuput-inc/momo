@@ -1,5 +1,5 @@
 //! One host-level request on a known host, asked by a window here (was `RemoteDevices.request` in
-//! `src/main/remote/devices.ts`, reached through main's `remote.ipcPort`): `remote:list-dirs` (`fs.listDirs`) and
+//! `src/main/remote/devices.ts`, reached through main's former `remote.ipcPort`): `remote:list-dirs` (`fs.listDirs`) and
 //! `remote:accounts` (`host.accounts`, also `momo_app`'s `orchestration.*` with `device`). The request goes on the
 //! host's reconnecting client in its devices instance; its failures read as main's did: `remote_unknown_device` for a
 //! host this device does not know, `remote_offline` while the link is down, `remote_timeout` when the host did not

@@ -1832,9 +1832,6 @@ const appStartup = app.whenReady().then(async () => {
 			});
 			return outcome.approved;
 		},
-		tailscaleAction: async action => {
-			await mobileWebService?.request({ action });
-		},
 		loopback: !app.isPackaged && process.env.MOMO_TEST_REMOTE_LOOPBACK === "1",
 		log: (message, details) => writeRuntimeLog({ source: "remote", message, details }),
 		logLink: (message, details) => writeRuntimeLog({ source: "remote-link", message, details }),

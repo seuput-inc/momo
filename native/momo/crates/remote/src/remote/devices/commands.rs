@@ -112,11 +112,10 @@ impl Devices {
             .map_err(connect_fault)
     }
 
-    /// A known host removed here: its link ends and its record goes.
+    /// A known host removed here: its link ends and its record goes. `remote.devices.hostRemoved` has main stop
+    /// reading the host's bot feed and forget its mirror after the writes it already started.
     pub async fn remove_host(&self, device: &str) -> Result<(), Fault> {
         let _changes = self.paired_hosts_change.lock().await;
-        // Let earlier feed writes settle before the forget. Failure leaves the paired record and client available.
-        super::super::ask_ipc("forgetHostBots", device).await?;
         self.unlink(device);
         self.hosts.relock().remove(device).map_err(Fault::io)?;
         self.mark_computers();

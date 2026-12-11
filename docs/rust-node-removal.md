@@ -691,6 +691,15 @@ The core resolves a window’s workspace from the pool, sends a paired run throu
 
 `stats.machineSample` computes the process-tree CPU shares and system memory fields and holds timestamped CPU baselines. Main samples its own event loop and CPU and retains completed observations for the synchronous report when the core is lost. A replacement core receives recent process readings so the next sample can span the restart.
 
+### Stage 2 B3-47 · `remote.ipcPort` removed (#435)
+
+The last two methods leave main's port, and `remote.ipcPort` is deleted on both sides (`bindCorePort` in `ipc.ts`, the core's handler, slot and `ask_ipc` in `remote/mod.rs`).
+
+- **Tailscale step.** `remote:tailscale-action` checks the action in the core, then sends it as Mobile web's own command (`web/ipc.rs` `mobile_command`: `command` on `web.mobileIpcPort` with `[{action}]` and the asking window, the call `mobile-web:command` makes). `MobileWebService.request` runs `start-app` on its step chain and `install` through `mobileWeb.act`, as `tailscaleStep` did. The core then polls Tailscale and answers the state. With Mobile web's port unbound the action fails with `mobile_web_unavailable` instead of doing nothing.
+- **Removed host's bots.** `Devices::remove_host` no longer asks main first: it ends the native client, drops the record and emits `remote.devices.hostRemoved`. Main's handler stops the host's feed (`#unlink`) and queues the mirror's `forget` behind the writes already started for that host, so the forget is still the last mirror write. The window's reply no longer waits for that forget. The forget never failed the removal before either: `#tellBots` swallows a failed write.
+- **Not moved here.** A paired device's `host.desktop.get`/`host.desktop.update` is still answered on this computer by `LocalHostServices` through `MachineServices.desktop` and `desktopUpdate`. Those read main's updater wiring and its busy check (working tabs and running peers). They move with the host-side machine services, outside `momo-remote`.
+- **Tests.** `web::ipc::tests` checks the step's frame on Mobile web's port. `remote::ipc_tests::settings_commands_validate_their_own_input` keeps the refusals that come before any port. Vitest `devices.test.ts` removes a host through the core's `remote:remove-host` with no main port, then sees the mirror's `forget` as the last write for that host. The rig's polls call `RemoteDevices.pollTailnet`.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
