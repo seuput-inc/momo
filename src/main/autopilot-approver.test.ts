@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import corpus from "../../native/momo/crates/autopilot/src/autopilot/approval/captured-cards.json";
+import { findBanViolation } from "../../resources/gui-bridge/modes/autopilot-guard-core";
 import type { ExtensionUIRequest, ExtensionUIResponse } from "../shared/rpc-types";
 import { type ApproverRun, AutopilotApprover, decideApproval, decideQuestion } from "./autopilot-approver";
+import { type CoreAnswer, core } from "./core/process";
 
-const approval = (text: string, id = "r1"): ExtensionUIRequest => ({
+const approval = (text: string, id = "r1"): Extract<ExtensionUIRequest, { method: "select" }> => ({
 	type: "extension_ui_request",
 	id,
 	method: "select",
@@ -20,12 +23,12 @@ const run = (over: Partial<ApproverRun> = {}): ApproverRun => ({
 });
 
 describe("decideApproval", () => {
-	it("approves an ordinary card", () => {
-		expect(decideApproval(approval("bash\nbun run check:changed"), run())).toEqual({ answer: "Approve" });
-		expect(decideApproval(approval("edit\nsrc/a.ts"), run()).answer).toBe("Approve");
+	it("approves an ordinary card", async () => {
+		expect(await decideApproval(approval("bash\nbun run check:changed"), run())).toEqual({ answer: "Approve" });
+		expect((await decideApproval(approval("edit\nsrc/a.ts"), run())).answer).toBe("Approve");
 	});
 
-	it("approves an Ask and remember card for this call only, never remembering a folder or file", () => {
+	it("approves an Ask and remember card for this call only, never remembering a folder or file", async () => {
 		const remembering: ExtensionUIRequest = {
 			type: "extension_ui_request",
 			id: "r2",
@@ -40,37 +43,130 @@ describe("decideApproval", () => {
 				"Deny",
 			],
 		};
-		expect(decideApproval(remembering, run())).toEqual({ answer: "Approve Once" });
+		expect(await decideApproval(remembering, run())).toEqual({ answer: "Approve Once" });
 	});
 
-	it("denies a card whose command breaks a hard limit, with the reason", () => {
+	it("denies a card whose command breaks a hard limit, with the reason", async () => {
 		for (const command of [
 			"git push --force origin main",
 			"git reset --hard HEAD~3",
 			"git branch -D main",
 			"rm -rf /",
 		]) {
-			const decision = decideApproval(approval(`bash\n${command}`), run());
+			const decision = await decideApproval(approval(`bash\n${command}`), run());
 			expect(decision.answer, command).toBe("Deny");
 			expect(decision.reason, command).toBeTruthy();
 		}
 	});
 
-	it("denies a push in a local-only run and allows the same text only inside the release scope", () => {
-		expect(decideApproval(approval("bash\ngit push origin HEAD:main"), run()).answer).toBe("Deny");
-		expect(decideApproval(approval("bash\ngit push origin HEAD:main"), run({ oneShotRelease: true })).answer).toBe(
-			"Approve",
-		);
+	it("denies a push in a local-only run and allows the same text only inside the release scope", async () => {
+		expect((await decideApproval(approval("bash\ngit push origin HEAD:main"), run())).answer).toBe("Deny");
+		expect(
+			(await decideApproval(approval("bash\ngit push origin HEAD:main"), run({ oneShotRelease: true }))).answer,
+		).toBe("Approve");
 	});
 
-	it("never opens the release scope for a child", () => {
+	it("never opens the release scope for a child", async () => {
 		const child = run({ role: "child", oneShotRelease: true });
-		expect(decideApproval(approval("bash\ngit push origin HEAD:main"), child).answer).toBe("Deny");
+		expect((await decideApproval(approval("bash\ngit push origin HEAD:main"), child)).answer).toBe("Deny");
+	});
+});
+
+describe("the native approval decision and the bridge guard", () => {
+	it("matches the captured card corpus including the first refusal reason in each scope", async () => {
+		const root = "/work/repo-autopilot";
+		const scopes = [
+			run({ root }),
+			run({ root, oneShotRelease: true }),
+			run({ root, role: "child", oneShotRelease: true }),
+		];
+		for (const [text, ...reasons] of corpus) {
+			if (typeof text !== "string") throw new Error("invalid corpus row");
+			for (const [i, scope] of scopes.entries()) {
+				const reason = findBanViolation(text, {
+					root,
+					role: scope.role,
+					shipLevel: "local",
+					oneShotRelease: scope.oneShotRelease,
+				});
+				expect(reason ?? null, text).toBe(reasons[i]);
+				expect(await decideApproval(approval(text), scope), text).toEqual(
+					reason ? { answer: "Deny", reason } : { answer: "Approve" },
+				);
+			}
+		}
+	});
+
+	it("keeps the bridge's phrase boundaries and precedence in prose and inline code", async () => {
+		const examples = [
+			"git push\n--force",
+			"git reset",
+			"git clean\n-x",
+			"git rebase",
+			"git commit --amend",
+			"git filter-repo",
+			"git update-ref",
+			"git stash\u00a0drop",
+			"git branch -M",
+			"git tag -d",
+			"git remote rename",
+			"git reflog expire",
+			"git gc --prune",
+			"gh repo delete",
+			"rm -fr ~/",
+			'fs.rmSync("/path")',
+			"gitpush",
+			"git pushy",
+			"git resetter",
+			"git status; reset",
+			"gh repo delete and git reset then git push --force",
+			"git push",
+			"αgit push +ref",
+			"git stash\u0085drop",
+		];
+		for (const example of examples) {
+			const text = `note: ${example} here`;
+			const reason = findBanViolation(text, { root: run().root });
+			expect(await decideApproval(approval(text), run()), text).toEqual(
+				reason ? { answer: "Deny", reason } : { answer: "Approve" },
+			);
+		}
+	});
+
+	it("checks option details and the configured release remote and default branch", async () => {
+		const scope = run({ defaultBranch: "dev", ship: { ...run().ship, remote: "upstream" }, oneShotRelease: true });
+		const card = { ...approval("bash"), optionDetails: [{}, { description: "git push upstream HEAD:dev" }] };
+		expect(await decideApproval(card, scope)).toEqual({ answer: "Approve" });
+		expect(
+			(await decideApproval({ ...card, optionDetails: [{ description: "git push origin HEAD:main" }] }, scope))
+				.answer,
+		).toBe("Deny");
+		expect(await decideApproval({ ...approval("ls"), options: ["Approve Once", "Deny"] }, scope)).toEqual({
+			answer: "Deny",
+			reason: "not an approval card",
+		});
+	});
+
+	it("denies a card and cancels a question if the core cannot answer", async () => {
+		const failed = vi.spyOn(core(), "call").mockRejectedValue(new Error("connection lost"));
+		try {
+			expect(await decideApproval(approval("ls"), run())).toMatchObject({
+				answer: "Deny",
+				reason: expect.stringContaining("connection lost"),
+			});
+			expect(await decideQuestion({ type: "extension_ui_request", id: "q", method: "ask", questions: [] })).toEqual({
+				type: "extension_ui_response",
+				id: "q",
+				cancelled: true,
+			});
+		} finally {
+			failed.mockRestore();
+		}
 	});
 });
 
 describe("decideQuestion", () => {
-	it("answers an ask with each question's recommended option and declines one without", () => {
+	it("answers an ask with each question's recommended option and declines one without", async () => {
 		const request: ExtensionUIRequest = {
 			type: "extension_ui_request",
 			id: "q1",
@@ -80,26 +176,30 @@ describe("decideQuestion", () => {
 				{ id: "b", question: "Sure?", options: [{ label: "Yes" }] },
 			],
 		};
-		expect(decideQuestion(request)).toEqual({
+		expect(await decideQuestion(request)).toEqual({
 			type: "extension_ui_response",
 			id: "q1",
 			cancelled: true,
 		});
 		const first = { ...request, questions: request.questions.slice(0, 1) } as ExtensionUIRequest;
-		expect(decideQuestion(first)).toEqual({
+		expect(await decideQuestion(first)).toEqual({
 			type: "extension_ui_response",
 			id: "q1",
 			answers: [{ id: "a", selectedOptions: ["Two"] }],
 		});
 	});
 
-	it("declines selects, confirms, inputs and editors", () => {
+	it("declines selects, confirms, inputs and editors", async () => {
 		for (const request of [
 			{ type: "extension_ui_request", id: "s", method: "select", title: "Pick", options: ["a", "b"] },
 			{ type: "extension_ui_request", id: "c", method: "confirm", title: "Sure?", message: "m" },
 			{ type: "extension_ui_request", id: "e", method: "editor", title: "Edit" },
 		] as ExtensionUIRequest[]) {
-			expect(decideQuestion(request)).toEqual({ type: "extension_ui_response", id: request.id, cancelled: true });
+			expect(await decideQuestion(request)).toEqual({
+				type: "extension_ui_response",
+				id: request.id,
+				cancelled: true,
+			});
 		}
 	});
 });
@@ -132,6 +232,24 @@ describe("AutopilotApprover", () => {
 		expect(approver.handle("ap", card as ExtensionUIRequest)).toBe(true);
 		await approver.idle();
 		expect(answers[0]?.response).toEqual({ type: "extension_ui_response", id: "r1", value: "Approve" });
+	});
+
+	it("starts answers in card order when core decisions arrive in reverse order", async () => {
+		const first = Promise.withResolvers<CoreAnswer<{ answer: string }>>();
+		const decision = { result: { answer: "Approve" }, bin: null, generation: 1 };
+		const calls = vi.spyOn(core(), "call").mockReturnValueOnce(first.promise).mockResolvedValueOnce(decision);
+		try {
+			const { approver, answers } = harness({ ap: run() });
+			approver.handle("ap", approval("ls", "first"));
+			approver.handle("ap", approval("ls", "second"));
+			await new Promise(resolve => setImmediate(resolve));
+			expect(answers).toEqual([]);
+			first.resolve(decision);
+			await approver.idle();
+			expect(answers.map(({ response }) => response.id)).toEqual(["first", "second"]);
+		} finally {
+			calls.mockRestore();
+		}
 	});
 
 	it("denies a violating card", async () => {

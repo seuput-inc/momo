@@ -621,6 +621,14 @@ Checked and kept, with the owner each still needs:
 
 Tests: core `ipc::runtime::tests::a_page_mark_is_claimed_on_the_shells_clock_and_stepped_there` and `ipc::terminal::tests::local_shells_and_invalid_requests_need_no_main_port`; shell `watchdog::startup::tests` and `core_ipc` `port_asks_run_on_the_thread_their_work_needs`; Vitest `src/main/terminal/requests.test.ts`.
 
+### Stage 2 B3-38 · Autopilot approval cards (#422)
+
+`autopilot.decideApproval` and `autopilot.decideQuestion` run in `momo-autopilot` through the core's existing Autopilot registry. The approval scanner reads the whole card, its prompt-prefixed lines and embedded JSON commands in bridge order. A compiled Rust `RegexSet` checks the 16 banned phrases in bridge priority order, with ECMAScript whitespace and ASCII word boundaries. The scanner then checks nested shell commands, Git and publish limits, path writes and release scope. The bridge still checks live stock tool calls in omp. The Direct API tool guard has its own backend rules.
+
+Main uses the run mirror and the shared stock select shape to claim each extension-UI event synchronously. It passes the card and its event-time run scope to the core, then starts the replies in event order for their original tabs and request ids. `Autopilot.idle()` waits for those sends. A core failure denies a tool card or cancels a question. A child’s questions and the control tools’ confirmation cards keep their existing recipients.
+
+`approval/captured-cards.json` records 324 cards with their ordinary, release and child verdicts. The Rust unit tests replay them. The approver Vitest suite compares each reason with the live bridge and the real core and exercises card delivery.
+
 ### Stage 2 B3-42 · Dashboard reads, paired preferences and resource requests (#426)
 
 Both local and paired `stats:fetch` run in `core/src/stats/ipc.rs` without a Node callback. Main publishes the selected manager's launch facts and whether its account/install check has settled (`stats.configurePage`). The first page read after core replacement can reopen that exact manager. A stop withdraws its launch, and disconnection drops the owner's registration. Both the page and the machine-service client's `stats.fetch` share the listener, retry budget and hung-worker recovery. The page resolves pending and stopped messages from the shell's `native_labels.json` and the profile's current language, with the shell app locale as fallback. The `fetchStats` and `statsDown` callbacks are deleted.
