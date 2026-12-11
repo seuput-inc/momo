@@ -499,12 +499,12 @@ pub enum Msg {
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
     WorktreeLifecycleSettings(BridgeReply),
-    LocalRead {
+    LocalCommand {
         command: Value,
         timeout: Duration,
-        reply: oneshot::Sender<super::ReadResult>,
+        reply: oneshot::Sender<super::LocalResult>,
     },
-    ForgetClosedReads,
+    ForgetClosedCommands,
     IsBusy(oneshot::Sender<bool>),
     LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
 }
@@ -871,7 +871,7 @@ pub enum GuestOutcome {
 /// Where a correlated stock response goes after the lane observes it.
 enum StockCaller {
     Main(u64, StockReply),
-    Local(oneshot::Sender<super::ReadResult>, Duration),
+    Local(oneshot::Sender<super::LocalResult>, Duration),
 }
 
 impl StockCaller {
@@ -2165,7 +2165,7 @@ impl Lane {
                 timeout: Some(super::WORKTREE_EXIT_TIMEOUT),
                 reply,
             }),
-            Msg::LocalRead {
+            Msg::LocalCommand {
                 command,
                 timeout,
                 reply,
@@ -2188,7 +2188,7 @@ impl Lane {
                     );
                 }
             }
-            Msg::ForgetClosedReads => {
+            Msg::ForgetClosedCommands => {
                 if let Some(running) = self.running.as_mut() {
                     running.pending.retain(|pending| !matches!(
                         &pending.waiter, Waiter::Caller(StockCaller::Local(reply, _)) if reply.is_closed()
@@ -5147,7 +5147,7 @@ impl Lane {
     fn expire_pending(&mut self, pending: Pending) {
         match pending.waiter {
             Waiter::Caller(StockCaller::Local(reply, timeout)) => {
-                let _ = reply.send(Err(super::read_timeout(timeout, &pending.command.ty)));
+                let _ = reply.send(Err(super::command_timeout(timeout, &pending.command.ty)));
             }
             Waiter::Queue { reply, .. } => {
                 let _ = reply.send(Err(Fault::new(
@@ -6827,7 +6827,7 @@ mod codex_r10_lane_tests {
                 exit.send_replace(true);
             }
             let (reply, answer) = oneshot::channel();
-            lane.handle(Msg::LocalRead {
+            lane.handle(Msg::LocalCommand {
                 command: json!({"type":"get_state"}),
                 timeout: COMMAND_TIMEOUT,
                 reply,

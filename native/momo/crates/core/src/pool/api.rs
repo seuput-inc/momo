@@ -2735,9 +2735,23 @@ impl Ctx {
                 .map(|entry| entry.tab_id.clone())
                 .collect()
         });
-        self.ask("disposeSidecars", json!({"tabs": tabs})).await?;
+        let released = self.ask("disposeSidecars", json!({"tabs": tabs})).await;
+        let stops: std::collections::HashMap<_, _> = released
+            .as_ref()
+            .ok()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|stop| Some((stop["tab"].as_str()?, stop)))
+            .collect();
         self.with(|pool| {
-            pool.entries.clear();
+            for mut entry in pool.entries.drain(..) {
+                let stop = stops
+                    .get(entry.tab_id.as_str())
+                    .copied()
+                    .unwrap_or(&Value::Null);
+                self.dispose_lane(&mut entry, released.as_ref().ok().map(|_| stop));
+            }
             pool.active_by_window.clear();
             pool.visible_by_window.clear();
             pool.split_by_window.clear();
@@ -2748,7 +2762,7 @@ impl Ctx {
             pool.routed.clear();
             pool.restoring.clear();
         });
-        Ok(())
+        released.map(|_| ())
     }
 
     // ---- devices' views of a tab ----------------------------------------------------------------------------------
