@@ -388,7 +388,7 @@ pub(crate) fn command(file: &str, args: &[String]) -> CliCommand {
     }
 }
 
-fn strings(args: &[&str]) -> Vec<String> {
+pub(super) fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
 
