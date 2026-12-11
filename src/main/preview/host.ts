@@ -55,7 +55,7 @@ import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
 import { type PlacedSurface, previewLayout } from "./layout";
 import { pageProtection, previewMemorySaver, wakeForCommand } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
-import { PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
+import { withDeadline } from "./preview-check";
 import { CoreRelaySocket, type RelaySocket } from "./relay-socket";
 import { visualDestination } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
@@ -84,6 +84,9 @@ const PROBLEM_TEXT_MAX = 2000;
 const GESTURE_WINDOW_MS = 1000;
 /** Widest region screenshot sent to the agent, in pixels. */
 const REGION_MAX_WIDTH = 1600;
+/** Let the loaded visual paint its last frame, then bound the PNG sent to the tab's judge. */
+const PREVIEW_CHECK_SETTLE_MS = 300;
+const PREVIEW_CHECK_IMAGE_MAX = 1280;
 /** The Preview check looks for its page this often, and gives `capturePage` at least this long. */
 const CAPTURE_POLL_MS = 50;
 const CAPTURE_MIN_MS = 500;

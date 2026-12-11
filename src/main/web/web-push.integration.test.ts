@@ -17,6 +17,8 @@ import { WebSocket } from "ws";
 import { WEB_PAIRING_REQUEST, type WebPairingRequest } from "../../shared/mobile-web";
 import { WEB_DEVICE_CHANNELS } from "../../shared/web-host";
 import type { WebPushPayload, WebPushStateResponse } from "../../shared/web-push";
+import { hub } from "../core/hub";
+import { core } from "../core/process";
 import { SidecarPool } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import type { ClientWindow } from "./client-window";
@@ -106,16 +108,21 @@ const SECRET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
 const IDENTITY = { "tailscale-user-login": "me@example.com", "x-forwarded-for": "100.64.0.9" };
 const language = { current: "en" as "en" | "ko" };
 
-function advance(ms: number): void {
+async function advance(ms: number) {
+	const advanceBatchClock = async (at: number) => {
+		await core().call("clock.advance", { ms: at - clock });
+		hub().barrier();
+		clock = at;
+	};
 	const target = clock + ms;
 	for (;;) {
 		const due = [...timers].filter(([, timer]) => timer.at <= target).sort(([, a], [, b]) => a.at - b.at)[0];
 		if (!due) break;
 		timers.delete(due[0]);
-		clock = Math.max(clock, due[1].at);
+		await advanceBatchClock(Math.max(clock, due[1].at));
 		due[1].fn();
 	}
-	clock = target;
+	await advanceBatchClock(target);
 }
 
 async function flush(): Promise<void> {
@@ -150,6 +157,7 @@ beforeEach(async () => {
 	pushStatus = 201;
 	timers = new Map();
 	clock = 0;
+	await core().call("clock.manual", { nowMs: clock });
 	language.current = "en";
 	let nextTimer = 1;
 	pool = new SidecarPool(cwd => {
@@ -235,6 +243,7 @@ afterEach(async () => {
 	pushService.close();
 	await host.stop();
 	host.disposeIpc();
+	await core().call("clock.real", {});
 	// A store's atomic write may still land after stop; on Windows that fails the rm with ENOTEMPTY, so retry.
 	rmSync(userData, { recursive: true, force: true, maxRetries: 5 });
 	rmSync(staticRoot, { recursive: true, force: true, maxRetries: 5 });
@@ -318,7 +327,7 @@ describe("a tab completing", () => {
 		omp.startTurn();
 		omp.endTurn("Fixed the parser and added two tests.");
 		expect(calls).toEqual([]);
-		advance(COMPLETION_DEBOUNCE_MS);
+		await advance(COMPLETION_DEBOUNCE_MS);
 		await flush();
 		expect(calls).toEqual([
 			{
@@ -337,7 +346,7 @@ describe("a tab completing", () => {
 			},
 		]);
 		// A later quiet period sends nothing more.
-		advance(60_000);
+		await advance(60_000);
 		await flush();
 		expect(calls).toHaveLength(1);
 	});
@@ -347,9 +356,9 @@ describe("a tab completing", () => {
 		const omp = openTab("tab-a");
 		omp.startTurn();
 		omp.endTurn("Done.");
-		advance(COMPLETION_DEBOUNCE_MS);
+		await advance(COMPLETION_DEBOUNCE_MS);
 		omp.ask("ask-1", "Proceed?");
-		advance(10_000);
+		await advance(10_000);
 		await flush();
 		expect(calls).toEqual([]);
 	});
@@ -359,7 +368,7 @@ describe("a tab completing", () => {
 		const omp = openTab("tab-a");
 		omp.startTurn();
 		omp.endTurn("One.");
-		advance(COMPLETION_DEBOUNCE_MS);
+		await advance(COMPLETION_DEBOUNCE_MS);
 		await flush();
 		expect(calls).toHaveLength(1);
 	});
@@ -370,7 +379,7 @@ describe("a tab completing", () => {
 		const omp = openTab("tab-a", "Secret migration");
 		omp.startTurn();
 		omp.endTurn("Dropped the production table.");
-		advance(COMPLETION_DEBOUNCE_MS);
+		await advance(COMPLETION_DEBOUNCE_MS);
 		await flush();
 		expect(calls.map(call => call.endpoint)).toEqual([hidden.subscription.endpoint]);
 		expect(calls[0]?.payload).toEqual({
@@ -391,9 +400,9 @@ describe("a tab completing", () => {
 		const omp = openTab("tab-a");
 		omp.startTurn();
 		omp.endTurn("First.");
-		advance(COMPLETION_DEBOUNCE_MS - 100);
+		await advance(COMPLETION_DEBOUNCE_MS - 100);
 		omp.startTurn();
-		advance(10_000);
+		await advance(10_000);
 		await flush();
 		expect(calls).toEqual([]);
 	});
@@ -404,7 +413,7 @@ describe("a tab completing", () => {
 		const omp = openTab("tab-a");
 		omp.startTurn();
 		omp.endTurn("Done.", "error");
-		advance(COMPLETION_DEBOUNCE_MS);
+		await advance(COMPLETION_DEBOUNCE_MS);
 		await flush();
 		expect(calls[0]?.payload).toMatchObject({ kind: "error", title: "작업이 오류로 중단됐어요", body: "" });
 	});
@@ -432,7 +441,7 @@ describe("asks", () => {
 				urgency: "high",
 			},
 		]);
-		advance(10_000);
+		await advance(10_000);
 		await pool.routeSideChannel("ask-1", { type: "extension_ui_response", id: "ask-1", confirmed: true });
 		await flush();
 		expect(calls.at(-1)).toMatchObject({
@@ -470,7 +479,7 @@ describe("subscription lifecycle", () => {
 		omp.ask("ask-2", "Again?");
 		omp.startTurn();
 		omp.endTurn("Done.");
-		advance(10_000);
+		await advance(10_000);
 		await flush();
 		expect(calls).toHaveLength(1);
 		expect(host.devices.get(p.deviceId)).toBeUndefined();
@@ -483,7 +492,7 @@ describe("subscription lifecycle", () => {
 		omp.ask("ask-1", "Go?");
 		omp.startTurn();
 		omp.endTurn("Done.");
-		advance(10_000);
+		await advance(10_000);
 		await flush();
 		expect(calls).toEqual([]);
 	});

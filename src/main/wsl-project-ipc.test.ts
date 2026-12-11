@@ -19,12 +19,12 @@ function rig(hostProfile: string | null = profile) {
 	const tab = { tabId: "tab", winId: 10, device: undefined as string | undefined };
 	const projects = [{ path: cwd, missing: false }];
 	const hosted = vi.fn(() => false);
-	const windowRecord = vi.fn<() => object | null>(() => ({}));
+	const hasWindow = vi.fn(() => true);
 	const handlers = createWslProjectIpc(
 		{
 			sidecarPool: { tabTarget: () => tab, isHostedView: hosted },
 			sidebarProjects: { state: () => ({ projects }) },
-			windowManager: { recordFor: windowRecord },
+			windowManager: { hasWindow },
 		} as unknown as Parameters<typeof createWslProjectIpc>[0],
 		hostProfile,
 	);
@@ -32,7 +32,7 @@ function rig(hostProfile: string | null = profile) {
 		channel === get
 			? handlers.get(caller, args[0], ...args.slice(1))
 			: handlers.set(caller, args[0], args[1], ...args.slice(2));
-	return { invoke, caller, tab, projects, hosted, windowRecord };
+	return { invoke, caller, tab, projects, hosted, hasWindow };
 }
 
 beforeEach(() => {
@@ -64,7 +64,7 @@ describe("project execution host IPC", () => {
 			if (kind === "remote tab") r.tab.device = "paired-computer";
 			if (kind === "viewer") r.tab.winId++;
 			if (kind === "hosted") r.hosted.mockReturnValue(true);
-			if (kind === "not an app window") r.windowRecord.mockReturnValue(null);
+			if (kind === "not an app window") r.hasWindow.mockReturnValue(false);
 			await expect(r.invoke(get, cwd)).rejects.toThrow("[wsl_host_local_only]");
 			await expect(r.invoke(set, cwd, id)).rejects.toThrow("[wsl_host_local_only]");
 			expect(exists).not.toHaveBeenCalled();

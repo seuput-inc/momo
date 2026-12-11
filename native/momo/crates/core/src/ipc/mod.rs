@@ -23,6 +23,7 @@ mod runtime;
 mod sidecar;
 pub(crate) mod tabs;
 mod updater;
+mod windows;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::server::{Answer, Call, Fault, Registry, Reply};
 
 pub fn register(registry: &mut Registry) {
+    registry.add("win.create", windows::create);
     rpc::register(registry);
     runtime::register(registry);
     sidecar::register(registry);
@@ -1161,6 +1163,8 @@ struct StartParams {
     user_data: Option<String>,
     #[serde(default)]
     test_channels: bool,
+    #[serde(default)]
+    window_creates: bool,
 }
 
 #[derive(Serialize)]
@@ -1229,6 +1233,9 @@ fn start(call: &Call) -> Result<Reply, Fault> {
         .collect();
     channels.sort_by_key(|served| served.channel);
     let mut guard = state();
+    if params.window_creates {
+        windows::attach(&call.events)?;
+    }
     guard.table = Some(table);
     // The connection that started the IPC is the shell's: the core's pushes to every desktop window go on it.
     momo_base::ipc::pages::attach(call.events.clone());

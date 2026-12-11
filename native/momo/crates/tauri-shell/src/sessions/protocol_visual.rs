@@ -2,14 +2,13 @@
 //! for the address and answers its status, headers and `bin` body as they are. The scheme stays registered per partition
 //! by main's `session.op handleScheme` (`protocol.handleNative`), so `can_handle` still decides which pages get it.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Body, Chunk, Response, credit};
+use super::{Body, Chunk, Response};
 
 pub(super) const SCHEME: &str = "omp-visual";
 
@@ -63,27 +62,15 @@ fn response(result: &Value, body: Vec<u8>) -> Option<Response> {
     })
 }
 
-/// A body whose bytes are all here: one chunk (none when empty), then its end. No Node stream stands behind it, so it
-/// has no stream id (0, which no request id is), sends no credit and cancels nothing.
+/// A body whose bytes are all here: one chunk (none when empty), then its end.
 fn filled(bytes: Vec<u8>) -> Body {
-    let ended = Arc::new(AtomicBool::new(true));
     let (chunks, receiver) = mpsc::channel(1);
     if !bytes.is_empty() {
         chunks
-            .try_send(Chunk {
-                id: 0,
-                bytes,
-                credit: Arc::new(Mutex::new(credit::Credit::default())),
-                ended: ended.clone(),
-            })
+            .try_send(Chunk::local(bytes))
             .expect("an empty channel takes one chunk");
     }
-    Body {
-        id: 0,
-        chunks: receiver,
-        ended,
-        error: Arc::new(Mutex::new(None)),
-    }
+    Body::local(receiver, Arc::default())
 }
 
 #[cfg(test)]

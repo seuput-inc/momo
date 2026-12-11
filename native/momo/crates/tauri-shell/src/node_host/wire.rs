@@ -4,9 +4,9 @@
 //! socket reader delivers them. Only Node calls these; deleting `node_host` deletes them with it.
 
 use crate::{
-    LAUNCH, app_menu, app_window, diagnostic_bundle_name, entry, gpu, host, ipc_context,
-    ipc_router, labels, launch_protection, log, native_services, notification_popup, page_push,
-    quit_chain, runtime, sessions, tray, ui, update_commands, wall_clock_ms,
+    LAUNCH, app_menu, diagnostic_bundle_name, entry, gpu, host, ipc_context, ipc_router, labels,
+    launch_protection, log, native_services, notification_popup, page_push, quit_chain, runtime,
+    tray, ui, update_commands, wall_clock_ms,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -170,11 +170,9 @@ pub(super) fn request(call: host::Call) {
         log::log("dispatch.failed", json!({"error":error.to_string()}));
     }
 }
-/// Node's events (no answer): pushes, preferences and states the shell applies.
-pub(super) fn event(name: &str, data: Value, bin: Option<Vec<u8>>) {
-    if sessions::protocol::event(name, &data, bin) {
-        return;
-    }
+/// Node's events (no answer): pushes, preferences and states the shell applies. None carries a `bin` tail since the
+/// scheme bodies left Node (`protocol.chunk`, #362).
+pub(super) fn event(name: &str, data: Value, _bin: Option<Vec<u8>>) {
     match name {
         "app.relaunch" => {
             let args = if data["args"].is_null() {
@@ -202,10 +200,6 @@ pub(super) fn event(name: &str, data: Value, bin: Option<Vec<u8>>) {
                 ui::run(move || app_menu::install(lang));
             }
             None => log::log("app.language_invalid", json!({"data":data})),
-        },
-        "window.cwd" => match (data["wcId"].as_u64(), data["cwd"].as_str()) {
-            (Some(wc), Some(cwd)) => app_window::set_cwd(wc, cwd.to_owned()),
-            _ => log::log("window.cwd_invalid", json!({"data":data})),
         },
         "session.ready" => {
             entry::ready();

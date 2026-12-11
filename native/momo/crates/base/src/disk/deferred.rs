@@ -18,11 +18,11 @@ use crate::server::Fault;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Write {
-    file: PathBuf,
-    text: String,
-    mode: Option<u32>,
-    dir_mode: Option<u32>,
+pub(super) struct Write {
+    pub(super) file: PathBuf,
+    pub(super) text: String,
+    pub(super) mode: Option<u32>,
+    pub(super) dir_mode: Option<u32>,
 }
 
 impl Write {
@@ -146,46 +146,58 @@ fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
         }
         "defer" => {
             let out = INSTANCES.with_borrow(|instances| instances[&id].out);
-            let mut pending = Pending {
-                write: w,
-                staged: None,
-                retry: Retry::default(),
-                full: None,
-            };
-            let mut delay = match pending.attempt() {
-                Ok(None) => return Outcome::ok(&false),
-                Ok(Some(delay)) => delay,
-                Err(e) => return Outcome::Now(Err(e)),
-            };
-            let (cancel, mut cancelled) = oneshot::channel();
-            INSTANCES
-                .with_borrow_mut(|instances| instances.get_mut(&id).unwrap().cancel = Some(cancel));
-            spawn(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = &mut cancelled => break,
-                        _ = crate::clock::sleep(delay) => {}
-                    }
-                    match pending.attempt() {
-                        Ok(Some(next)) => delay = next,
-                        Ok(None) => {
-                            out.push(&json!({"k": "saved"}));
-                            break;
-                        }
-                        Err(e) => {
-                            out.push(
-                                &json!({"k": "failure", "message": e.message, "code": e.code}),
-                            );
-                            break;
-                        }
-                    }
-                }
+            let result = defer(w, move |result| match result {
+                Ok(()) => out.push(&json!({"k": "saved"})),
+                Err(e) => out.push(&json!({"k": "failure", "message": e.message, "code": e.code})),
             });
-            Outcome::ok(&true)
+            match result {
+                Ok(cancel) => {
+                    let pending = cancel.is_some();
+                    INSTANCES.with_borrow_mut(|instances| {
+                        instances.get_mut(&id).unwrap().cancel = cancel
+                    });
+                    Outcome::ok(&pending)
+                }
+                Err(e) => Outcome::Now(Err(e)),
+            }
         }
         _ => Outcome::fault("no_method", method.to_owned()),
     }
+}
+
+/// Try once on the hub. Dropping the returned sender cancels the staged write
+/// before a newer journal can be overwritten, including while a rename is held on Windows.
+pub(super) fn defer(
+    write: Write,
+    complete: impl FnOnce(Result<(), Fault>) + 'static,
+) -> Result<Option<oneshot::Sender<()>>, Fault> {
+    let mut pending = Pending {
+        write,
+        staged: None,
+        retry: Retry::default(),
+        full: None,
+    };
+    let Some(mut delay) = pending.attempt()? else {
+        return Ok(None);
+    };
+    let (cancel, mut cancelled) = oneshot::channel();
+    spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => return,
+                _ = crate::clock::sleep(delay) => {}
+            }
+            match pending.attempt() {
+                Ok(Some(next)) => delay = next,
+                result => {
+                    complete(result.map(|_| ()));
+                    return;
+                }
+            }
+        }
+    });
+    Ok(Some(cancel))
 }
 
 #[cfg(test)]

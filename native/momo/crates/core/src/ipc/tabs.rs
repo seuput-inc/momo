@@ -5,9 +5,9 @@
 //! are the pool's too: main is asked only what it alone knows, after the pool answered (`lookedAt`: whether the window
 //! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file).
 //! `tab:set-backend` and `tab:close` (#208) are judged by the pool too; main is asked only for its sidecar's part (the
-//! switch itself: `switchSidecar`; before a release, the `worktree.onExit` re-read and a paired host's close:
-//! `prepareClose`; after it, the tab's terminals: `closed`). Main's close of a tab for an agent (`tabs.agentClose`, #216)
-//! is the same close, with a paired page's unsaved Files edits guarding the release. The rest still ask main over
+//! switch itself: `switchSidecar`; after a release, the tab's terminals: `closed`). Both `tab:close` and an agent's
+//! `tabs.agentClose` run the same pool transaction, including the live lane's exit policy and a paired host's close.
+//! The rest still ask main over
 //! `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat, a window's answer to an agent's close).
 
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// `tabs.agentClose` `{win, tab, unlessDirty?, expectedTurn?, check?}`: main closes window `win`'s tab for an agent
+/// `tabs.agentClose` `{win, tab, unlessDirty?, expectedTurn?, requireUnsaved?}`: main closes window `win`'s tab for an agent
 /// (`AgentControlHostDeps.releaseTab`), the window's own close made for it, which the window then hears (`close`).
 fn agent_close(call: Call) -> Answer {
     Box::pin(async move {
@@ -76,7 +76,7 @@ fn agent_close(call: Call) -> Answer {
             reject_if_busy: false,
             agent: Some(AgentClose {
                 unless_dirty: params.get("unlessDirty").cloned(),
-                check: params.get("check").cloned(),
+                require_unsaved: params["requireUnsaved"] == true,
             }),
         };
         Reply::json(&close.run(ctx, win, tab).await?)
@@ -94,18 +94,14 @@ struct Close {
 
 /// What an agent's close adds: the window did not ask, so it hears the close (`announceClosed`).
 struct AgentClose {
-    /// The paired page whose live connections must not name the tab dirty (`FileEditTarget`): main's host close skips
+    /// The paired page whose live connections must not name the tab dirty (`FileEditTarget`): the host close skips
     /// a dirty tab, and the pool checks it again in the step that removes the tab.
     unless_dirty: Option<Value>,
-    /// Main's handle on its own "still wanted" test after the exit-policy read (`prepareClose`), echoed back.
-    check: Option<Value>,
+    /// Cleanup of a worker without a saved session: keep it if a file or run arrived during the read.
+    require_unsaved: bool,
 }
 
 impl Close {
-    /// A viewer window only leaves another window's tab (never on `expected`, which is the owner's alone). The owner's
-    /// close asks main to prepare it (`prepareClose`: false refuses; `"hostClosed"` when a paired host already closed its
-    /// idle tab, so the mirror's busy state no longer refuses), then the pool releases it, and main closes its
-    /// terminals (`closed`).
     async fn run(
         self,
         ctx: IpcContext,
@@ -117,7 +113,19 @@ impl Close {
             reject_if_busy,
             agent,
         } = self;
-        match crate::pool::ipc_close_plan(None, win, tab.clone(), expected.clone()).await? {
+        let unless_dirty = agent.as_ref().and_then(|a| a.unless_dirty.clone());
+        let require_unsaved = agent.as_ref().is_some_and(|a| a.require_unsaved);
+        match crate::pool::ipc_close_tab(
+            None,
+            win,
+            tab.clone(),
+            expected,
+            unless_dirty,
+            reject_if_busy,
+            require_unsaved,
+        )
+        .await?
+        {
             crate::pool::TabClose::Refused => return Ok(false),
             crate::pool::TabClose::Left => {
                 if agent.is_some() {
@@ -125,35 +133,7 @@ impl Close {
                 }
                 return Ok(true);
             }
-            crate::pool::TabClose::Release => {}
-        }
-        let mut ask = json!({"tabId": tab});
-        if let Some(expected) = &expected {
-            ask["expectedTurn"] = expected.clone();
-        }
-        if reject_if_busy {
-            ask["rejectIfBusy"] = Value::Bool(true);
-        }
-        let unless_dirty = agent.as_ref().and_then(|agent| agent.unless_dirty.clone());
-        if let Some(unless_dirty) = &unless_dirty {
-            ask["unlessDirty"] = unless_dirty.clone();
-        }
-        if let Some(check) = agent.as_ref().and_then(|agent| agent.check.clone()) {
-            ask["check"] = check;
-        }
-        let prepared = PORT
-            .ask_value("prepareClose", ctx.clone(), vec![ask])
-            .await?;
-        let reject_if_busy = match prepared.as_ref() {
-            Some(Value::Bool(true)) => reject_if_busy,
-            Some(Value::String(answer)) if answer == "hostClosed" => false,
-            _ => return Ok(false),
-        };
-        let released =
-            crate::pool::ipc_release_tab(None, tab.clone(), expected, unless_dirty, reject_if_busy)
-                .await?;
-        if !released {
-            return Ok(false);
+            crate::pool::TabClose::Released => {}
         }
         if let Err(fault) = PORT
             .ask_void("closed", ctx, vec![json!({"tabId": tab})])
@@ -552,7 +532,7 @@ mod tests {
             json!({"tab": "tabs-rs-a"}),
             json!({"win": 2}),
             json!({"win": 2, "tab": "tabs-rs-unknown", "unlessDirty": {"host": 1, "device": "phone"}}),
-            json!({"win": 2, "tab": "tabs-rs-unknown", "expectedTurn": {"pool": 0, "entry": 0, "turn": 0}, "check": 1}),
+            json!({"win": 2, "tab": "tabs-rs-unknown", "expectedTurn": {"pool": 0, "entry": 0, "turn": 0}, "requireUnsaved": true}),
         ] {
             let call = Call {
                 params: serde_json::value::to_raw_value(&call).unwrap(),
