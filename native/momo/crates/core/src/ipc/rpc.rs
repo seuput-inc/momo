@@ -1,8 +1,11 @@
 //! Direct core IPC handlers for `rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 //! `extension-ui:open`, `extension-ui:state`, and `extension-ui:submit-work-question`
-//! The pool owns request routing and replay. Main dispatches commands and supplies the live lane for delivery.
+//! The pool owns request routing, replay and reads of a ready local lane. Main handles commands that need its
+//! dispatcher (including startup waits, GUI-side handlers and session bookkeeping).
 
-use serde_json::Value;
+use std::time::Duration;
+
+use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
@@ -28,7 +31,59 @@ pub(super) fn ipc_command_for_tab(ctx: IpcContext, args: Vec<Value>) -> Handled 
 fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     // Only the channel selects the explicit-tab dispatcher, regardless of extra page arguments.
     let payload = args.into_iter().next().unwrap_or(Value::Null);
-    PORT.ask_value("command", ctx, vec![payload, Value::Bool(for_tab)])
+    Box::pin(async move {
+        if let Some((win, tab, timeout)) = message_read(&ctx, &payload, for_tab)
+            && let Some(lane) =
+                crate::pool::ipc_local_lane(None, win, tab.map(str::to_owned)).await?
+        {
+            match lane.read(payload["command"].clone(), timeout).await {
+                Ok(Some(response)) => return Ok(Some(response)),
+                Err(fault) => return Ok(Some(read_failure(&payload["command"], fault))),
+                Ok(None) => {} // The lane declined before dispatch (e.g. it was starting).
+            }
+        }
+        PORT.ask_value("command", ctx, vec![payload, Value::Bool(for_tab)])
+            .await
+    })
+}
+
+/// Stock's message read has no GUI handler or post-response work. The lane checks the command shape before sending.
+fn message_read<'a>(
+    ctx: &IpcContext,
+    payload: &'a Value,
+    for_tab: bool,
+) -> Option<(i64, Option<&'a str>, Duration)> {
+    if payload["command"]["type"] != "get_messages" {
+        return None;
+    }
+    let win = super::local_read_window(ctx)?;
+    let tab = if for_tab {
+        Some(payload["tabId"].as_str().filter(|tab| !tab.is_empty())?)
+    } else {
+        None
+    };
+    let timeout = match payload.get("timeoutMs") {
+        None | Some(Value::Null) => crate::sidecar::READ_TIMEOUT,
+        Some(value) => {
+            let ms = value
+                .as_u64()
+                .filter(|ms| (1..=i32::MAX as u64).contains(ms))?;
+            Duration::from_millis(ms)
+        }
+    };
+    Some((win, tab, timeout))
+}
+
+/// The dispatched read gets the same failure frame as dispatchRpcCommand, with its original optional page id.
+fn read_failure(command: &Value, fault: Fault) -> Value {
+    let mut frame = json!({
+        "type": "response", "command": "get_messages", "success": false,
+        "code": "rpc_delivery_unknown", "error": fault.message,
+    });
+    if let Some(id) = command.get("id") {
+        frame["id"] = id.clone();
+    }
+    frame
 }
 
 pub(super) fn ipc_extension_ui_respond(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -122,6 +177,77 @@ mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[test]
+    fn message_read_takes_its_target_from_the_channel_and_its_window_from_the_shell() {
+        let page = ctx(Some(3), None);
+        let payload = json!({"command":{"type":"get_messages","id":"same-in-two-windows"}, "tabId":"background"});
+        assert_eq!(
+            message_read(&page, &payload, false),
+            Some((3, None, crate::sidecar::READ_TIMEOUT))
+        );
+        assert_eq!(
+            message_read(&page, &payload, true),
+            Some((3, Some("background"), crate::sidecar::READ_TIMEOUT))
+        );
+        for tab in [Value::Null, json!(false), json!("")] {
+            let mut invalid = payload.clone();
+            invalid["tabId"] = tab;
+            assert!(message_read(&page, &invalid, true).is_none());
+        }
+        let mut synthetic = page.clone();
+        synthetic.caller.native_window = Some(false);
+        let mut expired = ctx(Some(-93_202), Some("closed"));
+        expired.caller.device_id = Some("former-device".into());
+        for caller in [
+            synthetic,
+            expired,
+            ctx(Some(3), Some("conn")),
+            ctx(None, None),
+        ] {
+            assert!(message_read(&caller, &payload, false).is_none());
+        }
+    }
+
+    #[test]
+    fn message_read_preserves_the_dispatcher_for_other_commands_and_nonstandard_timers() {
+        let page = ctx(Some(4), None);
+        let mut payload = json!({"command":{"type":"get_messages"}, "timeoutMs":123});
+        assert_eq!(
+            message_read(&page, &payload, false),
+            Some((4, None, Duration::from_millis(123)))
+        );
+        for ms in [
+            json!(-1),
+            json!(0),
+            json!(1.5),
+            json!(2_147_483_648u64),
+            json!("123"),
+        ] {
+            payload["timeoutMs"] = ms;
+            assert!(message_read(&page, &payload, false).is_none());
+        }
+        assert!(message_read(&page, &json!({"command":{"type":"get_state"}}), false).is_none());
+    }
+
+    #[test]
+    fn a_dispatched_read_failure_keeps_its_page_id_and_reports_the_deadline() {
+        let expected = json!({"id":"request","type":"response","command":"get_messages",
+            "success":false,"code":"rpc_delivery_unknown","error":"RPC timeout (123ms): get_messages"});
+        assert_eq!(
+            read_failure(
+                &json!({"id":"request"}),
+                Fault::new("timeout", "RPC timeout (123ms): get_messages"),
+            ),
+            expected,
+        );
+        let disconnected = read_failure(
+            &json!({}),
+            Fault::new("sidecar_disconnected", "Sidecar disconnected"),
+        );
+        assert!(disconnected.get("id").is_none());
+        assert_eq!(disconnected["error"], "Sidecar disconnected");
     }
 
     #[tokio::test]

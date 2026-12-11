@@ -90,6 +90,7 @@ async fn start(call: Call) -> Result<Reply, Fault> {
         stores.devices.clone(),
         Arc::clone(&blobs),
     );
+    stores.devices.attach_router(&router);
     let assets = Arc::new(Built {
         root: params.static_root,
         archive: archive::open(&user_data),

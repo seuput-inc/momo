@@ -137,13 +137,11 @@ fn reads_a_repeated_key_as_json_parse_does_and_a_wide_frame_in_linear_time() {
 
 #[test]
 fn keeps_mobile_web_preferences_on_the_computer() {
-    let args = |text: &str| RawValue::from_string(text.to_owned()).unwrap();
-    assert!(writes_mobile_web(&args(
-        r#"[{"key":"mobileWeb.enabled","value":true}]"#
-    )));
-    assert!(writes_mobile_web(&args(r#"[{"key":"MOBILEWEB.x"}]"#)));
-    assert!(!writes_mobile_web(&args(r#"[{"key":"theme"}]"#)));
-    assert!(!writes_mobile_web(&args(r#"[]"#)));
+    let writes = |text: &str| writes_mobile_web(&serde_json::from_str(text).unwrap());
+    assert!(writes(r#"{"key":"mobileWeb.enabled","value":true}"#));
+    assert!(writes(r#"{"key":"MOBILEWEB.x"}"#));
+    assert!(!writes(r#"{"key":"theme"}"#));
+    assert!(!writes("{}"));
 }
 
 /// `TokenBucket` (rate-limit.ts before 8c): a burst, then the sustained rate, refilling with time up to the burst.

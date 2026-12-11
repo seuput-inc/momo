@@ -1052,6 +1052,98 @@ async fn a_tab_closed_while_the_layout_reads_its_facts_is_left_out_not_a_panic()
 }
 
 #[tokio::test]
+async fn local_lane_follows_open_replacement_and_exit_and_only_its_viewers_can_read_it() {
+    let mut main = Main::start(opts()).await;
+    let id = Some(main.instance);
+    let first = format!("deferred-lane-{}", main.instance);
+    let next = format!("replacement-lane-{}", main.instance);
+    let ready = json!({"status":"ready", "cwd":"/canonical/work", "message":"recovered"});
+    main.call("seed", json!({"tabs":[
+        {"tab":"a","win":1,"kind":"agent","status":"ready","cwd":"/canonical/work","statusPayload":ready,"lane":first},
+        {"tab":"remote","win":2,"device":"host","kind":"agent","status":"ready","cwd":"/peer","statusPayload":ready}
+    ]})).await;
+    main.call("attachViewer", json!({"win":-4,"tab":"a"})).await;
+    let lane_for = |win, tab: Option<&str>| super::ipc_local_lane(id, win, tab.map(str::to_owned));
+
+    // The tab has a directory and a complete status even before its deferred lane opens.
+    assert_eq!(
+        super::ipc_local_status(id, 1).await.unwrap(),
+        Some(ready.clone())
+    );
+    assert_eq!(super::ipc_local_status(id, -4).await.unwrap(), Some(ready));
+    assert_eq!(super::ipc_local_status(id, 2).await.unwrap(), None);
+    assert!(lane_for(1, None).await.unwrap().is_none());
+    let first_task = crate::sidecar::register_test_live_lane(&first, Default::default());
+    super::route(&first);
+    assert!(lane_for(1, None).await.unwrap().is_some());
+    assert!(lane_for(-4, Some("a")).await.unwrap().is_some());
+    assert!(lane_for(2, Some("a")).await.unwrap().is_none());
+
+    // An already-open replacement binds when it is named. The old inbox closing cannot clear it.
+    let next_task = crate::sidecar::register_test_live_lane(&next, Default::default());
+    super::route(&next);
+    main.feed("a", "lane", json!(next)).await;
+    super::lane_ended(&first);
+    crate::sidecar::unregister_test_lane(&first);
+    first_task.await.unwrap();
+    assert!(lane_for(1, Some("a")).await.unwrap().is_some());
+    super::lane_ended(&next);
+    assert!(lane_for(1, None).await.unwrap().is_none());
+    crate::sidecar::unregister_test_lane(&next);
+    next_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn local_folders_survive_sleep_changes_and_reseed_without_a_facts_callback() {
+    let mut main = Main::start(opts()).await;
+    main.answer = Box::new(|q, item| match q {
+        "spawn" => json!({"cwd":"/resolved", "status":"asleep"}),
+        "adoptCwd" => json!(true),
+        _ => default_answer(q, item),
+    });
+    main.acquire("a", 4, None, true).await;
+    let before = main.asks("facts");
+    assert_eq!(
+        main.call("workspaceDirs", json!({})).await,
+        json!(["/resolved"])
+    );
+    main.feed("a", "cwd", json!("/predicted")).await;
+    assert_eq!(main.tab_fact(4, "a", "cwd").await, "/predicted");
+    main.feed("a", "status", json!({"status":"ready","cwd":"/running","statusPayload":{"status":"ready","cwd":"/running"}})).await;
+    assert_eq!(
+        main.call("summaryFacts", json!({"tab":"a"})).await["cwd"],
+        "/running"
+    );
+    main.call("adoptSessionCwd", json!({"tab":"a","cwd":"/switched"}))
+        .await;
+    assert_eq!(
+        main.call("resumeFacts", json!({})).await[0]["cwd"],
+        "/switched"
+    );
+    assert_eq!(main.asks("facts"), before);
+
+    let mut next = Main::start(opts()).await;
+    next.call(
+        "seed",
+        json!({"tabs":[
+            {"tab":"a","win":4,"status":"asleep","cwd":"/switched"},
+            {"tab":"remote","win":4,"device":"peer","status":"ready","cwd":"/stale"}
+        ]}),
+    )
+    .await;
+    let list = next.call("tabsForWindow", json!({"win":4})).await;
+    assert_eq!(list[0]["cwd"], "/switched");
+    assert_eq!(list[1]["cwd"], "/work");
+    let facts: Vec<_> = next
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "facts")
+        .map(|(_, item)| &item["tabs"])
+        .collect();
+    assert_eq!(facts, [&json!(["remote"])]);
+}
+
+#[tokio::test]
 async fn a_new_core_is_seeded_with_the_tabs_main_holds() {
     let mut main = Main::start(opts()).await;
     main.call(

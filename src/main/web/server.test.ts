@@ -41,6 +41,7 @@ import type { ClientWindow } from "./client-window";
 import { IPC_POLICY } from "./ipc-policy";
 import type { IpcCaller } from "./ipc-registry";
 import { WebHost, type WebHostDeps } from "./web-host";
+import { StoresChannel } from "./web-stores-client";
 
 type Handler = (caller: IpcCaller, ...args: unknown[]) => unknown;
 
@@ -706,6 +707,33 @@ describe("headers forged on the loopback", () => {
 });
 
 describe("desktop web settings", () => {
+	it("applies desktop block and unblock decisions to the computer sharing gate before Node sees a notification", async () => {
+		const { deviceId } = await pair();
+		const visitor = { nodeId: "nPHONE1", login: LOGIN };
+		const notifications = vi.spyOn(StoresChannel.prototype, "blocksChanged").mockImplementation(() => {});
+		try {
+			await invokeCore(WEB_DEVICES_REVOKE, deviceId);
+			expect(host.blocks.check(visitor)).toMatchObject({ id: "node:nPHONE1" });
+			expect(host.blocks.check({ ...visitor, nodeId: null })).toBe("unidentified");
+			await invokeCore(WEB_BLOCKS_REMOVE, "node:nPHONE1");
+			expect(host.blocks.check(visitor)).toBeNull();
+		} finally {
+			notifications.mockRestore();
+		}
+	});
+
+	it("keeps a newer host's Settings registration when its predecessor is disposed", async () => {
+		const replacement = new WebHost(hostDeps);
+		try {
+			await replacement.ready();
+			host.disposeIpc();
+			await expect(invokeCore(WEB_DEVICES_LIST)).resolves.toEqual([]);
+		} finally {
+			replacement.disposeIpc();
+		}
+		await expect(invokeCore(WEB_DEVICES_LIST)).rejects.toThrow("Web host service is not connected");
+	});
+
 	it("answers an approval through IPC and publishes only the public device fields after a grant edit", async () => {
 		confirmNew = true;
 		holdDesktop = true;
@@ -1019,6 +1047,7 @@ describe("uploads", () => {
 		expect(await quiet.keepUploadsSwept()).toBe(1);
 		expect(existsSync(stored.path)).toBe(false);
 		await quiet.stop();
+		quiet.disposeIpc();
 	});
 });
 
