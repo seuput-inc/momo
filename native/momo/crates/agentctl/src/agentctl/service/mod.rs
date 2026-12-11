@@ -59,8 +59,8 @@ use self::host::{Caps, Deadline, Host, HostState};
 use self::text::{call_intent, mutates, saved_id_of_path, stored_title};
 use self::tuning::Tuning;
 use self::types::{
-    AgentMessage, ClosedChild, ControlTab, CostSplit, HostBotCall, OpenOne, ReleasedSession,
-    StoredSession, Target, Tool, ToolOutcome,
+    AgentMessage, ControlTab, CostSplit, HostBotCall, OpenOne, ReleasedSession, StoredSession,
+    Target, Tool, ToolOutcome,
 };
 use self::util::{Flight, OrderedMap};
 use crate::agentctl::journal::attachments::AttachmentStore;
@@ -2293,8 +2293,6 @@ pub fn register(registry: &mut Registry) {
 
 /// `AgentMessage`s of a session, as the compare and the autoClose read them (kept so a family names one type).
 pub type Transcript = Vec<AgentMessage>;
-/// The closed children list main keeps (`closedChildren`).
-pub type ClosedChildren = Vec<ClosedChild>;
 
 pub fn promote_item_session(file: &std::path::Path, old: &str, new: &str) {
     let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();

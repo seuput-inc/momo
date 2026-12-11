@@ -25,14 +25,6 @@ pub const ROLES: [(&str, &str); 5] = [
     ("design", "Design"),
 ];
 
-pub const FALLBACK_TRIGGERS: [&str; 5] = [
-    "rate_limit",
-    "quota_exhausted",
-    "auth_error",
-    "overloaded",
-    "unavailable",
-];
-
 /// How many models of one account `orchestration.get` lists unless `account` names it.
 const MODELS_SHOWN: usize = 25;
 
