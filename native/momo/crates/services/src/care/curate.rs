@@ -126,6 +126,7 @@ fn older_first(order: &NameOrder, pages: &[CuratePage], x: usize, y: usize) -> (
 }
 
 /// `olderFirst`: the pair `(older, newer)` of two pages, `x` first when they are equal.
+#[cfg(test)]
 pub fn older_first_of(pages: &[CuratePage], x: usize, y: usize, locale: &str) -> (usize, usize) {
     older_first(&NameOrder::text(locale), pages, x, y)
 }
