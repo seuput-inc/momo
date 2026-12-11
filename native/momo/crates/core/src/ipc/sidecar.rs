@@ -1,6 +1,6 @@
 //! Direct core IPC handlers for all `sidecar:*` and `wsl-host:project-*` channels
 //! (7 channels, H(c), routed `tauri-shell -> momo-core`):
-//! The active local entry answers `sidecar:status-get`. Missing or external entries, restart and project changes
+//! The local entry answers `sidecar:status-get` and desktop restarts. Missing or external entries and project changes
 //! use main's `sidecar.ipcPort`. The default workspace resolves locally or on its host. The WSL project channels
 //! use the caller's pool window and active tab, the sidebar's project list in `<userData>/prefs.json` and the
 //! choice kept by `setup/wsl/project.rs`.
@@ -53,7 +53,20 @@ pub(super) fn ipc_default_workspace(_: IpcContext, args: Vec<Value>) -> Handled 
 }
 
 pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("restart", ctx, args)
+    Box::pin(async move {
+        if let Some(win) = super::local_read_window(&ctx).filter(|win| *win > 0) {
+            let payload = args.first().unwrap_or(&Value::Null);
+            let tab = payload["tabId"].as_str().map(str::to_owned);
+            let session = payload["sessionPath"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if crate::pool::ipc_restart(win, tab, session).await? {
+                return Ok(None);
+            }
+        }
+        PORT.ask_void("restart", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_select_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -66,6 +79,9 @@ pub(super) fn ipc_set_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub(super) fn ipc_status_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
+        if ctx.caller.window.is_none() {
+            return Ok(Some(serde_json::json!({"status":"starting", "cwd":""})));
+        }
         if let Some(win) = super::local_read_window(&ctx)
             && let Some(status) = crate::pool::ipc_local_status(None, win).await?
         {

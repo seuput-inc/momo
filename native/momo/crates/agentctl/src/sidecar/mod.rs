@@ -347,6 +347,34 @@ impl LocalLane {
     /// Dispose this exact lane in the mirror's numbered order, after its exit waiter and any
     /// earlier command still on the wire. A stale pool entry cannot stop a replacement.
     pub fn dispose(&self, id: &str, seq: u64, stdin_grace_ms: u64) {
+        self.enqueue(
+            id,
+            seq,
+            Command::Dispose {
+                stdin_grace: Duration::from_millis(stdin_grace_ms),
+            },
+        );
+    }
+
+    pub fn restart(&self, id: &str, seq: u64, session: Option<String>) {
+        self.enqueue(
+            id,
+            seq,
+            Command::Restart {
+                cwd: None,
+                resume_session_path: session,
+            },
+        );
+    }
+
+    /// A cancelled reservation must still consume its sequence so later mirror commands drain.
+    pub async fn sleep_stock(&self, id: &str, seq: u64, spawn: Option<u64>) -> bool {
+        let (reply, answer) = oneshot::channel();
+        self.enqueue(id, seq, Command::SleepStock { spawn, reply });
+        answer.await.unwrap_or(false)
+    }
+
+    fn enqueue(&self, id: &str, seq: u64, command: Command) {
         let mut tabs = TABS.relock();
         if let Some(entry) = tabs.live.get_mut(id)
             && entry
@@ -354,12 +382,7 @@ impl LocalLane {
                 .as_ref()
                 .is_some_and(|inbox| inbox.same_channel(&self.inbox))
         {
-            entry.enqueue(
-                seq,
-                Command::Dispose {
-                    stdin_grace: Duration::from_millis(stdin_grace_ms),
-                },
-            );
+            entry.enqueue(seq, command);
         }
     }
 
@@ -378,8 +401,28 @@ impl LocalCommand {
         Self(serde_json::json!({"type": "get_state"}))
     }
 
-    /// Only the plain stock shapes. In particular abort records a stop, steer/follow_up need prompt
-    /// admission, and set_thinking_level reads back the composer's effective/configured pair.
+    /// Strip GUI-only provenance before stock sees an ordinary Stop.
+    pub fn page_abort(command: &Value) -> Option<Self> {
+        if command["type"] != "abort" {
+            return None;
+        }
+        let mut fields = command.as_object()?.clone();
+        if let Some(origin) = fields.remove("origin")
+            && !origin.as_object()?.values().all(Value::is_string)
+        {
+            return None;
+        }
+        if fields.keys().any(|k| !matches!(k.as_str(), "type" | "id"))
+            || fields
+                .get("id")
+                .is_some_and(|id| id.as_str().is_none_or(|v| v.starts_with("gui-m-")))
+        {
+            return None;
+        }
+        Some(Self(Value::Object(fields)))
+    }
+
+    /// Commands without GUI bookkeeping. Ordinary abort has its own admission and stop receipt.
     pub fn from_page(command: &Value) -> Option<Self> {
         let fields = command.as_object()?;
         let argument = match command["type"].as_str()? {
@@ -387,10 +430,17 @@ impl LocalCommand {
             | "get_last_assistant_text"
             | "get_available_commands"
             | "get_branch_messages"
+            | "get_subagents"
             | "get_btw_history"
             | "cycle_thinking_level"
             | "abort_retry"
             | "abort_bash" => None,
+            "set_todos" if command["phases"].is_array() => Some("phases"),
+            "export_html"
+                if !fields.contains_key("outputPath") || command["outputPath"].is_string() =>
+            {
+                Some("outputPath")
+            }
             "set_auto_compaction" | "set_auto_retry" if command["enabled"].is_boolean() => {
                 Some("enabled")
             }
@@ -447,6 +497,21 @@ fn command_timeout(timeout: Duration, kind: &str) -> Fault {
 impl LocalLane {
     /// A ready native omp settles its own command. Only a refusal before submission can return to the dispatcher.
     pub async fn command(&self, command: LocalCommand, timeout: Duration) -> LocalResult {
+        self.command_for_spawn(command, timeout, None).await
+    }
+
+    pub async fn local_spawn(&self) -> Option<u64> {
+        let (reply, result) = oneshot::channel();
+        self.inbox.send(Msg::LocalSpawn(reply)).ok()?;
+        result.await.ok().flatten()
+    }
+
+    pub async fn command_for_spawn(
+        &self,
+        command: LocalCommand,
+        timeout: Duration,
+        spawn: Option<u64>,
+    ) -> LocalResult {
         let command = command.0;
         let timeout_fault = command_timeout(
             timeout,
@@ -455,6 +520,7 @@ impl LocalLane {
         let (reply, answer) = oneshot::channel();
         self.inbox
             .send(Msg::LocalCommand {
+                spawn,
                 command,
                 timeout,
                 reply,

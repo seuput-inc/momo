@@ -25,7 +25,7 @@ mod close_tab;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
-pub(crate) use lane::open_local_lane;
+pub(crate) use lane::{ipc_restart, open_local_lane};
 mod later;
 pub mod layout;
 mod listen;
@@ -43,6 +43,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod windows;
+pub(crate) use windows::spawn_fresh_tab;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -179,6 +180,7 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     let opts: Value = serde_json::from_str(opts.get()).unwrap_or(Value::Null);
     let pool = Pool {
         epoch: id,
+        stop_log: serde_json::from_value(opts["stopLog"].clone()).ok(),
         // Seed the windows before publishing a replacement pool: the shell can read them before the tabs are reseeded.
         windows: opts["windowCwds"]
             .as_object()
@@ -311,6 +313,109 @@ async fn on_pool<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
 }
 
+pub(crate) async fn prepare_desktop_window(pool: u64, win: i64, request: Value) -> R<Value> {
+    on_pool(Some(pool), move |ctx| {
+        Box::pin(async move {
+            ctx.ok_or_else(|| Fault::new("no_instance", "The desktop pool was lost"))?
+                .prepare_desktop_window(win, P(request))
+                .await
+        })
+    })
+    .await?
+}
+
+pub(crate) async fn confirm_desktop_window(pool: u64, win: i64, plan: Value) -> R<()> {
+    on_pool(Some(pool), move |ctx| {
+        Box::pin(async move {
+            if let Some(ctx) = ctx {
+                ctx.with(|pool| {
+                    if let Some(window) = pool.windows.get_mut(&win) {
+                        window.spawn = Some(plan);
+                    }
+                });
+            }
+        })
+    })
+    .await
+}
+
+/// Resolve the shown tab once. Only a tab whose cwd is external to the pool needs a live handle read.
+pub(crate) async fn ipc_workspace(
+    win: i64,
+    tab: Option<String>,
+) -> Result<crate::ipc::fs::Workspace, Fault> {
+    use crate::ipc::fs::Workspace;
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(Workspace::Local(None));
+            };
+            let tab = tab.as_deref().filter(|id| !id.is_empty());
+            let entry = ctx.with(|pool| {
+                Ctx::entry_for_window(pool, win, tab)
+                    .map(|e| (e.tab_id.clone(), e.device.clone(), e.cwd.clone()))
+            });
+            let Some((tab_id, device, cwd)) = entry else {
+                return Ok(Workspace::Local(
+                    tab.is_none().then(|| ctx.window_cwd(win)).flatten(),
+                ));
+            };
+            if let Some(device) = device {
+                return Ok(Workspace::Remote { device, tab_id });
+            }
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => ctx.cwd_of(&tab_id).await?,
+            };
+            Ok(Workspace::Local(Some(cwd)))
+        })
+    })
+    .await?
+}
+
+/// Run a Resources request on the same hub as memoryTabs and releaseIdle, including pool recovery.
+pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -> R<Value> {
+    use crate::ipc::resources::PoolRequest;
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(match request {
+                    PoolRequest::MemoryTabs => json!([]),
+                    PoolRequest::GiveBack(_) => json!("busy"),
+                });
+            };
+            match request {
+                PoolRequest::MemoryTabs => ctx.memory_tabs().await,
+                PoolRequest::GiveBack(tab) => {
+                    let identity = || {
+                        ctx.with(|pool| {
+                            pool.entry(&tab)
+                                .filter(|entry| !entry.hosted_view && entry.device.is_none())
+                                .map(|entry| entry.seq)
+                        })
+                    };
+                    let Some(seq) = identity() else {
+                        return Ok(json!("busy"));
+                    };
+                    let tabs = ctx.memory_tabs().await?;
+                    let row = tabs
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|row| row["tabId"] == tab));
+                    if let Some(row) = row
+                        && crate::ipc::resources::can_give_back(row).await
+                        && identity() == Some(seq)
+                        && ctx.try_sleep(&tab).await?.is_ok()
+                    {
+                        return Ok(json!("released"));
+                    }
+                    Ok(json!("busy"))
+                }
+            }
+        })
+    })
+    .await?
+}
+
 /// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun` over `tabs.ipcPort`): the tabs a person
 /// looked at after their last run ended. No pool yet: none.
 pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {
@@ -369,11 +474,74 @@ pub(crate) async fn ipc_local_lane(
     .await
 }
 
+/// Pin the addressed entry and stock process before recording any stop effects. Once recorded,
+/// a lost process returns a delivery failure and cannot redirect the stop to its replacement.
+pub(crate) async fn ipc_abort(
+    win: i64,
+    tab: Option<String>,
+    mut stop: Value,
+    command: crate::sidecar::LocalCommand,
+    timeout: std::time::Duration,
+) -> R<Option<Value>> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return Ok(None) };
+            let target = ctx.with(|pool| {
+                let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
+                if entry.device.is_some() || entry.hosted_view || entry.status != "ready" {
+                    return None;
+                }
+                Some((
+                    entry.seq,
+                    entry.tab_id.clone(),
+                    entry.page.lane.clone()?,
+                    entry.local_lane.clone()?,
+                ))
+            });
+            let Some((seq, tab, lane_id, lane)) = target else {
+                return Ok(None);
+            };
+            let Some(spawn) = lane.local_spawn().await else {
+                return Ok(None);
+            };
+            let log = ctx.with(|pool| {
+                let entry = pool
+                    .entry_mut(&tab)
+                    .filter(|e| {
+                        e.seq == seq && e.shown_in(win) && e.page.lane.as_deref() == Some(&lane_id)
+                    })
+                    .ok_or_else(|| Fault::new("tab_closed", "The stopped tab is no longer open"))?;
+                entry.tracking.stopped = true;
+                stop["tab"] = json!(tab);
+                stop["session"] = json!(entry.session_file);
+                Ok::<_, Fault>(pool.stop_log.clone())
+            })?;
+            ctx.ask("onRunningChange", json!({"aborted": tab})).await?;
+            if let Some(log) = log
+                && let Err(error) = log.record(stop)
+            {
+                eprintln!("momo-core: could not record the stop: {}", error.message);
+            }
+            lane.command_for_spawn(command, timeout, Some(spawn)).await
+        })
+    })
+    .await?
+}
+
 pub(crate) async fn ipc_local_status(id: Option<u64>, win: i64) -> R<Option<Value>> {
-    local_entry_for_window(id, win, None, |entry| {
-        let mut status = entry.local_status.clone()?;
-        status["cwd"] = Value::from(entry.cwd.as_ref()?.as_str());
-        Some(status)
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx?;
+            ctx.with(|pool| {
+                if let Some(entry) = Ctx::entry_for_window(pool, win, None) {
+                    let mut status = entry.local_status.clone()?;
+                    status["cwd"] = json!(entry.cwd.as_ref()?);
+                    Some(status)
+                } else {
+                    Some(json!({"status":"starting", "cwd":pool.windows.get(&win)?.cwd.as_ref()?}))
+                }
+            })
+        })
     })
     .await
 }
@@ -764,6 +932,12 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             Outcome::done()
         }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
+        "attachDesktopWindow" => later(async move {
+            Ok(json!(
+                ctx.attach_desktop_window(p.i("win")?, p.os("tab")).await?
+            ))
+        }),
+        #[cfg(test)]
         "spawnPlan" => later(async move { windows::spawn_plan(&p).await }),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),

@@ -477,7 +477,10 @@ export class ScheduleService {
 		if (this.#disposed) return "off";
 		// A bot's Slack connector is signed with its app's secret, which the core reads from its vault by the app's id.
 		const app = this.#slackRoutines.get(call.id);
-		return this.#send<WebhookOutcome>("schedules.webhook", { ...call, ...(app === undefined ? {} : { slackApp: app }) });
+		return this.#send<WebhookOutcome>("schedules.webhook", {
+			...call,
+			...(app === undefined ? {} : { slackApp: app }),
+		});
 	}
 
 	/**

@@ -20,6 +20,8 @@ pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, po
 use momo_base::relock::Relock;
 mod aimemory_os;
 mod bot_connectors;
+pub(crate) mod fs;
+pub(crate) mod resources;
 mod rpc;
 mod runtime;
 mod shell;
@@ -59,7 +61,8 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("win.create", windows::create);
+    registry.add("pool.spawnWindow", windows::spawn);
+    resources::register(registry);
     rpc::register(registry);
     runtime::register(registry);
     shell::register(registry);
@@ -404,7 +407,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:list",
-        handler: crate::fs::ipc::ipc_list,
+        handler: fs::list,
     },
     Owned {
         channel: "fs:media-release",
@@ -412,23 +415,23 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:media-stream",
-        handler: crate::fs::ipc::ipc_media_stream,
+        handler: fs::media_stream,
     },
     Owned {
         channel: "fs:mutate",
-        handler: crate::fs::ipc::ipc_mutate,
+        handler: fs::mutate,
     },
     Owned {
         channel: "fs:format",
-        handler: crate::fs::ipc::ipc_format,
+        handler: fs::format,
     },
     Owned {
         channel: "fs:read",
-        handler: crate::fs::ipc::ipc_read,
+        handler: fs::read,
     },
     Owned {
         channel: "fs:read-image",
-        handler: crate::fs::ipc::ipc_read_image,
+        handler: fs::read_image,
     },
     Owned {
         channel: "fs:reveal-copy",
@@ -436,11 +439,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:search",
-        handler: crate::fs::ipc::ipc_search,
+        handler: fs::search,
     },
     Owned {
         channel: "fs:stat",
-        handler: crate::fs::ipc::ipc_stat,
+        handler: fs::stat,
     },
     Owned {
         channel: "github-auth:fill-identity",
@@ -592,7 +595,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "notebook:request",
-        handler: crate::fs::ipc::ipc_notebook,
+        handler: fs::notebook,
     },
     Owned {
         channel: "omp-update:get-state",
@@ -776,11 +779,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "resources:give-back",
-        handler: crate::procs::ipc::ipc_resources_give_back,
+        handler: resources::give_back,
     },
     Owned {
         channel: "resources:read",
-        handler: crate::procs::ipc::ipc_resources_read,
+        handler: resources::read,
     },
     Owned {
         channel: "resume:cancel-wait",
@@ -956,11 +959,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "system:open-path",
-        handler: crate::procs::ipc::ipc_system_open_path,
+        handler: fs::open_path,
     },
     Owned {
         channel: "system:reveal-path",
-        handler: crate::procs::ipc::ipc_system_reveal_path,
+        handler: fs::reveal_path,
     },
     Owned {
         channel: "tab:agent-close-answer",
@@ -1112,11 +1115,11 @@ const OWNED: &[Owned] = &[
 const OWNED_BIN: &[OwnedBin] = &[
     OwnedBin {
         channel: "fs:read-binary",
-        handler: crate::fs::ipc::ipc_read_binary,
+        handler: fs::read_binary,
     },
     OwnedBin {
         channel: "fs:save-copy",
-        handler: crate::fs::ipc::ipc_save_copy,
+        handler: fs::save_copy,
     },
     OwnedBin {
         channel: "fs:upload-to-host",

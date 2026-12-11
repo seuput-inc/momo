@@ -10,12 +10,14 @@
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { SetupState } from "../shared/setup";
+import { core } from "./core/process";
 
 export type OmpAvailability = "unknown" | "missing" | "usable";
 
 let availability: OmpAvailability = "unknown";
-/** A request was refused for lack of omp since it was last usable: its readers must read again. */
-let refused = false;
+// A replacement core cannot see a refusal delivered by its predecessor. Keep its generation
+// until the next usable edge so those session-list readers receive their relist too.
+let unavailableGeneration: number | undefined;
 /** Effective default backend resolved by machine setup's unified resolver (CLI-only first run). */
 let detectedDefaultBackend: IpcAgentBackendId | undefined;
 let backendDetectionSettledFlag = false;
@@ -26,9 +28,9 @@ export class OmpUnavailableError extends Error {
 	readonly code = "omp_unavailable";
 }
 
-/** The error for a request refused for lack of omp; remembers it so its readers read again once omp is usable. */
+/** The error for a synchronous reader of the latest machine setup snapshot. */
 export function refuseWithoutOmp(message: string): OmpUnavailableError {
-	refused = true;
+	unavailableGeneration = core().generation;
 	return new OmpUnavailableError(message);
 }
 
@@ -68,7 +70,7 @@ export interface OmpUsableNow {
 }
 
 /** Follows machine setup's state; non-null once, when omp has just become usable (from `unknown` or `missing`). */
-export function followSetupState(state: SetupState): OmpUsableNow | null {
+export function followSetupState(state: SetupState & { ompUsableNow?: OmpUsableNow }): OmpUsableNow | null {
 	detectedDefaultBackend = parseIpcAgentBackendId(state.defaultBackend);
 	const settled = state.items.some(item => item.presence !== null) || detectedDefaultBackend !== undefined;
 	if (settled && !backendDetectionSettledFlag) {
@@ -76,19 +78,18 @@ export function followSetupState(state: SetupState): OmpUsableNow | null {
 		backendDetectionDeferred.resolve(detectedDefaultBackend);
 	}
 	const presence = state.items.find(item => item.id === "omp")?.presence ?? null;
-	const next: OmpAvailability = presence === null ? "unknown" : state.ompReady ? "usable" : "missing";
-	const previous = availability;
-	availability = next;
-	if (next !== "usable" || previous === "usable") return null;
-	const now = { refused: refused || previous === "missing" };
-	refused = false;
-	return now;
+	availability = presence === null ? "unknown" : state.ompReady ? "usable" : "missing";
+	if (availability === "missing") unavailableGeneration = core().generation;
+	if (!state.ompUsableNow) return null;
+	const lost = unavailableGeneration !== undefined && unavailableGeneration !== core().generation;
+	unavailableGeneration = undefined;
+	return lost ? { refused: true } : state.ompUsableNow;
 }
 
 /** Test seam: back to the launch state. */
 export function resetOmpAvailability(): void {
 	availability = "unknown";
-	refused = false;
+	unavailableGeneration = undefined;
 	detectedDefaultBackend = undefined;
 	backendDetectionSettledFlag = false;
 	backendDetectionDeferred = Promise.withResolvers<IpcAgentBackendId | undefined>();

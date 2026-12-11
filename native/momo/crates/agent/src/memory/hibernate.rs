@@ -852,16 +852,7 @@ pub(super) fn register(registry: &mut Registry) {
             timeout_ms: u64,
         }
         let GiveBack { tab, timeout_ms } = call.params()?;
-        if tab.quiet != Some(true) || tab.supports_hibernation == Some(false) {
-            return Reply::json(&false);
-        }
-        let kind = tab.backend.map_or(BackendKind::Omp, BackendId::kind);
-        let sample = if tab.pid.is_some() {
-            process_sample(None, std::slice::from_ref(&tab), timeout_ms, call.scope).await?
-        } else {
-            ProcessSample::default()
-        };
-        Reply::json(&sample.idle_footprint_for_backend(tab.pid, kind).is_some())
+        Reply::json(&can_give_back(&tab, timeout_ms, call.scope).await?)
     });
     registry.add("memory.hibernateEvaluate", |call| {
         Box::pin(evaluate_rpc(call))
@@ -926,6 +917,20 @@ async fn evaluate_rpc(call: Call) -> Result<Reply, Fault> {
     let now_ms = params.now_ms.unwrap_or_else(crate::clock::wall_ms);
     let pass = engine().evaluate(now_ms, reading.as_ref(), &params.tabs, &sample);
     Reply::json(&pass)
+}
+
+/// Manual release checks the backend's process tree without changing the automatic eviction clock.
+pub async fn can_give_back(tab: &TabInput, timeout_ms: u64, scope: Scope) -> Result<bool, Fault> {
+    if tab.quiet != Some(true) || tab.supports_hibernation == Some(false) {
+        return Ok(false);
+    }
+    let kind = tab.backend.map_or(BackendKind::Omp, BackendId::kind);
+    let sample = if tab.pid.is_some() {
+        process_sample(None, std::slice::from_ref(tab), timeout_ms, scope).await?
+    } else {
+        ProcessSample::default()
+    };
+    Ok(sample.idle_footprint_for_backend(tab.pid, kind).is_some())
 }
 
 async fn process_sample(

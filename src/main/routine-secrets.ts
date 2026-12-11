@@ -67,7 +67,9 @@ export async function adoptLegacyRoutineSecrets(
 			await core("routines.adoptLegacySecrets", { userData, store, secrets });
 			handed += secrets.length;
 		} catch (error) {
-			log(`The ${store} secrets did not move to the vault: ${error instanceof Error ? error.message : String(error)}`);
+			log(
+				`The ${store} secrets did not move to the vault: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
 	return handed;

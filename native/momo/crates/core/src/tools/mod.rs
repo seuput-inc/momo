@@ -358,7 +358,7 @@ impl Tools {
     /// Tells main a part changed: `part` is `setup`, `omp`, `cli` or `ext`.
     pub fn changed(&self, part: &str) {
         let state = match part {
-            "setup" => setup::state(self),
+            "setup" => setup::push_state(self),
             "omp" => omp::state(self),
             "cli" => cli::state(self),
             _ => ext::state(self),
@@ -608,10 +608,12 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     );
     INSTANCES.with(|instances| instances.borrow_mut().insert(id, tools));
     ACTIVE.with(|active| active.set(Some(id)));
+    crate::stock::observe_install(crate::stock::Installation::Unknown);
     Ok(())
 }
 
 fn close(id: u64) {
+    let was_active = ACTIVE.with(Cell::get) == Some(id);
     let tools = INSTANCES.with(|instances| {
         let mut instances = instances.borrow_mut();
         let removed = instances.remove(&id);
@@ -621,6 +623,13 @@ fn close(id: u64) {
         }
         removed
     });
+    if was_active {
+        crate::stock::observe_install(
+            active_instance()
+                .as_deref()
+                .map_or(crate::stock::Installation::Unknown, setup::installation),
+        );
+    }
     if let Some(tools) = tools {
         tools.close();
     }

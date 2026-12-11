@@ -6,12 +6,8 @@
  * launcher types are revealed in Finder / Explorer instead, never opened.
  */
 
-import { access } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { type IpcOpenPathResult, THIS_COMPUTER_PATH_TAB } from "../shared/ipc-types";
 import { core } from "./core/process";
-import { resolveWithin } from "./workspace-fs";
 
 export async function isLauncherPath(file: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
 	return (await core().call<boolean>("fs.isLauncherPath", { file, windows: platform === "win32" })).result;
@@ -75,20 +71,11 @@ export async function existingLocalPath(
 	if (!thisComputer && tabs.deviceOf(tab)) {
 		return { ok: false, error: "The file is on another device", code: "remote_path_native" };
 	}
-	if (typeof target !== "string" || !target.trim()) return { ok: false, error: "Empty path", code: "empty_path" };
-	if (thisComputer && !path.isAbsolute(target)) return { ok: false, error: "No workspace", code: "no_workspace" };
-	let resolved = target.startsWith("~/") ? path.join(os.homedir(), target.slice(2)) : target;
-	if (!path.isAbsolute(resolved)) {
-		const rootAbs = thisComputer ? null : tabs.workspaceOf(tab);
-		if (!rootAbs) return { ok: false, error: "No workspace", code: "no_workspace" };
-		const within = resolveWithin(rootAbs, resolved);
-		if (!within) return { ok: false, error: "Path escapes the workspace", code: "path_escapes_workspace" };
-		resolved = within;
-	}
-	try {
-		await access(resolved);
-	} catch {
-		return { ok: false, error: "File not found", code: "file_not_found" };
-	}
-	return { ok: true, path: resolved };
+	return (
+		await core().call<{ ok: true; path: string } | IpcOpenPathResult>("fs.existingLocalPath", {
+			target,
+			root: thisComputer ? null : tabs.workspaceOf(tab),
+			absoluteOnly: thisComputer,
+		})
+	).result;
 }
