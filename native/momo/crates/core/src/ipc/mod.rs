@@ -20,6 +20,7 @@ pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, po
 use momo_base::relock::Relock;
 mod aimemory_os;
 pub(crate) mod fs;
+pub(crate) mod resources;
 mod rpc;
 mod runtime;
 mod shell;
@@ -59,7 +60,8 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("win.create", windows::create);
+    registry.add("pool.spawnWindow", windows::spawn);
+    resources::register(registry);
     rpc::register(registry);
     runtime::register(registry);
     shell::register(registry);
@@ -776,11 +778,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "resources:give-back",
-        handler: crate::procs::ipc::ipc_resources_give_back,
+        handler: resources::give_back,
     },
     Owned {
         channel: "resources:read",
-        handler: crate::procs::ipc::ipc_resources_read,
+        handler: resources::read,
     },
     Owned {
         channel: "resume:cancel-wait",

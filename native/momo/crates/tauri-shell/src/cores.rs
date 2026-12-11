@@ -401,6 +401,11 @@ pub(crate) fn start_own(
     Ok(generation)
 }
 
+/// The real `momo-core` started without Node (`start_own`) and ended (`end_all`).
+#[cfg(test)]
+#[path = "cores_native_boot.rs"]
+mod native_core_boot;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -209,3 +209,72 @@ fn an_outside_caller_stands_in_as_a_ready_idle_tab() {
     assert_eq!(tab.cwd, "/w");
     assert!(!tab.busy && !tab.hidden && tab.asks.is_empty());
 }
+
+#[test]
+fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble() {
+    let asks = json!([{ "id": "card", "request": { "method": "confirm", "title": "Continue?" } }]);
+    let local = json!({
+        "tabId": "child", "cwd": "/w", "status": "starting", "title": null, "task": "Fix",
+        "sessionPath": "/s", "openedBySession": "/parent", "formerIds": ["old"],
+        "queued": true, "slow": true, "message": "Starting omp", "facts": {"busy": true, "runningSince": 42},
+        "hasDraft": true, "sessionMoved": true, "viewerCount": 2, "shared": true
+    });
+    let profile = tempfile::tempdir().unwrap();
+    let file = profile.path().join("prefs.json");
+    crate::prefs::set(file.to_str().unwrap(), "sidebar.agentHidden", json!(["/s"])).unwrap();
+    let observed = state(json!({
+        "prefsFile": file,
+        "observed": [
+            {"row": local, "window": "2", "opener": "parent", "asks": asks,
+             "peers": ["other"], "stopping": true, "laneTab": "lane", "reconnecting": true,
+             "processTag": "tag", "ompPid": 21, "webEdits": "dirty"},
+            {"row": {"tabId": "child", "status": "exited", "message": "a viewer's stale row"}, "window": "1"},
+            {"row": {"tabId": "peer", "title": "Far", "device": "d", "status": "error", "message": "lost",
+                     "sessionPath": "/s", "active": true, "facts": null, "slow": true},
+             "window": "1", "opener": "parent", "parentKnown": true, "tag": "autopilot-child",
+             "deviceName": "Laptop", "viewing": true, "laneTab": "wrong", "ompPid": 99,
+             "reconnecting": true, "sessionHeld": true, "prompted": true,
+             "closeAnswer": {"closeId": 1, "outcome":"in-use"}}
+        ]
+    }));
+    let previous = state(json!({
+        "hosted": [
+            {"tab": {"tabId":"child", "title":"Fix", "task":"Fix", "cwd":"/w", "status":"starting",
+                     "startWait":"queued", "sessionPath":"/s", "openedBySession":"/parent", "formerIds":["old"],
+                     "busy":true, "busySince":42, "asks":asks, "hidden":true, "autoClosable":true,
+                     "restored":true, "looked":true, "drafting":true, "userTouched":true, "sessionMoved":true,
+                     "laneTab":"lane", "processTag":"tag", "ompPid":21, "webEdits":"dirty"},
+             "window": "2", "opener": "parent", "peers": ["other"], "stopping":true},
+            {"tab": {"tabId":"peer", "title":"Far", "device":"d", "deviceName":"Laptop", "status":"error",
+                     "sessionPath":"/s", "failure":"lost", "looked":true, "reconnecting":true,
+                     "viewing":true, "sessionHeld":true, "userTouched":true, "closeAnswer":{"closeId":1,"outcome":"in-use"}},
+             "window":"1", "opener":"parent", "tag":"autopilot-child"}
+        ]
+    }));
+    assert_eq!(observed.tabs, previous.tabs);
+    assert_eq!(observed.window_of, previous.window_of);
+    assert_eq!(observed.parents, previous.parents);
+    assert_eq!(observed.stopping, previous.stopping);
+    assert_eq!(observed.checkout_peers, previous.checkout_peers);
+}
+
+#[test]
+fn a_live_child_is_closable_only_when_the_run_isnt_an_autopilot() {
+    let observed = state(json!({
+        "observed": [
+            {"row": {"tabId":"child", "status":"starting", "slow":true}, "window":"1",
+             "opener":"parent", "parentKnown":true},
+            {"row": {"tabId":"run", "status":"exited", "message":"Exit 1"}, "window":"1",
+             "opener":"parent", "autopilot":true},
+            {"row": {"tabId":"orphan", "status":"ready", "sessionPath": null}, "window":"1"}
+        ],
+    }));
+    let [child, run, orphan] = observed.tabs.as_slice() else {
+        panic!("three tabs")
+    };
+    assert!(child.auto_closable && !child.restored);
+    assert_eq!(child.start_wait, Some(super::super::types::StartWait::Slow));
+    assert!(!run.auto_closable && !run.restored);
+    assert_eq!(run.failure.as_deref(), Some("Exit 1"));
+    assert!(!orphan.auto_closable && !orphan.hidden);
+}

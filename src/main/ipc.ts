@@ -262,13 +262,7 @@ import {
 } from "./tab-account-selection";
 import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
-import {
-	type AgentTerminalsQuery,
-	agentTerminals,
-	closeTabTerminals,
-	readTabTerminals,
-	registerTerminalIpc,
-} from "./terminal/ipc";
+import { type AgentTerminalsQuery, agentTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
@@ -369,11 +363,10 @@ export interface IpcDeps {
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
 	 */
 	uploads?: Pick<UploadStore, "attachHere" | "goneIn">;
-	/** All sessions › Resources: what each live session holds, a process's Stop, a quiet tab's omp given back now. */
+	/** All sessions › Resources: what each live session holds, a process's Stop, and the status bar's workspace and disk views. */
 	resources?: {
 		use(): Promise<SessionUse[] | null>;
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
-		giveBack(tabId: string): Promise<"released" | "busy">;
 		/** Memory per workspace and chat (read only). */
 		workspaces(): Promise<ResourceUsage | null>;
 		/** Disk space per workspace: the kept measurement; `scan` starts one (read only). */
@@ -657,7 +650,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
 				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
-				// The core refused every caller but this computer's own window and checked the request (`ipc_profiles`).
+				// The core refused every caller but this computer's own window, checked the request and answered a `list`
+				// itself from the shell's list (`ipc_profiles`): main sees only the changes.
 				profiles: (call: CoreIpcPortCall) =>
 					handlers.profiles(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.profiles>[1]),
 			}),
@@ -2735,6 +2729,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// RPC and extension-UI channels (`rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 	// `extension-ui:open`, `extension-ui:state`) route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/rpc.rs`).
+	// A ready stock lane takes its own abort after these live consumers hear the user's Stop.
+	sidecarPool.onPageAbort = tab => {
+		failoverTabState.set(tab, { ...failoverTabState.get(tab), cancelledByUser: true });
+		void autopilot.aborted(tab);
+	};
 	bindCorePort("rpc.ipcPort", {
 		command: (call: CoreIpcPortCall) => {
 			const win = callerFromPort(call).win;
@@ -2939,10 +2938,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// All sessions › Resources (Orca's resource usage and sleep): `resources:read`, `resources:end-process`, and
-	// `resources:give-back` route directly from tauri-shell to momo-core (`crates/agent/src/procs/ipc.rs`).
-	// `resources:read` with a view answers the status bar's Resources popover: `"workspaces"` (memory per workspace
-	// and chat) or `{ space: true, scan }` (disk space per workspace). Read only.
+	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
+	// disk care and the live tag ledger used by End process still have owners in main.
 	bindCorePort("procs.resourcesIpcPort", {
 		read: (call: CoreIpcPortCall) =>
 			readResources(call.args?.[0], deps.resources, async (device, detail) => {
@@ -2972,10 +2969,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const { ompPid, pid, startedMs } = (call.args?.[0] ?? {}) as Record<string, unknown>;
 			if (!Number.isInteger(ompPid) || !Number.isInteger(pid) || typeof startedMs !== "number") return false;
 			return (await deps.resources?.endProcess(ompPid as number, pid as number, startedMs)) ?? false;
-		},
-		giveBack: async (call: CoreIpcPortCall) => {
-			const tabId = call.args?.[0];
-			return typeof tabId === "string" && deps.resources ? deps.resources.giveBack(tabId) : "busy";
 		},
 	});
 
@@ -3092,12 +3085,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				win,
 				payload,
 			);
-		},
-		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
-		closed: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const tabId = (call.args?.[0] as { tabId?: unknown } | undefined)?.tabId;
-			if (typeof tabId === "string") closeTabTerminals(caller.sender.id, tabId);
 		},
 		// A window's answer to an agent's close it was asked to make (`AgentControlViewEvent.closeId`).
 		agentCloseAnswer: (call: CoreIpcPortCall) => {
