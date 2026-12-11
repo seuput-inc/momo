@@ -180,7 +180,10 @@ const MAX_LIMIT: f64 = 9_007_199_254_740_991.0;
 /// `PeerLimitsPayload` (was devices.ts'): `{deviceId, limits: {requestsPerDay?, tokensPerDay?}}`, the id a non-empty
 /// string and each limit, when there, a whole number from 0 to `Number.MAX_SAFE_INTEGER`. Other keys are ignored.
 fn peer_limits(payload: &Value) -> Option<(String, Limits)> {
-    let device = payload.get("deviceId")?.as_str().filter(|id| !id.is_empty())?;
+    let device = payload
+        .get("deviceId")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
     let limits = payload.get("limits")?.as_object()?;
     let limit = |key: &str| -> Result<Option<u64>, ()> {
         match limits.get(key) {
