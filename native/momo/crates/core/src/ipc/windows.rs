@@ -7,10 +7,10 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::ports::Port;
-use crate::server::{Answer, Call, Events, Fault, Reply};
+use crate::server::{Answer, Call, Events, Fault, Reply, Scope};
 
 // Main's CorePort ids start at 1. The shell owns port zero for the life of its connection.
-static SHELL: LazyLock<watch::Sender<Option<Arc<Port<()>>>>> =
+pub(super) static SHELL: LazyLock<watch::Sender<Option<Arc<Port<()>>>>> =
     LazyLock::new(|| watch::channel(None).0);
 
 pub(super) fn attach(events: &Events) -> Result<(), Fault> {
@@ -31,20 +31,25 @@ pub(crate) async fn shell_request<T: serde::de::DeserializeOwned>(
     Ok(port.ask(method, args).await?)
 }
 
+/// This generation's shell port. The main and shell connections start independently: an ask just after a core
+/// restart may arrive before the shell hands over its routes, so it waits (30 s at most) for this generation's first
+/// shell. A cancelled `scope` gives up.
+pub(super) async fn attached_shell(scope: &Scope) -> Result<Arc<Port<()>>, Fault> {
+    let mut shell = SHELL.subscribe();
+    let ready = shell.wait_for(Option::is_some);
+    tokio::select! {
+        biased;
+        () = scope.on_cancel() => Err(Fault::cancelled()),
+        result = tokio::time::timeout(Duration::from_secs(30), ready) => {
+            result.ok().and_then(Result::ok).and_then(|port| port.clone())
+                .ok_or_else(|| Fault::new("shell_unavailable", "the shell did not attach to momo-core"))
+        }
+    }
+}
+
 pub(super) fn create(call: Call) -> Answer {
     Box::pin(async move {
-        let mut shell = SHELL.subscribe();
-        // The main and shell connections start independently. A create just after a core restart may
-        // arrive before the shell hands over its routes; wait for this generation's first shell.
-        let ready = shell.wait_for(Option::is_some);
-        let port = tokio::select! {
-            biased;
-            () = call.scope.on_cancel() => return Err(Fault::cancelled()),
-            result = tokio::time::timeout(Duration::from_secs(30), ready) => {
-                result.ok().and_then(Result::ok).and_then(|port| port.clone())
-                    .ok_or_else(|| Fault::new("shell_unavailable", "the shell did not attach to momo-core"))?
-            }
-        };
+        let port = attached_shell(&call.scope).await?;
         let made: bool = port.ask("win.create", &call.params).await?;
         Reply::json(&made)
     })
@@ -53,7 +58,6 @@ pub(super) fn create(call: Call) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::Scope;
     use serde_json::value::to_raw_value;
     use serde_json::{Value, json};
 
