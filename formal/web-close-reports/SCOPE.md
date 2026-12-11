@@ -14,11 +14,11 @@ The bugs live in orders: a reload overlapping its predecessor, a drop between a 
 
 ## Bounds
 
-2 pages sharing one window, 2 tabs, 2 connections per page (one reconnect each), at most 3 editor changes, at most 2 report frames in flight per connection; any interleaving. About 1.2M distinct states, depth 25, about 30 s (`MC.cfg`; the run's own count is in `evidence/`).
+2 pages sharing one window, 2 tabs, 2 connections per page (one reconnect each), at most 3 editor changes, at most 2 report frames in flight per connection; any interleaving. The recorded pre-C3 run is in `evidence/`.
 
 ## In the model
 
-`FileEditReporter` (send on change and on `open`), the router's attach, receive and finish (`file_edits.rs` `report` and `forget` under its lock), `edits`, `tab_close_step`, the core's `close_tab` decision and the release after its awaits, whose last check and removal run under the router's lock (`release_entry` inside `unless_dirty`).
+`FileEditReporter` (send on change and on `open`), the router's attach, receive and finish (`file_edits.rs` `report` and `forget` under its lock), `edits`, `tab_close_step`, the core's `close_tab` decision and a paired host's guarded close request and reply (`t2`), followed by the release after its awaits, whose last check and removal run under the router's lock (`release_entry` inside `unless_dirty`).
 
 ## Not in the model
 

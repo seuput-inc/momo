@@ -531,7 +531,7 @@ async fn bridge_connection(stream: BoxedIo) {
                 .collect();
             json!({ "messages": messages })
         } else if method == "sessions.transcript" {
-            json!({"leafId":"leaf","total":300,"turnStart":0,"messages":[]})
+            json!({"leafId":"leaf","total":300,"turnStart":0,"version":"fixture-300","messages":[]})
         } else if method == "composer.dequeue" {
             json!({"text":"with attachment","images":[{"type":"image","mimeType":"image/png","data":"YWJj"}]})
         } else {
@@ -882,8 +882,8 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
             Some((
                 "sidecar.launched",
                 json!({ "tab": tab, "ask": ask, "hostTools": [{ "name": "terminal_read" }], "start": {
-                    "bin": exe.to_string_lossy(), "args": args, "env": env,
-                    "cwd": behaviour.dir.to_string_lossy(), "shell": false,
+                    "bin": exe.to_string_lossy(), "fixtureArgs": args, "flags": [], "env": env,
+                    "cwd": behaviour.dir.to_string_lossy(),
                 } }),
             ))
         }
@@ -1303,6 +1303,34 @@ async fn a_host_tool_frame_released_by_teardown_has_no_source_even_if_the_child_
     rig.call("agentControl.close", json!({"port":port}))
         .await
         .unwrap();
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn transcript_metadata_and_cache_hits_read_only_the_admitted_spawn() {
+    let mut rig = Rig::new("transcript-spawn", "ok+bridge").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let spawn = rig.spawn_id();
+    let cmd = json!({"type":"get_transcript_page","fromEnd":true,"limit":17,"imageRefs":true});
+    let cached = json!({"version":"fixture-300","keys":["17:refs"]});
+    let reply = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["result"], json!({"cacheKey":"17:refs"}));
+    let refused = rig
+        .tab_call(
+            "sidecar.transcript",
+            json!({"spawnId":spawn + 1,"command":cmd,"cached":cached}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bridge_disconnected");
     finish(rig).await;
 }
 
