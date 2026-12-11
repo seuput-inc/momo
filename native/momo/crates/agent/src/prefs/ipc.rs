@@ -20,12 +20,56 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{BinOutcome, Handled, HandledBin, IpcContext};
-use crate::server::{Fault, Registry};
+use crate::server::{Events, Fault, Registry};
 
 static PORT: IpcPort = IpcPort::new("prefs_unavailable", "Preferences service is not connected");
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    prefs_file: String,
+    locale: String,
+}
+
+// Facts from the main connection that registered this profile. The core can also receive an
+// explicit userData from the shell before main attaches.
+static PROFILE: Mutex<Option<(Events, Profile)>> = Mutex::new(None);
+
 pub fn register(registry: &mut Registry) {
-    registry.add("prefs.ipcPort", |call| PORT.open_call(call));
+    registry.add("prefs.ipcPort", |call| {
+        Box::pin(async move {
+            let profile = call.params::<Profile>()?;
+            let owner = call.events.clone();
+            let reply = PORT.open_call(call).await?;
+            *PROFILE.relock() = Some((owner, profile));
+            Ok(reply)
+        })
+    });
+}
+
+fn profile_fact<T>(read: impl FnOnce(&Profile) -> T) -> Option<T> {
+    let port = PORT.connected().ok()?;
+    let profile = PROFILE.relock();
+    let (owner, facts) = profile.as_ref()?;
+    port.serves(owner).then(|| read(facts))
+}
+
+/// Resolve the UI language from the stored choice, then the shell's app locale (mainT).
+pub async fn ui_language(ctx: IpcContext) -> Result<&'static str, Fault> {
+    with_file(ctx, |file| {
+        let stored = super::get(file, "language")?;
+        Ok(match stored.as_ref().and_then(Value::as_str) {
+            Some("ko") => "ko",
+            Some("en") => "en",
+            _ if profile_fact(|p| p.locale.to_ascii_lowercase().starts_with("ko"))
+                == Some(true) =>
+            {
+                "ko"
+            }
+            _ => "en",
+        })
+    })
+    .await
 }
 
 struct WriteJob {
@@ -130,7 +174,9 @@ pub fn with_file<T: Send + 'static>(
         // ipc.start without userData uses the prefs store main opened for this profile.
         let file = match ctx.user_data {
             Some(dir) => resolve_prefs_file(&dir)?,
-            None => PORT.connected()?.ask::<String, _>("prefsFile", &()).await?,
+            None => profile_fact(|p| p.prefs_file.clone()).ok_or_else(|| {
+                Fault::new("prefs_unavailable", "Preferences service is not connected")
+            })?,
         };
         crate::server::on_pool(move || work(&file), "Preference file operation panicked")
             .await?
@@ -167,7 +213,36 @@ pub fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
     let key = ctx.caller.key.clone();
-    enqueue_write_bin(key, PORT.ask_void_bin("set", ctx, args, bin))
+    let run: HandledBin =
+        if !inspector_overrides() && args.first().is_some_and(|p| p.get("device").is_some()) {
+            // The host applies the setting and triggers the same checks as its own Settings window.
+            Box::pin(async move {
+                let payload = &args[0];
+                let key = payload["key"].as_str().ok_or_else(|| {
+                    Fault::new("invalid_preference_key", "Invalid preference key").marked()
+                })?;
+                let (Some(host), "toolsAutoUpdate", Some(enabled)) =
+                    (device(payload), key, payload["value"].as_bool())
+                else {
+                    return Err(Fault::new(
+                        "invalid_preference_key",
+                        "Invalid paired computer preference",
+                    )
+                    .marked());
+                };
+                host_call::page_request(
+                    host,
+                    "host.cliTools.setAutoUpdate",
+                    json!({"enabled": enabled}),
+                    None,
+                )
+                .await?;
+                Ok((None, None))
+            })
+        } else {
+            PORT.ask_void_bin("set", ctx, args, bin)
+        };
+    enqueue_write_bin(key, run)
 }
 
 pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -257,36 +332,42 @@ pub fn ipc_mac_permissions_status(ctx: IpcContext, args: Vec<Value>) -> Handled 
                 .map(Some)
         });
     }
-    PORT.ask_value("macPermissionsStatus", ctx, args)
+    if cfg!(target_os = "macos") {
+        PORT.ask_value("macPermissionsStatus", ctx, args)
+    } else {
+        Box::pin(async { Ok(Some(Value::Null)) })
+    }
 }
 
 pub fn ipc_mac_permissions_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if let Some(payload) = args.first()
-        && let Some(host) = device(payload).map(str::to_owned)
-    {
-        let params =
-            json!({"permission": payload["permission"], "paneOnly": payload["paneOnly"] == true});
+    let payload = args.first().unwrap_or(&Value::Null);
+    if !matches!(
+        payload["permission"].as_str(),
+        Some(
+            "accessibility"
+                | "screen"
+                | "notifications"
+                | "microphone"
+                | "automation"
+                | "files_and_folders"
+                | "full_disk_access"
+        )
+    ) {
+        return Box::pin(async { Err(Fault::new("port_error", "Unknown macOS permission")) });
+    }
+    let params = json!({"permission":payload["permission"],"paneOnly":payload["paneOnly"] == true});
+    if let Some(host) = device(payload).map(str::to_owned) {
         return Box::pin(async move {
-            if !matches!(
-                params["permission"].as_str(),
-                Some(
-                    "accessibility"
-                        | "screen"
-                        | "notifications"
-                        | "microphone"
-                        | "automation"
-                        | "files_and_folders"
-                        | "full_disk_access"
-                )
-            ) {
-                return Err(Fault::new("port_error", "Unknown macOS permission"));
-            }
             host_call::page_request(&host, "macPermissions.request", params, None)
                 .await
                 .map(Some)
         });
     }
-    PORT.ask_value("requestMacPermission", ctx, args)
+    if cfg!(target_os = "macos") {
+        PORT.ask_value("requestMacPermission", ctx, vec![params])
+    } else {
+        Box::pin(async { Ok(Some(Value::Null)) })
+    }
 }
 
 #[cfg(test)]
@@ -316,9 +397,6 @@ mod tests {
         );
 
         let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_002, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
         let dir = tempfile::tempdir().unwrap();
         let file = resolve_prefs_file(dir.path()).unwrap();
         super::super::set(&file, "fontSize", json!(16)).unwrap();
@@ -326,16 +404,30 @@ mod tests {
             user_data: Some(dir.path().to_owned()),
             ..ctx(Some(2), None)
         };
-        let get_missing = tokio::spawn(ipc_get(ctx(Some(2), None), vec![json!({"key":"missing"})]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "prefsFile");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(&json!(file).to_string()),
+        let mut registry = Registry::default();
+        register(&mut registry);
+        registry.get("prefs.ipcPort").unwrap()(crate::server::Call {
+            params: serde_json::value::to_raw_value(
+                &json!({"port":93002,"prefsFile":file,"locale":"ko-KR"}),
+            )
+            .unwrap(),
+            scope: crate::server::Scope::detached(),
+            bin: None,
+            events: events.clone(),
+        })
+        .await
+        .unwrap();
+        let port = PORT.connected().unwrap();
+        assert_eq!(
+            ipc_get(ctx(Some(2), None), vec![json!({"key":"missing"})])
+                .await
+                .unwrap(),
+            None
         );
-        assert_eq!(get_missing.await.unwrap().unwrap(), None);
+        assert_eq!(ui_language(ctx(Some(2), None)).await.unwrap(), "ko");
+        super::super::set(&file, "language", json!("en")).unwrap();
+        assert_eq!(ui_language(local.clone()).await.unwrap(), "en");
+        assert!(frames.try_recv().is_err());
         assert_eq!(
             ipc_get(local.clone(), vec![json!({"key":"fontSize"})])
                 .await
@@ -406,13 +498,46 @@ mod tests {
             ctx(Some(2), None),
             vec![json!({"permission": "screen"})],
         ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "requestMacPermission");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
-        assert_eq!(perms.await.unwrap().unwrap(), Some(json!(true)));
+        if cfg!(target_os = "macos") {
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "requestMacPermission");
+            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
+            assert_eq!(perms.await.unwrap().unwrap(), Some(json!(true)));
+        } else {
+            assert_eq!(perms.await.unwrap().unwrap(), Some(Value::Null));
+            assert!(frames.try_recv().is_err());
+        }
 
         PORT.replace(None);
+    }
+
+    #[tokio::test]
+    async fn paired_writes_validate_and_use_the_host_link_without_main() {
+        for (payload, code) in [
+            (
+                json!({"key":"toolsAutoUpdate","value":false,"device":"unknown"}),
+                "remote_unknown_device",
+            ),
+            (
+                json!({"key":"theme","value":false,"device":"unknown"}),
+                "invalid_preference_key",
+            ),
+            (
+                json!({"key":"toolsAutoUpdate","value":"false","device":"unknown"}),
+                "invalid_preference_key",
+            ),
+            (
+                json!({"key":"toolsAutoUpdate","value":false,"device":null}),
+                "invalid_preference_key",
+            ),
+        ] {
+            let err = ipc_set(ctx(Some(1), None), vec![payload], None)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, code);
+            assert!(err.message.starts_with(&format!("[{code}] ")));
+        }
     }
 
     #[tokio::test]

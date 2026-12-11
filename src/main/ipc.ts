@@ -86,7 +86,6 @@ import type {
 	IpcSetTabBackendPayload,
 	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
-	IpcStatsFetchPayload,
 	IpcUpdateLaunchProfilePayload,
 	NotificationClickPayload,
 	ResourcesAction,
@@ -109,7 +108,7 @@ import {
 } from "../shared/ipc-types";
 import { ItemsV2DeviceSchema, ItemsV2RequestSchema, parseItemsV2Reply } from "../shared/items-v2";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
-import { isMacPermission } from "../shared/mac-permissions";
+import type { MacPermission } from "../shared/mac-permissions";
 import type { ModelSetupRequest } from "../shared/model-setup";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
@@ -173,12 +172,7 @@ import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
-import {
-	type LocalMachine,
-	type MachineServices,
-	machineFor as pickMachine,
-	statsUnavailable,
-} from "./machine-services";
+import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import { releaseMediaOwner } from "./media-stream";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
@@ -194,7 +188,6 @@ import { runVisualizeTool, VISUALIZE_TOOL, type VisualShown, VisualStore } from 
 import {
 	decodeBinaryRead,
 	HOST_FS_READ_BINARY_TIMEOUT_MS,
-	HOST_RESOURCES_TIMEOUT_MS,
 	MachineResourcesSchema,
 	ProjectsCommandParams,
 } from "./remote/app-protocol";
@@ -573,11 +566,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	app.once("will-quit", () => {
 		for (const port of boundPorts) port.close();
 	});
-	const bindCorePort = (rpcMethod: string, handlers: PortHandlers): CorePort => {
+	const bindCorePort = (rpcMethod: string, handlers: PortHandlers, facts?: Record<string, unknown>): CorePort => {
 		const port = new CorePort(handlers);
 		const connect = () => {
 			void core()
-				.call(rpcMethod, { port: port.id })
+				.call(rpcMethod, { ...facts, port: port.id })
 				.catch(() => {});
 		};
 		connect();
@@ -2880,22 +2873,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
 	// disk care and the live tag ledger used by End process still have owners in main.
 	bindCorePort("procs.resourcesIpcPort", {
-		read: (call: CoreIpcPortCall) =>
-			readResources(call.args?.[0], deps.resources, async (device, detail) => {
-				try {
-					return MachineResourcesSchema.parse(
-						await remoteDevices.request<unknown>(
-							device,
-							"host.resources.get",
-							{ detail },
-							HOST_RESOURCES_TIMEOUT_MS,
-						),
-					);
-				} catch {
-					// Not connected, an older host, or a reading this release cannot draw: the row shows no figures.
-					return null;
-				}
-			}),
+		read: (call: CoreIpcPortCall) => readResources(call.args?.[0], deps.resources),
+		hostReading: (call: CoreIpcPortCall) => {
+			const reading = MachineResourcesSchema.safeParse(call.args?.[0]);
+			return reading.success ? reading.data : null;
+		},
 		// The person's Remove, Sleep workspace, End and Ignore: each behind its confirm in the page.
 		act: async (call: CoreIpcPortCall) => {
 			const action = call.args?.[0];
@@ -2905,9 +2887,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return deps.resources.act(action as ResourcesAction, { page: Boolean(call.caller?.connId) });
 		},
 		endProcess: async (call: CoreIpcPortCall) => {
-			const { ompPid, pid, startedMs } = (call.args?.[0] ?? {}) as Record<string, unknown>;
-			if (!Number.isInteger(ompPid) || !Number.isInteger(pid) || typeof startedMs !== "number") return false;
-			return (await deps.resources?.endProcess(ompPid as number, pid as number, startedMs)) ?? false;
+			const [target] = (call.args ?? []) as [{ ompPid: number; pid: number; startedMs: number }];
+			const { ompPid, pid, startedMs } = target;
+			return (await deps.resources?.endProcess(ompPid, pid, startedMs)) ?? false;
 		},
 	});
 
@@ -3081,11 +3063,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Stats, `omp bench`, and model-setup research route directly from tauri-shell to momo-core
 	// (`crates/core/src/stats/ipc.rs`).
 	bindCorePort("stats.ipcPort", {
-		fetchStats: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcStatsFetchPayload;
-			return deps.machine.fetchStats(payload.path, payload.params);
-		},
-		statsDown: (call: CoreIpcPortCall) => statsUnavailable(call.args?.[0] === true, mainT),
 		runBenchmark: async (call: CoreIpcPortCall): Promise<IpcBenchmarkRunResult> => {
 			const caller = callerFromPort(call);
 			const [options, device] = (call.args ?? []) as [IpcBenchmarkRunOptions, unknown];
@@ -3156,11 +3133,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		appQuit: (call: CoreIpcPortCall) => {
 			requestQuit("command", callerFromPort(call).connId ? { detail: "from a paired device" } : undefined);
 		},
-		removeFromComputer: (call: CoreIpcPortCall) => {
-			if (callerFromPort(call).connId)
-				throw new Error("Remove Momo from this computer runs on that computer's own window");
-			return deps.removeFromComputer();
-		},
+		removeFromComputer: () => deps.removeFromComputer(),
 		notify: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const args = call.args ?? [];
@@ -3332,80 +3305,82 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return undefined;
 	};
 	// All `prefs:*` channels route directly from tauri-shell to momo-core (`crates/agent/src/prefs/ipc.rs`).
-	bindCorePort("prefs.ipcPort", {
-		get: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const args = call.args ?? [];
-			const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_GET, caller, args, () => {
-				const { key } = parsePrefsGetPayload(args[0]);
-				if (key) {
-					return prefsStore.get(key);
-				}
-				return prefsStore.store;
-			});
-			return wrapOptionalValue(value);
+	bindCorePort(
+		"prefs.ipcPort",
+		{
+			get: async (call: CoreIpcPortCall) => {
+				const caller = callerFromPort(call);
+				const args = call.args ?? [];
+				const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_GET, caller, args, () => {
+					const { key } = parsePrefsGetPayload(args[0]);
+					if (key) {
+						return prefsStore.get(key);
+					}
+					return prefsStore.store;
+				});
+				return wrapOptionalValue(value);
+			},
+			set: async (call: CoreIpcPortCall) => {
+				const caller = callerFromPort(call);
+				const args = normalizePrefsBinary(call.args ?? []);
+				await ipc.runOrOverride(IPC_COMMANDS.PREFS_SET, caller, args, () =>
+					setPreference(caller, args[0] as IpcPrefsSetPayload),
+				);
+			},
+			sidebarChanged: (call: CoreIpcPortCall) => {
+				const caller = callerFromPort(call);
+				const applied = call.args?.[0] as SidebarApplied | undefined;
+				if (!applied) throw new Error("Missing applied sidebar change");
+				const { change, log } = applied;
+				if (log) writeRuntimeLog(log);
+				if (
+					change &&
+					change.op !== "touch-workspace" &&
+					change.op !== "set-rail-pin" &&
+					change.op !== "set-group-alias"
+				)
+					deps.sidebarProjects?.layoutChanged();
+				prefChanged(caller.win, SIDEBAR_PREFS_KEY);
+			},
+			updateLaunchProfile: async (call: CoreIpcPortCall) => {
+				const caller = callerFromPort(call);
+				const args = call.args ?? [];
+				const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, caller, args, () => {
+					const payload = args[0] as IpcUpdateLaunchProfilePayload;
+					const device = deviceOf(payload?.device);
+					return device
+						? remoteDevices.request(device, "launchProfile.update", { cwd: payload.cwd, patch: payload.patch })
+						: prefsStore.updateLaunchProfile(payload?.cwd, payload?.patch);
+				});
+				return wrapOptionalValue(value);
+			},
+			defaultBrowserStatus: async (): Promise<AgentBrowserStatus> => {
+				const { status, changed } = await reprobeAgentBrowserStatus();
+				// The person installed ego-browser or loaded the extension: open sessions follow, as for a pref change.
+				if (changed) syncDefaultBrowserEverywhere();
+				return status;
+			},
+			installBrowserRelay: async (call: CoreIpcPortCall): Promise<IpcInstallBrowserRelayResult> => {
+				const payload = call.args?.[0] as IpcInstallBrowserRelayPayload | undefined;
+				const id = CHROMIUM_BROWSER_IDS.find(candidate => candidate === payload?.browser);
+				const browser = (await findChromiumBrowsers()).find(candidate => candidate.id === id);
+				if (!browser) throw new Error("That browser is not installed");
+				const omp = await systemOmp();
+				if (!omp.ok) throw new Error(omp.error);
+				const dir = await installRelayExtension(omp.runtime, browser.id);
+				// The folder is shown even if the browser fails to open: the steps work from either.
+				shell.showItemInFolder(dir);
+				await openExtensionsPage(browser);
+				return { dir };
+			},
+			macPermissionsStatus: () => deps.macPermissions.status(),
+			requestMacPermission: (call: CoreIpcPortCall) => {
+				const [payload] = (call.args ?? []) as [{ permission: MacPermission; paneOnly: boolean }];
+				return deps.macPermissions.request(payload.permission, payload.paneOnly);
+			},
 		},
-		set: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const args = normalizePrefsBinary(call.args ?? []);
-			await ipc.runOrOverride(IPC_COMMANDS.PREFS_SET, caller, args, () =>
-				setPreference(caller, args[0] as IpcPrefsSetPayload),
-			);
-		},
-		prefsFile: () => prefsStore.path,
-		sidebarChanged: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const applied = call.args?.[0] as SidebarApplied | undefined;
-			if (!applied) throw new Error("Missing applied sidebar change");
-			const { change, log } = applied;
-			if (log) writeRuntimeLog(log);
-			if (
-				change &&
-				change.op !== "touch-workspace" &&
-				change.op !== "set-rail-pin" &&
-				change.op !== "set-group-alias"
-			)
-				deps.sidebarProjects?.layoutChanged();
-			prefChanged(caller.win, SIDEBAR_PREFS_KEY);
-		},
-		updateLaunchProfile: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const args = call.args ?? [];
-			const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, caller, args, () => {
-				const payload = args[0] as IpcUpdateLaunchProfilePayload;
-				const device = deviceOf(payload?.device);
-				return device
-					? remoteDevices.request(device, "launchProfile.update", { cwd: payload.cwd, patch: payload.patch })
-					: prefsStore.updateLaunchProfile(payload?.cwd, payload?.patch);
-			});
-			return wrapOptionalValue(value);
-		},
-		defaultBrowserStatus: async (): Promise<AgentBrowserStatus> => {
-			const { status, changed } = await reprobeAgentBrowserStatus();
-			// The person installed ego-browser or loaded the extension: open sessions follow, as for a pref change.
-			if (changed) syncDefaultBrowserEverywhere();
-			return status;
-		},
-		installBrowserRelay: async (call: CoreIpcPortCall): Promise<IpcInstallBrowserRelayResult> => {
-			const payload = call.args?.[0] as IpcInstallBrowserRelayPayload | undefined;
-			const id = CHROMIUM_BROWSER_IDS.find(candidate => candidate === payload?.browser);
-			const browser = (await findChromiumBrowsers()).find(candidate => candidate.id === id);
-			if (!browser) throw new Error("That browser is not installed");
-			const omp = await systemOmp();
-			if (!omp.ok) throw new Error(omp.error);
-			const dir = await installRelayExtension(omp.runtime, browser.id);
-			// The folder is shown even if the browser fails to open: the steps work from either.
-			shell.showItemInFolder(dir);
-			await openExtensionsPage(browser);
-			return { dir };
-		},
-		macPermissionsStatus: () => deps.macPermissions.status(),
-		requestMacPermission: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as { permission?: unknown; paneOnly?: boolean } | undefined;
-			if (!isMacPermission(payload?.permission)) throw new Error("Unknown macOS permission");
-			return deps.macPermissions.request(payload.permission, payload.paneOnly === true);
-		},
-	});
+		{ prefsFile: prefsStore.path, locale: app.getLocale() },
+	);
 
 	// All `sidecar:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/sidecar.rs`).
 	bindCorePort("sidecar.ipcPort", {
@@ -3844,11 +3819,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// ========================================================================
 	// Remote devices — this computer as a host, and the hosts it is paired with.
-	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
-	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
-	// (`devices/naming.rs`, answered with `getState` here), the sidebar's device order is the core's alone
-	// (`devices/section_order.rs`), `remote:revoke-peer` and `remote:set-peer-limits` change the core's records and ask
-	// only `peerRevoked`/`peerLimitsSet` here; the rest ask main here.
+	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`), which
+	// decides each one on its devices instance (`devices/naming.rs`, `devices/section_order.rs`,
+	// `devices/commands.rs`: block, connect, remove a host, watch the tailnet, Tailscale's step) and asks here only
+	// what main's live objects hold: the state built from this computer's host connections, quota and links
+	// (`getState`), the host role itself (`setHostEnabled`), what main ran for a device the core forgot or limited
+	// (`peerRevoked`, `peerLimitsSet`), its link to a host and the tabs open on it (`hostConnected`, `hostUnlinking`,
+	// `hostRemoved`), a watching window's close (`tailnetWatched`) and Mobile web's Tailscale step (`tailscaleStep`).
+	// docs/rust-node-removal.md › B3-35 lists why each one stays.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -3861,13 +3839,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		getState: () => remoteDevices.state(),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
 		peerRevoked: (call: RemotePortCall) => remoteDevices.peerRevoked(argOf(call)),
-		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
 		peerLimitsSet: (call: RemotePortCall) => remoteDevices.peerLimitsSet(argOf(call)),
-		watchTailnet: (call: RemotePortCall) => {
+		tailnetWatched: (call: RemotePortCall) => {
 			const id = typeof call.window === "number" ? call.window : 0;
-			const on = argOf(call);
+			const on = argOf(call) === true;
+			remoteDevices.tailnetWatched(id, on);
 			// A window that closes while watching stops counting (one hook per window, however often it asks).
-			if (on === true && !tailnetWatchers.has(id)) {
+			if (on && !tailnetWatchers.has(id)) {
 				const win = [...windowManager.getAllWindows(), ...(deps.webPages?.() ?? [])].find(
 					w => !w.isDestroyed() && w.webContents.id === id,
 				);
@@ -3879,11 +3857,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					});
 				}
 			}
-			return remoteDevices.watchTailnet(id, on);
+			return null;
 		},
-		connect: (call: RemotePortCall) => remoteDevices.connect(argOf(call)),
-		tailscaleAction: (call: RemotePortCall) => remoteDevices.tailscaleAction(argOf(call)),
-		removeHost: (call: RemotePortCall) => remoteDevices.removeHost(argOf(call)),
+		hostConnected: (call: RemotePortCall) => remoteDevices.hostConnected(argOf(call)),
+		hostUnlinking: (call: RemotePortCall) => remoteDevices.hostUnlinking(argOf(call)),
+		hostRemoved: (call: RemotePortCall) => remoteDevices.hostRemoved(argOf(call)),
+		tailscaleStep: (call: RemotePortCall) => remoteDevices.tailscaleStep(argOf(call)),
 	});
 
 	// `editor:open-external` is the shell's (`tauri-shell/src/external_editor.rs`), outside the core's process group.
