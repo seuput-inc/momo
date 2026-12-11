@@ -40,13 +40,13 @@ momo-checks = { path = "../checks" }
 momo-sysproxy = { path = "../sysproxy" }
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "sync", "process", "time", "macros", "net", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
 icu_normalizer = "2"
 url = "2"
 # The direct API backends' HTTP/1 client over TLS (the core's one HTTP stack, `crates/base/src/http.rs`).
-hyper = { version = "1", default-features = false, features = ["client", "server", "http1"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -58,12 +58,10 @@ base64 = "0.23"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # The provider CLIs' packages (agent/cli_manager): unpacked entry by entry, links and escaping paths refused.
 tar = { version = "0.4", default-features = false }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 yaml-edit = { version = "=0.3.6", default-features = false }
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
 # The test hooks and helpers of the lower layers this crate's own tests use.
 momo-base = { path = "../base", features = ["test-support"] }
-momo-autopilot = { path = "../autopilot", features = ["test-support"] }
-momo-services = { path = "../services", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
