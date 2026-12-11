@@ -105,7 +105,7 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     };
     Outcome::Later(Box::pin(async move {
         let checks = Checks {
-            out,
+            out: Some(out),
             asked: params.asked,
             bots: params.bots.and_then(|b| b.load()),
         };
@@ -131,16 +131,59 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     }))
 }
 
+/// The saved desktop session as a new window restores it (`readSavedTabLayouts` of main's `spawnWindow`): the
+/// layouts of `tabLayouts`, else the single pre-multi-window `tabLayout`, each sanitized with this disk's checks.
+pub(super) async fn saved_layouts(
+    layouts: &Value,
+    single: &Value,
+    bots: Option<crate::agentctl::journal::bots::BotStorage>,
+) -> Result<Vec<Value>, Fault> {
+    let checks = Checks {
+        out: None,
+        asked: false,
+        bots: bots.and_then(|b| b.load()),
+    };
+    let mut drops = Vec::new();
+    for value in [layouts, single] {
+        let candidates = match value {
+            Value::Array(items) => items.clone(),
+            other => vec![other.clone()],
+        };
+        let mut kept = Vec::new();
+        for candidate in &candidates {
+            if let Some(layout) = sanitize(candidate, &checks, &mut drops).await? {
+                kept.push(layout);
+            }
+        }
+        if !kept.is_empty() {
+            return Ok(kept);
+        }
+    }
+    Ok(Vec::new())
+}
+
 /// Where the path checks are answered.
 struct Checks {
     bots: Option<crate::agentctl::journal::bots::BotFolders>,
-    out: Out,
+    /// Main's instance, which answers its caller's checks; none for the pool's own read ([`saved_layouts`]).
+    out: Option<Out>,
     asked: bool,
 }
 
 impl Checks {
+    fn out(&self) -> Result<&Out, Fault> {
+        self.out
+            .as_ref()
+            .ok_or_else(|| Fault::new("no_instance", "No caller answers these path checks"))
+    }
+
     async fn ask_bool(&self, q: &str, payload: Value) -> Result<bool, Fault> {
-        Ok(self.out.ask(q, &payload).await?.as_bool().unwrap_or(false))
+        Ok(self
+            .out()?
+            .ask(q, &payload)
+            .await?
+            .as_bool()
+            .unwrap_or(false))
     }
 
     async fn directory_exists(&self, path: &str) -> Result<bool, Fault> {
@@ -163,7 +206,7 @@ impl Checks {
     async fn session_has_content(&self, path: &str) -> Result<Option<bool>, Fault> {
         if self.asked {
             let answer = self
-                .out
+                .out()?
                 .ask("sessionHasContent", &json!({"path": path}))
                 .await?;
             return Ok(answer.as_bool());
