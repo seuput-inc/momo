@@ -13,7 +13,12 @@ const DISK_FULL: &str = "disk-full:state";
 /// The channels the core pushes to every desktop window (`momo_base::ipc::pages`), each once main's `broadcast`:
 /// `vms:changed` (`crates/services/src/vms/ipc.rs`), `ssh-tools:state` and `ssh-tools:prompt`
 /// (`crates/services/src/ssh/mod.rs`), and the paired device list (`crates/remote/src/web/settings.rs`).
-const CORE_BROADCASTS: &[&str] = &["vms:changed", "ssh-tools:state", "ssh-tools:prompt", "mobile-web:devices-changed"];
+const CORE_BROADCASTS: &[&str] = &[
+    "vms:changed",
+    "ssh-tools:state",
+    "ssh-tools:prompt",
+    "mobile-web:devices-changed",
+];
 type Submitted = oneshot::Sender<Result<(), WireError>>;
 
 #[derive(Serialize)]
