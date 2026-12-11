@@ -72,7 +72,7 @@ import {
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
 } from "./app-protocol";
-import { RemoteClient, RemoteError, type WakeTrigger } from "./client";
+import { HELLO_CAPABILITIES, RemoteClient, RemoteError, type WakeTrigger } from "./client";
 import { CoreRemoteTab, type RemoteTabLogStep } from "./core-remote-tab";
 import { type HostMachineInfo, RemoteHost } from "./host-server";
 import type { LocalHostServices } from "./host-services";
@@ -510,7 +510,7 @@ export class RemoteDevices {
 	 */
 	async connect(nodeId: unknown): Promise<HostView> {
 		if (typeof nodeId !== "string" || !nodeId) throw codedError("remote_unreachable", "Missing computer");
-		const answer = await (await this.#sharing).connect(nodeId);
+		const answer = await (await this.#sharing).connect(nodeId, HELLO_CAPABILITIES);
 		if ("failed" in answer) {
 			const { code, message } = answer.failed;
 			throw codedError(isIpcErrorCode(code) ? code : "remote_protocol", message);

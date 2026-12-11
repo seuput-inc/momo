@@ -396,11 +396,15 @@ export class SharingCore {
 	}
 
 	/**
-	 * `{host}` once paired with this build's hello capabilities, or the window's code for the failure
-	 * (`remote_tailscale_off`, `remote_<refusal>`, `remote_unreachable`, `remote_protocol`: `devices/commands.rs`).
+	 * `{host}` once paired with `capabilities` in the hello (a window's `remote:connect` uses the core's own copy of
+	 * `HELLO_CAPABILITIES`), or the window's code for the failure (`remote_tailscale_off`, `remote_<refusal>`,
+	 * `remote_unreachable`, `remote_protocol`: `devices/commands.rs`).
 	 */
-	connect(nodeId: string): Promise<{ host: PairedHost } | { failed: { code: string; message: string } }> {
-		return this.#call("remote.devices.connect", { nodeId }, 120_000);
+	connect(
+		nodeId: string,
+		capabilities: object,
+	): Promise<{ host: PairedHost } | { failed: { code: string; message: string } }> {
+		return this.#call("remote.devices.connect", { nodeId, capabilities }, 120_000);
 	}
 
 	revoke(deviceId: string): Promise<boolean> {
