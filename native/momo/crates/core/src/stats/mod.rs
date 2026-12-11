@@ -1,7 +1,12 @@
 //! The core owns the dashboard listener, child and retry budget. The installed stock modules run only in Bun.
+mod benchmark;
 mod front;
 pub(crate) mod ipc;
+mod machine_state;
+mod model_setup;
 mod page;
+mod paired_runs;
+mod runners;
 
 use std::collections::HashMap;
 use std::io;
@@ -458,7 +463,8 @@ fn configure_page(call: Call) -> Result<Reply, Fault> {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    ipc::register(registry);
+    runners::register(registry);
+    machine_state::register(registry);
     registry.add("stats.configurePage", |call| at_once(configure_page(call)));
     registry.add("stats.start", |c| at_once(start(c)));
     registry.add("stats.fetch", |c| Box::pin(fetch(c)));

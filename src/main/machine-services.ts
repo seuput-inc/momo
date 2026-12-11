@@ -39,11 +39,16 @@ import {
 	parseResearchPick,
 } from "../shared/model-setup";
 import type { OmpUpdateState } from "../shared/omp-update";
-import { modelNotStarted } from "../shared/rpc-types";
 import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../shared/schedules";
 import type { SidebarProjectsRequest, SidebarProjectsState } from "../shared/sidebar-projects";
-import { BENCHMARK_TIMEOUT_MS, BenchmarkRunner, benchmarkAlreadyRunning } from "./benchmark-runner";
-import { ModelSetupRunner } from "./model-setup-runner";
+import { abortBenchmark, BENCHMARK_TIMEOUT_MS, runBenchmark } from "./benchmark-runner";
+import {
+	abortModelSetup,
+	finishModelSetup,
+	modelSetupStatus,
+	prepareModelSetup,
+	runModelSetup,
+} from "./model-setup-runner";
 import { deleteModelsProvider, modelsCatalog, setModelOverride, upsertModelsProvider } from "./models-config";
 import type { OmpResolution } from "./omp-runtime";
 import {
@@ -253,8 +258,6 @@ const INSTALL_DELAY_MS = 500;
 
 export class LocalMachine implements MachineServices {
 	readonly #deps: LocalMachineDeps;
-	readonly #benchmarks = new Map<string, BenchmarkRunner>();
-	readonly #modelSetups = new Map<string, ModelSetupRunner>();
 
 	constructor(deps: LocalMachineDeps) {
 		this.#deps = deps;
@@ -288,60 +291,25 @@ export class LocalMachine implements MachineServices {
 		}
 	}
 
-	async runBenchmark(
-		caller: string,
-		options: IpcBenchmarkRunOptions,
-		cwd: string | null,
-	): Promise<IpcBenchmarkRunResult> {
-		if (!cwd) return modelNotStarted({ success: false, error: "No active workspace", code: "no_workspace" });
-		if (this.#benchmarks.has(caller)) return benchmarkAlreadyRunning();
-		const runner = new BenchmarkRunner();
-		this.#benchmarks.set(caller, runner);
-		try {
-			const resolution = await this.#deps.benchmarkOmp();
-			const launch = resolution.ok
-				? { bin: resolution.runtime.bin, env: await this.#deps.benchmarkEnv(resolution.runtime.bin) }
-				: resolution;
-			// A disconnect can withdraw this reservation while either launch prerequisite is pending.
-			if (this.#benchmarks.get(caller) !== runner)
-				return modelNotStarted({ success: false, error: "Benchmark cancelled" });
-			if ("error" in launch) return modelNotStarted({ success: false, error: launch.error });
-			return await runner.run(launch.bin, cwd, options, launch.env);
-		} finally {
-			if (this.#benchmarks.get(caller) === runner) this.#benchmarks.delete(caller);
-		}
-	}
+	readonly runBenchmark = runBenchmark;
+	readonly abortBenchmark = abortBenchmark;
+	readonly runModelSetup = runModelSetup;
+	readonly modelSetupStatus = modelSetupStatus;
+	readonly abortModelSetup = abortModelSetup;
 
-	async abortBenchmark(caller: string): Promise<boolean> {
-		const runner = this.#benchmarks.get(caller);
-		if (!runner) return false;
-		if (runner.running) return runner.abort();
-		this.#benchmarks.delete(caller);
-		return true;
-	}
-
-	async runModelSetup(caller: string, request: ModelSetupRequest): Promise<IpcModelSetupRunResult> {
-		const resolution = await this.#deps.benchmarkOmp();
-		if (!resolution.ok) return modelNotStarted({ success: false, error: resolution.error });
-		const runner = this.#modelSetups.get(caller) ?? new ModelSetupRunner();
-		this.#modelSetups.set(caller, runner);
-		try {
-			return await runner.run(resolution.runtime.bin, request, await this.#deps.modelSetupEnv());
-		} finally {
-			if (!runner.running && this.#modelSetups.get(caller) === runner) this.#modelSetups.delete(caller);
-		}
-	}
-
-	async modelSetupStatus(caller: string): Promise<ModelSetupStatus> {
-		return this.#modelSetups.get(caller)?.status() ?? { running: false };
-	}
-
-	async abortModelSetup(caller: string): Promise<boolean> {
-		const runner = this.#modelSetups.get(caller);
-		if (!runner) return false;
-		const aborted = runner.abort();
-		if (!runner.running) this.#modelSetups.delete(caller);
-		return aborted;
+	/** Profile-specific launch facts and the request/reply contract shared with the page. */
+	runnerFacts() {
+		return {
+			launch: async ({ args }: { args: ["benchmark" | "modelSetup"] }) => {
+				const resolution = await this.#deps.benchmarkOmp();
+				if (!resolution.ok) return { error: resolution.error };
+				const bin = resolution.runtime.bin;
+				const env = args[0] === "benchmark" ? await this.#deps.benchmarkEnv(bin) : await this.#deps.modelSetupEnv();
+				return { bin, env };
+			},
+			modelPrepare: ({ args }: { args: [unknown] }) => prepareModelSetup(args[0]),
+			modelFinish: ({ args }: { args: [ModelSetupRequest, string] }) => finishModelSetup(...args),
+		};
 	}
 
 	async modelSetupResearchPick(): Promise<ModelSetupResearchPick> {
