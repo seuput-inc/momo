@@ -39,7 +39,7 @@ import {
 	reviewFromDevice,
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
-import { type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
+import { ITEMS_V2_CHANGED } from "../shared/bots";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -109,13 +109,7 @@ import {
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
 } from "../shared/ipc-types";
-import {
-	ItemChangeRequestSchema,
-	ItemChangeResultSchema,
-	ItemsV2DeviceSchema,
-	ItemsV2RequestSchema,
-	parseItemsV2Reply,
-} from "../shared/items-v2";
+import { ItemsV2DeviceSchema, ItemsV2RequestSchema, parseItemsV2Reply } from "../shared/items-v2";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { ModelSetupRequest } from "../shared/model-setup";
@@ -129,7 +123,6 @@ import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-langua
 import {
 	type AgentMessage,
 	type AgentSessionEvent,
-	MODEL_NOT_STARTED,
 	modelNotStarted,
 	type RpcCommand,
 	type RpcResponse,
@@ -170,7 +163,6 @@ import { CorePort, type PortHandlers } from "./core/ports";
 import { core } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 import { deletedSessions } from "./deleted-sessions";
-import { deliverOnce } from "./delivery-ledger";
 import { DesktopSlotHost } from "./desktop-slot-host";
 import { worktreeProvenance } from "./disk/cleanup-runner";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
@@ -246,7 +238,6 @@ import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
-import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperHost, stockHelperRequest } from "./stock-helper";
 import {
 	applyTabAccountSelection,
@@ -1039,11 +1030,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// IPC Command Handlers
 	// ========================================================================
 	// `runtime:error-report` is the shell's own (`tauri-shell/src/native_sink.rs`, written through the core's
-	// `logs.runtime`). `runtime:startup-mark` routes from tauri-shell to momo-core (`crates/core/src/ipc/runtime.rs`)
-	// and back here: the mark's `sinceLaunchMs` is main's clock and it moves main's hang-watchdog step.
-	bindCorePort("runtime.ipcPort", {
-		startupMark: (call: CoreIpcPortCall) => markStartupFromRenderer(call.args?.[0]),
-	});
+	// `logs.runtime`). `runtime:startup-mark` is the core's (`crates/core/src/ipc/runtime.rs`): the shell keeps main's
+	// clock, the marks written this launch and the hang watchdog (`tauri-shell/src/watchdog/startup.rs`).
 
 	// `log:snapshot` routes directly from tauri-shell to momo-core (`crates/services/src/logs/mod.rs`).
 
@@ -1267,17 +1255,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					code: "sidecar_not_ready",
 				});
 			}
-			// A message held while the sender's link was down comes with an id and may come again (its answer was lost): the
-			// first reaches omp, a repeat gets that one's answer (delivery-ledger.ts). A paired host's tab passes it on: that
-			// host keeps the ledger.
+			// A held message comes with an id and may come again (its answer was lost). The core's RPC channel already ran
+			// it once per id (`crates/core/src/ipc/rpc.rs` `ledger`), so this computer's omp only loses the id. A paired
+			// host's tab passes it on: that host keeps the ledger.
 			if (payload.command.type === "prompt" && payload.command.deliveryId && !sidecar.device) {
-				const { deliveryId, ...command } = payload.command;
+				const { deliveryId: _delivered, ...command } = payload.command;
 				dispatched = true;
-				const response = await deliverOnce(deliveryId, () =>
-					dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
-				);
-				const reply = { ...response, id: payload.command.id };
-				return !response.success && response[MODEL_NOT_STARTED] ? modelNotStarted(reply) : reply;
+				return dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel);
 			}
 			const { id: _id, ...cmd } = payload.command;
 			// A person's own prompt (an agent's is wrapped) means the session is theirs now: it never closes by itself, and no
@@ -3553,27 +3537,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		updateHostDesktop: (call: CoreIpcPortCall) => deps.machine.desktopUpdate(call.args?.[0] as HostUpdateAction),
 		getBridgeHealth: () => deps.machine.bridgeHealth(),
 	});
-	// Schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar projects route directly from
-	// tauri-shell to momo-core (`crates/agentctl/src/routines/ipc.rs`), which reads this computer's run log itself and
-	// keeps the mail accounts, trackers and bot connectors with their secrets (#408); the rest is main's to answer
-	// (docs/rust-node-removal.md › B3-11, B3-27).
+	// Rust serves the schedules, bot journals and connector picker. Main still owns the opening service lane,
+	// item viewers, the active tab lookup, the package sheet and the sidebar's live projects.
 	bindCorePort("routines.ipcPort", {
-		botsItemsChange: async (call: CoreIpcPortCall) => {
-			const [source, raw] = call.args ?? [];
-			return ItemChangeResultSchema.parse(
-				await agentControl.control.itemsChange(
-					ItemsV2DeviceSchema.parse(source),
-					ItemChangeRequestSchema.parse(raw),
-				),
-			);
-		},
-		botsItemsV2: (call: CoreIpcPortCall) => {
+		openingBotService: () => agentControl.control.ready(),
+		readItemsFeed: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const [source, raw] = call.args ?? [];
 			const device = ItemsV2DeviceSchema.parse(source);
 			const request = ItemsV2RequestSchema.parse(raw);
 			const query = async () => parseItemsV2Reply(request, await agentControl.control.itemsQuery(device, request));
-			if (request.action !== "itemsFeed") return query();
+			if (request.action !== "itemsFeed") throw new Error("Invalid item feed request");
 			if (caller.connId !== undefined) {
 				const router = deps.itemsWebRouter();
 				if (!router) throw new Error("The requesting page disconnected");
@@ -3585,84 +3559,46 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			trackItemWindow(caller);
 			return desktopItemFeeds.read(id, device, notice => win.webContents.send(ITEMS_V2_CHANGED, notice), query);
 		},
-		schedulesCommand: (call: CoreIpcPortCall) => {
+		openingScheduleCommand: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const [request, device] = call.args ?? [];
-			if (typeof request !== "object" || request === null) throw new Error("Invalid schedules request");
-			return machineFor(caller, device).schedules(
-				request as SchedulesRequest,
+			return deps.machine.schedules(
+				call.args?.[0] as SchedulesRequest,
 				undefined,
 				!!caller.browserWindow,
 				caller.scheduleReservationId,
 			);
 		},
-		// Only a paired host's run log reaches here: the core reads this computer's (`schedules::local_log`).
-		schedulesLog: (call: CoreIpcPortCall) => {
-			const [runId, device] = call.args ?? [];
-			if (typeof runId !== "string") throw new Error("Invalid run id");
-			return machineFor(callerFromPort(call), device).scheduleLog(runId);
-		},
-		// The Bots page: this computer's bots and their items (the owner's own; agents use momo_bot and momo_item).
-		botsCommand: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const request = call.args?.[0];
-			if (typeof request !== "object" || request === null) throw new Error("Invalid bots request");
-			if ("action" in request && request.action === "pickPackage") {
-				const win = caller.browserWindow;
-				if (!win) throw new Error("Choose from this computer's package list.");
-				const name = "typeLabel" in request && typeof request.typeLabel === "string" ? request.typeLabel : "JSON";
-				const picked = await dialog.showOpenDialog(win, {
-					properties: ["openFile"],
-					filters: [{ name, extensions: ["json"] }],
-				});
-				const file = picked.filePaths[0];
-				if (picked.canceled || !file) return null;
-				return (await core().call<string>("fs.offerPickedBotPackage", { caller: `w${caller.sender.id}`, file }))
-					.result;
-			}
-			if ("action" in request && request.action === "importPackage") {
-				const owner = caller.browserWindow ? `w${caller.sender.id}` : caller.connId;
-				if (!owner || "file" in request || !("selectionId" in request) || typeof request.selectionId !== "string")
-					throw new Error("Choose the bot package again.");
-				return agentControl.bots({ action: "importPackage", selectionId: request.selectionId, caller: owner });
-			}
-			if (!caller.browserWindow && "action" in request && request.action === "create" && "folder" in request)
-				throw new Error("This computer chooses the folder for a bot created from a paired device.");
-			// Widening who may read a result artifact is the owning computer's choice; a paired page may still revoke.
-			if ("action" in request && request.action === "artifactShare" && !caller.browserWindow)
-				throw new Error("Share an artifact from the owning computer's window.");
-			if ("action" in request && request.action === "allowLegacyPeers" && !caller.browserWindow)
-				throw new Error("Set up legacy bot access on the owning computer.");
-			if ("action" in request && request.action === "createModels") {
-				const callerTabId = caller.win && sidecarPool.activeTabForWindow(caller.win);
-				if (!callerTabId) throw new Error("No session for the model catalog.");
-				const device = "device" in request ? request.device : undefined;
-				if (device !== undefined && typeof device !== "string") throw new Error("Invalid computer");
-				return agentControl.bots({ action: "createModels", callerTabId, device });
-			}
-			if ("action" in request && request.action === "get") {
-				if (caller.browserWindow) {
-					trackItemWindow(caller);
-					desktopItemFeeds.legacyRead(caller.sender.id);
-				} else if (caller.connId !== undefined) {
-					const router = deps.itemsWebRouter();
-					if (!router) throw new Error("The requesting page disconnected");
-					router.readLegacyItems(caller.connId, audienceChanged);
-				}
-				await syncAudience();
-			}
-			if (!caller.browserWindow && "action" in request && request.action === "update" && "reach" in request)
-				return agentControl.bots({ ...(request as BotsCall), pairedWeb: true });
-			return agentControl.bots(request as BotsCall);
-		},
-		// A bot connector's credential file, picked in this computer's native dialog: the core reads and keeps it
-		// (`bot-connectors:command`, routines/accounts). No browser supplies a path or receives the file.
-		pickConnectorFile: async (call: CoreIpcPortCall) => {
+		pickBotPackage: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const win = caller.browserWindow;
-			if (!win || caller.connId !== undefined) throw new Error("A native window is required");
-			const chosen = await dialog.showOpenDialog(win, { properties: ["openFile"] });
-			return chosen.canceled ? null : (chosen.filePaths[0] ?? null);
+			if (!win) throw new Error("Choose from this computer's package list.");
+			const label = (call.args?.[0] as { typeLabel?: unknown })?.typeLabel;
+			const picked = await dialog.showOpenDialog(win, {
+				properties: ["openFile"],
+				filters: [{ name: typeof label === "string" ? label : "JSON", extensions: ["json"] }],
+			});
+			const file = picked.filePaths[0];
+			if (picked.canceled || !file) return null;
+			return (await core().call<string>("fs.offerPickedBotPackage", { caller: `w${caller.sender.id}`, file }))
+				.result;
+		},
+		activeBotTab: (call: CoreIpcPortCall) => {
+			const { win } = callerFromPort(call);
+			const tab = win && sidecarPool.activeTabForWindow(win);
+			if (!tab) throw new Error("No session for the model catalog.");
+			return tab;
+		},
+		legacyItemsRead: async (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			if (caller.browserWindow) {
+				trackItemWindow(caller);
+				desktopItemFeeds.legacyRead(caller.sender.id);
+			} else if (caller.connId !== undefined) {
+				const router = deps.itemsWebRouter();
+				if (!router) throw new Error("The requesting page disconnected");
+				router.readLegacyItems(caller.connId, audienceChanged);
+			}
+			await syncAudience();
 		},
 		// The sidebar's project list of the machine a section shows: this computer's, or a paired host's own.
 		sidebarProjectsCommand: (call: CoreIpcPortCall) => {

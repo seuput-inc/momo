@@ -4,7 +4,8 @@ import { core } from "./core/process";
 import { markMainStep } from "./hang-watchdog";
 import { runtimeLogPath } from "./runtime-log";
 
-// Keep the core's opaque checkpoint for this main launch, including across a core restart.
+// Keep the core's opaque checkpoint of main's own marks for this launch, including across a core restart. A page's marks
+// never reach main: the core and the shell write them (`crates/core/src/ipc/runtime.rs`).
 let checkpoint = Promise.resolve<string[]>([]);
 
 function record(mark: string, details?: Record<string, string | number | boolean>): void {
@@ -34,9 +35,4 @@ function record(mark: string, details?: Record<string, string | number | boolean
 
 export function markStartup(mark: StartupMark, details?: Record<string, string | number | boolean>): void {
 	record(mark, details);
-}
-
-export function markStartupFromRenderer(mark: unknown): void {
-	// The core IPC port forwards only admitted renderer marks.
-	if (typeof mark === "string") record(mark);
 }
