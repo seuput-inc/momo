@@ -1283,8 +1283,8 @@ describe("SidecarPool tabs", () => {
 	});
 
 	it("keeps a paired page's tab while a live connection names it dirty, checked in the step that removes it", async () => {
-		// An agent's close (`tabs.agentClose`, the core's `ipc_release_tab`): main prepares it, the core checks the page.
-		const port = new CorePort({ prepareClose: () => true, closed: () => undefined });
+		// An agent's close checks the router in the core before the terminals close.
+		const port = new CorePort({ closed: () => undefined });
 		await core().call("tabs.ipcPort", { port: port.id });
 		const { pool, sidecars } = fakePool();
 		const { win } = fakeWindow(1);
@@ -1311,24 +1311,30 @@ describe("SidecarPool tabs", () => {
 			await host.sync();
 		};
 		const guard = { host: host.router.host, device: "phone" };
-		const agentClose = async () =>
-			(await core().call<boolean>("tabs.agentClose", { win: win.webContents.id, tab: "t1", unlessDirty: guard }))
-				.result;
+		const agentClose = async (expectedTurn: object) =>
+			(
+				await core().call<boolean>("tabs.agentClose", {
+					win: win.webContents.id,
+					tab: "t1",
+					unlessDirty: guard,
+					expectedTurn,
+				})
+			).result;
 
 		try {
 			sidecars[0]?.emitStatus("ready");
 			const turn = pool.tabsForWindow(win)[0]?.closeTurn;
 			if (!turn) throw new Error("missing close turn");
 			await report("t1");
-			expect(pool.canReleaseTab("t1", turn, guard)).toBe(false);
+
 			expect(pool.fileEdits(guard, "t1")).toBe("dirty");
-			expect(await agentClose()).toBe(false);
+			expect(await agentClose(turn)).toBe(false);
 			expect(pool.size).toBe(1);
 			expect(sidecars[0]?.disposed).toBe(false);
 
 			await report(null);
-			expect(pool.canReleaseTab("t1", turn, guard)).toBe(true);
-			expect(await agentClose()).toBe(true);
+
+			expect(await agentClose(turn)).toBe(true);
 			expect(sidecars[0]?.disposed).toBe(true);
 		} finally {
 			await page.dispose();

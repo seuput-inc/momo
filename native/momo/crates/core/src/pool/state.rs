@@ -55,6 +55,10 @@ pub(super) struct Entry {
     pub placeholder: bool,
     pub unstarted: bool,
     pub worktree: Option<Value>,
+    /// This launch created the worktree and will run its exit policy.
+    pub owns_worktree: bool,
+    /// Opening a device tab is asynchronous. A guarded close waits on this entry's own handle.
+    pub remote_handle: Option<tokio::sync::watch::Sender<Option<u64>>>,
     pub status: String,
     pub tracking: Tracking,
     /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.
@@ -159,6 +163,8 @@ impl Entry {
             placeholder: false,
             unstarted: false,
             worktree: None,
+            owns_worktree: false,
+            remote_handle: None,
             status,
             tracking: Tracking::default(),
             terminal_close: None,
