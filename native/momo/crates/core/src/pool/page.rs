@@ -134,6 +134,18 @@ fn with_stream<T>(lane: &str, work: impl FnOnce(&mut LaneStream) -> T) -> T {
     STREAMS.with(|streams| work(streams.borrow_mut().entry(lane.to_owned()).or_default()))
 }
 
+pub(super) fn forget_lane(pool: u64, tab: &str, lane: &str) {
+    LANES.with(|lanes| {
+        let mut lanes = lanes.borrow_mut();
+        if lanes
+            .get(lane)
+            .is_some_and(|(id, owner)| *id == pool && owner == tab)
+        {
+            lanes.remove(lane);
+        }
+    });
+}
+
 /// The pool and tab that named the lane, while that tab still has it.
 fn owner_of(lane: &str) -> Option<(Ctx, String)> {
     let (pool, tab) = LANES.with(|lanes| lanes.borrow().get(lane).cloned())?;
