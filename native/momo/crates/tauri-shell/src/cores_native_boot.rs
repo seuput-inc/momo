@@ -7,6 +7,9 @@
 //! `cargo test --manifest-path native/momo/crates/tauri-shell/Cargo.toml -- --ignored native_core_boot`
 //! after `bun run build:native` (`.cache/momo-bin/<platform>-<arch>/momo-core`, `cores::core_binary`), or with
 //! `MOMO_CORE_BIN` naming one (`cargo build -p momo-core` in `native/momo` puts it in `target/debug`).
+//! Run it on its own, as that filter does: it drives the process-wide `core_ipc` and the close prefs `last_close`
+//! reads through the real core's `prefs.watch`, which tests that assume no core ever answered (`last_close`'s
+//! "before the first read") must not share a process with.
 
 use super::*;
 use crate::core_ipc;
