@@ -1,0 +1,75 @@
+{
+	"request": {
+		"branch": "dev",
+		"cycles": [
+			{
+				"startedAt": 100,
+				"durationMs": 25,
+				"tokens": 15,
+				"usd": 0.1,
+				"compactions": 0,
+				"children": [],
+				"followups": [
+					"retry"
+				],
+				"n": 1,
+				"area": "docs",
+				"title": "Guide",
+				"summary": "Read\n this",
+				"verify": "red",
+				"verifyNote": {
+					"kind": "check_failed",
+					"command": "test"
+				}
+			},
+			{
+				"startedAt": 100,
+				"durationMs": 25,
+				"tokens": 15,
+				"usd": 0.1,
+				"compactions": 0,
+				"children": [
+					{
+						"session": "s",
+						"branch": "work",
+						"outcome": "merged",
+						"sha": "abcdef1234"
+					}
+				],
+				"followups": [
+					"retry"
+				],
+				"n": 2,
+				"area": "bugs",
+				"title": "Bug",
+				"summary": "",
+				"verify": "green",
+				"commit": "123456789",
+				"change": {
+					"files": 1,
+					"added": 3,
+					"removed": 1,
+					"commits": 1
+				}
+			},
+			{
+				"startedAt": 100,
+				"durationMs": 25,
+				"tokens": 15,
+				"usd": 0.1,
+				"compactions": 0,
+				"children": [],
+				"followups": [],
+				"n": 3,
+				"area": "bugs",
+				"title": "",
+				"summary": "",
+				"verify": "unreported"
+			}
+		]
+	},
+	"expected": {
+		"title": "dev: 3 cycles",
+		"body": "# dev: 3 cycles\n\n3 cycles · 1 commit · 1 red\n\n## Bugs\n- **#3** (untitled) — no report\n- **#2** Bug — green · `1234567` · +3 −1 in 1 file\n  - Follow-up: retry\n  - Child `work`: merged `abcdef1`\n\n## Docs\n- **#1** Guide — red\n  Read this\n  - Verify: reported green, but the last check failed (`test`)\n  - Follow-up: retry\n\n## Open follow-ups\n- retry\n"
+	}
+}

@@ -56,13 +56,9 @@ async fn pool_action(ctx: IpcContext, action: Value) -> Result<Value, Fault> {
 }
 
 pub fn start_desktop(events: Events, profile: &std::path::Path, cwd: &str, bots: Value) {
-    let control_port = bots["root"].as_str().and_then(|root| {
-        crate::agentctl::service::desktop_bot_service(&events, profile, root.into())
-            .map_err(|err| eprintln!("Could not open bot service: {}", err.message))
-            .ok()
-    });
+    // Bot homes and the session picker use the same service that owns the desktop's journals.
     *INDEX.relock() = Some(Binding {
-        control_port,
+        control_port: Some(crate::agentctl::service::desktop::PORT),
         scratch_root: Some(profile.join("scratch")),
         sessions_root: Some(momo_base::fs::path::omp_agent_dir().join("sessions")),
         index: Some("desktop".into()),

@@ -525,8 +525,13 @@ pub enum Msg {
         receipt: StockReply,
         reply: LocalReply,
     },
+    HostAnswer {
+        frame: Box<RawValue>,
+        expected_spawn: u64,
+        reply: oneshot::Sender<Result<(), Fault>>,
+    },
     LocalSpawn(oneshot::Sender<Option<u64>>),
-    CurrentBot(BotReply),
+    CurrentBot(Option<u64>, BotReply),
     LocalCommand {
         spawn: Option<u64>,
         command: super::LocalCommand,
@@ -1104,6 +1109,7 @@ struct ReadyProgress {
 }
 
 pub struct Lane {
+    desktop: Option<Arc<dyn super::DesktopHost>>,
     /// Ordered commands arriving while a native session checkpoints. A message must see
     /// either the preserved live session on failure, or the resume handle on success.
     after_checkpoint: Option<Vec<(u64, Command)>>,
@@ -1247,6 +1253,7 @@ impl Lane {
         bot_launch: Option<BotChat>,
         events: Events,
         open_reply: oneshot::Sender<Result<(), Fault>>,
+        desktop: Option<Arc<dyn super::DesktopHost>>,
     ) -> mpsc::UnboundedSender<Msg> {
         if let Some(path) = &params.session_path {
             crate::agent::ipc::keep_saved_session(path.clone());
@@ -1271,6 +1278,7 @@ impl Lane {
         let backend = params.backend.unwrap_or(BackendId::Omp);
         let is_omp = backend == BackendId::Omp;
         let mut lane = Lane {
+            desktop,
             after_checkpoint: None,
             tab: params.tab,
             inbox: inbox.clone(),
@@ -1588,6 +1596,12 @@ impl Lane {
         let data = json!({ "tab": self.tab, "cmd": self.applied });
         super::tap(&self.tab, "sidecar.frame", &data, Some(&raw));
         let mut data = data;
+        if matches!(
+            frame.ty.as_deref(),
+            Some("host_tool_call" | "extension_ui_request")
+        ) {
+            data["laneSpawn"] = json!(self.spawn_counter);
+        }
         if let Some(spawn) = bot_spawn
             && self.running.as_ref().is_some_and(|r| {
                 r.spawn_id == spawn
@@ -2317,13 +2331,34 @@ impl Lane {
                     }
                 }
             }
+            Msg::HostAnswer {
+                frame,
+                expected_spawn,
+                reply,
+            } => {
+                let result = if self.quit
+                    || self.disposed
+                    || self.after_checkpoint.is_some()
+                    || !matches!(self.status, "starting" | "ready")
+                    || expected_spawn != self.spawn_counter
+                    || (self.agent.is_omp()
+                        && self.wsl_active.is_none()
+                        && self
+                            .running
+                            .as_ref()
+                            .is_none_or(|r| r.spawn_id != expected_spawn || !r.proc.running()))
+                {
+                    Err(disconnected())
+                } else {
+                    self.command(Command::Send(frame));
+                    Ok(())
+                };
+                let _ = reply.send(result);
+            }
             Msg::LocalSpawn(reply) => {
                 let _ = reply.send(self.local_command_spawn());
             }
-            Msg::CurrentBot(reply) => self.command(Command::BotQuery {
-                spawn_id: None,
-                reply,
-            }),
+            Msg::CurrentBot(spawn_id, reply) => self.command(Command::BotQuery { spawn_id, reply }),
             Msg::LocalCommand {
                 spawn,
                 command,
@@ -2348,6 +2383,9 @@ impl Lane {
                             | "get_last_assistant_text"
                             | "set_session_name"
                             | "abort_and_restore_queue"
+                            | "autopilot_bridge"
+                            | "set_goal"
+                            | "get_goal"
                     )
                 {
                     // A lifecycle Stop waits for the end of the run in the pool,
@@ -2363,7 +2401,10 @@ impl Lane {
                         &mut None,
                         false,
                     );
-                    if kind == "abort_and_restore_queue" {
+                    if matches!(
+                        kind,
+                        "abort_and_restore_queue" | "autopilot_bridge" | "set_goal"
+                    ) {
                         let outbox = self.agent.take_outbox();
                         self.emit_agent_frames(&outbox);
                     }
@@ -4189,6 +4230,18 @@ impl Lane {
         let _ = self.observe(&command, &state.to_string(), true);
     }
 
+    /// A native answer always goes to the original inbox. Even if a probe finishes after
+    /// restart, the ordinary ask id and generation fences discard its result.
+    fn answer_desktop(&self, answer: impl Future<Output = Msg> + Send + 'static) {
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = inbox.closed() => {}
+                message = answer => { let _ = inbox.send(message); }
+            }
+        });
+    }
+
     fn start_direct(&mut self) {
         if self.refuse_reserved_start() {
             #[cfg(any(test, feature = "test-support"))]
@@ -4201,6 +4254,22 @@ impl Lane {
         let seq = self.start_seq;
         self.read_spawn_base(seq);
         let ask = self.ask(Ask::Resolve { seq });
+        if let Some(host) = self.desktop.clone() {
+            let session = self.session_path.clone();
+            self.answer_desktop(async move {
+                let (outcome, message) = match host.resolve(session).await {
+                    Ok(true) => ("ok", None),
+                    Ok(false) => ("owned", None),
+                    Err(error) => ("waiting", Some(error.message)),
+                };
+                Msg::Resolved {
+                    ask,
+                    outcome: outcome.into(),
+                    message,
+                }
+            });
+            return;
+        }
         self.emit(
             "sidecar.resolve",
             json!({ "ask": ask, "sessionPath": self.session_path }),
@@ -4282,6 +4351,15 @@ impl Lane {
             return;
         };
         let ask = self.ask(Ask::SessionWait { seq });
+        if let Some(host) = self.desktop.clone() {
+            self.answer_desktop(async move {
+                Msg::SessionFreed {
+                    ask,
+                    free: host.free(path).await,
+                }
+            });
+            return;
+        }
         self.emit(
             "sidecar.sessionWait",
             json!({ "ask": ask, "sessionPath": path }),
@@ -4413,18 +4491,40 @@ impl Lane {
         let no_title = self
             .spawn_base
             .as_ref()
-            .and_then(|(_, base)| super::launch::shell_no_title(base));
-        let mut event = json!({
+            .and_then(|(_, base)| super::launch::shell_no_title(base))
+            .map(str::to_owned);
+        let event = self.desktop.is_none().then(||json!({
             "open": open, "model": model, "bridgeAddress": bridge_address, "shellNoTitle": no_title,
-        });
+        }));
         let ask = self.ask(Ask::Launch {
             generation,
-            bridge_address,
+            bridge_address: bridge_address.clone(),
             open,
             model,
         });
-        event["ask"] = json!(ask);
-        self.emit("sidecar.launch", event);
+        if let Some(host) = self.desktop.clone() {
+            let cwd = self.cwd.clone();
+            let account = self.agent.account_id.clone();
+            self.answer_desktop(async move {
+                match host.launch(cwd, bridge_address, account, no_title).await {
+                    Ok((start, tools)) => Msg::Launched {
+                        ask,
+                        start: Some(start),
+                        host_tools: Some(tools),
+                        error: None,
+                    },
+                    Err(error) => Msg::Launched {
+                        ask,
+                        start: None,
+                        host_tools: None,
+                        error: Some(error.message),
+                    },
+                }
+            });
+        } else if let Some(mut event) = event {
+            event["ask"] = json!(ask);
+            self.emit("sidecar.launch", event);
+        }
     }
 
     fn on_launched(
@@ -6076,7 +6176,7 @@ impl Lane {
             .running
             .as_ref()
             .is_some_and(|running| running.bridge.connected());
-        if gate && connected {
+        if gate && connected && self.desktop.is_none() {
             let ask = self.ask(Ask::Gate {
                 generation,
                 model_fallback,
@@ -6200,6 +6300,17 @@ impl Lane {
         }
         let stderr = self.last_stderr.join("\n");
         let ask = self.ask(Ask::Exit { generation, reason });
+        if let Some(host) = self.desktop.clone() {
+            let fallback = self.boot_model_fallback.is_some();
+            let boot = self.no_model_boot.is_some();
+            self.answer_desktop(async move {
+                Msg::ExitPlan {
+                    ask,
+                    plan: host.exit_plan(stderr, fallback, boot).await,
+                }
+            });
+            return;
+        }
         self.emit(
             "sidecar.exit",
             json!({
@@ -6316,6 +6427,16 @@ impl Lane {
         match pid {
             Some(pid) => {
                 let ask = self.ask(Ask::Slow { generation });
+                if let Some(host) = self.desktop.clone() {
+                    let spawned = self.spawned_at_ms;
+                    self.answer_desktop(async move {
+                        Msg::SlowLog {
+                            ask,
+                            lines: host.log(pid, spawned).await,
+                        }
+                    });
+                    return;
+                }
                 self.emit(
                     "sidecar.slow",
                     json!({ "ask": ask, "pid": pid, "spawnedAt": self.spawned_at_ms }),
@@ -6751,6 +6872,7 @@ mod codex_r10_lane_tests {
         agent: AgentBackend,
     ) -> Lane {
         Lane {
+            desktop: None,
             after_checkpoint: None,
             tab: tab.into(),
             inbox,
@@ -7152,6 +7274,20 @@ mod codex_r10_lane_tests {
         });
         assert_eq!(declined.await.unwrap().unwrap(), None);
         lane.running.as_mut().unwrap().spawn_id = 2;
+        lane.spawn_counter = 2;
+        let (reply, refused) = oneshot::channel();
+        lane.handle(Msg::HostAnswer {
+            expected_spawn: original.unwrap(),
+            frame: serde_json::value::to_raw_value(
+                &json!({"type":"extension_ui_response", "id":"old"}),
+            )
+            .unwrap(),
+            reply,
+        });
+        assert_eq!(
+            refused.await.unwrap().unwrap_err().code,
+            "sidecar_disconnected"
+        );
         let (reply, refused) = oneshot::channel();
         lane.handle(Msg::LocalCommand {
             spawn: original,

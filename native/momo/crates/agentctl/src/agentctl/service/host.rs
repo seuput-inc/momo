@@ -687,7 +687,7 @@ struct ParsedArgs {
 /// A typed wrapper over the port: main's snapshot, its asks and its tells.
 #[derive(Clone)]
 pub struct Host {
-    port: Arc<Port<HostState>>,
+    port: super::desktop::HostPort,
     caps: Caps,
     /// Accepted reports wait here until the receiver's journal holds them (`mail-outbox`); None keeps none.
     outbox: Option<(Arc<MailOutbox>, Clock)>,
@@ -707,7 +707,7 @@ pub struct Host {
 impl Host {
     pub fn new(port: Arc<Port<HostState>>, caps: Caps) -> Host {
         Host {
-            port,
+            port: super::desktop::HostPort::new(port),
             caps,
             outbox: None,
             attachments: Arc::new(AttachmentStore::new(None)),
@@ -745,7 +745,7 @@ impl Host {
         device.is_none() && self.held.reread().contains(session_path)
     }
 
-    pub fn port(&self) -> &Arc<Port<HostState>> {
+    pub fn port(&self) -> &super::desktop::HostPort {
         &self.port
     }
 

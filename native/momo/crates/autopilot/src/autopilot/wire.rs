@@ -318,7 +318,7 @@ pub fn register(registry: &mut Registry) {
             let grace = params.stop_grace_ms.unwrap_or(land_check::STOP_GRACE_MS);
             let checked = land_check::check_candidate(
                 &git,
-                &port,
+                &super::desktop::Host::Hosted(port.clone()),
                 &params.input,
                 Duration::from_millis(grace),
                 &call.scope,
@@ -336,7 +336,7 @@ pub fn register(registry: &mut Registry) {
                 custom_check: params.custom_check,
             });
             let runner = ShipRunner::new(
-                port.clone(),
+                super::desktop::Host::Hosted(port.clone()),
                 hooks,
                 Duration::from_millis(super::ship::SHIP_DRAIN_MAX_MS),
                 Duration::from_millis(params.stop_grace_ms.unwrap_or(land_check::STOP_GRACE_MS)),

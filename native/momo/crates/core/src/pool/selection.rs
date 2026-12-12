@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc::Receiver;
 
 use super::api::BackendPlan;
 use super::state::{Ctx, Entry, Pool, R, fault};
@@ -35,31 +34,7 @@ fn failed(message: impl Into<String>) -> Fault {
 
 /// Routed frames reach the page directly. A desktop lane has no main-side
 /// listener to keep the pool's own status, pending starts and file owner in sync.
-pub(super) fn watch_desktop(ctx: &Ctx, tab: &str, lane: &str, mut events: Receiver<LaneEvent>) {
-    let (pool, tab, lane) = (ctx.out.id(), tab.to_owned(), lane.to_owned());
-    super::spawn(async move {
-        while let Some(event) = events.recv().await {
-            if !matches!(
-                event.name.as_str(),
-                "sidecar.status"
-                    | "sidecar.resumeHandle"
-                    | "sidecar.session"
-                    | "sidecar.tabSession"
-                    | "sidecar.agentBackend"
-            ) {
-                continue;
-            }
-            let Some(ctx) = super::ctx_of(pool) else {
-                break;
-            };
-            if let Err(error) = feed_desktop(&ctx, &tab, &lane, &event).await {
-                eprintln!("momo-core: desktop lane event failed: {}", error.message);
-            }
-        }
-    });
-}
-
-async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneEvent) -> R<()> {
+pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneEvent) -> R<()> {
     let owner = |pool: &mut Pool| {
         pool.entry(tab)
             .filter(|entry| entry.page.lane.as_deref() == Some(lane))
@@ -74,6 +49,9 @@ async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneEvent) -> R<
             let mut facts = data["payload"].clone();
             facts["statusPayload"] = data["payload"].clone();
             ctx.feed(tab, "status", &facts, false).await?;
+            if facts["status"] == "ready" && ctx.out.id() == super::DESKTOP {
+                super::desktop_autopilot::ready(tab);
+            }
         }
         "sidecar.session" if data["identity"].is_object() => {
             ctx.feed(tab, "session", &data["identity"], false).await?;
@@ -128,6 +106,9 @@ async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneEvent) -> R<
             }
         }
         _ => {}
+    }
+    if ctx.out.id() == super::DESKTOP {
+        super::desktop_control::refresh(ctx).await?;
     }
     Ok(())
 }
@@ -755,15 +736,11 @@ impl<'a> Change<'a> {
         }
         if let Some(candidate) = &mut next_lane {
             // The candidate can announce its session before ready. Apply that
-            // identity only once this lane owns the tab, then keep draining the
-            // same receiver so there is no gap during the handover.
+            // identity only once the lane owns the tab. Subsequent events arrive on the hub.
             for event in &candidate.pending {
                 if let Err(error) = feed_desktop(self.ctx, self.tab, &candidate.id, event).await {
                     eprintln!("momo-core: desktop lane event failed: {}", error.message);
                 }
-            }
-            if let Some(events) = candidate.events.take() {
-                watch_desktop(self.ctx, self.tab, &candidate.id, events);
             }
         }
         self.ctx.forward_status(self.tab).await?;
@@ -847,14 +824,13 @@ impl<'a> Change<'a> {
             return Err(failed("Replacement runtime failed to open"));
         }
         let lane = sidecar::local_lane(&id).ok_or_else(missing)?;
-        let mut events = sidecar::subscribe(&id);
+        let mut events = super::page::candidate_events(&id);
         lane.restart(&id, 2, file);
         let mut candidate = Candidate {
             id,
             lane,
             status: Value::Null,
             pending: Vec::new(),
-            events: None,
             installed: false,
         };
         tokio::time::timeout(READY_WAIT, async {
@@ -887,7 +863,6 @@ impl<'a> Change<'a> {
         })
         .await
         .map_err(|_| failed("Timed out waiting for replacement runtime to become ready"))??;
-        candidate.events = Some(events);
         Ok(candidate)
     }
 }
@@ -897,7 +872,6 @@ struct Candidate {
     lane: LocalLane,
     status: Value,
     pending: Vec<LaneEvent>,
-    events: Option<Receiver<LaneEvent>>,
     installed: bool,
 }
 
@@ -909,9 +883,220 @@ impl Drop for Candidate {
     }
 }
 
+/// Resolve the account before opening a native lane. A saved owner always wins
+/// over a role or a process-wide default. The lane rechecks its isolation at
+/// spawn, including a switch that raced account removal.
+pub(super) fn launch_account(item: &Value) -> R<Value> {
+    select_launch(&crate::accounts::shared_registry(), item)
+}
+
+fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
+    use crate::accounts::{AccountModelRef, AccountStatus};
+    let saved = &item["restoredAccount"];
+    let handle = serde_json::from_value::<ResumeHandle>(item["resumeHandle"].clone()).ok();
+    let owner = handle.as_ref().and_then(ResumeHandle::account_id);
+    if let Some(id) = owner {
+        if saved["accountId"].as_str().is_some_and(|saved| saved != id) {
+            return Err(failed("Resume handle belongs to another account"));
+        }
+        if !saved["accountId"].is_string() {
+            return Ok(json!({"accountId":id}));
+        }
+    }
+    if saved["accountId"].is_string() {
+        return Ok(saved.clone());
+    }
+    let accounts = registry.list().map_err(failed)?.accounts;
+    let config = registry.orchestration_get().map_err(failed)?.config;
+    let backend = serde_json::from_value::<BackendId>(item["backend"].clone()).ok();
+    let route = &saved["workerRoute"];
+    let routed = route.is_object() && item["fresh"] == true && handle.is_none();
+    let role = saved["role"].as_str();
+    let worker = role == Some("worker") || routed || item["parentSession"].is_object();
+    let pinned = worker && backend.is_some() && item["fresh"] == true;
+    let wanted = backend.unwrap_or(BackendId::Omp);
+    let eligible = |account: &&crate::accounts::RegisteredAccount| {
+        account.enabled && (!pinned || account.backend == wanted)
+    };
+    let role_ref = |r: &str| match r {
+        "worker" => config.worker.as_ref(),
+        "review" => config.review.as_ref(),
+        "fastHelper" => config.fast_helper.as_ref(),
+        "design" => config.design.as_ref(),
+        _ => config.default_coordinator.as_ref(),
+    };
+    let options = super::rules::LaunchAccounts {
+        routed,
+        pinned,
+        worker,
+        saved: false,
+        stock: wanted == BackendId::Omp,
+        owner: false,
+        role: role.is_some() && !item["botChat"].is_object(),
+        existing: backend.is_some()
+            || item["botChat"]["botChatSessionPath"].is_string()
+            || (item["fresh"] != true && !worker),
+    };
+    let from_ref = |r: &AccountModelRef| {
+        accounts
+            .iter()
+            .filter(eligible)
+            .find(|a| a.id == r.account_id && a.status == AccountStatus::Ready)?;
+        Some(
+            json!({"accountId":r.account_id,"model":r.model_id,"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort}),
+        )
+    };
+    for lookup in options.order() {
+        let same = lookup == "sameBackend";
+        if !same {
+            let key = match lookup {
+                "coordinator" | "pinnedCoordinator" => "defaultCoordinator",
+                "routedWorker" => route["role"].as_str().unwrap_or("worker"),
+                "role" => role.unwrap_or("worker"),
+                _ => "worker",
+            };
+            let refs = role_ref(key)
+                .into_iter()
+                .chain(config.role_alternates.get(key).into_iter().flatten());
+            let candidates = refs.filter_map(from_ref).collect::<Vec<_>>();
+            if !candidates.is_empty() {
+                if lookup != "routedWorker" || candidates.len() == 1 {
+                    return Ok(candidates[0].clone());
+                }
+                use crate::usage::distribution::pick;
+                let now = crate::clock::now_ms();
+                let usage = crate::usage::book_for_dir(registry.user_data()).overview(
+                    &accounts,
+                    Default::default(),
+                    now,
+                );
+                let facts = candidates
+                    .iter()
+                    .map(|r| worker_facts(r, &usage.entries, now))
+                    .collect::<Vec<_>>();
+                let index = pick(
+                    Some(key),
+                    serde_json::from_value(route["nature"].clone()).ok(),
+                    route["slot"].as_u64().unwrap_or_default(),
+                    &facts,
+                )
+                .unwrap_or_default();
+                return Ok(candidates[index].clone());
+            }
+            if !matches!(lookup, "coordinator" | "pinnedWorker" | "routedWorker") {
+                continue;
+            }
+            if let Some(choice) = config.fallback.default_chain.iter().find_map(from_ref) {
+                return Ok(choice);
+            }
+        }
+        let coord = config.default_coordinator.as_ref();
+        if let Some(account) = accounts
+            .iter()
+            .filter(eligible)
+            .filter(|a| !same || a.backend == wanted)
+            .min_by_key(|a| {
+                (
+                    a.status != AccountStatus::Ready,
+                    coord.is_none_or(|r| r.account_id != a.id),
+                )
+            })
+        {
+            let default = account
+                .cached_models
+                .first()
+                .filter(|_| !same || account.backend != BackendId::Omp);
+            return Ok(
+                json!({"accountId":account.id,"model":default.map(|m|&m.id),"subProvider":default.and_then(|m|m.sub_provider.as_ref())}),
+            );
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// Use the same scoped windows and scoring as account rotation. No provider request
+/// or model discovery is allowed on this path.
+fn worker_facts(
+    selection: &Value,
+    usage: &[crate::usage::UsageEntry],
+    now: u64,
+) -> crate::usage::distribution::Candidate {
+    use crate::usage::{
+        UsageState, WindowKind, distribution::Candidate, rotation::relevant_windows,
+    };
+    let id = selection["accountId"].as_str().unwrap_or_default();
+    let model = selection["model"].as_str();
+    let provider = selection["subProvider"].as_str();
+    let mut facts = Candidate {
+        model_id: model.map(str::to_owned),
+        effort: selection["effort"].as_str().map(str::to_owned),
+        capacity: 1.0,
+        load: super::ctx_of(super::DESKTOP).map_or(0., |ctx| {
+            ctx.with(|pool| {
+                pool.entries
+                    .iter()
+                    .filter(|e| {
+                        e.account_id.as_deref() == Some(id) && (e.busy() || e.is_starting())
+                    })
+                    .count() as f64
+            })
+        }),
+        ..Default::default()
+    };
+    for entry in usage
+        .iter()
+        .filter(|e| e.account_id == id && provider.is_none_or(|p| e.provider == p))
+    {
+        if entry.state == UsageState::AuthExpired
+            || entry.cooldown_until_ms.is_some_and(|end| end > now)
+        {
+            facts.hot = true;
+            facts.headroom = Some(0.);
+        } else if entry.state == UsageState::Ok {
+            for window in relevant_windows(entry, model) {
+                let Some(used) = window.used else { continue };
+                let used = if window.resets_at_ms.is_some_and(|end| end <= now) {
+                    0.
+                } else {
+                    used.clamp(0., 1.)
+                };
+                facts.hot |= window.kind == WindowKind::FiveHour && used >= 0.85;
+                facts.headroom = Some(facts.headroom.unwrap_or(1.).min(1. - used));
+            }
+        }
+    }
+    facts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_desktop_selects_a_registered_backend_and_never_redirects_a_pinned_worker() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let fresh = json!({"fresh":true});
+        assert!(select_launch(&registry, &fresh).unwrap().is_null());
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let account = registry
+            .add_api(crate::accounts::AddApiRequest {
+                backend,
+                label: "Test".into(),
+                api_key: "sk-ant-test-selection-123456".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        let chosen = select_launch(&registry, &fresh).unwrap();
+        assert_eq!(chosen["accountId"], account.id);
+        assert_eq!(
+            registry.resolve_session(&account.id).unwrap().backend,
+            backend
+        );
+        let worker = json!({"fresh":true,"backend":{"kind":"provider_cli","provider":"codex"},"restoredAccount":{"role":"worker"}});
+        assert!(select_launch(&registry, &worker).unwrap().is_null());
+    }
 
     #[tokio::test]
     async fn only_the_installed_desktop_lane_settles_and_changes_the_session_owner() {
@@ -939,6 +1124,16 @@ mod tests {
         assert!(ctx.with(|pool| pool.entries[0].starting.is_some()));
         feed_desktop(&ctx, "held", "current", &ready).await.unwrap();
         assert!(ctx.with(|pool| pool.entries[0].starting.is_none()));
+        let facts = super::super::desktop_ask(43, "facts", json!({"tabs":["held"]}))
+            .await
+            .unwrap();
+        assert_eq!(facts["held"]["cwd"], "/work");
+        ctx.with(|pool| pool.entries[0].resuming = true);
+        let restart = super::super::desktop_ask(43, "restartFacts", json!({"tab":"held"}))
+            .await
+            .unwrap();
+        assert_eq!(restart, json!({"status":"ready","resuming":true}));
+        ctx.with(|pool| pool.entries[0].resuming = false);
         let file = event("sidecar.tabSession", json!({"sessionPath":"/work/s.jsonl"}));
         feed_desktop(&ctx, "held", "current", &file).await.unwrap();
         assert!(ctx.with(|pool| pool.owner_entry(None, "/work/s.jsonl").is_some()));

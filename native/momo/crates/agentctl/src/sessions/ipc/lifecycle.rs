@@ -134,6 +134,11 @@ async fn close(
     } else {
         Vec::new()
     };
+    // AgentControl can discard a stored session only while it stays closed.
+    // The close below also compares this observation with the live pool entry.
+    if payload["onlyIfClosed"] == true && (!window.is_null() || !peers.is_empty()) {
+        return Err(running());
+    }
     let target = if device.is_none() && crate::schedules::rules::native_session_id(path) {
         Some(resolve_owner(
             path,

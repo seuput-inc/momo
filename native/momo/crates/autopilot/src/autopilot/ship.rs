@@ -20,11 +20,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::desktop::Host;
 use super::land_check::{self, Input as CheckInput, LandCheck};
 use super::steps::{Ended, Steps};
 use crate::fs::order::{is_js_space, js_trim};
 use crate::git::run::Git;
-use crate::ports::Port;
 use crate::run::{Opts, Output};
 use crate::server::Fault;
 
@@ -406,7 +406,7 @@ impl Drop for FailRunningOnDrop {
 
 pub struct ShipRunner {
     hooks: Arc<dyn Hooks>,
-    port: Arc<Port<()>>,
+    port: Host,
     state: Mutex<State>,
     chain: Steps,
     drain_max: Duration,
@@ -415,7 +415,7 @@ pub struct ShipRunner {
 
 impl ShipRunner {
     pub fn new(
-        port: Arc<Port<()>>,
+        port: Host,
         hooks: Arc<dyn Hooks>,
         drain_max: Duration,
         stop_grace: Duration,

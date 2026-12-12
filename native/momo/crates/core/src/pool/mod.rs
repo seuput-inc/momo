@@ -26,6 +26,10 @@ pub(crate) use active::{
 mod api;
 mod claims;
 mod close_tab;
+mod desktop_autopilot;
+mod desktop_control;
+mod desktop_events;
+mod desktop_launch;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
@@ -621,6 +625,8 @@ pub(crate) const DESKTOP: u64 = 0;
 pub(super) struct Desktop {
     events: crate::server::Events,
     inputs: Value,
+    bridge: std::path::PathBuf,
+    profile: std::path::PathBuf,
     /// Only windows whose first tab was attached and whose WebView accepted the URL.
     published: Vec<i64>,
     saving: bool,
@@ -631,6 +637,9 @@ pub(super) struct Desktop {
 fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
     let q = q.to_owned();
     Box::pin(async move {
+        if q == "ompResolution" {
+            return desktop_launch::resolve(item["fresh"] == true).await;
+        }
         let ctx = ctx_of(id).ok_or_else(no_desktop)?;
         let tab = item["tab"].as_str().unwrap_or_default();
         match q.as_str() {
@@ -646,12 +655,29 @@ fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value
                     && pool.find_owner(item["device"].as_str(),path).is_some())
             }))),
             "spawn" => ctx.desktop_lane(&item),
+            "restartFacts" => Ok(ctx.with(|pool| pool.entry(tab)
+                .map(|e|json!({"status":e.status, "resuming":e.resuming}))
+                .unwrap_or_default())),
+            "rpc" => {
+                let lane = ctx.with(|pool| pool.entry(tab)?.local_lane.clone()).ok_or_else(no_desktop)?;
+                let command = crate::sidecar::LocalCommand::internal(item["command"].clone());
+                lane.command(command, crate::sidecar::COMMAND_TIMEOUT).await.map(Option::unwrap_or_default)
+            }
+            "pageGui" if matches!(item["command"]["type"].as_str(), Some("agent_control_review" | "agent_control_family_edits")) => {
+                desktop_control::page(tab, &item["command"]).await
+            }
+            "pageGui" if matches!(item["command"]["type"].as_str(), Some("get_autopilot" | "set_autopilot" | "autopilot_branch_status")) => {
+                desktop_autopilot::command(item["win"].as_i64().ok_or_else(no_desktop)?,tab.to_owned(),item["command"].clone()).await
+            }
             "facts" => Ok(ctx.with(|pool| {
                 let mut rows = serde_json::Map::new();
                 for tab in item["tabs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     if let Some(entry) = pool.entry_any(tab) {
-                        let folder=pool.desktop.as_ref().and_then(|d|d.paired_folders.get(tab));
-                        rows.insert(tab.to_owned(),json!({"cwd":folder, "status":entry.status, "botChatId":entry.bot_chat_id}));
+                        let folder = entry.cwd.clone().map(Value::from).or_else(|| pool.desktop.as_ref()?.paired_folders.get(tab).cloned());
+                        rows.insert(tab.to_owned(),json!({"cwd":folder, "status":entry.status, "botChatId":entry.bot_chat_id,
+                            "statusPayload":entry.local_status,"laneTab":entry.page.lane,
+                            "rpc":entry.local_lane.is_some() && entry.status=="ready",
+                            "controlPort":desktop_control::PORT}));
                     }
                 }
                 Value::Object(rows)
@@ -682,7 +708,18 @@ fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value
             // The core already owns the entry, window listeners and session index. There is
             // no second sidecar mirror to register or release.
             "acquired" => Ok(json!(false)),
-            "onRunningChange" | "onSessionFilesChanged" | "announce" | "endViews" | "selfDevice" => Ok(Value::Null),
+            "onRunningChange" => {
+                if let Some(tab) = item["aborted"].as_str() {
+                    desktop_autopilot::aborted(tab).await;
+                }
+                Ok(Value::Null)
+            }
+            "announce" => {
+                desktop_autopilot::activity(&item["activity"]);
+                desktop_control::push(id,&json!({"k":"announce","activity":item["activity"]}));
+                Ok(Value::Null)
+            }
+            "onSessionFilesChanged" | "endViews" | "selfDevice" => Ok(Value::Null),
             _ => Err(Fault::new("unsupported", format!("No desktop owner for {q}"))),
         }
     })
@@ -693,6 +730,19 @@ fn no_desktop() -> Fault {
 }
 
 fn desktop_push(id: u64, item: Value) {
+    desktop_control::push(id, &item);
+    if item["k"] == "command"
+        && let Some(tab) = item["tab"].as_str()
+        && let Some(lane) =
+            ctx_of(id).and_then(|ctx| ctx.with(|pool| pool.entry(tab)?.local_lane.clone()))
+    {
+        let command = crate::sidecar::LocalCommand::internal(item["command"].clone());
+        spawn(async move {
+            let _ = lane
+                .command(command, std::time::Duration::from_secs(30))
+                .await;
+        });
+    }
     if item["k"] == "desktopWindowCwd"
         && let Some(ctx) = ctx_of(id)
     {
@@ -727,16 +777,28 @@ impl Ctx {
             });
             return Ok(json!({"status":"awaiting_connection","cwd":item["cwd"]}));
         }
-        let (events, prefs) = self.with(|pool| {
+        let (events, prefs, profile, bridge) = self.with(|pool| {
             let desktop = pool.desktop.as_ref().ok_or_else(no_desktop)?;
-            Ok::<_, Fault>((desktop.events.clone(), desktop.inputs["prefs"].clone()))
+            Ok::<_, Fault>((
+                desktop.events.clone(),
+                desktop.inputs["prefs"].clone(),
+                desktop.profile.clone(),
+                desktop.bridge.clone(),
+            ))
         })?;
         let lane = item["lane"].as_str().unwrap_or(tab);
+        let selected = selection::launch_account(item)?;
         let saved = &item["restoredAccount"];
         let mut params = json!({
-            "tab":lane,"seq":1,"route":true,"cwd":item["cwd"],"fresh":item["fresh"],
+            "tab":lane,"seq":1,"route":true,"bridge":true,
+            "controlEnv":desktop_control::control_env(),
+            "eventFilter":desktop_events::AGENT_EVENTS,
+            "ledgerFile":profile.join("omp-pids.json"),
+            "heldQueueFile":profile.join("held-queue.json"),
+            "suggestFile":profile.join("next-prompt-kept.json"),"cwd":item["cwd"],"fresh":item["fresh"],
             "sessionPath":item["sessionPath"],"backend":item["backend"],"prefsFile":prefs,
-            "accountId":saved["accountId"],"model":saved["model"],"subProvider":saved["subProvider"],
+            "accountId":selected["accountId"],"model":selected["model"],"subProvider":selected["subProvider"],
+            "speed":selected["speed"],"effort":selected["effort"],"accountsDir":profile,
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
         });
@@ -747,13 +809,12 @@ impl Ctx {
         let bot = item["botChat"].is_object();
         if bot {
             params["kind"] = json!("agent");
-            params["bridge"] = json!(true);
             params["botId"] = item["botChat"]["botChatId"].clone();
             params["botChatPort"] = item["botChat"]["botChatPort"].clone();
         }
         // A saved owner is a hard boundary. Do not rebind a missing account or start the
         // host's unconfigured CLI. The lane and ensure_started enforce the same account gate.
-        if let Some(account) = saved["accountId"].as_str() {
+        if let Some(account) = selected["accountId"].as_str() {
             let binding = crate::accounts::resolve_session_isolation(account)
                 .ok()
                 .filter(|binding| {
@@ -774,11 +835,7 @@ impl Ctx {
             events,
         };
         let launch = crate::sidecar::PoolLaunch::from_call(&call, bot)?;
-        let (_, exited) = launch.open(call.events)?;
-        if lane == tab {
-            // A provisional switch owns its receiver until it installs the replacement.
-            selection::watch_desktop(self, tab, lane, crate::sidecar::subscribe(lane));
-        }
+        let (_, exited) = desktop_launch::open(launch, call.events, bridge)?;
         spawn(async move {
             let _ = exited.await;
         });
@@ -867,7 +924,6 @@ async fn open_desktop_pool(
         .to_string_lossy()
         .into_owned();
     let bots = json!({"root":momo_base::paths::bots_root(&home),"file":profile.join("bots.json")});
-    crate::sessions::ipc::start_desktop(events.clone(), &profile, &cwd, bots.clone());
     let owner = crate::hub::Local {
         ask: desktop_ask,
         push: desktop_push,
@@ -875,10 +931,20 @@ async fn open_desktop_pool(
     crate::hub::open_desktop(&profile, owner, &tools)?;
     crate::hub::open_local(&KIND, DESKTOP, &turn::desktop_options(&profile), owner)?;
     let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
+    desktop_control::open(&events, &profile).await?;
+    crate::sessions::ipc::start_desktop(events.clone(), &profile, &cwd, bots.clone());
+    let bridge = std::path::PathBuf::from(
+        tools["builtinDir"]
+            .as_str()
+            .ok_or_else(|| Fault::invalid_params("Missing desktop resources"))?,
+    )
+    .with_file_name("gui-bridge");
     ctx.with(|pool| {
         pool.window_tabs_hook = true;
         pool.desktop = Some(Desktop {
-            events,
+            events: events.clone(),
+            profile: profile.clone(),
+            bridge,
             inputs: json!({"prefs":prefs,"bots":bots,"argv":argv,"processCwd":cwd,
                     "home":std::env::home_dir().unwrap_or_else(||home.clone()),"momoHome":home}),
             published: Vec::new(),
@@ -887,6 +953,7 @@ async fn open_desktop_pool(
             paired_folders: HashMap::new(),
         });
     });
+    desktop_autopilot::open()?;
     let mut requests = Vec::new();
     let (path, explicit) = momo_base::fs::startup_cwd(&argv, None, &cwd, &home.to_string_lossy());
     if !recovering {
@@ -1387,6 +1454,7 @@ pub(crate) async fn ipc_answer(
 
             // Older untracked requests without a tab id go to the window's active lane, if it still exists.
             if !submitted
+                && ctx.out.id() != DESKTOP
                 && tab.is_none()
                 && let Some(win) = win
                 && let Value::String(active) = ctx.tab_for_window(win)

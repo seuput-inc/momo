@@ -1079,6 +1079,18 @@ The two remaining process bindings, `procs.systemIpcPort` and `procs.resourcesIp
 - The hosted process registry publishes its live owners on changes and after a restart. Each grant belongs to the connection and profile. The core checks the tag, leader and process start time before ending a child. A page supplies no ownership facts.
 - Resource reads and actions use the native process, pool and disk services. The core constructs a workspace removal request from a known checkout, checks the approved identity and lists the approved work. The hosted DiskCare service still supplies its catalog, session context and runner state. It executes the archive hook and holds the repository lock and removal claim while the core rechecks the blockers and the work at the approved tip. The existing runner joins manual and scheduled cleanup runs.
 
+### Stage 2 B3-71 · Native desktop sessions, extension UI, AgentControl and Autopilot (#482)
+
+The shell-owned pool opens AgentControl and Autopilot before attaching windows. The hosted desktop still opens its own services. Both paths share the Rust lane, agent runtime, coordinator and tool contracts. The hosted tool catalog and Autopilot contracts have parity tests while the TypeScript launch path exists.
+
+- A local tab binds its account before launch. The native launch owner resolves and checks the installed omp package, waits for a restored session lease and supplies the bridge, tool list, environment and event filter. CLI and Direct API tabs keep their account-bound adapters.
+- The pool consumes status, identity and extension requests on the routed lane stream. Ready releases pending commands. A blocking request follows its owner across window changes and only the process that asked can receive the response. Local folder facts and restart decisions are available to the desktop update services.
+- The native chat integration test boots an isolated desktop with a stock RPC fixture process. It exercises the page command path, a host tool, a blocking extension request, the window reply, streamed completion and shutdown without a main process. It does not depend on a provider account.
+
+The additional `desktop_runs_stock_omp_without_main` test needs package omp and Bun on PATH. It launches stock with the shipped bridge and an isolated model configuration. A loopback provider requests `momo_sessions` and `ask`. Stock sends the question as an extension form or an ask dialog. The test checks the returned choice and streamed answer. Run it with `cargo test -p momo-core --lib desktop_runs_stock_omp_without_main -- --ignored`.
+
+The shell cutover, removal of the hosted launch path and packaging changes remain separate. The native owner handles local sessions. Connected-host managed launches, some bot lifecycle and connector callbacks, branch merge and safe worktree removal still require hosted services. The local worker and Autopilot checkout paths share a lock within this core. Disk care must use the same repository lock when the desktop services are combined.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

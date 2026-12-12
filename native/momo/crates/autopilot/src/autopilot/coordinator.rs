@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::audit::{self, Snapshot};
+use super::desktop::Host;
 use super::run::{ChildRun, Run, RunState, Settings, Stall};
 use super::ship::{Fut, Hooks, PrInput, QueueItem, ShipRunner};
 use super::steps::{Ended, Stalled, Steps};
 use super::util::{Oops, R, flag, text};
-use super::{MainPort, Tuning, git_from, now_ms};
+use super::{Tuning, git_from, now_ms};
 use crate::git::run::Git;
 use crate::ports::Port;
 use crate::server::{Answer, Call, Fault, Registry, Reply};
@@ -144,7 +145,7 @@ pub struct Source {
 }
 
 pub struct Coordinator {
-    pub port: MainPort,
+    pub port: Host,
     pub tuning: Tuning,
     pub contracts: Contracts,
     /// Main brings its own `probeRepo` (a parity suite's stand-in): ask it instead of looking at the folder.
@@ -176,7 +177,7 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 static INSTANCES: LazyLock<Mutex<HashMap<u64, Arc<Coordinator>>>> = LazyLock::new(Default::default);
 
-fn instance(port: u64) -> Option<Arc<Coordinator>> {
+pub(super) fn instance(port: u64) -> Option<Arc<Coordinator>> {
     locked(&INSTANCES).get(&port).cloned()
 }
 
@@ -212,6 +213,15 @@ fn truthy(value: Option<&Value>) -> bool {
 /// ship queue, release state, children and stalls as the coordinator holds them, over what the bridge said. `None`:
 /// the frame goes as it is. `busy`: whether a child tab runs a turn (the pool's).
 pub fn page_status(tab: &str, status: &Value, busy: &dyn Fn(&str) -> bool) -> Option<Value> {
+    overlay(tab, status, busy, false)
+}
+
+pub(super) fn overlay(
+    tab: &str,
+    status: &Value,
+    busy: &dyn Fn(&str) -> bool,
+    all_cycles: bool,
+) -> Option<Value> {
     if !truthy(status.get("active")) {
         return None;
     }
@@ -219,6 +229,9 @@ pub fn page_status(tab: &str, status: &Value, busy: &dyn Fn(&str) -> bool) -> Op
         .values()
         .find_map(|coordinator| coordinator.runs_get(tab));
     let Some(run) = run else {
+        if all_cycles {
+            return None;
+        }
         let cycles = status.get("cycles").and_then(Value::as_array);
         return cycles
             .is_some_and(|cycles| cycles.len() > STATUS_CYCLES)
@@ -274,7 +287,11 @@ pub fn page_status(tab: &str, status: &Value, busy: &dyn Fn(&str) -> bool) -> Op
     {
         out.insert("stalls".into(), mirror["stalls"].clone());
     }
-    Some(with_recent_cycles(Value::Object(out)))
+    Some(if all_cycles {
+        Value::Object(out)
+    } else {
+        with_recent_cycles(Value::Object(out))
+    })
 }
 
 // ---- the wire ---------------------------------------------------------------------------------------------------
@@ -314,14 +331,43 @@ fn open(call: Call) -> Answer {
         Ok(port) => port,
         Err(fault) => return failed(fault),
     };
+    start(
+        params.port,
+        Host::Hosted(port.clone()),
+        params.contracts,
+        params.tuning,
+        params.probe_override,
+        params.gh_run_override,
+        params.pr_create_override,
+    );
+    let id = params.port;
+    tokio::spawn(async move {
+        port.until_closed().await;
+        // A later open of the same id (main opening again) owns the entry now.
+        if !port.is_superseded() {
+            locked(&INSTANCES).remove(&id);
+        }
+    });
+    done()
+}
+
+pub(super) fn start(
+    id: u64,
+    port: Host,
+    contracts: Contracts,
+    tuning: Tuning,
+    probe_override: bool,
+    gh_run_override: bool,
+    pr_create_override: bool,
+) {
     let (inbox, queue) = mpsc::unbounded_channel();
     let coordinator = Arc::new(Coordinator {
-        port: port.clone(),
-        tuning: params.tuning,
-        contracts: params.contracts,
-        probe_override: params.probe_override,
-        gh_run_override: params.gh_run_override,
-        pr_create_override: params.pr_create_override,
+        port,
+        tuning,
+        contracts,
+        probe_override,
+        gh_run_override,
+        pr_create_override,
         runs: Mutex::default(),
         child_runs: Mutex::default(),
         start_waits: Mutex::default(),
@@ -332,17 +378,8 @@ fn open(call: Call) -> Answer {
         background: watch::channel(0).0,
         inbox,
     });
-    locked(&INSTANCES).insert(params.port, coordinator.clone());
+    locked(&INSTANCES).insert(id, coordinator.clone());
     tokio::spawn(actor(coordinator, queue));
-    let id = params.port;
-    tokio::spawn(async move {
-        port.until_closed().await;
-        // A later open of the same id (main opening again) owns the entry now.
-        if !port.is_superseded() {
-            locked(&INSTANCES).remove(&id);
-        }
-    });
-    done()
 }
 
 /// Applies main's events in the order they came: what each does before its first await happens here, in that order.
