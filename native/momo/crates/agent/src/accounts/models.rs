@@ -122,10 +122,12 @@ pub fn ladder_rank(level: &str) -> usize {
         .unwrap_or(EFFORT_LADDER.len())
 }
 
-pub fn supports_auto(levels: &[String]) -> bool {
+/// Match the pickers: Off is a legacy setting, not a second adjustable effort.
+pub fn supports_auto(levels: &[impl AsRef<str>]) -> bool {
     let mut concrete = levels
         .iter()
-        .filter(|l| l.as_str() != "auto" && !l.is_empty());
+        .map(AsRef::as_ref)
+        .filter(|l| !matches!(*l, "" | "auto" | "off"));
     concrete
         .next()
         .is_some_and(|first| concrete.any(|other| other != first))
@@ -215,10 +217,21 @@ pub fn effort_variant_of<'a>(
     models: &'a [AccountModelDescriptor],
     id: &str,
 ) -> Option<(&'a AccountModelDescriptor, &'a str)> {
-    if models.iter().any(|model| model.answers_to(id)) {
+    effort_variant_on(models, id, None)
+}
+
+pub(super) fn effort_variant_on<'a>(
+    models: &'a [AccountModelDescriptor],
+    id: &str,
+    sub_provider: Option<&str>,
+) -> Option<(&'a AccountModelDescriptor, &'a str)> {
+    let mut rows = models
+        .iter()
+        .filter(|model| sub_provider.is_none() || model.sub_provider.as_deref() == sub_provider);
+    if rows.clone().any(|model| model.answers_to(id)) {
         return None;
     }
-    models.iter().find_map(|model| {
+    rows.find_map(|model| {
         let level = id.strip_prefix(model.id.as_str())?.strip_prefix('-')?;
         model
             .reasoning_efforts
@@ -703,7 +716,7 @@ pub(super) fn codex_cache_models(
         visibility: String,
         context_window: Option<u64>,
         #[serde(default)]
-        supported_reasoning_levels: Vec<serde::de::IgnoredAny>,
+        supported_reasoning_levels: Vec<serde_json::Value>,
         service_tiers: Option<Vec<Tier>>,
     }
     #[derive(Deserialize)]
@@ -722,6 +735,13 @@ pub(super) fn codex_cache_models(
         .into_iter()
         .filter(|m| m.visibility == "list" && !m.slug.trim().is_empty())
         .map(|m| AccountModelDescriptor {
+            reasoning_efforts: m
+                .supported_reasoning_levels
+                .iter()
+                .filter_map(|row| row.as_str().or_else(|| row["effort"].as_str()))
+                .filter(|level| !matches!(*level, "" | "auto"))
+                .map(str::to_owned)
+                .collect(),
             service_tiers: m
                 .service_tiers
                 .map(|tiers| tiers.into_iter().map(|tier| tier.id).collect()),

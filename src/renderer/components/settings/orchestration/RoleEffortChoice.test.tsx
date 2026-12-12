@@ -25,7 +25,8 @@ Object.assign(window as unknown as Record<string, unknown>, {
 });
 
 const { createRoot } = await import("react-dom/client");
-const { RoleEffortChoice, roleEffortOptions } = await import("./RoleEffortChoice");
+const { roleEffortOptions } = await import("../../../lib/role-effort");
+const { RoleEffortChoice } = await import("./RoleEffortChoice");
 
 const agy = {
 	id: "acct_agy",
@@ -100,6 +101,22 @@ describe("RoleEffortChoice", () => {
 			"high",
 		]);
 		expect(roleEffortOptions([agy], null)).toEqual([]);
+	});
+
+	it("uses the selected sub-provider's reported ladder even when the host knows a newer level", () => {
+		const model = omp.cachedModels[0];
+		const account = {
+			...omp,
+			cachedModels: [
+				{ ...model, subProvider: "first", reasoningEfforts: ["off", "low"] },
+				{ ...model, subProvider: "second", reasoningEfforts: ["new-level", "max", "xhigh", "max"] },
+			],
+		};
+		const options = (subProvider: string) =>
+			roleEffortOptions([account], { accountId: account.id, modelId: model.id, subProvider });
+		expect(options("first")).toEqual(["low"]);
+		expect(options("second")).toEqual(["auto", "xhigh", "max", "new-level"]);
+		expect(options("missing")).toEqual([]);
 	});
 
 	it("reads a role's effort, or the level a legacy effort-row id named, and Auto when it has none", async () => {

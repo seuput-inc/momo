@@ -61,6 +61,11 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 				/>
 			</div>
 			<div className="pt-1">
+				{roles.saveError && (
+					<Banner live variant="danger">
+						{roles.saveError}
+					</Banner>
+				)}
 				{!online ? (
 					<HostOfflineNotice name={name} />
 				) : device && (!window.omp.accountTarget || error) ? (
