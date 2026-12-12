@@ -1,7 +1,7 @@
 //! Node's native desktop chrome: dialogs, notifications and popup menus over the shell's OS backends.
 //! The application menu and the tray are the shell's own (app_menu.rs, tray.rs); Node asks only for popups.
 
-use crate::node_host::Call;
+use crate::host::Call;
 
 #[path = "native_chrome/dialog.rs"]
 pub mod dialog;

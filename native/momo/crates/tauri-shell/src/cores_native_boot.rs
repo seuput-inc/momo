@@ -201,6 +201,31 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
     assert_eq!(own_restarts().current, Some((generation, true)));
     assert_eq!(own_restarts().failed, 0);
 
+    // The profile, stock, terminal, supervisor and pool binds must work even without
+    // the UI running. Port zero is already attached by the real ipc.start above.
+    let inputs = Desktop {
+        binary,
+        cwd: profile.path().to_owned(),
+        user_data: user_data.clone(),
+        bridge: profile.path().join("gui-bridge"),
+        argv: vec![profile.path().to_string_lossy().into_owned()],
+        locale: "en".into(),
+    };
+    let plan = bind(&inputs, false).expect("the core owns the native desktop");
+    assert_eq!(plan["windows"], json!([{"cwd":profile.path()}]));
+    assert_eq!(
+        call("pool.windowCwds", json!({"windows":[19]})).unwrap(),
+        json!([null])
+    );
+    assert!(
+        call(
+            "desktop.quitCheck",
+            json!({"file":user_data.join("prefs.json")})
+        )
+        .unwrap()["confirm"]
+            .is_null()
+    );
+
     let running = tree(pid);
     assert!(
         running.iter().any(|(running, _)| *running == pid),
@@ -211,6 +236,16 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
         .filter(|(_, program)| is_node(program))
         .collect();
     assert!(node.is_empty(), "Node in the core's tree: {node:?}");
+
+    // Verify the real stop receipts too. The shell's ordinary quit drives these same stages.
+    for method in [
+        "desktop.finalize",
+        "terminal.saveForQuit",
+        "desktop.teardown",
+        "desktop.settle",
+    ] {
+        call(method, json!({})).unwrap_or_else(|error| panic!("{method} failed: {error:?}"));
+    }
 
     // The quit's last step: no core, no endpoint folder, no running generation.
     end_all();
@@ -227,4 +262,201 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
         core_ipc::start_call(&caller(), Dir::Invoke, "prefs:get", &json!([{}])).is_err()
     });
     assert_eq!(own_restarts().current, None);
+}
+
+/// A real desktop run, isolated from the test process's singletons and from the user's
+/// profile. No main bundle or Node executable is staged. macOS drives the ordinary signal
+/// quit path and an actual WKWebView. The cross-platform process test above needs only core.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs a built momo-core and momo-tauri-shell, and a logged-in macOS desktop"]
+fn native_core_boot_loads_windows_recovers_their_projects_and_quits() {
+    use std::fs;
+    use std::process::{Child, Stdio};
+
+    struct DesktopChild(Child);
+    impl Drop for DesktopChild {
+        fn drop(&mut self) {
+            if self.0.try_wait().is_ok_and(|status| status.is_none()) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path().canonicalize().unwrap();
+    let profile = root.join("userData");
+    let projects = [root.join("first"), root.join("second")];
+    for dir in [
+        "userData",
+        "first",
+        "second",
+        "out/preload",
+        "out/renderer",
+        "resources/gui-bridge",
+    ] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let core = core_binary(&root.join("resources"), false);
+    fs::create_dir_all(core.parent().unwrap()).unwrap();
+    let binary = momo_core().canonicalize().unwrap();
+    std::os::unix::fs::symlink(binary, &core).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"momo","version":"0.0.0-test"}"#,
+    )
+    .unwrap();
+    // This fixture has no renderer preload to acknowledge a migration. Complete only
+    // its empty profile so the first page the test observes is the app document.
+    let mut migration = crate::profile::Profile::open(&profile).unwrap();
+    let offer = migration.offer().unwrap();
+    assert!(offer["items"].as_object().unwrap().is_empty());
+    migration
+        .acknowledge(offer["id"].as_str().unwrap(), 0)
+        .unwrap();
+    fs::write(root.join("out/preload/tauri.js"), "void 0;").unwrap();
+    fs::write(
+        root.join("out/renderer/index.html"),
+        "<!doctype html><title>Momo</title><main>Ready</main>",
+    )
+    .unwrap();
+    let shell = std::env::var_os("MOMO_SHELL_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            // Cargo puts harnesses in <profile>/deps or <profile>/build/<crate>/<hash>/out.
+            std::env::current_exe()
+                .unwrap()
+                .ancestors()
+                .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))
+                .and_then(Path::parent)
+                .expect("set MOMO_SHELL_BIN for a harness outside Cargo's target directory")
+                .join("momo-tauri-shell")
+        })
+        .canonicalize()
+        .expect("build momo-tauri-shell before this test");
+    let mut launch = Command::new(shell);
+    launch
+        .current_dir(&root)
+        .env("MOMO_APP_DIR", &root)
+        .env("MOMO_TEST_MOMO_HOME", &root)
+        .env("MOMO_TEST_USER_DATA_DIR", &profile)
+        .env("MOMO_NATIVE_BOOT", "1")
+        .env("MOMO_HEADLESS", "1")
+        .env_remove("MOMO_APP_ENTRY")
+        .env_remove("ELECTRON_RENDERER_URL")
+        .env_remove("MOMO_TEST_SHELL_FAIL_START")
+        .env_remove("MOMO_LAUNCH_GUARD")
+        .stdin(Stdio::null());
+    let mut child = DesktopChild(launch.arg(&projects[0]).spawn().unwrap());
+    let shell_pid = child.0.id();
+    let log = profile.join("tauri-shell.jsonl");
+    let events = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect::<Vec<_>>()
+    };
+    let event = |name: &str| events().into_iter().rev().find(|row| row["event"] == name);
+    let saved = || {
+        let content = fs::read(profile.join("prefs.json")).unwrap_or_default();
+        let prefs = serde_json::from_slice::<Value>(&content).unwrap_or_default();
+        prefs["tabLayouts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|window| {
+                window["tabs"][0]["cwd"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let signal = |pid: u32, kind: &str| {
+        assert!(
+            Command::new("kill")
+                .arg(kind)
+                .arg(pid.to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    until("a mounted native app window", || {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "startup failed: {:?}",
+            events()
+        );
+        event("desktop.ready").is_some() && event("desktop.page_loaded").is_some()
+    });
+    let ready = event("desktop.ready").unwrap();
+    assert_eq!(ready["windows"], 1);
+    let first = ready["pid"].as_u64().unwrap() as u32;
+    let running = tree(shell_pid);
+    assert!(running.iter().any(|(pid, _)| *pid == first));
+    assert!(running.iter().all(|(_, program)| !is_node(program)));
+
+    // Hand over another project through the actual instance listener.
+    let mut second = Command::new(launch.get_program());
+    second.envs(
+        launch
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|value| (k, value))),
+    );
+    assert!(
+        second
+            .current_dir(&root)
+            .arg(&projects[1])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let expected = projects
+        .map(|path| path.to_string_lossy().into_owned())
+        .to_vec();
+    until("both projects' tabs", || {
+        saved() == expected
+            && events()
+                .iter()
+                .filter(|e| e["event"] == "desktop.page_loaded")
+                .count()
+                == 2
+    });
+    assert!(event("profile.migrate.gave_up").is_none());
+    signal(first, "-KILL");
+    until("a new bound pool", || {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "shell ended during recovery"
+        );
+        assert!(
+            event("desktop.reconnect_failed").is_none(),
+            "{:?}",
+            events()
+        );
+        event("desktop.reconnected").is_some()
+    });
+    let next = event("desktop.reconnected").unwrap();
+    assert_eq!(next["windows"], 2);
+    assert_ne!(next["generation"], ready["generation"]);
+    let successor = next["pid"].as_u64().unwrap() as u32;
+    assert_ne!(successor, first);
+    assert!(!alive(first));
+    let running = tree(shell_pid);
+    assert!(running.iter().any(|(pid, _)| *pid == successor));
+    assert!(running.iter().all(|(_, program)| !is_node(program)));
+    assert_eq!(saved(), expected);
+    signal(shell_pid, "-TERM");
+    until("the shell's quit chain", || {
+        child.0.try_wait().unwrap().is_some()
+    });
+    assert!(child.0.wait().unwrap().success(), "{:?}", events());
+    assert!(event("quit.core_failed").is_none());
+    assert!(event("window.children.close_failed").is_none());
+    assert_eq!(event("exit").unwrap()["code"], 0);
+    assert!(!alive(successor));
+    assert_eq!(saved(), expected);
 }

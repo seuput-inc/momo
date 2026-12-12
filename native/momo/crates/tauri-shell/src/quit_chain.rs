@@ -1,5 +1,5 @@
-//! The order of an approved quit. Node asks (`app.quit`) and runs each step's prompts, listeners and effects
-//! (`app.quitHook`); this decides which step runs next, sends each committing step once and drops answers that
+//! The order of an approved quit. The desktop runs each step's prompts, listeners and effects
+//! (`native_hook` or the host's `app.quitHook`). This decides which step runs next, sends each committing step once and drops answers that
 //! are no longer current. No lock is held while a step is sent or answered. A quit the shell asks for itself (the
 //! app menu, the tray, the last window, a restart dialog, a signal) is written to `gui-runtime.jsonl` here, with who
 //! asked, and the chain's next step tells Node it was asked (`asked`), so main logs no second asker and freezes for an
@@ -21,8 +21,8 @@ use crate::native_services::watchdog;
 use crate::wire::WireError;
 use crate::{lifecycle, log, native_sink};
 use serde_json::{Value, json};
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 /// Long enough for a healthy teardown (sidecars get their SIGTERM grace), short enough that an update is not stranded.
@@ -426,6 +426,228 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
     });
 }
 
+/// A native boot has no shim listeners. Keep its effects behind the same tickets as the hosted
+/// path. In particular, never block the UI thread that has to show the dialog and close windows.
+pub(crate) fn native_hook(params: Value, answer: native_sink::Answer) -> native_sink::RequestRoute {
+    std::thread::spawn(move || answer(native_step(&params)));
+    native_sink::RequestRoute::Handled
+}
+
+type Pending = Result<crate::core_ipc::PendingCall, Value>;
+
+fn receipt(method: &str, pending: Pending, timeout: Option<Duration>) -> Result<Value, WireError> {
+    pending
+        .and_then(|call| match timeout {
+            Some(limit) => call.wait_for(limit),
+            None => call.wait(),
+        })
+        .map(Option::unwrap_or_default)
+        .map_err(|error| {
+            log::log("quit.core_failed", json!({"method":method,"error":error}));
+            WireError::new(
+                error["code"].as_str().unwrap_or("failed"),
+                error["message"]
+                    .as_str()
+                    .unwrap_or("The core did not answer"),
+            )
+        })
+}
+
+/// Begin stopping service owners before closing their windows. The terminal worker must still
+/// be alive for its final checkpoint. A tab release after this point preserves its history.
+struct Stops {
+    services: Pending,
+    sidecars: Pending,
+}
+
+static STOPS: Mutex<Option<Stops>> = Mutex::new(None);
+
+impl Stops {
+    fn start(mut call: impl FnMut(&'static str, Value) -> Pending) -> Self {
+        let services = call("desktop.teardown", json!({}));
+        // Bounded and best-effort, as saveTerminalsForQuit in terminal/history.ts.
+        let _ = receipt(
+            "terminal.saveForQuit",
+            call("terminal.saveForQuit", json!({})),
+            Some(Duration::from_secs(4)),
+        );
+        let sidecars = call("sidecar.stopAll", json!({"boundMs":12_000}));
+        Self { services, sidecars }
+    }
+
+    /// All receipts matter. Even a failed stop must leave the stores their last flush.
+    fn settle(self, flush: impl FnOnce() -> Pending) -> i32 {
+        let services = receipt(
+            "desktop.teardown",
+            self.services,
+            Some(Duration::from_secs(8)),
+        );
+        let sidecars = receipt(
+            "sidecar.stopAll",
+            self.sidecars,
+            Some(Duration::from_secs(17)),
+        );
+        let stores = receipt("desktop.settle", flush(), Some(Duration::from_secs(5)));
+        i32::from(services.is_err() || sidecars.is_err() || stores.is_err())
+    }
+}
+
+fn native_step(params: &Value) -> Result<Value, WireError> {
+    use crate::core_ipc::call_method;
+    match params["step"].as_str() {
+        Some("before") => Ok(json!(true)),
+        Some("confirm") => {
+            let check = receipt(
+                "desktop.quitCheck",
+                call_method(
+                    "desktop.quitCheck",
+                    json!({"file":crate::core_ipc::prefs_file()}),
+                ),
+                Some(Duration::from_secs(5)),
+            );
+            allow_quit(check, confirm).map(Value::Bool)
+        }
+        Some("finalize") => {
+            // Questions may require the person. No watchdog until the first teardown. On a
+            // failure the worktree is retained and the committed quit still progresses.
+            let _ = receipt(
+                "desktop.finalize",
+                call_method("desktop.finalize", json!({})),
+                None,
+            );
+            Ok(Value::Null)
+        }
+        Some("teardown") => {
+            let stops = Stops::start(call_method);
+            *STOPS.lock().expect("quit stops") = Some(stops);
+            Ok(Value::Null)
+        }
+        Some("close") => Ok(json!(close_windows())),
+        Some("will") => {
+            if let Some(launch) = crate::LAUNCH.get() {
+                launch
+                    .lock()
+                    .expect("launch protection")
+                    .apply("stable", &Value::Null);
+            }
+            Ok(json!(true))
+        }
+        Some("settle") => {
+            crate::window_state::flush(Duration::from_secs(2));
+            let stops = STOPS.lock().expect("quit stops").take();
+            Ok(json!(stops.map_or(1, |s| {
+                s.settle(|| call_method("desktop.settle", json!({})))
+            })))
+        }
+        Some("exit" | "forced") => {
+            let code = match (params["step"].as_str(), params["code"].as_i64()) {
+                (Some("forced"), _) | (_, Some(0)) => 0,
+                (_, Some(1)) => 1,
+                _ => return Err(WireError::invalid("invalid exit code")),
+            };
+            if !lifecycle::EXITING.swap(true, Ordering::SeqCst) {
+                crate::runtime()
+                    .quit
+                    .lock()
+                    .expect("quit chain")
+                    .terminate();
+                native_sink::write_runtime_line_blocking(
+                    json!({
+                        "source":"app-quit",
+                        "message":format!("Exiting with code {code}"),
+                        "details":{"end":true, "code":code},
+                    }),
+                    Duration::from_secs(2),
+                );
+                // Preview and its gateway settle before the owner ends the core and its children.
+                crate::exit_after_preview(code, None);
+            }
+            Ok(Value::Null)
+        }
+        _ => Err(WireError::invalid("unknown quit step")),
+    }
+}
+
+fn allow_quit(
+    check: Result<Value, WireError>,
+    ask: impl FnOnce(&Value) -> bool,
+) -> Result<bool, WireError> {
+    let check = match check {
+        // A failed start must not trap the person in the app. A core that ended took its
+        // lanes with it. A timeout on a live core has no such guarantee.
+        Err(error) if error.code == "core_exited" => return Ok(true),
+        other => other?,
+    };
+    match check.get("confirm") {
+        Some(Value::Null) => Ok(true),
+        Some(reason) if reason == "running work" && check["risk"].is_object() => {
+            Ok(ask(&check["risk"]))
+        }
+        _ => Err(WireError::invalid("invalid quit risk")),
+    }
+}
+
+fn confirm_options(lang: crate::labels::Lang, risk: &Value) -> Value {
+    use crate::labels::{fill, text};
+    let count = |key: &str| risk[key].as_u64().unwrap_or_default().to_string();
+    let detail = fill(
+        lang,
+        "quit.workingBody",
+        &[
+            ("working", &count("workingTabs")),
+            ("total", &count("totalTabs")),
+            ("windows", &count("workingWindows")),
+        ],
+    );
+    json!({
+        "type":"warning",
+        "buttons":[text(lang,"quit.quitAnyway"),text(lang,"quit.keepWorking")],
+        "defaultId":1,"cancelId":1,"message":text(lang,"quit.workingTitle"),"detail":detail,
+    })
+}
+
+fn confirm(risk: &Value) -> bool {
+    let options = confirm_options(crate::tray::language(), risk);
+    let (send, receive) = mpsc::channel();
+    crate::ui::run(move || {
+        let owner = crate::entry::target(&crate::entry::app_windows());
+        crate::native_chrome::dialog::handle(crate::host::Call::local(
+            "dialog.messageBox",
+            json!({"winId":owner,"options":options}),
+            move |reply| {
+                let _ = send.send(reply.is_ok_and(|(box_result, _)| box_result["response"] == 0));
+            },
+        ));
+    });
+    receive.recv().unwrap_or(false)
+}
+
+fn close_windows() -> bool {
+    let mut windows: Vec<_> = crate::runtime()
+        .registry
+        .lock()
+        .expect("registry")
+        .app_documents()
+        .filter_map(|page| page.win)
+        .collect();
+    windows.sort_unstable();
+    for win in windows {
+        let (send, receive) = mpsc::channel();
+        let call =
+            crate::host::Call::local("win.op", json!({"winId":win,"op":"close"}), move |reply| {
+                let _ = send.send(reply);
+            });
+        // Reuse the UI close: save geometry, close Preview children and detach the native page.
+        crate::ui::run(move || crate::dispatch_ui(call));
+        match receive.recv() {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) if matches!(error.code.as_str(), "gone" | "closing") => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// The watchdog step marked as `step` is sent: what main is about to run that could block.
 fn sent_mark(step: Step, update: bool) -> Option<(&'static str, &'static str)> {
     match step {
@@ -529,6 +751,98 @@ mod tests {
     }
 
     const AFTER_TEARDOWN: [Step; 5] = [Before, Close, Will, Settle, Exit];
+
+    #[test]
+    fn only_a_live_risk_prompts_and_a_missing_answer_is_not_consent() {
+        let no_dialog = |_: &Value| panic!("unexpected dialog");
+        assert_eq!(allow_quit(Ok(json!({"confirm":null})), no_dialog), Ok(true));
+        assert_eq!(
+            allow_quit(Err(WireError::new("core_exited", "gone")), no_dialog),
+            Ok(true)
+        );
+        assert!(allow_quit(Err(WireError::new("timeout", "late")), no_dialog).is_err());
+        assert!(allow_quit(Ok(json!({})), no_dialog).is_err());
+        for yes in [false, true] {
+            let check = json!({"confirm":"running work","risk":{"workingTabs":3}});
+            assert_eq!(
+                allow_quit(Ok(check), |risk| {
+                    assert_eq!(risk["workingTabs"], 3);
+                    yes
+                }),
+                Ok(yes)
+            );
+        }
+    }
+
+    #[test]
+    fn native_confirmation_defaults_to_keep_working_and_names_the_risk() {
+        use crate::labels::Lang;
+        let risk = json!({"workingTabs":2,"totalTabs":3,"workingWindows":1});
+        for lang in [Lang::En, Lang::Ko] {
+            let options = confirm_options(lang, &risk);
+            assert_eq!(options["defaultId"], 1);
+            assert_eq!(options["cancelId"], 1);
+            assert_eq!(
+                options["buttons"][1],
+                crate::labels::text(lang, "quit.keepWorking")
+            );
+            let body = options["detail"].as_str().unwrap();
+            assert!(!body.contains('{'));
+            assert!(["1", "2", "3"].iter().all(|number| body.contains(number)));
+        }
+    }
+
+    #[test]
+    fn native_teardown_checkpoints_before_stopping_lanes_and_flushes_after_failures() {
+        for failed in [
+            None,
+            Some("desktop.teardown"),
+            Some("sidecar.stopAll"),
+            Some("desktop.settle"),
+        ] {
+            let mut calls = Vec::new();
+            let mut call = |method: &'static str, params: Value| {
+                calls.push(method);
+                if method == "sidecar.stopAll" {
+                    assert_eq!(params["boundMs"], 12_000);
+                }
+                if Some(method) == failed {
+                    return Err(json!({"code":"test","message":"shutdown failed"}));
+                }
+                Ok(crate::core_ipc::PendingCall::answered(Ok(Some(
+                    Value::Null,
+                ))))
+            };
+            let stops = Stops::start(&mut call);
+            let code = stops.settle(|| call("desktop.settle", json!({})));
+            assert_eq!(code, i32::from(failed.is_some()));
+            assert_eq!(
+                calls,
+                [
+                    "desktop.teardown",
+                    "terminal.saveForQuit",
+                    "sidecar.stopAll",
+                    "desktop.settle"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn native_hook_answers_once_and_rejects_malformed_exit() {
+        let (send, receive) = mpsc::channel();
+        assert!(matches!(
+            native_hook(
+                json!({"step":"before"}),
+                Box::new(move |reply| send.send(reply).unwrap())
+            ),
+            native_sink::RequestRoute::Handled
+        ));
+        assert_eq!(receive.recv().unwrap(), Ok(json!(true)));
+        assert!(receive.recv().is_err());
+        assert!(native_step(&json!({"step":"exit","code":2})).is_err());
+        assert!(native_step(&json!({"step":"unknown"})).is_err());
+    }
 
     #[test]
     fn an_asked_quit_runs_every_step_once_in_order() {

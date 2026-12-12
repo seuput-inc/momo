@@ -7,7 +7,7 @@
 //! Windows: WebView2's DevTools `Runtime.evaluate` with `awaitPromise` and `returnByValue` (a Promise is awaited, as
 //! Electron's is; an exception rejects).
 
-use crate::node_host::Call;
+use crate::host::Call;
 use tauri::WebviewWindow;
 
 /// Starts the evaluation; the call is answered when the engine does (a value, or the script's exception).

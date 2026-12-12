@@ -1,7 +1,7 @@
 //! The app's entry points (docs/rust-node-removal.md, W2): a second launch, macOS `open-url`/`open-file` and the Dock's
 //! `activate`, the window shortcut, and the `momo://` links they carry; and the windows the app menu and the tray act on
-//! (W3). The shell resolves a folder and matches its live windows against the core pool's current cwds. Node still
-//! answers `session.spawnWindow` while it owns the tab acquisition callbacks.
+//! (W3). The shell resolves a folder and matches its live windows against the core pool's current cwds. Initial and subsequent windows use the same
+//! desktop owner and the same quit gate.
 
 use crate::{log, native_sink, page_push, registry::Identity, runtime};
 use serde_json::{Value, json};
@@ -16,8 +16,8 @@ const LINK_SCHEME: &str = "momo";
 const DEEP_LINK: &str = "deep-link";
 /// `IPC_EVENTS.MENU_ACTION` (src/shared/ipc-types.ts).
 const MENU_ACTION: &str = "menu:action";
-/// How long an open waits for Node's window before the next open goes on.
-const NODE_WAIT: Duration = Duration::from_secs(60);
+/// How long an open waits for a window before the next open goes on.
+const DESKTOP_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Open {
@@ -176,7 +176,7 @@ pub fn push(open: Open) {
     QUEUE.push(open);
 }
 
-/// Node's `session.ready`: its startup windows exist and it answers `session.*`.
+/// The startup windows are attached. The entry thread may now serve queued opens.
 pub fn ready() {
     QUEUE.ready();
 }
@@ -309,8 +309,104 @@ pub fn close_target() {
     }
 }
 
+/// Do not block setup: the core asks the UI thread to create each reserved WebView.
+pub(crate) fn start_desktop() -> std::io::Result<()> {
+    let args: Vec<_> = std::env::args_os().collect();
+    let (launch, state) = crate::launch_protection::LaunchProtection::start(
+        &runtime().user_data,
+        crate::wall_clock_ms(),
+        (runtime().packaged && std::env::var("MOMO_HEADLESS").as_deref() != Ok("1"))
+            || std::env::var("MOMO_LAUNCH_GUARD").as_deref() == Ok("1"),
+        args.iter().any(|s| s == "--enable-gpu"),
+        args.iter().any(|s| s == "--disable-gpu"),
+    );
+    let _ = crate::LAUNCH.set(Mutex::new(launch));
+    // The WebView configuration takes an immutable copy before the first page.
+    // Declare both schemes here, then enable media only on the app partition.
+    crate::init_app(&json!({
+        "disableHardwareAcceleration":state["software"],
+        "schemes":[{"scheme":"momo-media"},{"scheme":"omp-visual"}],
+    }))
+    .map_err(std::io::Error::other)?;
+    std::thread::Builder::new()
+        .name("desktop-start".into())
+        .spawn(move || {
+            if let Err(error) = open_initial_windows() {
+                log::log(
+                    "desktop.start_failed",
+                    json!({"code":error.code,"error":error.message}),
+                );
+                if !quit_approved() && !crate::lifecycle::EXITING.swap(true, Ordering::SeqCst) {
+                    crate::exit_after_preview(1, None);
+                }
+                return;
+            }
+            if state["guard"] == true {
+                std::thread::sleep(Duration::from_millis(
+                    state["stableAfterMs"].as_u64().unwrap_or(20_000),
+                ));
+                if let Some(launch) = crate::LAUNCH.get() {
+                    launch
+                        .lock()
+                        .expect("launch protection")
+                        .apply("stable", &Value::Null);
+                }
+            }
+        })?;
+    Ok(())
+}
+
+fn open_initial_windows() -> Result<(), crate::wire::WireError> {
+    let (send, receive) = mpsc::channel();
+    let _ = crate::sessions::dispatch(crate::host::Call::local(
+        "session.op",
+        json!({"partition":"app","op":"handleScheme","args":{"scheme":"momo-media"}}),
+        move |answer| {
+            let _ = send.send(answer);
+        },
+    ));
+    receive
+        .recv_timeout(DESKTOP_WAIT)
+        .map_err(crate::failed)??;
+    let launch = crate::cores::ensure_desktop()?;
+    let lang = launch["language"]
+        .as_str()
+        .and_then(crate::labels::Lang::parse)
+        .unwrap_or_default();
+    crate::tray::set_language(lang);
+    crate::ui::run(move || crate::app_menu::install(lang));
+    let presence = if launch["explicit"] == true {
+        Value::Null
+    } else {
+        crate::update_receipt::relaunch_presence(&runtime().user_data, crate::wall_clock_ms())
+    };
+    for request in launch["windows"].as_array().into_iter().flatten() {
+        let mut request = request.clone();
+        request["presence"] = presence.clone();
+        crate::window_create::spawn(request)?;
+    }
+    if crate::window_create::snapshots().is_empty() && !quit_approved() {
+        crate::window_create::spawn(json!({"skipLayout":true,"presence":presence}))?;
+    }
+    crate::cores::call("desktop.window", json!({"action":"ready"}))?;
+    #[cfg(target_os = "macos")]
+    if presence == "hidden" {
+        crate::ui::run(|| {
+            let _ = runtime().app.hide();
+        });
+    }
+    crate::tray::create();
+    ready();
+    log::log(
+        "desktop.ready",
+        json!({"pid":launch["pid"],"generation":launch["generation"],
+        "windows":crate::window_create::snapshots().len()}),
+    );
+    Ok(())
+}
+
 /// Runs `f` on the UI thread and waits for it; None once the event loop is gone.
-fn on_ui<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) fn on_ui<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (send, receive) = mpsc::channel();
     runtime()
         .app
@@ -321,27 +417,27 @@ fn on_ui<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T>
     receive.recv().ok()
 }
 
-fn ask_node(method: &str, params: Value) -> Value {
-    native_sink::request_blocking(method, params, NODE_WAIT).unwrap_or_else(|error| {
+fn ask_desktop(method: &str, params: Value) -> Value {
+    native_sink::request_blocking(method, params, DESKTOP_WAIT).unwrap_or_else(|error| {
         log::log(
-            "entry.node_failed",
+            "entry.request_failed",
             json!({"method":method,"code":error.code,"error":error.message}),
         );
         Value::Null
     })
 }
 
-fn quit_approved() -> bool {
+pub(crate) fn quit_approved() -> bool {
     runtime().quit.lock().expect("quit chain").approved()
 }
 
-/// A new window from Node: at `cwd`, else with none (the saved layout, or the app's workspace).
+/// A new window: at `cwd`, else with none (the saved layout, or the app's workspace).
 fn spawn_window(cwd: Option<String>) -> Option<u64> {
     if quit_approved() {
         return None;
     }
     let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd":cwd}));
-    ask_node("session.spawnWindow", params)["win"].as_u64()
+    ask_desktop("session.spawnWindow", params)["win"].as_u64()
 }
 
 /// Reads the projects of the supplied live windows in one hub turn, on the entry queue's thread. A failed read
@@ -350,13 +446,24 @@ fn window_projects(pages: &[(u64, u64)]) -> Option<Vec<(u64, String)>> {
     if pages.is_empty() {
         return Some(Vec::new());
     }
+    // A new core can answer a read part-way through restoring the windows. Do not
+    // mistake an unregistered cwd for a different project and open a duplicate.
+    if crate::cores::native()
+        && let Err(error) = crate::cores::ensure_desktop()
+    {
+        log::log(
+            "entry.reconnect_failed",
+            json!({"code":error.code,"error":error.message}),
+        );
+        return None;
+    }
     let windows: Vec<u64> = pages.iter().map(|(_, wc)| *wc).collect();
     let params = json!({ "windows": windows });
     let read = crate::core_ipc::call_method("pool.windowCwds", params.clone())
-        .and_then(|call| call.wait_for(NODE_WAIT))
+        .and_then(|call| call.wait_for(DESKTOP_WAIT))
         .map(|result| result.unwrap_or(Value::Null));
     let read = projects_after_core_loss(read, quit_approved, || {
-        ask_node("session.restoreWindowCwds", params)
+        ask_desktop("session.restoreWindowCwds", params)
     })
     .and_then(|result| {
         serde_json::from_value(result).map_err(|error| json!({"message": error.to_string()}))
@@ -366,8 +473,8 @@ fn window_projects(pages: &[(u64, u64)]) -> Option<Vec<(u64, String)>> {
         .ok()
 }
 
-/// Main opens its pool lazily after a core loss. When this entry is its first reader, main reads the same window
-/// folders through its reattached pool client. Both paths return positional cwd values for the same page ids.
+/// A loss between the readiness check and the read uses the desktop owner's recovery
+/// route. Both paths return positional cwd values for the same page ids.
 fn projects_after_core_loss(
     read: Result<Value, Value>,
     quitting: impl Fn() -> bool,

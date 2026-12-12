@@ -50,6 +50,7 @@ pub fn registry() -> Registry {
     });
     momo_remote::hooks::install(momo_remote::hooks::Hooks {
         feed_remote: crate::pool::feed_remote_hook,
+        device_session_files: crate::pool::device_session_files,
         main_reads_whole: crate::pool::main_reads_whole,
         clear_deleted: crate::sessions::deleted::clear,
         pref: |file, key| crate::prefs::get(file, key).ok().flatten(),
@@ -57,6 +58,60 @@ pub fn registry() -> Registry {
         flush_prefs: || crate::prefs::flush(std::time::Duration::from_secs(2)),
     });
     registry.add("core.echo", |call| Box::pin(echo(call)));
+    registry.add("desktop.quitCheck", |call| {
+        #[derive(serde::Deserialize)]
+        struct Request {
+            file: String,
+        }
+        Box::pin(async move {
+            let Request { file } = call.params()?;
+            let resumes = on_pool(
+                move || crate::prefs::get(&file, "resumeInterrupted"),
+                "Cannot read quit preferences",
+            )
+            .await??
+                != Some(serde_json::Value::Bool(false));
+            Reply::json(&crate::pool::desktop_quit_check(resumes).await?)
+        })
+    });
+    registry.add("desktop.finalize", |call| {
+        Box::pin(async move {
+            crate::pool::finalize_worktrees(call).await?;
+            Reply::json(&())
+        })
+    });
+    registry.add("desktop.teardown", |call| {
+        // The shell keeps this connection (including its port and the terminal worker) alive
+        // through window closes and the last flush. Do not run the connection's EOF cleanup here.
+        let (stopped, receipt) = tokio::sync::oneshot::channel();
+        crate::hub::post(move || {
+            if let Some(tools) = crate::tools::active_instance() {
+                tools.close();
+            }
+            let _ = stopped.send(());
+        });
+        Box::pin(async move {
+            let closing = close_background(&call.events).await;
+            closing.await?;
+            receipt.await.map_err(Fault::internal)?;
+            Reply::json(&())
+        })
+    });
+    registry.add("desktop.settle", |call| {
+        Box::pin(async move {
+            crate::stock::close_all(&call.events).await;
+            crate::web::store::flush_all().await;
+            on_pool(
+                || {
+                    crate::remote::store::flush();
+                    crate::prefs::flush(std::time::Duration::from_secs(2));
+                },
+                "Cannot flush desktop stores",
+            )
+            .await?;
+            Reply::json(&())
+        })
+    });
     crate::accounts::register(&mut registry);
     crate::agent::ipc::register(&mut registry);
     crate::agent::cli_manager::ipc::register(&mut registry);
@@ -186,9 +241,9 @@ where
     momo_base::server::serve_as(input, output, registry, peer).await
 }
 
-/// What every subsystem closes once a connection's input ended (listeners outlive their starting request, not the
-/// input); answers what the end awaits after every request ended.
-async fn close_first(ending: &Events) -> Closing<'_, ()> {
+/// Stop the connection's producers and commit its schedule journal. An orderly native quit
+/// joins the lid restoration and MCP host during settle. EOF joins them after in-flight calls.
+async fn close_background(ending: &Events) -> Closing<'_, Result<(), Fault>> {
     crate::git::admission::close_all(ending);
     crate::logs::close_all(ending);
     let lid_closed = crate::keepawake::close_connection(ending);
@@ -199,12 +254,22 @@ async fn close_first(ending: &Events) -> Closing<'_, ()> {
     crate::aimemory::service::close_all(ending);
     crate::stats::close_all(ending).await;
     crate::gh::auth::close(ending);
+    Box::pin(async move {
+        let lid = lid_closed.await;
+        mcp_hub_closed.await;
+        lid
+    })
+}
+
+/// What every subsystem closes once a connection's input ended (listeners outlive their starting request, not the
+/// input); answers what the end awaits after every request ended.
+async fn close_first(ending: &Events) -> Closing<'_, ()> {
+    let closing = close_background(ending).await;
     crate::stock::close_all(ending).await;
     crate::sidecar::close_all(ending).await;
     crate::ports::close_all(ending);
     Box::pin(async move {
-        let _ = lid_closed.await;
-        mcp_hub_closed.await;
+        let _ = closing.await;
         crate::web::store::flush_all().await;
     })
 }

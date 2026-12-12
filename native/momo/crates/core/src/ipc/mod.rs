@@ -65,7 +65,7 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("pool.spawnWindow", windows::spawn);
+    windows::register(registry);
     fs::register(registry);
     resources::register(registry);
     preview::register(registry);
@@ -281,7 +281,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "app:quit",
-        handler: crate::procs::ipc::ipc_app_quit,
+        handler: windows::quit,
     },
     Owned {
         channel: "app:remove-from-computer",
@@ -1170,6 +1170,7 @@ struct Item {
 
 #[derive(Default)]
 struct State {
+    native_desktop: bool,
     /// None until `ipc.start`: a core started again has no table until the shell hands it the policy again.
     table: Option<HashMap<&'static str, Entry>>,
     user_data: Option<PathBuf>,

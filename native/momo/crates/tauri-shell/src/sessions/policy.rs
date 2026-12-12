@@ -102,7 +102,7 @@ impl Policy {
 }
 
 pub enum Command {
-    Request(crate::node_host::Call, tokio::sync::oneshot::Receiver<()>),
+    Request(crate::host::Call, tokio::sync::oneshot::Receiver<()>),
     PageContext(tokio::sync::oneshot::Sender<Result<shell_preview::Partition, String>>),
 }
 

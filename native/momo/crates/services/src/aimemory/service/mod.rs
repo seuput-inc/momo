@@ -297,6 +297,17 @@ pub fn current_service() -> Option<Arc<Service>> {
         .map(|(_, service)| Arc::clone(service))
 }
 
+/// Peer sync may use only this connection's ready service. Read its phase and address together
+/// so a stop or replacement cannot make a round use the default server.
+pub(crate) fn ready_server(events: &Events) -> Option<Server> {
+    let service = current_service()?;
+    if !service.events.same_output(events) {
+        return None;
+    }
+    let inner = service.inner();
+    (!inner.disposed && inner.state.phase == "ready").then(|| server_from_state(&inner.state))
+}
+
 /// Default initial `AiMemoryState` before the service opens, matching `AiMemoryService.#state`.
 pub fn initial_state() -> State {
     State {

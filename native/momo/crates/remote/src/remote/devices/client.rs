@@ -734,15 +734,23 @@ impl Client {
     }
 
     /// The sessions the host deleted while this computer was off the link (was `deletedOnHost` and its caller in
-    /// index.ts): as link `link` comes up main names the session paths its tabs on the host hold (`remote.ask` `held`),
+    /// index.ts): as link `link` comes up the desktop pool names the paths its tabs on the host hold,
     /// the host answers which of them it deleted (`sessions.deleted`, `SESSIONS_DELETED_MAX_PATHS` a read) and main is
     /// told them as a `host.sessionsDeleted` push. An older host does not know the method; an answer that does not read
     /// tells nothing; a link that dropped meanwhile is asked again by the next one.
     fn read_deleted(&self, link: u64) {
+        let Some(devices) = self.devices() else {
+            return;
+        };
+        let native = devices.native_access;
         let client = self.this();
         tokio::spawn(async move {
-            let held =
-                super::super::ask(&client.events, "held", json!({"client": client.id})).await;
+            let held = if native {
+                crate::hooks::device_session_files(client.device_id.clone()).await
+            } else {
+                // The injected devices rig has a different pool for each computer in the same core.
+                super::super::ask(&client.events, "held", json!({"client": client.id})).await
+            };
             let paths: Vec<&str> = held
                 .as_ref()
                 .and_then(Value::as_array)
@@ -753,7 +761,12 @@ impl Client {
                 .collect();
             let mut deleted = Vec::new();
             for part in paths.chunks(SESSIONS_DELETED_MAX_PATHS) {
-                let read = client.request(SESSIONS_DELETED_METHOD, json!({"paths": part}), None);
+                let read = client.request_on(
+                    Some(link),
+                    SESSIONS_DELETED_METHOD,
+                    json!({"paths": part}),
+                    None,
+                );
                 match read.await {
                     Ok(answer) => match notices::deleted_answer(&answer) {
                         Some(paths) => deleted.extend(paths),
@@ -1543,6 +1556,52 @@ mod tests {
             ));
         }
         all
+    }
+
+    #[tokio::test]
+    async fn memory_sync_sees_only_live_links_of_its_profile_and_connection() {
+        use crate::remote::devices;
+        use crate::server::Call;
+
+        let (client, _commands, dir, _told) = online_client_told("sync-hosts");
+        let events = &client.events;
+        let call = |params: Value| Call {
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            bin: None,
+            scope: Scope::detached(),
+            events: events.clone(),
+        };
+        crate::remote::load_identity(call(json!({"userData": dir})))
+            .await
+            .unwrap();
+        let local = &client.identity.device_id;
+        let opened = devices::open(call(json!({
+            "userData": dir, "identity": local, "appVersion": "1.0.0",
+            "nativeAccess": true, "tailnet": 1,
+        })))
+        .await
+        .unwrap();
+        let answer: Value = serde_json::from_str(opened.result.get()).unwrap();
+        let device = devices::instance(answer["devices"].as_u64().unwrap()).unwrap();
+        device
+            .inner()
+            .clients
+            .insert(client.device_id.clone(), client.clone());
+        let (other, _keep, _frames) = Events::capture();
+        assert!(devices::online_hosts(&other, &dir).is_none());
+        assert!(devices::online_hosts(events, &dir.join("other")).is_none());
+        assert_eq!(
+            devices::online_hosts(events, &dir),
+            Some((local.clone(), vec![client.device_id.clone()]))
+        );
+        client.close();
+        assert_eq!(
+            devices::online_hosts(events, &dir),
+            Some((local.clone(), vec![]))
+        );
+        device.dispose().await;
+        assert!(devices::online_hosts(events, &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

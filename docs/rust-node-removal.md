@@ -1021,6 +1021,25 @@ Computer and phone admission both read the live profile and block book. Missing 
 
 Removed the production bindings for `prefs.ipcPort`, `models.ipcPort`, `stats.runnerFacts`, `omp.bridgeHealthPort` and `gh.authPort`. The diagnostic redactor receives the report in one request. Shell handoff (#473) still covers `appQuit`, `removeFromComputer` and `notify`, including the quit guard, tab mute policy and banner delivery. Sync state must stay aligned with the live device and memory service until that handoff.
 
+### Stage 2 B3-67 · Native desktop lifecycle and core recovery (#473)
+
+`MOMO_NATIVE_BOOT=1` selects the shell-owned desktop. It needs the renderer, preload and staged core. It does not resolve a main entry, start Node or listen for a Node host. Ordinary launches keep the hosted owner until #361.
+
+| Boundary | Native path |
+| --- | --- |
+| Local calls | `host::Call` owns the reply and cancellation lifetime. Preview, native dialogs, window operations and the other native services no longer import the Node adapter. |
+| Page IPC | The shell and core channel tables cover every ordinary page invoke and send. The remaining core-only report retains its policy. Unknown names fail closed. The direct page push fence still orders core pushes before the answer. |
+| Navigation | The shell admits its expected app navigation, the trusted plugin frame and same-document fragments. App popups are denied. HTTP(S) links open externally. Preview keeps its own navigation, popup and login handlers. |
+| Boot | `cores::start_own` creates a fresh generation and private clients endpoint. The shell owns the profile and binds preferences, stock workers, terminal history, file settings and GitHub authentication. The hub attaches deleted sessions, bridge health, tools and the desktop pool before the first window. |
+| Windows | `session.spawnWindow` reserves both ids on the UI thread. The core plans the project, asks for the reserved window on port zero and attaches its tabs. Only an accepted app URL publishes the window. Failure withdraws the reservation or destroys the provisional window. Startup holds layout writes until all windows are registered. |
+| Recovery | Each live window keeps its cwd and last tab layout in the shell. A replacement core rebinds services and restores those handles before `session.restoreWindowCwds` reads the pool. Closed windows cannot reappear through late snapshots. An approved quit prevents a restart. |
+| Quit | The same ticketed chain handles menu, signal and page requests. The native steps check risk, finalize eligible owned worktrees, start service shutdown, checkpoint terminals, stop lanes, close windows, join stops, flush stores and end the owned processes after Preview cleanup. A saved worktree binding alone cannot authorize deletion. |
+| Peer state | The reconnect client reads held paths from the live pool. Memory sync takes its state from online device links and the ready memory server. Injected transports still supply their test state. The shared redactor remains separate. |
+
+The native desktop is an opt-in lifecycle path. The hosted launch still supplies the other live application callbacks tracked in the inventory, including session services, account selection, setup schedules, notifications and removal from this computer. The compatibility adapter and TypeScript main remain in this batch.
+
+The ignored `native_core_boot` tests use a built core. On macOS also build `momo-tauri-shell`. The desktop test starts an isolated profile without a main bundle, loads two WebViews through the instance listener, kills only that launch's core, checks the restored projects and observes an orderly signal quit. Set `MOMO_CORE_BIN` and `MOMO_SHELL_BIN` for builds outside the normal target directories.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
