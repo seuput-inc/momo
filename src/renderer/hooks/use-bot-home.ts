@@ -9,13 +9,11 @@ import { useEffect, useMemo, useState } from "react";
 import type { Bot, BotWorker } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
 import { queryItems } from "../stores/item-query";
-import type { ItemLiveLine } from "./use-items-live";
+import { type ItemLiveLine, itemLiveLines } from "./use-items-live";
 import { LIVE_REVIEW_MS } from "./use-live-review";
 
 /** After a failed read (link down or transient host error), wait before retrying. */
 const RETRY_MS = 30_000;
-/** Keep the shown turn start clock stable within network/poll jitter. */
-const CLOCK_SLACK_MS = 3_000;
 
 export type BotHomeReply = ItemsV2Reply<{ protocol: 2; action: "botHome"; bot: string }>;
 export type BotHomeRoutine = BotHomeReply["routines"][number];
@@ -23,6 +21,7 @@ export type BotHomeBackgroundTask = NonNullable<BotHomeReply["backgroundTasks"]>
 export type BotHomeIdentity = BotHomeReply["identity"];
 
 export interface BotHomeModel {
+	fresh: boolean;
 	workers: readonly BotWorker[];
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
 	/** Null while not yet read from a current host (or on a legacy host), letting `Routines` use `useSchedulesOf`. */
@@ -35,34 +34,8 @@ export interface BotHomeModel {
 const NO_LIVE: ReadonlyMap<string, ItemLiveLine> = new Map();
 const NO_BACKGROUND: readonly BotHomeBackgroundTask[] = [];
 
-function stabilizeSince(previous: number | undefined, elapsed: number | undefined, now: number): number | undefined {
-	if (elapsed === undefined) return undefined;
-	const read = now - elapsed;
-	return previous !== undefined && Math.abs(read - previous) < CLOCK_SLACK_MS ? previous : read;
-}
-
-function buildLiveMap(
-	rows: readonly {
-		item: string;
-		tool?: string;
-		detail?: string;
-		phase?: string;
-		model?: string;
-		progress?: string;
-		elapsed?: number;
-	}[],
-	before: ReadonlyMap<string, ItemLiveLine>,
-	now: number,
-): ReadonlyMap<string, ItemLiveLine> {
-	const lines = new Map<string, ItemLiveLine>();
-	for (const { item, tool, detail, phase, model, progress, elapsed } of rows) {
-		const since = stabilizeSince(before.get(item)?.since, elapsed, now);
-		lines.set(item, { tool, detail, phase, model, progress, since });
-	}
-	return lines;
-}
-
 interface SnapshotState {
+	fresh: boolean;
 	key: string;
 	workers: readonly BotWorker[] | null;
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
@@ -107,8 +80,9 @@ export function useBotHome(
 				const now = Date.now();
 				setSnap(prev => ({
 					key,
+					fresh: true,
 					workers: reply.workers,
-					liveByItem: buildLiveMap(reply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
+					liveByItem: itemLiveLines(reply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
 					routines: reply.legacy ? null : reply.routines,
 					backgroundTasks: reply.backgroundTasks ?? NO_BACKGROUND,
 					identity: reply.identity,
@@ -134,8 +108,9 @@ export function useBotHome(
 						const now = Date.now();
 						setSnap(prev => ({
 							key,
+							fresh: true,
 							workers: null,
-							liveByItem: buildLiveMap(liveReply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
+							liveByItem: itemLiveLines(liveReply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
 							routines: null,
 							backgroundTasks: NO_BACKGROUND,
 							identity: null,
@@ -147,7 +122,11 @@ export function useBotHome(
 						// Fall through to retry timer.
 					}
 				}
-				if (alive) schedule(RETRY_MS);
+				if (alive) {
+					// Keep the last known activity and counters, but a past rate is no longer live.
+					setSnap(prev => (prev?.key === key ? { ...prev, fresh: false } : prev));
+					schedule(RETRY_MS);
+				}
 			} finally {
 				reading = false;
 			}
@@ -167,6 +146,7 @@ export function useBotHome(
 	return useMemo(() => {
 		const current = snap?.key === key ? snap : undefined;
 		return {
+			fresh: enabled && Boolean(current?.fresh),
 			workers: current?.workers ?? bot.workers ?? [],
 			liveByItem: current?.liveByItem ?? NO_LIVE,
 			routines: current?.routines ?? null,
@@ -174,5 +154,5 @@ export function useBotHome(
 			identity: current?.identity ?? null,
 			authoritative: current?.authoritative ?? false,
 		};
-	}, [bot.workers, key, snap]);
+	}, [bot.workers, enabled, key, snap]);
 }

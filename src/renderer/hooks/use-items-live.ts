@@ -6,6 +6,7 @@
  * host's bot carries no workers here). Asked while a row shows one in progress and the window is in view.
  */
 import { useEffect, useState } from "react";
+import type { BotWorkerLive } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
 import { queryItems } from "../stores/item-query";
 import { LIVE_REVIEW_MS } from "./use-live-review";
@@ -16,15 +17,7 @@ const LIVE_RETRY_MS = 30_000;
 const CLOCK_SLACK_MS = 3_000;
 
 /** One item's second line, as the host said it. */
-export interface ItemLiveLine {
-	tool?: string;
-	detail?: string;
-	/** Current turn phase (`thinking`, `responding`, `compacting`, `awaiting_approval`, etc.). */
-	phase?: string;
-	/** `provider/id`. */
-	model?: string;
-	/** Plan progress (`"done/total"`) from the worker's `todoPhases`. */
-	progress?: string;
+export interface ItemLiveLine extends Omit<BotWorkerLive, "elapsed"> {
 	/** When its worker's turn started, on this computer's clock. */
 	since?: number;
 }
@@ -33,13 +26,13 @@ const NONE: ReadonlyMap<string, ItemLiveLine> = new Map();
 
 type LiveRow = ItemsV2Reply<{ protocol: 2; action: "itemsLive"; bot: string }>["live"][number];
 
-function linesOf(rows: readonly LiveRow[], before: ReadonlyMap<string, ItemLiveLine>, now: number) {
+export function itemLiveLines(rows: readonly LiveRow[], before: ReadonlyMap<string, ItemLiveLine>, now: number) {
 	const lines = new Map<string, ItemLiveLine>();
-	for (const { item, tool, detail, model, elapsed } of rows) {
+	for (const { item, elapsed, ...activity } of rows) {
 		const shown = before.get(item)?.since;
 		const read = elapsed === undefined ? undefined : now - elapsed;
 		const since = read !== undefined && shown !== undefined && Math.abs(read - shown) < CLOCK_SLACK_MS ? shown : read;
-		lines.set(item, { tool, detail, model, since });
+		lines.set(item, { ...activity, since });
 	}
 	return lines;
 }
@@ -69,7 +62,7 @@ export function useItemsLive(
 				const reply = await queryItems(device ?? null, { protocol: 2, action: "itemsLive", bot });
 				if (!alive) return;
 				const now = Date.now();
-				setLines(last => ({ key, lines: linesOf(reply.live, last?.key === key ? last.lines : NONE, now) }));
+				setLines(last => ({ key, lines: itemLiveLines(reply.live, last?.key === key ? last.lines : NONE, now) }));
 				if (!reply.legacy) schedule(LIVE_REVIEW_MS);
 			} catch {
 				if (alive) {

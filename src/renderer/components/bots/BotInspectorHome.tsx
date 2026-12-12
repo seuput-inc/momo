@@ -12,7 +12,7 @@
  *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), the latest
  *   done first. In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
- *   progress or model, elapsed clock) with integrated Open (↗), Stop (■) and Merge actions.
+ *   progress or model, elapsed clock, tokens and output rate) with integrated Open (↗), Stop (■) and Merge actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
  *   with Schedules ↗ when local.
  *   Left out while the bot has none (#164).
@@ -52,7 +52,7 @@ import {
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import type { ItemLiveLine } from "../../hooks/use-items-live";
 import { handToTab } from "../../lib/composer-handoff";
-import { cx, formatClock, formatElapsed } from "../../lib/format";
+import { cx, formatClock, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { openBotQuestion } from "../../stores/bot-questions";
@@ -61,6 +61,7 @@ import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
+import { formatTokenRate } from "../chat/TurnOutputMeter";
 import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, StatusDot, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
@@ -521,6 +522,36 @@ function callLine(line: Pick<ItemLiveLine, "tool" | "detail"> | undefined): stri
 	return oneLine(cleanDetail ? `${tool} · ${cleanDetail}` : tool);
 }
 
+/** Whole figures only. The rate gives way before the total as the panel narrows. */
+function ItemTokens({ total, rate, estimated }: { total?: number; rate?: number; estimated?: boolean }) {
+	const t = useT();
+	return (
+		<>
+			{total != null && total > 0 && (
+				<span
+					className="hidden shrink-0 text-sc-xs text-(--sc-text-subtle) tabular-nums @min-[205px]/item:inline"
+					data-inspector-item-tokens
+					title={t("chat.meter.tokens", { tokens: total })}
+				>
+					{formatTokens(total)}
+				</span>
+			)}
+			{rate != null && rate >= 0.05 && (
+				<span
+					className="hidden shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle) tabular-nums @min-[310px]/item:inline"
+					data-inspector-item-rate
+					title={estimated ? t("chat.meter.estimatedTitle") : undefined}
+				>
+					{t(
+						estimated ? "modelPicker.speed" : "chat.meter.rate",
+						estimated ? { value: formatTokenRate(rate) } : { rate: formatTokenRate(rate) },
+					)}
+				</span>
+			)}
+		</>
+	);
+}
+
 /** A running clock from `since` ("3m 14s"), on the one tick every live clock shares. */
 function Elapsed({ since }: { since: number }) {
 	const now = useNowTick(true);
@@ -541,6 +572,7 @@ function WorkingItemRow({
 	item,
 	worker,
 	line,
+	fresh,
 	online,
 	actions,
 	onOpen,
@@ -549,6 +581,7 @@ function WorkingItemRow({
 	item: ListedItem;
 	worker: BotWorker | undefined;
 	line: ItemLiveLine | undefined;
+	fresh: boolean;
 	online: boolean;
 	actions: boolean;
 	onOpen: () => void;
@@ -569,6 +602,7 @@ function WorkingItemRow({
 	const merge = useWorkerMerge(worker, name);
 	const atWork = worker?.state === "working";
 	const review = worker?.state === "idle" && Boolean(worker.branch);
+	const meter = line ?? (atWork ? workerLive : undefined);
 	const since = review
 		? undefined
 		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
@@ -588,7 +622,7 @@ function WorkingItemRow({
 	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStop);
 	return (
 		<li
-			className="group/row relative flex min-w-0 gap-2 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
+			className="@container/item group/row relative flex min-w-0 gap-2 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
 			data-inspector-item-state={review ? "review" : "working"}
 			data-inspector-open-item={item.id}
 		>
@@ -640,7 +674,7 @@ function WorkingItemRow({
 					)}
 				</span>
 				<span className="flex min-w-0 items-center gap-2 text-sc-xs text-(--sc-text-muted)">
-					<span className="min-w-0 flex-[1_1_auto] truncate" data-inspector-item-activity>
+					<span className="min-w-0 flex-1 truncate" data-inspector-item-activity>
 						{activity}
 					</span>
 					{side && (
@@ -652,6 +686,11 @@ function WorkingItemRow({
 							{side}
 						</span>
 					)}
+					<ItemTokens
+						total={Math.max(line?.usageTotal ?? workerLive?.usageTotal ?? 0, item.usageTotal ?? 0)}
+						rate={!review && fresh ? meter?.tokensPerSecond : undefined}
+						estimated={meter?.estimatedRate}
+					/>
 					{review && merge && <MergeButton className="relative z-(--sc-z-raised)" onClick={merge} />}
 				</span>
 			</span>
@@ -965,6 +1004,7 @@ export function BotInspectorHome({
 				<WorkingItemRow
 					actions={!sheet}
 					bot={bot}
+					fresh={home.fresh}
 					item={item}
 					key={item.id}
 					line={home.liveByItem.get(item.id)}
@@ -974,14 +1014,17 @@ export function BotInspectorHome({
 				/>
 			);
 		return (
-			<li key={item.id}>
+			<li className="@container/item" key={item.id}>
 				<ListRow
 					leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
 					// A done row's mark says it: it carries no status word, and its title steps back.
 					meta={
-						closed ? undefined : (
-							<span className="text-sc-xs text-(--sc-text-subtle)">{t(`bots.items.status.${item.status}`)}</span>
-						)
+						!closed || item.usageTotal ? (
+							<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-subtle)">
+								{!closed && t(`bots.items.status.${item.status}`)}
+								<ItemTokens total={item.usageTotal} />
+							</span>
+						) : undefined
 					}
 					onClick={openHere}
 					rowProps={closed ? { "data-inspector-done-item": item.id } : { "data-inspector-open-item": item.id }}

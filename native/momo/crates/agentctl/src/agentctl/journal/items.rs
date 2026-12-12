@@ -102,6 +102,13 @@ pub struct ItemLink {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Provider-reported session total, captured with a worker report or the item's close.
+    #[serde(
+        default,
+        rename = "totalTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_tokens: Option<u64>,
     /// Read-time: a linked session's state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
