@@ -543,7 +543,7 @@ test.describe("on a paired device", () => {
 		await mail.locator("button[aria-expanded]").click();
 		await expect(mail).toContainText("Finished on PC-B");
 		// The board opens from the composer's work rail (#48), the side panel (open by itself on a wide window) closed.
-		await app.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+		await app.page.setViewportSize({ width: 1600, height: 900 });
 		await openWorkBoard(app.page);
 		// The opener's work board lists it like a local child: one opened-session row with its status, the device's
 		// name and its last report. Finished, it folds into the "1 done" row (4e95e79e2) once this window has heard its
@@ -618,7 +618,7 @@ test.describe("on a paired device", () => {
 	test("the opener's board and sidebar follow a session running on the paired device, live", async () => {
 		test.setTimeout(240_000);
 		const { hostProfile, call, client: app } = await pairApps();
-		await app.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+		await app.page.setViewportSize({ width: 1600, height: 900 });
 		const parentTab = (await app.page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId ?? "";
 		const open = await call("momo_session_open", { device: "PC-B" });
 		expect(open.isError, open.text).toBe(false);
@@ -665,7 +665,7 @@ test.describe("on a paired device", () => {
 		test.setTimeout(240_000);
 		const { call, link, state, client: app } = await pairApps({ blips: true });
 		if (!link) throw new Error("no relay");
-		await app.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+		await app.page.setViewportSize({ width: 1600, height: 900 });
 		const open = await call("momo_session_open", { device: "PC-B" });
 		expect(open.isError, open.text).toBe(false);
 		const [child] = opened(open.text);

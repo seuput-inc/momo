@@ -116,7 +116,7 @@ test("picking a session moves no row's title end or age on this computer's list"
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
 	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	const rows = "[data-session-group] .omp-sidebar-session-row";
@@ -195,7 +195,7 @@ test("a pick that changes the list's height moves no row of another project", as
 	const page = await app.firstWindow();
 	// 960 tall: the nav rows and the status bar (the owner's decision, 25 Nov 2026) took ~150 px from the list, and
 	// beta's nine rows alone must fit once alpha folds, while both projects open must not.
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 960));
+	await page.setViewportSize({ width: 1280, height: 960 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	// The Bots section's card for a first bot (orca-bots-ui) is no part of this case's heights: folded to its header.

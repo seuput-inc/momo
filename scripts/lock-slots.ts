@@ -28,7 +28,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { processAlive } from "../src/main/process-alive";
+import { processAlive } from "./process-alive";
 import { baseTemp } from "./run-temp";
 import { workerBudget } from "./worker-budget";
 

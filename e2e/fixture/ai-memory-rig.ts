@@ -81,7 +81,7 @@ export async function launch(rig: Rig, extraEnv: Record<string, string> = {}): P
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 900));
+	await page.setViewportSize({ width: 1180, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page, errors };
 }

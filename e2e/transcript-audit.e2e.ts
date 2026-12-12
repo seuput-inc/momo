@@ -297,19 +297,12 @@ async function launch(
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();
-	await resize(app, 1440, 900);
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 90_000 })
 		.toBe("ready");
 	return { app, page, profile, project };
-}
-
-async function resize(app: ElectronApplication, width: number, height: number): Promise<void> {
-	await app.evaluate(
-		({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-		{ width, height },
-	);
 }
 
 /** Overflow facts: the page, the transcript, and anything spilling past its message column. */
@@ -591,13 +584,13 @@ for (const language of ["en", "ko"] as const)
 				await page.waitForTimeout(300);
 
 				// Narrow window: read through again, then the actions.
-				await resize(app, 800, 600);
+				await page.setViewportSize({ width: 800, height: 600 });
 				await page.waitForTimeout(500);
 				await readThrough("narrow", 40);
 				await toTop();
 				await reveal(firstUser);
 				await shoot("narrow-user-actions");
-				await resize(app, 1440, 900);
+				await page.setViewportSize({ width: 1440, height: 900 });
 				await page.waitForTimeout(400);
 
 				// Branch from a reply into a new tab.

@@ -55,7 +55,7 @@ test("real omp built-in next prompt runs on smol and reaches the composer", asyn
 	});
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await expect
 			.poll(() => page.evaluate(() => window.omp.sidecar.getStatus()), { timeout: 60_000 })
 			.toMatchObject({ status: "ready" });

@@ -22,6 +22,7 @@
  *   device), A's error card says when it is tried again, and the turn goes on by itself once B reads the limit lifted.
  * Captures in the test output directory.
  */
+
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -30,7 +31,8 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { z } from "zod";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
-import { capture, controlToolCaller, cssString, exitApp, readRecords, variants } from "./harness";
+import { desktopPid } from "./fixture/shell-launch";
+import { capture, controlToolCaller, cssString, exitApp, quitApp, readRecords, variants } from "./harness";
 import { survivors } from "./process-tree";
 import {
 	connectHost,
@@ -78,7 +80,7 @@ function isRunning(pid: number): boolean {
  * a relaunch on the same profile in that window fails with "Lock file can not be created" (error 32).
  */
 async function crash(app: ElectronApplication, profile: RemoteProfile): Promise<void> {
-	const pid = await app.evaluate(() => process.pid);
+	const pid = await desktopPid(app);
 	process.kill(pid, "SIGKILL");
 	await expect.poll(() => isRunning(pid), { timeout: 20_000, message: "the killed app must be gone" }).toBe(false);
 	await expect
@@ -808,19 +810,6 @@ test("a device deletes a host's session the host's own window has open: Stop and
 	}
 });
 
-/** Quit the app the way ⌘Q does, and wait for its process to end (interrupted-resume.e2e.ts). */
-async function quit(app: ElectronApplication): Promise<void> {
-	await app.evaluate(({ app: electronApp, dialog }) => {
-		dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as never;
-		setImmediate(() => electronApp.quit());
-	});
-	const child = app.process();
-	const exited = Promise.withResolvers<void>();
-	if (child.exitCode !== null || child.signalCode !== null) exited.resolve();
-	else child.once("exit", () => exited.resolve());
-	await exited.promise;
-}
-
 test("a device quitting mid-turn leaves the turn running on the host, and its relaunch adopts it", async () => {
 	test.setTimeout(300_000);
 	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-quit-")));
@@ -847,7 +836,7 @@ test("a device quitting mid-turn leaves the turn running on the host, and its re
 		const omps = ompPids(hostProfile).length;
 
 		// An update restart is such a quit: before, it closed every tab on the host and the turn was journaled aborted.
-		await quit(client.app);
+		await quitApp(client.app);
 		client = null;
 		// The host has seen the link end: a tab.close sent by the quit would have reached it before.
 		await expect
@@ -958,7 +947,7 @@ test("a device quitting with the host's running tab in the background: its relau
 		await expect.poll(() => remoteStatus(client?.page as Page, deviceId)).toBe("running");
 		const omps = ompPids(hostProfile).length;
 
-		await quit(client.app);
+		await quitApp(client.app);
 		client = null;
 		await expect
 			.poll(
@@ -1024,7 +1013,7 @@ test("a host's running tab the saved layout lost comes back after the device rel
 		expect(oldId).not.toBe("");
 		const omps = ompPids(hostProfile).length;
 
-		await quit(client.app);
+		await quitApp(client.app);
 		client = null;
 		await expect
 			.poll(
@@ -1239,7 +1228,7 @@ test("a host's session at work lights the device's row with no tap, after the de
 		await expect
 			.poll(() => remoteStatus(client?.page as Page, deviceId), { timeout: 30_000 })
 			.toMatch(/^(ready|running)$/);
-		await quit(client.app);
+		await quitApp(client.app);
 		client = null;
 		const prefsFile = path.join(clientProfile.desktop, "prefs.json");
 		const prefs = JSON.parse(await fs.readFile(prefsFile, "utf8")) as {

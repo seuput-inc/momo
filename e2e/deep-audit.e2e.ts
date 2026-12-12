@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import type { SettingEntry, SettingsSchemaResult } from "../src/shared/rpc-types";
+import { runtimeSelection } from "./fixture/shell-launch";
 import { exitApp, launchApp, pressShortcutUntilVisible } from "./harness";
 
 type JsonRecord = Record<string, unknown>;
@@ -807,12 +808,7 @@ async function runAudit(
 		await expect
 			.poll(() => page.evaluate(() => window.omp.sidecar.getStatus()), { timeout: 90_000, intervals: [100, 250] })
 			.toMatchObject({ status: "ready" });
-		evidence.runtime = await app.evaluate(({ app }) => ({
-			isPackaged: app.isPackaged,
-			appPath: app.getAppPath(),
-			resourcesPath: process.resourcesPath,
-			sidecarOverride: process.env.MOMO_OMP ?? null,
-		}));
+		evidence.runtime = await runtimeSelection(app, page);
 		// The audit profile has no provider, so the inline first-run setup takes the empty session.
 		const setup = page.getByRole("region", { name: "Set up Momo", exact: true });
 		await expect(setup).toBeVisible();

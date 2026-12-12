@@ -6,6 +6,7 @@
  * After it the phone reconnects with its old cookie: GET_TABS lists exactly that tab on the same session file, the
  * desktop window has no tab of it, and the sidebar lists the session once.
  */
+
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
@@ -19,6 +20,7 @@ import type { IpcSpawnTabResult, IpcTabInfo } from "../src/shared/ipc-types";
 import { IPC_COMMANDS } from "../src/shared/ipc-types";
 import type { RpcResponse } from "../src/shared/rpc-types";
 import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
+import { desktopPid } from "./fixture/shell-launch";
 import { exitApp, fixtureOmp } from "./harness";
 
 const SESSION_ROWS = ".omp-session-sidebar .omp-sidebar-session-row[data-session-path]";
@@ -64,7 +66,7 @@ async function launch(profile: Profile): Promise<{ app: ElectronApplication; pag
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page };
 }
@@ -246,7 +248,7 @@ function isRunning(pid: number): boolean {
 
 /** SIGKILL of the app's main process: no quit hook, no teardown (interrupted-resume.e2e.ts). */
 async function crash(app: ElectronApplication): Promise<void> {
-	const pid = await app.evaluate(() => process.pid);
+	const pid = await desktopPid(app);
 	process.kill(pid, "SIGKILL");
 	await expect.poll(() => isRunning(pid), { timeout: 20_000, message: "the killed app must be gone" }).toBe(false);
 }

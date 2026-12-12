@@ -41,7 +41,7 @@ async function launch(
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 		.toBe("ready");
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	// Windows 11 Mica: the sidebar is a 62 % tint over a backdrop the compositor draws and axe cannot see; it
 	// composites the tint over white, so the dark theme's 15:1 sidebar text read 4.41:1 (measured on screen: bg
 	// rgb(24,24,26) under rgb(237,237,240); light theme bg 245..255). nativeTheme follows the app's theme, so the

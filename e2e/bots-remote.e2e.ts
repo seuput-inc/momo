@@ -13,7 +13,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { initRepo } from "../src/main/local/git/test-repos";
+import { initRepo } from "./fixture/test-repos";
 import { controlToolCaller, exitApp, openedSessions, untilAnswered } from "./harness";
 import {
 	connectHost,

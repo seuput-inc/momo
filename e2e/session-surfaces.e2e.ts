@@ -90,7 +90,7 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 	const app = await launchApp({ project, desktop, agent, profile });
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await page.setViewportSize({ width: 1280, height: 860 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		const tabs = () => page.evaluate(() => window.omp.tabs.list());
 		const run = (tabId: string, body: { type: "prompt"; message: string } | { type: "bash"; command: string }) =>

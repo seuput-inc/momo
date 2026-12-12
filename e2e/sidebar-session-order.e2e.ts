@@ -74,7 +74,7 @@ test("a dragged session row keeps its new place across a relaunch, and still spl
 
 	app = await launch();
 	let page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 
@@ -103,7 +103,7 @@ test("a dragged session row keeps its new place across a relaunch, and still spl
 	await seed(agent, "s-4", project, "Delta plan", 0);
 	app = await launch();
 	page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	await expect.poll(() => titles(page)).toEqual(["Alpha plan", "Charlie plan", "Bravo plan", "Delta plan"]);

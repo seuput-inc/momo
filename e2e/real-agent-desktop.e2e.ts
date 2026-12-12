@@ -1,12 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { AGENT_DESKTOP_TOOL_PREFIX } from "../resources/gui-bridge/modes/computer-use-contracts";
-import { managedAgentDesktopDir, managedToolsDir } from "../src/main/setup/paths";
 import { exitApp, pressShortcutUntilVisible } from "./harness";
 import { realOmpProfile } from "./real-omp";
 
@@ -217,7 +215,7 @@ test("a first launch drives the text editor with the agent-desktop the app ships
 	test.setTimeout(900_000);
 	const real = await realOmpProfile();
 	const env = WIN ? { ...real.env, LOCALAPPDATA: path.join(real.profile, "local") } : real.env;
-	const tools = managedToolsDir(WIN ? "win32" : "darwin", env, os.homedir(), real.desktop);
+	const tools = WIN ? path.join(real.profile, "local", "momo", "tools") : path.join(real.desktop, "tools");
 	const dir = process.env.MOMO_AGENT_DESKTOP_SHOTS;
 	if (dir) await fs.mkdir(dir, { recursive: true });
 	const notepadsBefore = WIN ? notepadPids() : new Set<number>();
@@ -288,7 +286,7 @@ test("a first launch drives the text editor with the agent-desktop the app ships
 		// The bundled copy ran: no fallback note in the transcript, nothing installed into the managed tools dir.
 		await expect(page.locator("[data-computer-use-note]")).toHaveCount(0);
 		expect(journal).not.toContain("momo-computer-use");
-		expect(existsSync(managedAgentDesktopDir(tools))).toBe(false);
+		expect(existsSync(path.join(tools, "agent-desktop"))).toBe(false);
 		if (WIN) expect(notepadText()).toContain(stamp);
 		else expect(after).toBe(before);
 		// The work card opened, with its first snapshot's tree unfolded: what the renderer makes of agent-desktop's calls.
@@ -297,10 +295,7 @@ test("a first launch drives the text editor with the agent-desktop the app ships
 		const snapshot = card.locator(".omp-tool-card").filter({ hasText: /snapshot/i });
 		if ((await snapshot.count()) > 0) await snapshot.first().locator("button[aria-expanded]").first().click();
 		const opened = await card.boundingBox();
-		await app.evaluate(
-			({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, height),
-			Math.ceil((opened?.height ?? 0) + 260),
-		);
+		await page.setViewportSize({ width: 1440, height: Math.ceil((opened?.height ?? 0) + 260) });
 		await card.scrollIntoViewIfNeeded();
 		const expanded = dir
 			? path.join(dir, "4-work-card-expanded.png")

@@ -324,10 +324,7 @@ for (const variant of VARIANTS)
 			const page = await app.firstWindow();
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
-			await app.evaluate(
-				({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]?.setContentSize(width, height),
-				variant.size,
-			);
+			await page.setViewportSize({ width: variant.size[0], height: variant.size[1] });
 			await page.waitForFunction(() => window.omp?.rpc != null);
 			await expect
 				.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })

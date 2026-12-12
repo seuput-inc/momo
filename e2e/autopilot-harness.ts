@@ -3,6 +3,7 @@
  * with a temp git repository and a local bare remote, a launch that wires the fake's session files and recorder, and
  * small readers for the run's status, the git state and what the fake agent did.
  */
+
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -10,6 +11,7 @@ import * as path from "node:path";
 import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import type { AutopilotStatus } from "../resources/gui-bridge/modes/autopilot-contracts";
 import { writeShellGh } from "./fixture/shell-gh";
+import { desktopPid } from "./fixture/shell-launch";
 import { launchApp, readRecords } from "./harness";
 import { processesBelow, waitForProcessesToExit } from "./process-tree";
 
@@ -117,7 +119,7 @@ export async function launchAp(profile: ApProfile): Promise<{ app: ElectronAppli
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -159,7 +161,7 @@ export async function layoutSessions(desktop: string): Promise<number> {
 export async function crash(app: ElectronApplication): Promise<void> {
 	const host = app.process();
 	const below = host.pid === undefined ? [] : processesBelow(host.pid);
-	const pid = await app.evaluate(() => process.pid);
+	const pid = await desktopPid(app);
 	process.kill(pid, "SIGKILL");
 	await expect
 		.poll(

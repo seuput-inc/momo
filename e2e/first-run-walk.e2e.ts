@@ -14,9 +14,9 @@ import * as path from "node:path";
 import { chromium, devices, expect, type Locator, type Page, test } from "@playwright/test";
 import { createServer } from "vite";
 import { baseTemp } from "../scripts/run-temp";
-import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
+import { writeFakeOmp } from "./fixture/test-fake-omp";
 import { exitApp, fixtureOmp, launchApp, watchExternalOpens } from "./harness";
 
 const directory = process.env.MOMO_FIRST_RUN_WALK;
@@ -102,9 +102,7 @@ for (const language of ["en", "ko"] as const) {
 		const page = await app.firstWindow();
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await app.evaluate(({ BrowserWindow }) => {
-			BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860);
-		});
+		await page.setViewportSize({ width: 1280, height: 860 });
 		const opened = await watchExternalOpens(app);
 		const screens: Screen[] = [];
 		let clicks = 0;
@@ -213,9 +211,7 @@ for (const language of ["en", "ko"] as const) {
 		page.on("pageerror", error => errors.push(error.message));
 		const timings: Record<string, number> = {};
 		try {
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860);
-			});
+			await page.setViewportSize({ width: 1280, height: 860 });
 			const connect = page.locator('[data-first-run-step="connect"]');
 			await expect(connect).toBeVisible({ timeout: 60_000 });
 			timings.connectVisible = (Date.now() - started) / 1000;

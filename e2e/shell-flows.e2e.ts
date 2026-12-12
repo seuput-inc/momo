@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
-import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
+import { exitApp, fixtureOmp, pressShortcutUntilVisible, setWindowMaximized } from "./harness";
 import { capturer, type Finding, resize } from "./shell-capture";
 
 // Opt-in flow audit of the app shell (MOMO_SHELL_FLOWS=<dir>): multi-step
@@ -349,7 +349,7 @@ for (const [language, theme] of VARIANTS) {
 
 	test(`keyboard flow ${language}`, async () => {
 		test.setTimeout(300_000);
-		await flow("keyboard", language, theme, { sessions: 8 }, async ({ page, app, shoot, notes, findings }) => {
+		await flow("keyboard", language, theme, { sessions: 8 }, async ({ page, shoot, notes, findings }) => {
 			const first = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
 			if (!first) throw new Error("No active tab");
 			await page.evaluate(
@@ -465,7 +465,6 @@ for (const [language, theme] of VARIANTS) {
 			await page.keyboard.press("Escape");
 			await expect(page.getByRole("dialog")).toHaveCount(0);
 			notes.push(`focus after palette Escape: ${JSON.stringify(await focusReport(page))}`);
-			await app.evaluate(() => undefined);
 		});
 	});
 
@@ -757,7 +756,11 @@ for (const [language, theme] of VARIANTS) {
 				if (hidden[0]) await drag(hidden[0].tabId, 0.92, 0.5);
 				await page.keyboard.press("Meta+j");
 				await page.waitForTimeout(400);
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.maximize());
+				// Restore the WebView's real frame for the maximized capture after the fixed viewport shots.
+				const cdp = await page.context().newCDPSession(page);
+				await cdp.send("Emulation.clearDeviceMetricsOverride");
+				await cdp.detach();
+				await setWindowMaximized(page, true);
 				await page.waitForTimeout(600);
 				await shoot("maximized");
 				for (const [width, height] of [
@@ -767,7 +770,7 @@ for (const [language, theme] of VARIANTS) {
 					[800, 600],
 					[640, 480],
 				] as const) {
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.unmaximize());
+					await setWindowMaximized(page, false);
 					await resize(app, width, height);
 					await page.waitForTimeout(400);
 					const actual = await page.evaluate(() => `${innerWidth}x${innerHeight}`);

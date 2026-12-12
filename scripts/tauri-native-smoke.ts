@@ -217,21 +217,27 @@ export async function launchNative(prefix = "native-smoke-", launch: NativeLaunc
 		MOMO_TEST_WEBDRIVER_PORT: String(port),
 	};
 	// A packaged app brings its own pinned Node (MOMO_TAURI_TEST_NODE: <Resources>/node/node); otherwise the staged one.
-	const pinnedNode = process.env.MOMO_TAURI_TEST_NODE
-		? path.resolve(process.env.MOMO_TAURI_TEST_NODE)
-		: path.resolve(
-				"resources/node",
-				`${process.platform}-${process.arch}`,
-				process.platform === "win32" ? "node.exe" : "node",
-			);
-	assert(
-		await access(pinnedNode).then(
-			() => true,
-			() => false,
-		),
-		"The original pinned Node runtime must be staged",
-	);
-	env.MOMO_NODE = pinnedNode;
+	if (env.MOMO_NATIVE_BOOT === "1") {
+		// automation::install still requires the explicit test gate above, even with no inspector to attach to.
+		Reflect.deleteProperty(env, "MOMO_NODE");
+		Reflect.deleteProperty(env, "MOMO_TAURI_TEST_NODE");
+	} else {
+		const pinnedNode = process.env.MOMO_TAURI_TEST_NODE
+			? path.resolve(process.env.MOMO_TAURI_TEST_NODE)
+			: path.resolve(
+					"resources/node",
+					`${process.platform}-${process.arch}`,
+					process.platform === "win32" ? "node.exe" : "node",
+				);
+		assert(
+			await access(pinnedNode).then(
+				() => true,
+				() => false,
+			),
+			"The original pinned Node runtime must be staged",
+		);
+		env.MOMO_NODE = pinnedNode;
+	}
 	const child = spawn(binary, options.args, { env, stdio: ["pipe", "pipe", "pipe"] });
 	// Ending the app's stdin after it died must not be an uncaught EPIPE.
 	child.stdin.on("error", () => undefined);

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { MIN_OMP_VERSION } from "../../src/main/omp-runtime";
+import MIN_OMP_VERSION from "../../src/shared/omp-minimum.json" with { type: "json" };
 import { isNewer } from "../../src/shared/version";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./version";
 

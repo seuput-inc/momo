@@ -22,8 +22,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
-import { writeFakeOmp } from "../src/main/test-fake-omp";
-import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
+import { writeFakeOmp } from "./fixture/test-fake-omp";
+import { exitApp, fixtureOmp, pressShortcutUntilVisible, quitApp } from "./harness";
 
 const CAPTURES = process.env.MOMO_SETUP_CAPTURES ?? "";
 
@@ -139,7 +139,7 @@ async function launch(name: string, prefs: Record<string, unknown>, options: Lau
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page, root, errors, server: download.server, finishDownload: download.finish };
 }
@@ -340,7 +340,7 @@ test("setup capture (narrow window)", async () => {
 	test.setTimeout(120_000);
 	const launched = await launch("narrow", { language: "ko" });
 	try {
-		await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(560, 820));
+		await launched.page.setViewportSize({ width: 560, height: 820 });
 		await flow(launched, "narrow-ko", { retry: /.+/ });
 	} finally {
 		await close(launched);
@@ -349,14 +349,7 @@ test("setup capture (narrow window)", async () => {
 
 /** Quit the way a user does (⌘Q runs the quit handlers; `exitApp` would skip them like a kill) and release the fakes. */
 async function quit(launched: Launched): Promise<void> {
-	const exited = Promise.withResolvers<void>();
-	launched.app.process().once("exit", () => exited.resolve());
-	void launched.app
-		.evaluate(({ app }) => {
-			setImmediate(() => app.quit());
-		})
-		.catch(() => undefined);
-	await exited.promise;
+	await quitApp(launched.app);
 	launched.finishDownload();
 	launched.server.close();
 }

@@ -19,8 +19,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { seedFakeGh, writeFakeGh } from "../src/main/github-auth/test-fake-gh";
-import { writeFakeOmp } from "../src/main/test-fake-omp";
+import { seedFakeGh, writeFakeGh } from "./fixture/test-fake-gh";
+import { writeFakeOmp } from "./fixture/test-fake-omp";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible, seedSetupBackoff, variants } from "./harness";
 
 /** gh attempt 1 fails offline; attempt 2 copies the fake gh into the managed tools dir. Other items never run here. */
@@ -157,9 +157,7 @@ for (const language of variants(["en", "ko"] as const)) {
 		try {
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 900);
-			});
+			await page.setViewportSize({ width: 1180, height: 900 });
 			await page.waitForFunction(() => window.omp?.rpc != null);
 
 			const settings = page.locator("[data-settings-page]");

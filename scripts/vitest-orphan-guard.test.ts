@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const GUARD = pathToFileURL(resolve("scripts/vitest-orphan-guard.ts")).href;
-const FAKE_OMP = pathToFileURL(resolve("src/main/test-fake-omp.ts")).href;
+const FAKE_OMP = pathToFileURL(resolve("e2e/fixture/test-fake-omp.ts")).href;
 
 function alive(pid: number): boolean {
 	try {

@@ -37,7 +37,7 @@ async function launch(
 		profile,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -165,7 +165,7 @@ for (const language of variants(["en", "ko"] as const))
 				await capture(page, `${language}-${theme}-local-link`);
 
 				if (language === "en" && theme === "dark") {
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(720, 860));
+					await page.setViewportSize({ width: 720, height: 860 });
 					await reply.locator("table").scrollIntoViewIfNeeded();
 					const table = await reply.locator("table").boundingBox();
 					const content = await reply.boundingBox();

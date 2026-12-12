@@ -56,7 +56,7 @@ async function start(
 	const baseline = samplePs();
 	const app = await launchApp({ ...dirs, env });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await allReady(page, 1);
 	return { app, page, mainPid: app.process().pid ?? 0, baseline, project: dirs.project, agent: dirs.agent };

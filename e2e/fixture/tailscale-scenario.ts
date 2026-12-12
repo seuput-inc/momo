@@ -2,11 +2,11 @@
  * The scenario file of the fake Tailscale CLI (`fake-tailscale.ts`): one JSON document the fake reads on every
  * invocation and mutates when a command changes the daemon (`serve`, `up`), and a test reads and edits to play the
  * user (signs in, approves the machine, enables HTTPS, quits the app). The scenario's shape and what each command
- * answers live in `src/main/tailscale/test-fake-tailscale.ts` (shared with the vitest suites); this file only
+ * answers live in `e2e/fixture/test-fake-tailscale.ts` (shared with the vitest suites); this file only
  * reads and writes the file and the call log.
  */
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import type { FakeTailscaleScenario } from "../../src/main/tailscale/test-fake-tailscale";
+import type { FakeTailscaleScenario } from "./test-fake-tailscale";
 
 export {
 	defaultTailscaleScenario,
@@ -15,7 +15,7 @@ export {
 	type FakeTailscaleScenario,
 	USER_SERVE,
 	USER_SERVE_HOST,
-} from "../../src/main/tailscale/test-fake-tailscale";
+} from "./test-fake-tailscale";
 
 export function readTailscaleScenario(file: string): FakeTailscaleScenario {
 	return JSON.parse(readFileSync(file, "utf8")) as FakeTailscaleScenario;

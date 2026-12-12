@@ -65,9 +65,7 @@ async function launch(
 	const tailscale = await fixtureTailscale(root, scenario);
 	const app = await launchApp({ project, desktop, agent, profile: root, env: { ...tailscale.env } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => {
-		BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 1000);
-	});
+	await page.setViewportSize({ width: 1180, height: 1000 });
 	const opened = await watchExternalOpens(app);
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page, tailscale, root, opened };

@@ -34,7 +34,7 @@ async function launch(
 	);
 	const app = await launchApp({ project, desktop, agent, profile });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -341,14 +341,14 @@ for (const language of variants(["en", "ko"] as const))
 				await capture(page, `${language}-${theme}-files-viewer`);
 
 				if (language === "en" && theme === "dark") {
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(720, 860));
+					await page.setViewportSize({ width: 720, height: 860 });
 					await expect(replyVideo).toBeVisible();
 					const narrow = await replyVideo.boundingBox();
 					const content = await page.locator(".omp-transcript-content").last().boundingBox();
 					if (!narrow || !content) throw new Error("Missing narrow geometry");
 					expect(narrow.x + narrow.width).toBeLessThanOrEqual(content.x + content.width + 1);
 					await capture(page, "narrow-en-dark");
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+					await page.setViewportSize({ width: 1440, height: 900 });
 
 					const first = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
 					if (!first) throw new Error("No active tab");

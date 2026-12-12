@@ -42,7 +42,7 @@ for (const language of ["en", "ko"] as const)
 					await shoot(tab);
 				}
 				// A short window: the popover keeps inside the viewport and scrolls.
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1100, 620));
+				await page.setViewportSize({ width: 1100, height: 620 });
 				await page.waitForTimeout(400);
 				const box = await popover.boundingBox();
 				const viewport = await page.evaluate(() => window.innerHeight);
