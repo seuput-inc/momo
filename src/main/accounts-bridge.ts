@@ -95,7 +95,7 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 	const text = `${code ?? ""} ${message ?? ""}`.toLowerCase();
 	if (/rate[_ -]?limit|429|too many requests/.test(text)) return "rate_limit";
 	if (
-		/quota|usage[_ -]?limit|(?:plan|session|weekly) limit|insufficient[_ -]?quota|resource[_ -]?exhausted|billing|credit/.test(
+		/quota|usage[_ -]?(?:limit|pricing)|(?:plan|session|weekly) limit|resource[_ -]?exhausted|billing|credit|payment[_ -]?required|prepaid balance|spend(?:ing)?[_ -]?(?:limit|cap)|\b402\b|http_402/.test(
 			text,
 		)
 	)

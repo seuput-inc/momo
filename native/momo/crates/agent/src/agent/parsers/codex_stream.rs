@@ -15,6 +15,42 @@ use crate::agent::types::{
     SessionLifecycleState, TokenUsage, TurnFinishReason,
 };
 
+/// Extract the provider's error from app-server notifications, RPC error data and exec JSONL.
+/// Only expose the named error fields, never an entire RPC payload.
+pub(crate) fn codex_error_fields<'a>(
+    error: Option<&'a Value>,
+    envelope: Option<&'a Map<String, Value>>,
+) -> (Option<&'a str>, Option<String>) {
+    let inner = error.and_then(Value::as_object);
+    let turn = envelope
+        .and_then(|obj| obj.get("turn"))
+        .and_then(Value::as_object);
+    let field = |key: &str| {
+        [inner, turn, envelope]
+            .into_iter()
+            .flatten()
+            .find_map(|obj| {
+                non_empty_str(obj, key)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            })
+    };
+    let (code, message) = super::error_fields(error);
+    let code = field("codexErrorInfo")
+        .or_else(|| field("codex_error_info"))
+        .or(code)
+        .or_else(|| field("code"));
+    let message = message.or_else(|| field("message"));
+    let details = field("additionalDetails").or_else(|| field("additional_details"));
+    let message = match (message, details) {
+        (Some(text), Some(details)) if !text.contains(details) => {
+            Some(format!("{text} ({details})"))
+        }
+        _ => message.or(details).map(str::to_owned),
+    };
+    (code, message)
+}
+
 /// Stateful line-by-line parser normalizing Codex CLI events into [`AgentEvent`].
 #[derive(Debug, Default)]
 pub struct CodexStreamParser {
@@ -27,6 +63,8 @@ pub struct CodexStreamParser {
     /// Whether a turn of the thread started: only then does the thread have a rollout Codex can
     /// resume, so only then is it a resume target.
     turn_seen: bool,
+    /// Codex may send the reason in an error notification and leave the failed turn empty.
+    reported_error: bool,
 }
 
 impl CodexStreamParser {
@@ -52,10 +90,30 @@ impl CodexStreamParser {
     /// Resets per-turn item tracking while preserving the Codex `thread_id`.
     pub fn reset_turn(&mut self) {
         self.current_turn_id = None;
+        self.reported_error = false;
         self.streamed_text_len.clear();
         self.streamed_tool_len.clear();
         self.streamed_deltas.clear();
         self.started_tools.clear();
+    }
+
+    fn error_event(
+        &mut self,
+        error: Option<&Value>,
+        envelope: Option<&Map<String, Value>>,
+        fallback: (&str, &str),
+        retryable: bool,
+    ) -> Option<AgentEvent> {
+        let (code, message) = codex_error_fields(error, envelope);
+        if self.reported_error && code.is_none() && message.is_none() {
+            return None;
+        }
+        self.reported_error = true;
+        Some(AgentEvent::Error {
+            code: code.unwrap_or(fallback.0).to_owned(),
+            message: message.unwrap_or_else(|| code.unwrap_or(fallback.1).to_owned()),
+            retryable,
+        })
     }
 
     /// Parses one JSONL line from Codex `app-server` or `exec --json` stdout.
@@ -170,6 +228,7 @@ impl CodexStreamParser {
                 let model = params_obj
                     .and_then(|map| non_empty_str(map, "model"))
                     .map(str::to_owned);
+                self.reported_error = false;
                 self.current_turn_id = turn_id.clone();
                 self.turn_seen = true;
                 events.push(AgentEvent::TurnStarted {
@@ -190,21 +249,17 @@ impl CodexStreamParser {
                     Some("failed" | "error") => TurnFinishReason::Error,
                     _ => TurnFinishReason::Unknown,
                 };
-                if reason == TurnFinishReason::Error
-                    && let Some(error) = turn
+                if reason == TurnFinishReason::Error {
+                    let error = turn
                         .and_then(|map| map.get("error"))
-                        .and_then(Value::as_object)
-                {
-                    events.push(AgentEvent::Error {
-                        code: non_empty_str(error, "codexErrorInfo")
-                            .or_else(|| non_empty_str(error, "code"))
-                            .unwrap_or("codex_error")
-                            .into(),
-                        message: non_empty_str(error, "message")
-                            .unwrap_or("Codex turn failed")
-                            .into(),
-                        retryable: false,
-                    });
+                        .filter(|value| !value.is_null())
+                        .or_else(|| params_obj?.get("error"));
+                    events.extend(self.error_event(
+                        error,
+                        params_obj,
+                        ("codex_error", "Codex turn failed"),
+                        false,
+                    ));
                 }
                 let turn_id = turn
                     .and_then(|map| non_empty_str(map, "id"))
@@ -312,34 +367,16 @@ impl CodexStreamParser {
                 }
             }
             "error" => {
-                let code = params_obj
-                    .and_then(|map| {
-                        map.get("error")
-                            .and_then(Value::as_object)
-                            .and_then(|err| non_empty_str(err, "codexErrorInfo"))
-                            .or_else(|| non_empty_str(map, "code"))
-                    })
-                    .unwrap_or("codex_error")
-                    .to_owned();
-                let message = params_obj
-                    .and_then(|map| {
-                        non_empty_str(map, "message").or_else(|| {
-                            map.get("error")
-                                .and_then(Value::as_object)
-                                .and_then(|err| non_empty_str(err, "message"))
-                        })
-                    })
-                    .unwrap_or("Codex error")
-                    .to_owned();
                 let retryable = params_obj
                     .and_then(|map| map.get("willRetry"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                events.push(AgentEvent::Error {
-                    code,
-                    message,
+                events.extend(self.error_event(
+                    params_obj.and_then(|map| map.get("error")),
+                    params_obj,
+                    ("codex_error", "Codex error"),
                     retryable,
-                });
+                ));
             }
             _ => {}
         }
@@ -365,6 +402,7 @@ impl CodexStreamParser {
             "turn.started" => {
                 let turn_id = non_empty_str(obj, "turn_id").map(str::to_owned);
                 let model = non_empty_str(obj, "model").map(str::to_owned);
+                self.reported_error = false;
                 self.current_turn_id = turn_id.clone();
                 self.turn_seen = true;
                 events.push(AgentEvent::TurnStarted {
@@ -412,20 +450,12 @@ impl CodexStreamParser {
                 self.reset_turn();
             }
             "turn.failed" => {
-                let message = obj
-                    .get("error")
-                    .and_then(|err| match err {
-                        Value::String(text) if !text.is_empty() => Some(text.as_str()),
-                        Value::Object(map) => non_empty_str(map, "message"),
-                        _ => None,
-                    })
-                    .unwrap_or("Codex turn failed")
-                    .to_owned();
-                events.push(AgentEvent::Error {
-                    code: "turn_failed".to_owned(),
-                    message,
-                    retryable: false,
-                });
+                events.extend(self.error_event(
+                    obj.get("error"),
+                    Some(obj),
+                    ("turn_failed", "Codex turn failed"),
+                    false,
+                ));
                 let turn_id = self.current_turn_id.take();
                 let resume_handle = self.resume_handle().map(Box::new);
                 events.push(AgentEvent::TurnFinished {
@@ -435,21 +465,12 @@ impl CodexStreamParser {
                 });
                 self.reset_turn();
             }
-            "error" => {
-                let message = non_empty_str(obj, "message")
-                    .or_else(|| {
-                        obj.get("error")
-                            .and_then(Value::as_object)
-                            .and_then(|err| non_empty_str(err, "message"))
-                    })
-                    .unwrap_or("Codex stream error")
-                    .to_owned();
-                events.push(AgentEvent::Error {
-                    code: "codex_error".to_owned(),
-                    message,
-                    retryable: false,
-                });
-            }
+            "error" => events.extend(self.error_event(
+                obj.get("error"),
+                Some(obj),
+                ("codex_error", "Codex stream error"),
+                false,
+            )),
             _ => {}
         }
     }
@@ -848,6 +869,84 @@ fn compute_suffix_delta(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_failed_turn_keeps_the_provider_reason_before_the_end() {
+        let credits = "Your workspace is out of credits. Add credits to continue.";
+        for (frame, code, message) in [
+            (
+                json!({"method":"turn/completed","params":{"turn":{"status":"failed","error":credits}}}),
+                "codex_error",
+                credits,
+            ),
+            (
+                json!({"method":"turn/completed","params":{"turn":{"status":"failed","message":credits,"codexErrorInfo":"usageLimitExceeded"}}}),
+                "usageLimitExceeded",
+                credits,
+            ),
+            (
+                json!({"method":"turn/completed","params":{"status":"failed","error":{"code":"insufficient_quota","message":"  ","additionalDetails":credits}}}),
+                "insufficient_quota",
+                credits,
+            ),
+            (
+                json!({"type":"turn.failed","error":{"code":"insufficient_quota","message":credits}}),
+                "insufficient_quota",
+                credits,
+            ),
+            (
+                json!({"type":"turn.failed","message":credits}),
+                "turn_failed",
+                credits,
+            ),
+            (
+                json!({"type":"turn.failed","error":{"code":"insufficient_quota"}}),
+                "insufficient_quota",
+                "insufficient_quota",
+            ),
+        ] {
+            let events = CodexStreamParser::new()
+                .parse_line(&frame.to_string())
+                .unwrap();
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [AgentEvent::Error { code: actual_code, message: actual, retryable: false },
+                     AgentEvent::TurnFinished { reason: TurnFinishReason::Error, .. }]
+                        if actual_code == code && actual == message
+                ),
+                "{frame} emitted {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_empty_failure_does_not_replace_an_earlier_error_or_leak_to_the_next_turn() {
+        for (error, end) in [
+            (
+                r#"{"method":"error","params":{"error":{"code":"insufficient_quota","message":"out of credits"}}}"#,
+                r#"{"method":"turn/completed","params":{"turn":{"status":"failed","error":{}}}}"#,
+            ),
+            (
+                r#"{"type":"error","error":{"code":"insufficient_quota","message":"out of credits"}}"#,
+                r#"{"type":"turn.failed","error":" "}"#,
+            ),
+        ] {
+            let mut parser = CodexStreamParser::new();
+            assert!(matches!(parser.parse_line(error).unwrap().as_slice(),
+                [AgentEvent::Error {code, message, ..}] if code == "insufficient_quota" && message == "out of credits"));
+            assert!(matches!(
+                parser.parse_line(end).unwrap().as_slice(),
+                [AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Error,
+                    ..
+                }]
+            ));
+            assert!(matches!(parser.parse_line(end).unwrap().as_slice(),
+                [AgentEvent::Error {message, ..}, AgentEvent::TurnFinished { reason: TurnFinishReason::Error, .. }]
+                if message == "Codex turn failed"));
+        }
+    }
 
     #[test]
     fn only_one_model_calls_usage_reads_as_the_context_the_window_holds() {

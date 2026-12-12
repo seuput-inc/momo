@@ -1014,6 +1014,112 @@ fn registered_rotation_is_always_on_and_handles_missing_omp_sub_provider() {
     assert_eq!(registered(&reg, &req).unwrap()["action"], "stay");
 }
 
+const CREDIT_ERROR: &str = "Your workspace is out of credits. Add credits to continue.";
+
+#[test]
+fn credit_exhaustion_requires_a_rejection_on_every_backend() {
+    use super::rotation::explicit;
+    for backend in [
+        CODEX,
+        CLAUDE,
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::OpenAi),
+        BackendId::Omp,
+    ] {
+        for error in [
+            json!({"message": CREDIT_ERROR}),
+            json!({"message":"Add credits to continue."}),
+            json!({"message":"OUT OF CREDITS"}),
+            json!({"message":"Your credit balance is too low to access this API."}),
+            json!({"message":"Your quota has been exceeded."}),
+            json!({"code":"insufficient_quota"}),
+            json!({"code":"billing_hard_limit_reached"}),
+            json!({"code":"credits_exhausted"}),
+            json!({"code":"HTTP_402"}),
+            json!({"message":"Prepaid balance has been used up"}),
+            json!({"message":"You have reached your specified workspace API usage limits."}),
+        ] {
+            assert!(explicit(&error, backend), "{backend:?}: {error}");
+        }
+        for text in [
+            "The billing portal is unavailable",
+            "Permission denied reading credits or quota",
+            "All available accounts have exhausted their quota",
+            "Could not fetch usage limits",
+        ] {
+            assert!(
+                !explicit(&json!({"message":text}), backend),
+                "{backend:?}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn simultaneous_credit_rejections_share_cooldowns_and_use_only_live_accounts() {
+    use super::rotation::{Request, decide};
+    use crate::accounts::{RotationStrategy, curated_models_for, types::ModelsSource};
+
+    let mut model = curated_models_for(CODEX).remove(0);
+    model.id = "gpt-6.3-astra".into();
+    model.sub_provider = Some("openai-codex".into());
+    let registered = |id| {
+        let mut profile = account(id, BackendId::Omp, id);
+        profile.cached_models = vec![model.clone()];
+        profile.catalog.models_source = ModelsSource::Live;
+        profile
+    };
+    let accounts = [registered("a"), registered("b"), registered("c")];
+    for profiles in [&accounts[..2], &accounts[..]] {
+        let (_dir, book) = fresh_book();
+        let reject = |id: &str| {
+            decide(
+                &book,
+                profiles,
+                &Request {
+                    account_id: id.into(),
+                    model: Some("openai-codex/gpt-6.3-astra".into()),
+                    error: Some(json!({"message":CREDIT_ERROR, "resetsAtMs": NOW + HOUR})),
+                    ..Default::default()
+                },
+                RotationStrategy::Quota,
+                NOW,
+            )
+        };
+
+        let start = std::sync::Barrier::new(4);
+        let mut selected = std::thread::scope(|scope| {
+            let workers = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        reject("a")
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    let result = worker.join().unwrap();
+                    assert_eq!(result["action"], "switch", "{result}");
+                    result["accountId"].as_str().unwrap().to_owned()
+                })
+                .collect::<Vec<_>>()
+        });
+        selected.sort();
+        if profiles.len() == 2 {
+            assert_eq!(selected, ["b"; 4]);
+        } else {
+            // Equal headroom and timestamp still take the preceding worker's pick into account.
+            assert_eq!(selected, ["b", "b", "c", "c"]);
+            assert_eq!(reject("c")["accountId"], "b");
+        }
+        let stopped = reject("b");
+        assert_eq!(stopped, json!({"action":"stop", "resetAtMs":NOW+HOUR}));
+        assert_eq!(reject("a")["action"], "stop");
+    }
+}
+
 #[test]
 fn rotation_crosses_runtimes_only_on_the_same_provider_model_and_endpoint() {
     use super::rotation::{Request, decide};

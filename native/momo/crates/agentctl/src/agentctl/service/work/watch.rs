@@ -47,16 +47,27 @@ impl AgentControl {
             .as_ref()
             .filter(|run| run.stop_reason == "error")
             .map(|run| {
-                run.error_message
-                    .clone()
-                    .filter(|error| !error.trim().is_empty())
-                    .unwrap_or_else(|| "no error text".to_owned())
+                [
+                    run.error_message.as_deref(),
+                    tab.retry_saga
+                        .as_ref()
+                        .map(|saga| saga.error_message.as_str()),
+                    tab.failure.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|reason| !reason.trim().is_empty())
+                .unwrap_or("The provider ended the turn without a reason.")
+                .to_owned()
             });
         let down = match tab.status {
             TabStatus::Exited => Some(()),
             TabStatus::Error if !tab.session_held => Some(()),
             _ => None,
         }
+        // A worker can briefly lose the old lane while the new account starts.
+        // A failed replacement is reported as soon as its preparation token drops.
+        .filter(|()| !(tab.resuming && failed.is_some()))
         .map(|()| {
             tab.failure
                 .clone()
