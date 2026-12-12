@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { Bot, Item } from "../../../../shared/bots";
-import { type ItemsV2Request, projectLegacyItemsV2 } from "../../../../shared/items-v2";
+import { type ItemsV2Request, parseItemsV2Reply, projectLegacyItemsV2 } from "../../../../shared/items-v2";
+import { scrub } from "../../../lib/snapshot-cache";
 import { extendArchive } from "./item-archive";
 import { groupItems } from "./item-model";
 
@@ -69,4 +70,13 @@ it("keeps the readable page and surfaces the missing one offline", async () => {
 	expect(page.error).toBe("Page not cached");
 	expect(page.rows).toHaveLength(50);
 	expect(page.unreadTotal).toBeUndefined();
+});
+
+it("retains the final usage on a cached, revalidated archive page", () => {
+	const request = { protocol: 2, action: "itemsPage", id: bot.id } as const;
+	const page = projectLegacyItemsV2(request, share);
+	page.closed[0].usageTotal = 142300;
+	const restored = parseItemsV2Reply(request, scrub(page));
+	expect(restored.closed[0].usageTotal).toBe(142300);
+	expect(restored.closed[1]).not.toHaveProperty("usageTotal");
 });

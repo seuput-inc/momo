@@ -115,6 +115,80 @@ fn live_activity_stays_in_the_current_turn_and_keeps_its_last_call() {
 }
 
 #[tokio::test]
+async fn usage_counts_each_linked_session_once_and_survives_worker_exit_and_archive() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    for i in [2, 3] {
+        world["tabs"][i]["busy"] = json!(true);
+        world["tabs"][i]["status"] = json!("running");
+    }
+    let (host, _) = rig(
+        world.clone(),
+        Caps::default(),
+        bots_main(Mails::default(), |method, args| {
+            if method != "command" {
+                return None;
+            }
+            let data = match args["command"]["type"].as_str()? {
+                "get_state" => json!({"isStreaming":true, "tokensPerSecond":12.5}),
+                "get_session_stats" if args["tabId"] == "work1" => {
+                    json!({"history":{"totalTokens":142300}, "tokens":{"total":200}})
+                }
+                "get_session_stats" => json!({"tokens":{"total":350}}),
+                _ => return None,
+            };
+            Some(json!({"success":true,"data":data}))
+        }),
+    );
+    own_rows(&host, &root, "Report tokens");
+    host.items()
+        .change("collision", |item| {
+            for target in ["work1", "/s/sender.jsonl"] {
+                item.links.push(ItemLink {
+                    kind: "session".into(),
+                    target: target.into(),
+                    ..Default::default()
+                });
+            }
+        })
+        .unwrap();
+    let caller = host.host.state().tabs[3].clone();
+    host.item_worker_report(&caller, "blocked", "Question", "report1")
+        .await
+        .unwrap();
+    for action in ["botHome", "itemsLive"] {
+        let reply = host
+            .items_answer_from(&json!({"protocol":2,"action":action,"bot":"b"}))
+            .await
+            .unwrap();
+        let line = &reply["live"][0];
+        assert_eq!(line["usageTotal"], 142650);
+        assert_eq!(line["tokensPerSecond"], 25.0);
+        assert!(line.get("estimatedRate").is_none());
+    }
+    world["tabs"].as_array_mut().unwrap().pop();
+    crate::ports::apply_state(host.host.port(), 1, &world.to_string()).unwrap();
+    host.items_change_from(&json!({"action":"item","id":"collision","status":"done"}))
+        .await
+        .unwrap();
+    let page = host
+        .items_query_from(&json!({"protocol":2,"action":"itemsPage","id":"b"}))
+        .unwrap();
+    assert_eq!(page["closed"][0]["usageTotal"], 142650);
+    assert!(page["closed"][0].get("tokensPerSecond").is_none());
+    let stored = serde_json::to_value(host.items().get("collision").unwrap()).unwrap();
+    let restored: ItemRecord = serde_json::from_value(stored).unwrap();
+    assert_eq!(
+        restored
+            .links
+            .iter()
+            .filter_map(|link| link.total_tokens)
+            .sum::<u64>(),
+        142650
+    );
+}
+
+#[tokio::test]
 async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
     let root = Scratch::new();
     let (host, _) = rig(bot_world("demo"), Caps::default(), main_of(|_, _| None));
@@ -1091,6 +1165,8 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
     assert_eq!(home["live"][0]["detail"], "items_feed.rs");
     assert_eq!(home["live"][0]["phase"], "tool_running");
     assert_eq!(home["live"][0]["model"], "antigravity/gemini-2.5-pro");
+    assert!(home["live"][0].get("usageTotal").is_none());
+    assert!(home["live"][0].get("tokensPerSecond").is_none());
 
     // `settle_item_links` heals the stale `momo-pending-stuck` link in place.
     assert!(host.settle_item_links(&host.host.state()));
@@ -1166,7 +1242,7 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
     use crate::sidecar::LaneLiveSnapshot;
 
     // Register a real live lane inbox in `sidecar` that answers `Msg::LiveSnapshot` directly (the same channel a real
-    // non-OMP `Lane` answers on), and verify `bot_home_snapshot` gets tool/detail/phase/model even when main's
+    // `Lane` with a complete snapshot answers on), and verify `bot_home_snapshot` gets tool/detail/phase/model even when main's
     // `command` RPC fails (e.g. windowless/headless tab).
     let lane_tab = format!("test-live-lane-{}", std::process::id());
     let responder = crate::sidecar::register_test_live_lane(
@@ -1178,7 +1254,9 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
             )),
             phase: Some("tool_running".into()),
             model: Some("antigravity/gemini-2.5-pro".into()),
-            non_omp: true,
+            complete: true,
+            total_tokens: 142_300,
+            output_rate: Some((61.5, true)),
         },
     );
 
@@ -1229,7 +1307,12 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
     assert_eq!(home["live"][0]["detail"], "Run core tests");
     assert_eq!(home["live"][0]["phase"], "tool_running");
     assert_eq!(home["live"][0]["model"], "antigravity/gemini-2.5-pro");
-    // No main `command` RPC was even needed for the non-OMP local lane.
+    for line in [&home["live"][0], &home["workers"][0]["live"]] {
+        assert_eq!(line["usageTotal"], 142_300);
+        assert_eq!(line["tokensPerSecond"], 61.5);
+        assert_eq!(line["estimatedRate"], true);
+    }
+    // No main `command` RPC was even needed for the complete local snapshot.
     assert!(!asked.lock().unwrap().iter().any(|(m, _)| m == "command"));
 }
 

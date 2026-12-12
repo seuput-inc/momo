@@ -144,6 +144,9 @@ export interface BotLooks {
 
 /** Live activity of a running worker, read once on its host (`botHome`, #140). */
 export interface BotWorkerLive {
+	usageTotal?: number;
+	tokensPerSecond?: number;
+	estimatedRate?: boolean;
 	/** The tool its running turn calls now, else the last it called; absent before the first. */
 	tool?: string;
 	/** What that call works on, in a few words. */
@@ -276,6 +279,8 @@ export interface ItemEvent {
 }
 
 export interface Item {
+	/** Last recorded total across the item's linked worker sessions. */
+	usageTotal?: number;
 	id: string;
 	bot: string;
 	/** Per bot, from 1. */

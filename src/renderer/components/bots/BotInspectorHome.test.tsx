@@ -834,6 +834,8 @@ describe("the bot Home's items in progress (#79)", () => {
 					detail: "bun test src/renderer",
 					model: "anthropic/claude-opus-5-5",
 					elapsed: 194_000,
+					usageTotal: 142_300,
+					tokensPerSecond: 63.2,
 				},
 				{
 					tool: "Bash",
@@ -841,6 +843,7 @@ describe("the bot Home's items in progress (#79)", () => {
 					model: "anthropic/claude-opus-5-5",
 					progress: "1/2",
 					elapsed: 196_000,
+					usageTotal: 159_400,
 				},
 			];
 			const hostWorker = {
@@ -872,10 +875,12 @@ describe("the bot Home's items in progress (#79)", () => {
 			const row = await show({ ...bot, device, workers: [hostWorker] }, [
 				{ ...linked, device },
 				{ ...waiting, device },
-				{ ...done, device },
+				{ ...done, device, usageTotal: 18_400 },
 			]);
 			const line = row("work-2");
 			expect(line?.getAttribute("data-inspector-item-state")).toBe("working");
+			expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("142.3k");
+			expect(line?.querySelector("[data-inspector-item-rate]")?.textContent).toBe("63 tok/s");
 			// The clock reads from the host's elapsed time and moves with the shared tick.
 			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 14s");
 			// Under the title: the worker's open tool call in one line, and what it runs on.
@@ -900,12 +905,17 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 16s");
 			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("1/2");
 
+			expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("159.4k");
+			expect(line?.querySelector("[data-inspector-item-rate]")).toBeNull();
 			// Waiting and done stay one dense line each: the status word, no second line, no clock.
 			const waits = row("wait-4");
 			expect(waits?.classList.contains("omp-list-row")).toBe(true);
 			expect(waits?.textContent).toContain("Waiting");
 			const finished = globalThis.document.querySelector('[data-inspector-done-item="done-1"]');
 			expect(finished?.classList.contains("omp-list-row")).toBe(true);
+			expect(finished?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("18.4k");
+			expect(finished?.querySelector("[data-inspector-item-rate]")).toBeNull();
+			expect(waits?.querySelector("[data-inspector-item-tokens]")).toBeNull();
 			for (const one of [waits, finished]) {
 				expect(one?.querySelector("[data-inspector-item-activity]")).toBeNull();
 				expect(one?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
@@ -941,6 +951,32 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(asks).toEqual([device ?? null, device ?? null]);
 		},
 	);
+
+	it("hides zero readings and drops a stale rate while keeping the total during a retry", async () => {
+		vi.useFakeTimers();
+		useBotsStore.setState({ hostLive: () => true });
+		const readings = [
+			{ usageTotal: 0, tokensPerSecond: 0 },
+			{ usageTotal: 2180, tokensPerSecond: 36.7, estimatedRate: true },
+		];
+		window.omp.bots.itemsV2 = async (_host, request) => {
+			if (request.action !== "itemsLive") throw new Error("botHome unavailable");
+			const reading = readings.shift();
+			if (!reading) throw new Error("link lost");
+			return parseItemsV2Reply(request, { protocol: 2, live: [{ item: linked.id, ...reading }] });
+		};
+		const row = await show(bot, [linked]);
+		const rate = () => row(linked.id)?.querySelector("[data-inspector-item-rate]")?.textContent;
+		const total = () => row(linked.id)?.querySelector("[data-inspector-item-tokens]")?.textContent;
+		expect(rate()).toBeUndefined();
+		expect(total()).toBeUndefined();
+		await act(async () => vi.advanceTimersByTimeAsync(2000));
+		expect(rate()).toBe("~37 tok/s");
+		expect(total()).toBe("2.2k");
+		await act(async () => vi.advanceTimersByTimeAsync(2000));
+		expect(rate()).toBeUndefined();
+		expect(total()).toBe("2.2k");
+	});
 
 	it("renders the exact same unified Items, Routines and Identity on local and remote hosts and routes remote Open and Stop cleanly (#140, #158)", async () => {
 		useBotsStore.setState({ hostLive: () => true });

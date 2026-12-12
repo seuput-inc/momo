@@ -525,6 +525,7 @@ pub enum Msg {
 /// Live OMP turn activity observed directly from stdout frames in `route_frame` (#140).
 #[derive(Default)]
 struct OmpLiveState {
+    output_rate: super::OutputRate,
     /// Currently executing tool calls (`toolCallId`, `toolName`, `args`), in start order.
     active_tools: Vec<(String, String, Value)>,
     /// Most recent tool call of the running turn (`toolName`, `args`).
@@ -537,6 +538,7 @@ struct OmpLiveState {
 
 impl OmpLiveState {
     fn clear_turn(&mut self) {
+        self.output_rate = Default::default();
         self.active_tools.clear();
         self.last_tool = None;
         self.phase = None;
@@ -558,7 +560,13 @@ impl OmpLiveState {
     }
 
     fn observe_frame(&mut self, ty: &str, raw: &[u8]) {
+        self.output_rate.boundary(ty);
         match ty {
+            "token_rate" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+                    self.output_rate.observe(ty, &v, now_ms());
+                }
+            }
             "agent_start" => {
                 self.active_tools.clear();
                 self.last_tool = None;
@@ -616,6 +624,7 @@ impl OmpLiveState {
             }
             "message_update" => {
                 if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+                    self.output_rate.observe(ty, &v, now_ms());
                     if let Some(msg) = v.get("message") {
                         self.note_message_model(msg);
                     }
@@ -652,7 +661,9 @@ impl OmpLiveState {
             tool,
             phase: self.phase.map(str::to_owned),
             model: self.model.clone(),
-            non_omp: false,
+            complete: false,
+            total_tokens: 0,
+            output_rate: self.output_rate.read(now_ms()),
         }
     }
 }
@@ -7552,6 +7563,8 @@ mod codex_r10_lane_tests {
         );
         let snap = live.snapshot();
         assert_eq!(snap.phase.as_deref(), Some("thinking"));
+        live.observe_frame("token_rate", br#"{"type":"token_rate","rate":32.5}"#);
+        assert_eq!(live.snapshot().output_rate, Some((32.5, false)));
         assert_eq!(snap.model.as_deref(), Some("anthropic/claude-opus-4-6"));
         assert_eq!(snap.tool, None);
 
@@ -7561,6 +7574,7 @@ mod codex_r10_lane_tests {
         );
         let snap = live.snapshot();
         assert_eq!(snap.phase.as_deref(), Some("tool_running"));
+        assert_eq!(snap.output_rate, None);
         assert_eq!(
             snap.tool,
             Some(("bash".into(), json!({"command": "cargo test"})))

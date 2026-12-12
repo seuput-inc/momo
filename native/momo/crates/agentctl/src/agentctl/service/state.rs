@@ -23,7 +23,7 @@ pub struct SessionState {
 }
 
 /// A running worker's live activity snapshot, read once on the host for `itemsLive` and `botHome` (#109, #140).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveWorkerInfo {
     pub tool: Option<String>,
     pub detail: Option<String>,
@@ -33,6 +33,8 @@ pub struct LiveWorkerInfo {
     pub model: Option<String>,
     pub progress: Option<String>,
     pub elapsed: Option<u64>,
+    pub total_tokens: u64,
+    pub output_rate: Option<(f64, bool)>,
 }
 
 impl LiveWorkerInfo {
@@ -43,6 +45,8 @@ impl LiveWorkerInfo {
             && self.model.is_none()
             && self.progress.is_none()
             && self.elapsed.is_none()
+            && self.total_tokens == 0
+            && self.output_rate.is_none()
     }
 
     pub fn to_worker_json(&self) -> Value {
@@ -65,31 +69,31 @@ impl LiveWorkerInfo {
         if let Some(elapsed) = self.elapsed {
             obj.insert("elapsed".into(), json!(elapsed));
         }
+        if self.total_tokens > 0 {
+            obj.insert("usageTotal".into(), json!(self.total_tokens));
+        }
+        if let Some((rate, estimated)) = self.output_rate
+            && rate.is_finite()
+            && rate > 0.0
+        {
+            obj.insert("tokensPerSecond".into(), json!(rate));
+            if estimated {
+                obj.insert("estimatedRate".into(), json!(true));
+            }
+        }
         Value::Object(obj)
     }
 
     pub fn to_item_json(&self, item: &str, session: Option<&str>, include_extended: bool) -> Value {
-        let mut line = json!({ "item": item });
-        if include_extended && let Some(session) = session {
-            line["session"] = json!(session);
-        }
-        if let Some(elapsed) = self.elapsed {
-            line["elapsed"] = json!(elapsed);
-        }
-        if let Some(model) = &self.model {
-            line["model"] = json!(model);
-        }
-        if include_extended && let Some(progress) = &self.progress {
-            line["progress"] = json!(progress);
-        }
-        if include_extended && let Some(phase) = &self.phase {
-            line["phase"] = json!(phase);
-        }
-        if let Some(tool) = &self.tool {
-            line["tool"] = json!(tool);
-            if let Some(detail) = &self.detail {
-                line["detail"] = json!(detail);
+        let mut line = self.to_worker_json();
+        line["item"] = json!(item);
+        if include_extended {
+            if let Some(session) = session {
+                line["session"] = json!(session);
             }
+        } else if let Some(obj) = line.as_object_mut() {
+            obj.remove("phase");
+            obj.remove("progress");
         }
         line
     }
@@ -234,6 +238,38 @@ impl AgentControl {
         }
     }
 
+    /// Read the same counter as the live board when a report or closure commits.
+    pub(super) async fn final_worker_tokens(&self, tab: &ControlTab) -> u64 {
+        if tab.hidden {
+            return 0;
+        }
+        if tab.device.is_none()
+            && let Some(lane) = tab.lane_tab.as_deref()
+            && let Some(snap) = crate::sidecar::lane_live_snapshot(lane).await
+            && snap.complete
+        {
+            return snap.total_tokens;
+        }
+        self.worker_tokens(tab).await
+    }
+
+    /// Prefer journal-wide usage, including requests before compaction.
+    async fn worker_tokens(&self, tab: &ControlTab) -> u64 {
+        if tab.hidden || !tab.status.is_up() {
+            return 0;
+        }
+        let Some(stats) = self
+            .state_data(tab, json!({"type":"get_session_stats"}))
+            .await
+        else {
+            return 0;
+        };
+        stats["history"]["totalTokens"]
+            .as_u64()
+            .or_else(|| stats["tokens"]["total"].as_u64())
+            .unwrap_or(0)
+    }
+
     /// A running worker's live activity on its host (#109, #140): what it does now (active/recent tool + argument
     /// summary, else its live turn phase such as `thinking`/`responding`/`compacting`), the model it runs on, its
     /// plan's progress (`todoPhases`) and how long its turn has run (`elapsed`, ms). Reads directly from the live
@@ -265,17 +301,29 @@ impl AgentControl {
             }
             info.phase = snap.phase.as_deref().and_then(active_turn_phase);
             info.model = snap.model.clone();
-            // Non-OMP lanes hold their complete live state (active/streaming/recent tool, phase, model) in memory
-            // inside `momo-core` and have no OMP `todoPhases`, so no main-process RPC hop is needed.
-            if snap.non_omp {
+            info.total_tokens = snap.total_tokens;
+            info.output_rate = snap.output_rate;
+            if snap.complete {
                 return info;
             }
         }
         let call = |command| self.state_data(tab, command);
-        let (state, page) = tokio::join!(
+        let (tokens, state, page) = tokio::join!(
+            self.worker_tokens(tab),
             call(json!({ "type": "get_state", "brief": true })),
             call(json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 8 })),
         );
+        info.total_tokens = tokens;
+        if let Some(rate) = state
+            .as_ref()
+            .and_then(|s| s["tokensPerSecond"].as_f64())
+            .filter(|rate| *rate > 0.0)
+            && (info.output_rate.is_some()
+                || (lane_snap.is_none()
+                    && state.as_ref().is_some_and(|s| s["isStreaming"] == true)))
+        {
+            info.output_rate = Some((rate, false));
+        }
         let parsed_state =
             state.and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok());
         info.progress = parsed_state
@@ -339,13 +387,6 @@ impl AgentControl {
         info
     }
 
-    /// A running worker's line on its item's row (#109, the legacy `itemsLive` contract).
-    pub async fn live_line(&self, item: &str, tab: &ControlTab) -> Value {
-        self.live_worker_info(tab)
-            .await
-            .to_item_json(item, None, false)
-    }
-
     /// Live background tasks running in a bot home or worker tab (#159):
     /// 1) Running async jobs from `get_jobs` (`bash` -> `"terminal"`, others -> `"task"`).
     /// 2) Active shell/command tool running on a bot home tab (not already listed by `get_jobs`).
@@ -369,7 +410,7 @@ impl AgentControl {
         let supports_jobs = tab
             .backend
             .is_none_or(|b| b == crate::agent::BackendId::Omp)
-            && !lane_snap.as_ref().is_some_and(|snap| snap.non_omp);
+            && !lane_snap.as_ref().is_some_and(|snap| snap.complete);
         if supports_jobs
             && let Some(data) = self.state_data(tab, json!({ "type": "get_jobs" })).await
             && let Some(rows) = data.get("rows").and_then(Value::as_array)

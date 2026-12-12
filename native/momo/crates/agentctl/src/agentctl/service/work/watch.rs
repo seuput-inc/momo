@@ -329,7 +329,7 @@ impl AgentControl {
                     return Some(format!("tool {name} running"));
                 }
                 Some("compacting") => return Some("compacting".to_owned()),
-                _ if snap.non_omp => return None,
+                _ if snap.complete => return None,
                 _ => {}
             }
         }
