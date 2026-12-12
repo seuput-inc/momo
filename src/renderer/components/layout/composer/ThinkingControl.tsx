@@ -1,7 +1,8 @@
 /**
  * Thinking level field for the model picker (its one home: the Run settings popover has none): an
  * explicit choice among every selector the ACTIVE MODEL supports — auto and the model's own effort ladder from
- * get_state, never Off (#244) — never a blind cycler.
+ * get_state, never Off (#244) — never a blind cycler. A ladder of two or more is a step slider (`StepSlider`: the held
+ * level's name beside the label, the thumb livelier the higher the level); a single fixed level stays one segment.
  *
  * Data comes from the model store (`thinkingConfigured`, `availableThinkingLevels`,
  * hydrated from get_state and thinking_level_changed events); selection goes
@@ -9,16 +10,18 @@
  * receipt is authoritative and is applied directly, but only to the tab and
  * session that asked.
  *
- * Speed tier field beside it (`SpeedModeField`): Standard, Fast and Ultrafast as one explicit choice, offered only where
- * the active model has a faster tier (`fastModeSupported` / `ultrafastSupported`, from get_state — stock's own
- * preconditions on OMP, Rust `agent::speed` on agent lanes). A model with no faster tier shows no row: no fake modes.
+ * Speed tiers beside it (`SpeedModeField`, at the end of the thinking header): one icon toggle per faster tier (Zap for
+ * Fast, Gauge for Ultrafast; `SpeedToggles`, which a role's model line shares), offered only where the active model
+ * has that tier (`fastModeSupported` / `ultrafastSupported`, from get_state — stock's own preconditions on OMP, Rust
+ * `agent::speed` on agent lanes). The tier that is on is pressed, and pressing it again is Standard. A model with no
+ * faster tier shows no toggle: no fake modes.
  * Selection goes through the model store's `setSpeedMode`, whose receipt is authoritative. Both fields live in this
  * first-screen module because the model picker and the lazily loaded account picker share them: a module only the
  * pickers import would make the dialogs' chunk export it and lose its facade (`scripts/pwa-plugin.ts`).
  */
 
 import { Gauge, Zap } from "lucide-react";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import type { ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
@@ -33,7 +36,7 @@ import {
 	pickerNative,
 	queueTurnSelection,
 } from "../../../stores/turn-selection";
-import { SegmentedChoice } from "../../common";
+import { IconButton, SegmentedChoice, StepSlider } from "../../common";
 
 export type ThinkingSelector = ThinkingLevel | "auto";
 
@@ -44,8 +47,11 @@ export function useThinkingSelector(): ThinkingSelector {
 	return picked ?? (adjustable ? "auto" : "off");
 }
 
-/** The model picker's effort row: its label over the radio row, nothing under it (the labels say each level). */
-export function ThinkingLevelField({ levels }: { levels?: readonly ThinkingLevel[] }) {
+/**
+ * The model picker's effort row: its label, the held level's name and `end` (the speed toggles) on one line over the
+ * step slider, nothing under it but the steps' names.
+ */
+export function ThinkingLevelField({ levels, end }: { levels?: readonly ThinkingLevel[]; end?: ReactNode }) {
 	const t = useT();
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
@@ -74,31 +80,100 @@ export function ThinkingLevelField({ levels }: { levels?: readonly ThinkingLevel
 
 	const selected = nativeBackend && available.length < 2 ? picked : current;
 	const held = heldEffort(options, selected) as ThinkingSelector | null;
+	const named = options.map(option => ({ value: option, label: effortLabel(t, option) }));
+	const reselect = held !== null && held !== selected;
+	if (options.length > 1) {
+		return (
+			<StepSlider
+				end={end}
+				label={t("input.runSettings.thinking")}
+				labelAttrs={{ "data-thinking-label": true }}
+				onChange={select}
+				optionAttr="data-thinking-option"
+				options={named}
+				reselect={reselect}
+				rootAttrs={{ "data-thinking-level": true }}
+				value={held}
+			/>
+		);
+	}
 	return (
 		<div className="flex flex-col gap-1.5" data-thinking-level>
-			<span data-thinking-label className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
-				{t("input.runSettings.thinking")}
-			</span>
+			<div className="flex min-w-0 items-center gap-2">
+				<span data-thinking-label className="min-w-0 flex-1 text-sc-sm font-medium text-(--sc-text)" id={labelId}>
+					{t("input.runSettings.thinking")}
+				</span>
+				{end}
+			</div>
 			<SegmentedChoice
 				aria-labelledby={labelId}
-				className={
-					options.length > 5
-						? "w-full flex-wrap [&>button]:min-w-max [&>button]:basis-1/5"
-						: "w-full flex-wrap [&>button]:min-w-max"
-				}
+				className="w-full"
 				fit="auto"
 				onChange={select}
 				optionAttr="data-thinking-option"
-				reselect={held !== null && held !== selected}
-				options={options.map(option => ({ value: option, label: effortLabel(t, option) }))}
+				reselect={reselect}
+				options={named}
 				value={held}
 			/>
 		</div>
 	);
 }
 
-/** The Run sheet's glyphs for the same tiers; Standard has none. */
-const ICONS = { standard: undefined, fast: Zap, ultrafast: Gauge } as const;
+/** The faster tiers' glyphs, as the Run sheet draws them. */
+const ICONS = { fast: Zap, ultrafast: Gauge } as const;
+const TIER_NAME = { fast: "input.runSettings.fast", ultrafast: "input.runSettings.ultrafast" } as const;
+
+/**
+ * One icon toggle per faster tier in `options`: the tier that is on is pressed (accent wash, a filled Zap), and
+ * pressing it again picks Standard. `label` leads each toggle's name where several rows carry them (a role);
+ * `inactive` says the tier that is on is one this model does not serve.
+ */
+export function SpeedToggles({
+	options,
+	value,
+	onChange,
+	optionAttr,
+	label,
+	disabled,
+	inactive,
+}: {
+	options: readonly SpeedMode[];
+	value: SpeedMode;
+	onChange: (next: SpeedMode) => void;
+	optionAttr: `data-${string}`;
+	label?: string;
+	disabled?: boolean;
+	inactive?: boolean;
+}) {
+	const t = useT();
+	return (
+		<>
+			{options.map(mode => {
+				if (mode === "standard") return null;
+				const Icon = ICONS[mode];
+				const on = value === mode;
+				const idle = on && inactive;
+				return (
+					<IconButton
+						className={idle ? "[&>svg]:opacity-50" : undefined}
+						data-speed-inactive={idle || undefined}
+						disabled={disabled}
+						icon={<Icon fill={on && mode === "fast" ? "currentColor" : "none"} />}
+						key={mode}
+						label={[label, t(TIER_NAME[mode]), idle && t("input.runSettings.fastInactive")]
+							.filter(Boolean)
+							.join(" · ")}
+						onClick={() => onChange(on ? "standard" : mode)}
+						pressed={on}
+						pressedTone="accent"
+						size="sm"
+						{...{ [optionAttr]: mode }}
+					/>
+				);
+			})}
+		</>
+	);
+}
 
 /** The tiers the active model offers; empty when it has none faster than Standard. */
 export function useSpeedModeOptions(): SpeedMode[] {
@@ -108,9 +183,8 @@ export function useSpeedModeOptions(): SpeedMode[] {
 	return options.length > 1 ? options : [];
 }
 
+/** The active model's speed toggles; a tier left on that this model does not serve is dimmed and says so in its name. */
 export function SpeedModeField() {
-	const t = useT();
-	const labelId = useId();
 	const options = useSpeedModeOptions();
 	const fastModeEnabled = useModelStore(s => s.fastModeEnabled);
 	const fastModeActive = useModelStore(s => s.fastModeActive);
@@ -125,29 +199,16 @@ export function SpeedModeField() {
 		setPending(true);
 		void setSpeedMode(mode).finally(() => setPending(false));
 	};
-	const idle = current !== "standard" && !fastModeActive;
 	return (
-		<div className="flex flex-col gap-1.5" data-speed-mode={current}>
-			<span data-thinking-label className="text-sc-sm font-medium text-(--sc-text)" id={labelId}>
-				{t("input.speed.label")}
-			</span>
-			<SegmentedChoice
-				aria-busy={pending}
-				aria-labelledby={labelId}
-				className="w-full"
-				fit="equal"
+		<span aria-busy={pending || undefined} className="flex shrink-0 items-center gap-0.5" data-speed-mode={current}>
+			<SpeedToggles
+				inactive={current !== "standard" && !fastModeActive}
 				onChange={select}
 				optionAttr="data-speed-option"
-				options={options.map(mode => ({ value: mode, label: t(`input.speed.name.${mode}`), icon: ICONS[mode] }))}
+				options={options}
 				value={current}
 			/>
-			{/* Only a state to know: a tier left on that this model does not serve. Each tier names itself. */}
-			{idle && (
-				<span className="text-sc-xs text-(--sc-text-muted)" data-speed-inactive>
-					{t("input.runSettings.fastInactive")}
-				</span>
-			)}
-		</div>
+		</span>
 	);
 }
 

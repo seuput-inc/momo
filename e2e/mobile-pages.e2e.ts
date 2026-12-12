@@ -537,7 +537,7 @@ for (const { engine, device } of variants(
 					// WebKit rounds fractional segment widths in its intersection ratio.
 					await expect(effort).toBeInViewport({ ratio: 0.999 });
 					await effort.tap();
-					await expect(effort).toHaveAttribute("aria-checked", "true");
+					await expect(effort).toHaveAttribute("data-held", "true");
 				}
 				await search.fill("Carbon");
 				await expect(options.first()).toContainText("Carbon");

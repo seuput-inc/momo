@@ -84,11 +84,13 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 				) : !accounts.loaded || !roles.loaded ? (
 					<SkeletonRows label={t("orchestration.loading")} widths={[64, 52]} />
 				) : accounts.accounts.some(account => account.enabled) ? (
-					// One label column as wide as the longest role, so every role's model starts on the same left edge.
-					<div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1">
+					// One grid for every role: a label column as wide as the longest role, then the model lines' five columns
+					// (model, effort, speed, ×, +), which each `RoleModelPool` line takes as its own (subgrid), so every
+					// role's controls sit under the role's above it.
+					<div className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto_auto_auto] items-start gap-x-1 gap-y-1">
 						{ASSIGNABLE_ROLES.map(role => (
 							<Fragment key={role}>
-								<span className="flex min-h-(--sc-button-sm) items-center text-sc-xs text-(--sc-text-muted)">
+								<span className="flex min-h-(--sc-button-sm) items-center pr-2 text-sc-xs text-(--sc-text-muted)">
 									{t(`orchestration.role.${role}.title`)}
 								</span>
 								<RoleModelPool

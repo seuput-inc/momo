@@ -130,12 +130,14 @@ describe("OrchestrationSection", () => {
 			["review", "Fable 5.2"],
 		]) {
 			const row = container?.querySelector(`[data-orchestration-role="${role}"]`);
-			expect(row?.querySelector("[data-role-model]")?.textContent).toBe(name);
+			expect(row?.querySelector("[data-role-model-name]")?.textContent).toBe(name);
 			expect(row?.querySelector("select")?.value).toBe("auto");
-			expect([...row!.querySelectorAll("[data-role-speed-option]")].map(button => button.textContent)).toEqual([
-				"Standard",
-				"Fast",
-			]);
+			expect(
+				[...row!.querySelectorAll("[data-role-speed-option]")].map(button => [
+					button.getAttribute("data-role-speed-option"),
+					button.getAttribute("aria-pressed"),
+				]),
+			).toEqual([["fast", "false"]]);
 		}
 		expect(update).not.toHaveBeenCalled();
 		expect(accounts[0].cachedModels).toEqual([]);
@@ -198,11 +200,11 @@ describe("OrchestrationSection", () => {
 		});
 		await mount(<OrchestrationSection />);
 		const worker = container?.querySelector('[data-orchestration-role="worker"]');
-		expect(worker?.querySelector("[data-role-model]")?.textContent).toBe("New Model");
+		expect(worker?.querySelector("[data-role-model-name]")?.textContent).toBe("New Model");
 		expect(worker?.querySelector("select")?.value).toBe("high");
 		expect(worker?.querySelector('[data-role-speed-option="fast"]')).toBeTruthy();
 		const review = container?.querySelector('[data-orchestration-role="review"]');
-		expect(review?.querySelector("[data-role-model]")?.textContent).toBe("Updated Astra");
+		expect(review?.querySelector("[data-role-model-name]")?.textContent).toBe("Updated Astra");
 		expect(review?.querySelector("select")?.value).toBe("medium");
 		expect(review?.querySelector('[data-role-speed-option="ultrafast"]')).toBeTruthy();
 		expect(review?.querySelector('[data-role-speed-option="fast"]')).toBeNull();

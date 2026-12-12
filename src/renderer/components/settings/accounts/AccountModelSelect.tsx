@@ -3,8 +3,10 @@ import { useMemo, useState } from "react";
 import { enabledAccounts, type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
 import { type AccountModelRef, accountModelRefKey } from "../../../../shared/orchestration";
 import { modelEffortOptions } from "../../../lib/thinking-label";
+import { BackendMark } from "../../agent-backends/BackendMark";
 import { Button, IconButton, Modal } from "../../common";
 import { ProviderModelList } from "../../dialogs/ProviderModelList";
+import { ProviderMark } from "../providers/ProviderMark";
 
 export interface AccountModelSelectProps {
 	accounts: readonly RegisteredAccount[];
@@ -20,6 +22,12 @@ export interface AccountModelSelectProps {
 	device?: string;
 	/** The trigger is a compact + (an "add another" slot at the end of a row); `ariaLabel` is its name. */
 	addIcon?: boolean;
+	/**
+	 * The trigger fills its cell, its mark and name on the leading edge (a column of model lines that line up);
+	 * `compact` also drops the chevron, where the column is narrow and the name needs the room. A name that is cut
+	 * is whole in the trigger's `title`.
+	 */
+	fill?: boolean | "compact";
 }
 
 export function AccountModelSelect({
@@ -34,6 +42,7 @@ export function AccountModelSelect({
 	excludeKeys,
 	device,
 	addIcon = false,
+	fill = false,
 }: AccountModelSelectProps) {
 	const [open, setOpen] = useState(false);
 	const activeAccounts = useMemo(() => {
@@ -55,6 +64,13 @@ export function AccountModelSelect({
 	}, [accounts, excludeKeys]);
 	const currentModel = value && roleModelEffort(accounts, value).model;
 	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
+	// The mark the model's row wears in the list this opens (`ProviderModelList`): its route's, else its account's.
+	const account = value ? accounts.find(candidate => candidate.id === value.accountId) : undefined;
+	const mark = value?.subProvider ? (
+		<ProviderMark className="size-4" provider={{ id: value.subProvider, name: value.subProvider }} />
+	) : account ? (
+		<BackendMark backend={account.backend} className="size-4" />
+	) : null;
 	const openPicker = () => {
 		setOpen(true);
 	};
@@ -74,15 +90,19 @@ export function AccountModelSelect({
 				<Button
 					aria-haspopup="dialog"
 					aria-label={`${ariaLabel} · ${label}`}
-					className="max-w-full"
+					className={fill ? "w-full min-w-0 justify-start! px-2!" : "max-w-full"}
 					data-role-model={ariaLabel}
 					disabled={disabled}
 					size="sm"
+					title={fill ? label : undefined}
 					variant="secondary"
 					onClick={openPicker}
 				>
-					<span className="truncate">{label}</span>
-					<ChevronDown aria-hidden />
+					{mark}
+					<span className={fill ? "min-w-0 flex-1 truncate text-left" : "truncate"} data-role-model-name>
+						{label}
+					</span>
+					{fill !== "compact" && <ChevronDown aria-hidden />}
 				</Button>
 			)}
 			{open && (

@@ -65,6 +65,11 @@ html[data-input="touch"] input[type="range"] {
 	height: var(--sc-touch-target);
 }
 
+/* A step slider's whole body takes the drag: its track grows so the body (track and step names) reaches the target. */
+html[data-input="touch"] .omp-step-slider-track {
+	height: 28px;
+}
+
 html[data-input="touch"] [data-focus-chips] {
 	gap: 12px;
 	--hit-gap-x: 12px;
@@ -1029,7 +1034,11 @@ html[data-shell="phone"] [data-metric-value] {
 		flex: none;
 	}
 
-	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] [role="radiogroup"] {
+	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] > :first-child {
+		flex: none;
+	}
+
+	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] > :is([role="radiogroup"], [role="slider"]) {
 		flex: 1 1 0;
 		min-width: 0;
 	}

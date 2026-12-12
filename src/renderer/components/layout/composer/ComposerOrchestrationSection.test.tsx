@@ -1,7 +1,8 @@
 /**
- * The Run chip's Orchestration section edits the same role refs as Settings › Orchestration, effort included: a
- * Worker/Review role on a model with several levels shows its effort beside its model and a pick saves the family row
- * with that `effort`.
+ * The Run chip's Orchestration section edits the same role refs as Settings › Orchestration, effort and speed
+ * included: a Worker/Review role on a model with several levels shows its effort beside its model and a pick saves the
+ * family row with that `effort`; a role on a model with a faster tier shows a lightning toggle on the same line, and
+ * a press saves the role with (or, pressed again, without) that tier.
  */
 
 import { parseHTML } from "linkedom";
@@ -133,5 +134,78 @@ describe("ComposerOrchestrationSection", () => {
 		});
 		expect(close).not.toHaveBeenCalled();
 		expect(update).toHaveBeenCalledTimes(1);
+	});
+	it("shows a fast-mode toggle only beside a model with a faster tier, and a press saves the role's tier", async () => {
+		const account = {
+			...agy,
+			cachedModels: [
+				{ id: "gpt-6.3-astra", name: "GPT-6.3-Astra", provider: "openai", speedModes: ["fast"] },
+				{ id: "gpt-mini", name: "GPT mini", provider: "openai" },
+			],
+		} as RegisteredAccount;
+		let savedConfig: OrchestrationConfig = {
+			...emptyOrchestrationConfig(),
+			worker: { accountId: "acct_agy", modelId: "gpt-6.3-astra", subProvider: null },
+			review: { accountId: "acct_agy", modelId: "gpt-mini", subProvider: null },
+		};
+		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => {
+			savedConfig = config;
+			return { ok: true, config, revision: update.mock.calls.length + 1 };
+		});
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [account], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: savedConfig, revision: 1 })), update },
+		});
+		container = document.createElement("div");
+		document.body.appendChild(container);
+		root = createRoot(container);
+		await act(async () => {
+			root?.render(
+				<I18nProvider>
+					<ComposerOrchestrationSection onClose={() => {}} />
+				</I18nProvider>,
+			);
+		});
+		await act(async () => {});
+
+		const fast = () =>
+			document.querySelector<HTMLButtonElement>(
+				'[data-orchestration-role="worker"] [data-role-speed-option="fast"]',
+			);
+		expect(fast()?.getAttribute("aria-label")).toBe("Worker · Fast mode");
+		expect(fast()?.getAttribute("aria-pressed")).toBe("false");
+		// On the model's own line, each control in its own column: model, effort, fast, ×, +.
+		const row = document.querySelector('[data-orchestration-role="worker"] [data-role-model-row="0"]')!;
+		expect([...row.children].map(child => child.getAttribute("data-role-cell"))).toEqual([
+			"model",
+			"effort",
+			"speed",
+			"remove",
+			"add",
+		]);
+		expect(row.querySelector('[data-role-cell="model"] [data-role-model="Worker"]')).not.toBeNull();
+		expect(row.querySelector('[data-role-cell="speed"] [data-role-speed-option="fast"]')).not.toBeNull();
+		expect(row.querySelector('[data-role-cell="add"] [data-role-model="Worker · Add model"]')).not.toBeNull();
+		// The selected model leads with its account's mark.
+		expect(row.querySelector('[data-role-model="Worker"] [data-provider-mark]')).not.toBeNull();
+		// A model with no effort or faster tier keeps neither cell: its model takes their room.
+		const reviewRow = document.querySelector('[data-orchestration-role="review"] [data-role-model-row="0"]')!;
+		expect([...reviewRow.children].map(child => child.getAttribute("data-role-cell"))).not.toContain("speed");
+		// A model with no faster tier, and a role with no model, get none.
+		expect(document.querySelector('[data-orchestration-role="review"] [data-role-speed-option]')).toBeNull();
+		expect(document.querySelector('[data-orchestration-role="design"] [data-role-speed-option]')).toBeNull();
+
+		await act(async () => fast()?.click());
+		expect(savedConfig.worker).toEqual({
+			accountId: "acct_agy",
+			modelId: "gpt-6.3-astra",
+			subProvider: null,
+			speed: "fast",
+		});
+		expect(fast()?.getAttribute("aria-pressed")).toBe("true");
+		await act(async () => fast()?.click());
+		expect(savedConfig.worker).toEqual({ accountId: "acct_agy", modelId: "gpt-6.3-astra", subProvider: null });
+		expect(fast()?.getAttribute("aria-pressed")).toBe("false");
+		expect(update).toHaveBeenCalledTimes(2);
 	});
 });

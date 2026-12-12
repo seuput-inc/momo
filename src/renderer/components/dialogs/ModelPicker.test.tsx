@@ -631,24 +631,77 @@ describe("ModelPicker highlighted row's details", () => {
 });
 
 describe("ModelPicker thinking row", () => {
-	const radios = () => Array.from(document.querySelectorAll("[data-model-picker-thinking] [role=radio]"));
+	const slider = () => document.querySelector("[data-model-picker-thinking] [role=slider]") as HTMLElement | null;
+	const steps = () =>
+		Array.from(document.querySelectorAll("[data-model-picker-thinking] [data-thinking-option]"), dot =>
+			dot.getAttribute("data-thinking-option"),
+		);
+	const key = async (name: string) => {
+		const event = new Event("keydown", { bubbles: true, cancelable: true });
+		Object.defineProperty(event, "key", { value: name });
+		await act(async () => slider()?.dispatchEvent(event));
+	};
 
-	it("offers the segmented effort row for a model that reasons: model and effort in one place", async () => {
+	it("offers the effort step slider for a model that reasons: model and effort in one place", async () => {
 		useModelStore.setState({
 			availableThinkingLevels: ["low", "medium", "high"],
 			thinkingLevel: "medium",
 			thinkingConfigured: "medium",
 		});
 		await mount();
-		expect(radios().map(radio => radio.textContent)).toEqual(["Auto", "Low", "Medium", "High"]);
-		const checked = radios().filter(radio => radio.getAttribute("aria-checked") === "true");
-		expect(checked.map(radio => radio.textContent)).toEqual(["Medium"]);
+		expect(steps()).toEqual(["auto", "low", "medium", "high"]);
+		expect(
+			["aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"].map(name =>
+				slider()?.getAttribute(name),
+			),
+		).toEqual(["0", "3", "2", "Medium"]);
+		// The held level's name is spelled beside the label.
+		expect(document.querySelector("[data-model-picker-thinking] [data-step-value]")?.textContent).toBe("Medium");
 
-		await act(async () => (radios()[3] as unknown as { click(): void }).click());
-		expect(setThinkingLevel).toHaveBeenCalledWith("high");
+		await key("ArrowRight");
+		expect(setThinkingLevel).toHaveBeenLastCalledWith("high");
 		expect(useModelStore.getState().thinkingConfigured).toBe("high");
+		expect(slider()?.getAttribute("aria-valuetext")).toBe("High");
+		// A click on a step picks it.
+		await act(async () =>
+			document.querySelector<HTMLElement>('[data-model-picker-thinking] [data-thinking-option="low"]')?.click(),
+		);
+		expect(setThinkingLevel).toHaveBeenLastCalledWith("low");
 		// The effort pick is not a model pick: the dialog stays and no model switched.
 		expect(setModel).not.toHaveBeenCalled();
+	});
+
+	it("lists every level from the Thinking level label, and a press on one picks it and closes the list", async () => {
+		useModelStore.setState({
+			availableThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+			thinkingLevel: "medium",
+			thinkingConfigured: "medium",
+		});
+		await mount();
+		const trigger = () =>
+			document.querySelector<HTMLElement>("[data-model-picker-thinking] [data-step-list-trigger]");
+		expect(trigger()?.textContent).toBe("Thinking level");
+		expect(document.querySelector("[data-step-list]")).toBeNull();
+		await act(async () => trigger()?.click());
+		const rows = Array.from(document.querySelectorAll("[data-step-list] [role=option]"));
+		expect(rows.map(row => row.getAttribute("data-step-list-option"))).toEqual([
+			"auto",
+			"low",
+			"medium",
+			"high",
+			"xhigh",
+			"max",
+		]);
+		expect(rows.filter(row => row.getAttribute("aria-selected") === "true").map(row => row.textContent)).toEqual([
+			"3Medium",
+		]);
+		await act(async () => document.querySelector<HTMLElement>('[data-step-list-option="max"]')?.click());
+		expect(setThinkingLevel).toHaveBeenLastCalledWith("max");
+		expect(trigger()?.getAttribute("aria-expanded")).toBe("false");
+		expect(slider()?.getAttribute("aria-valuetext")).toBe("Max");
+		// The picker itself stays open and no model switched.
+		expect(setModel).not.toHaveBeenCalled();
+		expect(document.querySelector("[data-model-picker-thinking]")).not.toBeNull();
 	});
 
 	it("leaves the row out for a model that does not reason", async () => {
@@ -658,25 +711,57 @@ describe("ModelPicker thinking row", () => {
 	});
 });
 
-describe("ModelPicker speed row", () => {
-	const radios = () => Array.from(document.querySelectorAll("[data-model-picker-speed] [role=radio]"));
+describe("ModelPicker fast mode toggle", () => {
+	const fast = () => document.querySelector<HTMLElement>('[data-model-picker-speed] [data-speed-option="fast"]');
 
-	it("offers the model's speed tiers beside effort and switches the chat's tier in place", async () => {
-		useModelStore.setState({ availableThinkingLevels: [], fastModeSupported: true, ultrafastSupported: false });
+	it("puts a lightning toggle in the thinking header of a model with a faster tier and switches the chat's tier in place", async () => {
+		useModelStore.setState({
+			availableThinkingLevels: ["low", "medium", "high"],
+			thinkingLevel: "medium",
+			thinkingConfigured: "medium",
+			fastModeSupported: true,
+			ultrafastSupported: false,
+		});
 		command.mockImplementationOnce(async () => ok({ enabled: true, active: true }));
 		await mount();
-		expect(radios().map(radio => radio.textContent)).toEqual(["Standard", "Fast"]);
-		await act(async () => (radios()[1] as unknown as { click(): void }).click());
+		expect(fast()?.getAttribute("aria-label")).toBe("Fast mode");
+		expect(fast()?.getAttribute("aria-pressed")).toBe("false");
+		expect(document.querySelector('[data-speed-option="standard"], [data-speed-option="ultrafast"]')).toBeNull();
+		// It ends the thinking row's header line: no row of its own.
+		expect(fast()?.closest("[data-model-picker-thinking]")).not.toBeNull();
+		expect(fast()?.closest("[data-step-slider]")?.querySelector("[data-thinking-label]")).not.toBeNull();
+
+		await act(async () => fast()?.click());
 		expect(command).toHaveBeenCalledWith({ type: "set_fast_mode", enabled: true }, undefined);
 		expect(useModelStore.getState()).toMatchObject({ fastModeEnabled: true, fastModeActive: true });
+		expect(fast()?.getAttribute("aria-pressed")).toBe("true");
 		// A speed pick is not a model pick: the dialog stays and no model switched.
 		expect(setModel).not.toHaveBeenCalled();
+
+		command.mockImplementationOnce(async () => ok({ enabled: false, active: false }));
+		await act(async () => fast()?.click());
+		expect(command).toHaveBeenLastCalledWith({ type: "set_fast_mode", enabled: false }, undefined);
+		expect(fast()?.getAttribute("aria-pressed")).toBe("false");
 	});
 
-	it("leaves the row out for a model without a faster tier", async () => {
-		useModelStore.setState({ fastModeSupported: false, ultrafastSupported: false });
+	it("keeps the toggle beside its name for a model that has a faster tier but does not reason", async () => {
+		useModelStore.setState({ availableThinkingLevels: [], fastModeSupported: true, ultrafastSupported: false });
 		await mount();
+		expect(document.querySelector("[data-model-picker-thinking]")).toBeNull();
+		expect(fast()).not.toBeNull();
+		expect(fast()?.closest("[data-model-picker-speed]")?.parentElement?.textContent).toBe("Speed");
+	});
+
+	it("shows no toggle for a model without a faster tier", async () => {
+		useModelStore.setState({
+			availableThinkingLevels: ["low", "medium", "high"],
+			fastModeSupported: false,
+			ultrafastSupported: false,
+		});
+		await mount();
+		expect(document.querySelector("[data-model-picker-thinking]")).not.toBeNull();
 		expect(document.querySelector("[data-model-picker-speed]")).toBeNull();
+		expect(document.querySelector("[data-speed-option]")).toBeNull();
 	});
 });
 

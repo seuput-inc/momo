@@ -108,6 +108,7 @@ export { Slider, type SliderProps } from "./Slider";
 export { type SortDirection, SortHeader, type SortHeaderProps } from "./SortHeader";
 export { Spinner, type SpinnerProps, type SpinnerSize } from "./Spinner";
 export { StatusDot, type StatusDotProps, type StatusTone } from "./StatusDot";
+export { StepSlider, type StepSliderOption, type StepSliderProps } from "./StepSlider";
 export { SwapText } from "./SwapText";
 export { type SwipeAction, SwipeActions, type SwipeActionsProps } from "./SwipeActions";
 export {

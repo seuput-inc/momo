@@ -80,8 +80,11 @@ async function mount(element: ReactElement): Promise<void> {
 	await flush();
 }
 
+/** The step slider of a ladder, or the one segment of a single fixed level. */
 function field(): Element | null {
-	return document.querySelector("[data-thinking-level] [role=radiogroup]") as unknown as Element | null;
+	return document.querySelector(
+		"[data-thinking-level] [role=slider], [data-thinking-level] [role=radiogroup]",
+	) as unknown as Element | null;
 }
 
 function options(): string[] {
@@ -90,12 +93,12 @@ function options(): string[] {
 	);
 }
 
-/** The held option's value (the one radio that is checked). */
+/** The held option's value (the slider's held step, or the one segment that is checked). */
 function held(): string | null | undefined {
-	return field()?.querySelector("[aria-checked=true]")?.getAttribute("data-thinking-option");
+	return field()?.querySelector("[data-held], [aria-checked=true]")?.getAttribute("data-thinking-option");
 }
 
-/** Tap one segment of the row. */
+/** Pick one step of the slider (or tap the one segment). */
 async function choose(value: string): Promise<void> {
 	const option = field()?.querySelector(`[data-thinking-option="${value}"]`) as unknown as {
 		click(): void;
@@ -158,13 +161,15 @@ describe("ThinkingLevelField", () => {
 		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
 		expect(held()).toBe("medium");
 		expect(container.textContent).toContain(translate("input.thinking.name.xhigh"));
-		// No caption under the row: the label and the level names are the whole field.
+		// No caption under the slider: the label, the held level's name and the steps' names are the whole field.
 		expect(document.querySelector("[data-thinking-level]")?.textContent).toBe(
 			[
 				translate("input.runSettings.thinking"),
+				translate("input.thinking.name.medium"),
 				...options().map(level => translate(`input.thinking.name.${level}`)),
 			].join(""),
 		);
+		expect(field()?.getAttribute("aria-valuetext")).toBe(translate("input.thinking.name.medium"));
 	});
 
 	it("holds every level it offers and shows a lane saved at off as auto", async () => {
@@ -233,16 +238,15 @@ describe("ThinkingLevelField", () => {
 		await mount(<ThinkingLevelField />);
 
 		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
-		const labels = ["xhigh", "max", "ultra", "persistent"].map(
-			level => field()?.querySelector(`[data-thinking-option="${level}"]`)?.textContent,
-		);
-		expect(labels).toEqual(["XHigh", "Max", "Ultra", "Persistent"]);
+		const labels: (string | null | undefined)[] = [];
 		for (const level of ["xhigh", "max", "ultra", "persistent"]) {
 			await choose(level);
 			await flush();
 			expect(setThinkingLevelMock).toHaveBeenLastCalledWith(level);
 			expect(held()).toBe(level);
+			labels.push(field()?.getAttribute("aria-valuetext"));
 		}
+		expect(labels).toEqual(["XHigh", "Max", "Ultra", "Persistent"]);
 		expect(setThinkingLevelMock.mock.calls.map(([level]) => level)).toEqual(["xhigh", "max", "ultra", "persistent"]);
 	});
 
@@ -296,7 +300,7 @@ describe("ThinkingLevelField", () => {
 		expect(useModelStore.getState().thinkingLevel).toBe("high");
 	});
 
-	it("renders the same choices as one radio row (the model picker's effort row) with arrows moving the choice", async () => {
+	it("renders the choices as one step slider (the model picker's effort row) with arrows moving the choice", async () => {
 		installMockOmp();
 		useModelStore.setState({
 			thinkingLevel: "medium",
@@ -305,26 +309,40 @@ describe("ThinkingLevelField", () => {
 		});
 		await mount(<ThinkingLevelField />);
 
-		const radios = Array.from(document.querySelectorAll("[role=radio]")) as unknown as TestElement[];
-		expect(radios.map(radio => radio.textContent)).toEqual(["Auto", "Low", "Medium", "High"]);
-		expect(radios.map(radio => (radio as unknown as Element).getAttribute("aria-checked"))).toEqual([
-			"false",
-			"false",
-			"true",
-			"false",
-		]);
+		const slider = field() as Element;
+		const state = () =>
+			["aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"].map(name => slider.getAttribute(name));
+		expect(slider.getAttribute("role")).toBe("slider");
+		expect(document.getElementById(slider.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
+			translate("input.runSettings.thinking"),
+		);
+		expect(state()).toEqual(["0", "3", "2", "Medium"]);
+		expect(document.querySelector("[data-step-value]")?.textContent).toBe("Medium");
 
-		// One tab stop: the chosen one. A click sends the explicit value; ArrowRight moves to the next.
-		await act(async () => (radios[3] as unknown as { click(): void }).click());
+		// One tab stop. A pick sends the explicit value; ArrowLeft moves to the step before it.
+		await choose("high");
 		await flush();
 		expect(setThinkingLevelMock).toHaveBeenCalledWith("high");
 		expect(useModelStore.getState().thinkingConfigured).toBe("high");
-		const group = document.querySelector("[role=radiogroup]") as unknown as Element;
+		expect(state()).toEqual(["0", "3", "3", "High"]);
 		const arrow = new Event("keydown", { bubbles: true, cancelable: true });
 		Object.defineProperty(arrow, "key", { value: "ArrowLeft" });
-		await act(async () => group.dispatchEvent(arrow));
+		await act(async () => slider.dispatchEvent(arrow));
 		await flush();
 		expect(setThinkingLevelMock).toHaveBeenLastCalledWith("medium");
+	});
+
+	it("puts what it is given at the end of its header, beside the held level's name", async () => {
+		installMockOmp();
+		useModelStore.setState({
+			thinkingLevel: "medium",
+			thinkingConfigured: "medium",
+			availableThinkingLevels: ["low", "medium", "high"],
+		});
+		await mount(<ThinkingLevelField end={<span data-end>end</span>} />);
+		const end = document.querySelector("[data-end]") as unknown as Element;
+		expect(end.parentElement?.querySelector("[data-thinking-label]")).not.toBeNull();
+		expect(end.parentElement?.querySelector("[data-step-value]")?.textContent).toBe("Medium");
 	});
 
 	it("shows the effective clamped level returned by the sidecar", async () => {

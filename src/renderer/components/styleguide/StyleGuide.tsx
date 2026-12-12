@@ -106,6 +106,7 @@ import {
 	SortHeader,
 	Spinner,
 	StatusDot,
+	StepSlider,
 	SwapText,
 	SwipeActions,
 	Switch,
@@ -579,6 +580,7 @@ export default function StyleGuide() {
 	const [popoverOpen, setPopoverOpen] = useState(false);
 	const [switches, setSwitches] = useState({ a: true, b: false, c: true });
 	const [volume, setVolume] = useState(40);
+	const [effort, setEffort] = useState("high");
 	const [query, setQuery] = useState("");
 	const [tab, setTab] = useState("changes");
 	const [segment, setSegment] = useState("plan");
@@ -1053,6 +1055,41 @@ export default function StyleGuide() {
 						<Slider label="Volume" max={100} onChange={setVolume} step={5} value={volume} />
 						<Slider label="Tokens" max={20_000} min={1000} onChange={() => {}} step={1000} value={12_000} />
 						<Slider disabled label="Disabled" max={10} onChange={() => {}} value={3} />
+					</Block>
+					<Block className="grid grid-cols-3 gap-6" label="StepSlider (the thumb livelier the higher the step)">
+						<StepSlider
+							end={<IconButton icon={<Zap />} label="Fast mode" pressed pressedTone="accent" size="sm" />}
+							label="Thinking level"
+							onChange={setEffort}
+							optionAttr="data-styleguide-step"
+							options={["Auto", "Low", "Medium", "High", "XHigh", "Max", "Ultra", "Persistent"].map(name => ({
+								value: name.toLowerCase(),
+								label: name,
+							}))}
+							value={effort}
+						/>
+						<StepSlider
+							label="Three steps"
+							onChange={() => {}}
+							optionAttr="data-styleguide-step"
+							options={[
+								{ value: "low", label: "Low" },
+								{ value: "medium", label: "Medium" },
+								{ value: "high", label: "High" },
+							]}
+							value="medium"
+						/>
+						<StepSlider
+							disabled
+							label="Disabled"
+							onChange={() => {}}
+							optionAttr="data-styleguide-step"
+							options={[
+								{ value: "off", label: "Off" },
+								{ value: "on", label: "On" },
+							]}
+							value="on"
+						/>
 					</Block>
 					<Block
 						className="grid grid-cols-3 gap-6"

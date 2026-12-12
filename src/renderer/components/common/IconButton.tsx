@@ -7,7 +7,8 @@
  * lg 32px — with icons at 14 / 16 / 18px; the icon's own size is overridden.
  * `inline` is compact (16px box, 14px icon) for a glyph that sits inside a line of text (a ✓ or ⚠ after a value
  * whose tooltip says more); it carries no hover wash, only the focus ring.
- * `pressed` makes it a toggle (aria-pressed). `loading` swaps the icon for a
+ * `pressed` makes it a toggle (aria-pressed); `pressedTone="accent"` paints the on state in the accent's soft wash, for
+ * a mode switched on (fast mode) where the plain selected wash reads as a view picked. `loading` swaps the icon for a
  * still ring in the icon's place (same box, so nothing shifts), marks the button
  * busy and disables it — the one way a refresh or row action shows it is
  * running. It never turns: most refreshes start by themselves when a panel opens. Defaults to the ghost variant;
@@ -66,6 +67,8 @@ export interface IconButtonProps extends Omit<ComponentProps<"button">, "childre
 	tooltipSide?: TooltipSide;
 	/** Toggle state; renders aria-pressed and the selected wash. */
 	pressed?: boolean;
+	/** The pressed state in the accent's soft wash instead of the selected one: a mode that is on. */
+	pressedTone?: "accent";
 	/** The action is running: spinner instead of the icon, aria-busy, disabled. */
 	loading?: boolean;
 	/** With `disabled`: why it cannot be pressed now, under its label in the kit Tooltip on hover, focus and a tap. */
@@ -82,6 +85,7 @@ export function IconButton({
 	tooltip = true,
 	tooltipSide,
 	pressed,
+	pressedTone,
 	loading,
 	disabled,
 	disabledReason,
@@ -101,7 +105,9 @@ export function IconButton({
 			className={cx(
 				"omp-pressable inline-flex shrink-0 select-none items-center justify-center border [&>svg]:shrink-0",
 				tone || size === "inline" ? quietPaint(tone, size === "inline", inert) : buttonPaint(variant, inert),
-				"aria-pressed:bg-(--sc-selected) aria-pressed:text-(--sc-text)",
+				pressedTone === "accent"
+					? "aria-pressed:border-(--sc-accent-border) aria-pressed:bg-(--sc-accent-soft) aria-pressed:text-(--sc-accent-on-soft)"
+					: "aria-pressed:bg-(--sc-selected) aria-pressed:text-(--sc-text)",
 				SIZE_CLASSES[size],
 				className,
 			)}
