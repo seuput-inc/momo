@@ -62,6 +62,8 @@ export type TabItem = {
 	attrs?: DataAttributes;
 	/** Keys this tab answers to besides the strip's own (`aria-keyshortcuts`); a closable tab adds Delete itself. */
 	keyshortcuts?: string;
+	/** Intercept a modified click with preventDefault to keep the active view. */
+	onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
 	onDoubleClick?: () => void;
 	/** The tab's own menu (right click, a long press, Shift+F10 via the caller's key handler). */
 	onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
@@ -296,7 +298,10 @@ export function Tabs({
 							)}
 							{...{ [itemIdAttr]: tab.id }}
 							disabled={tab.disabled}
-							onClick={() => onChange(tab.id, "click")}
+							onClick={event => {
+								tab.onClick?.(event);
+								if (!event.defaultPrevented) onChange(tab.id, "click");
+							}}
 							onDoubleClick={tab.onDoubleClick}
 							onContextMenu={tab.onContextMenu}
 							// A middle click closes a closable tab, as a browser's does.

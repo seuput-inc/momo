@@ -150,6 +150,7 @@ export const en: Record<string, string> = {
 	"tabs.confirmClose": "This session is running. Press again to stop its turn and close it.",
 	"tabs.reopenNone": "No closed tab to reopen",
 	"sidebar.archiveFailed": "Couldn't save the archive",
+	"tabs.menu.closeSelected": "Close {count} selected tabs",
 	"tabs.menu.closeOthers": "Close other tabs",
 	"tabs.menu.closeLeft": "Close tabs to the left",
 	"tabs.menu.closeRight": "Close tabs to the right",

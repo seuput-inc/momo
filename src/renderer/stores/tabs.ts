@@ -916,7 +916,7 @@ export interface ClosedTab {
 const CLOSED_TAB_LIMIT = 20;
 
 /** The empty start tab a window's last closed tab gives way to (`openTab` only reads it). */
-const START_TAB = { work: true, placeholder: true } as const;
+export const START_TAB = { work: true, placeholder: true } as const;
 
 export interface TabsStore {
 	tabs: SessionTab[];
@@ -1069,13 +1069,15 @@ export interface TabsStore {
 	applyAgentView: (event: AgentControlViewEvent) => Promise<void>;
 	/** Saved sessions of closed tabs, most recent last (unsaved sessions have nothing to reopen). */
 	closedTabs: ClosedTab[];
+	/** Only this window's desktop strip. Independent of the session receiving input. */
+	stripSelection: ReadonlySet<string>;
 	/** Reopen the most recently closed tab's session where it ran. The entry stays when the
 	 * reopen fails, so the user can retry. Returns the tab id, or null. */
 	reopenClosedTab: () => Promise<string | null>;
 	/** Focus the tab at a 1-based strip position (⌘1…⌘8) or the last one (⌘9). */
 	switchTabAt: (position: number | "last") => Promise<void>;
-	/** Move a tab to a 0-based strip position (tab overview drag); main keeps the order for ⌘1…⌘9 and the saved layout. */
-	moveTab: (id: string, toIndex: number) => Promise<void>;
+	/** Insert tabs in their current order at a 0-based index after removing them; main keeps the order for ⌘1…⌘9 and the saved layout. */
+	moveTab: (id: string | readonly string[], toIndex: number) => Promise<void>;
 	reset: () => void;
 }
 
@@ -2069,6 +2071,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	closedTabs: [],
+	stripSelection: new Set(),
 
 	reopenClosedTab: async () => {
 		const entry = get().closedTabs.at(-1);
@@ -2088,13 +2091,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 
 	moveTab: async (id, toIndex) => {
 		const previous = get().tabs;
-		const from = previous.findIndex(tab => tab.id === id);
-		const to = Math.max(0, Math.min(previous.length - 1, toIndex));
-		if (from < 0 || from === to) return;
-		const tabs = [...previous];
-		const [moved] = tabs.splice(from, 1);
-		if (!moved) return;
-		tabs.splice(to, 0, moved);
+		const ids = new Set(typeof id === "string" ? [id] : id);
+		const moved = previous.filter(tab => ids.has(tab.id));
+		if (!moved.length || moved.length !== ids.size) return;
+		const tabs = previous.filter(tab => !ids.has(tab.id));
+		tabs.splice(Math.max(0, toIndex), 0, ...moved);
+		if (tabs.every((tab, i) => tab === previous[i])) return;
 		set({ tabs });
 		// Main refuses an order that no longer names exactly this window's tabs
 		// (one opened or closed meanwhile); the next list reconciles either way.
@@ -2264,6 +2266,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			paneFocus: null,
 			rememberedSplits: [],
 			closedTabs: [],
+			stripSelection: new Set(),
 			listed: false,
 		});
 	},
