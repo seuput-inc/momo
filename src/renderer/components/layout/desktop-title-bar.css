@@ -27,7 +27,16 @@ html[data-desktop-chrome="no-caption"] .desktop-title-bar::after {
 	pointer-events: none;
 }
 
+/* The leading group can give back its list alignment space, then the tabs scroll
+   within their own slot. Neither can push out the drag target or the caption. */
+.desktop-title-bar [data-titlebar-leading] {
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
 .desktop-title-bar .desktop-title-middle {
+	overflow: clip;
 	display: flex;
 	align-items: center;
 	flex: 1 1 0;

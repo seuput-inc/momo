@@ -41,7 +41,8 @@ Reflect.set(window, "omp", {
 });
 
 const { createRoot } = await import("react-dom/client");
-const { StatusBarSegments } = await import("./StatusBarSegments");
+await import("./StatusBarSegments");
+const { StatusBar } = await import("./StatusBar");
 const { resetUsageOverviewFeedForTest } = await import("../../../hooks/use-usage-overview");
 
 let root: Root;
@@ -73,7 +74,7 @@ async function mount(): Promise<void> {
 	await act(async () =>
 		root.render(
 			<I18nProvider>
-				<StatusBarSegments sessionStats />
+				<StatusBar sessionStats />
 			</I18nProvider>,
 		),
 	);
@@ -94,6 +95,29 @@ afterEach(async () => {
 });
 
 describe("the desktop status bar", () => {
+	it.each(["contextmenu", "keydown"])("restores a hidden item from the empty footer by %s", async type => {
+		useSidebarFolds.setState({
+			statusHidden: { usage: true, resources: true, link: true, update: true, session: true },
+		});
+		await mount();
+		const bar = container.querySelector<HTMLElement>("footer[data-status-bar]");
+		expect(bar?.getAttribute("tabindex")).toBe("0");
+		expect(bar?.querySelector("button")).toBeNull();
+		const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+			key: "F10",
+			shiftKey: true,
+			clientX: 10,
+			clientY: 10,
+		});
+		await act(async () => {
+			bar?.dispatchEvent(event as unknown as globalThis.Event);
+		});
+		const items = document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]');
+		expect(items).toHaveLength(5);
+		await act(async () => items[1].click());
+		expect(bar?.querySelector("[data-status-resources]")).not.toBeNull();
+	});
+
 	it("shows each provider's weekly window, the paired computers' link and an update, and hides an item from its menu", async () => {
 		overview = twoSignIns();
 		useModelStore.setState({ providers: [] });

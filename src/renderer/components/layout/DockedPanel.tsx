@@ -62,6 +62,7 @@ export function DockedPanel({ show }: { show: (shown: DockedPanelShown) => void 
 	}, []);
 	useLayoutEffect(() => show({ width: shown, expanded: viewerExpanded }), [show, shown, viewerExpanded]);
 	const [Controls] = useState(() => loadedPanelDockControls ?? LazyPanelDockControls);
+	if (fit.panelSolo) return null;
 	return (
 		<Suspense fallback={null}>
 			<Controls fit={fit} setWidth={setWidth} shown={shown} />
