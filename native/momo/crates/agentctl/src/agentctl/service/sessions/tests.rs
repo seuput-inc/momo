@@ -92,7 +92,7 @@ fn rig_files(
     files: &Files,
     reply: impl Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    rig_tuned(id, state, caps, files, 30, reply)
+    rig_tuned(id, state, caps, files, 30, system_clock(), reply)
 }
 
 /// `rig_files` whose closes wait `close_wait_ms` for the tab to leave its window.
@@ -102,6 +102,7 @@ fn rig_tuned(
     caps: Caps,
     files: &Files,
     close_wait_ms: u64,
+    clock: crate::agentctl::journal::Clock,
     reply: impl Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
     let (writer, reader) = tokio::io::duplex(1 << 20);
@@ -119,7 +120,7 @@ fn rig_tuned(
         ..Tuning::default()
     };
     (
-        AgentControl::new(port, caps, files, tuning, system_clock()).unwrap(),
+        AgentControl::new(port, caps, files, tuning, clock).unwrap(),
         asked,
     )
 }
@@ -1814,6 +1815,7 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
         },
         &Files::default(),
         300,
+        system_clock(),
         |method, args, _| main_of(method, args),
     );
     let stopping = |items: &Value| items[0]["stopping"].clone();
@@ -2216,13 +2218,18 @@ async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_
 
 #[tokio::test]
 async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_drive_root() {
-    let recent =
-        crate::agentctl::app::text::iso_ms(crate::agentctl::journal::system_clock()() - 60_000.0);
+    // All spellings must produce the same snapshot, including the computed age.
+    let now = system_clock()();
+    let recent = crate::agentctl::app::text::iso_ms(now - 60_000.0);
     let mut open = tab("a", "/s/x_1.jsonl");
     open["cwd"] = json!("C:\\Repo\\App");
-    let (control, _) = rig_with(
+    let (control, _) = rig_tuned(
         7_406,
         state_of(vec![open], json!({})),
+        Caps::default(),
+        &Files::default(),
+        30,
+        Arc::new(move || now),
         move |method, args, _| match method {
             "stored" => Ok(json!([
                 { "id": "s1", "path": "/s/a_s1.jsonl", "title": "Slash", "cwd": "C:/Repo/App", "modified": recent, "messageCount": 2, "status": "idle" },
@@ -2256,6 +2263,7 @@ async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_driv
         .iter()
         .find(|row| row["sessions"].as_array().unwrap().len() == 1)
         .unwrap();
+    assert_eq!(root["ageSeconds"], 60.0);
     assert_eq!(root["path"], "C:\\");
     assert_eq!(root["address"], "local:C:\\");
     // Selecting either spelling finds the one row.

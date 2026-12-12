@@ -47,7 +47,18 @@ update_lines() { update_rows true | jq -r '"\(.message) \(.details.event // "") 
 check_found() { has_row '.message == "check" and .details.event == "found"'; }
 download_verified() { has_row '.message == "download" and .details.event == "verified"'; }
 download_ended() { has_row '.message == "download" and (.details.event == "verified" or .details.event == "failed")'; }
-swap_helper() { has_row '.message == "swap" and .details.event == "helper"'; }
+auto_install() { has_row '.message == "scheduler" and .details.event == "install" and .details.trigger == "auto"'; }
+# The native shell starts the helper during final exit. Only the relaunched
+# app logs the receipt, after consuming update-install.json on first page load.
+verify_swap_receipt() {
+  jq -en --arg from "$CANDIDATE_VERSION" --arg to "$NEXT_VERSION" \
+    --argjson install "$INSTALL_ROW" --argjson result "$RESULT_ROW" '
+    ($install.pid | type == "number") and ($result.pid | type == "number") and
+    $install.pid != $result.pid and
+    ($result.details | .mode == "relaunch" and .trigger == "auto" and
+      .previous == $from and .expected == $to and .current == $to and .outcome == "installed")
+  ' >/dev/null
+}
 swap_result() { has_row '.message == "swap" and .details.event == "result"'; }
 swap_installed() { grep -q '^installed' "$SWAP_LOG" 2>/dev/null; }
 swap_started() { grep -q '^started' "$SWAP_LOG" 2>/dev/null; }
@@ -257,13 +268,10 @@ evidence "download rows: $(update_rows '.message == "download"' | jq -c .details
 [ "$(bundle_version "$UD/updates/$NEXT_VERSION/Momo.app")" = "$NEXT_VERSION" ]; check $? "the staged bundle is Momo $NEXT_VERSION (updates/$NEXT_VERSION/Momo.app)"
 feed_paths | grep -q '^GET /repos/[^/]*/momo/releases/assets/1$' && feed_paths | grep -q '^GET /download/momo-mac-arm64.dmg$'; check $? "the download went through the stand-in: the API asset's 302 and the file it points at"
 # The countdown is 60 s; the install waits for no card and no compaction, which a fresh profile never has.
-wait_for swap_helper 300; check $? "the scheduler installed unclicked (swap helper)"
-# The relaunched app removes update-install.json once it has reported; this copy is the helper's own.
+wait_for auto_install 300 && has_row '.message == "scheduler" and .details.event == "countdown"'; check $? "scheduler countdown, then install with trigger auto"
+INSTALL_ROW=$(update_rows '.message == "scheduler" and .details.event == "install" and .details.trigger == "auto"' | tail -1)
+# Best-effort evidence only. The next launch may have already consumed the receipt.
 cp -f "$UD/update-install.json" "$OUT/update-install.json" 2>/dev/null
-has_row '.message == "scheduler" and .details.event == "countdown"' && has_row '.message == "scheduler" and .details.event == "install" and .details.trigger == "auto"'; check $? "scheduler countdown, then install with trigger auto"
-HELPER=$(update_rows '.message == "swap" and .details.event == "helper"' | head -1)
-evidence "swap helper: $(jq -c .details <<<"$HELPER" 2>/dev/null)"
-[ "$(jq -r '.details.mode + " " + .details.from + " " + .details.to' <<<"$HELPER" 2>/dev/null)" = "relaunch $CANDIDATE_VERSION $NEXT_VERSION" ]; check $? "swap helper: mode relaunch, from $CANDIDATE_VERSION to $NEXT_VERSION"
 [ "$FAILED" = 0 ] || exit 1
 
 step "the swap and the relaunch into $NEXT_VERSION"
@@ -275,8 +283,7 @@ NEW_PID=$(jq -r .pid "$UD/app-started.json" 2>/dev/null)
 wait_for swap_result 120
 RESULT_ROW=$(update_rows '.message == "swap" and .details.event == "result"' | tail -1)
 evidence "swap result: $(jq -c .details <<<"$RESULT_ROW" 2>/dev/null)"
-[ "$(jq -r .details.outcome <<<"$RESULT_ROW" 2>/dev/null)" = installed ]; check $? "swap result outcome installed"
-[ "$(jq -r .pid <<<"$RESULT_ROW" 2>/dev/null)" != "$(jq -r .pid <<<"$HELPER" 2>/dev/null)" ]; check $? "swap result was logged by another process than the one that started the helper (after the relaunch)"
+verify_swap_receipt; check $? "a new process confirmed the automatic relaunch from $CANDIDATE_VERSION to $NEXT_VERSION with swap result outcome installed"
 # The new shell's launcher logs its own `started` too, which can come before the helper's (the helper removes the 380 MB
 # `.previous` first, then logs it): wait for both lines, then for the folder to go.
 swap_started_twice() { [ "$(grep -c '^started' "$SWAP_LOG" 2>/dev/null)" -ge 2 ] || { swap_started && [ ! -e "$APP.previous" ]; }; }
