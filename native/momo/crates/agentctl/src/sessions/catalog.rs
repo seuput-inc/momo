@@ -3,7 +3,7 @@
 use crate::agent::journal::{
     JOURNAL_FORMAT_VERSION, JournalDeleteSource, JournalHeader, JournalStore,
     conversation_messages_to_omp_transcript_with_timestamps, format_direct_resume_id,
-    validate_journal_id,
+    usable_session_title, validate_journal_id,
 };
 use crate::agent::registry::AdapterRegistry;
 use crate::agent::types::{BackendId, ResumeHandle};
@@ -391,6 +391,18 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
             ) && !v.is_object()
                 && !v.is_array()
         });
+        for key in ["title", "autoTitle", "firstMessage"] {
+            if item[key]
+                .as_str()
+                .is_some_and(|text| !text.is_empty() && !usable_session_title(text))
+            {
+                item[key] = if key == "firstMessage" {
+                    json!("")
+                } else {
+                    Value::Null
+                };
+            }
+        }
         item["sessionRef"] = json!(path);
         rows.insert(path, item);
     }
@@ -402,7 +414,8 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
         titled,
         ..
     } = native;
-    for lane in input.lanes {
+    for mut lane in input.lanes {
+        lane.title = lane.title.filter(|text| usable_session_title(text));
         if lane.session_path.as_ref().is_some_and(|id| {
             audience.managed.contains(id) || super::deleted::has_of(id, None, lane.backend)
         }) || !audience.visible(&lane.cwd)
@@ -454,12 +467,7 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
             fields.remove("openedBySession");
             fields.remove("personClosedChild");
         }
-        if !titled.contains(&path)
-            && lane
-                .title
-                .as_ref()
-                .is_some_and(|title| !title.trim().is_empty())
-        {
+        if !titled.contains(&path) && lane.title.is_some() {
             item["title"] = json!(lane.title);
         }
         if lane.kind == "chat" {
@@ -644,32 +652,90 @@ pub(super) struct DeletedJournal {
     pub(super) pending_journal_ref: Option<String>,
 }
 
+/// A worker may have closed on the provisional id just as its CLI committed
+/// the named journal. Only follow a unique, same-backend promotion whose native
+/// id independently derives the journal filename.
+pub(super) fn promoted_native(
+    profile: &Path,
+    backend: BackendId,
+    pending: &str,
+) -> Result<Option<String>, Fault> {
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let mut found = None;
+    for id in store.list_ids().map_err(Fault::io)? {
+        let Ok(Some(header)) = store.header(&id) else {
+            continue;
+        };
+        if header.backend != backend
+            || pending_alias(&header).is_none_or(|(old, _, _)| old != pending)
+        {
+            continue;
+        }
+        let native = header
+            .metadata
+            .get("catalogNativeId")
+            .filter(|native| {
+                crate::schedules::rules::native_session_id(native)
+                    && AdapterRegistry::journal_id(backend, native).as_ref() == Some(&id)
+            })
+            .ok_or_else(|| invalid_delete("Cannot verify promoted session owner"))?;
+        if found.replace(native.clone()).is_some() {
+            return Err(invalid_delete("Ambiguous promoted session owner"));
+        }
+    }
+    Ok(found)
+}
+
 fn delete_with_aliases(
     store: &JournalStore,
     id: &str,
     backend: BackendId,
     source: JournalDeleteSource,
+    requested: Option<&str>,
 ) -> Result<DeletedJournal, crate::agent::AgentError> {
     let header = store.delete_with_header(id, Some(backend), source)?;
     let native_id = header.as_ref().and_then(|header| match backend {
         BackendId::DirectApi(_) => Some(format_direct_resume_id(id)),
-        _ => header.metadata.get("catalogNativeId").cloned(),
+        _ => header
+            .metadata
+            .get("catalogNativeId")
+            .filter(|native| AdapterRegistry::journal_id(backend, native).as_deref() == Some(id))
+            .cloned(),
     });
     let pending = header
         .as_ref()
         .and_then(pending_alias)
         .map(|(native, reference, pending_id)| {
-            // A corrupt secondary journal cannot undo the successful primary deletion.
-            let _ = store.delete_with_header(&pending_id, Some(backend), source);
-            (native.to_owned(), reference)
-        });
+            store.delete_with_header(&pending_id, Some(backend), source)?;
+            Ok::<_, crate::agent::AgentError>((native.to_owned(), reference))
+        })
+        .transpose()?;
     let (pending_native_id, pending_journal_ref) = pending.unzip();
-    Ok(DeletedJournal {
+    let deleted = DeletedJournal {
         journal_ref: journal_ref(backend, id),
         native_id,
         pending_native_id,
         pending_journal_ref,
-    })
+    };
+    if let Some(profile) = store.root().parent() {
+        let mut ids = vec![deleted.journal_ref.clone()];
+        ids.extend(deleted.pending_journal_ref.clone());
+        for native in [
+            requested,
+            deleted.native_id.as_deref(),
+            deleted.pending_native_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ids.push(native.to_owned());
+            ids.push(format!("{backend}:{native}"));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        crate::agent::prompt_history::forget_sessions(profile, &ids)?;
+    }
+    Ok(deleted)
 }
 
 pub(crate) fn delete_journal_id_with_aliases(
@@ -677,18 +743,28 @@ pub(crate) fn delete_journal_id_with_aliases(
     id: &str,
     backend: BackendId,
 ) -> Result<(), crate::agent::AgentError> {
-    let deleted = delete_with_aliases(store, id, backend, JournalDeleteSource::Store)?;
-    super::deleted::add_of(&deleted.journal_ref, None, None);
-    if let Some(native) = deleted.native_id {
-        super::deleted::add_of(&native, None, Some(backend));
-    }
-    if let Some(reference) = deleted.pending_journal_ref {
-        super::deleted::add_of(&reference, None, None);
-    }
-    if let Some(native) = deleted.pending_native_id {
-        super::deleted::add_of(&native, None, Some(backend));
-    }
+    let deleted = delete_with_aliases(store, id, backend, JournalDeleteSource::Store, None)?;
+    deleted.record(backend, None);
     Ok(())
+}
+
+impl DeletedJournal {
+    pub(super) fn record(&self, backend: BackendId, requested: Option<&str>) {
+        for reference in [Some(&self.journal_ref), self.pending_journal_ref.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            super::deleted::add_of(reference, None, None);
+        }
+        for native in [&self.native_id, &self.pending_native_id]
+            .into_iter()
+            .flatten()
+        {
+            if Some(native.as_str()) != requested {
+                super::deleted::add_of(native, None, Some(backend));
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -767,11 +843,16 @@ pub(super) fn delete_native(input: DeleteNative) -> Result<DeletedJournal, Fault
         _ => profile_root.canonicalize().map_err(Fault::io)?,
     };
     let store = JournalStore::new(profile.join("agent-journals"));
-    delete_with_aliases(&store, &id, backend, JournalDeleteSource::NativeSession).map_err(|error| {
-        match error {
-            crate::agent::AgentError::InvalidSpec { .. } => invalid_delete(error),
-            _ => Fault::io(error),
-        }
+    delete_with_aliases(
+        &store,
+        &id,
+        backend,
+        JournalDeleteSource::NativeSession,
+        Some(&input.native_id),
+    )
+    .map_err(|error| match error {
+        crate::agent::AgentError::InvalidSpec { .. } => invalid_delete(error),
+        _ => Fault::io(error),
     })
 }
 
@@ -1198,6 +1279,106 @@ mod tests {
             .expect("unsaved worker row");
         assert_eq!(unsaved_row["path"], "momo-live:w2");
         assert_eq!(unsaved_row["openedBySession"], "agy-momo-home");
+    }
+
+    #[tokio::test]
+    async fn worker_delete_removes_native_journals_and_only_their_history() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let pending = "momo-pending-worker-fixture";
+            let native = if matches!(backend, BackendId::DirectApi(_)) {
+                "direct:worker-fixture"
+            } else {
+                "worker-fixture"
+            };
+            let id = AdapterRegistry::journal_id(backend, native).unwrap();
+            let store = JournalStore::new(root.join("agent-journals"));
+            let mut header = JournalHeader::new(&id, backend);
+            header.cwd = Some(root.to_owned());
+            if matches!(backend, BackendId::ProviderCli(_)) {
+                header
+                    .metadata
+                    .insert("catalogNativeId".into(), native.into());
+                header
+                    .metadata
+                    .insert("previousPendingId".into(), pending.into());
+            }
+            store.create_new(&header).unwrap();
+            message(&store, &id);
+            let history = crate::agent::prompt_history::Store::open(
+                &root.join(crate::agent::prompt_history::FILE),
+            )
+            .unwrap();
+            history
+                .record("worker task", None, Some(native), 1.0)
+                .unwrap();
+            history
+                .record("keep", None, Some("another-id"), 2.0)
+                .unwrap();
+            let mut requested = native;
+            if matches!(backend, BackendId::ProviderCli(_)) {
+                // The old file is already gone, but the worker snapshot still names it.
+                requested = pending;
+                history
+                    .record("pending task", None, Some(pending), 3.0)
+                    .unwrap();
+            }
+            assert_eq!(
+                read(root, json!([]), json!([]))["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let payload = json!({"sessionPath":requested,"backend":backend,
+                "resumeHandle":ResumeHandle::new(backend,requested),"onlyIfClosed":true});
+            super::super::ipc::tests::worker_delete(root, payload)
+                .await
+                .unwrap();
+            assert!(super::super::deleted::has_of(native, None, Some(backend)));
+            assert!(super::super::deleted::has(&journal_ref(backend, &id), None));
+            assert!(!store.path_for(&id).unwrap().exists());
+            assert_eq!(read(root, json!([]), json!([]))["sessions"], json!([]));
+            let recent = history.recent(10, None).unwrap();
+            assert_eq!(recent.len(), 1);
+            assert_eq!(recent[0].prompt, "keep");
+        }
+    }
+
+    #[test]
+    fn continuation_rows_neither_name_a_journal_nor_replace_a_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = "continuation-fixture";
+        let store = journal(dir.path(), backend, id);
+        store
+            .append_entry(
+                id,
+                &JournalEntry::Message {
+                    seq: 0,
+                    timestamp_ms: 0,
+                    message: ConversationMessage::user("[momo-retry-turn]\nResume"),
+                },
+            )
+            .unwrap();
+        let title = || read(dir.path(), json!([]), json!([]))["sessions"][0]["title"].clone();
+        assert_eq!(title(), Value::Null);
+        message(&store, id);
+        assert_eq!(title(), "Synthetic headline");
+        store.set_catalog_title(id, backend, "User name").unwrap();
+        assert!(
+            store
+                .set_catalog_title(id, backend, "[momo-restart-turn]")
+                .is_err()
+        );
+        assert_eq!(title(), "User name");
     }
 
     #[test]

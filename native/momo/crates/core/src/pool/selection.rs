@@ -72,16 +72,6 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
                 return Ok(());
             };
             ctx.feed(tab, "resumeHandle", handle, false).await?;
-            if let Ok(handle) = serde_json::from_value::<ResumeHandle>(handle.clone())
-                && handle.backend != BackendId::Omp
-                && crate::schedules::rules::native_session_id(&handle.native_id)
-                && ctx
-                    .with(owner)
-                    .is_some_and(|(_, backend)| backend == Some(handle.backend))
-            {
-                let identity = json!({"sessionId":handle.native_id,"sessionFile":handle.native_id});
-                ctx.feed(tab, "session", &identity, false).await?;
-            }
         }
         "sidecar.agentBackend" => {
             if let Some(account) = data["accountId"].as_str().filter(|id| !id.is_empty())

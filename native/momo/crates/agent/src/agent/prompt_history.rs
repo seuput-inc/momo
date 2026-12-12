@@ -116,6 +116,30 @@ fn corrupt(error: &io::Error) -> bool {
         .is_some_and(|code| matches!(code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
+/// Forget only entries whose latest submission still belongs to the deleted
+/// session. Deleting a session never creates a history database.
+pub fn forget_sessions(profile: &Path, ids: &[String]) -> io::Result<()> {
+    let path = profile.join(FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(meta) if !meta.is_file() => return Err(io::Error::other("Invalid history file")),
+        Ok(_) => {}
+    }
+    let db = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sql)?;
+    db.busy_timeout(Duration::from_secs(2)).map_err(sql)?;
+    let tx = db.unchecked_transaction().map_err(sql)?;
+    for id in ids {
+        tx.execute("DELETE FROM history WHERE session_id = ?1", [id])
+            .map_err(sql)?;
+    }
+    tx.commit().map_err(sql)
+}
+
 pub struct Store {
     db: Connection,
 }

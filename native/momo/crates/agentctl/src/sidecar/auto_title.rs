@@ -23,6 +23,7 @@
 //! - **When**: after the first turn of an untitled session started, in the background, while the prefs' `autoTitle`
 //!   (Settings › Agent behavior › Session titles, default on) allows it. The chat stream never waits for it.
 
+use crate::agent::journal::usable_session_title;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,7 +110,7 @@ impl SessionTitle {
     /// The title a saved handle carries; a handle with none (or an empty one) has none.
     pub(super) fn of_handle(handle: &ResumeHandle) -> Option<Self> {
         let text = handle.metadata.get(TITLE_KEY)?.trim();
-        if text.is_empty() {
+        if !usable_session_title(text) {
             return None;
         }
         let source = TitleSource::parse(handle.metadata.get(TITLE_SOURCE_KEY).map(String::as_str));
@@ -292,11 +293,12 @@ fn dangling(word: &str) -> bool {
 /// (`<momo-agent-message>`) is its `Title:` line, else its first line (`titleInput`); anything else is the message.
 /// None for a message with nothing in it.
 pub(super) fn title_input(message: &str) -> Option<String> {
+    let message = super::bot_rules::owner_words(message);
     let text = crate::agentctl::service::wrap::agent_task_title(message)
         .map(|task| task.trim_end_matches('…').to_owned())
         .unwrap_or_else(|| message.to_owned());
     let text = text.trim();
-    if text.is_empty() {
+    if !usable_session_title(text) {
         return None;
     }
     Some(text.chars().take(INPUT_MAX_CHARS).collect())
@@ -412,7 +414,7 @@ pub(super) fn clean_title(answer: &str) -> Option<String> {
     }
     let line = inner.lines().find(|line| !noise_line(line))?;
     let text = plain(line);
-    if !is_word(&text) {
+    if !is_word(&text) || !usable_session_title(&text) {
         return None;
     }
     Some(concise_title(&text))
@@ -439,7 +441,7 @@ pub fn catalog_prompt_title(prompt: &str) -> Option<String> {
 pub(super) fn heuristic_title(input: &str) -> Option<String> {
     let line = input.lines().find(|line| !noise_line(line))?;
     let text = plain(line);
-    if !is_word(&text) {
+    if !is_word(&text) || !usable_session_title(&text) {
         return None;
     }
     let cap = if is_cjk(&text) {
@@ -854,6 +856,21 @@ mod tests {
             "현황판 디자인 개선 수정"
         );
         assert!(!concise_title("a very long english title that keeps on going").contains('…'));
+    }
+
+    #[test]
+    fn continuation_prompts_and_model_echoes_are_never_titles() {
+        for marker in [
+            "[momo-retry-turn]",
+            "[momo-restart-turn]",
+            "[momo-mail:progress]",
+        ] {
+            let prompt = format!("  {marker}\nCarry on");
+            assert_eq!(title_input(&prompt), None);
+            assert_eq!(catalog_prompt_title(&prompt), None);
+            assert_eq!(clean_title(&format!("<title>{marker}</title>")), None);
+        }
+        assert!(title_input("Explain [momo-retry-turn]").is_some());
     }
 
     #[test]

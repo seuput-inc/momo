@@ -2,6 +2,7 @@
 //! sidecar, in the order the TypeScript did, and feeds each event here at the moment the sidecar emits it; the work
 //! that needed a window, a hook, an observer or the sidecar itself comes back as items and asks, in order.
 
+use crate::agent::journal::usable_session_title;
 use serde_json::{Map, Value, json};
 
 use super::routes::note_run_message;
@@ -162,12 +163,24 @@ impl Ctx {
         else {
             return Ok(());
         };
-        let owner_win = self.with(|pool| {
+        let owner = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
+            // A background worker can retire before the next get_state. Its handle
+            // already names the journal, including promotion from a pending id.
+            let file = (Some(handle.backend) == entry.backend
+                && handle.backend != crate::agent::BackendId::Omp
+                && crate::schedules::rules::native_session_id(&handle.native_id)
+                && entry.session_file.as_ref() != Some(&handle.native_id))
+            .then(|| handle.native_id.clone());
             entry.resume_handle = Some(handle);
-            Some(entry.win_id)
+            Some((entry.win_id, file))
         });
-        if let Some(win) = owner_win {
+        if let Some((win, file)) = owner {
+            if let Some(file) = file {
+                return self
+                    .feed_session(tab, &json!({"sessionId":file,"sessionFile":file}))
+                    .await;
+            }
             self.notify_window_tabs_changed(win).await?;
             // The windows hold the handle too (Reopen Closed Tab hands it back): a handle that changed (its title
             // renamed, a speed) reaches them at once, not with the next status.
@@ -379,7 +392,10 @@ impl Ctx {
     async fn feed_session_info(&self, tab: &str, frame: &Value) -> R<()> {
         let unregister = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
-            if let Some(title) = frame.get("title") {
+            if let Some(title) = frame
+                .get("title")
+                .filter(|v| v.as_str().is_none_or(usable_session_title))
+            {
                 entry.title = Some(title.as_str().map(str::to_string));
                 entry.title_source = frame
                     .get("titleSource")
@@ -407,7 +423,9 @@ impl Ctx {
         }
         self.with(|pool| {
             if let Some(entry) = pool.entry_mut(tab)
-                && let Some(auto) = frame.get("autoTitle")
+                && let Some(auto) = frame
+                    .get("autoTitle")
+                    .filter(|v| v.as_str().is_none_or(usable_session_title))
             {
                 entry.auto_title = Some(auto.as_str().map(str::to_string));
             }
@@ -425,20 +443,31 @@ impl Ctx {
             let previous_id = entry.session_id.clone();
             let previous_file = entry.session_file.clone();
             let previous_title = entry.title.clone();
+            let promoted = previous_file
+                .as_deref()
+                .is_some_and(crate::agent::journal::is_pending_native_id)
+                && identity["sessionFile"].as_str().is_some_and(|file| {
+                    !crate::agent::journal::is_pending_native_id(file)
+                        && entry
+                            .resume_handle
+                            .as_ref()
+                            .is_some_and(|h| h.native_id == file)
+                });
             if let Some(id) = identity["sessionId"].as_str().filter(|id| !id.is_empty()) {
                 entry.session_id = Some(id.to_string());
             }
+            let switched = !promoted && previous_id.is_some() && entry.session_id != previous_id;
             // The live omp's name is the session's name. Another session now under this tab without a name drops the
             // old one's; the same session reported without one keeps it.
             if let Some(name) = identity["sessionName"]
                 .as_str()
-                .filter(|name| !name.is_empty())
+                .filter(|name| usable_session_title(name))
             {
                 entry.title = Some(Some(name.to_string()));
-            } else if previous_id.is_some() && entry.session_id != previous_id {
+            } else if switched {
                 entry.title = None;
             }
-            if previous_id.is_some() && entry.session_id != previous_id {
+            if switched {
                 entry.auto_title = None;
             }
             Some((previous_id, previous_file, previous_title, entry.win_id))
