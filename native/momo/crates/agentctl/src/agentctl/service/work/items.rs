@@ -25,7 +25,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
-use super::super::util::Flight;
+use super::super::util::{Flight, join};
 use super::bots::new_id;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{
@@ -252,28 +252,32 @@ fn stale_at(item: &ItemRecord, days: f64, working: bool) -> Option<f64> {
 
 /// The tab holding an item's session link: by its tab id (including pre-relaunch `former_ids`), or by its session file
 /// on this computer.
+fn matches_link(tab: &ControlTab, target: &str) -> bool {
+    tab.tab_id == target
+        || tab.former_ids.iter().any(|id| id == target)
+        || (tab.device.is_none() && tab.session_path.as_deref() == Some(target))
+}
+
 pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a ControlTab> {
-    state.tabs.iter().find(|tab| {
-        tab.tab_id == target
-            || tab.former_ids.iter().any(|id| id == target)
-            || (tab.device.is_none() && tab.session_path.as_deref() == Some(target))
-    })
+    state.tabs.iter().find(|tab| matches_link(tab, target))
 }
 
 /// The tab matching `work`'s device, `accepted_tab`/`former_ids`, or `work.session`, regardless of `released`.
-fn worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
-    state.tabs.iter().find(|tab| {
-        tab.device == work.device
-            && !tab.viewing
-            && (work
-                .accepted_tab
+fn matches_work(tab: &ControlTab, work: &ItemWork) -> bool {
+    tab.device == work.device
+        && !tab.viewing
+        && (work
+            .accepted_tab
+            .as_ref()
+            .is_some_and(|id| id == &tab.tab_id || tab.former_ids.contains(id))
+            || work
+                .session
                 .as_ref()
-                .is_some_and(|id| id == &tab.tab_id || tab.former_ids.contains(id))
-                || work
-                    .session
-                    .as_ref()
-                    .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
-    })
+                .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
+}
+
+fn worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
+    state.tabs.iter().find(|tab| matches_work(tab, work))
 }
 
 /// The tab currently executing `item`'s managed `work` assignment (matching `device`, `accepted_tab`/`former_ids`, or
@@ -282,42 +286,75 @@ pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a 
     (!work.released).then(|| worker_tab(state, work)).flatten()
 }
 
-/// The live busy tab currently working on `item`: prefers the newest running `session` link, and falls back to the
-/// item's active `work` assignment so a worker whose native session id promoted from `momo-pending-*` never drops out
-/// of `botHome` or `itemsLive`.
-pub(super) fn item_live_tab<'a>(
+fn managed_target(work: &ItemWork, target: &str) -> bool {
+    work.session.as_deref() == Some(target)
+        || work.accepted_tab.as_deref() == Some(target)
+        || crate::agent::journal::is_pending_native_id(target)
+}
+
+/// The same worker can be linked by its saved session, current tab and former tab ids.
+pub(super) fn item_sessions<'a>(
     state: &'a HostState,
     item: &ItemRecord,
-) -> Option<(String, &'a ControlTab)> {
-    if let Some(found) = item
+) -> Vec<(&'a ControlTab, u64)> {
+    let mut sessions = Vec::new();
+    let mut seen = HashMap::<&str, usize>::new();
+    let managed = item.work.as_ref().and_then(|work| work_tab(state, work));
+    for link in item
         .links
         .iter()
         .rev()
         .filter(|link| link.kind == "session")
-        .filter_map(|link| {
-            let tab = link_tab(state, &link.target)?;
-            tab.busy.then(|| {
-                let session = tab
-                    .session_path
-                    .clone()
-                    .filter(|path| !path.is_empty())
-                    .unwrap_or_else(|| link.target.clone());
-                (session, tab)
-            })
-        })
-        .next()
     {
-        return Some(found);
+        let Some(tab) = managed
+            .filter(|_| {
+                item.work
+                    .as_ref()
+                    .is_some_and(|work| managed_target(work, &link.target))
+            })
+            .or_else(|| link_tab(state, &link.target))
+        else {
+            continue;
+        };
+        let index = *seen.entry(&tab.tab_id).or_insert_with(|| {
+            sessions.push((tab, 0u64));
+            sessions.len() - 1
+        });
+        sessions[index].1 = sessions[index].1.max(link.total_tokens.unwrap_or_default());
     }
-    let tab = item.work.as_ref().and_then(|work| work_tab(state, work))?;
-    tab.busy.then(|| {
-        let session = tab
-            .session_path
-            .clone()
-            .filter(|path| !path.is_empty())
-            .unwrap_or_else(|| tab.tab_id.clone());
-        (session, tab)
-    })
+    if let Some(tab) = managed
+        && !seen.contains_key(tab.tab_id.as_str())
+    {
+        sessions.push((tab, 0));
+    }
+    sessions
+}
+
+/// Save only one high-water mark per worker, even across repeated reports and a promoted session id.
+fn keep_tokens(item: &mut ItemRecord, tab: &ControlTab, tokens: u64) {
+    if tokens == 0 {
+        return;
+    }
+    let mut saved = tokens;
+    let mut selected = None;
+    let managed = item
+        .work
+        .as_ref()
+        .filter(|work| !work.released && matches_work(tab, work));
+    for (index, link) in item.links.iter_mut().enumerate() {
+        if link.kind == "session"
+            && (matches_link(tab, &link.target)
+                || managed.is_some_and(|work| managed_target(work, &link.target)))
+        {
+            if selected.is_none() || tab.session_path.as_ref() == Some(&link.target) {
+                selected = Some(index);
+            }
+            saved = saved.max(link.total_tokens.take().unwrap_or_default());
+        }
+    }
+    if let Some(index) = selected {
+        item.links[index].total_tokens = Some(saved);
+    }
 }
 
 /// Read-time facts without copying an item's history. Only detail and v1 read each link's state.
@@ -606,6 +643,38 @@ impl AgentControl {
         changed
     }
 
+    /// Read final totals before acquiring the item's write lock.
+    async fn closing_tokens(&self, ids: &[&str]) -> Vec<(ControlTab, u64)> {
+        let state = self.host.state();
+        let tabs = {
+            let store = self.items();
+            let mut seen = HashSet::new();
+            ids.iter()
+                .filter_map(|id| store.get(id))
+                .filter(|i| i.is_open())
+                .flat_map(|item| item_sessions(&state, item))
+                .filter_map(|(tab, _)| seen.insert(&tab.tab_id).then_some(tab))
+                .collect::<Vec<_>>()
+        };
+        let mut readings = Vec::with_capacity(tabs.len());
+        for batch in tabs.chunks(super::items_feed::LIVE_BATCH) {
+            readings.extend(
+                join::all(
+                    batch
+                        .iter()
+                        .map(|&tab| {
+                            join::boxed(async move {
+                                (tab.clone(), self.final_worker_tokens(tab).await)
+                            })
+                        })
+                        .collect(),
+                )
+                .await,
+            );
+        }
+        readings
+    }
+
     /// `momo_item`: only a bot's chat (a session in its folder) has items.
     pub async fn item_tool(&self, caller: &ControlTab, args: ItemArgs) -> R<String> {
         if args.action == "claim" {
@@ -885,6 +954,13 @@ impl AgentControl {
             }
             _ => None,
         };
+        let totals = if matches!(action, "done" | "cancel")
+            || (action == "set" && args.status.as_deref().is_some_and(|s| !is_open(s)))
+        {
+            self.closing_tokens(&[&found.id]).await
+        } else {
+            Vec::new()
+        };
         let changed = {
             let mut store = self.items();
             let after = match (action, args.after.as_deref()) {
@@ -1062,6 +1138,9 @@ impl AgentControl {
                         item.event(&at, "bot", "linked", Some(&target));
                     }
                     _ => {}
+                }
+                for (tab, tokens) in &totals {
+                    keep_tokens(item, tab, *tokens);
                 }
                 settle_status(item, &before, &at, now, "bot", note.as_deref());
                 item.version += 1;
@@ -1357,7 +1436,7 @@ impl AgentControl {
     }
 
     /// A session an item links reported to its opener that it is done or blocked: the item's Activity says so.
-    pub fn item_worker_report(
+    pub async fn item_worker_report(
         &self,
         caller: &ControlTab,
         kind: &str,
@@ -1370,6 +1449,10 @@ impl AgentControl {
             targets.push(path);
         }
         let now = self.now();
+        if self.items().linking(&targets, now).is_empty() {
+            return Ok(());
+        }
+        let tokens = self.final_worker_tokens(caller).await;
         let mut store = self.items();
         // A late result is not the item's: one closed meanwhile (the owner stopped it), or one whose work moved on
         // from this worker (released, or a newer generation holds it) keeps its state (Orca's stale-result rule).
@@ -1419,6 +1502,7 @@ impl AgentControl {
                 event.link = Some(link.clone());
                 event.state = Some(kind.to_owned());
                 event.report = Some(report.to_owned());
+                keep_tokens(item, caller, tokens);
                 item.version += 1;
                 item.updated_at = at.clone();
                 item.touched = now;
@@ -1440,7 +1524,7 @@ impl AgentControl {
     /// The owner's change to one item (`id`) or several (`ids`), `BotsRequest` `item`: mailed once to each item's
     /// chat, an answer as a turn. Answers `question_changed` when an answer names a question the bot replaced.
     pub(super) async fn owner_item(&self, request: &Value, archived: bool) -> R<Value> {
-        let (refused, sessions, finished) = self.commit_owner_item(request, archived)?;
+        let (refused, sessions, finished) = self.commit_owner_item(request, archived).await?;
         for session in &sessions {
             self.deliver_item_mail(session).await;
         }
@@ -1459,7 +1543,7 @@ impl AgentControl {
         Ok(outcome)
     }
 
-    fn commit_owner_item(
+    async fn commit_owner_item(
         &self,
         request: &Value,
         archived: bool,
@@ -1501,6 +1585,25 @@ impl AgentControl {
             .get("answer")
             .and_then(|answer| answer.get("question"))
             .and_then(Value::as_u64);
+        // A refused or replayed batch must never contact a worker named in the request.
+        // Check again under the commit lock after any live reads.
+        let read_totals = if asked_status.as_deref().is_some_and(|s| !is_open(s)) {
+            let store = self.items();
+            if archived && ids.iter().any(|id| store.get(id).is_none()) {
+                return fail("No such item on this computer.");
+            }
+            match request_id.as_deref() {
+                Some(key) => store.batch_result(key).map_err(item_store_error)?.is_none(),
+                None => true,
+            }
+        } else {
+            false
+        };
+        let totals = if read_totals {
+            self.closing_tokens(&ids).await
+        } else {
+            Vec::new()
+        };
         let mut store = self.items();
         if archived && ids.iter().any(|id| store.get(id).is_none()) {
             return fail("No such item on this computer.");
@@ -1704,6 +1807,9 @@ impl AgentControl {
                 } else {
                     note.as_deref()
                 };
+                for (tab, tokens) in &totals {
+                    keep_tokens(&mut item, tab, *tokens);
+                }
                 settle_status(&mut item, before, &at, now, "owner", why);
                 item.version += 1;
                 item.updated_at = at.clone();

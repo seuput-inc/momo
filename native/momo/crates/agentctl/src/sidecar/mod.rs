@@ -618,8 +618,84 @@ pub fn has_live_lane(tab: &str) -> bool {
     inbox_of(tab).is_some()
 }
 
-/// Live turn activity read directly from an active lane in `momo-core`, for both OMP and non-OMP backends (#140).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A short rolling estimate for providers that report usage only after generation.
+/// Count UTF-8 bytes in quarter-second buckets (about four per token), never keep text,
+/// and prefer the session's own token_rate when available. Estimates never enter totals.
+#[derive(Default)]
+struct OutputRate {
+    buckets: std::collections::VecDeque<(u64, u64)>,
+    reported: Option<f64>,
+}
+
+impl OutputRate {
+    fn boundary(&mut self, ty: &str) {
+        if matches!(
+            ty,
+            "agent_start"
+                | "agent_end"
+                | "message_end"
+                | "tool_execution_start"
+                | "auto_compaction_start"
+        ) {
+            *self = Self::default();
+        }
+    }
+
+    fn observe(&mut self, ty: &str, frame: &Value, now: u64) {
+        match ty {
+            "message_update" => {
+                let event = &frame["assistantMessageEvent"];
+                if !matches!(
+                    event["type"].as_str(),
+                    Some("text_delta" | "thinking_delta" | "toolcall_delta")
+                ) {
+                    return;
+                }
+                let Some(delta) = event["delta"].as_str().filter(|s| !s.is_empty()) else {
+                    return;
+                };
+                if self
+                    .buckets
+                    .back()
+                    .is_some_and(|&(at, _)| now.saturating_sub(at) > 2000 || now < at)
+                {
+                    *self = Self::default();
+                }
+                while self.buckets.front().is_some_and(|&(at, _)| now - at > 4000) {
+                    self.buckets.pop_front();
+                }
+                if let Some((at, bytes)) = self.buckets.back_mut()
+                    && now - *at < 250
+                {
+                    *bytes += delta.len() as u64;
+                } else {
+                    self.buckets.push_back((now, delta.len() as u64));
+                }
+            }
+            "token_rate" => self.reported = frame["rate"].as_f64().filter(|rate| *rate > 0.0),
+            _ => self.boundary(ty),
+        }
+    }
+
+    fn read(&self, now: u64) -> Option<(f64, bool)> {
+        let &(last, _) = self.buckets.back()?;
+        if now < last || now - last > 2000 {
+            return None;
+        }
+        if let Some(rate) = self.reported {
+            return Some((rate, false));
+        }
+        let elapsed = now.saturating_sub(self.buckets.front()?.0);
+        if elapsed < 500 || self.buckets.len() < 2 {
+            return None;
+        }
+        let bytes: u64 = self.buckets.iter().map(|(_, bytes)| bytes).sum();
+        Some((bytes as f64 * 250.0 / elapsed as f64, true))
+    }
+}
+
+/// Live turn activity read directly from an active lane in `momo-core` (#140).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaneLiveSnapshot {
     /// Active (running or streaming) tool call, else the newest tool call of the running turn: `(name, arguments)`.
     pub tool: Option<(String, Value)>,
@@ -628,8 +704,11 @@ pub struct LaneLiveSnapshot {
     pub phase: Option<String>,
     /// Current model (`provider/id`).
     pub model: Option<String>,
-    /// True for non-OMP lanes (`AgentBackend`), which hold their complete live state inside `momo-core`.
-    pub non_omp: bool,
+    /// A complete snapshot needs no further state or plan RPC.
+    pub complete: bool,
+    pub total_tokens: u64,
+    /// Output tokens per second, and whether estimated from the stream.
+    pub output_rate: Option<(f64, bool)>,
 }
 
 /// Returns `true` when `tab` has a live sidecar lane that is currently mid-turn.

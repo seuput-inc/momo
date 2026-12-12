@@ -1251,7 +1251,8 @@ impl AgentControl {
             )
             && (kind_name == "done" || kind_name == "blocked")
         {
-            self.item_worker_report(caller, kind_name, &args.text, &mail.id)?;
+            self.item_worker_report(caller, kind_name, &args.text, &mail.id)
+                .await?;
         }
         if let Some(parent) = &parent {
             self.host.review_changed(parent);
