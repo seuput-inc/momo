@@ -1843,8 +1843,7 @@ export class AgentControlRuntime {
 		const remote = deps.remote;
 		if (!remote) return { ok: false, error: "No link to that computer", code: "unsupported" };
 		const stored = await uploadToHost(
-			(method, params, timeoutMs) =>
-				remote.request(device, method, { ...params, rtab: tabId, cwd: sidecar?.cwd }, timeoutMs),
+			{ device, tab: tabId, window: deps.pool.windowOfTab(tabId)?.webContents.id },
 			name,
 			bytes,
 		);

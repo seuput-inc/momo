@@ -178,16 +178,24 @@ fn a_landed_write_names_what_it_took_away_as_main_did() {
 fn literal_grep_matches_the_host_and_counts_utf16_units() {
     let mut request = json!({"query":"a.b[2]","wholeWord":true,"matchCase":false,"regex":false,"glob":"\u{feff}*.ts\u{2029}"});
     assert_eq!(
-        literal_search(&request),
+        search_params(&request),
         Some(json!({"pattern":r"\b(?:a\.b\[2\])\b","matchCase":false,"glob":"*.ts"}))
     );
+    request["regex"] = true.into();
+    assert_eq!(
+        search_params(&request).unwrap()["pattern"],
+        r"\b(?:a.b[2])\b"
+    );
+    request["regex"] = 1.into();
+    assert!(search_params(&request).is_none());
+    request["regex"] = true.into();
     request["query"] = "😀".repeat(501).into();
-    assert!(literal_search(&request).is_none());
+    assert!(search_params(&request).is_none());
     request["query"] = "😀".repeat(500).into();
     request["glob"] = " ".into();
-    assert!(literal_search(&request).unwrap().get("glob").is_none());
+    assert!(search_params(&request).unwrap().get("glob").is_none());
     request["matchCase"] = json!(1);
-    assert!(literal_search(&request).is_none());
+    assert!(search_params(&request).is_none());
 }
 
 #[test]
@@ -268,4 +276,17 @@ async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
     );
     assert_eq!(std::fs::read(file).unwrap(), b"note");
     windows::SHELL.send_replace(None);
+}
+
+#[test]
+fn copy_names_accept_either_host_separator() {
+    for source in [
+        "/home/me/out/report.pdf",
+        r"C:\Users\me\report.pdf",
+        "report.pdf",
+    ] {
+        assert_eq!(copy_name(source), "report.pdf");
+    }
+    assert_eq!(copy_name("/home/me/folder/"), "folder");
+    assert_eq!(copy_name("/"), "file");
 }

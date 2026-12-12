@@ -39,14 +39,9 @@ import {
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
-import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
+import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
-	IpcFsReadBinaryResult,
-	IpcFsReadImageResult,
-	IpcFsSaveCopyResult,
-	IpcFsUploadToHostPayload,
-	IpcFsUploadToHostResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
 	IpcPrefsChangedPayload,
@@ -73,7 +68,6 @@ import {
 	type IpcSessionsChanged,
 } from "../shared/ipc-types";
 import { isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
-import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
 import { REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
@@ -128,22 +122,17 @@ import type { LocalMachine } from "./machine-services";
 import { claudeOffers } from "./models-config";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
-import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, prefsFile, type SidebarApplied } from "./prefs-store";
 import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
-import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
 import type { LocalHostServices } from "./remote/host-services";
-import { uploadToHost } from "./remote/host-upload";
 import { hostedAutopilot } from "./remote/hosted-autopilot";
-import { RemoteImageReads } from "./remote/image-reads";
 import type { LocalResourceAction, ResourceUsageService } from "./resource-usage";
 import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
-import { readRemoteFile, type SaveCopyRemote, saveHostCopy } from "./save-copy";
 import type { RunProcess, ScheduleService } from "./schedules";
 import { handOffDeps } from "./session-handoff";
 import type { SessionIndex } from "./session-index";
@@ -182,8 +171,6 @@ import { IPC_POLICY } from "./web/ipc-policy";
 import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegistry } from "./web/ipc-registry";
 import type { UploadStore } from "./web/uploads";
 import type { SpawnWindow, WindowManager } from "./window";
-import { FS_BINARY_LOCAL_MAX_BYTES } from "./workspace-fs";
-import { prepareSearch } from "./workspace-search";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
 function agentCaller(win: ClientWindow): IpcCaller {
@@ -2943,133 +2930,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `vms:command` and its `vms:changed` to every desktop window are the core's and the shell's
 	// (crates/services/src/vms/ipc.rs, tauri-shell page_push.rs `core_broadcast`).
 
-	// A paired tab reads its host’s files through the link. The core selects the device and tab.
-	const remoteFs = async <T>(
-		target: { tabId: string; sidecar: SidecarLike; device: string },
-		method: string,
-		params: object,
-		fail: (error: string, code: IpcErrorCode | undefined) => T,
-		wire: { timeoutMs?: number; decode?: (raw: unknown) => T } = {},
-	): Promise<T> => {
-		try {
-			const raw = await remoteDevices.request<T>(
-				target.device,
-				method,
-				{ ...params, rtab: target.tabId, cwd: target.sidecar.cwd },
-				wire.timeoutMs,
-			);
-			return wire.decode ? wire.decode(raw) : raw;
-		} catch (err) {
-			return fail(err instanceof Error ? err.message : String(err), ipcErrorCode(err));
-		}
+	// Files use the desktop's ICU locale and process overrides even after a core restart.
+	const configureFiles = () => {
+		void core()
+			.call("fs.configure", { listLocale: new Intl.Collator().resolvedOptions().locale, formatEnv: ownEnv() })
+			.catch(() => {});
 	};
-
-	// A paired host's reply pictures: each crosses once per change of its file (remote/image-reads.ts).
-	const imageReads = new RemoteImageReads();
-	const notebooks = createNotebookIpc(deps.sidecarPool);
-
-	// The core owns local file IPC. Main supplies live page services and the paired-host transport.
-	const fileServices: PortHandlers = {
-		notebook: async (call: CoreIpcPortCall): Promise<NotebookResult> => {
-			const caller = callerFromPort(call);
-			const [tabId, operation, target] = call.args as [unknown, unknown, { root: string | null; remote: boolean }];
-			return notebooks.request(caller.sender, tabId, operation, target);
-		},
-		remoteRead: (call: CoreIpcPortCall) => {
-			const [method, params, device, tabId, missing] = call.args as [
-				string,
-				Record<string, unknown>,
-				string,
-				string,
-				{ ok: false; code?: IpcErrorCode; error: string },
-			];
-			const target = targetFor(deps, callerFromPort(call), tabId);
-			const binary = method === "host.fs.readBinary";
-			const empty = binary ? { ...missing, data: new Uint8Array(0) } : missing;
-			if (!target || target.device !== device) return empty;
-			const remote = { ...target, device };
-			const failed = (error: string, code?: IpcErrorCode) => ({ ...empty, code, error });
-			if (method === "fs.readImage")
-				return imageReads.read(`${device}\0${target.sidecar.cwd}\0${String(params.path)}`, known =>
-					remoteFs<IpcFsReadImageResult>(remote, method, { ...params, known }, (error, code) => ({
-						ok: false,
-						dataUrl: null,
-						mime: null,
-						size: 0,
-						error,
-						code,
-					})),
-				);
-			return remoteFs<unknown>(
-				remote,
-				method,
-				params,
-				failed,
-				binary ? { timeoutMs: HOST_FS_READ_BINARY_TIMEOUT_MS, decode: decodeBinaryRead } : {},
-			);
-		},
-		formatEnv: () => ownEnv(),
-		prepareSearch,
-		// A paired download checks the source before the core asks the shell for a destination.
-		saveRemote: async (call: CoreIpcPortCall): Promise<IpcFsSaveCopyResult | IpcFsReadBinaryResult> => {
-			const caller = callerFromPort(call);
-			const [filePath, source] = call.args as [string, { device: string; tabId: string }];
-			const target = targetFor(deps, caller, source.tabId);
-			if (!target || target.device !== source.device)
-				return { ok: false, code: "unknown_tab", error: "Tab not found" };
-			const hostRequest = (device: string, method: string, params: object) =>
-				remoteDevices.request(
-					device,
-					method,
-					{ ...params, rtab: target?.tabId, cwd: target?.sidecar.cwd },
-					HOST_FS_READ_BINARY_TIMEOUT_MS,
-				);
-			const hostFile = (device: string): SaveCopyRemote => ({
-				readRange: async (offset, length) =>
-					decodeBinaryRead(
-						await hostRequest(device, "host.fs.readRange", { path: filePath, offset, length }),
-						"host.fs.readRange",
-					),
-				readWhole: async () =>
-					decodeBinaryRead(await hostRequest(device, "host.fs.readBinary", { path: filePath })),
-			});
-			const remote = hostFile(source.device);
-			if (caller.win && isWebWindow(caller.win.webContents.id))
-				return readRemoteFile(remote, FS_BINARY_LOCAL_MAX_BYTES);
-			if (!caller.browserWindow) return { ok: false, error: "Only an Momo window on this computer can save a file" };
-			return saveHostCopy(caller.sender.id, filePath, remote);
-		},
-		uploadRemote: async (call: CoreIpcPortCall): Promise<IpcFsUploadToHostResult> => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsUploadToHostPayload & { device: string };
-			const target = targetFor(deps, caller, payload.tabId);
-			if (!target?.device || target.device !== payload.device)
-				return { ok: false, error: "Tab not found", code: "unknown_tab" };
-			const device = target.device;
-			const data = payload.data;
-			// A window that closes stops what it attached (host-upload.ts): waiting files are never sent.
-			const closed = new AbortController();
-			const abort = () => closed.abort();
-			caller.win?.once("closed", abort);
-			try {
-				return await uploadToHost(
-					(method, params, timeoutMs) =>
-						remoteDevices.request(
-							device,
-							method,
-							{ ...params, rtab: target.tabId, cwd: target.sidecar.cwd },
-							timeoutMs,
-						),
-					payload.name,
-					data,
-					closed.signal,
-				);
-			} finally {
-				caller.win?.removeListener("closed", abort);
-			}
-		},
-	};
-	bindCorePort("fs.ipcPort", fileServices, { listLocale: new Intl.Collator().resolvedOptions().locale });
+	configureFiles();
+	core().on("ready", configureFiles);
 
 	// ========================================================================
 	// The Rust devices instance owns Settings (no `remote.ipcPort`): main supplies window-close notifications.

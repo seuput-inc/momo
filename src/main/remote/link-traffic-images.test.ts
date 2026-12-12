@@ -18,8 +18,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSubagentTranscripts } from "../../renderer/stores/subagent-transcripts";
 import type { IpcFsReadImageResult } from "../../shared/ipc-types";
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../shared/rpc-types";
-import { RemoteImageReads } from "./image-reads";
 import { closeSessions, onHostLinkTraffic, openSession, type Session } from "./link-traffic-test-rig";
+import { showPeerTab } from "./test-devices";
 
 const PRINT = process.env.MOMO_LINK_TRAFFIC === "1";
 const AGENTS = ["Look1", "Look2", "Look3", "Look4"];
@@ -136,6 +136,7 @@ interface Device {
 	readImage: ReadImage;
 	/** The app relaunched (an update): what it held in memory is gone, what it keeps on disk stays. */
 	relaunch(): void;
+	close?(): void;
 }
 
 /** 0.86.1: transcripts with every picture's bytes (`tab.command` as it sent it), each picture read whole each time. */
@@ -149,28 +150,22 @@ function olderDevice(session: Session): Device {
 	};
 }
 
-/** This build: the tab's sidecar keeps each picture by its address, and main keeps the reply's picture by its file. */
-function currentDevice(session: Session): Device {
-	const { device, hostId, workDir } = session;
-	let reads = new RemoteImageReads();
+/** This build: the tab's sidecar keeps each picture by its address, and the core keeps the reply's picture by its file. */
+async function currentDevice(session: Session): Promise<Device> {
+	const tab = await showPeerTab(session.device.userData, session.hostId, session.workDir);
+	let prefix = "";
 	return {
 		send: command => {
 			const client = session.sidecar.rpcClient;
 			if (!client) throw new Error("the device's tab has no client");
 			return client.command(command);
 		},
-		readImage: file =>
-			reads.read(`${hostId}\0${workDir}\0${file}`, known =>
-				device.devices.request<IpcFsReadImageResult>(hostId, "fs.readImage", {
-					path: file,
-					rtab: "t1",
-					cwd: workDir,
-					...(known ? { known } : {}),
-				}),
-			),
+		readImage: async file => (await tab.invoke<IpcFsReadImageResult>("fs:read-image", prefix + file)).value,
 		relaunch: () => {
-			reads = new RemoteImageReads();
+			// A fresh cache key for the same file, simulating a relaunch without killing the host.
+			prefix = "./";
 		},
+		close: tab.close,
 	};
 }
 
@@ -188,7 +183,7 @@ async function minutes(build: keyof typeof DEVICES) {
 	// The spy has to be in place before the link exists.
 	const wire = countHostWire();
 	const session = await openSession({ bridge: true });
-	const device = DEVICES[build](session);
+	const device = await DEVICES[build](session);
 	const shot = path.join(session.workDir, "shot.png");
 	const shotBytes = random(99);
 	await writeFile(shot, picture(shotBytes, SHOT_BYTES));
@@ -248,6 +243,7 @@ async function minutes(build: keyof typeof DEVICES) {
 		await mountShot();
 		await mountShot();
 	});
+	device.close?.();
 	const held = transcripts.held(AGENTS[0])?.messages ?? [];
 	vi.restoreAllMocks();
 	await closeSessions();

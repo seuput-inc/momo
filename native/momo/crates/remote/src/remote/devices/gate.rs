@@ -1,7 +1,7 @@
 //! Who may use this computer, per connection (was `RemoteDevices.#gate` and `#admit` in `src/main/remote/devices.ts`
 //! and `RemoteHost.#bindDevice` in `host-server.ts`). The gate: a tailnet address (loopback too in a test build),
 //! a node `tailscale whois` names with a login, that login on Mobile web's allowed list (this computer's own login
-//! when the list is unset), and its node not blocked; the list and the blocks are main's (`policy`). The record: a
+//! when the list is unset), and its node not blocked. The record: a
 //! node holds one device and one key (TOFU), a code-paired record binds to the first node it connects from with its
 //! old key, and a new device is recorded only once the person approved it when they asked to be asked (`admit`).
 
@@ -11,6 +11,9 @@ use super::super::tailnet;
 use super::{Devices, instance, text};
 use crate::clock;
 use crate::fs::order::js_trim;
+use crate::web;
+use crate::web::deps::{PairingDetails, PairingOutcome};
+use crate::web::devices::Blocks;
 use momo_base::relock::Relock;
 
 /// The visitor's facts for the record and the approval question, or the refusal code.
@@ -113,9 +116,17 @@ impl Devices {
         }))
     }
 
-    /// Main's Mobile web policy for a node and login (`remote.ask` `policy`): the allowed accounts as listed (empty:
-    /// unset) and whether the node is blocked. None: no answer, or one that is not a list and a verdict.
+    /// The same live policy and block book for the handshake and every device-order exchange.
+    /// A missing service is a refusal. Only a rig with an injected gate asks main.
     pub(super) async fn policy(&self, node_id: &Value, login: &str) -> Option<(Vec<String>, bool)> {
+        if self.native_access {
+            web::owner_host(&self.user_data, &self.events)?;
+            let (users, _) = crate::tailscale::mobile_policy(&self.user_data, &self.events)?;
+            let blocked = web::store::stores(&self.user_data)
+                .blocks
+                .check(node_id.as_str(), Some(login));
+            return Some((users, blocked.is_some()));
+        }
         let policy = super::super::ask(
             &self.events,
             "policy",
@@ -129,6 +140,38 @@ impl Devices {
             .filter_map(|user| user.as_str().map(str::to_owned))
             .collect();
         Some((listed, blocked))
+    }
+
+    async fn admit(&self, visitor: &Value, name: &str) -> bool {
+        if !self.native_access {
+            return super::super::ask(
+                &self.events,
+                "admit",
+                json!({"devices": self.id, "visitor": visitor, "name": name}),
+            )
+            .await
+                == Some(Value::Bool(true));
+        }
+        let Some(host) = web::owner_host(&self.user_data, &self.events) else {
+            return false;
+        };
+        match crate::tailscale::mobile_policy(&self.user_data, &self.events) {
+            None => false,
+            Some((_, false)) => true,
+            Some((_, true)) => {
+                let field = |key: &str| visitor[key].as_str().unwrap_or_default().to_owned();
+                let details = PairingDetails {
+                    name: name.to_owned(),
+                    user_agent: field("nodeName"),
+                    tailscale_login: field("login"),
+                    ip: field("ip"),
+                };
+                matches!(
+                    web::pairing::confirm(host, details, true, None).await,
+                    PairingOutcome::Approved { .. }
+                )
+            }
+        }
     }
 
     /// Pinned per node: a node already holding another device or key is refused until that record is removed, so
@@ -181,14 +224,7 @@ impl Devices {
                 }
             }
         }
-        let approved = super::super::ask(
-            &self.events,
-            "admit",
-            json!({"devices": self.id, "visitor": visitor, "name": name}),
-        )
-        .await
-            == Some(Value::Bool(true));
-        if !approved {
+        if !self.admit(visitor, &name).await {
             return Err("declined".into());
         }
         // Another connection of this node may have been recorded while the person was asked.

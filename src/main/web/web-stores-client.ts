@@ -9,8 +9,12 @@
  * A core that was restarted lost the pushes it had not applied: the snapshot its `web.devices.open` answers is the
  * truth for everything sent before that request.
  */
+import { sharedInstance } from "../core/hub";
 import { core } from "../core/process";
 import type { WebDevice } from "./devices-store";
+
+/** Synchronous edits and lookups of the same stores used by the phone listener. */
+export const webStores = sharedInstance("webStores");
 
 interface Snapshot<T> {
 	list: T[];

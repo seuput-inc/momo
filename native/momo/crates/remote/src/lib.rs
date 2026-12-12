@@ -11,12 +11,12 @@ pub mod remotebytes;
 pub mod web;
 
 // The lower layer (`crates/base`), under the names these modules used when they were part of `momo-core`.
+#[cfg(test)]
+use momo_base::wire;
 use momo_base::{
     clock, control, disk, fs, git, hex, http, hub, ipc, keepawake, run, server, sha256_hex, sys,
     tailscale,
 };
-#[cfg(test)]
-use momo_base::{ports, wire};
 
 /// A string's `length` in JavaScript: its UTF-16 units.
 fn utf16_len(text: &str) -> usize {

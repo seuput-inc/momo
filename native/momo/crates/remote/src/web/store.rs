@@ -211,6 +211,8 @@ struct DevicesState {
 /// The paired devices: the edge's `Devices`, and everything main changes.
 pub struct FileDevices {
     hub: Arc<Hub>,
+    /// A missing or partially readable book cannot prove that an absent phone was revoked.
+    complete: bool,
     routers: Mutex<Vec<Weak<super::router::Host>>>,
     state: Mutex<DevicesState>,
     writer: Writer,
@@ -234,6 +236,10 @@ impl FileDevices {
             );
         }
         let book = Book::parse(&document);
+        let complete = Book::version(&document).is_some()
+            && document["devices"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == book.devices().len());
         let writer = Writer::new(file, "paired web devices");
         // A version-1 file is migrated once (`Book::parse`) and written back as version 2 at once, so the next load
         // reads the grants as stored: a device whose `pairing-admin` a person turns off later stays without it.
@@ -244,6 +250,7 @@ impl FileDevices {
         };
         FileDevices {
             hub,
+            complete,
             routers: Mutex::default(),
             state: Mutex::new(DevicesState {
                 book,
@@ -363,6 +370,19 @@ impl FileDevices {
 
     pub(super) fn devices(&self) -> Vec<Device> {
         self.state.relock().book.devices().to_vec()
+    }
+
+    pub(super) fn paired(&self) -> (std::collections::HashSet<String>, bool) {
+        let state = self.state.relock();
+        (
+            state
+                .book
+                .devices()
+                .iter()
+                .map(|d| d.device_id.clone())
+                .collect(),
+            self.complete,
+        )
     }
 
     pub fn get(&self, device_id: &str) -> Option<Device> {
@@ -656,14 +676,16 @@ struct Lift {
     id: String,
 }
 
-/// The sharing gate asks synchronously, including immediately after a Settings edit on the
-/// shell connection. Both paths operate on the same book as the HTTP edge.
+/// Synchronous block edits and phone window layouts use the HTTP edge's own stores.
 pub const BLOCKS_KIND: crate::hub::Kind = crate::hub::Kind {
-    name: "webBlocks",
+    name: "webStores",
     open: |_, _, _| Ok(()),
     close: |_| {},
     call: |_, method, raw| {
         crate::hub::Outcome::Now((|| {
+            if method == "layouts" {
+                return super::layouts::call(crate::hub::params(raw)?);
+            }
             let of: Of = crate::hub::params(raw)?;
             let blocks = FileBlocks::open(Path::new(&of.user_data));
             match method {
@@ -691,7 +713,7 @@ pub const BLOCKS_KIND: crate::hub::Kind = crate::hub::Kind {
                 )),
                 _ => Err(Fault::new(
                     "unknown_method",
-                    format!("Unknown webBlocks method: {method}"),
+                    format!("Unknown webStores method: {method}"),
                 )),
             }
         })())

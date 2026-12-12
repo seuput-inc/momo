@@ -47,6 +47,11 @@ export function grep(options) {
 	return { matches: [{ path: "src\\\\a.ts", lineNumber: 3, line: "a.b", column: 2 }], filesWithMatches: 1, limitReached: true };
 }`,
 			);
+			// Local page requests pass through Rust directly. Bun checks syntax before loading grep.
+			const pattern = searchPattern({ ...base, query: "(", regex: true, wholeWord: true });
+			expect(await ask("search.text", { root: "/repo", pattern, matchCase: false })).toEqual({
+				invalidRegex: `Invalid regular expression: /${pattern}/: Unterminated group`,
+			});
 			const [plain, regex, rejected] = await Promise.all([
 				search({ matchCase: true, glob: "\uFEFF*.ts\u2029" }),
 				search({ regex: true, wholeWord: true, query: "(?<part>a)\\k<part>\ud800" }),

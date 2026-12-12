@@ -55,6 +55,11 @@ pub(super) fn paired(device: &str) -> Result<(Arc<Client>, Arc<HashSet<String>>)
     find(device).client()
 }
 
+/// An in-band error from a newer host can name a code this page does not understand.
+pub fn known_code(device: &str, code: &str) -> bool {
+    matches!(find(device), Found::Client(_, known) if known.contains(code))
+}
+
 fn find(device: &str) -> Found {
     let instances: Vec<_> = INSTANCES.relock().values().cloned().collect();
     for devices in &instances {

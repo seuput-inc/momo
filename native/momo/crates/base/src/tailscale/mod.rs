@@ -1,9 +1,8 @@
 //! Tailscale, for Mobile web and for sharing this computer with other Momo computers (was the logic of
 //! `src/main/tailscale/`): finding the CLI (`locate.rs`), running it, reading what it prints (`status.rs`, `whois.rs`,
 //! `serve.rs`, `text.rs`) and the rules of publishing the page with `serve`; and Mobile web's state machine over them
-//! (`service.rs`: the phases, the poll tick, install, sign-in, publish, unpublish). Main keeps what is its own: the
-//! prefs, the setup item, the page's server and the browser the machine asks it for, the chain that runs its steps
-//! one at a time and the poll's timer (`service.ts`). Computer sharing's brief caches of these reads are
+//! (`service.rs`: the phases, the poll tick, install, sign-in, publish, unpublish). The desktop owns its poll and command queue here.
+//! Main mirrors setup and supplies the live web host and shell. Computer sharing's brief caches of these reads are
 //! `remote/tailnet.rs`'s.
 //!
 //! Main decides how the CLI runs and hands it over with every request (`tailscale`: the binary a lookup found, its
@@ -25,6 +24,10 @@ mod text;
 mod version;
 mod whois;
 
+pub use service::{
+    MobilePrefs, install_mobile_prefs, mobile_command, mobile_policy, mobile_runner, mobile_state,
+    mobile_whois,
+};
 pub use text::version_in;
 pub use version::compare as compare_versions;
 

@@ -98,10 +98,9 @@ pub fn register(registry: &mut Registry) {
                 store,
                 env,
             } = call.params()?;
-            Reply::json(&workspace_format(root, request, store, async { Ok(env) }).await)
+            Reply::json(&workspace_format(root, request, store, env).await)
         })
     });
-    ipc::register(registry);
 }
 
 /// Disk work runs on tokio's blocking pool, so a slow listing never holds a small read behind it.

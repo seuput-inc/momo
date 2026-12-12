@@ -41,6 +41,13 @@ pub fn registry() -> Registry {
     crate::run::set_shell_spawn_env(|| Box::pin(crate::tools::env::shell_spawn_env()));
     crate::run::set_find_on_path(crate::tools::spawn::find_on_path);
     crate::hub::install();
+    crate::tailscale::install_mobile_prefs(crate::tailscale::MobilePrefs {
+        get: crate::prefs::get,
+        put: |file, key, value| match value {
+            Some(value) => crate::prefs::update(file, key, |_| Some(value)).map(|_| ()),
+            None => crate::prefs::delete_and_notify(file, key),
+        },
+    });
     momo_remote::hooks::install(momo_remote::hooks::Hooks {
         feed_remote: crate::pool::feed_remote_hook,
         main_reads_whole: crate::pool::main_reads_whole,

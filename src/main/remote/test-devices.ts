@@ -8,11 +8,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { vi } from "vitest";
 import type { RemoteState, RemoteTailnetPhase, TailnetComputer } from "../../shared/ipc-types";
+import { hub } from "../core/hub";
 import { core } from "../core/process";
 import { PrefsStore } from "../prefs-store";
 import type { TailnetNode, TailscaleStatus } from "../tailscale/status";
 import type { TailnetPeer } from "../tailscale/whois";
 import { WebBlocks } from "../web/blocks-store";
+import { IPC_POLICY } from "../web/ipc-policy";
 import { RemoteDevices, type RemoteDevicesDeps } from "./devices";
 import type { LocalHostServices } from "./host-services";
 import { loadIdentity } from "./identity";
@@ -261,4 +263,36 @@ export function until(c: Computer, done: (state: RemoteState) => boolean, deadli
 	c.listeners.add(check);
 	check();
 	return promise;
+}
+
+/** Show a paired tab in the core's desktop pool so a test uses the same Files path as a real window. */
+export async function showPeerTab(userData: string, device: string, cwd: string, tab = "t1") {
+	await core().call("ipc.start", { policy: IPC_POLICY, userData });
+	const pool = hub().nextId();
+	hub().open(
+		pool,
+		"pool",
+		{},
+		{
+			ask: method => (method === "facts" ? { [tab]: { cwd } } : null),
+			item: () => {},
+			lost: () => {},
+		},
+	);
+	hub().call(pool, "seed", { tabs: [{ win: 42, tab, cwd, device }] });
+	return {
+		changeFolder: (next: string) => {
+			cwd = next;
+		},
+		invoke: async <T>(channel: string, path: string) => {
+			const reply = await core().call<{ value: T }>("ipc.call", {
+				caller: { key: "w42", window: 42 },
+				dir: "invoke",
+				channel,
+				args: [{ path, tabId: tab }],
+			});
+			return { value: reply.result.value, bin: reply.bin };
+		},
+		close: () => hub().close(pool),
+	};
 }
