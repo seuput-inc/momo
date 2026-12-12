@@ -40,7 +40,7 @@ import {
 import { KeyQueryFailure } from "../common/KeyQueryFailure";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { MIN_SERVING_CONTEXT, modelDisplayName } from "../settings/providers/provider-catalog";
-import { compactModelLabels, groupModelsByProvider } from "../settings/providers/provider-marks";
+import { compactModelLabels, compareProviderNames, groupModelsByProvider } from "../settings/providers/provider-marks";
 import {
 	DEFAULT_SKELETON_WIDTHS,
 	ModelEffortRows,
@@ -237,31 +237,33 @@ function LegacyOmpModelPicker() {
 	);
 	const providerTabs = useMemo(
 		() =>
-			[...new Set(Array.from(connected, modelProviderGroup))].map(id => {
-				const api = id === "anthropic-api-key";
-				const auth = catalogProviders.find(p => p.id === id)?.authKind;
-				const label = api
-					? t("modelPicker.claudeApi")
-					: id === "anthropic" && auth === "oauth"
-						? t("modelPicker.claudeSubscription")
-						: (nameByProvider.get(id) ?? id);
-				return {
-					id,
-					label,
-					tooltip: label,
-					leading: (
-						<span aria-hidden className="relative">
-							<ProviderMark
-								className="size-(--sc-icon-md)"
-								provider={{ id: api ? "anthropic" : id, name: label }}
-							/>
-							{(api || auth === "apikey") && (
-								<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
-							)}
-						</span>
-					),
-				};
-			}),
+			[...new Set(Array.from(connected, modelProviderGroup))]
+				.map(id => {
+					const api = id === "anthropic-api-key";
+					const auth = catalogProviders.find(p => p.id === id)?.authKind;
+					const label = api
+						? t("modelPicker.claudeApi")
+						: id === "anthropic" && auth === "oauth"
+							? t("modelPicker.claudeSubscription")
+							: (nameByProvider.get(id) ?? id);
+					return {
+						id,
+						label,
+						tooltip: label,
+						leading: (
+							<span aria-hidden className="relative">
+								<ProviderMark
+									className="size-(--sc-icon-md)"
+									provider={{ id: api ? "anthropic" : id, name: label }}
+								/>
+								{(api || auth === "apikey") && (
+									<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
+								)}
+							</span>
+						),
+					};
+				})
+				.sort((a, b) => compareProviderNames(a.label, b.label) || compareProviderNames(a.id, b.id)),
 		[catalogProviders, connected, nameByProvider, t],
 	);
 	const activeGroup =

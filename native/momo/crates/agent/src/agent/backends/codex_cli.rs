@@ -1464,11 +1464,12 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
     mut on_raw_line: impl FnMut(&str) -> Vec<(Option<u64>, AgentEvent)>,
     mut turn_gen_for: impl FnMut(&str, &AgentEvent) -> Option<u64>,
     runtime: &CodexSessionRuntime,
+    transport: CodexTransportMode,
 ) -> Result<CodexStreamEnd, AgentError> {
     let mut line = String::new();
     let mut end = CodexStreamEnd::Missing;
     let mut synced_resume_id: Option<String> = None;
-    let exec = runtime.current_transport_mode() == CodexTransportMode::ExecJson;
+    let exec = transport == CodexTransportMode::ExecJson;
     loop {
         line.clear();
         let read = reader.read_line(&mut line).await?;
@@ -2489,9 +2490,9 @@ impl CodexCliAdapter {
 
     fn session_transport(&self, spec: &SessionSpec, approval: ApprovalMode) -> CodexTransportMode {
         // A tab needs an open input channel even when the approval policy never asks.
-        // Bot turns can carry their own read-only scope and helpers can disable tools;
-        // both require the per-invocation limits of exec.
-        if spec.hosted && !spec.bot_coordinator && !spec.ephemeral && !spec.disable_tools {
+        // A bot's ordinary chat is interactive too. Its scoped wake-ups select
+        // the per-invocation read-only sandbox in send_turn.
+        if spec.hosted && !spec.ephemeral && !spec.disable_tools {
             CodexTransportMode::AppServer
         } else {
             self.transport_for(approval)
@@ -2823,7 +2824,20 @@ impl AgentAdapter for CodexCliAdapter {
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
-            let transport_mode = runtime.current_transport_mode();
+            // Look around has a narrower policy and no user MCP servers. Detach the
+            // writable thread before exec resumes its rollout. The next ordinary turn
+            // reopens it through the same checked lease path as crash recovery.
+            let transport_mode = if input.permission_scope.is_some()
+                && runtime.spec.bot_coordinator
+                && runtime.current_approval_mode() != ApprovalMode::Ask
+            {
+                if runtime.current_lease().is_some() {
+                    runtime.detach_app_server_and_wait(true, false).await;
+                }
+                CodexTransportMode::ExecJson
+            } else {
+                runtime.current_transport_mode()
+            };
             // Crash recovery: if the shared `codex app-server` exited between turns, transparently
             // lease a fresh server from the pool and re-open / resume this session's thread.
             // The same when the person's MCP servers changed since the thread was opened (one added, signed in to or
@@ -3024,6 +3038,7 @@ impl AgentAdapter for CodexCliAdapter {
                             |_| Vec::new(),
                             |_, _| my_gen,
                             &runtime_bg,
+                            transport_mode,
                         ) => {
                             match result {
                                 Ok(outcome) => end = outcome,
@@ -3138,6 +3153,7 @@ impl AgentAdapter for CodexCliAdapter {
             // A mode change can have switched transports since this session opened. An exec
             // process closes stdin after its sole prompt and cannot take another message.
             if runtime.current_transport_mode() != CodexTransportMode::AppServer
+                || runtime.current_lease().is_none()
                 || input.permission_scope.is_some()
             {
                 return Err(unavailable());
@@ -3184,7 +3200,7 @@ impl AgentAdapter for CodexCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         Box::pin(async move {
             let runtime = runtime?;
-            if runtime.current_transport_mode() == CodexTransportMode::AppServer {
+            if runtime.current_lease().is_some() {
                 runtime.interrupt_app_server_turn();
                 return Ok(());
             }
@@ -4263,12 +4279,12 @@ url = "http://127.0.0.1:9/mcp"
                 CodexTransportMode::AppServer
             );
         }
-        for (bot, ephemeral, no_tools) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-        ] {
-            tab.bot_coordinator = bot;
+        tab.bot_coordinator = true;
+        assert_eq!(
+            adapter.session_transport(&tab, ApprovalMode::AutoApprove),
+            CodexTransportMode::AppServer
+        );
+        for (ephemeral, no_tools) in [(true, false), (false, true)] {
             tab.ephemeral = ephemeral;
             tab.disable_tools = no_tools;
             assert_eq!(
@@ -4640,6 +4656,7 @@ url = "http://127.0.0.1:9/mcp"
         windows_readiness: Option<&'static str>,
         /// The next steer is refused by the server with this JSON-RPC error.
         steer_error: Option<Value>,
+        skip_command: bool,
     }
 
     /// A stand-in for `codex app-server` 0.172.0: every turn asks to run one command outside
@@ -4757,12 +4774,14 @@ url = "http://127.0.0.1:9/mcp"
                     } else {
                         json!(["accept", "acceptForSession", "decline", "cancel"])
                     };
-                    out.push(json!({ "id": request, "method": "item/commandExecution/requestApproval", "params": {
-                        "threadId": thread, "turnId": turn, "itemId": "cmd", "startedAtMs": 1,
-                        "environmentId": null, "command": "touch outside", "cwd": "/repo",
-                        "reason": "needs to write outside the workspace",
-                        "availableDecisions": offered,
-                    }}));
+                    if !state.lock().unwrap().skip_command {
+                        out.push(json!({ "id": request, "method": "item/commandExecution/requestApproval", "params": {
+                            "threadId": thread, "turnId": turn, "itemId": "cmd", "startedAtMs": 1,
+                            "environmentId": null, "command": "touch outside", "cwd": "/repo",
+                            "reason": "needs to write outside the workspace",
+                            "availableDecisions": offered,
+                        }}));
+                    }
                 }
                 None if msg.get("result").is_some() || msg.get("error").is_some() => {
                     let key = crate::agent::parsers::codex_stream::codex_request_key(&id);
@@ -4847,6 +4866,108 @@ url = "http://127.0.0.1:9/mcp"
         })
         .await
         .expect("frame never came")
+    }
+
+    #[tokio::test]
+    async fn hosted_bot_steers_in_order_with_workspace_limits_and_no_session_grants() {
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            skip_command: true,
+            ..Default::default()
+        }));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let mut spec = SessionSpec::new("bot-steer", "/bot");
+        spec.hosted = true;
+        spec.bot_coordinator = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        assert!(session.capabilities().mid_turn_steer);
+        let runtime = adapter.lookup_session(session.instance_id()).unwrap();
+        assert_eq!(runtime.current_approval_mode(), ApprovalMode::AutoApprove);
+        assert!(!runtime.allows_session_grants());
+        let opened = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        assert_eq!(opened["params"]["sandbox"], "workspace-write");
+        assert_eq!(opened["params"]["approvalPolicy"], "never");
+        let mut first = TurnInput::text("start");
+        first.turn_gen = Some(7);
+        adapter.send_turn(&session, first).await.unwrap();
+        for text in ["one", "two"] {
+            let mut input = TurnInput::text(text);
+            input.turn_gen = Some(7);
+            adapter.steer(&session, input).await.unwrap();
+            let frame = next_seen(&mut seen, |f| f["method"] == "turn/steer").await;
+            assert_eq!(frame["params"]["input"][0]["text"], text);
+        }
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hosted_bot_scoped_turn_is_read_only_then_steering_is_restored() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+cat >/dev/null
+printf '%s\n' "$@" > arguments
+echo '{"type":"thread.started","thread_id":"thr-ask"}'
+echo '{"type":"turn.started","turn_id":"scoped"}'
+echo '{"type":"turn.completed"}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            skip_command: true,
+            ..Default::default()
+        }));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let mut adapter = loopback_codex(&state, &tx);
+        adapter.binary = CliBinary::Path(bin);
+        let mut spec = SessionSpec::new("bot-scoped", dir.path());
+        spec.env.insert(
+            "CODEX_HOME".into(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        spec.hosted = true;
+        spec.bot_coordinator = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let mut scoped = TurnInput::text("look around");
+        scoped.turn_gen = Some(1);
+        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        adapter.send_turn(&session, scoped).await.unwrap();
+        let end = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        assert!(
+            matches!(
+                end,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+        let args = std::fs::read_to_string(dir.path().join("arguments")).unwrap();
+        assert!(args.contains("--sandbox\nread-only\n"), "{args}");
+        assert!(!args.contains("workspace-write") && !args.contains("bypass"));
+        let mut next = TurnInput::text("continue");
+        next.turn_gen = Some(2);
+        adapter.send_turn(&session, next).await.unwrap();
+        let resumed = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        assert_eq!(resumed["params"]["sandbox"], "workspace-write");
+        let mut input = TurnInput::text("redirect");
+        input.turn_gen = Some(2);
+        adapter.steer(&session, input).await.unwrap();
+        next_seen(&mut seen, |f| f["method"] == "turn/steer").await;
+        adapter.stop(&mut session).await.unwrap();
     }
 
     #[tokio::test]
@@ -5350,6 +5471,7 @@ after restart"
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
+            CodexTransportMode::AppServer,
         )
         .await
         .unwrap();
@@ -5424,6 +5546,7 @@ after restart"
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
+            CodexTransportMode::AppServer,
         )
         .await
         .unwrap();
@@ -5500,6 +5623,7 @@ after restart"
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
+            CodexTransportMode::AppServer,
         )
         .await
         .unwrap();
@@ -5593,6 +5717,7 @@ after restart"
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
+            CodexTransportMode::AppServer,
         )
         .await
         .unwrap();
@@ -5779,6 +5904,16 @@ after restart"
             assert_eq!(params["approvalPolicy"], "never");
             assert_eq!(params["sandbox"], "workspace-write");
             assert_eq!(params["config"]["windows"]["sandbox"], "unelevated");
+            if bot {
+                // The interactive bot opens a real thread after the capability probes.
+                let opened = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+                assert_ne!(opened["params"]["ephemeral"], true);
+                assert_eq!(
+                    opened["params"]["config"]["windows"]["sandbox"],
+                    "unelevated"
+                );
+                assert_eq!(opened["params"]["sandbox"], "workspace-write");
+            }
 
             let mut input = TurnInput::text("work");
             let args = runtime.exec_command(&input, None, None).unwrap().args;

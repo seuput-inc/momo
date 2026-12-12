@@ -2516,6 +2516,8 @@ struct AntigravitySessionRuntime {
     acp: tokio::sync::Mutex<Option<AcpSessionHandle>>,
     next_child_gen: AtomicU64,
     pending_permissions: Arc<StdMutex<HashMap<String, AcpPendingPermission>>>,
+    /// ACP can be ahead of the lane while a ToolCallStarted is in transit.
+    active_tools: StdMutex<HashSet<String>>,
     active_turn_gen: Arc<StdMutex<Option<u64>>>,
     /// Child generation that currently owns `active_turn_gen`; late notifications from older
     /// leases are dropped instead of tagging onto a replacement turn (#8).
@@ -2725,6 +2727,16 @@ impl AntigravitySessionRuntime {
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
+        match event {
+            AgentEvent::ToolCallStarted { call_id, .. } => {
+                self.active_tools.relock().insert(call_id.clone());
+            }
+            AgentEvent::ToolCallFinished { call_id, .. } => {
+                self.active_tools.relock().remove(call_id);
+            }
+            AgentEvent::TurnFinished { .. } => self.active_tools.relock().clear(),
+            _ => {}
+        }
         self.transcript.relock().observe_event(event, turn_gen)
     }
 
@@ -3853,6 +3865,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 acp: tokio::sync::Mutex::new(None),
                 next_child_gen: AtomicU64::new(1),
                 pending_permissions: Arc::new(StdMutex::new(HashMap::new())),
+                active_tools: StdMutex::new(HashSet::new()),
                 active_turn_gen: Arc::new(StdMutex::new(None)),
                 active_turn_child: Arc::new(StdMutex::new(None)),
                 active_acp_lease: Arc::new(StdMutex::new(None)),
@@ -4136,6 +4149,19 @@ impl AgentAdapter for AntigravityCliAdapter {
 
             Ok(())
         })
+    }
+
+    fn interrupt_for_steer(&self, session: &AgentSession, turn_gen: u64) -> bool {
+        let Ok(runtime) = self.lookup_session(session.instance_id()) else {
+            return false;
+        };
+        // A permission may already be on its way to the lane. Unlike Stop,
+        // steering never answers it. The prompt task owns the ACP cancel barrier.
+        *runtime.active_turn_gen.relock() == Some(turn_gen)
+            && runtime.active_turn_child.relock().is_some()
+            && runtime.active_tools.relock().is_empty()
+            && runtime.pending_permissions.relock().is_empty()
+            && runtime.active_cancel.cancel()
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
@@ -5942,10 +5968,9 @@ done"#,
             let mut session = adapter.start(spec).await.unwrap();
             let mut events = session.take_events().unwrap();
 
-            adapter
-                .send_turn(&session, TurnInput::text("edit please"))
-                .await
-                .unwrap();
+            let mut input = TurnInput::text("edit please");
+            input.turn_gen = Some(7);
+            adapter.send_turn(&session, input).await.unwrap();
 
             let mut seen = Vec::new();
             let mut answered = false;
@@ -5966,6 +5991,7 @@ done"#,
                     assert!(summary.contains("edited.txt"), "{summary}");
                     assert_eq!(kind, ApprovalKind::FileEdit);
                     assert!(adapter.offers_session_approval("tab-ask", request_id));
+                    assert!(!adapter.interrupt_for_steer(&session, 7));
                     adapter
                         .respond_approval(&session, request_id, decision.clone())
                         .await

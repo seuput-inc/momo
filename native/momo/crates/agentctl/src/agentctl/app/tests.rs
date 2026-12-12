@@ -880,6 +880,11 @@ async fn refresh_models_starts_catalog_discovery_on_the_requested_computer() {
 async fn orchestration_get_reads_the_roles_fallback_and_accounts_of_the_computer_asked() {
     let fake = Fake::new();
     orchestration_world(&fake);
+    fake.world().answers.get_mut("accounts:list").unwrap()["accounts"]
+        .as_array_mut().unwrap().extend([
+            json!({"id":"acct_agy","label":"Z","backend":{"kind":"provider_cli","provider":"antigravity"}}),
+            json!({"id":"acct_alt","label":"alpha","backend":{"kind":"provider_cli","provider":"codex"}}),
+        ]);
     let control = control(&fake);
     let text = control
         .run(
@@ -897,6 +902,9 @@ async fn orchestration_get_reads_the_roles_fallback_and_accounts_of_the_computer
         text.contains("- worker (Worker): acct_codex:gpt-5 (\"Codex work\", effort auto, fast)"),
         "{text}"
     );
+    let positions = ["acct_agy", "acct_claude", "acct_alt", "acct_codex"]
+        .map(|id| text.find(&format!("- {id} ")).unwrap());
+    assert!(positions.is_sorted(), "{text}");
     assert!(text.contains("- review (Review): (empty)"), "{text}");
     assert!(text.contains("- design (Design): (empty)"), "{text}");
     assert!(

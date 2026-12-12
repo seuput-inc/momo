@@ -729,6 +729,7 @@ export const ko: Record<string, string> = {
 	"input.thinking.name.xhigh": "매우 높음",
 	"input.thinking.name.max": "최대",
 	"input.thinking.name.ultra": "울트라",
+	"input.thinking.name.persistent": "지속",
 	"input.thinking.name.default": "기본",
 	"input.fast.on": "빠른 모드 켜짐",
 	"input.ultrafast.on": "초고속 켜짐",

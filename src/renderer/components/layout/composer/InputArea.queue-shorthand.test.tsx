@@ -550,6 +550,19 @@ describe("InputArea queue shorthand submit", () => {
 		expect(followUp).not.toHaveBeenCalled();
 	});
 
+	it("steers consecutive instructions in order and queues only explicit arrows", async () => {
+		await mount();
+		for (const text of ["first instruction", "-> later", "second instruction", "=> queued"]) {
+			await typeInto(findTextarea(), text);
+			await pressEnter(findTextarea());
+			await flush();
+			await flush();
+		}
+		expect(steer.mock.calls.map(([text]) => text)).toEqual(["first instruction", "second instruction"]);
+		expect(followUp.mock.calls.map(([text]) => text)).toEqual(["later", "queued"]);
+		expect(prompt).not.toHaveBeenCalled();
+	});
+
 	it("renders an idle prompt before its RPC settles and replaces the local echo on delivery", async () => {
 		await mount();
 		await act(async () => useSessionStore.setState({ isStreaming: false }));

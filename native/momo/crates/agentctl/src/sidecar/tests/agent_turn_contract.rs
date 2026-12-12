@@ -70,6 +70,14 @@ impl AgentAdapter for LoggingAdapter {
         Box::pin(async { Ok(()) })
     }
 
+    fn interrupt_for_steer(&self, _session: &AgentSession, _turn_gen: u64) -> bool {
+        if self.backend != BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+            return false;
+        }
+        self.log.lock().unwrap().push("yield".into());
+        true
+    }
+
     fn interrupt<'a>(
         &'a self,
         _session: &'a AgentSession,
@@ -824,6 +832,163 @@ async fn steers_do_not_replace_turns_or_close_pending_approvals() {
         assert_eq!(now["turnState"]["pendingApprovals"], 1);
         assert_eq!(now["turnState"]["phase"], "awaiting_approval");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_steers_reach_the_adapter_in_lane_order_once() {
+    for provider in [ProviderCliKind::Codex, ProviderCliKind::ClaudeCode] {
+        let (mut backend, log) = started_backend(BackendId::ProviderCli(provider));
+        let turn = prompt(&mut backend, &log, "start").await;
+        deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+        let mut pending = Vec::new();
+        let mut expected = vec!["send:start".to_owned()];
+        for i in 0..20 {
+            let request = if i % 2 == 0 {
+                json!({"type":"steer","message":i.to_string()})
+            } else {
+                json!({"type":"prompt","streamingBehavior":"steer","message":i.to_string()})
+            };
+            let (result, rx) = dispatch(&mut backend, request);
+            assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+            pending.push(rx);
+            expected.push(format!("steer:{i}"));
+        }
+        for mut rx in pending {
+            assert!(
+                matches!(rx.recv().await, Some(Msg::AgentPromptTurn {turn_gen,..}) if turn_gen == turn)
+            );
+            assert!(matches!(
+                rx.recv().await,
+                Some(Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
+        }
+        assert_eq!(*log.lock().unwrap(), expected);
+        assert!(backend.judge.queue.is_empty());
+    }
+}
+
+async fn responding_acp() -> (AgentBackend, Arc<StdMutex<Vec<String>>>, u64) {
+    let provider = ProviderCliKind::Antigravity;
+    let (mut backend, log) = started_backend(BackendId::ProviderCli(provider));
+    backend.active.as_mut().unwrap().capabilities = AgentCapabilities::provider_cli(provider);
+    let turn = prompt(&mut backend, &log, "start").await;
+    deliver(&mut backend, Some(turn), &turn_started(turn)).unwrap();
+    deliver(
+        &mut backend,
+        Some(turn),
+        &AgentEvent::TextDelta {
+            text: "part".into(),
+            block_index: None,
+        },
+    )
+    .unwrap();
+    (backend, log, turn)
+}
+
+#[tokio::test]
+async fn acp_steer_yields_a_reply_but_never_cancels_a_pending_approval() {
+    for waiting in [false, true] {
+        let (mut backend, log, turn) = responding_acp().await;
+        if waiting {
+            deliver(&mut backend, Some(turn), &approval("ask")).unwrap();
+        }
+        let (result, _) = dispatch(&mut backend, json!({"type":"steer","message":"redirect"}));
+        assert!(matches!(result, Ok(DispatchOutcome::Immediate(_))));
+        assert_eq!(backend.queue_snapshot()["steering"][0]["text"], "redirect");
+        if waiting {
+            assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
+            assert_eq!(state(&mut backend)["turnState"]["pendingApprovals"], 1);
+        } else {
+            assert_eq!(log.lock().unwrap().as_slice(), ["send:start", "yield"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn acp_promoting_an_explicit_followup_steers_the_same_row_once() {
+    let (mut backend, log, _) = responding_acp().await;
+    let (result, _) = dispatch(&mut backend, json!({"type":"follow_up","message":"later"}));
+    assert!(matches!(result, Ok(DispatchOutcome::Immediate(_))));
+    let row = backend.queue_snapshot()["followUp"][0].clone();
+    assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
+    let (result, _) = dispatch(
+        &mut backend,
+        json!({"type":"queue_move","queueId":row["id"],"toLane":"steering"}),
+    );
+    let Ok(DispatchOutcome::Immediate(answer)) = result else {
+        panic!("promotion should be immediate")
+    };
+    assert_eq!(answer["command"], "queue_move");
+    assert_eq!(log.lock().unwrap().as_slice(), ["send:start", "yield"]);
+    assert_eq!(
+        backend.queue_snapshot(),
+        json!({"steering":[row],"followUp":[]})
+    );
+}
+
+#[tokio::test]
+async fn acp_steers_wait_for_all_tools_and_resume_once_ahead_of_explicit_followups() {
+    let (mut backend, log, turn) = responding_acp().await;
+    let (queued, _) = dispatch(&mut backend, json!({"type":"follow_up","message":"later"}));
+    assert!(matches!(queued, Ok(DispatchOutcome::Immediate(_))));
+    for id in ["a", "b"] {
+        deliver(
+            &mut backend,
+            Some(turn),
+            &AgentEvent::ToolCallStarted {
+                call_id: id.into(),
+                name: "read".into(),
+                arguments: None,
+            },
+        )
+        .unwrap();
+    }
+    backend.enqueue_instruction(json!({"message":"two"}), 3, 1000);
+    backend.enqueue_instruction(json!({"message":"one"}), 2, 1000);
+    for id in ["a", "b"] {
+        deliver(
+            &mut backend,
+            Some(turn),
+            &AgentEvent::TextDelta {
+                text: "part".into(),
+                block_index: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
+        deliver(
+            &mut backend,
+            Some(turn),
+            &AgentEvent::ToolCallFinished {
+                call_id: id.into(),
+                name: None,
+                output: None,
+                is_error: false,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(log.lock().unwrap().as_slice(), ["send:start", "yield"]);
+    deliver(
+        &mut backend,
+        Some(turn),
+        &turn_finished(turn, TurnFinishReason::Interrupted),
+    )
+    .unwrap();
+    let next = backend.judge.queue.pop_front().unwrap();
+    let (result, mut rx) = dispatch(&mut backend, next.request);
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    while let Some(msg) = rx.recv().await {
+        if matches!(msg, Msg::AgentCommandDone { .. }) {
+            break;
+        }
+    }
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        ["send:start", "yield", "send:one\n\ntwo"]
+    );
+    assert_eq!(backend.judge.queue.len(), 1);
+    assert_eq!(backend.queue_snapshot()["followUp"][0]["text"], "later");
 }
 
 /// B7: a direct API tab's Ask policy with no card denies the call by itself and the turn streams on: the state never

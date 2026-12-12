@@ -4,6 +4,7 @@
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -23,7 +24,7 @@ use crate::agent::backends::direct_api::validate_direct_api_url;
 use crate::agent::journal::now_unix_ms;
 use crate::agent::service::redact_secrets;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
-use crate::disk::tree::write_atomic_if;
+use crate::disk::tree::{make_dirs, write_atomic_if, write_durable};
 
 use super::models::curated_models_for;
 use super::secrets::SecretVault;
@@ -442,7 +443,7 @@ impl AccountRegistry {
     /// or auto-registering anything. Returns an empty list on a fresh install or corrupt file
     /// (never mutating disk).
     pub fn load_accounts_readonly(user_data: &Path) -> Vec<RegisteredAccount> {
-        read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME))
+        read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME), Load::ReadOnly)
             .map(|loaded| {
                 loaded
                     .doc
@@ -457,13 +458,16 @@ impl AccountRegistry {
     /// Read-only load of `<userData>/orchestration.json`. Returns defaults when absent or corrupt
     /// (never mutating disk).
     pub fn load_orchestration_readonly(user_data: &Path) -> OrchestrationConfig {
-        read_orchestration_doc(&user_data.join(ORCHESTRATION_FILE_NAME))
-            .map(|doc| doc.config)
-            .unwrap_or_default()
+        read_document::<OrchestrationDocument>(
+            &user_data.join(ORCHESTRATION_FILE_NAME),
+            Load::ReadOnly,
+        )
+        .map(|(doc, _)| doc.config)
+        .unwrap_or_default()
     }
 
-    /// Initializes an empty `accounts.json` (`[]`) on a fresh install if absent, without ever
-    /// overwriting an existing (or corrupt) file or registering any account.
+    /// Initializes an empty `accounts.json` (`[]`) on a fresh install if absent, repairing a damaged document
+    /// without registering any account.
     pub fn ensure_initialized(&self) -> Result<(), String> {
         let mut guard = self.state.relock();
         self.ensure_accounts_loaded(&mut guard)?;
@@ -681,7 +685,7 @@ impl AccountRegistry {
     /// empty active set!).
     pub fn sweep_pending_cleanups(&self) -> usize {
         let _state = self.state.relock();
-        let Ok(loaded) = read_accounts_doc(&self.accounts_file()) else {
+        let Ok(loaded) = read_accounts_doc(&self.accounts_file(), Load::Strict) else {
             return 0;
         };
         self.sweep_pending_cleanups_with_active(&loaded.doc.accounts)
@@ -1370,7 +1374,8 @@ impl AccountRegistry {
             mut doc,
             sanitized,
             dropped,
-        } = read_accounts_doc(&self.accounts_file())?;
+            reset,
+        } = read_accounts_doc(&self.accounts_file(), Load::Repair)?;
         if !dropped.is_empty() {
             self.clear_dropped_account_refs(guard, &dropped);
         }
@@ -1461,7 +1466,9 @@ impl AccountRegistry {
         guard.accounts_doc = doc;
         guard.accounts_loaded = true;
         guard.accounts_sanitization_dirty = sanitization_dirty;
-        let _ = self.sweep_pending_cleanups_with_active(&guard.accounts_doc.accounts);
+        if !reset {
+            let _ = self.sweep_pending_cleanups_with_active(&guard.accounts_doc.accounts);
+        }
         Ok(())
     }
 
@@ -1469,7 +1476,7 @@ impl AccountRegistry {
         if guard.orchestration_loaded {
             return Ok(());
         }
-        guard.orchestration_doc = read_orchestration_doc(&self.orchestration_file())?;
+        guard.orchestration_doc = read_document(&self.orchestration_file(), Load::Repair)?.0;
         guard.orchestration_loaded = true;
         Ok(())
     }
@@ -1532,18 +1539,23 @@ impl AccountRegistry {
         self.persist_document(ORCHESTRATION_FILE_NAME, doc)
     }
 
-    fn persist_document(&self, name: &str, doc: &impl Serialize) -> Result<(), String> {
+    fn persist_document<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+        doc: &T,
+    ) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(doc)
             .map_err(|err| format!("failed to serialize {name}: {err}"))?;
-        write_atomic_if(
-            &self.user_data.join(name),
-            &bytes,
-            Some(0o600),
-            0o700,
-            &|| true,
-        )
-        .map_err(|fault| format!("failed to persist {name}: {}", fault.message))?;
-        Ok(())
+        make_dirs(&self.user_data, 0o700).map_err(|e| e.message)?;
+        let path = self.user_data.join(name);
+        if let Some(previous) = read_optional(&path)? {
+            if serde_json::from_slice::<T>(&previous).is_ok() {
+                save_document(&path.with_added_extension("bak"), &previous)?;
+            } else {
+                preserve_corrupt(&path, &previous)?;
+            }
+        }
+        save_document(&path, &bytes)
     }
 
     fn effective_discovery_env(&self) -> DiscoveryEnv {
@@ -3635,44 +3647,94 @@ struct LoadedAccounts {
     doc: AccountsDocument,
     sanitized: bool,
     dropped: Vec<String>,
+    reset: bool,
 }
 
-fn read_accounts_doc(path: &Path) -> Result<LoadedAccounts, String> {
+#[derive(Clone, Copy)]
+enum Load {
+    ReadOnly,
+    Repair,
+    // Cleanup must never infer that credentials are unused from a damaged registry.
+    Strict,
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match fs::read(path) {
-        Ok(bytes) => {
-            let mut doc: AccountsDocument = serde_json::from_slice(&bytes)
-                .map_err(|err| format!("corrupt accounts.json (refusing to overwrite): {err}"))?;
-            let mut sanitized = false;
-            for acct in &mut doc.accounts {
-                let cleaned = acct
-                    .custom_base_url
-                    .as_deref()
-                    .and_then(sanitize_stored_custom_base_url);
-                if cleaned != acct.custom_base_url {
-                    acct.custom_base_url = cleaned;
-                    sanitized = true;
-                }
-            }
-            let dropped = drop_unconsented_host_omp_accounts(&mut doc);
-            if doc.version < ACCOUNTS_SCHEMA_VERSION {
-                doc.version = ACCOUNTS_SCHEMA_VERSION;
-                sanitized = true;
-            }
-            Ok(LoadedAccounts {
-                doc,
-                sanitized,
-                dropped,
-            })
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(LoadedAccounts {
-            doc: AccountsDocument::default(),
-            sanitized: false,
-            dropped: Vec::new(),
-        }),
-        Err(err) => Err(format!(
-            "failed to read accounts.json (refusing to overwrite): {err}"
-        )),
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("failed to read {}: {e}", path.display())),
     }
+}
+
+fn save_document(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_durable(path, |writer| writer.write_all(bytes))
+        .map_err(|fault| format!("failed to persist {}: {}", path.display(), fault.message))
+}
+
+fn preserve_corrupt(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    let mut stamp = now_unix_ms();
+    loop {
+        let target = path.with_added_extension(format!("corrupt.{stamp}.bak"));
+        if !target.try_exists().map_err(|err| err.to_string())? {
+            return save_document(&target, bytes);
+        }
+        stamp += 1;
+    }
+}
+
+/// The flag marks a reset without a trustworthy active account set. Only the locked
+/// registry may repair a file. Read-only callers can still use its previous version.
+fn read_document<T: Default + Serialize + serde::de::DeserializeOwned>(
+    path: &Path,
+    mode: Load,
+) -> Result<(T, bool), String> {
+    let Some(bytes) = read_optional(path)? else {
+        return Ok((T::default(), false));
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(doc) => return Ok((doc, false)),
+        Err(err) if matches!(mode, Load::Strict) => return Err(err.to_string()),
+        Err(_) => {}
+    }
+    let backup = read_optional(&path.with_added_extension("bak"))?
+        .and_then(|raw| serde_json::from_slice::<T>(&raw).ok());
+    let reset = backup.is_none();
+    let doc = backup.unwrap_or_default();
+    if matches!(mode, Load::Repair) {
+        preserve_corrupt(path, &bytes)?;
+        let replacement = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+        save_document(path, &replacement)?;
+    }
+    Ok((doc, reset))
+}
+
+fn read_accounts_doc(path: &Path, mode: Load) -> Result<LoadedAccounts, String> {
+    let (mut doc, reset) = read_document::<AccountsDocument>(path, mode)?;
+    let mut sanitized = false;
+    for acct in &mut doc.accounts {
+        let cleaned = acct
+            .custom_base_url
+            .as_deref()
+            .and_then(sanitize_stored_custom_base_url);
+        if cleaned != acct.custom_base_url {
+            acct.custom_base_url = cleaned;
+            sanitized = true;
+        }
+    }
+    let dropped = drop_unconsented_host_omp_accounts(&mut doc);
+    if doc.version < ACCOUNTS_SCHEMA_VERSION {
+        doc.version = ACCOUNTS_SCHEMA_VERSION;
+        sanitized = true;
+    }
+    Ok(LoadedAccounts {
+        doc,
+        sanitized,
+        dropped,
+        reset,
+    })
 }
 
 /// Removes, from a pre-v2 document, every OMP account that runs on the host's shared `~/.omp`
@@ -3701,19 +3763,6 @@ fn drop_unconsented_host_omp_accounts(doc: &mut AccountsDocument) -> Vec<String>
         doc.revision = doc.revision.saturating_add(1);
     }
     dropped
-}
-
-fn read_orchestration_doc(path: &Path) -> Result<OrchestrationDocument, String> {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|err| format!("corrupt orchestration.json (refusing to overwrite): {err}")),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Ok(OrchestrationDocument::default())
-        }
-        Err(err) => Err(format!(
-            "failed to read orchestration.json (refusing to overwrite): {err}"
-        )),
-    }
 }
 
 fn sanitize_label(raw: &str) -> Result<String, String> {

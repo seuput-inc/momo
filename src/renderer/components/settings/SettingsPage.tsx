@@ -19,7 +19,7 @@ import {
 	Wrench,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { SettingEntry, SidecarStatus } from "../../../shared/rpc-types";
+import type { SettingEntry } from "../../../shared/rpc-types";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { cx } from "../../lib/format";
@@ -29,7 +29,6 @@ import { PLATFORM } from "../../lib/keymap";
 import { LOCAL_DEVICE, showSettingsOf } from "../../lib/settings-device";
 import { chromePlatform } from "../../lib/window-chrome";
 import { type FocusedHost, useFocusedHost } from "../../stores/remote";
-import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
 import {
 	Banner,
@@ -42,6 +41,7 @@ import {
 	useMasterDetail,
 } from "../common";
 import { HostScoped, ThisDeviceTag } from "../remote/HostScope";
+import { AgentControlRow } from "./AgentControlRow";
 import { AgentSection } from "./AgentSection";
 import { AgentWorktreesRows } from "./AgentWorktreesRow";
 import { AppearanceSection } from "./AppearanceSection";
@@ -117,34 +117,6 @@ const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 const AGENT_SECTIONS = new Set<SettingsSectionId>(["agent", "permissions", "tools", "advanced"]);
 const LIST_SECTIONS: Partial<Record<SettingsSectionId, string>> = { keyboard: "settings.search.shortcuts" };
 
-export function SettingsConnectionBanner(p: {
-	status: SidecarStatus;
-	error: string | null;
-	busy: boolean;
-	onRetry: () => void;
-}) {
-	const t = useT();
-	const waiting = p.status === "starting" || p.status === "restarting";
-	return (
-		<Banner
-			actions={
-				waiting ? undefined : (
-					<Button disabled={p.busy} icon={<RefreshCw />} onClick={p.onRetry} size="sm" variant="secondary">
-						{t("common.retry")}
-					</Button>
-				)
-			}
-			live
-			title={t(waiting ? "settings.connection.connecting" : "settings.connection.unavailable")}
-			variant={waiting ? "info" : "warning"}
-		>
-			<span data-settings-connection-notice="true">
-				{p.error ?? t(waiting ? "settings.connection.waiting" : "settings.connection.retryHint")}
-			</span>
-		</Banner>
-	);
-}
-
 export function SettingsDeviceBanner({ host }: { host: FocusedHost }) {
 	const t = useT();
 	return (
@@ -161,9 +133,6 @@ export function SettingsPage() {
 	const { lang } = useLang();
 	const data = useSettingsDataLoader();
 	const settingsTab = useUiStore(state => state.settingsTab);
-	const sidecarStatus = useSessionStore(state => state.status);
-	// A slow start's stderr tail is no failure: the connection row reads it as still starting.
-	const sidecarError = useSessionStore(state => (state.sidecarSlow ? null : state.sidecarError));
 	const target = resolveSettingsTarget(settingsTab);
 	const focusedHost = useFocusedHost();
 	const viewerPlatform = chromePlatform();
@@ -174,7 +143,20 @@ export function SettingsPage() {
 	);
 	const localPlatform = viewerPlatform === "web" ? webHostPlatform : viewerPlatform;
 	const showDevicePermissions = (focusedHost ? focusedHost.platform : localPlatform) === "darwin";
-	const section = target.section === "devicePermissions" && !showDevicePermissions ? "general" : target.section;
+	// The security and approval pages use live bridge commands. Other settings
+	// has only unclaimed schema entries. Keep navigation, search and restored links in sync.
+	const hiddenSections = useMemo(
+		() =>
+			SETTINGS_SECTION_IDS.filter(id => {
+				if (id === "devicePermissions") return !showDevicePermissions;
+				if (id === "permissions") return !data.sidecarReady;
+				if (id === "advanced")
+					return !data.sidecarReady || ownedSchemaGroups(data.schema, { section: id }).size === 0;
+				return false;
+			}),
+		[showDevicePermissions, data.sidecarReady, data.schema],
+	);
+	const section = hiddenSections.includes(target.section) ? "general" : target.section;
 	const sub = section === target.section ? target.sub : undefined;
 	const botsAvailable = useBotsAvailable();
 	// An unreachable host's sections show its offline notice instead of the connection banners.
@@ -319,12 +301,6 @@ export function SettingsPage() {
 		};
 	}, [focusRowId, section, sub, query, data.loadState, detailOpen]);
 
-	// Other settings holds only the stock settings no other section owns: an omp that has none leaves an empty page,
-	// so neither the list nor the search offers it (the page itself stays reachable while it is the open one).
-	const advancedHidden =
-		data.schema != null &&
-		section !== "advanced" &&
-		ownedSchemaGroups(data.schema, { section: "advanced" }).size === 0;
 	const listPlaceholder = LIST_SECTIONS[section];
 	const listSection = listPlaceholder !== undefined;
 	// A page search shows its own results; on a phone the section list is where it is typed, so the shortcut list
@@ -344,21 +320,9 @@ export function SettingsPage() {
 				return translated === key ? (tabs.find(tab => tab.id === tabId)?.label ?? tabId) : translated;
 			},
 			schemaLabel: (entry: SettingEntry) => schemaSettingText(lang, entry.path)?.label ?? entry.label ?? entry.path,
-			hiddenSections: SETTINGS_SECTION_IDS.filter(
-				id => (id === "advanced" && advancedHidden) || (id === "devicePermissions" && !showDevicePermissions),
-			),
+			hiddenSections,
 		});
-	}, [
-		query,
-		filterInPlace,
-		data.schema,
-		data.sidecarReady,
-		data.values,
-		lang,
-		t,
-		advancedHidden,
-		showDevicePermissions,
-	]);
+	}, [query, filterInPlace, data.schema, data.sidecarReady, data.values, lang, t, hiddenSections]);
 
 	const sectionTitle = t(`settings.section.${section}`);
 	const toolsTab: ExtensionsTab | PluginsTab =
@@ -426,6 +390,12 @@ export function SettingsPage() {
 			case "agent":
 				return <AgentSection />;
 			case "tools":
+				if (!data.sidecarReady)
+					return (
+						<SettingsSection id="settings-tools-extensions" scope="app" title={t("settings.section.extensions")}>
+							<AgentControlRow query={query} />
+						</SettingsSection>
+					);
 				// Skills, MCP and plugins first; the stock tool knobs fold under Advanced.
 				return (
 					<>
@@ -583,12 +553,7 @@ export function SettingsPage() {
 												{t(`settings.navHeading.${group.id}`)}
 											</div>
 											{group.items
-												.filter(
-													id =>
-														(id !== "advanced" || !advancedHidden) &&
-														(id !== "bots" || botsAvailable) &&
-														(id !== "devicePermissions" || showDevicePermissions),
-												)
+												.filter(id => !hiddenSections.includes(id) && (id !== "bots" || botsAvailable))
 												.map(id => {
 													const Icon = SECTION_ICONS[id];
 													return (
@@ -675,14 +640,6 @@ export function SettingsPage() {
 									</header>
 									{/* A phone's section list is behind the back button: the shortcut filter needs its field here. */}
 									{stacked && listSection && <div className="mb-3">{searchField}</div>}
-									{agentSection && !data.sidecarReady && (
-										<SettingsConnectionBanner
-											busy={data.sidecarBusy}
-											error={sidecarError}
-											onRetry={data.retry}
-											status={sidecarStatus}
-										/>
-									)}
 									{agentSection && data.sidecarReady && data.loadState === "error" && (
 										<SettingsErrorBanner
 											error={data.loadError ?? t("settings.schemaUnavailable")}

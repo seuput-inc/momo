@@ -209,7 +209,7 @@ fn describe(
     device: Option<&str>,
     catalog: Option<Option<&str>>,
 ) -> String {
-    let accounts = accounts_of(list);
+    let mut accounts = accounts_of(list);
     let empty = Map::new();
     let config = answer
         .get("config")
@@ -288,6 +288,19 @@ fn describe(
         return lines.join("\n");
     }
     lines.push("Accounts and their models (name a model as accountId:modelId in orchestration.set; efforts in [ ], auto where the model has several):".into());
+    // Only the presentation catalog is sorted. Role pools and fallback chains keep their priority.
+    accounts.sort_by_cached_key(|account| {
+        let backend = account.get("backend");
+        let provider = backend
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .map(crate::agent::backend_display_name)
+            .map_or_else(|| backend_text(backend), str::to_owned);
+        (
+            provider.to_lowercase(),
+            text_of(account.get("label")).to_lowercase(),
+            text_of(account.get("id")),
+        )
+    });
     for account in accounts
         .iter()
         .filter(|account| only_account.is_none_or(|id| text_of(account.get("id")) == id))

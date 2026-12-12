@@ -24,8 +24,8 @@ export function SchemaSection({
 	...section
 }: Omit<import("../common/SettingsGroup").SettingsGroupProps, "children"> & { paths: readonly string[] }) {
 	const { schema, values, loadState, sidecarReady } = useSettingsData();
-	if (sidecarReady && loadState === "error") return null;
-	if (sidecarReady && loadState === "ready" && schema) {
+	if (!sidecarReady || loadState === "error") return null;
+	if (loadState === "ready" && schema) {
 		const visible = paths.some(path => {
 			const entry = schema.entries.find(candidate => candidate.path === path);
 			return entry !== undefined && isSettingVisibleInGui(entry, values);
@@ -46,8 +46,8 @@ export function SchemaField({ path, action }: { path: string; action?: ReactNode
 	const { schema, values, onCommitted, loadState, sidecarReady } = useSettingsData();
 	const label = t(`settings.field.${path}`);
 
-	if (!sidecarReady || loadState !== "ready" || !schema) {
-		if (loadState === "error" && sidecarReady) return null;
+	if (!sidecarReady || loadState === "error") return null;
+	if (loadState !== "ready" || !schema) {
 		return (
 			<SettingsRow
 				control={<Skeleton className="h-(--sc-control-md) w-full rounded-(--sc-radius-md)" />}

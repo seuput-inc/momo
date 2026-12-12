@@ -104,15 +104,15 @@ const otherIds = () =>
 	);
 
 describe("ProviderPicker featured group", () => {
-	it("puts ChatGPT, Claude, OpenRouter and Grok first, everything else under Other providers", async () => {
+	it("puts ChatGPT, Claude, Grok and OpenRouter first, everything else under Other providers", async () => {
 		await mount(stock, fakeLogin());
-		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "openrouter", "xai-oauth"]);
+		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "xai-oauth", "openrouter"]);
 		const names = Array.from(document.querySelectorAll("[data-featured-provider] > button:first-child"));
 		expect(names.map(item => item.textContent)).toEqual([
 			`ChatGPT (Plus/Pro)${translate("providers.featured.subscriptionShort")}`,
 			expect.stringContaining("Claude (Pro/Max)"),
-			`OpenRouter${translate("providers.featured.apiKeyShort")}`,
 			`Grok (SuperGrok or X Premium+)${translate("providers.featured.subscriptionShort")}`,
+			`OpenRouter${translate("providers.featured.apiKeyShort")}`,
 		]);
 		// Each card carries the brand mark.
 		expect(document.querySelectorAll("[data-featured-provider] [data-provider-mark]").length).toBe(4);
@@ -170,7 +170,7 @@ describe("ProviderPicker featured group", () => {
 		for (const root of roots.splice(0)) await act(async () => root.unmount());
 		while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 		await mount(connected, fakeLogin(), false);
-		expect(featuredIds()).toEqual(["openai-codex", "openrouter", "xai-oauth"]);
+		expect(featuredIds()).toEqual(["openai-codex", "xai-oauth", "openrouter"]);
 	});
 
 	it("offers Google AI Ultra's sign-in as Google's card, with the Gemini API key inside it (omp 19.4.10+)", async () => {
@@ -181,7 +181,7 @@ describe("ProviderPicker featured group", () => {
 			row("google-ai-ultra", "Sign in with Google (AI Ultra)"),
 		];
 		await mount(withGoogle, login);
-		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
+		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "xai-oauth", "openrouter"]);
 		const card = document.querySelector('[data-featured-provider="google-ai-ultra"]');
 		expect(card?.querySelector("button")?.textContent).toBe(
 			`Gemini (AI Ultra)${translate("providers.featured.subscriptionShort")}`,
@@ -199,7 +199,7 @@ describe("ProviderPicker featured group", () => {
 
 	it("keeps Google's card on an omp without the AI Ultra sign-in, as the Gemini API key alone", async () => {
 		await mount([...stock, row("google", "Google Gemini")], fakeLogin());
-		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
+		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "xai-oauth", "openrouter"]);
 		const card = document.querySelector('[data-featured-provider="google-ai-ultra"]');
 		expect(card?.querySelectorAll("button").length).toBe(1);
 		expect(card?.querySelector("button")?.getAttribute("data-provider-connect")).toBe("google");

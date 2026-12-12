@@ -732,6 +732,7 @@ export const en: Record<string, string> = {
 	"input.thinking.name.xhigh": "XHigh",
 	"input.thinking.name.max": "Max",
 	"input.thinking.name.ultra": "Ultra",
+	"input.thinking.name.persistent": "Persistent",
 	"input.thinking.name.default": "Default",
 	"input.fast.on": "Fast mode on",
 	"input.ultrafast.on": "Ultrafast on",

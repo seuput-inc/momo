@@ -221,29 +221,29 @@ describe("ThinkingLevelField", () => {
 		expect(held()).toBe(nativeBackend ? undefined : "low");
 	});
 
-	it("keeps xhigh, max and ultra apart on a Codex model that reports all three and sends each as itself", async () => {
+	it("keeps xhigh, max, ultra and persistent apart on a Codex model that reports all four and sends each as itself", async () => {
 		installMockOmp();
-		// Codex app-server `model/list` for gpt-6.2-sol.
+		// Codex app-server `model/list` for gpt-6.3-astra.
 		useModelStore.setState({
 			nativeBackend: true,
 			thinkingLevel: undefined,
 			thinkingConfigured: undefined,
-			availableThinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
+			availableThinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
 		});
 		await mount(<ThinkingLevelField />);
 
-		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh", "max", "ultra"]);
-		const labels = ["xhigh", "max", "ultra"].map(
+		expect(options()).toEqual(["auto", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+		const labels = ["xhigh", "max", "ultra", "persistent"].map(
 			level => field()?.querySelector(`[data-thinking-option="${level}"]`)?.textContent,
 		);
-		expect(labels).toEqual(["XHigh", "Max", "Ultra"]);
-		for (const level of ["xhigh", "max", "ultra"]) {
+		expect(labels).toEqual(["XHigh", "Max", "Ultra", "Persistent"]);
+		for (const level of ["xhigh", "max", "ultra", "persistent"]) {
 			await choose(level);
 			await flush();
 			expect(setThinkingLevelMock).toHaveBeenLastCalledWith(level);
 			expect(held()).toBe(level);
 		}
-		expect(setThinkingLevelMock.mock.calls.map(([level]) => level)).toEqual(["xhigh", "max", "ultra"]);
+		expect(setThinkingLevelMock.mock.calls.map(([level]) => level)).toEqual(["xhigh", "max", "ultra", "persistent"]);
 	});
 
 	it("never offers off on a provider CLI model that lists it, and shows a lane held at off as auto", async () => {

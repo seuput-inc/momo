@@ -1965,6 +1965,9 @@ pub(super) struct AgentBackend {
     person_turn_gen: Option<u64>,
     /// The running turn's stall watchdog (`stall.rs`), asked by the lane's timer.
     pub(super) stall: stall::TurnStallWatchdog,
+    /// Form the send order on the lane before spawning tasks. The session
+    /// mutex alone orders lock attempts, not the messages the lane received.
+    steer_tail: Option<tokio::sync::oneshot::Receiver<()>>,
     /// R7 P1-8: Per-tab monotonic adapter start epoch + async gate serializing concurrent starts
     /// and stops so racing `set_model` / `prompt` / `spawn_start` / `stop` calls can NEVER start
     /// two adapters concurrently or let a late completion overwrite the winning account.
@@ -2104,6 +2107,7 @@ impl AgentBackend {
             person_prompt_seq: None,
             person_turn_gen: None,
             stall: stall::TurnStallWatchdog::default(),
+            steer_tail: None,
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
             start_in_flight: false,
@@ -3173,6 +3177,14 @@ impl AgentBackend {
         }
         frames.extend(compaction_frames(compaction));
         frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
+        if matches!(
+            event,
+            AgentEvent::TextDelta { .. }
+                | AgentEvent::ThinkingDelta { .. }
+                | AgentEvent::ToolCallFinished { .. }
+        ) {
+            self.yield_to_instruction();
+        }
         for frame in &frames {
             if let Some(ty) = frame["type"].as_str() {
                 self.output_rate.observe(ty, frame, now_ms);
@@ -3845,9 +3857,18 @@ impl AgentBackend {
         let steering =
             command == "steer" || (command == "prompt" && parsed["streamingBehavior"] == "steer");
         let running = steering && self.active_turn_in_flight();
-        let command = if judge && running {
+        // ACP has one prompt in flight. Retain the instruction synchronously, before a
+        // racing TurnFinished can advance to an explicit follow-up. The queue checks
+        // whether the current reply can yield without interrupting a tool or approval.
+        let single_input = self.backend
+            == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| !a.capabilities.mid_turn_steer);
+        let command = if judge && running && !single_input {
             "steer"
-        } else if !judge && self.judge.admitted.is_some() && steering {
+        } else if (judge && running) || (!judge && self.judge.admitted.is_some() && steering) {
             "prompt"
         } else {
             command
@@ -3896,17 +3917,21 @@ impl AgentBackend {
                 let mut steer = item.request.clone();
                 steer["type"] = json!("steer");
                 steer["id"] = json!(req_id);
-                let result = self.dispatch_request(
+                // A single-input backend can accept this into the steering lane immediately.
+                // Keep the original row identity available to both admission paths.
+                self.promoting.insert(seq, item);
+                let mut answer = match self.dispatch_request(
                     &steer, tab, cwd, seq, generation, now_ms, inbox, reply, true,
-                );
-                match &result {
+                ) {
                     Ok(DispatchOutcome::Deferred) => {
-                        self.promoting.insert(seq, item);
                         self.queue_changed();
+                        return Ok(DispatchOutcome::Deferred);
                     }
-                    _ => self.judge.queue.insert(index, item),
-                }
-                result
+                    Ok(DispatchOutcome::Immediate(answer)) => Ok(answer),
+                    Err(error) => Err(error),
+                };
+                self.settle_promotion(seq, &mut answer);
+                answer.map(DispatchOutcome::Immediate)
             }
             // Direct lane callers have the lane's checkout. The desktop command router resolves and validates
             // an optional nested repository before calling git.status with the host's configured Git runner.
@@ -4816,7 +4841,14 @@ impl AgentBackend {
                         && self.thinking_configured.as_deref() == Some("auto")))
                 .then(|| (parsed.clone(), self.judge.epoch));
                 let reply = reply.take();
+                let (done, tail) = tokio::sync::oneshot::channel();
+                let previous = self.steer_tail.replace(tail);
                 tokio::spawn(async move {
+                    // Dropping the sender also releases the next task on early return.
+                    let _done = done;
+                    if let Some(previous) = previous {
+                        let _ = previous.await;
+                    }
                     enum SteerOutcome {
                         Sent,
                         Superseded,
@@ -4841,6 +4873,7 @@ impl AgentBackend {
                                     // Return to the lane: a single-request transport must never cancel a
                                     // running tool just because it could not accept another input.
                                     drop_prompt();
+                                    drop(guard);
                                     let _ = inbox.send(super::lane::Msg::AgentSteerReplacement {
                                         request,
                                         generation,
