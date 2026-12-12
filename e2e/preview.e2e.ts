@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import type { PreviewInspection } from "../src/main/shell-host/electron/inspect-preview";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
 import { selectInspectorView } from "./select-inspector-view";
@@ -81,14 +82,27 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 				?.split(",")
 				.map(part => part.split(";")[0]),
 		).toEqual(acceptLanguages(preferred).split(","));
-		const security = await app.evaluate(async ({ webContents }) => {
-			const child = webContents
-				.getAllWebContents()
-				.find(contents => contents.getTitle() === "Local preview fixture");
-			if (!child) throw new Error("Missing native preview contents");
-			return child.executeJavaScript("({ title: document.title, node: typeof require, ipc: typeof window.omp })");
+		// The shell owns the Preview and its view. Resolve the active page again for each operation
+		// through the Node inspector, including after a navigation or a view being hidden.
+		const inspect = (action: PreviewInspection) =>
+			app.evaluate(({ BrowserWindow }, request) => {
+				const probe: ((owner: number, action: PreviewInspection) => Promise<unknown>) | undefined = Reflect.get(
+					globalThis,
+					"__momoPreview",
+				);
+				if (!probe) throw new Error("Missing Preview test inspector");
+				return probe(BrowserWindow.getAllWindows()[0].webContents.id, request);
+			}, action);
+		const frame = async () => {
+			const png = await inspect({ run: "frame" });
+			if (png !== null && typeof png !== "string") throw new Error("Expected a Preview frame");
+			return png;
+		};
+		const security = await inspect({
+			run: "eval",
+			code: "({ url: location.href, title: document.title, node: typeof require, ipc: typeof window.omp })",
 		});
-		expect(security).toEqual({ title: "Local preview fixture", node: "undefined", ipc: "undefined" });
+		expect(security).toEqual({ url, title: "Local preview fixture", node: "undefined", ipc: "undefined" });
 		// Electron's isFocused is the window's own activation, not its focused webContents (`Widget::IsActive`,
 		// `-[NSWindow isKeyWindow]`): a test window (MOMO_HEADLESS) is setFocusable(false) and shown inactive.
 		expect(
@@ -100,35 +114,22 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		await page.getByRole("combobox", { name: "Preview URL" }).fill(`${url}edit`);
 		await page.getByRole("combobox", { name: "Preview URL" }).press("Enter");
 		await expect(page.locator("[data-preview-status]")).toHaveText("Edit fixture");
-		// The Preview page is the shell's own Chromium page, not one of the app WebView's targets: Playwright cannot
-		// hold it, so the page is driven through its webContents in main (typed text and focus as the page receives them).
-		const onEditPage = (action: { run: "eval"; code: string } | { run: "text"; text: string } | { run: "focus" }) =>
-			app.evaluate(
-				async ({ webContents }, source) => {
-					const contents = webContents.getAllWebContents().find(item => item.getURL() === source.address);
-					if (!contents) throw new Error("No Preview page target");
-					if (source.action.run === "text") return contents.insertText(source.action.text);
-					if (source.action.run === "focus") {
-						contents.focus();
-						return undefined;
-					}
-					return contents.executeJavaScript(source.action.code, true);
-				},
-				{ address: `${url}edit`, action },
-			);
-		const fieldValue = () => onEditPage({ run: "eval", code: "document.getElementById('field').value" });
-		await onEditPage({ run: "eval", code: "document.getElementById('field').focus()" });
-		await onEditPage({ run: "text", text: "abc" });
+		expect(await inspect({ run: "eval", code: "location.href" })).toBe(`${url}edit`);
+		const fieldValue = () => inspect({ run: "eval", code: "document.getElementById('field').value" });
+		await inspect({ run: "eval", code: "document.getElementById('field').focus()" });
+		await inspect({ run: "text", text: "abc" });
 		await expect.poll(fieldValue).toBe("abc");
 		// The native view takes the keyboard focus: the window's focused page is the Preview page now.
-		await onEditPage({ run: "focus" });
+		await inspect({ run: "focus" });
 		// What the menu's Select All runs: the window's page is told to select all.
 		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.selectAll());
-		await onEditPage({ run: "text", text: "x" });
+		await inspect({ run: "text", text: "x" });
 		await expect.poll(fieldValue).toBe("x");
 		await page.getByRole("combobox", { name: "Preview URL" }).fill(url);
 		await page.getByRole("combobox", { name: "Preview URL" }).press("Enter");
 		await expect(page.locator("[data-preview-status]")).toHaveText("Local preview fixture");
+		// The native surface holds pixels only while painting. Require a painted page before covering it.
+		await expect.poll(frame).not.toBeNull();
 		const palette = page.getByRole("dialog").getByRole("combobox");
 		await pressShortcutUntilVisible(page, "ControlOrMeta+k", palette);
 		await palette.fill("Background tasks");
@@ -138,13 +139,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 			.first()
 			.click();
 		await expect(page.locator('[data-view-sheet="jobs"]')).toBeVisible();
-		await expect
-			.poll(() =>
-				app.evaluate(({ BrowserWindow }) =>
-					BrowserWindow.getAllWindows()[0].contentView.children.at(-1)?.getVisible(),
-				),
-			)
-			.toBe(false);
+		await expect.poll(frame).toBeNull();
 		await page.keyboard.press("Escape");
 		for (const [theme, label] of [
 			["light", "Momo Light"],
@@ -156,27 +151,15 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 			await picker.getByPlaceholder("Search themes…").fill(label);
 			await picker.locator("[data-theme-entry]").filter({ hasText: label }).click();
 			await expect(picker).toHaveCount(0);
-			await expect
-				.poll(() =>
-					app.evaluate(({ BrowserWindow }) =>
-						BrowserWindow.getAllWindows()[0].contentView.children.at(-1)?.getVisible(),
-					),
-				)
-				.toBe(true);
 			const toast = page.getByRole("status").filter({ hasText: `Theme: ${label}` });
 			await toast.getByRole("button", { name: "Close", exact: true }).click();
 			await expect(toast).toHaveCount(0);
 			let nativeCapture = "";
 			await expect
 				.poll(async () => {
-					nativeCapture = await app.evaluate(async ({ webContents }) => {
-						const child = webContents
-							.getAllWebContents()
-							.find(contents => contents.getTitle() === "Local preview fixture");
-						if (!child) throw new Error("Missing native preview capture");
-						const image = await child.capturePage(undefined, { stayHidden: true });
-						return image.toPNG().toString("base64");
-					});
+					const painted = await frame();
+					if (!painted) return false;
+					nativeCapture = painted;
 					const bitmap = await screenshotBitmap(Buffer.from(nativeCapture, "base64"));
 					return bitmap.some(
 						(alpha, index) =>

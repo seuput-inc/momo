@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -324,7 +324,10 @@ it("resolves the shown local tab from the restored pool and keeps another window
 		const trashed = await mutate({ op: "trash", path: "dest/note" });
 		expect(trashed).toMatchObject({ ok: true, path: "dest/note" });
 		expect(trashed).not.toHaveProperty("trashPath");
-		expect(native.mock.calls).toEqual([["shell.trashItem", { path: path.join(own, "dest", "note") }]]);
+		// The core resolves the workspace root, including an 8.3 temp path on Windows.
+		expect(native.mock.calls).toEqual([
+			["shell.trashItem", { path: path.join(realpathSync.native(own), "dest", "note") }],
+		]);
 		const media = await invoke(1, "fs:media-stream", [{ path: "clip.wav" }]);
 		expect(media).toMatchObject({ ok: true, mime: "audio/wav", url: expect.stringMatching(/^momo-media:\/\//) });
 		expect(media).not.toHaveProperty("abs");

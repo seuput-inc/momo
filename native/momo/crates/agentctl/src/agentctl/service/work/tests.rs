@@ -21,17 +21,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::super::host::{Caps, HostState};
+use super::super::tests::{Asked, play_main, port_for};
 use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files};
 use super::command_timeout;
 use super::review::{cost_split_of, saved_edits};
 use crate::agentctl::journal::system_clock;
-use crate::ports::Port;
-
-type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
 #[tokio::test]
 async fn simultaneous_bot_creates_claim_one_name_and_folder() {
@@ -69,36 +66,8 @@ fn rig_files(
     files: &Files,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    let (writer, reader) = tokio::io::duplex(1 << 20);
-    let (tx, _task) = crate::wire::spawn_writer(writer);
-    let events = crate::server::test_events(&tx);
-    std::mem::forget(tx);
-    // Port IDs share one process-wide registry with the fixed IDs used by other test modules.
-    static NEXT_PORT: AtomicU64 = AtomicU64::new(1 << 32);
-    let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
-    let port =
-        Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
-    let asked: Asked = Arc::default();
-    let record = asked.clone();
-    let answers = port.clone();
-    let mut lines = BufReader::new(reader).lines();
-    tokio::spawn(async move {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let event: Value = serde_json::from_str(&line).unwrap();
-            let data = &event["data"];
-            let method = data["method"].as_str().unwrap_or("").to_owned();
-            let args = data["args"].clone();
-            record.lock().unwrap().push((method.clone(), args.clone()));
-            if let Some(ask) = data["ask"].as_u64() {
-                match reply(&method, &args) {
-                    Ok(value) => crate::ports::apply_answer(&answers, ask, Ok(&value.to_string())),
-                    Err(message) => {
-                        crate::ports::apply_answer(&answers, ask, Err((&message, None)))
-                    }
-                }
-            }
-        }
-    });
+    let (port, lines) = port_for(state);
+    let asked = play_main(port.clone(), lines, reply);
     let tuning = Tuning {
         close_wait_ms: 50,
         ready_poll_ms: 20,

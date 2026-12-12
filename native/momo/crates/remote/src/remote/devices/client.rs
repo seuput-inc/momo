@@ -1657,6 +1657,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpStream;
 
+        // Relay requests stay pending across the loopback I/O. Another test resetting the
+        // manual clock would expire them and queue a cancel ahead of the port dial.
+        let _serial = clock::TEST_CLOCK.lock().await;
         let (client, mut commands, dir, mut heard) = online_client_told("preview");
         // A test client normally uses link 1. Give this one its own id even during parallel link tests.
         let link = 91_457;
@@ -1734,6 +1737,7 @@ mod tests {
             panic!("no port dial")
         };
         let dial: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dial["t"], "req", "{dial}");
         assert_eq!(dial["method"], "host.portTunnel.connect");
         assert_eq!(sent(&mut commands)["method"], "host.portTunnel.send");
         let data = json!({"conn":dial["params"]["conn"],"kind":"data","data":"T0s="});

@@ -6,7 +6,7 @@
 	"topbarPx": 36,
 	"composerGapPx": 8,
 	"composerBottomPx": 12,
-	"composerRadiusPx": 14,
+	"composerRadiusPx": 16,
 	"columnReadingPx": 736,
 	"columnPadPx": { "min": 16, "share": 0.03, "max": 40 },
 	"scrollbarPx": 8,

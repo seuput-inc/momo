@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	SIDEBAR_PROJECTS_COMMAND,
 	type SidebarProjectsRequest,
@@ -18,6 +18,7 @@ import {
 	LocalSidebarProjects,
 	linkedWorktreeRoot,
 	projectOfFolder,
+	SIDEBAR_PROJECTS_SYNC_DELAY_MS,
 	SidebarProjects,
 	type SidebarProjectsDeps,
 	type SidebarProjectsSession,
@@ -159,6 +160,46 @@ describe("SidebarProjects", () => {
 		expect(h.projects.state().worktrees).toEqual({ "/home/me/.omp/wt/gui-alpha-1234567": "/work/alpha" });
 		// Kept across a relaunch.
 		expect(paths(h.reopen())).toEqual(["/work/alpha", "/work/beta"]);
+	});
+
+	it("pushes native history and live worktree facts when the owner catalog arrives after an empty stock index", async () => {
+		const project = "/work/alpha";
+		const saved = "/home/me/momo/workspaces/alpha/agent-aaaa1111";
+		const live = "/home/me/momo/workspaces/alpha/agent-bbbb2222";
+		const pushed = Promise.withResolvers<SidebarProjectsState>();
+		const { projects } = harness(
+			{ projects: [{ path: project, addedAt: 1 }] },
+			{
+				projectOf: async () => project,
+				worktreeKindOf: async () => "agent",
+				onState: pushed.resolve,
+			},
+		);
+		onTestFinished(() => projects.dispose());
+		expect((await projects.command({ action: "get" })).worktrees).toEqual({});
+
+		// Advance the scheduled sync only. The core answers asynchronously, so wait for the actual push.
+		const modified = "2026-10-01T00:00:00Z";
+		const row = (cwd: string) => ({
+			...session(cwd, modified, { messageCount: 0, firstMessage: "" }),
+			modified,
+			size: 0,
+			status: "complete" as const,
+		});
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			projects.observeOwnerSessions([
+				{ ...row(saved), path: "momo-journal:codex:saved", catalogHistory: true },
+				{ ...row(live), path: "momo-live:unsaved", ownerStatus: "running" },
+			]);
+			vi.advanceTimersByTime(SIDEBAR_PROJECTS_SYNC_DELAY_MS);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(SidebarProjectsStateSchema.parse(await pushed.promise)).toMatchObject({
+			worktrees: { [saved]: project, [live]: project },
+			worktreeKinds: { [saved]: "agent", [live]: "agent" },
+		});
 	});
 
 	it("sends what each live worktree is beside its project, across the wire to a device and a relaunch", async () => {

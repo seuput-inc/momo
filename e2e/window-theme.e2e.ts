@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import windowBackground from "../src/shared/window-background.json" with { type: "json" };
 import { exitApp, fixtureOmp, pressShortcutUntilVisible, windowsDrawsMica } from "./harness";
 
 // A new window opens in the saved theme exactly like the first one, whatever the OS is set to:
@@ -88,7 +89,7 @@ for (const scheme of ["light", "dark"] as const) {
 			await expect(first.locator(".omp-workspace-main")).toBeVisible();
 			const expected = await surfaces(first);
 			expect(expected.prefersDark).toBe(scheme === "dark");
-			expect(expected.bg).toBe(scheme === "dark" ? "#0f0f0f" : "#ffffff");
+			expect(expected.bg).toBe(windowBackground[scheme]);
 
 			// The theme pre-paint gives the new document, before the renderer has read any preference.
 			await app.context().addInitScript(() => {
