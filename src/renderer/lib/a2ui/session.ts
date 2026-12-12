@@ -16,6 +16,7 @@ import {
 	type SurfaceModel,
 } from "@a2ui/web_core";
 import {
+	A2UI_CATALOG_ID,
 	type A2uiAction,
 	a2uiToolArgs,
 	parseA2uiToolResult,
@@ -264,7 +265,15 @@ export class A2uiSession {
 			state.errors.push({ version: "1.0", error: { code: "VALIDATION_FAILED", path: "/", message: target } });
 			return;
 		}
-		const errors = this.#processor.processMessagesWithErrors(step.value);
+		// Both Momo tools allow the catalog to be omitted. In web_core v1.0 even a single
+		// registered catalog is not the surface default unless createSurface names it.
+		const value = step.value;
+		const create = isObject(value) && value.createSurface;
+		const envelope =
+			isObject(create) && create.catalogId === undefined
+				? { version: "1.0", createSurface: { ...create, catalogId: A2UI_CATALOG_ID } }
+				: value;
+		const errors = this.#processor.processMessagesWithErrors(envelope);
 		state.errors.push(...errors);
 		if (errors.length > 0) return;
 		state.surfaces.add(target.surfaceId);

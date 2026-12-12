@@ -4359,6 +4359,23 @@ impl AgentAdapter for AntigravityCliAdapter {
         crate::agent::adapter::resume_by_start(self, handle, spec)
     }
 
+    fn record_a2ui(
+        &self,
+        session: &AgentSession,
+        turn_gen: u64,
+        events: &[AgentEvent],
+    ) -> Result<(), AgentError> {
+        let runtime = self.lookup_session(session.instance_id())?;
+        let mut journal = runtime.transcript.relock();
+        if *runtime.active_turn_gen.relock() != Some(turn_gen) {
+            return Err(AgentError::Cancelled);
+        }
+        for event in events {
+            journal.observe_event(event, Some(turn_gen))?;
+        }
+        Ok(())
+    }
+
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
         let messages = self
             .lookup_session(session.instance_id())

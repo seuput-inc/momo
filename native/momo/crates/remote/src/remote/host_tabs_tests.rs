@@ -128,6 +128,45 @@ fn sends_whole_tab_events_in_the_envelope_main_sent_to_a_device_that_reads_no_sl
 }
 
 #[test]
+fn a2ui_input_survives_the_paired_tab_event_and_a_fresh_transcript_read() {
+    let call = json!({"role":"assistant","timestamp":2,"content":[{
+        "type":"toolCall","id":"acp-1","name":"MCP Tool momo_a2ui",
+        "arguments":{"messages":[{"version":"1.0","createSurface":{
+            "surfaceId":"v0142_status_board","components":[{"id":"root","component":"Text","text":"green".repeat(1024)}]
+        }}]}
+    }]});
+    let result = json!({"role":"toolResult","toolCallId":"acp-1","isError":false,"timestamp":3,
+        "content":[{"type":"text","text":"Shown to the person: v0142_status_board. It needs no answer."}]});
+    let batch = json!([{"type":"message_end","message":call},{"type":"message_end","message":result},
+        {"type":"agent_end","messages":[call,result]}]);
+    let slim = slim_reads(&[("listReads", true)]);
+    let mut tabs = link(Value::Object(slim.clone()));
+    let sent = run(
+        &mut tabs,
+        event(903, "events", Some(&batch)),
+        Instant::now(),
+    );
+    let mut decoder = Decoder::new();
+    let events: Vec<_> = tab_events(&sent)
+        .into_iter()
+        .flat_map(|(name, arg)| {
+            assert_eq!(name, "events");
+            decoder
+                .events(arg.unwrap().as_array().unwrap())
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(events[0]["message"], call);
+    assert_eq!(events[2]["messages"][0], call);
+    let read = json!({"type":"get_transcript_page","fromEnd":true,"limit":200});
+    let page =
+        json!({"version":"agent-v2","totalMessages":2,"startIndex":0,"messages":[call,result]});
+    let whole = encode_read(903, &slim, &read, Some(&page), true).unwrap();
+    assert_eq!(ReadDecoder::default().decode(&whole), Some(page));
+    forget_reads(903);
+}
+
+#[test]
 fn sends_an_autopilot_status_as_a_delta_after_the_first_to_a_device_that_asked_which_rebuilds_both()
 {
     let status = |cycles: usize| {

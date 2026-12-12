@@ -396,6 +396,20 @@ pub trait AgentAdapter: Send + Sync {
         })
     }
 
+    /// Commit the A2UI events the lane supplied from MCP when the CLI omitted the tool input.
+    /// The lane publishes these same events only after the journal accepts them.
+    fn record_a2ui(
+        &self,
+        _session: &AgentSession,
+        _turn_gen: u64,
+        _events: &[AgentEvent],
+    ) -> Result<(), AgentError> {
+        Err(AgentError::UnsupportedCapability {
+            backend: self.id(),
+            capability: "a2ui transcript repair".into(),
+        })
+    }
+
     /// Returns persisted/in-memory conversation messages in OMP transcript format for chat
     /// hydration and `get_transcript_page` readback after resume or restart.
     fn session_messages<'a>(

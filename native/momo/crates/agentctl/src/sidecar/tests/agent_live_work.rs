@@ -57,6 +57,59 @@ fn parse_all(lines: &[&str], mut parse: impl FnMut(&str) -> Vec<AgentEvent>) -> 
     lines.iter().flat_map(|line| parse(line)).collect()
 }
 
+#[test]
+fn codex_and_claude_echo_a2ui_input_in_the_live_assistant_step() {
+    let args = json!({"messages":[{"version":"1.0","createSurface":{
+        "surfaceId":"board","components":[{"id":"root","component":"Text","text":"green"}]
+    }}]});
+    let codex = json!({"jsonrpc":"2.0","method":"item/started","params":{"item":{
+        "id":"view","type":"mcpToolCall","server":"momo","tool":"momo_a2ui","arguments":args
+    }}});
+    let claude = json!({"type":"assistant","message":{"id":"msg_1","content":[{
+        "id":"view","type":"tool_use","name":"mcp__momo__momo_a2ui","input":args
+    }]}});
+    for (kind, events) in [
+        (
+            ProviderCliKind::Codex,
+            CodexStreamParser::new()
+                .parse_line(&codex.to_string())
+                .unwrap(),
+        ),
+        (
+            ProviderCliKind::ClaudeCode,
+            ClaudeStreamParser::new()
+                .parse_line(&claude.to_string())
+                .unwrap(),
+        ),
+    ] {
+        let frames = frames_of(
+            BackendId::ProviderCli(kind),
+            "chat",
+            "Status?",
+            &events,
+            100,
+        );
+        let calls: Vec<_> = frames
+            .iter()
+            .filter(|frame| {
+                frame["type"] == "message_end" && frame["message"]["role"] == "assistant"
+            })
+            .map(|frame| &frame["message"]["content"][0])
+            .collect();
+        assert_eq!(calls.len(), 1, "{kind:?}: {frames:?}");
+        let call = calls[0];
+        assert_eq!(call["id"], "view");
+        assert_eq!(
+            crate::agentctl::service::a2ui::a2ui_tool_args(
+                call["name"].as_str().unwrap(),
+                call.get("arguments")
+            )
+            .as_ref(),
+            Some(&args)
+        );
+    }
+}
+
 /// `type` of each frame, with the role of a message frame and the call of a tool frame.
 fn shape(frames: &[Value]) -> Vec<String> {
     frames

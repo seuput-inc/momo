@@ -99,27 +99,30 @@ describe("a2uiCalls", () => {
 		]);
 	});
 
-	it("reads JSON dispatcher arguments and ignores another wrapped tool reusing its call id", () => {
-		const wrapped = (ServerName: string, ToolName: string): AgentMessage => ({
-			role: "assistant",
-			content: [
-				{
-					type: "toolCall",
-					id: "shared",
-					name: "call_mcp_tool",
-					arguments: { ServerName, ToolName, Arguments: JSON.stringify({ messages: CHART }) },
-				},
-			],
-		});
-		const calls = a2uiCalls([
-			wrapped("momo", "momo_a2ui"),
-			wrapped("momo", "momo_item"),
-			{ ...result("shared", { errors: [] }, true), toolName: "call_mcp_tool" },
-			wrapped("another-server", "momo_a2ui"),
-		]);
-		expect(calls).toHaveLength(1);
-		expect(calls[0]).toMatchObject({ messages: CHART, refused: false });
-	});
+	it.each(["call_mcp_tool", "MCP Tool", "MCP Tool momo_a2ui"])(
+		"reads JSON arguments of %s and ignores another wrapped tool reusing its call id",
+		name => {
+			const wrapped = (ServerName: string, ToolName: string): AgentMessage => ({
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						id: "shared",
+						name,
+						arguments: { ServerName, ToolName, Arguments: JSON.stringify({ messages: CHART }) },
+					},
+				],
+			});
+			const calls = a2uiCalls([
+				wrapped("momo", "momo_a2ui"),
+				wrapped("momo", "momo_item"),
+				{ ...result("shared", { errors: [] }, true), toolName: name },
+				wrapped("another-server", "momo_a2ui"),
+			]);
+			expect(calls).toHaveLength(1);
+			expect(calls[0]).toMatchObject({ messages: CHART, refused: false });
+		},
+	);
 
 	it("pairs a reused call id with the newest call of that id, each keyed as the tools store keys it", () => {
 		const transcript = [
@@ -181,6 +184,17 @@ describe("A2uiSession with a reused call id", () => {
 });
 
 describe("A2uiSession", () => {
+	it("uses Momo's default catalog for later components only when createSurface omitted it", () => {
+		const createSurface = { surfaceId: "chart" };
+		const session = fold([assistant("c1", [env({ createSurface })]), assistant("c2", CHART.slice(1))]);
+		expect(session.call("c2")?.errors).toEqual([]);
+		expect(session.surface("chart")?.componentsModel.keys).toContain("root");
+		expect(createSurface).not.toHaveProperty("catalogId");
+		const foreign = env({ createSurface: { ...createSurface, catalogId: "https://example.org/other" } });
+		const rejected = fold([assistant("c1", [foreign, ...CHART.slice(1)])]);
+		expect(rejected.call("c1")?.errors.length).toBeGreaterThan(0);
+	});
+
 	it("folds a transcript into its surfaces, each drawn by the newest call that touched it", () => {
 		const update = env({ updateDataModel: { surfaceId: "chart", path: "/week", value: 48 } });
 		const session = fold([

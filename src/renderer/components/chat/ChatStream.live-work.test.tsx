@@ -15,8 +15,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
+import { SessionRuntimeProvider, setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
@@ -113,6 +116,10 @@ function installOmp(): void {
 		omp: {
 			events,
 			rpc: {
+				commandForTab: async (tabId: string, command: RpcCommand) => {
+					expect(tabId).toBe(useTabsStore.getState().activeTabId);
+					return respond(command);
+				},
 				command: async (command: RpcCommand) => {
 					if (command.type === "get_transcript_page") onTranscriptRead?.();
 					return respond(command);
@@ -131,15 +138,23 @@ function Window() {
 	return <ChatStream />;
 }
 
-async function open(): Promise<void> {
+async function open(tabId?: string): Promise<void> {
 	installOmp();
+	const runtime = tabId ? ensureTabRuntime(tabId) : undefined;
+	if (tabId) setFocusedSessionRuntime(tabId);
 	host = document.createElement("div") as unknown as HTMLElement;
 	document.body.append(host as never);
 	root = createRoot(host as unknown as Element);
 	await act(async () =>
 		root?.render(
 			<I18nProvider>
-				<Window />
+				{runtime ? (
+					<SessionRuntimeProvider runtime={runtime}>
+						<Window />
+					</SessionRuntimeProvider>
+				) : (
+					<Window />
+				)}
 			</I18nProvider>,
 		),
 	);
@@ -193,6 +208,7 @@ afterEach(async () => {
 	useToolsStore.getState().reset();
 	useTodoStore.getState().reset();
 	useTabsStore.getState().reset();
+	useBotsStore.getState().reset();
 });
 
 describe("a completed A2UI call in the compact transcript", () => {
@@ -217,6 +233,9 @@ describe("a completed A2UI call in the compact transcript", () => {
 		["momo/momo_a2ui", payload],
 		["call_mcp_tool", wrapped],
 		["default_api:call_mcp_tool", wrapped],
+		["MCP Tool momo_a2ui", payload],
+		["MCP Tool momo_a2ui", wrapped],
+		["MCP Tool", { ...wrapped, Arguments: JSON.stringify(payload) }],
 	] as const)("draws %s once beside the folded work card", async (name, args) => {
 		const read = { type: "toolCall" as const, name: "read", id: "read", arguments: { path: "report.json" } };
 		const view = { type: "toolCall" as const, name, id: "view", arguments: args };
@@ -254,6 +273,99 @@ describe("a completed A2UI call in the compact transcript", () => {
 		expect(
 			[...card.querySelectorAll("[data-tool-call-id]")].map(step => step.getAttribute("data-tool-call-id")),
 		).toEqual(["read"]);
+	});
+});
+
+describe("an Antigravity bot's status board", () => {
+	it.each([undefined, "paired-host"])("shows one card live and on reload (device %s)", async device => {
+		const tabId = device ? "view-tab" : "host-tab";
+		const home = "momo-journal:ag-1";
+		const bot = {
+			id: "status",
+			name: "Status",
+			folder: "/repo",
+			home,
+			sessions: [home],
+			device,
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: null,
+			lookAround: null,
+			tidy: null,
+			quiet: [],
+			createdAt: "2026-12-01T00:00:00Z",
+		};
+		useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		useTabsStore.setState({
+			activeTabId: tabId,
+			tabs: [
+				{
+					id: tabId,
+					status: "ready",
+					kind: "agent",
+					cwd: bot.folder,
+					device,
+					sessionPath: home,
+					botChatId: bot.id,
+					unreadDone: false,
+				},
+			],
+		});
+		const name = "MCP Tool momo_a2ui";
+		const id = "acp-1";
+		const args = {
+			messages: [
+				{
+					version: "1.0",
+					createSurface: {
+						surfaceId: "v0142_status_board",
+						components: [{ id: "root", component: "Text", text: "Build green" }],
+					},
+				},
+			],
+		};
+		const user: AgentMessage = { role: "user", content: "Status?", timestamp: 1 };
+		const call: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "toolCall", name, id, arguments: args }],
+			stopReason: "toolUse",
+			timestamp: 2,
+		};
+		const result: AgentMessage = {
+			role: "toolResult",
+			toolCallId: id,
+			toolName: name,
+			content: [{ type: "text", text: "Shown to the person: v0142_status_board. It needs no answer." }],
+			isError: false,
+			timestamp: 3,
+		};
+		const board = () =>
+			[...host.querySelectorAll('[data-a2ui-surface="v0142_status_board"]')].map(node => node.textContent);
+		await import("../tools/renderers/A2uiRenderer");
+		await open(tabId);
+		await play([
+			{ type: "agent_start" },
+			{ type: "turn_start" },
+			{ type: "message_end", message: user },
+			{ type: "message_end", message: call },
+			{ type: "tool_execution_start", toolCallId: id, toolName: name, args },
+		]);
+		expect(board()).toEqual(["Build green"]);
+		served = [user, call, result, { role: "assistant", content: "NO_REPLY", stopReason: "stop", timestamp: 4 }];
+		await play([
+			{ type: "tool_execution_end", toolCallId: id, toolName: name, result, isError: false },
+			{ type: "message_end", message: result },
+			{ type: "agent_end", messages: served },
+		]);
+		expect(board()).toEqual(["Build green"]);
+		await act(async () => {
+			useMessagesStore.getState().reset();
+			useToolsStore.getState().reset();
+		});
+		await act(async () => hydrateSession());
+		expect(board()).toEqual(["Build green"]);
 	});
 });
 

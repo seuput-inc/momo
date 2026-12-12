@@ -1245,7 +1245,12 @@ async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
     main_tab["backend"] = json!({ "kind": "provider_cli", "provider": "antigravity" });
     let mut off = state_with(vec![main_tab], &[("main-tab", "win-1")]);
     off["enabled"] = json!(false);
-    let (control, _asked) = rig(off, Files::default(), |method, args| {
+    let (control, asked) = rig(off, Files::default(), |method, args| {
+        if method == "command" && args["command"]["type"] == "agent_control_a2ui_call" {
+            return Ok(
+                json!({ "type": "response", "success": args["command"]["messages"][0]["createSurface"]["surfaceId"] == "off_1" }),
+            );
+        }
         if method == "command" && args["command"]["type"] == "get_messages" {
             return Ok(json!({ "type": "response", "success": true, "data": { "messages": [] } }));
         }
@@ -1269,6 +1274,29 @@ async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
         .await;
     assert!(!shown.is_error, "{}", shown.text);
     assert!(shown.text.contains("off_1"), "{}", shown.text);
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "command"
+                && args["tabId"] == "main-tab"
+                && args["command"]["type"] == "agent_control_a2ui_call"
+                && args["command"]["display"] == shown.text)
+    );
+    let unavailable = control
+        .gui_tool_call(
+            "main-tab",
+            "/s/main.jsonl",
+            "momo_a2ui",
+            json!({
+                "messages": [{"version":"1.0", "createSurface":{"surfaceId":"unavailable",
+                   "components":[{"id":"root","component":"Text","text":"unavailable"}]}}]
+            }),
+            None,
+        )
+        .await;
+    assert!(unavailable.is_error && unavailable.text.starts_with("Not shown:"));
     let refused = control
         .run("main-tab", "momo_sessions", json!({}), None)
         .await;

@@ -416,6 +416,9 @@ pub fn a2ui_tool_schema() -> ToolSchema {
 
 /// Whether `name` refers to Momo's A2UI tool across all backends (OMP, Direct API, MCP-prefixed).
 pub fn is_a2ui_tool_name(name: &str) -> bool {
+    if name.starts_with("MCP Tool ") {
+        return matches!(name, "MCP Tool momo_a2ui" | "MCP Tool mcp__momo__momo_a2ui");
+    }
     if name == A2UI_BRIDGE_TOOL || name == A2UI_MCP_TOOL {
         return true;
     }
@@ -441,7 +444,7 @@ pub fn is_a2ui_tool_name(name: &str) -> bool {
 }
 
 /// MCP dispatcher tools that carry another server's call (Antigravity CLI's `call_mcp_tool`).
-const MCP_DISPATCH_TOOLS: [&str; 2] = ["call_mcp_tool", "default_api:call_mcp_tool"];
+const MCP_DISPATCH_TOOLS: [&str; 3] = ["call_mcp_tool", "default_api:call_mcp_tool", "MCP Tool"];
 /// The MCP server name Momo's tools are registered under.
 const MOMO_MCP_SERVER: &str = "momo";
 
@@ -451,30 +454,29 @@ const MOMO_MCP_SERVER: &str = "momo";
 /// JSON string, and arguments that are missing or do not parse yet resolve to `{}` so a recognized call
 /// stays recognized while they stream.
 pub fn a2ui_tool_args(name: &str, args: Option<&Value>) -> Option<Value> {
-    if is_a2ui_tool_name(name) {
-        return Some(args.cloned().unwrap_or_else(|| json!({})));
-    }
-    if !MCP_DISPATCH_TOOLS.contains(&name) {
+    // ACP uses the display title as the call name. Even a named title may carry a dispatcher envelope.
+    let named = is_a2ui_tool_name(name);
+    if !named && !MCP_DISPATCH_TOOLS.contains(&name) {
         return None;
     }
-    let args = args?.as_object()?;
-    if !args
-        .get("ToolName")
-        .and_then(Value::as_str)
-        .is_some_and(is_a2ui_tool_name)
-    {
-        return None;
-    }
+    let Some(args) = args.and_then(Value::as_object) else {
+        return named.then(|| json!({}));
+    };
     if args
         .get("ServerName")
-        .is_some_and(|server| server.as_str() != Some(MOMO_MCP_SERVER))
+        .is_some_and(|server| server != MOMO_MCP_SERVER)
+        || ((!named || args.contains_key("ToolName"))
+            && !args
+                .get("ToolName")
+                .and_then(Value::as_str)
+                .is_some_and(is_a2ui_tool_name))
     {
         return None;
     }
     let payload = match args.get("Arguments") {
         Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).unwrap_or(Value::Null),
         Some(other) => other.clone(),
-        None => Value::Null,
+        None => return Some(Value::Object(args.clone())),
     };
     Some(if payload.is_object() {
         payload
@@ -2052,7 +2054,12 @@ mod tests {
     #[test]
     fn unwraps_antigravity_mcp_dispatcher_calls() {
         let payload = json!({ "messages": display_messages("ag") });
-        for name in ["call_mcp_tool", "default_api:call_mcp_tool"] {
+        for name in [
+            "call_mcp_tool",
+            "default_api:call_mcp_tool",
+            "MCP Tool",
+            "MCP Tool momo_a2ui",
+        ] {
             let wrapped =
                 json!({ "ServerName": "momo", "ToolName": "momo_a2ui", "Arguments": payload });
             assert_eq!(a2ui_tool_args(name, Some(&wrapped)), Some(payload.clone()));
@@ -2070,6 +2077,15 @@ mod tests {
         assert_eq!(
             a2ui_tool_args("momo_a2ui", Some(&payload)),
             Some(payload.clone())
+        );
+        assert_eq!(
+            a2ui_tool_args("MCP Tool momo_a2ui", Some(&payload)),
+            Some(payload.clone())
+        );
+        assert_eq!(a2ui_tool_args("MCP Tool", Some(&payload)), None);
+        assert_eq!(
+            a2ui_tool_args("MCP Tool mcp__other__momo_a2ui", Some(&payload)),
+            None
         );
         assert_eq!(a2ui_tool_args("call_other_tool", Some(&payload)), None);
 
