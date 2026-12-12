@@ -224,7 +224,9 @@ impl AgentControl {
         if !answer.success {
             return Ok(false);
         }
-        self.mem().bot_sent.insert(tab.tab_id.clone(), text);
+        self.mem()
+            .bot_sent
+            .insert(tab.tab_id.clone(), (tab.lane_tab.clone(), text));
         let Some(facts) = ChatFacts::of(answer.data.as_ref()) else {
             return Ok(false);
         };

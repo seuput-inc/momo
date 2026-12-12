@@ -221,6 +221,7 @@ fn refined(tool: &str, v: &Value) -> bool {
 }
 pub(super) fn parse(request: &Value) -> Value {
     let name = request["tool"].as_str().unwrap_or_default();
+    let schema = &TOOLS["arguments"][name];
     let mut args = request["args"].clone();
     if request["loose"] == true {
         if args.is_null() {
@@ -232,11 +233,69 @@ pub(super) fn parse(request: &Value) -> Value {
         {
             loose(&def["parameters"], &mut args);
         }
+        // Some MCP clients fill unused optional inputs with null. For add, an omitted
+        // value means the board default. Keep unknown fields and the required action
+        // for strict validation, and never rewrite the owner's acceptance text.
+        if name == "momo_item"
+            && args["action"] == "add"
+            && let Some(fields) = args.as_object_mut()
+        {
+            fields.retain(|key, value| !value.is_null() || schema["properties"].get(key).is_none());
+            if let Some(Value::String(status)) = fields.get_mut("status") {
+                *status = status.trim().to_owned();
+            }
+        }
     }
-    if check("", &TOOLS["arguments"][name], &mut args) && refined(name, &args) {
+    if check("", schema, &mut args) && refined(name, &args) {
         json!({"ok":true,"args":args})
+    } else if name == "momo_item" {
+        // The caller supplies the tool name. Report the offending key without echoing its contents.
+        if let Some(fields) = args.as_object_mut() {
+            for (key, value) in fields {
+                let Some(field) = schema["properties"].get(key) else {
+                    return json!({"ok":false, "error":format!("Unknown argument {key}")});
+                };
+                if !check(key, field, value) {
+                    let expected = field.get("enum").map_or_else(
+                        || field["type"].as_str().unwrap_or("a valid value").to_owned(),
+                        |values| format!("one of {values}"),
+                    );
+                    return json!({"ok":false, "error":format!("{key} must be {expected}")});
+                }
+            }
+        }
+        json!({"ok":false,"error":"Expected an object with an action"})
     } else {
         json!({"ok":false,"error":format!("Invalid arguments for {name}")})
+    }
+}
+
+#[test]
+fn desktop_item_add_preserves_done_means_and_every_published_status() {
+    use crate::agentctl::service::types::ItemArgs;
+    let run = |args: Value| parse(&json!({"tool":"momo_item", "args":args, "loose":true}));
+    for status in crate::agentctl::journal::items::STATUSES {
+        let reply = run(json!({
+            "action":"add", "title":"회귀 수정", "done_means":"테스트 통과\n검토 완료", "status":status,
+            "after":null
+        }));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let item: ItemArgs = serde_json::from_value(reply["args"].clone()).unwrap();
+        assert_eq!(item.done_means.as_deref(), Some("테스트 통과\n검토 완료"));
+        assert_eq!(item.status.as_deref(), Some(status));
+    }
+    assert_eq!(
+        run(json!({"action":"add", "title":"task", "done_means":null, "status":" planned "}))["args"],
+        json!({"action":"add", "title":"task", "status":"planned"})
+    );
+    for (field, value) in [
+        ("status", json!("invalid")),
+        ("done_means", json!(42)),
+        ("unknown", Value::Null),
+    ] {
+        let reply = run(json!({"action":"add", "title":"task", (field):value}));
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(field), "{reply}");
     }
 }
 

@@ -209,6 +209,13 @@ async fn a_send_carries_a_picture_inline_and_a_file_by_path_and_the_same_bytes_o
     );
     let landed = asked_with(&asked, "land");
     assert_eq!(landed.len(), 1);
+    assert_eq!(landed[0]["tabId"], "b");
+    let reads: Vec<_> = asked_with(&asked, "command")
+        .into_iter()
+        .filter(|args| args["command"]["type"] == "agent_control_attachment")
+        .collect();
+    assert_eq!(reads.len(), 4);
+    assert!(reads.iter().all(|args| args["tabId"] == "a"));
     assert_eq!(landed[0]["name"], "doc.pdf");
     // The outbox keeps references, and the bytes are in the content-addressed store.
     let kept: Value =

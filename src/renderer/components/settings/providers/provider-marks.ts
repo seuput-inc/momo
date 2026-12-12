@@ -398,22 +398,11 @@ export function compactModelLabels(models: readonly ModelRef[]): Map<string, Com
 	return labels;
 }
 
-const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+/** Use one collation across hosts regardless of the OS locale. */
+export const compareProviderNames = new Intl.Collator("en", { sensitivity: "base", numeric: true }).compare;
 
-/**
- * By company, then by the provider's own name: a company's providers are adjacent, and the
- * order never depends on which account answered first.
- */
-export function sortProvidersByCompany<T extends { id: string; name: string }>(providers: readonly T[]): T[] {
-	return providers
-		.map(provider => ({ provider, company: providerBrand(provider).company }))
-		.sort(
-			(a, b) =>
-				collator.compare(a.company, b.company) ||
-				collator.compare(a.provider.name, b.provider.name) ||
-				collator.compare(a.provider.id, b.provider.id),
-		)
-		.map(entry => entry.provider);
+export function sortProvidersByName<T extends { id: string; name: string }>(providers: readonly T[]): T[] {
+	return [...providers].sort((a, b) => compareProviderNames(a.name, b.name) || compareProviderNames(a.id, b.id));
 }
 
 export interface ProviderModels<T> {
@@ -425,7 +414,7 @@ export interface ProviderModels<T> {
 
 /**
  * The rows of every model list: one group per provider under its display name (`providers`, else its id), providers
- * in `sortProvidersByCompany` order, each provider's models in the order given. Stock's catalog appends a model a
+ * in `sortProvidersByName` order, each provider's models in the order given. Stock's catalog appends a model a
  * provider discovers later after every other provider's, so listed as given a subscription's models and a router's,
  * each only a mark and a compact name, interleave.
  */
@@ -440,7 +429,7 @@ export function groupModelsByProvider<T extends { provider: string }>(
 		else byProvider.set(model.provider, [model]);
 	}
 	const names = new Map(providers.map(provider => [provider.id, provider.name]));
-	return sortProvidersByCompany([...byProvider.keys()].map(id => ({ id, name: names.get(id) ?? id }))).map(
+	return sortProvidersByName([...byProvider.keys()].map(id => ({ id, name: names.get(id) ?? id }))).map(
 		({ id, name }) => ({ provider: id, name, models: byProvider.get(id) ?? [] }),
 	);
 }

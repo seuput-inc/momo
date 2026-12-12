@@ -147,6 +147,16 @@ afterEach(async () => {
 	useUiStore.setState({ modelPickerOpen: false });
 });
 
+it("orders stock tabs by the displayed provider name regardless of catalog order", async () => {
+	useModelStore.setState({
+		providers: connectedRows(MODELS).map(p => ({ ...p, name: p.id === "openai" ? "alpha" : "Zeta" })),
+	});
+	await mount();
+	expect(
+		Array.from(document.querySelectorAll('[role="tab"][data-tab-id]'), tab => tab.getAttribute("data-tab-id")),
+	).toEqual(["openai", "anthropic"]);
+});
+
 it("reads and refreshes the paired Antigravity account catalog and switches on its tab", async () => {
 	const device = "opaque-desktop";
 	const row = {
@@ -384,6 +394,7 @@ describe("ModelPicker account availability", () => {
 	it("keeps supported and API routes, excludes unconfirmed Recent rows, and restores a verified row after retry", async () => {
 		recent = { selectors: ["openai-codex/shared", "openai/shared"] };
 		await mount([supported, withheld, api]);
+		await switchProvider("openai-codex");
 		expect(rows("openai-codex")).toEqual(["Supported"]);
 		expect(rows("recent")).toEqual([]);
 		await switchProvider("openai");

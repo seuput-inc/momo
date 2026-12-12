@@ -169,6 +169,146 @@ async fn run(control: &AgentControl, tool: &str, args: Value) -> (String, bool) 
 }
 
 #[tokio::test]
+async fn worker_session_references_round_trip_through_read_and_send() {
+    for session in [
+        "01a26b2f-74af-7808-8af4-398bf6e00000",
+        "/s/task_worker.jsonl",
+    ] {
+        let mut state = family();
+        state["tabs"][1]["sessionPath"] = json!(session);
+        let (control, asked) = rig(
+            state,
+            Caps::default(),
+            main_of(
+                |method, args| match (method, args["command"]["type"].as_str()) {
+                    ("command", Some("prompt")) => Some(json!({"success": true})),
+                    ("command", Some("get_transcript_page")) => Some(json!({
+                        "success": true, "data": {
+                            "messages": [{"role": "assistant", "content": "worker reply"}],
+                            "totalMessages": 1
+                        }
+                    })),
+                    _ => None,
+                },
+            ),
+        );
+        let state = control.host.state();
+        let worker = super::bots::worker_seen(&state.tabs[1], None, "", None);
+        let listed = super::bots::worker_json(&worker, &state.tabs, None);
+        assert_eq!(listed["session"], session);
+        let (read, error) = run(
+            &control,
+            "momo_session_read",
+            json!({"session": listed["session"]}),
+        )
+        .await;
+        assert!(!error && read.contains("worker reply"), "{read}");
+        let (sent, error) = run(
+            &control,
+            "momo_session_send",
+            json!({"session": listed["session"], "message": "continue"}),
+        )
+        .await;
+        assert!(!error, "{sent}");
+        assert!(asked.lock().unwrap().iter().any(|(method, args)| {
+            method == "command"
+                && args["tabId"] == "alpha001"
+                && args["command"]["type"] == "prompt"
+        }));
+    }
+}
+
+#[tokio::test]
+async fn worker_session_references_are_unambiguous_and_device_scoped() {
+    let mut state = family();
+    state["tabs"][1]["sessionPath"] = json!("native-thread");
+    state["tabs"][2]["sessionPath"] = json!("native-thread");
+    state["tabs"][2]["device"] = json!("peer");
+    let (control, _) = rig(state, Caps::default(), main_of(|_, _| None));
+    let state = control.host.state();
+    assert!(
+        control
+            .find(&state.tabs, "native-thread", None)
+            .await
+            .is_err()
+    );
+    let found = control
+        .find(&state.tabs, "native-thread", Some(&None))
+        .await
+        .unwrap();
+    assert!(matches!(found.target, Some(super::Target::Tab(tab)) if tab.tab_id == "alpha001"));
+}
+
+#[tokio::test]
+async fn worker_session_references_reach_a_closed_native_journal_in_the_catalog() {
+    let (control, _) = rig(family(), Caps::default(), main_of(|_, _| None));
+    let native_id = "01a26b2f-74af-7808-8af4-398bf6e00000";
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native_id),
+    );
+    let row = super::StoredSession {
+        id: journal.clone(),
+        path: journal.clone(),
+        ..Default::default()
+    };
+    control.mem().stored.set(&journal, row.clone());
+    let (found, _) = control
+        .stored_session(native_id, Some(&None))
+        .await
+        .unwrap();
+    assert_eq!(found, Some(row));
+}
+
+#[tokio::test]
+async fn compare_discovers_a_linked_checkout_without_granting_a_merge_binding() {
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    let checkout = root.0.join("worker");
+    let cwd = checkout.to_str().unwrap();
+    crate::git::repo_at(&repo);
+    crate::git::sh(&repo, &["worktree", "add", "-qb", "task", cwd, "main"]);
+    std::fs::write(checkout.join("README.md"), "new content\n").unwrap();
+    crate::git::sh(&checkout, &["commit", "-qam", "worker change"]);
+    let mut state = family();
+    state["tabs"][1] = tab(
+        "alpha001",
+        json!({"cwd": cwd, "sessionPath": "worker-thread"}),
+    );
+    state["tabs"][2] = tab("beta0002", json!({"cwd": repo}));
+    let (control, _) = rig(
+        state,
+        Caps {
+            services: super::super::host::Services::Desktop,
+            ..Caps::default()
+        },
+        main_of(|_, _| None),
+    );
+    for args in [json!({}), json!({"sessions": ["worker-thread"]})] {
+        let (text, error) = run(&control, "momo_compare", args).await;
+        assert!(!error, "{text}");
+        assert!(
+            text.contains("branch task → main: 1 commit(s) ahead"),
+            "{text}"
+        );
+        assert!(text.contains("README.md"), "{text}");
+        assert!(!text.contains("beta0002"), "{text}");
+        assert!(!text.contains("ready to merge with momo_merge"), "{text}");
+    }
+    assert!(control.host.state().tabs[1].worktree.is_none());
+    assert!(
+        control
+            .host
+            .linked_checkout(cwd, Some("peer"))
+            .await
+            .is_none()
+    );
+    crate::git::sh(&checkout, &["checkout", "--detach"]);
+    assert!(control.host.linked_checkout(cwd, None).await.is_none());
+}
+
+#[tokio::test]
 async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
     let (control, asked) = rig(
         family(),
@@ -5837,6 +5977,27 @@ async fn a_nested_folder_moves_beside_itself_unless_another_bots_folder_overlaps
             .to_string_lossy()
     );
     assert_eq!(relocations(&asked), 1);
+}
+
+#[tokio::test]
+async fn a_replacement_lane_on_the_same_tab_receives_the_bot_context_once() {
+    let root = Scratch::new();
+    let facts = Arc::new(Mutex::new(said(1, false, "none")));
+    let (control, asked, _) = ada(&root, Mails::default(), chat_facts(&facts)).await;
+    control.bots_tick().await;
+    // The first response ends first-run mode. Deliver that change to the
+    // original lane before testing a replacement with an identical context.
+    control.bots_tick().await;
+    let before = bot_calls(&asked);
+    assert!(!before.is_empty());
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["tabs"][1]["laneTab"] = json!("replacement");
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    control.bots_tick().await;
+    control.bots_tick().await;
+    let after = bot_calls(&asked);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last(), before.last());
 }
 
 /// A changed bot rule says whether the chat's live conversation took it: what its lane answered (Claude Code keeps a

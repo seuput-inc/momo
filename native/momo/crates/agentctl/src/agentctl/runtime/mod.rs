@@ -99,8 +99,7 @@ pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandl
                 b.home = Some(next.native_id.clone());
                 b.home_handle = Some(next);
             }
-            b.sessions.retain(|s| s != old && s != &handle.native_id);
-            b.sessions.push(handle.native_id.clone());
+            b.continue_session(old, &handle.native_id);
         });
         drop(bots);
         if answer.is_ok() {

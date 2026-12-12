@@ -20,6 +20,7 @@ import { PreviewMemorySaverRows } from "./PreviewMemorySaverRows";
 import { SchemaField, SchemaSection } from "./SchemaField";
 import { PrefSwitchRow, SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import type { AgentSettingsGroup } from "./settings-catalog";
+import { useSettingsData } from "./settings-data";
 import { useMainPreference, usePreference } from "./shared";
 import { TranscriptionTargetRow } from "./TranscriptionTargetRow";
 
@@ -171,6 +172,9 @@ function DictationRows() {
 
 export function AgentSection() {
 	const t = useT();
+	const { sidecarReady, loadState } = useSettingsData();
+	const hasStock = sidecarReady && loadState !== "error";
+	const sttEnabled = useSettingsStore(state => state.sttEnabled);
 	const stockGroups = {
 		messages: useOwnedSchemaGroups({ section: "agent", group: "messages" }).size > 0,
 		modes: useOwnedSchemaGroups({ section: "agent", group: "modes" }).size > 0,
@@ -194,18 +198,24 @@ export function AgentSection() {
 				<ComputerUseRow />
 				<IdleStopRow />
 			</SettingsSection>
-			<SettingsSection id="settings-agent-modes" title={t("settings.agent.modes")}>
-				<AgentModes />
-			</SettingsSection>
-			<SettingsSection id="settings-agent-context" title={t("settings.agent.context")}>
-				<SchemaField path="compaction.enabled" />
-				<CompactionLimitsSection />
-			</SettingsSection>
-			<SettingsSection id="settings-agent-dictation" title={t("settings.dictation.title")}>
-				<SchemaField path="stt.enabled" />
-				<SchemaField path="stt.submitTrigger" />
-				<DictationRows />
-			</SettingsSection>
+			{hasStock && (
+				<>
+					<SettingsSection id="settings-agent-modes" title={t("settings.agent.modes")}>
+						<AgentModes />
+					</SettingsSection>
+					<SettingsSection id="settings-agent-context" title={t("settings.agent.context")}>
+						<SchemaField path="compaction.enabled" />
+						<CompactionLimitsSection />
+					</SettingsSection>
+				</>
+			)}
+			{(hasStock || sttEnabled) && (
+				<SettingsSection id="settings-agent-dictation" title={t("settings.dictation.title")}>
+					<SchemaField path="stt.enabled" />
+					<SchemaField path="stt.submitTrigger" />
+					<DictationRows />
+				</SettingsSection>
+			)}
 			<SettingsAdvanced>
 				<SettingsSection id="settings-agent-automation-more" scope="app" title={t("settings.agent.automation")}>
 					<PrefSwitchRow

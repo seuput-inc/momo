@@ -19,7 +19,7 @@ import type { ProviderLogin } from "./ProviderLogin";
 import { ProviderMark } from "./ProviderMark";
 import { FEATURED_PROVIDERS, providerMatches } from "./provider-catalog";
 import { providerLabel } from "./provider-groups";
-import { sortProvidersByCompany } from "./provider-marks";
+import { compareProviderNames, sortProvidersByName } from "./provider-marks";
 
 interface FeaturedCardData {
 	def: (typeof FEATURED_PROVIDERS)[number];
@@ -50,7 +50,7 @@ function featuredCards(providers: readonly ProviderInfo[], showConnected: boolea
 			label: providerLabel(mark),
 		});
 	}
-	return cards;
+	return cards.sort((a, b) => compareProviderNames(a.label, b.label));
 }
 
 /** Both groups share one column grid, so the featured cards and the other rows line up: 3 across in the add dialog. */
@@ -84,7 +84,7 @@ export function ProviderPicker({
 	const searching = query.trim().length > 0;
 	const featured = searching ? [] : featuredCards(providers, showConnectedFeatured);
 	const featuredIds = new Set(featured.flatMap(card => [card.def.id, card.def.apiKeyId ?? ""]));
-	const available = sortProvidersByCompany(
+	const available = sortProvidersByName(
 		providers.filter(
 			p => !p.authenticated && p.loginAvailable && !featuredIds.has(p.id) && providerMatches(p, query),
 		),

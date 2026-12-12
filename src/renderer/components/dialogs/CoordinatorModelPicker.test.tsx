@@ -726,21 +726,21 @@ describe("CoordinatorModelPicker", () => {
 
 		const tabs = [...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]")] as HTMLElement[];
 		expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual([
+			"provider_cli:claude_code",
 			"omp:anthropic",
 			"omp:bedrock",
-			"omp:openai",
 			"omp:google",
-			"provider_cli:claude_code",
+			"omp:openai",
 		]);
 		expect(tabs.map(tab => tab.querySelector(".truncate")?.textContent)).toEqual([
+			"Claude",
 			"OMP · Anthropic",
 			"OMP · Bedrock",
-			"OMP · OpenAI",
 			"OMP · Google",
-			"Claude",
+			"OMP · OpenAI",
 		]);
 		// Every OMP tab wears the OMP mark over its provider's; the Claude Code tab does not.
-		expect(tabs.map(tab => Boolean(tab.querySelector("[data-omp-badge]")))).toEqual([true, true, true, true, false]);
+		expect(tabs.map(tab => Boolean(tab.querySelector("[data-omp-badge]")))).toEqual([false, true, true, true, true]);
 		const selected = () =>
 			document.body.querySelector("[data-model-provider-tabs] [aria-selected=true]")?.getAttribute("data-tab-id");
 		expect(selected()).toBe("omp:bedrock");
@@ -897,6 +897,68 @@ describe("CoordinatorModelPicker", () => {
 			expect(Boolean(document.querySelector("[data-model-picker-speed]"))).toBe(!oldFast);
 		} finally {
 			setFocusedSessionRuntime(null);
+		}
+	});
+
+	it("loads live effort with the paired catalog and ignores both replies from a retired connection", async () => {
+		const tab = "reconnected-picker";
+		const device = "studio";
+		const link = (state: "online" | "offline") =>
+			useRemoteStore.setState({
+				state: { hosts: [{ deviceId: device, name: "Studio", state }] } as ReturnType<
+					typeof useRemoteStore.getState
+				>["state"],
+			});
+		const oldCatalog = Promise.withResolvers<unknown>();
+		const oldState = Promise.withResolvers<unknown>();
+		const account = ACCOUNTS[1];
+		const list = vi
+			.fn()
+			.mockReturnValueOnce(oldCatalog.promise)
+			.mockResolvedValue({ accounts: [account], revision: 1 });
+		const commandForTab = vi
+			.fn()
+			.mockReturnValueOnce(oldState.promise)
+			.mockResolvedValue({
+				success: true,
+				data: {
+					model: account.cachedModels[0],
+					accountId: account.id,
+					backend: account.backend,
+					availableThinkingLevels: ["medium", "high"],
+					thinkingConfigured: "high",
+				},
+			});
+		Reflect.set(window, "omp", { accountTarget: () => ({ accounts: { list } }), rpc: { commandForTab } });
+		link("online");
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [{ id: tab, device, cwd: "/repo", kind: "agent", status: "ready", unreadDone: false }],
+		});
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab);
+			expect(list).toHaveBeenCalledTimes(1);
+			expect(commandForTab).toHaveBeenCalledWith(tab, { type: "get_state", brief: true }, undefined);
+			await act(async () => link("offline"));
+			await act(async () => link("online"));
+			await vi.waitFor(() => expect(document.querySelector('[data-thinking-option="high"]')).not.toBeNull());
+			await act(async () => {
+				oldCatalog.resolve({ accounts: [ACCOUNTS[0]], revision: 99 });
+				oldState.resolve({
+					success: true,
+					data: { accountId: ACCOUNTS[0].id, model: ACCOUNTS[0].cachedModels[0] },
+				});
+			});
+			expect(document.body.textContent).toContain(account.cachedModels[0].name);
+			expect(useModelStore.getState().accountId).toBe(account.id);
+			expect(useModelStore.getState().thinkingConfigured).toBe("high");
+		} finally {
+			setFocusedSessionRuntime(null);
+			useRemoteStore.getState().reset();
+			useTabsStore.getState().reset();
 		}
 	});
 
@@ -1229,6 +1291,33 @@ describe("CoordinatorModelPicker", () => {
 			);
 		};
 
+		it("matches the local live CLI family over stale tab state and recovers the catalog ladder", async () => {
+			const neon = { ...agy.cachedModels[0], reasoning: true, reasoningEfforts: ["low", "medium", "high", "xhigh"] };
+			const before = useModelStore.getState();
+			try {
+				useModelStore.setState({
+					accountId: agy.id,
+					model: { ...neon, id: "gemini-4-neon-high", subProvider: "google" },
+					nativeBackend: true,
+					availableThinkingLevels: [],
+				});
+				await open([codex, ACCOUNTS[0], { ...agy, cachedModels: [neon] }], {
+					accountId: codex.id,
+					modelId: codex.cachedModels[0].id,
+				});
+				expect(tabNames()).toEqual(["Antigravity", "Claude", "Codex"]);
+				expect(document.querySelector('[data-model-id="gemini-4-neon"]')?.getAttribute("aria-selected")).toBe(
+					"true",
+				);
+				expect(
+					Array.from(document.querySelectorAll("[data-thinking-option]"), n =>
+						n.getAttribute("data-thinking-option"),
+					),
+				).toEqual(["auto", "low", "medium", "high", "xhigh"]);
+			} finally {
+				await act(async () => useModelStore.setState(before));
+			}
+		});
 		it("opens on the model in use's provider, lists only its models and switches by click and ←/→", async () => {
 			await open([agy, ACCOUNTS[0], ACCOUNTS[1], codex], { accountId: "acct_work", modelId: "claude-opus-4-6" });
 			expect(tabNames()).toEqual(["Antigravity", "Claude", "Codex"]);

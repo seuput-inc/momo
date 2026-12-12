@@ -208,6 +208,31 @@ impl BotRecord {
         self.all_paired.is_none() && self.reach.is_empty()
     }
 
+    /// The provider changed the id of this conversation. Keep its position and
+    /// children, including workers that are not open on this launch.
+    pub(crate) fn continue_session(&mut self, old: &str, current: &str) {
+        let mut found = false;
+        self.sessions.retain_mut(|path| {
+            if path != old && path != current {
+                return true;
+            }
+            if found {
+                return false;
+            }
+            *path = current.to_owned();
+            found = true;
+            true
+        });
+        if !found {
+            self.sessions.push(current.to_owned());
+        }
+        for worker in &mut self.workers {
+            if worker.opened_by_session.as_deref() == Some(old) {
+                worker.opened_by_session = Some(current.to_owned());
+            }
+        }
+    }
+
     /// Whether `session` is one of its chats.
     pub fn has_session(&self, session: &str) -> bool {
         self.home.as_deref() == Some(session) || self.sessions.iter().any(|known| known == session)

@@ -41,13 +41,61 @@ fn stock_command(kind: &str, c: &Value) -> Option<Value> {
         }
         _ => return None,
     };
+    Some(fields_of(kind, c, fields))
+}
+
+pub(super) fn adapter_request(kind: &str, c: &Value) -> Option<Value> {
+    let fields: &[&str] = match kind {
+        "regenerate_session_title" | "restore_interrupted" | "retry" => &[],
+        "get_context_inspect" => &["entries"],
+        "get_context_entry" => &["entryId"],
+        // Model controls have the same public fields as stock. The native adapter
+        // already returns the committed effort and tier, without a composer bridge.
+        "set_model" | "set_fast_mode" | "set_thinking_level" => return stock_command(kind, c),
+        "set_ultrafast_mode" => &["enabled"],
+        "next_prompt_set" => &["suggestions", "inline"],
+        "next_prompt_shown" => &["shown"],
+        "set_next_prompt_draft" => &["empty"],
+        "refresh_next_prompt" => &["reason"],
+        "cancel_next_prompt" => &["scope"],
+        "complete_inline" => &["requestId"],
+        _ => return None,
+    };
+    Some(fields_of(kind, c, fields))
+}
+
+fn fields_of(kind: &str, c: &Value, fields: &[&str]) -> Value {
     let mut message = json!({"type":kind});
     for key in fields {
         if let Some(v) = c.get(*key) {
             message[*key] = v.clone();
         }
     }
-    Some(message)
+    message
+}
+
+pub(super) fn data(response: Value) -> R<Value> {
+    if response["success"] == true {
+        return Ok(response["data"].clone());
+    }
+    Err(Fault::new(
+        response["code"]
+            .as_str()
+            .unwrap_or("command_failed")
+            .to_owned(),
+        response["error"]
+            .as_str()
+            .unwrap_or("Backend command failed"),
+    ))
+}
+
+/// The pool and lane both exist. A declined command is a lane admission
+/// failure (unavailable during a switch or unsupported on this backend).
+pub(super) fn command_declined() -> Fault {
+    Fault::new(
+        "sidecar_not_ready",
+        "The session cannot accept this command right now.",
+    )
 }
 
 pub(super) struct Session<'a> {
@@ -60,19 +108,8 @@ impl Session<'_> {
             .lane
             .command(LocalCommand::internal(command), self.timeout)
             .await?
-            .ok_or_else(super::super::no_desktop)?;
-        if response["success"] == true {
-            return Ok(response["data"].clone());
-        }
-        Err(Fault::new(
-            response["code"]
-                .as_str()
-                .unwrap_or("command_failed")
-                .to_owned(),
-            response["error"]
-                .as_str()
-                .unwrap_or("Backend command failed"),
-        ))
+            .ok_or_else(command_declined)?;
+        data(response)
     }
     pub(super) async fn ask(&self, method: &str, params: Value) -> R<Value> {
         bridge(self.lane, method, &params, self.timeout).await
@@ -468,6 +505,26 @@ fn stock_only_receives_the_contract_fields() {
         ),
         Some(json!({"type":"set_model","modelId":"model","provider":"provider"}))
     );
+    assert_eq!(
+        adapter_request(
+            "get_context_entry",
+            &json!({"entryId":"row","type":"prompt","itemTab":"worker"})
+        ),
+        Some(json!({"type":"get_context_entry","entryId":"row"}))
+    );
+    for (kind, key, value) in [
+        ("set_fast_mode", "enabled", json!(true)),
+        ("set_ultrafast_mode", "enabled", json!(false)),
+        ("set_thinking_level", "level", json!("high")),
+        ("set_model", "modelId", json!("model")),
+    ] {
+        let page = json!({"type":kind,(key):value,"id":"page","itemTab":"other","args":["extra"]});
+        assert_eq!(
+            adapter_request(kind, &page),
+            Some(json!({"type":kind,(key):value}))
+        );
+    }
+    assert!(adapter_request("agent_control_worker", &json!({})).is_none());
     assert!(stock_command("prompt", &json!({})).is_none());
     assert!(stock_command("agent_control_worker", &json!({})).is_none());
 }

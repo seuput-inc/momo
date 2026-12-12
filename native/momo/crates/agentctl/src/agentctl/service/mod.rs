@@ -198,8 +198,9 @@ pub struct Mem {
     pub tool_closing: HashSet<String>,
     /// Main tracks v1 subscribers separately from v2 readers.
     legacy_bot_audience: (bool, bool),
-    /// The bot context last handed to each bot chat's omp (JSON), so it goes again only when it changed.
-    pub bot_sent: HashMap<String, String>,
+    /// A model switch keeps the tab but replaces its adapter. The new lane
+    /// needs the bot context even when its contents stayed identical.
+    pub bot_sent: HashMap<String, (Option<String>, String)>,
     /// How each bot chat took its last changed bot context (`work/bots.rs` `instruction_adoption`): `applied_live`, or
     /// `pending_next_session` where the conversation keeps the rules it started with.
     pub bot_instructions: HashMap<String, &'static str>,

@@ -332,6 +332,15 @@ describe("AddAccountModal › OMP", () => {
 		45_000,
 	);
 
+	it("starts Gemini subscription login directly from the first step", async () => {
+		const gemini = { id: "google-gemini-cli", name: "Gemini", available: true };
+		const host = fakeHost([gemini]);
+		runtimeCommand.fn.mockResolvedValue({ type: "response", success: true, data: { providers: [gemini] } });
+		await mount(host);
+		await click('[data-wizard-backend="google-gemini-cli"]');
+		expect(signIn.start).toHaveBeenCalledExactlyOnceWith(gemini.id);
+	});
+
 	it("starts AI Ultra when the installed and running omp both advertise it", async () => {
 		const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
 		const host = fakeHost([ultra]);

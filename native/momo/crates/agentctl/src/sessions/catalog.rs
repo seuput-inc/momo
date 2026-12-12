@@ -123,6 +123,8 @@ fn unavailable(reason: &str) -> Fault {
 #[serde(rename_all = "camelCase")]
 struct Lane {
     owner_ref: String,
+    #[serde(default)]
+    continued_from: Vec<String>,
     tab_id: Option<String>,
     cwd: String,
     kind: String,
@@ -414,6 +416,7 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
         titled,
         ..
     } = native;
+    let mut continuations = Vec::new();
     for mut lane in input.lanes {
         lane.title = lane.title.filter(|text| usable_session_title(text));
         if lane.session_path.as_ref().is_some_and(|id| {
@@ -442,6 +445,9 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
             .map(|path| promoted.get(&path).cloned().unwrap_or(path))
             .filter(|path| rows.contains_key(path))
             .unwrap_or_else(|| lane.owner_ref.clone());
+        if !lane.continued_from.is_empty() {
+            continuations.push((path.clone(), lane.continued_from));
+        }
         let item = rows
             .entry(path.clone())
             .or_insert_with(|| row(&path, &lane.cwd, lane.title.as_ref(), lane.stamp));
@@ -502,6 +508,39 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
             changed = true;
         }
     }
+    // Keep the logical session ref and suppress only the journals explicitly
+    // handed to this lane. A separate chat in the same folder stays visible.
+    // Never label an unsaved lane as the durable successor of a saved journal.
+    const CONTINUED: &str = "momo-continued:";
+    let mut prior = HashSet::new();
+    for (path, previous) in continuations {
+        // Several switches can finish before any window asks for a new list.
+        // The first saved conversation, never an intermediate id, owns the ref.
+        let mut stable = None;
+        for old in previous {
+            if old == path || rows.get(&old).is_none_or(|row| row["heldOnHost"] == true) {
+                continue;
+            }
+            prior.insert(old.clone());
+            if refs.get(&old).is_some_and(|s| s.starts_with(CONTINUED)) {
+                continue;
+            }
+            stable.get_or_insert_with(|| refs.get(&old).cloned().unwrap_or_else(|| old.clone()));
+            if !path.starts_with("momo-live:") {
+                refs.insert(old, format!("{CONTINUED}{path}"));
+                changed = true;
+            }
+        }
+        if let Some(stable) = stable {
+            if path.starts_with("momo-live:") {
+                if let Some(item) = rows.get_mut(&path) {
+                    item["sessionRef"] = json!(stable);
+                }
+            } else {
+                refs.insert(path, stable);
+            }
+        }
+    }
     let before = refs.len();
     refs.retain(|path, _| {
         rows.contains_key(path)
@@ -512,13 +551,18 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
             }
     });
     changed |= refs.len() != before;
+    rows.retain(|path, row| {
+        row["heldOnHost"] == true
+            || (!prior.contains(path)
+                && !refs.get(path).is_some_and(|id| id.starts_with(CONTINUED)))
+    });
     for (path, item) in &mut rows {
         if path.starts_with("momo-live:") {
             continue;
         }
         if let Some(live) = item["liveRef"].as_str()
             && state.unsaved.contains(live)
-            && refs.get(path).is_none_or(|prev| prev != live)
+            && refs.get(path).is_none_or(|prev| prev == path)
         {
             refs.insert(path.clone(), live.into());
             changed = true;
@@ -528,7 +572,7 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
             refs.insert(path.clone(), session_ref.to_owned());
             changed |= session_ref != path;
         }
-        if let Some(stable) = refs.get(path) {
+        if let Some(stable) = refs.get(path).filter(|id| !id.starts_with(CONTINUED)) {
             item["sessionRef"] = json!(stable);
         }
     }
@@ -660,13 +704,22 @@ pub(super) fn promoted_native(
     backend: BackendId,
     pending: &str,
 ) -> Result<Option<String>, Fault> {
+    Ok(promotion(profile, Some(backend), pending)?.map(|handle| handle.native_id))
+}
+
+pub(super) fn promotion(
+    profile: &Path,
+    expected: Option<BackendId>,
+    pending: &str,
+) -> Result<Option<ResumeHandle>, Fault> {
     let store = JournalStore::new(profile.join("agent-journals"));
     let mut found = None;
     for id in store.list_ids().map_err(Fault::io)? {
         let Ok(Some(header)) = store.header(&id) else {
             continue;
         };
-        if header.backend != backend
+        let backend = header.backend;
+        if expected.is_some_and(|expected| expected != backend)
             || pending_alias(&header).is_none_or(|(old, _, _)| old != pending)
         {
             continue;
@@ -679,7 +732,12 @@ pub(super) fn promoted_native(
                     && AdapterRegistry::journal_id(backend, native).as_ref() == Some(&id)
             })
             .ok_or_else(|| invalid_delete("Cannot verify promoted session owner"))?;
-        if found.replace(native.clone()).is_some() {
+        let mut handle = ResumeHandle::new(backend, native);
+        handle.cwd = header.cwd;
+        if let Some(account) = header.metadata.get("accountId") {
+            handle.set_account_id(account);
+        }
+        if found.replace(handle).is_some() {
             return Err(invalid_delete("Ambiguous promoted session owner"));
         }
     }
@@ -1092,6 +1150,49 @@ mod tests {
             .record_not_sent("Synthetic cancel", TurnCheckpointOutcome::Aborted, Some(2))
             .unwrap();
         assert_eq!(only(json!([]))["path"], confirmed["path"]);
+    }
+
+    #[test]
+    fn a_model_handoff_keeps_one_row_and_the_first_ref_after_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let b = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let old = cli_journal_id(a, "old");
+        message(&journal(root, a, &old), &old);
+        let mut lane = json!({"ownerRef":"momo-live:one","tabId":"same","cwd":root,"kind":"agent",
+            "backend":a,"sessionPath":"old","stamp":0,"status":"ready"});
+        let first = read(root, json!([]), json!([lane]));
+        let id = &first["sessions"][0]["sessionRef"];
+        let other = cli_journal_id(a, "unrelated");
+        message(&journal(root, a, &other), &other);
+        lane["backend"] = json!(b);
+        lane["sessionPath"] = Value::Null;
+        lane["continuedFrom"] = json!([journal_ref(a, &old)]);
+        assert_eq!(
+            read(root, json!([]), json!([lane]))["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        // Another switch completes before the intermediate journal was listed.
+        let middle = cli_journal_id(a, "middle");
+        message(&journal(root, a, &middle), &middle);
+        lane["continuedFrom"] = json!([journal_ref(a, &old), journal_ref(a, &middle)]);
+        let new = cli_journal_id(b, "new");
+        message(&journal(root, b, &new), &new);
+        lane["sessionPath"] = json!("new");
+        for lanes in [json!([lane]), json!([])] {
+            let answer = read(root, json!([]), lanes);
+            let rows = answer["sessions"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(
+                rows.iter()
+                    .any(|row| row["path"] == journal_ref(b, &new) && &row["sessionRef"] == id)
+            );
+            assert!(rows.iter().any(|row| row["path"] == journal_ref(a, &other)));
+        }
     }
 
     #[test]

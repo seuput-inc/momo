@@ -104,6 +104,8 @@ pub(super) struct Entry {
     pub sub_provider: Option<String>,
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     pub resume_handle: Option<ResumeHandle>,
+    /// The last owned session until a replacement lane supplies its first new identity.
+    pub previous_home: Option<String>,
     /// Page selections wait in order on this entry, even across a replacement lane.
     pub selection_queue: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// True while a backend/account switch reservation is in flight for this tab (serializes concurrent switches).
@@ -209,6 +211,7 @@ impl Entry {
             model_id: None,
             sub_provider: None,
             resume_handle: None,
+            previous_home: None,
             selection_queue: Default::default(),
             switching_backend: false,
             switch_gen: 0,

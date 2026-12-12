@@ -8,6 +8,8 @@ import { type AccountModelDescriptor, accountDisplayIdentity, type RegisteredAcc
 import type { AccountModelRef } from "../../../shared/orchestration";
 import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
 
+import { compareProviderNames } from "../settings/providers/provider-marks";
+
 const PROVIDER_TAB_NAMES: Record<string, string> = {
 	claude_code: "Claude",
 	codex: "Codex",
@@ -99,7 +101,7 @@ export function providerTabsOf(
 		}
 	}
 	for (const tab of tabs) tab.label = names.get(tab) ?? tab.label;
-	return tabs;
+	return tabs.sort((a, b) => compareProviderNames(a.label, b.label) || compareProviderNames(a.id, b.id));
 }
 
 export function startingSelection(

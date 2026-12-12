@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import type { RpcCommand, RpcQueuedMessage, RpcResponse } from "../../../../shared/rpc-types";
 import type * as ShellMode from "../../../hooks/use-shell-mode";
 import { resetHardwareKeyboardForTests } from "../../../lib/hardware-keyboard";
-import { I18nProvider } from "../../../lib/i18n";
+import { I18nProvider, translate } from "../../../lib/i18n";
 import { restoreAbortedQueue } from "../../../lib/messages";
 import { useComposerStore } from "../../../stores/composer";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
@@ -506,7 +506,9 @@ describe("the queue kept from an omp that went", () => {
 			{ lane: "steering", text: "first", kept: true },
 			{ lane: "followUp", text: "later", kept: true },
 		]);
-		expect(document.querySelector("[data-restored-queue]")?.textContent).toContain("Kept from before omp stopped");
+		expect(document.querySelector("[data-restored-queue]")?.textContent).toContain(
+			translate("composerQueue.pausedKept"),
+		);
 		expect(prompt).not.toHaveBeenCalled();
 		const rpc = (window as unknown as { omp: { rpc: Record<string, Mock> } }).omp.rpc;
 		expect(rpc.followUp).not.toHaveBeenCalled();

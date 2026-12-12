@@ -236,6 +236,13 @@ impl Runtime {
                 return Err(error);
             }
         };
+        // A newly restored holder can receive the note and finish a short
+        // turn before the next host snapshot includes its session.
+        if let Some(tab) = &existing
+            && let Some(wake) = self.rt().wakes.get_mut(run_id)
+        {
+            wake.tab_id = Some(tab.clone());
+        }
         let id = format!("wake-{run_id}");
         let mut mail = Mail::new(
             &id,

@@ -155,6 +155,72 @@ async fn a_send_to_an_idle_child_hands_over_a_numbered_dispatch_and_repeats_its_
 }
 
 #[tokio::test]
+async fn a_native_send_observes_the_running_lane_before_the_pool_announces_busy() {
+    let mut child = tab("b");
+    child["backend"] = json!({"kind":"provider_cli","provider":"codex"});
+    let (control, asked) = rig(9_332, state(vec![tab("a"), child]), Tuning::default(), {
+        let running = std::sync::atomic::AtomicBool::new(false);
+        move |method, args| {
+            if method == "command" && args["tabId"] == "b" {
+                match args["command"]["type"].as_str() {
+                    Some("prompt") => running.store(true, std::sync::atomic::Ordering::Relaxed),
+                    Some("get_state") => {
+                        return Ok(json!({"success":true, "data":{
+                            "isStreaming": running.load(std::sync::atomic::Ordering::Relaxed)
+                        }}));
+                    }
+                    _ => {}
+                }
+            }
+            main_replies(method, args)
+        }
+    });
+    let sent = control
+        .run(
+            "a",
+            "momo_session_send",
+            json!({"session":"b","message":"resume"}),
+            None,
+        )
+        .await;
+    assert!(
+        !sent.is_error && sent.text.contains("accepted, turn started"),
+        "{}",
+        sent.text
+    );
+    assert_eq!(
+        asked_with(&asked, "command")
+            .iter()
+            .filter(|args| args["command"]["type"] == "prompt")
+            .count(),
+        1
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_send_observes_a_turn_that_ended_before_the_busy_snapshot() {
+    let mut child = tab("b");
+    child["lastRun"] = json!({"id":7,"stopReason":"stop"});
+    let (control, _) = rig(
+        9_333,
+        state(vec![tab("a"), child.clone()]),
+        Tuning {
+            turn_start_wait_ms: 0,
+            ..Tuning::default()
+        },
+        main_replies,
+    );
+    let before = control.host.state().tabs[1].clone();
+    assert!(!control.turn_starts("a", &before).await);
+    child["lastRun"]["id"] = json!(8);
+    let after = state(vec![tab("a"), child]);
+    crate::ports::apply_state(control.host.port(), 1, &after.to_string()).unwrap();
+    assert!(control.turn_starts("a", &before).await);
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn a_report_reaches_the_opener_once_and_says_what_to_do_next() {
     let (control, asked) = rig(
         9_302,

@@ -2,7 +2,7 @@
  * Per-session sidecar status banner. Shows when the agent process is not usable:
  * failed, exited, crash-looping through its restart attempts, "ready" but
  * failing health checks, or still starting past the slow bound (a wait with
- * omp's stderr tail, never a failure). Restart attempts, a held session and a
+ * the agent's stderr tail, never a failure). Restart attempts, a held session and a
  * slow start are amber; the rest is an error. Each offers Restart.
  */
 
@@ -25,9 +25,9 @@ export function SidecarBanner() {
 	const cwd = useSessionStore(s => s.cwd);
 	const sidecarError = useSessionStore(s => s.sidecarError);
 	const sidecarRestart = useSessionStore(s => s.sidecarRestart);
-	// Another omp still holds the session: the tab opens it by itself, so this is a wait, not a failure.
+	// Another agent still holds the session. The tab opens it by itself when released.
 	const held = useSessionStore(s => s.sidecarHeld);
-	// The omp is still starting, waited for: `sidecarError` is what it printed on stderr so far.
+	// While the agent is still starting, `sidecarError` is what it printed on stderr so far.
 	const slow = useSessionStore(s => s.sidecarSlow);
 	const sidecarDismissed = useSessionStore(s => s.sidecarDismissed);
 	const clearSidecarError = useSessionStore(s => s.clearSidecarError);
@@ -99,14 +99,14 @@ export function SidecarBanner() {
 					: null;
 	const reason = slow
 		? t("sidecar.slow")
-		: (sidecarError ??
+		: sidecarError?.trim() ||
 			(status === "error"
 				? t("sidecar.failedStart")
 				: status === "exited"
 					? t("sidecar.exited")
 					: restarting
 						? t("sidecar.restartingTitle")
-						: t("sidecar.notResponding")));
+						: t("sidecar.notResponding"));
 
 	return (
 		<Banner
@@ -139,7 +139,7 @@ export function SidecarBanner() {
 				</Button>
 			}
 		>
-			<p className="text-sc-sm break-words" title={reason}>
+			<p className="max-h-24 overflow-auto text-sc-sm whitespace-pre-wrap break-words" title={reason}>
 				{progress ? `${progress} — ${reason}` : reason}
 			</p>
 			{slow && sidecarError ? (

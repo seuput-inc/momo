@@ -1087,7 +1087,12 @@ impl AgentControl {
             }
             let context = bot_context(bot, &self.items(), &state.tabs, &tab.tab_id, now);
             let text = context.to_string();
-            if self.mem().bot_sent.get(&tab.tab_id) == Some(&text) {
+            if self
+                .mem()
+                .bot_sent
+                .get(&tab.tab_id)
+                .is_some_and(|(lane, previous)| *lane == tab.lane_tab && *previous == text)
+            {
                 continue;
             }
             let answer = self
@@ -1100,7 +1105,9 @@ impl AgentControl {
                 .await;
             let Ok(answer) = answer else { continue };
             if answer.success {
-                self.mem().bot_sent.insert(tab.tab_id.clone(), text);
+                self.mem()
+                    .bot_sent
+                    .insert(tab.tab_id.clone(), (tab.lane_tab.clone(), text));
                 let adoption = instruction_adoption(tab, answer.data.as_ref());
                 let before = self
                     .mem()
@@ -1127,7 +1134,9 @@ impl AgentControl {
                 if first {
                     eprintln!("[bots] {} cannot take its bot context: {error}", tab.tab_id);
                 }
-                self.mem().bot_sent.insert(tab.tab_id.clone(), text);
+                self.mem()
+                    .bot_sent
+                    .insert(tab.tab_id.clone(), (tab.lane_tab.clone(), text));
             }
         }
     }
@@ -3077,12 +3086,17 @@ pub(super) fn worker_json(
     let tab = worker_tab(worker, tabs);
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     value["state"] = json!(match tab {
-        Some(tab) if tab.busy => "working",
+        // A restored worker is already continuing before its first agent_start.
+        // Calling it idle here invites a second dispatch while it is starting.
+        Some(tab) if tab.busy || tab.resuming => "working",
         Some(_) => "idle",
         None => "closed",
     });
     if let Some(tab) = tab {
         value["tabId"] = json!(tab.tab_id);
+        if let Some(reason) = &tab.cut_off {
+            value["cutOff"] = json!(reason);
+        }
         if value["title"].as_str().is_none_or(str::is_empty) && !tab.name().is_empty() {
             value["title"] = json!(tab.name());
         }
@@ -3136,4 +3150,23 @@ fn remote_home_tab(tabs: &[ControlTab], device: &str, home: &str) -> Option<Cont
                         .is_some_and(|handle| handle.native_id == home))
         })
         .cloned()
+}
+
+#[test]
+fn a_restored_worker_reports_pending_resume_and_a_cut_off_turn() {
+    let mut tab: ControlTab = serde_json::from_value(json!({
+        "tabId":"after-restart","status":"starting","sessionPath":"thread-1",
+        "restored":true,"resuming":true
+    }))
+    .unwrap();
+    let worker = worker_seen(&tab, None, "2026-01-01T00:00:00Z", None);
+    let row = |tab: &ControlTab| worker_json(&worker, std::slice::from_ref(tab), None);
+    assert_eq!(row(&tab)["state"], "working");
+    tab.resuming = false;
+    tab.status = TabStatus::Ready;
+    tab.cut_off = Some("failed".into());
+    assert_eq!(row(&tab)["cutOff"], "failed");
+    tab.cut_off = None;
+    assert_eq!(row(&tab)["state"], "idle");
+    assert!(row(&tab).get("cutOff").is_none());
 }

@@ -38,7 +38,7 @@ momo-services = { path = "../services" }
 momo-checks = { path = "../checks" }
 # The system proxy a provider's request goes through when no other is set.
 momo-sysproxy = { path = "../sysproxy" }
-rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "sync", "process", "time", "macros", "net", "fs"] }
 serde = { version = "1", features = ["derive"] }

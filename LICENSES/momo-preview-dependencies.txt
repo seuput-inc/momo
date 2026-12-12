@@ -1,6 +1,6 @@
 Momo's Preview driver: statically linked Rust crates
 
-Cargo.lock SHA-256: 0be5b8db39abd46d9ad3b8de29e85c196f53b792485509415d1f6704207e1f7b
+Cargo.lock SHA-256: e2854dc5546cfd5ec7fa9702926e37d4e6e8548a6c8ff92ccc4068bd4d8fd994
 
 The Preview driver from native/momo/crates/shell-preview links the crates below. Its separate browser
 runtime carries its own notices; this list covers the Rust driver only. Set: normal dependencies of
@@ -15,9 +15,9 @@ Crates: name version (SPDX license expression) repository [license text numbers 
 ==============================================================================
 
 base64 0.23.1 (MIT OR Apache-2.0) https://github.com/marshallpierce/rust-base64 [1,2]
-bytes 1.12.1 (MIT) https://github.com/tokio-rs/bytes [3]
+bytes 1.12.2 (MIT) https://github.com/tokio-rs/bytes [3]
 errno 0.3.15 (MIT OR Apache-2.0) https://github.com/lambda-fairy/rust-errno [1,4]
-form_urlencoded 1.2.2 (MIT OR Apache-2.0) https://github.com/servo/rust-url [1,5]
+form_urlencoded 1.2.3 (MIT OR Apache-2.0) https://github.com/servo/rust-url [1,5]
 icu_collections 2.4.0 (Unicode-3.0) https://github.com/unicode-org/icu4x [6]
 icu_locale_core 2.4.0 (Unicode-3.0) https://github.com/unicode-org/icu4x [6]
 icu_normalizer 2.4.0 (Unicode-3.0) https://github.com/unicode-org/icu4x [6]
@@ -30,24 +30,24 @@ idna_adapter 1.2.2 (Apache-2.0 OR MIT) https://github.com/hsivonen/idna_adapter 
 itoa 1.0.19 (MIT OR Apache-2.0) https://github.com/dtolnay/itoa [9,10]
 libc 0.2.191 (MIT OR Apache-2.0) https://github.com/rust-lang/libc [9,11]
 litemap 0.8.3 (Unicode-3.0) https://github.com/unicode-org/icu4x [6]
-memchr 2.8.3 (Unlicense OR MIT) https://github.com/BurntSushi/memchr [12,13,14]
-mio 1.2.5 (MIT) https://github.com/tokio-rs/mio [15]
+memchr 2.8.4 (Unlicense OR MIT) https://github.com/BurntSushi/memchr [12,13,14]
+mio 1.2.6 (MIT) https://github.com/tokio-rs/mio [15]
 percent-encoding 2.3.2 (MIT OR Apache-2.0) https://github.com/servo/rust-url/ [1,7]
-pin-project-lite 0.2.17 (Apache-2.0 OR MIT) https://github.com/taiki-e/pin-project-lite [16,10]
+pin-project-lite 0.2.19 (Apache-2.0 OR MIT) https://github.com/taiki-e/pin-project-lite [16,10]
 potential_utf 0.1.6 (Unicode-3.0) https://github.com/unicode-org/icu4x [6]
 proc-macro2 1.0.107 (MIT OR Apache-2.0) https://github.com/dtolnay/proc-macro2 [9,10]
 quote 1.0.47 (MIT OR Apache-2.0) https://github.com/dtolnay/quote [9,10]
-serde 1.0.229 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,10]
-serde_core 1.0.229 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,10]
-serde_json 1.0.154 (MIT OR Apache-2.0) https://github.com/serde-rs/json [9,10]
-signal-hook-registry 1.4.8 (MIT OR Apache-2.0) https://github.com/vorner/signal-hook [1,17]
-smallvec 1.16.5 (MIT OR Apache-2.0) https://github.com/servo/rust-smallvec [1,18]
-socket2 0.6.5 (MIT OR Apache-2.0) https://github.com/rust-lang/socket2 [1,19]
+serde 1.0.230 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,10]
+serde_core 1.0.230 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,10]
+serde_json 1.0.157 (MIT OR Apache-2.0) https://github.com/serde-rs/json [9,10]
+signal-hook-registry 1.4.9 (MIT OR Apache-2.0) https://github.com/vorner/signal-hook [1,17]
+smallvec 1.16.6 (MIT OR Apache-2.0) https://github.com/smallvec/smallvec [1,18]
+socket2 0.6.7 (MIT OR Apache-2.0) https://github.com/rust-lang/socket2 [1,19]
 stable_deref_trait 1.2.1 (MIT OR Apache-2.0) https://github.com/storyyeller/stable_deref_trait [1,20]
 syn 3.0.10 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [9,10]
 synstructure 0.14.0 (MIT) https://github.com/mystor/synstructure [21]
 tinystr 0.8.5 (Unicode-3.0) https://github.com/unicode-org/icu4x [6]
-tokio 1.54.1 (MIT) https://github.com/tokio-rs/tokio [22]
+tokio 1.54.2 (MIT) https://github.com/tokio-rs/tokio [22]
 unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) https://github.com/dtolnay/unicode-ident [9,10,23]
 url 2.5.8 (MIT OR Apache-2.0) https://github.com/servo/rust-url [1,7]
 utf_types 1.0.0 (Apache-2.0 OR MIT) https://github.com/hsivonen/utf_types [24,25]

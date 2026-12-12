@@ -89,11 +89,29 @@ struct Evidence {
 }
 
 impl AgentControl {
+    async fn comparison_worktree(&self, target: &Target) -> Option<WorktreeRef> {
+        let (cwd, device) = match target {
+            Target::Tab(tab) => {
+                if let Some(binding) = &tab.worktree {
+                    return Some(binding.reference());
+                }
+                if tab.hidden {
+                    return None;
+                }
+                (&tab.cwd, tab.device.as_deref())
+            }
+            Target::Stored(row) if !row.hidden => (&row.cwd, row.device.as_deref()),
+            Target::Stored(_) => return None,
+        };
+        self.host.linked_checkout(cwd, device).await
+    }
+
     /// `#evidence`.
     async fn evidence(
         &self,
         caller: &ControlTab,
         target: &Target,
+        worktree: Option<&WorktreeRef>,
         diff_chars: usize,
     ) -> R<Evidence> {
         let (open, stored): (Option<&ControlTab>, Option<&StoredSession>) = match target {
@@ -170,17 +188,16 @@ impl AgentControl {
             )
         };
         let mut lines = vec![format!("- {id} {name}: {state}"), format!("  {check_line}")];
-        let worktree = open.and_then(|tab| tab.worktree.as_ref());
+        let bound = open.is_some_and(|tab| tab.worktree.is_some());
         let device = open.and_then(|tab| tab.device.as_deref());
         let mut diff = String::new();
         let mut diff_omitted = 0.0;
         match worktree {
             None => lines.push("  no worktree: no branch to diff".to_owned()),
             Some(worktree) => {
-                let worktree = worktree.reference();
                 let (facts, read) = tokio::join!(
-                    self.host.branch_facts(&worktree, device),
-                    self.host.branch_evidence(&worktree, diff_chars, device),
+                    self.host.branch_facts(worktree, device),
+                    self.host.branch_evidence(worktree, diff_chars, device),
                 );
                 let facts = facts.map_err(|error| error_text(&error));
                 let read = read.map_err(|error| error_text(&error));
@@ -215,7 +232,7 @@ impl AgentControl {
                             },
                             Ok(read) => read.merge.clone(),
                         };
-                        if let Some(tab) = open {
+                        if let Some(tab) = open.filter(|_| bound) {
                             let mut mem = self.mem();
                             match &prediction {
                                 MergePrediction::Conflict { files } if to_merge => {
@@ -227,7 +244,7 @@ impl AgentControl {
                                 _ => {}
                             }
                         }
-                        let problem = merge_problem(&worktree, facts).or_else(|| {
+                        let problem = merge_problem(worktree, facts).or_else(|| {
                             (to_merge && matches!(prediction, MergePrediction::Conflict { .. }))
                                 .then(|| {
                                     format!(
@@ -275,7 +292,8 @@ impl AgentControl {
                             "  {}",
                             match problem {
                                 Some(problem) => format!("cannot merge yet: {problem}"),
-                                None => "ready to merge with momo_merge".to_owned(),
+                                None if bound => "ready to merge with momo_merge".to_owned(),
+                                None => "comparison only (no session worktree binding)".to_owned(),
                             }
                         ));
                     }
@@ -328,10 +346,22 @@ impl AgentControl {
             .collect::<R<Vec<Target>>>()?,
             None => tabs
                 .iter()
-                .filter(|tab| own.contains(&tab.tab_id) && tab.worktree.is_some())
+                .filter(|tab| own.contains(&tab.tab_id))
                 .map(|tab| Target::Tab(Box::new(tab.clone())))
                 .collect(),
         };
+        let worktrees = join::all(
+            targets
+                .iter()
+                .map(|target| join::boxed(self.comparison_worktree(target)))
+                .collect(),
+        )
+        .await;
+        let targets: Vec<_> = targets
+            .into_iter()
+            .zip(worktrees)
+            .filter(|(_, tree)| sessions.is_some() || tree.is_some())
+            .collect();
         if targets.is_empty() {
             return fail(
                 "No worktree sessions to compare. Open sessions with worktree: true, or pass sessions.",
@@ -345,7 +375,9 @@ impl AgentControl {
         let evidence = join::all(
             targets
                 .iter()
-                .map(|target| join::boxed(self.evidence(caller, target, diff_chars)))
+                .map(|(target, tree)| {
+                    join::boxed(self.evidence(caller, target, tree.as_ref(), diff_chars))
+                })
                 .collect(),
         )
         .await
@@ -353,7 +385,7 @@ impl AgentControl {
         .collect::<R<Vec<Evidence>>>()?;
         {
             let mut mem = self.mem();
-            for target in &targets {
+            for (target, _) in &targets {
                 if let Target::Tab(tab) = target {
                     mem.collected.insert(tab.tab_id.clone());
                 }

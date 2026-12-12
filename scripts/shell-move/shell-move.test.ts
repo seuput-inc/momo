@@ -3,7 +3,7 @@
  * shell; its real run is the evidence in the batch's report). What is pinned here is what keeps the run off the
  * person's install and what the setups it builds have to carry.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -346,6 +346,40 @@ describe("win-update-real.ps1", () => {
 
 describe("mac-update-gate.sh", () => {
 	const script = () => read("scripts/shell-move/mac-update-gate.sh");
+
+	it.runIf(process.platform === "darwin")(
+		"verifies the native relaunch receipt without an exit-time helper log",
+		() => {
+			const gate = script();
+			expect(gate).toContain("wait_for auto_install");
+			expect(gate).not.toContain("wait_for swap_helper");
+			const verify = gate.slice(gate.indexOf("verify_swap_receipt()"), gate.indexOf("swap_result()"));
+			const details = {
+				event: "result",
+				previous: "0.14.0",
+				expected: "0.14.1",
+				current: "0.14.1",
+				mode: "relaunch",
+				trigger: "auto",
+				outcome: "installed",
+				swapOutcome: "unknown",
+			};
+			const check = (patch: Partial<typeof details>, pid = 12) =>
+				spawnSync("bash", ["-c", `${verify}\nverify_swap_receipt`], {
+					env: {
+						PATH: process.env.PATH,
+						CANDIDATE_VERSION: "0.14.0",
+						NEXT_VERSION: "0.14.1",
+						INSTALL_ROW: JSON.stringify({ pid: 11 }),
+						RESULT_ROW: JSON.stringify({ pid, details: { ...details, ...patch } }),
+					},
+				}).status;
+			expect(check({})).toBe(0);
+			expect(check({}, 11)).toBe(1);
+			for (const key of ["previous", "expected", "current", "mode", "trigger", "outcome"])
+				expect(check({ [key]: "wrong" }), key).toBe(1);
+		},
+	);
 
 	it("keeps every cleanup off a GitHub-hosted runner only", () => {
 		const gate = script();

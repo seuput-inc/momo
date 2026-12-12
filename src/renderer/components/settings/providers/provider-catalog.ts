@@ -58,6 +58,7 @@ export const FEATURED_PROVIDERS: readonly {
 }[] = [
 	{ id: "openai-codex", kind: "subscription" },
 	{ id: "anthropic", kind: "subscription" },
+	{ id: "google-gemini-cli", kind: "subscription" },
 	{ id: "google-ai-ultra", kind: "subscription", apiKeyId: "google" },
 	{ id: "openrouter", kind: "apiKey" },
 	{ id: "xai-oauth", kind: "subscription", apiKeyId: "xai" },

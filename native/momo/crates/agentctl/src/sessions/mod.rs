@@ -181,6 +181,27 @@ pub fn register(registry: &mut Registry) {
     });
 }
 
+/// Self schedules may predate the CLI's first confirmed id. Resolve before
+/// permissions, delivery and activity tracking so all three see the same owner.
+pub async fn wake_session(profile: &Path, session: &str) -> Result<String, Fault> {
+    if !crate::agent::journal::is_pending_native_id(session) {
+        return Ok(session.to_owned());
+    }
+    Ok(confirmed_handle(profile, None, session)
+        .await?
+        .map_or_else(|| session.to_owned(), |handle| handle.native_id))
+}
+
+pub(crate) async fn confirmed_handle(
+    profile: &Path,
+    backend: Option<crate::agent::BackendId>,
+    pending: &str,
+) -> Result<Option<crate::agent::ResumeHandle>, Fault> {
+    let profile = profile.to_owned();
+    let pending = pending.to_owned();
+    blocking(move || catalog::promotion(&profile, backend, &pending)).await
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fault> + Send + 'static,
 ) -> Result<T, Fault> {
@@ -581,6 +602,41 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     use super::*;
+
+    #[tokio::test]
+    async fn self_wake_follows_only_a_unique_confirmed_native_id() {
+        use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+        use crate::agent::types::{BackendId, ProviderCliKind};
+
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path();
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let pending = "momo-pending-self";
+        let promote = |native: &str| {
+            let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+            let id = cli_journal_id(backend, native);
+            let mut header = JournalHeader::new(&id, backend);
+            header
+                .metadata
+                .insert("previousPendingId".into(), pending.into());
+            header
+                .metadata
+                .insert("catalogNativeId".into(), native.into());
+            store.create_new(&header).unwrap();
+        };
+        promote("confirmed");
+        assert_eq!(wake_session(profile, pending).await.unwrap(), "confirmed");
+        assert_eq!(
+            wake_session(profile, "momo-pending-other").await.unwrap(),
+            "momo-pending-other"
+        );
+        promote("ambiguous");
+        assert!(wake_session(profile, pending).await.is_err());
+        assert_eq!(
+            wake_session(profile, "confirmed").await.unwrap(),
+            "confirmed"
+        );
+    }
 
     pub(super) fn temp(name: &str) -> PathBuf {
         let dir =

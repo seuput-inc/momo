@@ -2,14 +2,14 @@
 
 import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { enabledAccounts, roleModelKey } from "../../../shared/accounts";
+import { enabledAccounts, roleModelEffort, roleModelKey } from "../../../shared/accounts";
 import { isThinkingLevel, type RpcSessionState } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
 import { useT } from "../../lib/i18n";
 import { showSettingsOf } from "../../lib/settings-device";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useAccountsStore } from "../../stores/accounts";
-import { useModelStore } from "../../stores/model";
+import { chosenModelOf, useModelStore } from "../../stores/model";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useHostView } from "../../stores/remote";
 import { isSessionReplaced, sessionRuntime, useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -47,12 +47,25 @@ async function verifyReplacedModelApplied(
 }
 
 export function CoordinatorModelPicker() {
-	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const effectiveTabId = runtimeTabId ?? activeTabId ?? "tab-active";
 	const device = useTabsStore(s => s.tabs.find(tab => tab.id === effectiveTabId)?.device);
-	const hostName = useHostView(device)?.name ?? t("remote.tab.unknownDevice");
+	const link = useHostView(device)?.state;
+	// A target owns its account revision history. Do not let the previous connection's
+	// outstanding replies populate a newly connected host, even if its id is unchanged.
+	return <Picker key={JSON.stringify([device, link])} device={device} effectiveTabId={effectiveTabId} />;
+}
+
+function Picker({ device, effectiveTabId }: { device: string | undefined; effectiveTabId: string }) {
+	const t = useT();
+	const host = useHostView(device);
+	const hostName = host?.name ?? t("remote.tab.unknownDevice");
+	const offline = host !== undefined && host.state !== "online";
+	const ready = useTabsStore(s => {
+		const status = s.tabs.find(tab => tab.id === effectiveTabId)?.status;
+		return status === "ready" || status === "running";
+	});
 	const rpc = useTabRpc();
 	const { accountsStore, orchestrationStore, api } = useAccountTarget(device);
 
@@ -69,25 +82,59 @@ export function CoordinatorModelPicker() {
 	const defaultCoordinator = orchestrationStore(s => s.config.defaultCoordinator);
 	const loadOrchestration = orchestrationStore(s => s.load);
 	const pending = useModelStore(s => s.nextTurn?.target?.selection);
-	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
-	const liveModel = useModelStore(s => s.model);
+	const levels = useModelStore(pickerLevels);
+	const liveModel = useModelStore(chosenModelOf);
+	const tabAccount = useTabsStore(s => s.tabs.find(tab => tab.id === effectiveTabId)?.accountId);
 	const liveAccount = useModelStore(s => s.accountId);
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
 
 	useEffect(() => {
-		if (!open) return;
+		if (!open || offline) return;
 		void loadAccounts(true, true);
 		if (!device) void loadOrchestration(false);
-	}, [open, loadAccounts, loadOrchestration, device]);
+	}, [open, loadAccounts, loadOrchestration, device, offline]);
+
+	// A paired tab can be ready before its transcript has hydrated. Fetch the small
+	// live selection alongside its catalog, without waiting for the rest of the chat.
+	const missingModelState = levels.length === 0 && liveModel?.reasoning !== false;
+	useEffect(() => {
+		if (!device || offline || !open || !ready || !missingModelState || switchingKey) return;
+		let current = true;
+		void refreshModelState(effectiveTabId, () => current);
+		return () => {
+			current = false;
+		};
+	}, [device, effectiveTabId, open, ready, missingModelState, switchingKey, offline]);
 
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
 	const currentSelection = useMemo(() => {
-		if (device && liveAccount && liveModel)
-			return { accountId: liveAccount, modelId: liveModel.id, subProvider: liveModel.subProvider };
 		const tabRef = selectionByTab[effectiveTabId];
-		if (device) return tabRef && activeAccounts.some(a => a.id === tabRef.accountId) ? tabRef : null;
-		return startingSelection(tabRef, activeAccounts, defaultCoordinator);
-	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel]);
+		const accountId = liveAccount ?? tabAccount;
+		const account = activeAccounts.find(a => a.id === accountId);
+		// Bot panes can hydrate their runtime without a focused-tab selection event.
+		// A CLI has one catalog. Its RPC provider (e.g. google) is not a sub-provider.
+		if (account && liveModel?.id) {
+			return {
+				accountId: account.id,
+				modelId: liveModel.id,
+				subProvider: account.kind === "provider_cli" ? null : liveModel.subProvider,
+			};
+		}
+		const saved = device
+			? tabRef && activeAccounts.some(a => a.id === tabRef.accountId)
+				? tabRef
+				: null
+			: startingSelection(tabRef, activeAccounts, defaultCoordinator);
+		if (!saved) return null;
+		return activeAccounts.some(a => a.id === saved.accountId && a.kind === "provider_cli")
+			? { ...saved, subProvider: null }
+			: saved;
+	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel, tabAccount]);
+	const selected = pending ?? currentSelection;
+	const descriptor = selected && roleModelEffort(activeAccounts, selected).model;
+	const fallbackLevels =
+		descriptor && descriptor.reasoning !== false ? descriptor.reasoningEfforts?.filter(isThinkingLevel) : undefined;
+	const thinkingLevels = levels.length ? levels : fallbackLevels;
 
 	const addAccount = async () => {
 		close();
@@ -211,10 +258,12 @@ export function CoordinatorModelPicker() {
 						</>
 					}
 					activeAccounts={activeAccounts}
-					currentSelection={pending ?? currentSelection}
+					currentSelection={selected}
 					device={device}
 					emptyState={
-						device && (!api || error || !loaded) ? (
+						device && offline ? (
+							<EmptyState size="sm" title={t("remote.tab.reconnecting", { name: hostName })} />
+						) : device && (!api || error || !loaded) ? (
 							<AccountTargetNotice error={error} name={hostName} retry={() => void loadAccounts(true)} />
 						) : error ? (
 							<RetryNotice
@@ -244,7 +293,13 @@ export function CoordinatorModelPicker() {
 							/>
 						) : null
 					}
-					footer={<ModelEffortRows show={activeAccounts.length > 0} supportsThinking={supportsThinking} />}
+					footer={
+						<ModelEffortRows
+							show={activeAccounts.length > 0}
+							supportsThinking={Boolean(thinkingLevels?.length)}
+							levels={thinkingLevels}
+						/>
+					}
 					open={open}
 					selectOption={selectOption}
 					switchingKey={switchingKey}

@@ -101,6 +101,22 @@ fn questions(group: &Value, tab: &str) -> Vec<Value> {
         .collect()
 }
 
+// Tab ids change on relaunch. Resolve the saved parent on its own device each
+// time, even when the worker restored before the parent or in another window.
+fn opener<'a>(pool: &'a super::state::Pool, entry: &'a super::state::Entry) -> Option<&'a str> {
+    let explicit = entry.opened_by.as_deref().filter(|id| *id != entry.tab_id);
+    if explicit.is_some_and(|id| pool.entry(id).is_some()) {
+        return explicit;
+    }
+    entry
+        .opened_by_session
+        .as_deref()
+        .and_then(|path| pool.owner_entry(entry.opened_by_device.as_deref(), path))
+        .filter(|parent| parent.tab_id != entry.tab_id && !parent.hosted_view)
+        .map(|parent| parent.tab_id.as_str())
+        .or(explicit)
+}
+
 /// Read ownership from the entry, never from the launcher, page, or tool arguments.
 async fn snapshot(ctx: &Ctx) -> R<Value> {
     let groups = ctx.control_tabs().await?;
@@ -130,7 +146,7 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
                         && e.session_file.as_deref() == Some(h.native_id.as_str())
                 });
                 Some(
-                    json!({"window":win.to_string(),"opener":e.opened_by, "prompted":e.prompted!=0,
+                    json!({"window":win.to_string(),"opener":opener(pool, e), "prompted":e.prompted!=0,
                     "laneTab":e.page.lane,"viewing":e.hosted_view,"nativeHandle":handle,
                     "sessionHeld":e.local_status.as_ref().is_some_and(|v|v["sessionHeld"]==true),
                     "parentKnown":e.opened_by.is_some() && e.agent_opened}),
@@ -303,4 +319,35 @@ fn control_tools_never_see_sign_in_or_another_tabs_card() {
         questions(&group, "x"),
         vec![json!({"id":"a","request":{"id":"a","method":"confirm"}})]
     );
+}
+
+#[tokio::test]
+async fn restored_worker_reports_to_the_current_owner_of_the_saved_home() {
+    use super::state::Entry;
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    let mut worker = Entry::new(1, "worker".into(), 1, "agent".into(), "ready".into());
+    worker.opened_by_session = Some("home-session".into());
+    ctx.with(|p| {
+        assert_eq!(opener(p, &worker), None);
+        p.entries.push(Entry::new(
+            2,
+            "new-home-tab".into(),
+            2,
+            "agent".into(),
+            "ready".into(),
+        ));
+    });
+    ctx.register_session_file("new-home-tab", "home-session")
+        .await
+        .unwrap();
+    ctx.with(|p| {
+        assert_eq!(opener(p, &worker), Some("new-home-tab"));
+        worker.opened_by = Some("retired-tab".into());
+        assert_eq!(opener(p, &worker), Some("new-home-tab"));
+        worker.opened_by = None;
+        worker.opened_by_device = Some("different-device".into());
+        assert_eq!(opener(p, &worker), None);
+        worker.opened_by = Some("explicit".into());
+        assert_eq!(opener(p, &worker), Some("explicit"));
+    });
 }

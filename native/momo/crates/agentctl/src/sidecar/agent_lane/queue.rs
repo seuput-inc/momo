@@ -58,6 +58,28 @@ impl AgentBackend {
             item.queued_at = original.queued_at;
         }
         self.insert_in_order(item);
+        self.yield_to_instruction();
+    }
+
+    /// A steering request can shorten a reply. Explicit follow-ups cannot.
+    /// Never hold a delayed interrupt across a generation change or decline
+    /// the person's approval. A busy adapter is retried on its next safe event.
+    pub(super) fn yield_to_instruction(&mut self) {
+        if !self.judge.queue.front().is_some_and(QueuedPrompt::steering)
+            || self.waits_on_person()
+            || self.judge.waiting()
+            || self.judge.booting
+        {
+            return;
+        }
+        let generation = self.current_turn_gen();
+        if self.turn_observer.can_interrupt_for_steer(generation)
+            && let Some(active) = &self.active
+            && let Ok(session) = active.session.try_lock()
+            && active.adapter.interrupt_for_steer(&session, generation)
+        {
+            self.turn_observer.request_cancel();
+        }
     }
 
     fn insert_in_order(&mut self, item: QueuedPrompt) {

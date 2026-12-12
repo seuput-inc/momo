@@ -14,6 +14,8 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "typed_prompt" => "typed_prompt",
         "next_prompt_set" => "next_prompt_set",
         "next_prompt_shown" => "next_prompt_shown",
+        "abort_maintenance" => "composer.abort_maintenance",
+        "regenerate_session_title" => "regenerate_title",
         "abort_eval" => "composer.abort_eval",
         "set_ultrafast_mode" => "composer.set_ultrafast",
         "restore_interrupted" => "composer.restore_interrupted",
@@ -197,6 +199,22 @@ async fn setup_hook(command: &Value, cwd: &str) -> R<Value> {
 async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     let command = &item["command"];
     let kind = command["type"].as_str().unwrap_or_default();
+    let disconnected = || Fault::new("sidecar_not_connected", "The session is not connected");
+    // Page-only model controls bypass ipc_command_target. During restart, wait
+    // on the exact same tab/lane fence as a state read before taking the target.
+    if matches!(
+        kind,
+        "set_model"
+            | "set_fast_mode"
+            | "set_ultrafast_mode"
+            | "set_slow_mode"
+            | "set_thinking_level"
+    ) && let Some(starting) = ctx.with(|pool| pool.entry_mut(tab)?.command_start())
+    {
+        starting
+            .settle(ctx, item["win"].as_i64().ok_or_else(disconnected)?)
+            .await?;
+    }
     let (cwd, lane, omp, session) = ctx
         .with(|pool| {
             let entry = pool.entry(tab)?;
@@ -213,7 +231,7 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
                 entry.session_id.clone(),
             ))
         })
-        .ok_or_else(super::no_desktop)?;
+        .ok_or_else(disconnected)?;
     if matches!(
         kind,
         "transcribe_cancel" | "transcribe_audio" | "stt_prepare" | "stt_warm" | "stt_stream_start"
@@ -342,6 +360,16 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         fields.remove("id");
         fields.remove("type");
     }
+    if !omp && let Some(request) = session::adapter_request(kind, command) {
+        let response = lane
+            .as_ref()
+            .ok_or_else(disconnected)?
+            .turn_target()
+            .await?
+            .adapter_command(crate::sidecar::LocalCommand::internal(request), timeout)
+            .await?;
+        return session::data(response);
+    }
     if let Some(result) = session::dispatch(
         ctx,
         tab,
@@ -444,22 +472,14 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             _ => json!({"type":kind}),
         };
         let response = lane
-            .ok_or_else(super::no_desktop)?
+            .ok_or_else(disconnected)?
             .command(crate::sidecar::LocalCommand::internal(message), timeout)
             .await?
-            .ok_or_else(super::no_desktop)?;
-        if response["success"] == true {
-            return Ok(response["data"].clone());
-        }
-        return Err(Fault::new(
-            "command_failed",
-            response["error"]
-                .as_str()
-                .unwrap_or("Backend command failed"),
-        ));
+            .ok_or_else(session::command_declined)?;
+        return session::data(response);
     }
     let data = session::bridge(
-        lane.as_ref().ok_or_else(super::no_desktop)?,
+        lane.as_ref().ok_or_else(disconnected)?,
         method,
         &params,
         timeout,
@@ -514,6 +534,14 @@ fn the_page_names_commands_never_raw_bridge_or_git_methods() {
     assert_eq!(
         bridge_method("get_delegation"),
         Some("modes.get_delegation")
+    );
+    assert_eq!(
+        bridge_method("abort_maintenance"),
+        Some("composer.abort_maintenance")
+    );
+    assert_eq!(
+        bridge_method("regenerate_session_title"),
+        Some("regenerate_title")
     );
     assert_eq!(bridge_method("get_skills"), Some("get_skills"));
     assert_eq!(git_method("get_git_changes"), Some("git.changes"));

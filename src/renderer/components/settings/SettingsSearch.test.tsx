@@ -30,6 +30,7 @@ Object.assign(HTMLElement.prototype, { scrollIntoView: () => {} });
 const notConnected = { type: "response", command: "test", success: false, error: "not connected" };
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
+		controlSocket: { failure: async () => null },
 		prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
 		system: { info: vi.fn(async () => ({ deviceLanguage: "en-US" })) },
 		sidecar: { restart: vi.fn(async () => {}) },
@@ -87,7 +88,7 @@ describe("settings search", () => {
 		});
 		try {
 			useSessionStore.setState({ status: "starting" });
-			useUiStore.setState({ settingsTab: "advanced:setting-late" });
+			useUiStore.setState({ settingsTab: "general:setting-late" });
 			root = createRoot(document.body as unknown as globalThis.Element);
 			await act(async () =>
 				root?.render(
@@ -135,7 +136,7 @@ describe("settings search", () => {
 			);
 		});
 		const current = () => document.querySelector('[data-settings-section][aria-current="true"]');
-		expect(current()?.getAttribute("data-settings-section")).toBe("advanced");
+		expect(current()?.getAttribute("data-settings-section")).toBe("general");
 
 		const field = document.querySelector('input[type="search"]');
 		if (!field) throw new Error("no settings search field");

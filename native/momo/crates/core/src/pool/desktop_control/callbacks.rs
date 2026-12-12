@@ -10,6 +10,7 @@ use crate::sidecar::LocalCommand;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod attachment;
 mod bot_delete;
 
 fn gone() -> Fault {
@@ -446,7 +447,15 @@ async fn reach(ctx: &Ctx, session: &str) -> R<Value> {
     if !opened["value"]["tabId"].is_string() && !opened["value"]["ownerTabId"].is_string() {
         return Err(gone());
     }
-    Ok(Value::Null)
+    // A restored tab can already be ready (or win the open) before the wake
+    // enters the outbox. Use the live local owner, never a stale spawn id.
+    Ok(ctx.with(|pool| {
+        json!(
+            pool.owner_entry(None, session)
+                .filter(|entry| matches!(entry.status.as_str(), "ready" | "running"))
+                .map(|entry| &entry.tab_id)
+        )
+    }))
 }
 
 fn success(mut reply: Value) -> R<Value> {
@@ -483,7 +492,7 @@ fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::Bac
     };
     crate::accounts::resolve_session_isolation(id)
         .map(|v| v.backend)
-        .map_err(|_| gone())
+        .map_err(|message| Fault::new("needs_account", message))
 }
 
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
@@ -593,7 +602,16 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             if reply["worktree"].is_object() {
                 let _ = discard(ctx, &reply["worktree"]).await;
             }
-            Err(result.err().unwrap_or_else(gone))
+            Err(result.err().unwrap_or_else(|| {
+                if !runtime::is_outside(caller) && ctx.with(|p| p.entry(caller).is_none()) {
+                    gone()
+                } else {
+                    Fault::new(
+                        "spawn_failed",
+                        "The desktop could not reserve a tab for the worker.",
+                    )
+                }
+            }))
         }
     }
 }
@@ -696,6 +714,9 @@ pub(in crate::pool) async fn command(
         )
         .await;
     }
+    if !stock && kind == "agent_control_attachment" {
+        return attachment::read(ctx, tab, &lane, &request, timeout).await;
+    }
     if stock
         && (kind.starts_with("agent_control_")
             || matches!(
@@ -734,9 +755,17 @@ pub(in crate::pool) async fn command(
             .map_err(Fault::internal)?;
         return Ok(json!({"type":"response","command":kind,"success":true,"data":data}));
     }
-    lane.command(LocalCommand::internal(request), timeout)
+    // A lane can decline a command while its session is changing. Only the
+    // absence of the tab itself means that the session was closed.
+    match lane
+        .command(LocalCommand::internal(request), timeout)
         .await?
-        .ok_or_else(gone)
+    {
+        Some(response) => Ok(response),
+        None if ctx.with(|p| p.entry(tab).is_none()) => Err(gone()),
+        None => Ok(json!({"type":"response","command":kind,"success":false,
+            "code":"sidecar_not_ready","error":"The session is not ready for this command."})),
+    }
 }
 
 async fn ipc(ctx: &Ctx, key: &str, args: Value) -> R<Value> {

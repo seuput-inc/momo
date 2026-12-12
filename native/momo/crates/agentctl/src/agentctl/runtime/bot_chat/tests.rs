@@ -569,6 +569,325 @@ async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_
     control.host.port().close();
 }
 
+fn home_accounts(dir: &Path, entries: &[(&str, crate::agent::BackendId)]) {
+    use crate::agent::BackendId;
+    let accounts: Vec<_> = entries.iter().map(|(id, backend)| {
+        let storage = match backend {
+            BackendId::Omp => json!({"kind":"omp_profile","isolated":true,"relative_dir":"omp/test"}),
+            BackendId::ProviderCli(cli) => json!({
+                "kind":"managed_cli_home", "isolated":true, "relative_dir":format!("fixture/{id}"),
+                "env_var": crate::accounts::cli_isolation_env_var(*cli).unwrap_or("HOME"),
+            }),
+            BackendId::DirectApi(_) => json!({"kind":"encrypted_secret","secret_ref":id}),
+        };
+        json!({
+            "id":id,"kind":crate::accounts::AccountRuntimeKind::from(backend.kind()),
+            "backend":backend,"label":id,"enabled":true,"storageSpec":storage,
+            "identity":{"email":"fixture","planTier":"fixture"},
+            "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+        })
+    }).collect();
+    std::fs::write(
+        dir.join("accounts.json"),
+        json!({"version":2,"revision":1,"accounts":accounts}).to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn home_after_an_account_reset_keeps_history_but_never_reuses_a_private_thread() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind, ResumeHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = r"C:\Users\admin\.momo\bots\스풋";
+    let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let other = BackendId::DirectApi(DirectApiProvider::OpenAi);
+    let mut old = ResumeHandle::new(codex, "thread-before-reset");
+    old.set_account_id("old");
+    let (host, _, _) = rig(
+        98412,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "스풋".into(),
+        folder: cwd.into(),
+        home: Some(old.native_id.clone()),
+        home_handle: Some(old.clone()),
+        ..Default::default()
+    });
+
+    let missing = host.open_home_chat(ADA, false).await.unwrap_err();
+    assert!(missing.has_code("needs_account"));
+    assert_eq!(
+        host.bots().find(ADA).unwrap().home_handle.as_ref(),
+        Some(&old)
+    );
+
+    // The first ready account is a different provider. Prefer the original backend.
+    home_accounts(dir.path(), &[("other", other), ("new", codex)]);
+    let home = host.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(home["cwd"], cwd);
+    assert_ne!(home["path"], old.native_id);
+    assert_eq!(home["resumeHandle"]["backend"], json!(codex));
+    assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "new");
+    assert!(
+        host.bots()
+            .find(ADA)
+            .unwrap()
+            .sessions
+            .contains(&old.native_id)
+    );
+    assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), home);
+
+    // With no Codex account left, create a Home on the active backend.
+    home_accounts(dir.path(), &[("other", other)]);
+    let next = host.open_home_chat(ADA, false).await.unwrap();
+    assert_ne!(next["path"], home["path"]);
+    assert_eq!(next["resumeHandle"]["backend"], json!(other));
+    assert_eq!(next["resumeHandle"]["metadata"]["accountId"], "other");
+    assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), next);
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn a_split_home_follows_only_its_own_worker_open_receipt_after_a_restart() {
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    use crate::agentctl::journal::call_journal::CallBegin;
+    use crate::agentctl::service::JournalFile;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    home_accounts(dir.path(), &[("owner", backend)]);
+    let handle = |path: &str| {
+        let mut h = ResumeHandle::new(backend, path);
+        h.set_account_id("owner");
+        h
+    };
+    let tab = |id: &str, path: &str, former: &str| {
+        json!({
+            "tabId":id, "sessionPath":path, "formerIds":[former], "cwd":cwd, "backend":backend,
+            "nativeHandle":handle(path), "status":"ready", "title":"same title"
+        })
+    };
+    let (control, _, _) = rig(
+        98418,
+        json!({"tabs":[tab("new-tab", "current", "home-tab"), tab("other-tab","sibling","unrelated")]}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            calls: Some(JournalFile { file: None }),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some("old".into()),
+        home_handle: Some(handle("old")),
+        sessions: vec!["old".into(), "sibling".into(), "current".into()],
+        ..Default::default()
+    });
+    assert_eq!(
+        control.open_home_chat(ADA, false).await.unwrap()["path"],
+        "old"
+    );
+    {
+        let mut calls = control.calls().unwrap();
+        for (key, caller) in [
+            ("peer\nold\ncall-1", "unrelated"),
+            ("\nold\ncall-2", "home-tab"),
+        ] {
+            calls
+                .begin(CallBegin {
+                    key: key.into(),
+                    tool: "momo_session_open".into(),
+                    caller_tab_id: caller.into(),
+                    intent: None,
+                    opened: None,
+                })
+                .unwrap();
+            calls.note(key, "child").unwrap();
+        }
+    }
+    assert_eq!(
+        control.open_home_chat(ADA, false).await.unwrap()["path"],
+        "current"
+    );
+    assert_eq!(
+        control.bot_named(ADA).unwrap().sessions,
+        ["current", "sibling"]
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_split_pending_home_recovers_its_confirmed_chat_without_absorbing_a_side_chat() {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    use crate::agentctl::journal::bots::BotWorker;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let old = "momo-pending-before-crash";
+    let native = "confirmed";
+    home_accounts(dir.path(), &[("owner", backend)]);
+    let (control, _, _) = rig(
+        98417,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    let mut pending = ResumeHandle::new(backend, old);
+    pending.set_account_id("owner");
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(old.into()),
+        home_handle: Some(pending),
+        sessions: vec![old.into(), "other".into(), native.into()],
+        workers: vec![BotWorker {
+            session: "kid".into(),
+            opened_by_session: Some(old.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let store = JournalStore::new(dir.path().join("agent-journals"));
+    let id = cli_journal_id(backend, native);
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = Some(dir.path().into());
+    header.metadata.insert("accountId".into(), "owner".into());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), native.into());
+    header
+        .metadata
+        .insert("previousPendingId".into(), old.into());
+    store.create_new(&header).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            control.open_home_chat(ADA, false).await.unwrap()["path"],
+            native
+        );
+    }
+    let saved = control.bot_named(ADA).unwrap();
+    assert_eq!(saved.sessions, [native, "other"]);
+    assert_eq!(saved.workers[0].opened_by_session.as_deref(), Some(native));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    home_accounts(dir.path(), &[("owner", backend)]);
+    let (host, _, _) = rig(
+        98414,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some("old".into()),
+        ..Default::default()
+    });
+    let mut next = ResumeHandle::new(backend, "current");
+    next.set_account_id("owner");
+    assert!(
+        !host
+            .switched_home(cwd, "sibling", "current", Some(next.clone()))
+            .unwrap()
+    );
+    assert!(
+        !host
+            .switched_home("different", "old", "current", Some(next.clone()))
+            .unwrap()
+    );
+    assert!(
+        host.switched_home(cwd, "old", "current", Some(next))
+            .unwrap()
+    );
+    let late = ResumeHandle::new(backend, "late");
+    assert!(!host.switched_home(cwd, "old", "late", Some(late)).unwrap());
+    let home = host.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(home["path"], "current");
+    assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "owner");
+    assert_eq!(host.bots().find(ADA).unwrap().sessions, ["current"]);
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn home_with_a_missing_stock_binary_uses_the_ready_coordinator() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let old = dir.path().join("home.jsonl").to_string_lossy().into_owned();
+    header(&old, cwd, "home");
+    let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    home_accounts(
+        dir.path(),
+        &[
+            ("stock", BackendId::Omp),
+            ("first", claude),
+            ("coordinator", codex),
+        ],
+    );
+    let file = dir.path().join("accounts.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    doc["accounts"][0]["status"] = json!({"state":"binary_missing"});
+    std::fs::write(file, doc.to_string()).unwrap();
+    std::fs::write(
+        dir.path().join("orchestration.json"),
+        json!({"version":1,"revision":1,"config":{
+            "defaultCoordinator":{"accountId":"coordinator","modelId":"test-model"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let (host, _, _) = rig(
+        98413,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(old.clone()),
+        backend: Some(BackendId::Omp),
+        ..Default::default()
+    });
+    let home = host.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(home["resumeHandle"]["backend"], json!(codex));
+    assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "coordinator");
+    assert!(host.bots().find(ADA).unwrap().sessions.contains(&old));
+    assert!(Path::new(&old).is_file());
+    host.host.port().close();
+}
+
 #[tokio::test]
 async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat() {
     use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
@@ -584,6 +903,7 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
     .enumerate()
     {
         let root = tempfile::tempdir().unwrap();
+        home_accounts(root.path(), &[("owner", backend)]);
         let file = root.path().join("bots.json");
         let files = || Files {
             bots: Some(file.clone()),
@@ -654,6 +974,7 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
 async fn new_chat_on_a_bot_without_a_home_becomes_its_home() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let root = tempfile::tempdir().unwrap();
+    home_accounts(root.path(), &[("owner", crate::agent::BackendId::Omp)]);
     let file = root.path().join("bots.json");
     let seq = AtomicUsize::new(0);
     let host = rig(
@@ -759,6 +1080,7 @@ async fn recovers_the_newest_registered_surviving_native_journal_and_keeps_it() 
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    home_accounts(cwd, &[("owner", backend)]);
     let store = JournalStore::new(cwd.join("agent-journals"));
     for path in ["first-agy", "latest-agy"] {
         let mut h = JournalHeader::new(cli_journal_id(backend, path), backend);
@@ -796,6 +1118,7 @@ async fn recovers_the_newest_registered_surviving_native_journal_and_keeps_it() 
 async fn a_registry_without_session_pointers_recovers_the_newest_real_stock_chat_without_granting_it()
  {
     let dir = tempfile::tempdir().unwrap();
+    home_accounts(dir.path(), &[("owner", crate::agent::BackendId::Omp)]);
     let cwd = dir.path().to_str().unwrap().to_string();
     let mut rows = Vec::new();
     for (id, modified) in [("old", "1"), ("new", "2"), ("missing", "3")] {
@@ -837,6 +1160,7 @@ async fn closed_cli_home_recovers_the_catalog_identity_without_a_saved_tab() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    home_accounts(cwd, &[("owner", backend)]);
     let mut header = JournalHeader::new(cli_journal_id(backend, "saved-thread"), backend);
     header.cwd = Some(cwd.to_owned());
     header
@@ -875,6 +1199,7 @@ async fn recovers_a_hashed_cli_journal_from_a_saved_window_without_guessing_a_th
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    home_accounts(cwd, &[("test-account", backend)]);
     let mut h = ResumeHandle::new(backend, "thread-retained");
     h.set_account_id("test-account");
     let mut head = JournalHeader::new(cli_journal_id(backend, &h.native_id), backend);

@@ -36,7 +36,7 @@ import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProviderMark } from "../providers/ProviderMark";
 import { type CredentialRow, ProvidersSection } from "../providers/ProvidersSection";
-import { providerBrand } from "../providers/provider-marks";
+import { compareProviderNames, providerBrand } from "../providers/provider-marks";
 import { SettingsRow, SettingsSection } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
@@ -227,6 +227,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		</>
 	);
 	const renderAccounts = (credentials: CredentialRow[]) => {
+		const heading = (key: string) => (key === "omp" ? t("providers.other.title") : providerName(key));
 		const grouped = groupAccountsByProvider(
 			accounts,
 			entries,
@@ -304,61 +305,71 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 					)
 				) : (
 					<div className="settings-group-stack flex flex-col gap-3 py-2">
-						{Array.from(grouped, ([key, members]) => {
-							const provider = {
-								id: key,
-								name: key === "omp" ? t("providers.other.title") : providerName(key),
-							};
-							const scopedEntries = entries?.filter(
-								entry => accountListProvider(entry.backend, entry.provider) === key,
-							);
-							return (
-								<SettingsSection
-									list
-									groupId={key}
-									title={
-										<span className="flex items-center gap-2 font-medium text-(--sc-text-secondary)">
-											<ProviderMark provider={provider} className="size-4" />
-											{provider.name}
-										</span>
-									}
-									key={key}
-								>
-									<div className="divide-y divide-(--sc-line)">
-										{members.map(account => (
-											<AccountCard
-												account={account}
-												provider={key}
-												usage={{
-													entries: scopedEntries,
-													accounts,
-													device,
-													rotate: true,
-												}}
-												busy={busyId === account.id}
-												key={account.id}
-												onRemove={handleRemove}
-												onToggleEnabled={handleToggleEnabled}
-												onReauthenticate={account => {
-													setRenew(account);
-													setWizardOpen(true);
-												}}
-												onVerify={handleVerify}
-											/>
-										))}
-										{rows.has(key) && (
-											<ul
-												aria-label={provider.name}
-												className="[&_[data-provider-accounts]>li>div]:pl-0"
-												data-provider-list
-											>
-												{rows.get(key)?.map(item => item.row)}
-											</ul>
-										)}
-									</div>
-								</SettingsSection>
-							);
-						})}
+						{[...grouped]
+							.sort(([a], [b]) => compareProviderNames(heading(a), heading(b)) || compareProviderNames(a, b))
+							.map(([key, members]) => {
+								const provider = {
+									id: key,
+									name: heading(key),
+								};
+								const scopedEntries = entries?.filter(
+									entry => accountListProvider(entry.backend, entry.provider) === key,
+								);
+								return (
+									<SettingsSection
+										list
+										groupId={key}
+										title={
+											<span className="flex items-center gap-2 font-medium text-(--sc-text-secondary)">
+												<ProviderMark provider={provider} className="size-4" />
+												{provider.name}
+											</span>
+										}
+										key={key}
+									>
+										<div className="divide-y divide-(--sc-line)">
+											{members
+												.sort(
+													(a, b) =>
+														compareProviderNames(
+															accountDisplayIdentity(a, accounts, t),
+															accountDisplayIdentity(b, accounts, t),
+														) || compareProviderNames(a.id, b.id),
+												)
+												.map(account => (
+													<AccountCard
+														account={account}
+														provider={key}
+														usage={{
+															entries: scopedEntries,
+															accounts,
+															device,
+															rotate: true,
+														}}
+														busy={busyId === account.id}
+														key={account.id}
+														onRemove={handleRemove}
+														onToggleEnabled={handleToggleEnabled}
+														onReauthenticate={account => {
+															setRenew(account);
+															setWizardOpen(true);
+														}}
+														onVerify={handleVerify}
+													/>
+												))}
+											{rows.has(key) && (
+												<ul
+													aria-label={provider.name}
+													className="[&_[data-provider-accounts]>li>div]:pl-0"
+													data-provider-list
+												>
+													{rows.get(key)?.map(item => item.row)}
+												</ul>
+											)}
+										</div>
+									</SettingsSection>
+								);
+							})}
 					</div>
 				)}
 			</div>

@@ -223,10 +223,19 @@ impl Ctx {
             entry.sync_local_status(payload);
             entry.session_held =
                 status == "error" && payload["sessionHeld"].as_bool() == Some(true);
-            entry.failure = payload
-                .get("failure")
-                .filter(|failure| !failure.is_null())
-                .cloned();
+            // The desktop lane reports stderr and restart details directly on the
+            // status. Older mirrors wrap the same fields in failure.
+            entry.failure = payload.get("failure").filter(|v| v.is_object()).cloned();
+            if matches!(status.as_str(), "error" | "restarting" | "exited") {
+                for key in ["message", "code", "restart"] {
+                    if let Some(value) = payload.get(key).filter(|v| !v.is_null()) {
+                        let failure = entry.failure.get_or_insert_with(|| json!({}));
+                        if failure[key].is_null() {
+                            failure[key] = value.clone();
+                        }
+                    }
+                }
+            }
             entry.start_wait = if status != "starting" {
                 None
             } else if payload["slow"].as_bool() == Some(true) {

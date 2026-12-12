@@ -90,6 +90,7 @@ async fn local_turn(
     command: Value,
     timeout: Duration,
 ) -> Result<Option<Value>, Fault> {
+    let ticket = ticket.with_page_input();
     let answer = ticket
         .send(
             command.clone(),
@@ -194,10 +195,9 @@ pub(crate) async fn from_peer(
 }
 
 fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) -> Handled {
-    let turn = matches!(
-        payload["command"]["type"].as_str(),
-        Some("prompt" | "steer" | "follow_up")
-    );
+    let turn = payload["command"]["type"]
+        .as_str()
+        .is_some_and(LocalCommand::is_page_turn);
     let answer = async move {
         let requested = &payload["command"];
         let target = match owner {
@@ -221,6 +221,23 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             return crate::pool::page_service(win, None, requested.clone(), timeout, for_tab)
                 .await
                 .map(Some);
+        }
+        // Account-aware set_model is the paired picker's equivalent of tabs:set-selection.
+        // Its tab id belongs to the authenticated host view, never to a field of the command.
+        if owner.is_some()
+            && kind == "set_model"
+            && !requested["accountId"].is_null()
+            && let Some(tab) = tab
+        {
+            return Ok(Some(
+                match crate::pool::peer::select_model(win, tab, requested).await {
+                    Ok(()) => json!({
+                        "type":"response", "command":kind, "success":true,
+                        "data":{"accountId":requested["accountId"],"modelId":requested["modelId"]},
+                    }),
+                    Err(error) => failure(requested, &error.code, error.message),
+                },
+            ));
         }
         let target = crate::pool::page_target(
             None,
@@ -264,7 +281,17 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             let local = LocalCommand::from_page(requested);
             let state = !peer && state::state_read(requested);
             if !hosted && (peer || turn || state || local.is_some() || peer_read(requested)) {
-                match crate::pool::ipc_command_target(None, win, Some(tab.clone())).await {
+                let target = crate::pool::ipc_command_target(None, win, Some(tab.clone())).await;
+                let target = if matches!(target, Ok(None))
+                    && peer
+                    && kind == "set_model"
+                    && requested["accountId"].is_string()
+                {
+                    crate::pool::peer::waiting_account_target(win, tab.clone()).await
+                } else {
+                    target
+                };
+                match target {
                     Err(fault) => return startup_failure(requested, fault),
                     Ok(Some(CommandTarget::Local(tab, lane))) if state => {
                         state::read(win, tab, lane, requested, timeout).await

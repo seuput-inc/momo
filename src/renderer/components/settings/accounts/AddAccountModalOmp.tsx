@@ -131,6 +131,7 @@ async function closeOmpSignInTab(tabId: string): Promise<void> {
 }
 
 export interface AddAccountOmpStepProps {
+	initialProvider?: string;
 	accountsStore: typeof localAccountsStore;
 	/** The paired host the dialog adds the account on; absent = this computer. */
 	device?: string;
@@ -138,7 +139,12 @@ export interface AddAccountOmpStepProps {
 	onAdded: (account: RegisteredAccount) => void;
 }
 
-export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onAdded }: AddAccountOmpStepProps) {
+export function AddAccountOmpStep({
+	initialProvider,
+	accountsStore: useAccountsStore,
+	device,
+	onAdded,
+}: AddAccountOmpStepProps) {
 	const t = useT();
 	const addOmp = useAccountsStore(state => state.addOmp);
 	const removeAccount = useAccountsStore(state => state.removeAccount);
@@ -250,6 +256,14 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 		},
 		[device, ensureAccount, preparing, release, t],
 	);
+
+	const initialPick = useRef(initialProvider);
+	useEffect(() => {
+		const provider = initialPick.current;
+		if (!provider) return;
+		initialPick.current = undefined;
+		void begin(provider);
+	}, [begin]);
 
 	const addWithoutSignIn = async () => {
 		if (preparing !== null) return;

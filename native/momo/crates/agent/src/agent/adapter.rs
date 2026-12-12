@@ -282,6 +282,12 @@ pub trait AgentAdapter: Send + Sync {
         })
     }
 
+    /// A single-input transport may yield at a safe boundary to continue with
+    /// instructions the lane has already retained. Never wait for a later turn.
+    fn interrupt_for_steer(&self, _session: &AgentSession, _turn_gen: u64) -> bool {
+        false
+    }
+
     /// Requests cooperative interruption of the currently running turn.
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>>;
 

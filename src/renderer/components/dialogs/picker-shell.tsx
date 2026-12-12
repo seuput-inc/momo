@@ -444,14 +444,22 @@ export function ModelOptionRow(p: {
 	);
 }
 
-export function ModelEffortRows({ supportsThinking, show = true }: { supportsThinking: boolean; show?: boolean }) {
+export function ModelEffortRows({
+	supportsThinking,
+	show = true,
+	levels,
+}: {
+	supportsThinking: boolean;
+	show?: boolean;
+	levels?: ComponentProps<typeof ThinkingLevelField>["levels"];
+}) {
 	const hasSpeedModes = useSpeedModeOptions().length > 0;
 	if (!show) return null;
 	return (
 		<>
 			{supportsThinking && (
 				<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
-					<ThinkingLevelField />
+					<ThinkingLevelField levels={levels} />
 				</div>
 			)}
 			{hasSpeedModes && (

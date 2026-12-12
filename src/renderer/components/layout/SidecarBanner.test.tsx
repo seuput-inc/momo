@@ -9,6 +9,8 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { en } from "../../locales/en";
+import { ko } from "../../locales/ko";
 import { useAccountsStore } from "../../stores/accounts";
 import { useOrchestrationStore } from "../../stores/orchestration";
 import { type SessionStore, useSessionStore } from "../../stores/session";
@@ -247,6 +249,38 @@ describe("SidecarBanner", () => {
 		expect(container.querySelector("[role='alert']")).toBeNull();
 		await click(0);
 		expect(restart).toHaveBeenCalled();
+	});
+
+	it("shows the launch diagnostic and project without assuming which agent failed", async () => {
+		const cwd = String.raw`C:\Users\admin\.momo\bots\스풋`;
+		const message = "Agent exited with code 1\nCould not read profile.json";
+		const runtime = ensureTabRuntime("home");
+		useTabsStore.getState().applyTabStatus({ tabId: "home", kind: "agent", status: "error", cwd, message });
+		await mount(
+			<SessionRuntimeProvider runtime={runtime}>
+				<SidecarBanner />
+			</SessionRuntimeProvider>,
+		);
+		const alert = container.querySelector("[role='alert']");
+		expect(alert?.textContent).toContain(translate("sidecar.title"));
+		expect(alert?.textContent).toContain(message);
+		expect(alert?.textContent).toContain(cwd);
+		await act(async () => {
+			useTabsStore.getState().applyTabStatus({ tabId: "home", kind: "agent", status: "error", cwd });
+		});
+		expect(container.textContent).toContain(translate("events.sidecarProcessFailed"));
+		for (const locale of [en, ko]) {
+			for (const [key, text] of Object.entries(locale)) {
+				if (/^(sidecar\.|events\.sidecar|ipcError\.sidecar_)/.test(key)) expect(text, key).not.toMatch(/\bomp/i);
+			}
+		}
+	});
+
+	it("shows recovery guidance when stderr contains only whitespace", async () => {
+		useSessionStore.getState().setStatus("error", "/bot");
+		useSessionStore.getState().setSidecarError(" \n ");
+		await mount(<SidecarBanner />);
+		expect(container.querySelector("[role='alert']")?.textContent).toContain(translate("sidecar.failedStart"));
 	});
 
 	it("marks an exhausted crash loop as a failure with the last reason", async () => {

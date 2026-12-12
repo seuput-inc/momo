@@ -275,21 +275,32 @@ impl CallJournal {
         openers
     }
 
+    /// A local receipt ties a Home to the tab that actually opened a worker.
+    /// Restoration can change the tab id, so its saved former ids count too.
+    pub(crate) fn opened_from(&self, session: &str, tab: &str, former: &[String]) -> bool {
+        self.records.iter().any(|record| {
+            record.tool == "momo_session_open"
+                && record.opened.as_ref().is_some_and(|ids| !ids.is_empty())
+                && (record.caller_tab_id == tab || former.contains(&record.caller_tab_id))
+                && Self::local_caller(record) == Some(session)
+        })
+    }
+
+    fn local_caller(record: &CallRecord) -> Option<&str> {
+        let mut parts = record.key.splitn(3, '\n');
+        let device = parts.next();
+        parts.next().filter(|file| {
+            device == Some("") && !record.caller_tab_id.starts_with("outside:") && !file.is_empty()
+        })
+    }
+
     /// Opened tab ids and their caller's local file. A foreign or unproven caller has no local file.
     fn opens(&self) -> impl Iterator<Item = (&[String], Option<&str>)> {
         self.records.iter().filter_map(|record| {
             if record.tool != "momo_session_open" {
                 return None;
             }
-            let opened = record.opened.as_deref()?;
-            let mut parts = record.key.splitn(3, '\n');
-            let device = parts.next();
-            let file = parts.next().filter(|file| {
-                device == Some("")
-                    && !record.caller_tab_id.starts_with("outside:")
-                    && !file.is_empty()
-            });
-            Some((opened, file))
+            Some((record.opened.as_deref()?, Self::local_caller(record)))
         })
     }
 

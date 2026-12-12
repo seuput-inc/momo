@@ -23,6 +23,7 @@ use super::types::{
     ControlDevice, ControlTab, DeviceState, SessionSummary, SpawnRequest, StoredSession, TabStatus,
     Target, hosted_summaries,
 };
+use crate::agent::{AdapterRegistry, registry::DEFAULT_PREFERENCE_ORDER};
 use crate::agentctl::journal::send_outbox::receiver_key;
 use crate::agentctl::journal::session_fates::{FateState, FatedSession, SessionFate, fate_by};
 
@@ -477,7 +478,7 @@ impl AgentControl {
     }
 
     /// `#find`: every way an agent names a session, the first match wins: a tab id; an id the tab had before a
-    /// relaunch; the saved (stock) id of the session a tab holds; a unique prefix of a tab id or of that saved id;
+    /// relaunch; the saved (stock) id or the exact session reference listed by a bot; a unique prefix of a tab id or of that saved id;
     /// the id of a tab that closed, in any launch (`fate_of`); the title, exactly or by a unique prefix in any case
     /// (a hidden session's title is private and never matched); then a saved session no tab holds (`stored_session`).
     /// An ambiguous name fails, naming the candidates.
@@ -515,6 +516,23 @@ impl AgentControl {
                 })
             })
             .cloned();
+        // Bot workers publish the session path, which can be a native thread id rather than a stock
+        // file. Resolve only references the host knows, without treating arbitrary input as a path.
+        if tab.is_none() && !name.is_empty() {
+            tab = only(
+                tabs.iter()
+                    .filter(|entry| {
+                        device.is_none_or(|wanted| {
+                            entry.device.as_deref() == wanted.as_ref().map(|d| d.id.as_str())
+                        }) && (entry.session_path.as_deref() == Some(name.as_str())
+                            || entry
+                                .native_handle
+                                .as_ref()
+                                .is_some_and(|h| h.native_id == name))
+                    })
+                    .collect(),
+            )?;
+        }
         if tab.is_none() {
             tab = listed.as_ref().and_then(|row| self.live_tab(tabs, row));
         }
@@ -724,17 +742,42 @@ impl AgentControl {
                         matches
                             .iter()
                             .take(6)
-                            .map(|row| format!(
-                                "{} \"{}\"",
-                                row.id,
-                                one_line(&stored_title(row), 60)
-                            ))
+                            .map(|row| if row.hidden {
+                                "(hidden from agents)".to_owned()
+                            } else {
+                                format!("{} \"{}\"", row.id, one_line(&stored_title(row), 60))
+                            })
                             .collect::<Vec<_>>()
                             .join("; ")
                     ));
                 }
                 Ok(matches.first().map(|row| (*row).clone()))
             };
+            // A closed CLI worker is listed by its backend-specific journal ref. Compare
+            // candidate refs only against rows in this caller's device-scoped catalog.
+            if !session.is_empty() {
+                let journals: Vec<_> = DEFAULT_PREFERENCE_ORDER
+                    .iter()
+                    .filter_map(|&backend| {
+                        AdapterRegistry::journal_id(backend, session)
+                            .map(|id| crate::sessions::journal_ref(backend, &id))
+                    })
+                    .collect();
+                if let Some(row) = several(
+                    rows.iter()
+                        .filter(|row| {
+                            row.path == session
+                                || journals.contains(&row.path)
+                                || row
+                                    .native_handle
+                                    .as_ref()
+                                    .is_some_and(|h| h.native_id == session)
+                        })
+                        .collect(),
+                )? {
+                    return Ok(Some(row));
+                }
+            }
             let wanted = session.to_lowercase();
             let by_prefix = if len16(session) >= SESSION_PREFIX_MIN {
                 several(

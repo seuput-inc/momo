@@ -18,7 +18,6 @@ import { AppearanceSection } from "./AppearanceSection";
 import { GeneralSection } from "./GeneralSection";
 import { OwnedSchemaSettings } from "./OwnedSchemaSettings";
 import { SchemaSettingRow } from "./SchemaSettingRow";
-import { SettingsConnectionBanner } from "./SettingsPage";
 import {
 	CURATED_SCHEMA_ROWS,
 	CUSTOM_SCHEMA_EDITORS,
@@ -377,20 +376,6 @@ describe("GeneralSection", () => {
 		expect(html.indexOf('id="setting-gui-proxy"')).toBeGreaterThan(advanced);
 		// The machine setup list moved to Updates & about.
 		expect(html).not.toContain('id="setting-machine-setup"');
-	});
-});
-
-describe("SettingsConnectionBanner", () => {
-	it("explains a missing omp connection and offers a retry", () => {
-		const html = renderToStaticMarkup(
-			<I18nProvider>
-				<SettingsConnectionBanner busy={false} error="connection lost" onRetry={() => {}} status="error" />
-			</I18nProvider>,
-		);
-		expect(html).toContain('data-settings-connection-notice="true"');
-		expect(html).toContain(translate("settings.connection.unavailable"));
-		expect(html).toContain("connection lost");
-		expect(html).toContain("Retry");
 	});
 });
 

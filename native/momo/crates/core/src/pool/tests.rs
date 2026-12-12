@@ -539,6 +539,31 @@ async fn a_host_s_native_delete_records_a_tombstone_of_its_backend_only() {
 }
 
 #[tokio::test]
+async fn desktop_failure_preserves_the_process_diagnosis_until_recovery() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let message = r"exit 1 — missing CLI in C:\Users\test\.momo\bots\스풋";
+    let restart = json!({"attempt": 3, "maxAttempts": 3});
+    main.feed(
+        "a",
+        "status",
+        json!({
+            "status":"error", "message":message, "code":"spawn", "restart":restart,
+        }),
+    )
+    .await;
+    let failure = main.sends("TAB_STATUS").pop().unwrap().1;
+    assert_eq!(failure["message"], message);
+    assert_eq!(failure["code"], "spawn");
+    assert_eq!(failure["restart"], restart);
+    main.feed("a", "status", json!({"status":"ready"})).await;
+    let ready = main.sends("TAB_STATUS").pop().unwrap().1;
+    for key in ["message", "code", "restart"] {
+        assert!(ready.get(key).is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_status_of_a_ready_tab_with_a_run_reads_running_and_its_end_is_announced() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
@@ -5023,12 +5048,15 @@ fn model_wait_locals(main: &Main) -> Vec<Value> {
 async fn tabs_waiting_on_one_provider_together_are_counted_in_the_core_and_this_computer_s_count_goes_to_main()
  {
     let mut opts = opts();
-    opts["modelWaitTogetherMs"] = json!(50);
+    // Each request has its own deadline on the hub's clock. Make each due on arrival
+    // so the pushes follow the calls deterministically. model_wait.rs tests the delay.
+    opts["modelWaitTogetherMs"] = json!(0);
     let mut main = Main::start(opts).await;
     main.acquire("a", 1, None, false).await;
     main.acquire("b", 2, None, false).await;
     let sent = json!([{"type": "model_request", "phase": "sent", "provider": "anthropic"}]);
     main.feed_events("a", sent.clone()).await;
+    assert!(main.sends("MODEL_WAIT_TOGETHER").is_empty());
     main.feed_events("b", sent.clone()).await;
     // A tab this computer hosts for a paired device: main hands its batches over.
     main.call(
@@ -5036,19 +5064,19 @@ async fn tabs_waiting_on_one_provider_together_are_counted_in_the_core_and_this_
         json!({"key": "hosted:r", "events": sent}),
     )
     .await;
-    // Nobody has waited long enough yet.
-    assert_eq!(main.call("modelWaitLocal", json!({})).await, json!({}));
-    assert!(main.sends("MODEL_WAIT_TOGETHER").is_empty());
-    settle_wait(&mut main, 200).await;
     assert_eq!(
         main.call("modelWaitLocal", json!({})).await,
         json!({"anthropic": 3})
     );
-    assert_eq!(model_wait_locals(&main), vec![json!({"anthropic": 3})]);
+    assert_eq!(
+        model_wait_locals(&main),
+        [1, 2, 3].map(|count| json!({"anthropic": count}))
+    );
     // The windows hear the pool's tabs; the hosted tab's count is the device's to show.
     let told = main.sends("MODEL_WAIT_TOGETHER");
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].1, json!({"tabs": {"a": 3, "b": 3}}));
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[0].1, json!({"tabs": {"a": 2, "b": 2}}));
+    assert_eq!(told[1].1, json!({"tabs": {"a": 3, "b": 3}}));
     // a's first output ends its wait, and the hosted tab goes away.
     main.feed_events("a", json!([{"type": "message_update"}]))
         .await;
@@ -5064,7 +5092,6 @@ async fn tabs_waiting_on_one_provider_together_are_counted_in_the_core_and_this_
     );
     // b is released: its wait ends with it.
     assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
-    settle_wait(&mut main, 20).await;
     assert_eq!(main.call("modelWaitLocal", json!({})).await, json!({}));
     assert_eq!(model_wait_locals(&main).last(), Some(&json!({})));
 }
