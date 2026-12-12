@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
@@ -78,19 +78,99 @@ pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-pub(super) fn ipc_select_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("selectProject", ctx, args)
+pub(super) fn ipc_select_project(ctx: IpcContext, _: Vec<Value>) -> Handled {
+    if !ctx.caller.window.is_some_and(|win| win > 0)
+        || ctx.caller.conn_id.is_some()
+        || ctx.caller.native_window == Some(false)
+    {
+        return Box::pin(async { Ok(Some(Value::Null)) });
+    }
+    change_project(ctx, None)
 }
 
 pub(super) fn ipc_set_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if !args
+    match args
         .first()
         .and_then(|p| p["cwd"].as_str())
-        .is_some_and(|cwd| !cwd.is_empty())
+        .filter(|s| !s.is_empty())
     {
-        return Box::pin(async { Ok(Some(Value::Bool(false))) });
+        Some(cwd) => change_project(ctx, Some(cwd.to_owned())),
+        None => Box::pin(async { Ok(Some(false.into())) }),
     }
-    PORT.ask_value("setProject", ctx, args)
+}
+
+fn change_project(ctx: IpcContext, requested: Option<String>) -> Handled {
+    Box::pin(async move {
+        let picked = requested.is_none();
+        let declined = if picked { Value::Null } else { false.into() };
+        let target = match super::local_read_window(&ctx) {
+            Some(win) => crate::pool::ipc_project_target(win).await?,
+            None => None,
+        };
+        let target = match target {
+            Some(target) => target,
+            None => PORT.ask("projectTarget", ctx.clone(), vec![]).await?,
+        };
+        let Some(tab) = target["tab"].as_str() else {
+            return Ok(Some(declined));
+        };
+        let device = target["device"].as_str();
+        let cwd = match requested {
+            Some(cwd) => cwd,
+            None if device.is_some() => {
+                return Err(Fault::new(
+                    "remote_path_native",
+                    "The project is on another device",
+                ));
+            }
+            None => {
+                let chosen = PORT
+                    .ask("pickFolder", ctx.clone(), vec![target["cwd"].clone()])
+                    .await?;
+                let Some(cwd) = chosen.as_str().filter(|s| !s.is_empty()) else {
+                    return Ok(Some(declined));
+                };
+                cwd.to_owned()
+            }
+        };
+        let cwd = if let Some(host) = device {
+            if crate::remote::devices::host_call::request(
+                host,
+                "fs.listDirs",
+                json!({"path":cwd}),
+                None,
+            )
+            .await
+            .is_err()
+            {
+                return Ok(Some(declined));
+            }
+            cwd
+        } else {
+            #[cfg(not(windows))]
+            let cwd = tokio::fs::canonicalize(&cwd)
+                .await
+                .map_or(cwd, |p| p.to_string_lossy().into_owned());
+            if !picked && !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+                return Ok(Some(declined));
+            }
+            cwd
+        };
+        let applied = PORT
+            .ask(
+                "applyProject",
+                ctx,
+                vec![json!({"tab":tab,"cwd":cwd,"device":device})],
+            )
+            .await?;
+        Ok(Some(if applied != true {
+            declined
+        } else if picked {
+            cwd.into()
+        } else {
+            true.into()
+        }))
+    })
 }
 
 pub(super) fn ipc_status_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -313,38 +393,82 @@ mod tests {
         let port = Port::open(&events, 93_211, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
 
-        for (method, call, reply_json, expected) in [
-            (
-                "statusGet",
-                ipc_status_get(ctx(Some(93_211), None), vec![]),
-                r#"{"status":"ready","cwd":"/repo"}"#,
-                json!({"status": "ready", "cwd": "/repo"}),
-            ),
-            (
-                "selectProject",
-                ipc_select_project(ctx(Some(93_211), None), vec![]),
-                r#""/chosen""#,
-                json!("/chosen"),
-            ),
-            (
-                "setProject",
-                ipc_set_project(ctx(Some(93_211), None), vec![json!({"cwd": "/chosen"})]),
-                "true",
-                json!(true),
-            ),
+        let status = tokio::spawn(ipc_status_get(ctx(Some(93_211), None), vec![]));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "statusGet");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"status":"ready","cwd":"/repo"}"#),
+        );
+        assert_eq!(
+            status.await.unwrap().unwrap(),
+            Some(json!({"status":"ready","cwd":"/repo"}))
+        );
+
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        // Use the same spelling the directory check returns on either platform.
+        let folder = folder.to_str().unwrap();
+        for (pick, cancel, applied) in [
+            (false, false, true),
+            (true, false, true),
+            (true, true, false),
+            (true, false, false),
         ] {
-            let call = tokio::spawn(call);
+            let page = ctx(Some(93_211), None);
+            let change = tokio::spawn(if pick {
+                ipc_select_project(page, vec![])
+            } else {
+                ipc_set_project(page, vec![json!({"cwd":folder})])
+            });
             let frame = frames.recv().await.unwrap();
             let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], method);
+            assert_eq!(parsed["data"]["method"], "projectTarget");
             apply_answer(
                 &port,
                 parsed["data"]["ask"].as_u64().unwrap(),
-                Ok(reply_json),
+                Ok(r#"{"tab":"first","device":null,"cwd":"/original"}"#),
             );
-            assert_eq!(call.await.unwrap().unwrap(), Some(expected));
+            if pick {
+                let frame = frames.recv().await.unwrap();
+                let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+                assert_eq!(parsed["data"]["method"], "pickFolder");
+                assert_eq!(parsed["data"]["args"]["args"], json!(["/original"]));
+                apply_answer(
+                    &port,
+                    parsed["data"]["ask"].as_u64().unwrap(),
+                    Ok(&if cancel { Value::Null } else { json!(folder) }.to_string()),
+                );
+                if cancel {
+                    assert_eq!(change.await.unwrap().unwrap(), Some(Value::Null));
+                    continue;
+                }
+            }
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "applyProject");
+            assert_eq!(
+                parsed["data"]["args"]["args"],
+                json!([{"tab":"first","device":null,"cwd":folder}])
+            );
+            // The target may have closed while the picker was open.
+            apply_answer(
+                &port,
+                parsed["data"]["ask"].as_u64().unwrap(),
+                Ok(if applied { "true" } else { "false" }),
+            );
+            assert_eq!(
+                change.await.unwrap().unwrap(),
+                Some(if !applied {
+                    Value::Null
+                } else if pick {
+                    json!(folder)
+                } else {
+                    json!(true)
+                })
+            );
         }
-
         let remote = ipc_default_workspace(ctx(Some(4), None), vec![json!("missing")]).await;
         assert_eq!(remote.unwrap_err().code, "remote_unknown_device");
 
