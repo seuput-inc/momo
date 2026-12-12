@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.14.2] - 2026-12-13
+
+여러 계정과 백엔드에서 쓰는 모델이 한 줄로 표시되고, 한도에 도달하면 사용 가능한 다른 계정이나 백엔드로 자동 전환됩니다. (#518)
+
+- **계정과 사용량** — Google 계정을 한곳에 모으고 Antigravity와 Gemini를 라벨로 구분했습니다. `+ 계정 추가` 선택지를 네 개로 줄이고 omp의 주요 공급자를 Claude, Gemini, GPT, OpenRouter로 정리했습니다. 로컬 추론 엔진 자동 탐지를 제거했습니다. omp 계정별 사용 한도를 막대로 표시하고 로그인 후 연결 시간을 줄였습니다. (#511, #519, #530, #512)
+- **모델 설정** — 입자가 움직이는 슬라이더나 두 열로 된 `사고 수준 ⇅` 목록에서 추론 강도를 고르고 `⚡`로 빠른 모드를 켤 수 있습니다. 오케스트레이션 설정을 다섯 열로 정렬하고 역할 기호와 omp 로고(`OmpMark`)를 복원했습니다. (#517, #513)
+- **채팅** — 작업 중 Enter를 누르면 추가 지시가 즉시 전달됩니다. 입력창 아래 ponytail 표시를 없애고 자동 스크롤을 고쳤습니다. 원격 호스트의 로컬 이미지와 Antigravity의 `momo_a2ui` 카드가 대화에 표시됩니다. (#514, #515, #526, #527, #529)
+- **봇과 탭** — 봇 아바타(`BotFace`)를 무광 점토 질감의 3D로 새로 디자인했습니다. 할 일 목록에서 실시간 `tok/s`를 확인할 수 있고 토큰 처리 속도와 누적 사용량에 따라 배경 입자가 달라집니다. 수동 병합 버튼을 없앴습니다. 상단 탭을 끌어 순서를 바꾸거나 여러 탭을 선택해 한 번에 닫을 수 있습니다. (#525, #532, #516, #523, #531, #524)
+- **작업 위임** — 워커를 비동기로 즉시 시작하고 작업 배정을 한 번에 확정합니다. 끝난 작업의 워크트리를 바로 회수하고 재시작 후에도 진행 중인 작업을 복원합니다. 대기가 끝나면 ‘하위 세션 대기’ 표시가 사라집니다. 초가 바뀌는 순간에도 워크트리 테스트가 안정적으로 실행되도록 했습니다. (#528, #510)
+- **기본 스킬** — Matt 스킬 모음을 1.3.2로 업데이트했습니다.
+
+<!-- en -->
+
+Each model now appears once, and Momo automatically switches to another available account or backend when you reach a quota limit. (#518)
+
+- **Accounts and usage** — Google accounts are grouped together with Antigravity and Gemini labels. Add account now offers four choices. The omp picker highlights Claude, Gemini, GPT and OpenRouter. Momo no longer scans for local inference engines. Each omp account has a quota bar, and sign-in finishes sooner. (#511, #519, #530, #512)
+- **Model controls** — Choose a reasoning level with an animated particle slider or a two-column list, and toggle fast mode with ⚡. Orchestration controls now line up in five columns with restored role symbols and the omp logo. (#517, #513)
+- **Chat** — Enter sends steering instructions immediately during a run. We removed the ponytail indicator below the composer and fixed automatic scrolling. Remote sessions now display images from the host inline, and Antigravity chats show `momo_a2ui` cards again. (#514, #515, #526, #527, #529)
+- **Bots and tabs** — Bot avatars have a new matte clay 3D look. Task rows show live `tok/s` with background particles reflecting token speed and total usage. We removed the manual merge button. Drag tabs to reorder them or select several to close together. (#525, #532, #516, #523, #531, #524)
+- **Delegation** — Workers start immediately in the background. Momo assigns work atomically, reclaims worktrees as soon as tasks finish, restores active work after restart and clears the waiting indicator when child sessions finish. Worktree tests now use a fixed time to avoid failures at second boundaries. (#528, #510)
+- **Built-in skills** — Updated the Matt skill pack to 1.3.2.
+
 ## [0.14.1] - 2026-12-13
 
 봇 홈 채팅에서 모델을 바꿔도 기존 대화와 워커 연결이 유지되고, 원격 세션에서도 모델과 추론 강도를 바꿀 수 있습니다.
