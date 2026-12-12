@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.14.1] - 2026-12-13
+
+봇 홈 채팅에서 모델을 바꿔도 기존 대화와 워커 연결이 유지되고, 원격 세션에서도 모델과 추론 강도를 바꿀 수 있습니다.
+
+- **봇 홈 채팅과 워커** — 모델이나 계정을 바꿀 때 홈 채팅이 둘로 갈라지던 문제를 고쳤습니다. 앱 재시작 후에도 워커 열기와 조회, 메시지·보고 전달, 예약 작업 재개, 할 일 등록, 워크트리 비교가 올바른 세션에서 동작하도록 수정했습니다. (#501, #506, #509)
+- **원격 기기** — 계정과 모델 목록을 갱신할 때 이전 연결의 상태가 덮어쓰지 않도록 했습니다. 모델, 빠른 모드, 사고 수준을 바꿀 때 연결 오류가 뜨던 문제를 고쳤습니다. (#508)
+- **추가 지시** — 대기 메시지를 편집하거나 삭제하고 순서를 바꿀 수 있습니다. Codex와 Antigravity가 작업 중 받은 지시를 순서대로 더 빨리 반영합니다. 세션 오류에 일괄적으로 표시되던 omp 문구를 없애고 실제 실패 사유를 보여 줍니다. (#500, #503, #507)
+- **Windows** — 계정을 다시 등록한 뒤 기존 봇 홈 채팅이 시작되지 않던 문제를 고쳤습니다. Codex CLI `0.177.3`에서 새 세션을 열거나 재개할 때 실행 모드에 맞게 샌드박스와 승인 정책을 적용합니다. (#503, #504)
+- **계정과 모델 설정** — ‘+ 계정 추가’에서 Gemini 구독 계정으로 바로 로그인할 수 있습니다. 계정과 모델 목록을 공급자 이름순(A–Z)으로 정렬하고, 사고 수준이 8단계인 모델도 모든 선택지가 보이도록 했습니다. omp에 연결하지 않아도 Momo의 기본 설정을 바꿀 수 있습니다. (#498, #502, #505)
+- **설정 복구** — `accounts.json`과 `orchestration.json`을 저장할 때 백업을 남기고, 파일이 비거나 손상되면 정상 백업에서 자동으로 복구합니다. (#499)
+- **빌드와 테스트** — 의존성을 업데이트하고, 릴리즈 시간을 10분 이내로 줄이기 위해 Windows 빌드를 재사용하고 검사를 병렬로 실행합니다. Windows에서 공급자별 대기 탭 수 테스트가 간헐적으로 실패하던 문제도 고쳤습니다. (#495, #496, #497)
+
+<!-- en -->
+
+Switching models keeps your bot’s home chat and workers together, and you can change models and reasoning effort in remote sessions.
+
+- **Bot chats and workers** — Switching models or accounts no longer splits the home chat. After a restart, opening and finding workers, delivering messages and reports, resuming scheduled work, adding items and comparing worktrees now use the correct session. (#501, #506, #509)
+- **Remote devices** — Late replies from an old connection no longer overwrite the current account and model lists. Fixed connection errors when changing models, Fast mode or reasoning effort. (#508)
+- **Additional instructions** — You can edit, remove and reorder queued messages again. Codex and Antigravity apply instructions sent during a turn sooner and in order. Session errors now show the underlying cause without assuming every session uses omp. (#500, #503, #507)
+- **Windows** — Existing bot chats can start again after you reconnect an account. Codex CLI `0.177.3` now applies sandbox and approval settings for the selected execution mode when starting or resuming a session. (#503, #504)
+- **Accounts and models** — Sign in with a Gemini subscription directly from Add account. Accounts and models are sorted by provider from A to Z, all eight reasoning levels fit in the picker, and Momo’s own settings remain available without an omp connection. (#498, #502, #505)
+- **Settings recovery** — Momo backs up `accounts.json` and `orchestration.json` when saving and automatically restores empty or damaged files from a valid backup. (#499)
+- **Builds and tests** — We updated dependencies, reused Windows builds and parallelized checks to target release times under ten minutes. We also fixed an intermittent Windows test failure when counting tabs waiting on the same provider. (#495, #496, #497)
+
 ## [0.14.0] - 2026-12-12
 
 Momo 데스크톱 앱이 이제 Node.js 런타임 없이 Rust와 Tauri로 실행됩니다.
