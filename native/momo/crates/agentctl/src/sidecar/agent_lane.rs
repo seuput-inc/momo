@@ -347,8 +347,9 @@ pub(super) struct AgentTranscriptBridge {
     turn_scope: String,
     /// The latest event time the bridge saw.
     clock_ms: u64,
-    /// The last error the running turn reported: a turn that fails between steps ends with it.
-    turn_error: Option<String>,
+    /// The provider's reason and whether it is an explicit limit. A generic CLI exit after a
+    /// quota rejection must not replace the reason the worker and its opener need.
+    turn_error: Option<(String, bool)>,
     /// Normalized usage JSON (`{ input, output, cacheRead, cacheWrite, cost? }`) of the latest step in the
     /// running turn, attached to finalized assistant messages for `UsageRow` and `ContextUsageDetails`.
     step_usage: Option<Value>,
@@ -891,7 +892,9 @@ impl AgentTranscriptBridge {
                 "type": "turn_end",
                 "message": final_msg,
             }));
-        } else if matches!(stop_reason, "aborted" | "error") && !self.turn_messages.is_empty() {
+        } else if stop_reason == "error"
+            || (stop_reason == "aborted" && !self.turn_messages.is_empty())
+        {
             self.timestamp_ms = self.clock_ms.max(self.last_step_ms.saturating_add(1));
             self.last_step_ms = self.timestamp_ms;
             let scope = self.turn_scope.clone();
@@ -912,10 +915,7 @@ impl AgentTranscriptBridge {
             // failed one says why, or that it failed when its backend never said: an empty error step reads as nothing.
             let error = match stop_reason {
                 "aborted" => "Request was aborted",
-                _ => self
-                    .turn_error
-                    .as_deref()
-                    .unwrap_or("The model request failed."),
+                _ => self.failure_message(),
             };
             message["errorMessage"] = json!(error);
             out.push(json!({ "type": "message_start", "message": message }));
@@ -1106,6 +1106,12 @@ impl AgentTranscriptBridge {
         msg
     }
 
+    fn failure_message(&self) -> &str {
+        self.turn_error
+            .as_ref()
+            .map_or("The model request failed.", |(message, _)| message)
+    }
+
     fn build_assistant_message(&self, stop_reason: Option<&str>) -> Value {
         let mut content = Vec::new();
         if !self.thinking.is_empty() {
@@ -1144,6 +1150,9 @@ impl AgentTranscriptBridge {
         }
         if let Some(reason) = stop_reason {
             msg["stopReason"] = json!(reason);
+            if reason == "error" {
+                msg["errorMessage"] = json!(self.failure_message());
+            }
             if let Some(usage) = &self.step_usage {
                 msg["usage"] = usage.clone();
             }
@@ -1468,13 +1477,24 @@ impl AgentTranscriptBridge {
                 }));
             }
             AgentEvent::Error { code, message, .. } => {
-                if notice_level(code) == "error" {
-                    self.turn_error = Some(message.clone());
+                let level = notice_level(code);
+                let detail = if message.trim().is_empty() {
+                    code
+                } else {
+                    message
+                };
+                if level == "error" && !detail.trim().is_empty() {
+                    let limit = crate::usage::rotation::explicit_reason(code, message, backend);
+                    if !matches!(self.turn_error, Some((_, true)))
+                        && (limit || !message.trim().is_empty() || self.turn_error.is_none())
+                    {
+                        self.turn_error = Some((detail.clone(), limit));
+                    }
                 }
                 let mut frame = json!({
                     "type": "notice",
-                    "level": notice_level(code),
-                    "message": message,
+                    "level": level,
+                    "message": detail,
                     "source": code,
                     "code": code,
                     "backend": backend,
@@ -9056,6 +9076,69 @@ the task"
             .collect()
     }
 
+    #[test]
+    fn worker_error_survives_before_or_during_output_and_a_late_cli_exit() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let reason = "Your workspace is out of credits. Add credits to continue.";
+        let mut bridge = AgentTranscriptBridge::default();
+        for (turn, partial) in [(1, false), (2, true)] {
+            bridge.record_user_message("worker", "Do the work", &[], Some(turn), 1);
+            if partial {
+                bridge.translate(
+                    backend,
+                    &AgentEvent::TextDelta {
+                        text: "Working".into(),
+                        block_index: None,
+                    },
+                    turn,
+                    "worker",
+                    2,
+                );
+            }
+            for (code, message) in [
+                ("turn_failed", reason),
+                ("cli_exit", "exit code 1"),
+                ("cli_exit", ""),
+            ] {
+                bridge.translate(
+                    backend,
+                    &AgentEvent::Error {
+                        code: code.into(),
+                        message: message.into(),
+                        retryable: false,
+                    },
+                    turn,
+                    "worker",
+                    3,
+                );
+            }
+            let frames = bridge.translate(
+                backend,
+                &AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Error,
+                    resume_handle: None,
+                },
+                turn,
+                "worker",
+                4,
+            );
+            let last = &frames.last().unwrap()["messages"][1];
+            assert_eq!(last["stopReason"], "error");
+            assert_eq!(last["errorMessage"], reason);
+            assert_eq!(
+                last["content"][0]["text"].as_str(),
+                partial.then_some("Working")
+            );
+            for frame in frames
+                .iter()
+                .filter(|f| f["type"] == "turn_end" || f["type"] == "message_end")
+            {
+                assert_eq!(frame["message"], *last);
+            }
+        }
+    }
+
     /// The owner's report (9 Dec 2026, a bot chat on Antigravity): worker mail woke the chat again and again
     /// (`momo-mail`, tools, `NO_REPLY`), and a report arrived while the previous wake still ran. The mail row went
     /// into the transcript the moment it arrived, so the running turn's later steps landed under it: a reload read
@@ -9238,8 +9321,10 @@ the task"
                 "message_start:user:다시",
                 "message_end:user:다시",
                 "notice",
-                "turn_end",
-                "agent_end[user:다시]",
+                "message_start:assistant:",
+                "message_end:assistant:",
+                "turn_end:assistant:",
+                "agent_end[user:다시,assistant:]",
             ]
         );
 
@@ -9250,6 +9335,7 @@ the task"
             "user:서울 기준",
             "assistant:맑음",
             "user:다시",
+            "assistant:",
         ];
         let page = bridge
             .transcript_page(&json!({ "fromEnd": true, "limit": 50 }))

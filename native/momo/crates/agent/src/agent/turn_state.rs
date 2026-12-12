@@ -498,10 +498,8 @@ fn is_informational(code: &str) -> bool {
 /// Codex's `usageLimitExceeded`) or by wording a limit uses (`resume::is_limit_error`).
 fn is_rate_limit(code: &str, message: &str) -> bool {
     let code = code.to_ascii_lowercase();
-    code == "account_quota_exhausted"
+    crate::usage::rotation::account_exhausted(&code, message)
         || code == "resource_exhausted"
-        || code == "quota_exhausted"
-        || code == "insufficient_quota"
         || code.contains("rate_limit")
         || code.contains("ratelimit")
         || code.contains("usage_limit")
