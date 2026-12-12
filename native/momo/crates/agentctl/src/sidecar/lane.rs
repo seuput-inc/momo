@@ -584,11 +584,15 @@ impl OmpLiveState {
     }
 
     fn observe_frame(&mut self, ty: &str, raw: &[u8]) {
+        self.observe_frame_at(ty, raw, now_ms());
+    }
+
+    fn observe_frame_at(&mut self, ty: &str, raw: &[u8], now: u64) {
         self.output_rate.boundary(ty);
         match ty {
-            "token_rate" => {
+            "token_rate" if self.phase.is_some() => {
                 if let Ok(v) = serde_json::from_slice::<Value>(raw) {
-                    self.output_rate.observe(ty, &v, now_ms());
+                    self.output_rate.observe(ty, &v, now);
                 }
             }
             "agent_start" => {
@@ -644,11 +648,15 @@ impl OmpLiveState {
                     && let Some(msg) = v.get("message")
                 {
                     self.note_message_model(msg);
+                    if ty == "message_end" && msg["role"] == "assistant" {
+                        self.output_rate
+                            .commit(msg["usage"]["output"].as_u64().unwrap_or_default());
+                    }
                 }
             }
             "message_update" => {
                 if let Ok(v) = serde_json::from_slice::<Value>(raw) {
-                    self.output_rate.observe(ty, &v, now_ms());
+                    self.output_rate.observe(ty, &v, now);
                     if let Some(msg) = v.get("message") {
                         self.note_message_model(msg);
                     }
@@ -687,6 +695,7 @@ impl OmpLiveState {
             model: self.model.clone(),
             complete: false,
             total_tokens: 0,
+            pending_tokens: self.output_rate.pending_tokens(),
             output_rate: self.output_rate.read(now_ms()),
         }
     }
@@ -8002,6 +8011,51 @@ mod codex_r10_lane_tests {
             }
         }
         assert_eq!(handles, [json!("direct:seeded-1")]);
+    }
+
+    #[test]
+    fn omp_live_state_accepts_fresh_stock_rate_without_visible_deltas() {
+        let mut live = OmpLiveState::default();
+        let rate = br#"{"type":"token_rate","rate":45}"#;
+        live.observe_frame_at("token_rate", rate, 50);
+        assert_eq!(live.output_rate.read(50), None);
+        live.observe_frame_at("agent_start", b"{}", 100);
+        live.observe_frame_at("token_rate", rate, 200);
+        assert_eq!(live.output_rate.read(1200), Some((45.0, false)));
+        assert_eq!(live.output_rate.read(2201), None);
+    }
+
+    #[test]
+    fn omp_live_state_uses_partial_output_once_then_settles_at_message_end() {
+        let mut live = OmpLiveState::default();
+        live.observe_frame_at("agent_start", b"{}", 100);
+        for (at, kind, output) in [
+            (1000, "thinking_delta", 0),
+            (1250, "text_delta", 0),
+            (1500, "toolcall_delta", 10),
+            (1750, "toolcall_delta", 10),
+        ] {
+            let raw = json!({
+                "message":{"role":"assistant","usage":{"input":90000,"cacheRead":20000,"output":output}},
+                "assistantMessageEvent":{"type":kind,"delta":"abcd"}
+            });
+            live.observe_frame_at("message_update", raw.to_string().as_bytes(), at);
+            if at == 1250 {
+                assert_eq!(live.snapshot().pending_tokens, 2);
+                assert_eq!(live.output_rate.read(at), Some((8.0, true)));
+            }
+        }
+        assert_eq!(live.snapshot().pending_tokens, 10);
+        assert_eq!(live.output_rate.read(1750), Some((10_000.0 / 750.0, false)));
+        live.observe_frame_at(
+            "message_end",
+            br#"{"message":{"role":"assistant","usage":{"output":15}}}"#,
+            1900,
+        );
+        assert_eq!(live.snapshot().pending_tokens, 0);
+        assert_eq!(live.output_rate.read(1900), Some((20.0, false)));
+        live.observe_frame_at("agent_end", b"{}", 1950);
+        assert_eq!(live.output_rate.read(1950), None);
     }
 
     #[test]

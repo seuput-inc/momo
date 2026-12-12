@@ -1238,6 +1238,54 @@ async fn bot_home_reports_thinking_phase_and_model_when_no_tool_has_run_yet() {
 }
 
 #[tokio::test]
+async fn omp_item_rate_combines_open_output_with_journal_usage_only_on_the_live_board() {
+    let lane = format!("test-omp-meter-{}", std::process::id());
+    let responder = crate::sidecar::register_test_live_lane(
+        &lane,
+        crate::sidecar::LaneLiveSnapshot {
+            phase: Some("responding".into()),
+            pending_tokens: 42,
+            output_rate: Some((21.0, true)),
+            ..Default::default()
+        },
+    );
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][3]["status"] = json!("running");
+    world["tabs"][3]["busy"] = json!(true);
+    world["tabs"][3]["laneTab"] = json!(lane);
+    let (host, _) = rig(
+        world,
+        Caps::default(),
+        main_of(|method, args| {
+            if method != "command" {
+                return None;
+            }
+            let data = match args["command"]["type"].as_str()? {
+                "get_state" => json!({"isStreaming":true, "tokensPerSecond":null}),
+                "get_session_stats" => {
+                    json!({"history":{"totalTokens":7800000},"tokens":{"total":150}})
+                }
+                _ => return None,
+            };
+            Some(json!({"success":true,"data":data}))
+        }),
+    );
+    own_rows(&host, &root, "OMP streaming");
+    let home = host
+        .items_answer_from(&json!({"protocol":2,"action":"botHome","bot":"b"}))
+        .await
+        .unwrap();
+    assert_eq!(home["live"][0]["usageTotal"], 7_800_042);
+    assert_eq!(home["live"][0]["tokensPerSecond"], 21.0);
+    assert_eq!(home["live"][0]["estimatedRate"], true);
+    let tab = host.host.state().tabs[3].clone();
+    assert_eq!(host.final_worker_tokens(&tab).await, 7_800_000);
+    crate::sidecar::unregister_test_lane(&lane);
+    responder.abort();
+}
+
+#[tokio::test]
 async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc() {
     use crate::sidecar::LaneLiveSnapshot;
 
@@ -1255,7 +1303,8 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
             phase: Some("tool_running".into()),
             model: Some("antigravity/gemini-2.5-pro".into()),
             complete: true,
-            total_tokens: 142_300,
+            total_tokens: 142_250,
+            pending_tokens: 50,
             output_rate: Some((61.5, true)),
         },
     );
@@ -1293,6 +1342,15 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
         .items_query(json!({"protocol": 2, "action": "botHome", "bot": "b", "device": null}))
         .await
         .unwrap();
+    let live = host
+        .items_answer_from(&json!({"protocol":2,"action":"itemsLive","bot":"b"}))
+        .await
+        .unwrap();
+    assert_eq!(live["live"][0]["usageTotal"], 142_300);
+    assert_eq!(live["live"][0]["tokensPerSecond"], 61.5);
+    assert_eq!(live["live"][0]["estimatedRate"], true);
+    let tab = host.host.state().tabs[3].clone();
+    assert_eq!(host.final_worker_tokens(&tab).await, 142_250);
     crate::sidecar::unregister_test_lane(&lane_tab);
     responder.abort();
 

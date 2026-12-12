@@ -14,6 +14,8 @@ import { LIVE_REVIEW_MS } from "./use-live-review";
 
 /** After a failed read (link down or transient host error), wait before retrying. */
 const RETRY_MS = 30_000;
+/** Sample a generating worker before the lane's two-second idle cutoff. Keep quiet homes on the review clock. */
+const METER_MS = 1_000;
 
 export type BotHomeReply = ItemsV2Reply<{ protocol: 2; action: "botHome"; bot: string }>;
 export type BotHomeRoutine = BotHomeReply["routines"][number];
@@ -88,12 +90,9 @@ export function useBotHome(
 					identity: reply.identity,
 					authoritative: !reply.legacy,
 				}));
-				const runningNow =
-					hasRunningWork ||
-					reply.workers.some(w => w.state === "working") ||
-					reply.live.length > 0 ||
-					(reply.backgroundTasks?.length ?? 0) > 0;
-				if (!reply.legacy && runningNow) schedule(LIVE_REVIEW_MS);
+				const working = reply.live.length > 0 || reply.workers.some(w => w.state === "working");
+				const runningNow = hasRunningWork || working || (reply.backgroundTasks?.length ?? 0) > 0;
+				if (!reply.legacy && runningNow) schedule(working ? METER_MS : LIVE_REVIEW_MS);
 			} catch {
 				// Older paired host (or test mock) without `botHome`: fall back to `itemsLive` when work is running.
 				if (!alive) return;
@@ -116,7 +115,7 @@ export function useBotHome(
 							identity: null,
 							authoritative: false,
 						}));
-						if (!liveReply.legacy) schedule(LIVE_REVIEW_MS);
+						if (!liveReply.legacy) schedule(liveReply.live.length ? METER_MS : LIVE_REVIEW_MS);
 						return;
 					} catch {
 						// Fall through to retry timer.

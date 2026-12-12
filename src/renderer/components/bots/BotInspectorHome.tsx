@@ -522,7 +522,7 @@ function callLine(line: Pick<ItemLiveLine, "tool" | "detail"> | undefined): stri
 	return oneLine(cleanDetail ? `${tool} · ${cleanDetail}` : tool);
 }
 
-/** Whole figures only. The rate gives way before the total as the panel narrows. */
+/** Keep the live rate beside the total even in the narrow inspector. */
 function ItemTokens({ total, rate, estimated }: { total?: number; rate?: number; estimated?: boolean }) {
 	const t = useT();
 	return (
@@ -538,7 +538,7 @@ function ItemTokens({ total, rate, estimated }: { total?: number; rate?: number;
 			)}
 			{rate != null && rate >= 0.05 && (
 				<span
-					className="hidden shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle) tabular-nums @min-[310px]/item:inline"
+					className="shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle) tabular-nums"
 					data-inspector-item-rate
 					title={estimated ? t("chat.meter.estimatedTitle") : undefined}
 				>
@@ -603,6 +603,7 @@ function WorkingItemRow({
 	const atWork = worker?.state === "working";
 	const review = worker?.state === "idle" && Boolean(worker.branch);
 	const meter = line ?? (atWork ? workerLive : undefined);
+	const rate = !review && fresh ? meter?.tokensPerSecond : undefined;
 	const since = review
 		? undefined
 		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
@@ -680,7 +681,10 @@ function WorkingItemRow({
 					{side && (
 						// What it does now is the line; a long model name gives way first.
 						<span
-							className="max-w-2/5 flex-none truncate text-(--sc-text-subtle) tabular-nums"
+							className={cx(
+								"truncate text-(--sc-text-subtle) tabular-nums",
+								rate ? "max-w-1/4 @min-[350px]/item:max-w-2/5" : "max-w-2/5 flex-none",
+							)}
 							data-inspector-item-side
 						>
 							{side}
@@ -688,7 +692,7 @@ function WorkingItemRow({
 					)}
 					<ItemTokens
 						total={Math.max(line?.usageTotal ?? workerLive?.usageTotal ?? 0, item.usageTotal ?? 0)}
-						rate={!review && fresh ? meter?.tokensPerSecond : undefined}
+						rate={rate}
 						estimated={meter?.estimatedRate}
 					/>
 					{review && merge && <MergeButton className="relative z-(--sc-z-raised)" onClick={merge} />}

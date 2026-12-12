@@ -257,6 +257,8 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 				]
 			: [];
 	const live42 = {
+		usageTotal: 7_800_000,
+		tokensPerSecond: 63.2,
 		tool: "Bash",
 		detail: "cargo test -p momo-core",
 		model: "anthropic/claude-opus-5-5",
@@ -264,6 +266,9 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 		elapsed: 194_000,
 	};
 	const live46 = {
+		usageTotal: 142_300,
+		tokensPerSecond: 36.7,
+		estimatedRate: true,
 		tool: "Edit",
 		detail: "BotInspectorHome.tsx",
 		model: "openai/gpt-5.4",

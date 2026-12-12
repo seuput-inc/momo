@@ -301,7 +301,7 @@ impl AgentControl {
             }
             info.phase = snap.phase.as_deref().and_then(active_turn_phase);
             info.model = snap.model.clone();
-            info.total_tokens = snap.total_tokens;
+            info.total_tokens = snap.total_tokens.saturating_add(snap.pending_tokens);
             info.output_rate = snap.output_rate;
             if snap.complete {
                 return info;
@@ -314,13 +314,20 @@ impl AgentControl {
             call(json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 8 })),
         );
         info.total_tokens = tokens;
-        if let Some(rate) = state
+        if lane_snap.is_some() {
+            // OMP can finish a message while get_session_stats is in flight. Read
+            // the open message after the journal so we never add it twice.
+            if let Some(lane) = tab.lane_tab.as_deref()
+                && let Some(current) = crate::sidecar::lane_live_snapshot(lane).await
+            {
+                info.total_tokens = tokens.saturating_add(current.pending_tokens);
+                info.output_rate = current.output_rate;
+            }
+        } else if let Some(rate) = state
             .as_ref()
+            .filter(|s| s["isStreaming"] == true)
             .and_then(|s| s["tokensPerSecond"].as_f64())
             .filter(|rate| *rate > 0.0)
-            && (info.output_rate.is_some()
-                || (lane_snap.is_none()
-                    && state.as_ref().is_some_and(|s| s["isStreaming"] == true)))
         {
             info.output_rate = Some((rate, false));
         }
