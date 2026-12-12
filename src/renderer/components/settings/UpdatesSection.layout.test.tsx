@@ -333,6 +333,24 @@ describe("UpdatesSection redesigned card layout", () => {
 		expect(diagCard?.querySelector("#setting-about-star")).not.toBeNull();
 	});
 
+	it("offers only Now and Later while a downloaded update counts down", async () => {
+		const downloaded: UpdateStatus = {
+			state: "downloaded",
+			version: "0.8.0",
+			mode: "relaunch",
+			restartAt: Date.now() + 60000,
+		};
+		updaterCheck.mockResolvedValue(downloaded);
+		useUpdaterStore.getState().setStatus(downloaded);
+		await loadLocale("ko");
+		setLanguageOverride("ko");
+		await mount();
+		const hero = document.body.querySelector("[data-about-brand]")!;
+		expect(
+			[...hero.querySelectorAll("button:not([data-version-summary-toggle])")].map(button => button.textContent),
+		).toEqual([translate("updater.card.restartNow"), translate("updater.card.later")]);
+	});
+
 	it("keeps a manual re-check control for host omp when local Momo update is downloaded and ready", async () => {
 		const downloaded: UpdateStatus = { state: "downloaded", version: "0.8.0", mode: "relaunch" };
 		updaterCheck.mockResolvedValue(downloaded);

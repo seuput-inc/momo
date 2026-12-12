@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
-import { webRuntime } from "../../web/runtime";
 import { Button } from "../common";
 import { SettingsSwitchRow } from "../settings/SettingsLayout";
+import { showDesktopPetSetting } from "../settings/settings-catalog";
 import { useSpritePicker } from "./PetOverlay";
 import { followPetPrefs, resetPetSprite, setPetEnabled, usePetPrefs } from "./pet-prefs";
 
@@ -12,7 +12,7 @@ export function DesktopPetRow() {
 	const sprite = usePetPrefs(state => state.sprite);
 	const picker = useSpritePicker();
 	useEffect(() => followPetPrefs(), []);
-	if (webRuntime() !== null) return null;
+	if (!showDesktopPetSetting()) return null;
 	return (
 		<SettingsSwitchRow
 			checked={enabled}

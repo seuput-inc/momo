@@ -103,6 +103,15 @@ const wired = (name: string): CommandAffordance => {
 };
 
 describe("one-shot action wiring", () => {
+	it("opens the compare row under Orchestration", () => {
+		const openSettings = vi.fn();
+		ctx = { ...ctx, openSettings };
+		const affordance = wired("model-compare");
+		if (affordance.kind !== "window") throw new Error("expected window");
+		affordance.open();
+		expect(openSettings).toHaveBeenCalledWith("orchestration:compare");
+	});
+
 	it("prewalk toggle arms via set_prewalk and mirrors the server state into the store", async () => {
 		const affordance = wired("prewalk");
 		if (affordance.kind !== "toggle") throw new Error("expected toggle");

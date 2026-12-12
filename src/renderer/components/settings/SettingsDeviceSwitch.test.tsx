@@ -218,7 +218,8 @@ describe("Settings device pills", () => {
 			.apply(hostsState([host(STUDIO, "Studio", "offline"), host(LAPTOP, "Laptop", "connecting")]));
 		focus([tab("g-local"), tab("g-studio", STUDIO)], "g-local");
 		await mount();
-		expect(pill(STUDIO)?.className).toContain("opacity-60");
+		expect(pill(STUDIO)?.className).toContain("text-(--sc-text-muted)");
+		expect(pill(STUDIO)?.className).not.toMatch(/(?:^|\s)opacity-/);
 		expect(pill("local")?.className).not.toContain("opacity-60");
 
 		await click(STUDIO);
@@ -233,14 +234,29 @@ describe("Settings device pills", () => {
 	});
 
 	it("moves focus with the arrow keys without showing the device it passes", async () => {
-		useRemoteStore.getState().apply(hostsState([host(STUDIO, "Studio", "online")]));
+		useRemoteStore
+			.getState()
+			.apply(hostsState([host(STUDIO, "Studio", "online"), host(LAPTOP, "Laptop", "offline")]));
 		focus([tab("h-local"), tab("h-studio", STUDIO)], "h-local");
 		await mount();
-		const event = new Event("keydown", { bubbles: true, cancelable: true });
-		Object.defineProperty(event, "key", { value: "ArrowRight" });
-		await act(async () => {
-			document.querySelector("[role='tablist']")?.dispatchEvent(event);
-		});
+		let focused = "local";
+		for (const id of [focused, STUDIO, LAPTOP])
+			pill(id)!.focus = () => {
+				focused = id;
+			};
+		const arrow = async (key: string) => {
+			const event = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(event, "key", { value: key });
+			await act(async () => {
+				pill(focused)!.dispatchEvent(event);
+			});
+		};
+		await arrow("ArrowRight");
+		expect(focused).toBe(STUDIO);
+		await arrow("ArrowRight");
+		expect(focused).toBe(LAPTOP);
+		await arrow("ArrowLeft");
+		expect(focused).toBe(STUDIO);
 		expect(switchTab).not.toHaveBeenCalled();
 		expect(openTab).not.toHaveBeenCalled();
 		expect(shownIds()).toEqual(["local"]);

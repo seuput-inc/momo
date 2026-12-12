@@ -41,6 +41,7 @@ export function createRegistrySync<
 	let unsubscribe: (() => void) | undefined;
 	const retired = new Set<string>();
 	let epoch = 0;
+	let readId = 0;
 	const isRetiredCoreInstance = (id: string | null | undefined) => Boolean(id && retired.has(id));
 
 	function ensureSync() {
@@ -69,13 +70,14 @@ export function createRegistrySync<
 		async load(force = false, revalidate = false): Promise<Value> {
 			const api = getApi();
 			if (!api) {
-				set({ loaded: true, loading: false });
+				set({ loading: false });
 				return select(get());
 			}
 			ensureSync();
 			const start = get();
 			if (start.loaded && !force && !start.error) return select(start);
 			const startedAt = epoch;
+			const request = ++readId;
 			set({ loading: true, error: null });
 			try {
 				const result = await read(api, revalidate);
@@ -94,7 +96,10 @@ export function createRegistrySync<
 				}
 				get().applySnapshot(result);
 			} catch (cause) {
-				set({ loaded: true, loading: false, error: cause instanceof Error ? cause.message : String(cause) });
+				// Only a snapshot establishes loaded. A failed refresh keeps the last good revision,
+				// and a late failure cannot invalidate a newer read or a pushed snapshot.
+				if (request === readId && get().loading)
+					set({ loading: false, error: cause instanceof Error ? cause.message : String(cause) });
 			}
 			return select(get());
 		},
@@ -104,6 +109,7 @@ export function createRegistrySync<
 			bound = undefined;
 			retired.clear();
 			epoch = 0;
+			readId++;
 		},
 	};
 }

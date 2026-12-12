@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { translate } from "../../lib/i18n";
+import { setWebRuntime, type WebRuntime } from "../../web/runtime";
 import { searchSettings } from "./settings-search";
 
 const top = (query: string) =>
@@ -37,6 +38,16 @@ const CASES: readonly [query: string, target: string][] = [
 ];
 
 describe("settings findability", () => {
+	it("finds the desktop pet only where its row exists", () => {
+		expect(top("desktopPet")).toContainEqual(expect.objectContaining({ rowId: "setting-gui-desktopPet" }));
+		setWebRuntime({} as WebRuntime);
+		try {
+			expect(top("desktopPet")).toEqual([]);
+			expect(top("펫")).toEqual([]);
+		} finally {
+			setWebRuntime(null as unknown as WebRuntime);
+		}
+	});
 	it.each(CASES)("%s → %s", (query, target) => {
 		const results = top(query);
 		expect(results.length, query).toBeGreaterThan(0);

@@ -10,7 +10,6 @@
  * Nothing shows until a computer is paired: one pill is no choice.
  */
 import type { RemoteLinkState } from "../../../shared/ipc-types";
-import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { LOCAL_DEVICE, showSettingsOf } from "../../lib/settings-device";
 import { useFocusedHost, usePairedHosts, useRemoteStore } from "../../stores/remote";
@@ -51,7 +50,7 @@ export function SettingsDeviceSwitch() {
 			leading: <StatusDot decorative pulse={pill.state === "connecting"} tone={TONE[pill.state]} />,
 			trailing: <span className="sr-only">, {state}</span>,
 			tooltip: where,
-			className: cx("max-w-48", pill.state !== "online" && "opacity-60"),
+			className: "max-w-48",
 			attrs: { "data-settings-device": pill.id, "data-link-state": pill.state },
 		};
 	});
