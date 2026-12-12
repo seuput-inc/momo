@@ -6,7 +6,7 @@
 import { KeyRound, Settings2, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
-import { refreshModelState } from "../../hooks/session-hydration";
+import { hydrateTabSession, refreshModelState } from "../../hooks/session-hydration";
 import { applyModelInfo, hydrateSession } from "../../hooks/use-rpc-events";
 import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { compactionPointValue, useCompactionPoints } from "../../lib/compaction-limits";
@@ -18,10 +18,11 @@ import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-
 import { useTabRpc } from "../../lib/tab-rpc";
 import { hasAccountsApi } from "../../stores/accounts";
 import { chosenModelOf, useModelStore } from "../../stores/model";
-import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { type SessionStore, useSessionStore } from "../../stores/session";
+import { sessionRuntimeStore, useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
+import { pickerLevels, queueTurnSelection } from "../../stores/turn-selection";
 import { useUiStore } from "../../stores/ui";
 import {
 	Badge,
@@ -124,9 +125,14 @@ function LegacyOmpModelPicker() {
 			(!accountRead || r.pickerAvailability === "account-unverified"),
 	);
 	const catalogProviders = useModelStore(s => s.providers);
-	const current = useModelStore(chosenModelOf);
+	const live = useModelStore(chosenModelOf);
+	const pending = useModelStore(s => s.nextTurn?.target);
+	const current = pending?.model ?? live;
 	const autoRoute = useModelStore(s => s.claudeApiRoute);
-	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
+	const autoSelected = pending
+		? Boolean(pending.auto)
+		: Boolean(autoRoute && autoRoute.provider === current?.provider);
+	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	const refreshProviders = useModelStore(s => s.refreshProviders);
 	const contextUsage = useSessionStore(s => s.contextUsage);
 	const sidecarReady = useSessionStore(s => s.status) === "ready";
@@ -346,10 +352,8 @@ function LegacyOmpModelPicker() {
 	);
 	const indexByKey = useMemo(() => new Map(flatOptions.map((o, i) => [o.key, i])), [flatOptions]);
 
-	const isOverContext = (m: ModelInfo) =>
-		(contextUsage?.tokens ?? 0) > 0 &&
-		(m.contextWindow ?? 0) > 0 &&
-		(contextUsage?.tokens ?? 0) > (m.contextWindow ?? 0);
+	const isOverContext = (m: ModelInfo, usage = contextUsage) =>
+		(m.contextWindow ?? 0) > 0 && (usage?.tokens ?? 0) > (m.contextWindow ?? 0);
 
 	const describeModel = (m: ModelInfo): string => {
 		const isCurrent = current?.provider === m.provider && current.id === m.id;
@@ -385,15 +389,17 @@ function LegacyOmpModelPicker() {
 
 	const select = async (provider: string, modelId: string, auto: boolean, accountId?: string) => {
 		if (!sidecarReady) return;
-		setSwitching(accountId ? `${accountId}:${provider}/${modelId}` : `${provider}/${modelId}`);
-		try {
-			const target = availableModels.find(
-				m =>
-					m.provider === provider &&
-					m.id === modelId &&
-					(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
-			);
-			const overContext = target !== undefined && isOverContext(target);
+
+		const target = availableModels.find(
+			m =>
+				m.provider === provider &&
+				m.id === modelId &&
+				(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
+		);
+		const apply = async () => {
+			// The last answer may have filled the destination's context since the pick.
+			const session = sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore;
+			const overContext = target !== undefined && isOverContext(target, session.getState().contextUsage);
 			if (overContext) {
 				const {
 					response: compactRes,
@@ -420,9 +426,34 @@ function LegacyOmpModelPicker() {
 					: await tabRpc.setModel(provider, modelId);
 			if (!response.success) return void toastError({ title: t("modelPicker.failed"), error: response });
 			if (tabId) applyModelInfo(response.data, tabId, { picked: true });
-			if (overContext) await hydrateSession();
+			if (overContext) await (tabId ? hydrateTabSession(tabId) : hydrateSession());
 			else if (tabId) await refreshModelState(tabId);
+			return true;
+		};
+		const original =
+			live?.id === modelId &&
+			(!accountId || (live as RemoteAwareModel).accountId === accountId) &&
+			(auto ? autoRoute?.provider === live.provider : !autoRoute && live.provider === provider);
+		if (
+			target &&
+			queueTurnSelection(tabId, {
+				target: original
+					? undefined
+					: {
+							model: target,
+							auto,
+							nativeBackend: false,
+							levels: target.reasoning === false ? [] : undefined,
+							apply: async () => (await apply()) === true,
+						},
+			})
+		) {
 			close();
+			return;
+		}
+		setSwitching(accountId ? `${accountId}:${provider}/${modelId}` : `${provider}/${modelId}`);
+		try {
+			if (await apply()) close();
 		} catch (cause) {
 			toastError({ title: t("modelPicker.failed"), error: cause });
 		} finally {
@@ -599,9 +630,7 @@ function LegacyOmpModelPicker() {
 												const isCurrent =
 													current?.id === model.id &&
 													(!meta.accountId || !currentAcct || currentAcct === meta.accountId) &&
-													(auto
-														? autoRoute?.provider === current.provider
-														: current.provider === model.provider && !autoRoute);
+													(auto ? autoSelected : current.provider === model.provider && !autoSelected);
 												const over = !isCurrent && isOverContext(model);
 												const label = labels.get(`${model.provider}/${model.id}`) ?? {
 													name: modelDisplayName(model),
