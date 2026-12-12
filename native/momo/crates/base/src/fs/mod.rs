@@ -27,6 +27,7 @@ pub mod path;
 mod read;
 pub mod save_copy;
 mod sidebar;
+pub use sidebar::linked_root;
 pub mod workspace;
 
 use serde_json::Value;
