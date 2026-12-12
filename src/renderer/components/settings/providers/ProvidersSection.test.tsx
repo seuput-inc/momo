@@ -1385,8 +1385,8 @@ describe("ProviderAccounts", () => {
 		);
 	});
 
-	it.each([undefined, HOST_ID])("renders registry and stored credentials under one company on %s", async device => {
-		const profile: RegisteredAccount = {
+	function ompProfile(subProvider: string): RegisteredAccount {
+		return {
 			id: "profile",
 			kind: "omp",
 			backend: { kind: "omp" },
@@ -1395,12 +1395,44 @@ describe("ProviderAccounts", () => {
 			enabled: true,
 			identity: null,
 			customBaseUrl: null,
-			cachedModels: [{ id: "model", name: "Model", provider: "omp", subProvider: "anthropic-api-key-2" }],
+			cachedModels: [{ id: "model", name: "Model", provider: "omp", subProvider }],
 			status: { state: "ready" },
 			createdAtMs: 1,
 			updatedAtMs: 1,
 			lastVerifiedAtMs: null,
 		};
+	}
+
+	it("omits the inline OMP picker and offers one endpoint action even with an empty catalog", async () => {
+		const profile = ompProfile("google");
+		Reflect.set(window.omp, "accounts", { list: async () => ({ accounts: [profile], revision: 1 }) });
+		try {
+			useSessionStore.setState({ status: "ready" });
+			focusTab(undefined);
+			getProviders.mockResolvedValue(providersResponse(snapshot([])));
+			await mount(<AccountsSection />);
+			expect(document.querySelector('[data-settings-group="google"] [data-account-route]')?.textContent).toBe(
+				"Gemini",
+			);
+			expect(document.querySelectorAll("[data-add-account-button]")).toHaveLength(1);
+			expect(
+				document.querySelector(`input[placeholder="${translate("providerList.searchPlaceholder")}"]`),
+			).toBeNull();
+			expect(text()).not.toContain(translate("providers.picker.none"));
+			expect(button(translate("providers.add"))).toBeUndefined();
+			const customButtons = [...document.querySelectorAll("button")].filter(
+				el => el.textContent?.trim() === translate("providerList.addCustom"),
+			);
+			expect(customButtons).toHaveLength(1);
+			expect(customButtons[0]).toBe(document.querySelector("#settings-models-custom [data-custom-add]"));
+		} finally {
+			Reflect.deleteProperty(window.omp, "accounts");
+			useAccountsStore.getState().reset();
+		}
+	});
+
+	it.each([undefined, HOST_ID])("renders registry and stored credentials under one company on %s", async device => {
+		const profile = ompProfile("anthropic-api-key-2");
 		const cli: RegisteredAccount = {
 			...profile,
 			id: "cli",
@@ -1440,6 +1472,9 @@ describe("ProviderAccounts", () => {
 				"API",
 			]);
 			expect(company.querySelector('[data-provider-account="7"]')?.textContent).toContain(accounts[0].label);
+			expect(company.querySelector('[data-provider-account="7"] [data-account-route]')?.textContent).toBe("Claude");
+			expect(document.querySelector("[data-provider-add]")).toBeNull();
+			expect(button(translate("providers.add"))).toBeUndefined();
 			expect(document.querySelectorAll('[data-custom-provider="anthropic-api-key-2"]')).toHaveLength(1);
 			expect(
 				document.querySelector('[data-settings-group="omp"], [data-settings-group="anthropic-api-key-2"]'),

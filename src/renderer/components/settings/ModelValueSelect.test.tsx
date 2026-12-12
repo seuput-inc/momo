@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderInfo, ProvidersResult, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
-import { ModelValueSelect, settingRefKind } from "./ModelValueSelect";
+import { ModelValueSelect, modelValueGroups, settingRefKind } from "./ModelValueSelect";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -27,6 +27,18 @@ Object.assign(globalThis as Record<string, unknown>, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 (globalThis as Record<string, unknown>).requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+
+it("groups stock model options by company while preserving distinct service selectors", () => {
+	const groups = modelValueGroups(
+		["openai-codex", "google-antigravity", "google", "anthropic"].map(provider => ({ provider, id: "shared" })),
+		[],
+	);
+	expect(groups.map(group => group.label)).toEqual(["Anthropic", "Google", "OpenAI"]);
+	expect(groups[1].options.map(option => [option.value, option.suffix])).toEqual([
+		["google-antigravity/shared", "Antigravity"],
+		["google/shared", "Gemini"],
+	]);
+});
 
 function provider(id: string, disabled: boolean): ProviderInfo {
 	return { id, name: id, authenticated: true, loginAvailable: false, disabled, modelCount: 1 };

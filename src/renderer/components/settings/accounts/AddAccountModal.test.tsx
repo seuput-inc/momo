@@ -170,6 +170,14 @@ describe("AddAccountModal › OMP", () => {
 			setLanguageOverride(lang);
 			const host = fakeHost();
 			await mount(host);
+			const first = document.querySelector('[data-add-account-step="category"]')!;
+			expect(Array.from(first.querySelectorAll("button"), row => row.textContent)).toEqual([
+				"Antigravity",
+				"Claude Code",
+				"Codex",
+				"OMP",
+			]);
+			expect(first.textContent).not.toContain(lang === "ko" ? "CLI 도구" : "Provider CLI");
 			await click('[data-wizard-category="omp"]');
 
 			expect(document.querySelector('[data-add-account-step="omp"]')).not.toBeNull();
@@ -332,12 +340,13 @@ describe("AddAccountModal › OMP", () => {
 		45_000,
 	);
 
-	it("starts Gemini subscription login directly from the first step", async () => {
-		const gemini = { id: "google-gemini-cli", name: "Gemini", available: true };
+	it.each(["google-gemini-cli", "google"])("starts the Gemini route %s inside OMP", async id => {
+		const gemini = { id, name: "Gemini", available: true };
 		const host = fakeHost([gemini]);
 		runtimeCommand.fn.mockResolvedValue({ type: "response", success: true, data: { providers: [gemini] } });
 		await mount(host);
-		await click('[data-wizard-backend="google-gemini-cli"]');
+		await click('[data-wizard-category="omp"]');
+		await click(`[data-provider-connect="${id}"]`);
 		expect(signIn.start).toHaveBeenCalledExactlyOnceWith(gemini.id);
 	});
 

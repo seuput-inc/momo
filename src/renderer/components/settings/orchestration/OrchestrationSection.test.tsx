@@ -382,7 +382,7 @@ describe("OrchestrationSection", () => {
 			)!;
 			await act(async () => trigger.click());
 			await act(async () =>
-				document.querySelector<HTMLButtonElement>('[data-model-provider-tab="provider_cli:codex"]')!.click(),
+				document.querySelector<HTMLButtonElement>('[data-model-provider-tab="openai"]')!.click(),
 			);
 			await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')!.click());
 			expect(savedConfig[role]?.modelId).toBe("gpt-5.4");
@@ -392,9 +392,7 @@ describe("OrchestrationSection", () => {
 				)[1]!;
 				await act(async () => add.click());
 				await act(async () =>
-					document
-						.querySelector<HTMLButtonElement>('[data-model-provider-tab="provider_cli:claude_code"]')!
-						.click(),
+					document.querySelector<HTMLButtonElement>('[data-model-provider-tab="anthropic"]')!.click(),
 				);
 				await act(async () =>
 					document.querySelector<HTMLButtonElement>('[data-model-id="claude-sonnet-4-6"]')!.click(),

@@ -9,14 +9,14 @@
  */
 
 import { z } from "zod/mini";
-import providerAliases from "../../native/momo/crates/agent/src/accounts/provider-aliases.json";
-import { isClaudeKeyProvider } from "../../resources/gui-bridge/claude-key-id";
 import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
+import { accountListProvider } from "./account-provider";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
 import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
 import type { UsageEntry } from "./usage-overview";
 
 export type { AccountRuntimeKind } from "./account-channels";
+export { accountListProvider, accountProviderKey } from "./account-provider";
 
 export const ACCOUNT_RUNTIME_KINDS = ["provider_cli", "direct_api", "omp"] as const;
 export const AccountRuntimeKindSchema = z.enum(ACCOUNT_RUNTIME_KINDS);
@@ -243,47 +243,36 @@ export function roleModelKey(accounts: readonly RegisteredAccount[], ref: Accoun
 	return accountModelRefKey(model ? { ...ref, modelId: model.id } : ref);
 }
 
-/** Same vendor across registry backend ids and stock provider ids. Unknown endpoints keep their own id. */
-export function accountProviderKey(backend: BackendId, subProvider?: string | null): string {
-	const id = backend.kind === "omp" ? subProvider || "omp" : backend.provider;
-	return Object.hasOwn(providerAliases, id) ? providerAliases[id as keyof typeof providerAliases] : id;
-}
-
-/** Named Claude key entries are independent model routes, but one company in the accounts list. */
-export function accountListProvider(backend: BackendId, provider?: string | null) {
-	const key = accountProviderKey(backend, provider);
-	return isClaudeKeyProvider(key) ? "anthropic" : key;
-}
-
 /** Preserve registry order. One profile can have sign-ins and models at several providers. */
 export function groupAccountsByProvider(
 	accounts: readonly RegisteredAccount[],
 	entries?: readonly UsageEntry[],
 	profile?: { accountId: string; providers: string[] },
 ) {
-	const groups = new Map<string, RegisteredAccount[]>();
+	const groups = new Map<string, Map<RegisteredAccount, Set<string>>>();
 	for (const account of accounts) {
 		const providers = new Set<string>();
 		if (account.backend.kind === "omp") {
 			if (profile?.accountId === account.id) {
-				for (const id of profile.providers) providers.add(accountListProvider(account.backend, id));
+				for (const id of profile.providers) providers.add(id);
 			}
 			for (const entry of entries ?? []) {
-				if (entry.accountId === account.id && entry.provider !== "omp")
-					providers.add(accountListProvider(account.backend, entry.provider));
+				if (entry.accountId === account.id && entry.provider !== "omp") providers.add(entry.provider);
 			}
 			// A newly created profile's curated fallback catalog does not establish a sign-in.
 			if (account.modelsSource !== "fallback")
 				for (const model of account.cachedModels) {
 					const id = model.subProvider || model.provider;
-					if (id && id !== "omp") providers.add(accountListProvider(account.backend, id));
+					if (id && id !== "omp") providers.add(id);
 				}
-		}
-		if (!providers.size) providers.add(accountListProvider(account.backend));
-		for (const key of providers) {
-			const group = groups.get(key);
-			if (group) group.push(account);
-			else groups.set(key, [account]);
+		} else providers.add(account.backend.provider);
+		for (const provider of providers.size ? providers : [undefined]) {
+			const key = accountListProvider(account.backend, provider);
+			const group = groups.get(key) ?? new Map<RegisteredAccount, Set<string>>();
+			const routes = group.get(account) ?? new Set<string>();
+			if (provider) routes.add(provider);
+			group.set(account, routes);
+			groups.set(key, group);
 		}
 	}
 	return groups;

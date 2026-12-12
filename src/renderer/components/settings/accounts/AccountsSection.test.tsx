@@ -245,8 +245,14 @@ describe("AccountsSection", () => {
 			kind: "direct_api",
 			backend: { kind: "direct_api", provider: "open_ai" },
 		};
+		const agy: RegisteredAccount = {
+			...cli,
+			id: "agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			cachedModels: [{ id: "claude", name: "Claude", provider: "anthropic" }],
+		};
 		const target = {
-			accounts: { list: vi.fn(async () => ({ accounts: [cli, omp, api], revision: 1 })) },
+			accounts: { list: vi.fn(async () => ({ accounts: [cli, omp, api, agy], revision: 1 })) },
 			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
 		};
 		const localList = vi.fn(async () => ({ accounts: [], revision: 0 }));
@@ -262,7 +268,14 @@ describe("AccountsSection", () => {
 				el => el.textContent,
 			);
 		expect(badges("openai")).toEqual(["OMP", "API", "CLI"]);
-		expect(badges("google")).toEqual(["OMP"]);
+		const google = container!.querySelector('[data-settings-group="google"]')!;
+		expect(badges("google").sort()).toEqual(["CLI", "OMP"]);
+		const routes = (id: string) =>
+			Array.from(google.querySelectorAll(`[data-account-card="${id}"] [data-account-route]`), el => el.textContent);
+		expect(routes("agy")).toEqual(["Antigravity"]);
+		expect(routes("acct_omp")).toEqual(["Gemini"]);
+		expect(container!.querySelectorAll('[data-account-card="agy"]')).toHaveLength(1);
+		expect(container!.querySelector('[data-settings-group="antigravity-cli"]')).toBeNull();
 		expect(localList).not.toHaveBeenCalled();
 		expect(container?.querySelector('[data-settings-group="anthropic"] [data-test-key]')).not.toBeNull();
 		expect(container?.querySelector('[data-settings-group="omp"]')).toBeNull();
@@ -285,36 +298,8 @@ describe("AccountsSection", () => {
 			ompInstalled: false,
 			ompVersion: null,
 		}));
-		const addApi = vi.fn(async () => ({
-			ok: true,
-			account: {
-				id: "acct_gemini",
-				kind: "direct_api" as const,
-				backend: { kind: "direct_api" as const, provider: "google" as const },
-				label: "Gemini Work",
-				enabled: true,
-				identity: null,
-				storage: { kind: "encrypted_secret" as const },
-				customBaseUrl: null,
-				cachedModels: [
-					{
-						id: "gemini-2.5-pro",
-						name: "Gemini 2.5 Pro",
-						provider: "google",
-						reasoning: true,
-						contextWindow: 1_000_000,
-					},
-				],
-				status: { state: "ready" as const },
-				createdAtMs: 1,
-				updatedAtMs: 1,
-				lastVerifiedAtMs: 1,
-			},
-			error: null,
-		}));
-
 		Reflect.set(window, "omp", {
-			accounts: { list, probeHost, addApi },
+			accounts: { list, probeHost },
 			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
 		});
 
@@ -337,19 +322,7 @@ describe("AccountsSection", () => {
 		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
 		expect(container?.querySelector("#settings-account-rotation [role=radiogroup]")).not.toBeNull();
 		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
-		// The first step lists each CLI itself (one pick signs in), then Direct API and OMP.
-		expect(
-			Array.from(document.querySelectorAll("[data-wizard-backend]"), row => row.getAttribute("data-wizard-backend")),
-		).toEqual(["antigravity", "claude_code", "codex", "google-gemini-cli"]);
-		await act(async () => document.querySelector<HTMLButtonElement>('[data-wizard-category="direct_api"]')!.click());
-		const form = document.querySelector('[data-add-account-step="configure"]');
-		expect(Array.from(form!.querySelectorAll("input"), input => input.id)).toEqual([
-			"wizard-api-key",
-			"wizard-api-url",
-		]);
-		const back = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Back");
-		await act(async () => back!.click());
-		expect(document.querySelector('[data-add-account-step="category"]')).not.toBeNull();
+		expect(document.querySelectorAll("[data-wizard-backend], [data-wizard-category]")).toHaveLength(4);
 	});
 
 	it.each(["en", "ko"] as const)(
@@ -555,11 +528,19 @@ describe("AccountsSection", () => {
 				container!.querySelectorAll('#settings-accounts-list [data-settings-group]:not([data-settings-group=""])'),
 				node => node.getAttribute("data-settings-group"),
 			),
-		).toEqual(["anthropic", "antigravity-cli", "google", "openai"]);
-		for (const key of ["anthropic", "antigravity-cli", "openai", "google"]) {
+		).toEqual(["anthropic", "google", "openai"]);
+		for (const key of ["anthropic", "openai", "google"]) {
 			const groups = container?.querySelectorAll(`[data-settings-group="${key}"]`);
 			expect(groups).toHaveLength(1);
-			expect(groups?.[0].querySelectorAll("[data-account-card]")).toHaveLength(2);
+			expect(groups?.[0].querySelectorAll("[data-account-card]")).toHaveLength(key === "google" ? 4 : 2);
+		}
+		for (const [id, label] of [
+			["acct_1", "Claude"],
+			["codex_1", "Codex"],
+			["antigravity_1", "Antigravity"],
+			["acct_3", "Gemini"],
+		]) {
+			expect(container?.querySelector(`[data-account-card="${id}"] [data-account-route]`)?.textContent).toBe(label);
 		}
 		expect(container?.querySelector('[aria-label="Rename account"], [aria-label="계정 이름 바꾸기"]')).toBeNull();
 		expect(container?.querySelector('[data-account-card="acct_1"] [data-account-plan]')?.textContent).toBe("Max");

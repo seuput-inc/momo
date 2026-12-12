@@ -112,6 +112,7 @@ export function ClaudeApiBilling() {
 export function ProviderAccountRows(p: {
 	group: ProviderGroup;
 	embedded?: boolean;
+	route?: string;
 	state: ProviderAccountsState;
 	layout: AccountRowLayout;
 	keyName: (id: string) => string;
@@ -221,6 +222,7 @@ export function ProviderAccountRows(p: {
 					actionName={`${fullName} ${[names[index]?.address, names[index]?.suffix].filter(Boolean).join(" ")}`}
 					badges={
 						<>
+							{p.route && <Badge data-account-route>{p.route}</Badge>}
 							<Badge data-account-connection>{account.type === "api_key" ? "API" : "OMP"}</Badge>
 							<AccountBadges account={account} />
 						</>

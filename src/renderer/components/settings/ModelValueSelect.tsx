@@ -16,6 +16,7 @@ import {
 	compactModelLabels,
 	groupModelsByProvider,
 	type ModelRef,
+	stockModelService,
 } from "./providers/provider-marks";
 
 export type SettingRefKind = "model" | "provider";
@@ -69,7 +70,12 @@ export function modelValueGroups(
 	const named = labels ?? compactModelLabels(unique);
 	return groupModelsByProvider(unique, providers).map(group => ({
 		label: group.name,
-		options: group.models.map(model => modelValueOption(model, named)),
+		options: group.models.map(model => {
+			const option = modelValueOption(model, named);
+			const service = stockModelService(model.provider);
+			if (service) option.suffix = [service, option.suffix].filter(Boolean).join(" · ");
+			return option;
+		}),
 	}));
 }
 
@@ -86,7 +92,7 @@ async function providerOptions(read: () => Promise<ProvidersResult>): Promise<Mo
 }
 
 const matches = (option: ModelValueOption, needle: string) =>
-	[option.value, option.label, option.fullName, option.detail].some(text =>
+	[option.value, option.label, option.fullName, option.detail, option.suffix].some(text =>
 		(text ?? "").toLowerCase().includes(needle),
 	);
 const optionTitle = (option: ModelValueOption) =>

@@ -131,7 +131,7 @@ export function ProviderGroupItem({
 				{single && detail !== undefined && badges && (
 					<span className="flex shrink-0 items-center gap-1.5">{badges}</span>
 				)}
-				{onAdd && (
+				{!embedded && onAdd && (
 					<Button
 						aria-label={t("providers.accounts.addTo", { provider: fullName })}
 						data-provider-add={provider.id}

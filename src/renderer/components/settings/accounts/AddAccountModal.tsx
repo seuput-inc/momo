@@ -6,15 +6,14 @@
  * - Provider CLI (Claude Code, Codex CLI, Antigravity CLI): the row starts a new sign-in at once.
  * - OMP runtime: the provider list, in the dialog; a pick adds a new OMP profile and signs that provider in
  *   (`AddAccountModalOmp.tsx`).
- * - Direct LLM API (Anthropic, OpenAI, Google Gemini, OpenRouter, OpenAI-Compatible): the one form
- *   step, an encrypted API key + optional/required base URL.
+ * - Existing direct API accounts can still renew their encrypted key.
  * Every account gets its own folder; that is how Momo always keeps accounts, so the wizard never says it.
  * Accounts stored earlier as an imported host login or a shared host OMP keep working as they are.
  */
 
-import { ArrowLeft, Cpu, ExternalLink, KeyRound } from "lucide-react";
+import { ArrowLeft, Cpu, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
+import { ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
 import {
 	type AccountsProbeHostResponse,
 	accountDisplayIdentity,
@@ -28,7 +27,6 @@ import { useAccountsStore as localAccountsStore } from "../../../stores/accounts
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
-import { ProviderMark } from "../providers/ProviderMark";
 import { AddAccountOmpStep } from "./AddAccountModalOmp";
 import { CliInstallInline } from "./CliToolsBlock";
 
@@ -51,20 +49,10 @@ export interface AddAccountModalProps {
 	onAdded?: (accountId: string) => void;
 }
 
-const GEMINI = { id: "google-gemini-cli", name: "Gemini" };
-
 const CLI_BACKENDS: readonly BackendId[] = [
 	{ kind: "provider_cli", provider: "antigravity" },
 	{ kind: "provider_cli", provider: "claude_code" },
 	{ kind: "provider_cli", provider: "codex" },
-];
-
-const API_BACKENDS: readonly BackendId[] = [
-	{ kind: "direct_api", provider: "anthropic" },
-	{ kind: "direct_api", provider: "open_ai" },
-	{ kind: "direct_api", provider: "google" },
-	{ kind: "direct_api", provider: "open_router" },
-	{ kind: "direct_api", provider: "open_ai_compatible" },
 ];
 
 export function AddAccountModal({
@@ -84,16 +72,13 @@ export function AddAccountModal({
 	const addCliCancel = useAccountsStore(state => state.addCliCancel);
 	const cliLoginStatus = useAccountsStore(state => state.cliLoginStatus);
 	const updateAccount = useAccountsStore(state => state.updateAccount);
-	const addApi = useAccountsStore(state => state.addApi);
 	const codeInput = useRef<HTMLInputElement>(null);
 	/** Where a failed or cancelled sign-in returns: the renewed account's form, else the first pick. */
 	const startStep = renew ? "configure" : "category";
 	const [answered, setAnswered] = useState(false);
 	const [step, setStep] = useState<"category" | "configure" | "omp" | "pending">("category");
-	const [category, setCategory] = useState<AccountRuntimeKind>("provider_cli");
 	const [selectedBackend, setSelectedBackend] = useState<BackendId>(CLI_BACKENDS[0]);
 	const [apiKey, setApiKey] = useState("");
-	const [customBaseUrl, setCustomBaseUrl] = useState("");
 	/** The category-step row whose add is running (a CLI's provider). */
 	const [busyRow, setBusyRow] = useState<string | null>(null);
 	const [probe, setProbe] = useState<AccountsProbeHostResponse | null>(null);
@@ -118,12 +103,10 @@ export function AddAccountModal({
 		setAnswered(false);
 		setStep(startStep);
 		if (renew) {
-			setCategory(renew.kind);
 			setSelectedBackend(renew.backend);
 		}
 		setError(null);
 		setApiKey("");
-		setCustomBaseUrl(renew?.customBaseUrl ?? "");
 		setBusyRow(null);
 		if (activeFlow.current) activeFlow.current.loginId = undefined;
 		setPendingLogin(null);
@@ -288,15 +271,7 @@ export function AddAccountModal({
 		onClose();
 	}, [cancelPendingLogin, onClose, pendingLogin]);
 
-	const chooseDirectApi = () => {
-		setCategory("direct_api");
-		setSelectedBackend(API_BACKENDS[0]);
-		setError(null);
-		setStep("configure");
-	};
-
 	const inlineCli = cliToolForBackend(renew?.backend ?? selectedBackend);
-	const needsBaseUrl = selectedBackend.kind === "direct_api" && selectedBackend.provider === "open_ai_compatible";
 
 	const finishAdded = (account: RegisteredAccount) => {
 		toast({
@@ -324,7 +299,6 @@ export function AddAccountModal({
 
 	const submitCli = (backend: BackendId = selectedBackend) => {
 		setAnswered(false);
-		setCategory("provider_cli");
 		setSelectedBackend(backend);
 		const resolvedLabel = ipcBackendDisplayName(backend);
 		return runSubmit(async () => {
@@ -385,29 +359,11 @@ export function AddAccountModal({
 			setError(t("accounts.wizard.apiKeyRequired"));
 			return;
 		}
-		if (needsBaseUrl && !customBaseUrl.trim()) {
-			setError(t("accounts.wizard.baseUrlRequired"));
-			return;
-		}
-		await runSubmit(async () =>
-			finishResult(
-				renew
-					? await updateAccount({ id: renew.id, apiKey: apiKey.trim() })
-					: await addApi({
-							backend: selectedBackend,
-							label: ipcBackendDisplayName(selectedBackend),
-							apiKey: apiKey.trim(),
-							customBaseUrl: customBaseUrl.trim() || null,
-						}),
-			),
-		);
+		if (!renew) return;
+		await runSubmit(async () => finishResult(await updateAccount({ id: renew.id, apiKey: apiKey.trim() })));
 	};
 
-	const [initialProvider, setInitialProvider] = useState<string>();
-	const chooseOmp = (provider?: string) => {
-		setInitialProvider(provider);
-		setCategory("omp");
-		setSelectedBackend({ kind: "omp" });
+	const chooseOmp = () => {
 		setError(null);
 		setStep("omp");
 	};
@@ -453,25 +409,13 @@ export function AddAccountModal({
 					</>
 				) : step === "configure" ? (
 					<>
-						<Button
-							disabled={submitting || !!renew}
-							icon={<ArrowLeft />}
-							onClick={() => {
-								setStep("category");
-								setError(null);
-							}}
-							variant="ghost"
-						>
-							{t("common.back")}
-						</Button>
-						<span className="flex-1" />
 						<Button disabled={submitting} onClick={handleClose} variant="ghost">
 							{t("common.cancel")}
 						</Button>
-						{category === "direct_api" ? (
+						{renew?.kind === "direct_api" ? (
 							<Button
 								data-wizard-submit-api
-								disabled={!apiKey.trim() || (needsBaseUrl && !customBaseUrl.trim())}
+								disabled={!apiKey.trim()}
 								loading={submitting}
 								onClick={() => void submitApi()}
 								variant="primary"
@@ -615,54 +559,32 @@ export function AddAccountModal({
 						</Banner>
 					)}
 					{submitting && !deviceName && inlineCli && <CliInstallInline cli={inlineCli} />}
-					<div className="flex flex-col gap-1.5">
-						<span className="text-sc-md font-medium text-(--sc-text-secondary)">
-							{t("accounts.kind.providerCli")}
-						</span>
-						<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
-							{CLI_BACKENDS.map(backend => {
-								const provider = backend.kind === "provider_cli" ? backend.provider : backend.kind;
-								const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
-								return (
-									<ListRow
-										buttonProps={{ "data-wizard-backend": provider }}
-										disabled={submitting}
-										key={provider}
-										leading={<BackendMark backend={backend} className="size-4" />}
-										meta={
-											busyRow === provider ? (
-												<Spinner size="sm" />
-											) : itemProbe ? (
-												<Badge variant={itemProbe.installed ? "success" : "default"}>
-													{itemProbe.installed
-														? t("accounts.wizard.installed")
-														: t("accounts.wizard.notInstalled")}
-												</Badge>
-											) : undefined
-										}
-										onClick={() => void startFromRow(provider, () => submitCli(backend))}
-										title={ipcBackendDisplayName(backend)}
-									/>
-								);
-							})}
-						</Card>
-					</div>
 					<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
-						<ListRow
-							buttonProps={{ "data-wizard-backend": GEMINI.id }}
-							leading={<ProviderMark provider={GEMINI} className="size-4" />}
-							title={GEMINI.name}
-							meta={<Badge>{t("providers.featured.subscriptionShort")}</Badge>}
-							disabled={submitting}
-							onClick={() => chooseOmp(GEMINI.id)}
-						/>
-						<ListRow
-							buttonProps={{ "data-wizard-category": "direct_api" }}
-							disabled={submitting}
-							leading={<KeyRound aria-hidden className="text-(--sc-accent)" />}
-							onClick={chooseDirectApi}
-							title={t("accounts.kind.directApi")}
-						/>
+						{CLI_BACKENDS.map(backend => {
+							const provider = backend.kind === "provider_cli" ? backend.provider : backend.kind;
+							const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
+							return (
+								<ListRow
+									buttonProps={{ "data-wizard-backend": provider }}
+									disabled={submitting}
+									key={provider}
+									leading={<BackendMark backend={backend} className="size-4" />}
+									meta={
+										busyRow === provider ? (
+											<Spinner size="sm" />
+										) : itemProbe ? (
+											<Badge variant={itemProbe.installed ? "success" : "default"}>
+												{itemProbe.installed
+													? t("accounts.wizard.installed")
+													: t("accounts.wizard.notInstalled")}
+											</Badge>
+										) : undefined
+									}
+									onClick={() => void startFromRow(provider, () => submitCli(backend))}
+									title={ipcBackendDisplayName(backend).replace(/ CLI$/, "")}
+								/>
+							);
+						})}
 						<ListRow
 							buttonProps={{ "data-wizard-category": "omp" }}
 							disabled={submitting}
@@ -672,18 +594,13 @@ export function AddAccountModal({
 									<Badge variant="success">{t("accounts.wizard.installed")}</Badge>
 								) : undefined
 							}
-							onClick={() => chooseOmp()}
-							title={t("accounts.kind.omp")}
+							onClick={chooseOmp}
+							title={ipcBackendDisplayName({ kind: "omp" })}
 						/>
 					</Card>
 				</div>
 			) : step === "omp" ? (
-				<AddAccountOmpStep
-					initialProvider={initialProvider}
-					accountsStore={useAccountsStore}
-					device={device}
-					onAdded={finishAdded}
-				/>
+				<AddAccountOmpStep accountsStore={useAccountsStore} device={device} onAdded={finishAdded} />
 			) : (
 				<div className="flex flex-col gap-3.5" data-add-account-step="configure">
 					{error && (
@@ -694,66 +611,20 @@ export function AddAccountModal({
 					{/* A missing CLI installs before its sign-in starts (on the host for a paired computer's page). */}
 					{submitting && !deviceName && inlineCli && <CliInstallInline cli={inlineCli} />}
 
-					{category === "direct_api" && (
-						<>
-							{!renew && (
-								<div className="flex flex-col gap-1.5">
-									<span className="text-sc-md font-medium text-(--sc-text-secondary)">
-										{t("accounts.wizard.selectProvider")}
-									</span>
-									<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
-										{API_BACKENDS.map(backend => {
-											const selected = ipcBackendsEqual(selectedBackend, backend);
-											const name = ipcBackendDisplayName(backend);
-											return (
-												<ListRow
-													buttonProps={{
-														"data-wizard-backend":
-															backend.kind === "direct_api" ? backend.provider : backend.kind,
-													}}
-													key={name}
-													leading={<BackendMark backend={backend} className="size-4" />}
-													onClick={() => setSelectedBackend(backend)}
-													selected={selected}
-													size="sm"
-													title={name}
-												/>
-											);
-										})}
-									</Card>
-								</div>
-							)}
-							<div className="flex flex-col gap-1.5">
-								<label className="text-sc-md font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-key">
-									{t("accounts.field.apiKey")}
-								</label>
-								<Input
-									autoComplete="off"
-									id="wizard-api-key"
-									onChange={event => setApiKey(event.target.value)}
-									placeholder={t("accounts.wizard.apiKeyPlaceholder")}
-									type="password"
-									value={apiKey}
-								/>
-							</div>
-
-							{!renew && (
-								<div className="flex flex-col gap-1.5">
-									<label
-										className="text-sc-md font-medium text-(--sc-text-secondary)"
-										htmlFor="wizard-api-url"
-									>
-										{needsBaseUrl ? t("accounts.field.baseUrlRequired") : t("accounts.field.baseUrlOptional")}
-									</label>
-									<Input
-										id="wizard-api-url"
-										onChange={event => setCustomBaseUrl(event.target.value)}
-										placeholder="https://api.example.com/v1"
-										value={customBaseUrl}
-									/>
-								</div>
-							)}
-						</>
+					{renew?.kind === "direct_api" && (
+						<div className="flex flex-col gap-1.5">
+							<label className="text-sc-md font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-key">
+								{t("accounts.field.apiKey")}
+							</label>
+							<Input
+								autoComplete="off"
+								id="wizard-api-key"
+								onChange={event => setApiKey(event.target.value)}
+								placeholder={t("accounts.wizard.apiKeyPlaceholder")}
+								type="password"
+								value={apiKey}
+							/>
+						</div>
 					)}
 				</div>
 			)}

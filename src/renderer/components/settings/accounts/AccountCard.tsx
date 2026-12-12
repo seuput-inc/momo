@@ -9,12 +9,14 @@ import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Badge, ConfirmDialog, IconButton, Switch } from "../../common";
+import { accountProviderName, accountRouteLabel, compareProviderNames } from "../providers/provider-marks";
 import { AccountUsageNotes, type AccountUsageScope, AccountUsageWindows } from "./AccountUsageLimits";
 
 export interface AccountCardProps {
 	account: RegisteredAccount;
 	busy?: boolean;
-	provider?: string;
+	provider: string;
+	routes: ReadonlySet<string>;
 	usage?: AccountUsageScope;
 	onToggleEnabled: (account: RegisteredAccount, enabled: boolean) => Promise<void>;
 	onReauthenticate?: (account: RegisteredAccount) => void;
@@ -52,6 +54,7 @@ export function AccountCard({
 	account,
 	busy = false,
 	provider,
+	routes,
 	usage,
 	onToggleEnabled,
 	onReauthenticate,
@@ -66,8 +69,10 @@ export function AccountCard({
 	const status = statusBadgeMeta(account, t, usage?.entries);
 	const identity = accountDisplayIdentity(account, usage?.accounts ?? [], t);
 	// Who it is and what it serves; how the sign-in is stored is Momo's own business and is not said here.
+	const labels = new Set(Array.from(routes, route => accountRouteLabel(account.backend, route)));
+	labels.delete(accountProviderName(provider));
 	const modelCount =
-		provider && account.backend.kind === "omp"
+		account.backend.kind === "omp"
 			? account.cachedModels.filter(
 					model => accountListProvider(account.backend, model.subProvider || model.provider) === provider,
 				).length
@@ -97,6 +102,11 @@ export function AccountCard({
 						data-account-identity
 					>
 						<span className="truncate text-sc-md font-medium text-(--sc-text)">{identity}</span>
+						{[...labels].sort(compareProviderNames).map(label => (
+							<Badge data-account-route key={label}>
+								{label}
+							</Badge>
+						))}
 						<Badge data-account-connection>{CONNECTION_BADGES[account.kind]}</Badge>
 						{plan && (
 							<Badge data-account-plan title={plan} truncate variant="accent">

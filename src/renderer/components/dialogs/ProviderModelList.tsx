@@ -1,12 +1,11 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ipcBackendProviderMarkId } from "../../../shared/account-channels";
 import { type AccountModelDescriptor, findAccountModel, type RegisteredAccount } from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
 import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { useT } from "../../lib/i18n";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { BackendMark } from "../agent-backends/BackendMark";
-import { BrandMark, EmptyState, InlineNotice, OptionGroup, type TabItem, Tabs } from "../common";
+import { Badge, EmptyState, InlineNotice, OptionGroup, type TabItem, Tabs } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { sameNameSuffixes } from "../settings/providers/provider-marks";
 import {
@@ -54,55 +53,29 @@ export function ProviderModelList(p: {
 			: undefined;
 	const providers = useMemo(() => providerTabsOf(activeAccounts, t), [activeAccounts, t]);
 	const showTabs = providers.length > 1;
-	const currentTab = selectedAccount && currentModel ? modelTabOf(selectedAccount, currentModel) : undefined;
 	const homeTab =
-		currentTab ??
-		(selectedAccount &&
-			(
-				providers.find(
-					tab =>
-						tab.accounts.includes(selectedAccount) &&
-						(tab.subProvider === undefined || tab.subProvider === currentSelection?.subProvider),
-				) ?? providers.find(tab => tab.accounts.includes(selectedAccount))
-			)?.id);
-	const viewTab = providers.find(item => item.id === (pickedTab ?? homeTab)) ?? providers[0];
+		selectedAccount &&
+		modelTabOf(selectedAccount, currentModel?.subProvider ?? currentModel?.provider ?? currentSelection?.subProvider);
+	const viewTab =
+		providers.find(item => item.id === (pickedTab ?? homeTab)) ??
+		(selectedAccount && providers.find(item => item.accounts.includes(selectedAccount))) ??
+		providers[0];
 	const activeTab = showTabs ? viewTab?.id : undefined;
 	const searching = query.trim().length > 0;
 
 	const providerTabs = useMemo<TabItem[]>(
 		() =>
-			providers.map(({ id, label, account, subProvider }) => {
-				const stripped = label.replace(/^OMP · /, "");
-				return {
-					id,
-					label,
-					labelContent: subProvider ? (
-						<>
-							<span className="sr-only">OMP · </span>
-							{stripped}
-						</>
-					) : undefined,
-					tooltip: label,
-					attrs: { "data-model-provider-tab": id },
-					leading: (
-						<span aria-hidden className="relative">
-							{subProvider ? (
-								<ProviderMark className="size-4" provider={{ id: subProvider, name: stripped }} />
-							) : (
-								<BackendMark backend={account.backend} className="size-4" />
-							)}
-							{subProvider && (
-								<span
-									className="absolute -right-1.5 -bottom-1 flex rounded-(--sc-radius-sm) bg-(--sc-surface-popover)"
-									data-omp-badge
-								>
-									<BrandMark size={10} />
-								</span>
-							)}
-						</span>
-					),
-				};
-			}),
+			providers.map(({ id, label, account }) => ({
+				id,
+				label,
+				tooltip: label,
+				attrs: { "data-model-provider-tab": id },
+				leading: account.customBaseUrl ? (
+					<BackendMark backend={account.backend} className="size-4" />
+				) : (
+					<ProviderMark className="size-4" provider={{ id, name: label }} />
+				),
+			})),
 		[providers],
 	);
 
@@ -135,13 +108,8 @@ export function ProviderModelList(p: {
 	const indexByKey = useMemo(() => new Map(flatOptions.map((row, i) => [row.key, i])), [flatOptions]);
 
 	const accountFor = (row: PickerRow): RegisteredAccount =>
-		autoAccount(
-			row.accounts,
-			currentSelection?.accountId,
-			usageEntries,
-			Date.now(),
-			providers.find(tab => tab.id === row.tab)?.subProvider,
-		) ?? row.accounts[0];
+		autoAccount(row.accounts, currentSelection?.accountId, usageEntries, Date.now(), row.subProvider) ??
+		row.accounts[0];
 	const optionFor = (row: PickerRow, account = accountFor(row)): CoordinatorOption => ({
 		key: row.key,
 		account,
@@ -185,7 +153,7 @@ export function ProviderModelList(p: {
 		seedHighlight.current = true;
 	}, [open]);
 
-	const currentKey = currentTab && currentModel ? rowKeyOf(currentTab, currentModel) : undefined;
+	const currentKey = selectedAccount && currentModel ? rowKeyOf(selectedAccount, currentModel) : undefined;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: seed highlight once the current model appears.
 	useEffect(() => {
 		if (!seedHighlight.current) return;
@@ -236,18 +204,22 @@ export function ProviderModelList(p: {
 							const items = sectionRows.map(row => {
 								const { model } = row;
 								const account = accountFor(row);
-								const subMarkId = model.subProvider ?? ipcBackendProviderMarkId(account.backend);
 								return (
 									<ModelOptionRow
+										badges={
+											<Badge size="xs" data-model-route truncate className="max-w-[40%]" title={row.label}>
+												{row.label}
+											</Badge>
+										}
 										contextWindow={model.contextWindow}
 										disabled={switchingKey != null || disabled}
 										isCurrent={row.key === currentKey}
 										key={row.key}
 										leading={
-											account.kind === "omp" && subMarkId ? (
+											row.subProvider ? (
 												<ProviderMark
 													className="size-4"
-													provider={{ id: subMarkId, name: model.subProvider ?? model.provider }}
+													provider={{ id: row.subProvider, name: row.subProvider }}
 												/>
 											) : (
 												<BackendMark backend={account.backend} className="size-4" />
