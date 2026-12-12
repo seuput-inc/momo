@@ -1,14 +1,11 @@
-//! Direct core IPC handlers for schedules, bots, bot items v2, bot connectors, mail accounts, trackers, and sidebar
-//! projects (10 channels, H(c), routed `tauri-shell -> momo-core`).
-//!
-//! The open agent-control and schedules services serve their own journals; a call that comes before main opened them
-//! waits for the opening here. A paired schedule call uses the host's link. The shell opens a bot package's and a
-//! connector's file sheet and Google's sign-in page; the pool names a window's active tab (`BotsShell`, installed by
-//! `momo-core`). Who reads the bot items, and the pushes that keep them current, are `item_feeds`'; the sidebar's
-//! project list command and its contracts are `sidebar_projects`'. Main binds no `routines.ipcPort` any more.
+//! Schedules, bots, connectors, accounts and sidebar projects. Local calls wait for the
+//! profile journals. Paired schedules use the host link. The shell handles file selection
+//! and browser sign-in, and the pool supplies the active tab.
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -45,9 +42,9 @@ pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
         }
         let dir = profile_dir(&ctx, "Scheduled runs")?;
         crate::schedules::local_command(
-            &dir,
+            dir,
             request.clone(),
-            native_window(&ctx),
+            ctx.caller.desktop_window().is_some(),
             reservation.cloned(),
         )
         .await
@@ -80,7 +77,7 @@ pub fn ipc_schedules_log(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .map(Some);
         }
         let dir = profile_dir(&ctx, "Scheduled runs")?;
-        Ok(Some(Value::String(crate::schedules::local_log(&dir, run)?)))
+        Ok(Some(Value::String(crate::schedules::local_log(dir, run)?)))
     })
 }
 
@@ -125,7 +122,7 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
             .next()
             .filter(Value::is_object)
             .ok_or_else(|| Fault::invalid_params("Invalid bots request"))?;
-        let native = native_window(&ctx);
+        let native = ctx.caller.desktop_window().is_some();
         match request["action"].as_str() {
             Some("pickPackage") => {
                 let wc = ctx.caller.window.filter(|_| native).ok_or_else(|| {
@@ -247,22 +244,13 @@ pub fn ipc_bots_items_v2(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 /// The profile the shell authenticated for this request.
-fn profile_dir(ctx: &IpcContext, what: &str) -> Result<PathBuf, Fault> {
-    ctx.user_data.clone().ok_or_else(|| {
+fn profile_dir<'a>(ctx: &'a IpcContext, what: &str) -> Result<&'a Path, Fault> {
+    ctx.user_data.as_deref().ok_or_else(|| {
         Fault::new(
             "routines_unavailable",
             format!("{what} are not available yet"),
         )
     })
-}
-
-/// This computer's own window: neither a paired page nor an agent's caller.
-fn native_window(ctx: &IpcContext) -> bool {
-    let caller = &ctx.caller;
-    caller.window.is_some_and(|window| window > 0)
-        && caller.conn_id.is_none()
-        && caller.device_id.is_none()
-        && caller.native_window != Some(false)
 }
 
 /// `bot-connectors:command(request)`. `open` opens Google's sign-in page in the person's browser (the shell's, which
@@ -275,13 +263,13 @@ pub fn ipc_bot_connectors_command_with(
 ) -> Handled {
     Box::pin(async move {
         let user_data = profile_dir(&ctx, "Bot connectors")?;
-        let native = native_window(&ctx);
+        let native = ctx.caller.desktop_window().is_some();
         let request = args.into_iter().next().unwrap_or(Value::Null);
         // Linear imports a text key. Slack and Google import JSON.
         let json_file = request["action"] != "importLinear";
         let wc = ctx.caller.window.unwrap_or_default();
         let pick = move || pick(wc, json_file);
-        accounts::bot_connectors::command(&user_data, &request, native, pick, open)
+        accounts::bot_connectors::command(user_data, &request, native, pick, open)
             .await
             .map(Some)
     })
@@ -292,9 +280,7 @@ pub fn ipc_mail_accounts_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let user_data = profile_dir(&ctx, "Mail accounts")?;
         let request = args.into_iter().next().unwrap_or(Value::Null);
-        accounts::mail::command(&user_data, &request)
-            .await
-            .map(Some)
+        accounts::mail::command(user_data, &request).await.map(Some)
     })
 }
 
@@ -303,7 +289,7 @@ pub fn ipc_trackers_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let user_data = profile_dir(&ctx, "Trackers")?;
         let request = args.into_iter().next().unwrap_or(Value::Null);
-        accounts::trackers::command(&user_data, &request)
+        accounts::trackers::command(user_data, &request)
             .await
             .map(Some)
     })
@@ -314,7 +300,7 @@ pub fn ipc_trackers_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let user_data = profile_dir(&ctx, "Trackers")?;
         let request = args.into_iter().next().unwrap_or(Value::Null);
-        accounts::trackers::accounts(&user_data, &request)
+        accounts::trackers::accounts(user_data, &request)
             .await
             .map(Some)
     })

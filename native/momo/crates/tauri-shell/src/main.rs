@@ -44,14 +44,10 @@ mod network;
 #[cfg(feature = "test-automation")]
 mod test_driver;
 
-// Share the core's Node-compatible path join and external omp profile without linking the whole core.
+// Share the core's omp profile resolver. The other lexical path operations stay in the core.
 #[allow(dead_code)]
 #[path = "../../base/src/fs/path.rs"]
 mod node_path;
-// Momo's own roots main reads before the core answers, from the core's single source.
-#[allow(dead_code)]
-#[path = "../../base/src/paths/roots.rs"]
-mod momo_paths;
 mod notification_popup;
 mod notify_spec;
 mod notify_triage;
@@ -2066,7 +2062,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"engine":system_info::shell_engine(),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
     facts["os"] = system_info::os_facts();
     facts["nativeIpc"] = ipc_router::native_facts();
-    let system_info = system_info::Fixed::from_facts(&facts, packaged);
+    let system_info = system_info::Fixed::from_facts(&facts);
     #[cfg(windows)]
     warm_core_binary(&resources, packaged);
     let profile = profile::Profile::open(&user_data).map_err(std::io::Error::other)?;

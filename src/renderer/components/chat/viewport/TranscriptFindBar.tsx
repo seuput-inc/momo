@@ -110,7 +110,7 @@ export default function TranscriptFindBar({
 			const until = performance.now() + SLICE_MS;
 			while (at < order.length) {
 				const row = rows[order[at++] ?? -1];
-				if (!row || row.kind !== "message" || counts.has(row.message)) continue;
+				if (row?.kind !== "message" || counts.has(row.message)) continue;
 				counts.set(row.message, rowMatchCount(row, needle) ?? 0);
 				changed = true;
 				if (performance.now() >= until) break;

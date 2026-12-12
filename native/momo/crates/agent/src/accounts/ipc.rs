@@ -27,13 +27,15 @@ pub fn clear_main_events_for_test() {
     *MAIN_EVENTS.relock() = None;
 }
 
-/// Emits an `accounts.changed` event to the subscribed Node Main process so all open desktop
-/// windows and authorized paired web pages stay synced with Rust Core's authoritative store.
+/// Build snapshots only for a subscribed RPC client. The desktop reads the registry directly.
 pub fn notify_accounts_changed(
     reg: &AccountRegistry,
     disabled_account_id: Option<&str>,
     removed_account_id: Option<&str>,
 ) {
+    let Some(events) = MAIN_EVENTS.relock().clone() else {
+        return;
+    };
     let Ok(list) = reg.list() else {
         return;
     };
@@ -48,13 +50,13 @@ pub fn notify_accounts_changed(
     if let Some(id) = removed_account_id {
         payload["removedAccountId"] = json!(id);
     }
-    if let Some(events) = MAIN_EVENTS.relock().as_ref() {
-        events.send("accounts.changed", &payload);
-    }
+    events.send("accounts.changed", &payload);
 }
 
-/// Emits an `orchestration.changed` event to the subscribed Node Main process.
 pub fn notify_orchestration_changed(reg: &AccountRegistry) {
+    let Some(events) = MAIN_EVENTS.relock().clone() else {
+        return;
+    };
     let Ok(orch) = reg.orchestration_get() else {
         return;
     };
@@ -63,14 +65,10 @@ pub fn notify_orchestration_changed(reg: &AccountRegistry) {
         "config": orch.config,
         "revision": orch.revision,
     });
-    if let Some(events) = MAIN_EVENTS.relock().as_ref() {
-        events.send("orchestration.changed", &payload);
-    }
+    events.send("orchestration.changed", &payload);
 }
 
-/// Emits a `usage.changed` event to the subscribed Node Main process when the shared
-/// profile's `UsageBook` changes (readings, cooldowns, or LRU rotation assignments), so Main's
-/// worker/new-session account selection always sees fresh headroom and cooldown state.
+/// Notify the subscriber only for the shared profile.
 pub fn notify_usage_changed_for_file(book_file: &Path) {
     let Some(events) = MAIN_EVENTS.relock().clone() else {
         return;

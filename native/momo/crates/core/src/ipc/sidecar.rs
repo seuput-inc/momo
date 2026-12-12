@@ -246,23 +246,10 @@ async fn known_project(
     Ok((profile, cwd))
 }
 
-/// This computer's own desktop window: never a paired page, a paired device's caller or a main-delegated caller with
-/// no window.
 fn local_window(ctx: &IpcContext) -> Result<i64, Fault> {
-    let caller = &ctx.caller;
-    match caller.window {
-        Some(win)
-            if win > 0
-                && caller.conn_id.is_none()
-                && caller.device_id.is_none()
-                && caller.native_window != Some(false) =>
-        {
-            Ok(win)
-        }
-        _ => Err(local_only(
-            "Choose the execution host on this Windows computer.",
-        )),
-    }
+    ctx.caller
+        .desktop_window()
+        .ok_or_else(|| local_only("Choose the execution host on this Windows computer."))
 }
 
 /// `requested` exactly as the sidebar lists it (present, a local Windows folder): never a renderer's own path.

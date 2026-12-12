@@ -1,5 +1,4 @@
-//! The coordinator: a run's tabs, the wire that main's `Autopilot` client speaks, and the plumbing every step uses to reach
-//! main (the omp of a tab, the pool, notices, text). The steps themselves are in `start.rs` and `cycle.rs`.
+//! Ordered events, tab state and desktop callbacks shared by run steps.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -12,13 +11,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::audit::{self, Snapshot};
 use super::desktop::Host;
 use super::run::{ChildRun, Run, RunState, Settings, Stall};
-use super::ship::{Fut, Hooks, PrInput, QueueItem, ShipRunner};
+use super::ship::{Fut, Hooks, PrInput, ShipRunner};
 use super::steps::{Ended, Stalled, Steps};
 use super::util::{Oops, R, flag, text};
 use super::{Tuning, git_from, now_ms};
 use crate::git::run::Git;
-use crate::ports::Port;
-use crate::server::{Answer, Call, Fault, Registry, Reply};
 
 /// What the bridge and the page define and this side reads, handed in as data once (the bridge's contracts are shared with
 /// the page and the bridge, so there is one definition).
@@ -149,9 +146,6 @@ pub struct Coordinator {
     pub tuning: Tuning,
     pub contracts: Contracts,
     /// Main brings its own `probeRepo` (a parity suite's stand-in): ask it instead of looking at the folder.
-    pub probe_override: bool,
-    pub gh_run_override: bool,
-    pub pr_create_override: bool,
     pub runs: Mutex<HashMap<String, Arc<Run>>>,
     pub child_runs: Mutex<HashMap<String, ChildRun>>,
     /// A run's start waiting for its new tab's omp, by tab: it ends the wait with an error when the tab is released or the
@@ -184,19 +178,24 @@ pub(super) fn instance(port: u64) -> Option<Arc<Coordinator>> {
 /// `STATUS_CYCLES` (`autopilot-contracts.ts`): the cycles a status carries to the page.
 const STATUS_CYCLES: usize = 30;
 
-/// `withRecentCycles`: the newest cycles only, with how many there were.
-fn with_recent_cycles(mut status: Value) -> Value {
-    let Some(cycles) = status.get("cycles").and_then(Value::as_array) else {
-        return status;
+/// Copy only the cycles the page will receive, even for a long-running session.
+fn status_copy(status: &Value, all_cycles: bool) -> Value {
+    let cycles = status.get("cycles").and_then(Value::as_array);
+    let Some(cycles) = cycles.filter(|rows| !all_cycles && rows.len() > STATUS_CYCLES) else {
+        return status.clone();
     };
-    if cycles.len() <= STATUS_CYCLES {
-        return status;
+    let mut out = serde_json::Map::new();
+    for (key, value) in status.as_object().expect("status with cycles") {
+        if key != "cycles" {
+            out.insert(key.clone(), value.clone());
+        }
     }
-    let count = cycles.len();
-    let recent = cycles[count - STATUS_CYCLES..].to_vec();
-    status["cycles"] = Value::Array(recent);
-    status["cycleCount"] = json!(count);
-    status
+    out.insert(
+        "cycles".into(),
+        Value::Array(cycles[cycles.len() - STATUS_CYCLES..].to_vec()),
+    );
+    out.insert("cycleCount".into(), json!(cycles.len()));
+    Value::Object(out)
 }
 
 fn truthy(value: Option<&Value>) -> bool {
@@ -235,139 +234,59 @@ pub(super) fn overlay(
         let cycles = status.get("cycles").and_then(Value::as_array);
         return cycles
             .is_some_and(|cycles| cycles.len() > STATUS_CYCLES)
-            .then(|| with_recent_cycles(status.clone()));
+            .then(|| status_copy(status, false));
     };
-    let mirror = run.mirror();
-    let mut ship = match status.get("ship") {
-        Some(Value::Object(ship)) => ship.clone(),
-        _ => {
-            let mut ship = serde_json::Map::new();
-            ship.insert("policy".into(), mirror["policy"].clone());
-            ship.insert("queue".into(), json!([]));
-            ship
-        }
-    };
-    ship.insert("queue".into(), mirror["queue"].clone());
-    let procedure = mirror.get("releaseProcedure");
-    if truthy(procedure) {
-        ship.insert(
-            "releaseProcedure".into(),
-            procedure.cloned().unwrap_or_default(),
-        );
+    let mut out = status_copy(status, all_cycles);
+    let state = run.lock();
+    if !out["ship"].is_object() {
+        out["ship"] = json!({"policy":state.settings.ship()});
     }
-    if truthy(mirror.get("releaseBlocked")) && !truthy(procedure) {
-        ship.insert("releaseBlocked".into(), mirror["releaseBlocked"].clone());
+    let ship = &mut out["ship"];
+    ship["queue"] = json!(run.ship.queue());
+    if truthy(state.release_procedure.as_ref()) {
+        ship["releaseProcedure"] = json!(state.release_procedure);
+    } else if let Some(reason) = state.release_blocked.as_ref().filter(|s| !s.is_empty()) {
+        ship["releaseBlocked"] = json!(reason);
     }
-    if truthy(mirror.get("landing")) {
-        ship.insert("landing".into(), mirror["landing"].clone());
+    if truthy(state.landing.as_ref()) {
+        ship["landing"] = json!(state.landing);
     }
-    if truthy(mirror.get("endAfterShip")) {
-        ship.insert("endAfterShip".into(), json!(true));
+    if state.end_after_ship.is_some() {
+        ship["endAfterShip"] = json!(true);
     }
-    let children: Vec<Value> = mirror["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    if !state.stalls.is_empty() {
+        out["stalls"] = json!(state.stalls);
+    }
+    let mut children: Vec<Value> = state
+        .children
+        .iter()
         .map(|child| {
-            let mut live = child.as_object().cloned().unwrap_or_default();
-            let running = child["tabId"].as_str().is_some_and(busy);
-            live.insert(
-                "status".into(),
-                json!(if running { "running" } else { "done" }),
-            );
-            Value::Object(live)
+            let mut entry = json!({"tabId": child.tab});
+            if let Some(area) = &child.area {
+                entry["area"] = json!(area);
+            }
+            if let Some(branch) = &child.branch {
+                entry["branch"] = json!(branch);
+            }
+            entry
         })
         .collect();
-    let mut out = status.as_object().cloned().unwrap_or_default();
-    out.insert("ship".into(), Value::Object(ship));
-    out.insert("children".into(), Value::Array(children));
-    if mirror["stalls"]
-        .as_array()
-        .is_some_and(|stalls| !stalls.is_empty())
-    {
-        out.insert("stalls".into(), mirror["stalls"].clone());
+    drop(state);
+    // The pool callback can itself inspect the run.
+    for child in &mut children {
+        let running = child["tabId"].as_str().is_some_and(busy);
+        child["status"] = json!(if running { "running" } else { "done" });
     }
-    Some(if all_cycles {
-        Value::Object(out)
-    } else {
-        with_recent_cycles(Value::Object(out))
-    })
+    out["children"] = Value::Array(children);
+    Some(out)
 }
 
-// ---- the wire ---------------------------------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct OpenParams {
-    port: u64,
-    #[serde(default)]
-    #[allow(dead_code)]
-    seq: u64,
-    state: Box<serde_json::value::RawValue>,
-    contracts: Contracts,
-    #[serde(default)]
-    tuning: Tuning,
-    #[serde(default, rename = "probeOverride")]
-    probe_override: bool,
-    #[serde(default, rename = "ghRunOverride")]
-    gh_run_override: bool,
-    #[serde(default, rename = "prCreateOverride")]
-    pr_create_override: bool,
-}
-
-fn done() -> Answer {
-    Box::pin(async { Reply::json(&json!({})) })
-}
-
-fn failed(fault: Fault) -> Answer {
-    Box::pin(async move { Err(fault) })
-}
-
-fn open(call: Call) -> Answer {
-    let params: OpenParams = match call.params() {
-        Ok(params) => params,
-        Err(fault) => return failed(fault),
-    };
-    let port = match Port::open_raw(&call.events, params.port, &params.state) {
-        Ok(port) => port,
-        Err(fault) => return failed(fault),
-    };
-    start(
-        params.port,
-        Host::Hosted(port.clone()),
-        params.contracts,
-        params.tuning,
-        params.probe_override,
-        params.gh_run_override,
-        params.pr_create_override,
-    );
-    let id = params.port;
-    tokio::spawn(async move {
-        port.until_closed().await;
-        // A later open of the same id (main opening again) owns the entry now.
-        if !port.is_superseded() {
-            locked(&INSTANCES).remove(&id);
-        }
-    });
-    done()
-}
-
-pub(super) fn start(
-    id: u64,
-    port: Host,
-    contracts: Contracts,
-    tuning: Tuning,
-    probe_override: bool,
-    gh_run_override: bool,
-    pr_create_override: bool,
-) {
+pub(super) fn start(id: u64, port: Host, contracts: Contracts, tuning: Tuning) {
     let (inbox, queue) = mpsc::unbounded_channel();
     let coordinator = Arc::new(Coordinator {
         port,
         tuning,
         contracts,
-        probe_override,
-        gh_run_override,
-        pr_create_override,
         runs: Mutex::default(),
         child_runs: Mutex::default(),
         start_waits: Mutex::default(),
@@ -382,191 +301,12 @@ pub(super) fn start(
     tokio::spawn(actor(coordinator, queue));
 }
 
-/// Applies main's events in the order they came: what each does before its first await happens here, in that order.
+/// Applies desktop events in the order they came: what each does before its first await happens here, in that order.
 async fn actor(coordinator: Arc<Coordinator>, mut queue: mpsc::UnboundedReceiver<Msg>) {
     while let Some(message) = queue.recv().await {
         coordinator.apply(message);
     }
 }
-
-#[derive(Deserialize)]
-struct On {
-    port: u64,
-}
-
-/// An event main sends: put in the instance's order, answered at once.
-fn event(call: Call, build: impl FnOnce(&Call) -> Result<Msg, Fault>) -> Answer {
-    let on: On = match call.params() {
-        Ok(on) => on,
-        Err(fault) => return failed(fault),
-    };
-    let message = match build(&call) {
-        Ok(message) => message,
-        Err(fault) => return failed(fault),
-    };
-    if let Some(coordinator) = instance(on.port) {
-        let _ = coordinator.inbox.send(message);
-    }
-    done()
-}
-
-#[derive(Deserialize)]
-struct TabParams {
-    tab: String,
-}
-
-#[derive(Deserialize)]
-struct FrameParams {
-    tab: String,
-    frame: Value,
-}
-
-#[derive(Deserialize)]
-struct StatusParams {
-    tab: String,
-    status: Value,
-}
-
-#[derive(Deserialize)]
-struct ActivityParams {
-    tab: String,
-    kind: String,
-}
-
-#[derive(Deserialize)]
-struct SettledParams {
-    tab: String,
-    outcome: String,
-}
-
-/// A call main awaits: its message is put in order, the answer is the step's own.
-fn asked(
-    call: Call,
-    build: impl FnOnce(&Call, oneshot::Sender<Value>) -> Result<Msg, Fault>,
-) -> Answer {
-    let on: On = match call.params() {
-        Ok(on) => on,
-        Err(fault) => return failed(fault),
-    };
-    let Some(coordinator) = instance(on.port) else {
-        return failed(Fault::new(
-            "autopilot_closed",
-            "Autopilot is not open on this port",
-        ));
-    };
-    let (reply, answer) = oneshot::channel();
-    let message = match build(&call, reply) {
-        Ok(message) => message,
-        Err(fault) => return failed(fault),
-    };
-    if coordinator.inbox.send(message).is_err() {
-        return failed(Fault::new(
-            "autopilot_closed",
-            "Autopilot is not open on this port",
-        ));
-    }
-    Box::pin(async move {
-        let value = answer
-            .await
-            .map_err(|_| Fault::new("autopilot_closed", "Autopilot ended before it answered"))?;
-        Reply::json(&value)
-    })
-}
-
-pub fn register(registry: &mut Registry) {
-    registry.add("autopilot.open", open);
-    registry.add("autopilot.frame", |call| {
-        event(call, |call| {
-            let params: FrameParams = call.params()?;
-            Ok(Msg::Frame {
-                tab: params.tab,
-                frame: params.frame,
-            })
-        })
-    });
-    registry.add("autopilot.status", |call| {
-        event(call, |call| {
-            let params: StatusParams = call.params()?;
-            Ok(Msg::Status {
-                tab: params.tab,
-                status: params.status,
-            })
-        })
-    });
-    registry.add("autopilot.ready", |call| {
-        event(call, |call| {
-            Ok(Msg::Ready {
-                tab: call.params::<TabParams>()?.tab,
-            })
-        })
-    });
-    registry.add("autopilot.released", |call| {
-        event(call, |call| {
-            Ok(Msg::Released {
-                tab: call.params::<TabParams>()?.tab,
-            })
-        })
-    });
-    registry.add("autopilot.activity", |call| {
-        event(call, |call| {
-            let params: ActivityParams = call.params()?;
-            Ok(Msg::Activity {
-                tab: params.tab,
-                kind: params.kind,
-            })
-        })
-    });
-    registry.add("autopilot.aborted", |call| {
-        asked(call, |call, reply| {
-            Ok(Msg::Aborted {
-                tab: call.params::<TabParams>()?.tab,
-                reply,
-            })
-        })
-    });
-    registry.add("autopilot.resumeSettled", |call| {
-        event(call, |call| {
-            let params: SettledParams = call.params()?;
-            Ok(Msg::ResumeSettled {
-                tab: params.tab,
-                outcome: params.outcome,
-            })
-        })
-    });
-    registry.add("autopilot.command", |call| {
-        asked(call, |call, reply| {
-            Ok(Msg::Command {
-                params: call.params()?,
-                reply,
-            })
-        })
-    });
-    registry.add("autopilot.resumeGoal", |call| {
-        asked(call, |call, reply| {
-            Ok(Msg::ResumeGoal {
-                tab: call.params::<TabParams>()?.tab,
-                reply,
-            })
-        })
-    });
-    registry.add("autopilot.beforeFirstPrompt", |call| {
-        asked(call, |call, reply| {
-            #[derive(Deserialize)]
-            struct Params {
-                child: Value,
-            }
-            Ok(Msg::BeforeFirstPrompt {
-                child: call.params::<Params>()?.child,
-                reply,
-            })
-        })
-    });
-    registry.add("autopilot.idle", |call| {
-        asked(call, |_, reply| Ok(Msg::Idle { reply }))
-    });
-}
-
-// ---- applying main's events -------------------------------------------------------------------------------------
 
 /// What a step or command that fails answers (`AutopilotError`'s message and code).
 fn failure_value(error: &Oops) -> Value {
@@ -760,17 +500,6 @@ impl Coordinator {
             .is_some_and(|current| current.same(run))
     }
 
-    /// Main's mirror of the run changed: the tell reaches main before anything this step asks of the bridge next.
-    pub fn touch(&self, run: &Run) {
-        self.port.tell("mirror", &run.mirror());
-    }
-
-    pub fn touch_child(&self, tab: &str, run: Option<&ChildRun>) {
-        let value = run.map(|child| json!({"parentTab": child.parent, "root": child.root}));
-        self.port
-            .tell("childRun", &json!({"tab": tab, "run": value}));
-    }
-
     /// A note the next `begin` hands the agent (what only main saw: a failed push, a failed release run).
     pub async fn tell_agent(&self, run: &Run, note: String) {
         let bridge = &self.contracts.bridge;
@@ -826,7 +555,6 @@ impl Coordinator {
                     let extra = state.stalls.len().saturating_sub(5);
                     state.stalls.drain(..extra);
                 }
-                this.touch(&run);
                 let again = this.clone();
                 this.track(async move { again.refresh(&run).await });
             }
@@ -862,7 +590,6 @@ impl Coordinator {
             }
         });
         locked(&self.runs).insert(tab.to_owned(), run.clone());
-        self.touch(&run);
         run
     }
 
@@ -896,22 +623,11 @@ impl Coordinator {
         Ok(status)
     }
 
-    /// The status the bridge last said: `run.status`, and its settings (the ship policy is mirrored).
     pub fn remember_status(&self, run: &Arc<Run>, status: &Value) {
-        let changed = {
-            let mut state = run.lock();
-            state.status = Some(status.clone());
-            match status.get("settings") {
-                Some(settings) if settings.is_object() => {
-                    let changed = state.settings.0.get("ship") != settings.get("ship");
-                    state.settings = Settings(settings.clone());
-                    changed
-                }
-                _ => false,
-            }
-        };
-        if changed {
-            self.touch(run);
+        let mut state = run.lock();
+        state.status = Some(status.clone());
+        if let Some(settings) = status.get("settings").filter(|s| s.is_object()) {
+            state.settings = Settings(settings.clone());
         }
     }
 
@@ -1043,11 +759,10 @@ impl Hooks for RunHooks {
         })
     }
 
-    fn changed(&self, _queue: Vec<QueueItem>) {
+    fn changed(&self) {
         let Some(run) = self.run.upgrade() else {
             return;
         };
-        self.co.touch(&run);
         let co = self.co.clone();
         self.co.track(async move { co.refresh(&run).await });
     }
@@ -1101,28 +816,18 @@ impl Hooks for RunHooks {
     }
 
     fn pr_create(&self, cwd: String, input: PrInput) -> Fut<Result<(String, i64), String>> {
-        let co = self.co.clone();
         Box::pin(async move {
             #[derive(Deserialize)]
             struct Created {
                 url: String,
                 number: i64,
             }
-            let created: Created = if co.pr_create_override {
-                co.port
-                    .ask("prCreate", &json!({"cwd": cwd, "input": input}))
+            let result =
+                momo_base::gh::create_pull_request(&cwd, json!(input), super::steps::step_scope())
                     .await
-                    .map_err(|error| error.message)?
-            } else {
-                let result = momo_base::gh::create_pull_request(
-                    &cwd,
-                    json!(input),
-                    super::steps::step_scope(),
-                )
-                .await
-                .map_err(|error| error.message)?;
-                serde_json::from_value(result).map_err(|error| error.to_string())?
-            };
+                    .map_err(|error| error.message)?;
+            let created: Created =
+                serde_json::from_value(result).map_err(|error| error.to_string())?;
             Ok((created.url, created.number))
         })
     }

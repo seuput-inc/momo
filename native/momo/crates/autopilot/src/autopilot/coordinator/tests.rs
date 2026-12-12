@@ -24,20 +24,13 @@ async fn settle_expiry_at_the_journal_prevents_a_late_push() {
     let mut lines = BufReader::new(reader).lines();
     let id = 985_301;
     let bound = Duration::from_millis(300);
-    let params = json!({"port":id,"state":null,"tuning":{"stepMaxMs":300},"contracts":{
+    let params = json!({"tuning":{"stepMaxMs":300},"contracts":{
         "bridge":{"arm":"arm","status":"status","configure":"configure","note":"note",
             "dismiss":"dismiss","setState":"setState","shipAction":"shipAction","markReverted":"markReverted",
             "takeShipRequests":"takeShipRequests","cycleAmend":"cycleAmend","disarm":"disarm","guide":"guide"},
         "objective":"","guideFile":"","quotaFallbackMs": 900_000, "guideCommitMaxBytes":0,"childTag":"","defaultShipPolicy":{},"noLimits":{},"presets":{}
     }});
-    open(Call {
-        params: serde_json::value::to_raw_value(&params).unwrap(),
-        events: crate::server::test_events(&frames),
-        scope: crate::server::Scope::detached(),
-        bin: None,
-    })
-    .await
-    .unwrap();
+    test_support::open(id, &frames, params);
     let co = instance(id).unwrap();
     let run = co.new_run(
         "ap",

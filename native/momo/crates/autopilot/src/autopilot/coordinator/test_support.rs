@@ -1,4 +1,4 @@
-//! A coordinator opened as main opens one, for this crate's tests and `momo-core`'s (`test-support`).
+//! Port-backed callbacks for tests that drive coordinator replies directly.
 
 use std::sync::Arc;
 
@@ -6,14 +6,13 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
-use super::{Coordinator, Host, instance, open};
-use crate::autopilot::MainPort;
-use crate::server::Call;
+use super::{Coordinator, Host, INSTANCES, instance, locked, start};
+use crate::ports::Port;
 
 // The hosted parity harness (including AgentBackend's integration tests) drives
 // port answers directly. The native tests provide their callbacks at open.
 impl std::ops::Deref for Host {
-    type Target = MainPort;
+    type Target = Arc<Port<()>>;
 
     fn deref(&self) -> &Self::Target {
         let Self::Hosted(port) = self else {
@@ -21,6 +20,27 @@ impl std::ops::Deref for Host {
         };
         port
     }
+}
+
+pub(super) fn open(
+    id: u64,
+    frames: &mpsc::UnboundedSender<crate::wire::Frame>,
+    params: serde_json::Value,
+) {
+    let port = Port::open(&crate::server::test_events(frames), id, ()).unwrap();
+    let mut params = params;
+    start(
+        id,
+        Host::Hosted(port.clone()),
+        serde_json::from_value(params["contracts"].take()).unwrap(),
+        serde_json::from_value(params["tuning"].take()).unwrap(),
+    );
+    tokio::spawn(async move {
+        port.until_closed().await;
+        if !port.is_superseded() {
+            locked(&INSTANCES).remove(&id);
+        }
+    });
 }
 
 pub async fn open_test_coordinator(
@@ -35,8 +55,6 @@ pub async fn open_test_coordinator(
     let (frames, written) = crate::wire::spawn_writer(writer);
     let lines = BufReader::new(reader).lines();
     let params = json!({
-        "port": id,
-        "state": null,
         "tuning": { "stepMaxMs": 5_000, "repoRecheckMs": 10 },
         "contracts": {
             "bridge": {
@@ -82,14 +100,7 @@ pub async fn open_test_coordinator(
             }
         }
     });
-    open(Call {
-        params: serde_json::value::to_raw_value(&params).unwrap(),
-        events: crate::server::test_events(&frames),
-        scope: crate::server::Scope::detached(),
-        bin: None,
-    })
-    .await
-    .unwrap();
+    open(id, &frames, params);
     (instance(id).unwrap(), lines, frames, written)
 }
 

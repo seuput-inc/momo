@@ -113,7 +113,6 @@ pub fn registry() -> Registry {
     crate::archive::register(&mut registry);
     crate::browsers::register(&mut registry);
     crate::clock::register(&mut registry);
-    crate::diagnostic_bundle::register(&mut registry);
     crate::disk::register(&mut registry);
     registry.add("disk.lowSpace", |call| {
         Box::pin(crate::low_space::handle(call))
@@ -189,7 +188,6 @@ pub fn registry() -> Registry {
     registry.add("agentControl.spawnFolder", |call| {
         Box::pin(crate::agentctl::spawn_folder::handle(call, local_tab_cwd))
     });
-    crate::autopilot::register(&mut registry);
     crate::ports::register(&mut registry);
     crate::hub::desktop::install(&registry);
     registry

@@ -9,17 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
-/// What `system:info` reads once at launch: the device language from the launch facts' locale, and the Node the
-/// shell runs main on.
+/// The locale is captured once when the shell starts.
 pub(crate) struct Fixed {
     device_language: Option<String>,
-    node: &'static str,
 }
 
 impl Fixed {
-    /// `facts`: `hello`'s facts (`locale.preferredLanguages` first, `locale.appLocale` last, as main's
-    /// `deviceLanguage()` read `app.getPreferredSystemLanguages()` and `app.getLocale()`).
-    pub(crate) fn from_facts(facts: &Value, _packaged: bool) -> Self {
+    pub(crate) fn from_facts(facts: &Value) -> Self {
         let locale = &facts["locale"];
         let preferred: Vec<&str> = locale["preferredLanguages"]
             .as_array()
@@ -27,8 +23,6 @@ impl Fixed {
             .unwrap_or_default();
         Self {
             device_language: device_language_tag(&preferred, locale["appLocale"].as_str()),
-            // Preserve the system:info wire field for existing pages.
-            node: "none",
         }
     }
 }
@@ -44,7 +38,7 @@ pub(crate) fn answer(app_package: &Path, fixed: &Fixed) -> Value {
         "osRelease": os_release(),
         "electron": shell_engine(),
         "chrome": "?",
-        "node": fixed.node,
+        "node": "none",
     })
 }
 
@@ -60,7 +54,7 @@ pub(crate) fn diagnostics(app_package: &Path, fixed: &Fixed, packaged: bool) -> 
     fields.insert("packaged".into(), json!(packaged));
     let language = fields.remove("deviceLanguage").unwrap_or(Value::Null);
     fields.insert("language".into(), language);
-    // Main supplies the actual Node version even in development.
+    // Only system:info retains the legacy field.
     fields.remove("node");
     info
 }
@@ -97,7 +91,7 @@ fn os_version(platform: &str, kernel: &str) -> String {
 }
 
 /// Node's `process.platform` for this build.
-fn node_platform() -> &'static str {
+pub(crate) fn node_platform() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -106,7 +100,7 @@ fn node_platform() -> &'static str {
 }
 
 /// Node's `process.arch` for this build.
-fn node_arch() -> &'static str {
+pub(crate) fn node_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         "x86_64" => "x64",
@@ -502,13 +496,10 @@ mod tests {
         assert_eq!(device_language_tag(&["und"], None), None);
         let fixed = Fixed::from_facts(
             &json!({"locale": {"appLocale": "en-US", "preferredLanguages": ["zh-Hant-TW", "en-US"]}}),
-            false,
         );
         assert_eq!(fixed.device_language.as_deref(), Some("zh-Hant"));
-        assert_eq!(fixed.node, "none");
-        let fixed = Fixed::from_facts(&json!({}), true);
+        let fixed = Fixed::from_facts(&json!({}));
         assert_eq!(fixed.device_language, None);
-        assert_eq!(fixed.node, "none");
     }
 
     #[test]
@@ -518,7 +509,6 @@ mod tests {
         std::fs::write(&package, r#"{"version":"0.150.0"}"#).unwrap();
         let fixed = Fixed {
             device_language: Some("ko".into()),
-            node: "26.13.1",
         };
         let info = answer(&package, &fixed);
         let fields: Vec<&str> = info
@@ -534,7 +524,7 @@ mod tests {
         );
         assert_eq!(info["appVersion"], "0.150.0");
         assert_eq!(info["deviceLanguage"], "ko");
-        assert_eq!(info["node"], "26.13.1");
+        assert_eq!(info["node"], "none");
         assert_eq!(info["chrome"], "?");
         assert_eq!(
             info["electron"],
@@ -551,7 +541,6 @@ mod tests {
             &package,
             &Fixed {
                 device_language: None,
-                node: "?",
             },
         );
         assert_eq!(unknown["deviceLanguage"], Value::Null);

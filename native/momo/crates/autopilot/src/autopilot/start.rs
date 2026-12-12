@@ -452,7 +452,6 @@ impl Coordinator {
         let outcome = tokio::select! {
             result = asked => result.map(|_| ()).map_err(Oops::from),
             message = ended => {
-                self.port.tell("readyCancel", &json!({"tab": tab}));
                 Err(Oops::from(message.unwrap_or_else(|_| "The Autopilot tab is gone.".to_owned())))
             }
         };
@@ -754,8 +753,6 @@ impl Coordinator {
                 .bridge(&new_tab, &self.contracts.bridge.disarm, json!({}), None)
                 .await;
             locked(&self.runs).remove(&new_tab);
-            self.port
-                .tell("mirror", &json!({"tab": new_tab, "gone": true}));
             // Release the freshly spawned tab (and close it in its window) before removing its
             // worktree so no process holds the folder open and no orphan tab or worktree remains.
             let _ = self
