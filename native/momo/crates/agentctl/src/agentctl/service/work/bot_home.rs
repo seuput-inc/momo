@@ -102,6 +102,87 @@ impl AgentControl {
         }
     }
 
+    /// Older model switches retained the tab but left Home pointing at the
+    /// retired thread. Never infer a handoff from a chat's title or cwd alone.
+    fn orphan_successor(&self, bot: &BotRecord, previous: &str) -> Option<ResumeHandle> {
+        let state = self.host.state();
+        if state
+            .tabs
+            .iter()
+            .any(|tab| tab.device.is_none() && tab.session_path.as_deref() == Some(previous))
+        {
+            return None;
+        }
+        let calls = self.calls()?;
+        let mut matches = state.tabs.iter().filter_map(|tab| {
+            let handle = tab.native_handle.as_ref()?;
+            (tab.device.is_none()
+                && !tab.viewing
+                && !tab.hidden
+                && !tab.session_moved
+                && tab.status.is_up()
+                && tab.cwd == bot.folder
+                && tab.opened_by_session.is_none()
+                && state.parent_of(&tab.tab_id).is_none()
+                && tab.bot_chat_id.as_ref().is_none_or(|id| id == &bot.id)
+                && tab.session_path.as_ref() == Some(&handle.native_id)
+                && tab.backend == Some(handle.backend)
+                && !handle.is_worker()
+                && calls.opened_from(previous, &tab.tab_id, &tab.former_ids))
+            .then_some(handle)
+        });
+        let next = matches.next()?;
+        matches.next().is_none().then(|| next.clone())
+    }
+
+    /// Only an installed replacement of this exact Home can move the pointer.
+    /// An ordinary chat sharing the bot's folder has no authority to take it.
+    pub fn switched_home(
+        &self,
+        cwd: &str,
+        previous: &str,
+        path: &str,
+        handle: Option<ResumeHandle>,
+    ) -> Result<bool, String> {
+        if previous == path
+            || path.is_empty()
+            || match &handle {
+                Some(h) => {
+                    h.native_id != path
+                        || h.backend == BackendId::Omp
+                        || h.is_worker()
+                        || h.cwd
+                            .as_deref()
+                            .is_some_and(|folder| folder != Path::new(cwd))
+                }
+                None => !Path::new(path).is_absolute(),
+            }
+        {
+            return Ok(false);
+        }
+        let mut bots = self.bots();
+        let Some(bot) = bots
+            .of_folder(cwd)
+            .filter(|bot| bot.home.as_deref() == Some(previous) && bot.moving.is_none())
+        else {
+            return Ok(false);
+        };
+        let id = bot.id.clone();
+        if bots.all().iter().any(|b| b.id != id && b.has_session(path)) {
+            return Ok(false);
+        }
+        bots.change_peer(&id, |bot| {
+            // A handoff is the same conversation. Keep the old transcript on
+            // disk without publishing a second chat or losing its children.
+            bot.continue_session(previous, path);
+            bot.home = Some(path.to_owned());
+            bot.home_handle = handle;
+        })?;
+        drop(bots);
+        self.bots_changed();
+        Ok(true)
+    }
+
     /// A history or notification click names a specific native chat, including a former Home.
     pub fn saved_native_bot_chat(&self, id: &str, session: &str) -> R<Value> {
         let bots = self.bots();
@@ -192,7 +273,7 @@ impl AgentControl {
             .home_gate(id)
             .ok_or_else(|| Fail::Tool("Bot unavailable".into()))?;
         let _home = gate.lock().await;
-        let bot = self
+        let mut bot = self
             .bots()
             .find(id)
             .filter(|b| b.id == id && b.moving.is_none())
@@ -203,6 +284,46 @@ impl AgentControl {
             .profile()
             .map(Path::to_path_buf)
             .ok_or_else(|| Fail::Tool("Missing bot registry".into()))?;
+        // A crash can also leave both a provisional Home and its confirmed CLI
+        // journal in the registry. A unique journal link takes precedence.
+        if !rotate
+            && let Some(previous) = bot.home.as_deref()
+            && !crate::sessions::deleted::has(previous, None)
+            && self.host.state().deleted_at_path(previous, None).is_none()
+        {
+            let confirmed = if crate::agent::journal::is_pending_native_id(previous) {
+                crate::sessions::confirmed_handle(
+                    &profile,
+                    bot.home_handle.as_ref().map(|h| h.backend),
+                    previous,
+                )
+                .await
+                .map_err(|e| Fail::Tool(e.message))?
+                .filter(|next| {
+                    next.cwd.as_deref() == Some(Path::new(&bot.folder))
+                        && bot.home_handle.as_ref().is_none_or(|old| {
+                            old.native_id == previous
+                                && old.compatible_with_account(next.account_id())
+                        })
+                })
+            } else {
+                None
+            };
+            if let Some(mut next) = confirmed.or_else(|| self.orphan_successor(&bot, previous))
+                && !crate::sessions::deleted::has(&next.native_id, None)
+                && self
+                    .host
+                    .state()
+                    .deleted_at_path(&next.native_id, None)
+                    .is_none()
+            {
+                let path = next.native_id.clone();
+                next.cwd.get_or_insert_with(|| bot.folder.clone().into());
+                self.switched_home(&bot.folder, previous, &path, Some(next))
+                    .map_err(Fail::Tool)?;
+                bot = self.bot_named(id)?;
+            }
+        }
         let mut pin = None;
         let mut resolved = None;
         if !rotate {

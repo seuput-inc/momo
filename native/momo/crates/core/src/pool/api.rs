@@ -1706,6 +1706,7 @@ impl Ctx {
                 let e=pool.entry(tab)?;
                 Some(json!({
                     "ownerRef":owner,"stamp":stamp,"tabId":tab,"sessionPath":e.session_file,
+                    "continuedFrom":e.catalog_identity.continued_from,
                     "cwd":f["cwd"],"kind":e.kind,"title":f["title"],"status":f["status"],"backend":e.backend,
                     "journalId":e.resume_handle.as_ref().filter(|h| Some(h.backend) == e.backend).and_then(|h| h.journal_id()),
                     "openedBySession": Self::local_entry_opener(pool, e)

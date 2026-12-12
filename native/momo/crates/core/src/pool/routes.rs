@@ -109,6 +109,13 @@ impl Ctx {
                         && !crate::agent::journal::is_pending_native_id(file)
                 })
                 .cloned();
+            if let Some(old) = pending.as_deref()
+                && entry.device.is_none()
+                && !entry.hosted_view
+            {
+                let tab = entry.tab_id.clone();
+                super::selection::rebind_children(pool, &tab, old, file);
+            }
             if changed {
                 pool.drop_session_owner(seq);
             }

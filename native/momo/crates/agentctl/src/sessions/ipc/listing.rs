@@ -607,6 +607,21 @@ pub struct Identity {
     owner_ref: String,
     stamp: u64,
     file: Option<String>,
+    /// Only an explicit, committed model handoff links two backend journals.
+    pub continued_from: Vec<String>,
+}
+
+impl Identity {
+    pub fn continue_from(&mut self, backend: crate::agent::BackendId, previous: &str) {
+        let previous = crate::agent::AdapterRegistry::journal_id(backend, previous)
+            .map(|id| catalog::journal_ref(backend, &id))
+            .unwrap_or_else(|| previous.to_owned());
+        if !self.continued_from.contains(&previous) {
+            self.continued_from.push(previous);
+        }
+        // The replacement may have no saved id until its first turn.
+        self.file = None;
+    }
 }
 
 pub fn label_lane(label: &mut Identity, file: Option<&str>) -> (String, u64) {
@@ -616,6 +631,9 @@ pub fn label_lane(label: &mut Identity, file: Option<&str>) -> (String, u64) {
             .as_deref()
             .is_some_and(|old| Some(old) != file && !old.starts_with("momo-pending-"))
     {
+        if !label.owner_ref.is_empty() {
+            label.continued_from.clear();
+        }
         label.owner_ref = format!("momo-live:{}", momo_remote::web::uploads::uuid());
         label.stamp = crate::clock::now_ms();
     }

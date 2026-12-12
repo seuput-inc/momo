@@ -187,9 +187,19 @@ pub async fn wake_session(profile: &Path, session: &str) -> Result<String, Fault
     if !crate::agent::journal::is_pending_native_id(session) {
         return Ok(session.to_owned());
     }
+    Ok(confirmed_handle(profile, None, session)
+        .await?
+        .map_or_else(|| session.to_owned(), |handle| handle.native_id))
+}
+
+pub(crate) async fn confirmed_handle(
+    profile: &Path,
+    backend: Option<crate::agent::BackendId>,
+    pending: &str,
+) -> Result<Option<crate::agent::ResumeHandle>, Fault> {
     let profile = profile.to_owned();
-    let session = session.to_owned();
-    blocking(move || Ok(catalog::promotion(&profile, None, &session)?.unwrap_or(session))).await
+    let pending = pending.to_owned();
+    blocking(move || catalog::promotion(&profile, backend, &pending)).await
 }
 
 async fn blocking<T: Send + 'static>(

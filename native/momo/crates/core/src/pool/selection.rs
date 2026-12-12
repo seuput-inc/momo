@@ -104,9 +104,68 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
         _ => {}
     }
     if ctx.out.id() == super::DESKTOP {
+        // A CLI may issue its first id at start or only on the first turn. Check
+        // the lane again after the await above. A discarded candidate cannot
+        // redirect Home or overwrite a later choice by the owner.
+        if let Some((cwd, previous, path, handle)) = ctx.with(|pool| {
+            let identity = switched_identity(pool.entry_mut(tab)?, lane)?;
+            rebind_children(pool, tab, &identity.1, &identity.2);
+            Some(identity)
+        }) && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
+            && let Err(error) = control.switched_home(&cwd, &previous, &path, handle)
+        {
+            eprintln!("momo-core: could not record switched bot Home: {error}");
+        }
         super::desktop_control::refresh(ctx).await?;
     }
     Ok(())
+}
+
+pub(super) fn rebind_children(pool: &mut Pool, tab: &str, previous: &str, current: &str) {
+    for child in &mut pool.entries {
+        if child.tab_id != tab
+            && child.opened_by_device.is_none()
+            && child.opened_by_session.as_deref() == Some(previous)
+            && child.opened_by.as_deref().is_none_or(|owner| owner == tab)
+        {
+            child.opened_by_session = Some(current.to_owned());
+        }
+    }
+}
+
+fn switched_identity(
+    entry: &mut Entry,
+    lane: &str,
+) -> Option<(String, String, String, Option<ResumeHandle>)> {
+    if entry.previous_home.is_none() || entry.page.lane.as_deref() != Some(lane) {
+        return None;
+    }
+    let cwd = entry.cwd.clone()?;
+    let path = entry.session_file.clone()?;
+    let handle = match entry.backend? {
+        BackendId::Omp => None,
+        backend => {
+            let mut handle = entry.resume_handle.clone()?;
+            if handle.backend != backend
+                || handle.native_id != path
+                || !handle.compatible_with_account(entry.account_id.as_deref())
+            {
+                return None;
+            }
+            handle.cwd = Some(cwd.clone().into());
+            if let Some(account) = &entry.account_id {
+                handle.set_account_id(account);
+            }
+            Some(handle)
+        }
+    };
+    let previous = entry.previous_home.take()?;
+    if let Some((file, _)) = &mut entry.former
+        && *file == previous
+    {
+        file.clone_from(&path);
+    }
+    Some((cwd, previous, path, handle))
 }
 
 /// Keep successive page requests ordered without holding a pool borrow. A tab
@@ -623,7 +682,7 @@ impl<'a> Change<'a> {
                     && entry.local_lane.is_some()
                     && entry.page.lane == self.lane
             })?;
-        let preserve = fast || self.preserve();
+        let preserve = same || self.preserve();
         let mut next_lane = None;
         let mut committed = json!({"tab":self.tab, "k":"selectionCommitted"});
         if fast {
@@ -704,6 +763,23 @@ impl<'a> Change<'a> {
                 entry.resume_handle = None;
             }
             if let Some(candidate) = &next_lane {
+                if !preserve
+                    && entry.device.is_none()
+                    && !entry.hosted_view
+                    && entry.session_file == self.file
+                    && let Some(previous) = self.file.as_deref()
+                {
+                    entry
+                        .catalog_identity
+                        .continue_from(self.previous_backend.unwrap_or(BackendId::Omp), previous);
+                    if !Pool::is_worker(entry)
+                        && !self.handle.as_ref().is_some_and(ResumeHandle::is_worker)
+                    {
+                        entry.previous_home = self.file.clone();
+                    }
+                    // A dedicated stock lease belongs to the old process.
+                    entry.bot_chat_port = None;
+                }
                 entry.local_status = Some(candidate.status.clone());
                 entry.status = "ready".into();
                 entry.starting = None;
@@ -812,6 +888,7 @@ impl<'a> Change<'a> {
             entry
                 .bot_chat_id
                 .as_ref()
+                .filter(|_| preserve && self.target.backend == BackendId::Omp)
                 .zip(entry.bot_chat_port)
                 .map(|(id, port)| json!({"botChatId":id,"botChatPort":port}))
         })?;
@@ -1096,6 +1173,73 @@ mod tests {
         );
         let worker = json!({"fresh":true,"backend":{"kind":"provider_cli","provider":"codex"},"restoredAccount":{"role":"worker"}});
         assert!(select_launch(&registry, &worker).unwrap().is_null());
+    }
+
+    #[tokio::test]
+    async fn switched_home_keeps_the_tab_and_children_when_the_cli_confirms_its_id() {
+        let (_dir, ctx) = super::super::desktop_resume::test_desktop();
+        let pending = "momo-pending-next";
+        ctx.with(|pool| {
+            for (seq, id) in [(2, "local"), (3, "remote")] {
+                pool.entries.push(Entry::new(
+                    seq,
+                    id.into(),
+                    1,
+                    "agent".into(),
+                    "ready".into(),
+                ));
+            }
+            for id in ["local", "remote"] {
+                let child = pool.entry_mut(id).unwrap();
+                child.opened_by_session = Some("old".into());
+                child.opened_by = Some("held".into());
+            }
+            pool.entry_mut("remote").unwrap().opened_by_device = Some("other".into());
+            rebind_children(pool, "held", "old", pending);
+            assert_eq!(
+                pool.entry("local").unwrap().opened_by_session.as_deref(),
+                Some(pending)
+            );
+        });
+        ctx.register_session_file("held", pending).await.unwrap();
+        ctx.register_session_file("held", "confirmed")
+            .await
+            .unwrap();
+        ctx.with(|pool| {
+            let child = pool.entry("local").unwrap();
+            assert_eq!(child.opened_by.as_deref(), Some("held"));
+            assert_eq!(child.opened_by_session.as_deref(), Some("confirmed"));
+            assert_eq!(
+                pool.entry("remote").unwrap().opened_by_session.as_deref(),
+                Some("old")
+            );
+            assert_eq!(pool.owner_entry(None, pending).unwrap().tab_id, "held");
+            assert_eq!(pool.entries.len(), 3);
+        });
+    }
+
+    #[test]
+    fn switched_home_waits_for_its_own_lane_and_account() {
+        let mut entry = Entry::new(9, "hosted-21".into(), 6, "agent".into(), "ready".into());
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        entry.backend = Some(backend);
+        entry.cwd = Some("/work".into());
+        entry.page.lane = Some("current".into());
+        entry.previous_home = Some("first".into());
+        entry.account_id = Some("new".into());
+        entry.session_file = Some("second".into());
+        assert!(switched_identity(&mut entry, "current").is_none());
+        let mut handle = ResumeHandle::new(backend, "second");
+        handle.set_account_id("old");
+        entry.resume_handle = Some(handle.clone());
+        assert!(switched_identity(&mut entry, "current").is_none());
+        handle.set_account_id("new");
+        entry.resume_handle = Some(handle);
+        assert!(switched_identity(&mut entry, "retired").is_none());
+        let (_, previous, current, handle) = switched_identity(&mut entry, "current").unwrap();
+        assert_eq!((previous.as_str(), current.as_str()), ("first", "second"));
+        assert_eq!(handle.unwrap().account_id(), Some("new"));
+        assert!(switched_identity(&mut entry, "current").is_none());
     }
 
     #[tokio::test]
