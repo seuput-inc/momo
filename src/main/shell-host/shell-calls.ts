@@ -86,20 +86,19 @@ export interface PreviewStreamHost {
 }
 
 /**
- * The shell's logical Preview tab table (`previewTabs.*`, `tauri-shell/src/preview/tabs`, B3-50 #439). The app's
- * windows and viewers reach it through the core's `preview:*` channels; main calls it for Memory Saver's policy and
- * clock, `gui_visualize`'s visuals, the agent relay's word, and (the stream e2e fixture, which has no core) commands.
- * It asks main back for the agent relay (`previewAgent.start`/`stop`), a paired tab's port stand-ins
- * (`previewTabs.tunnelled`), and, without a core, to deliver a viewer's state (`previewTabs.viewerState`).
+ * The shell's logical Preview tab table (`previewTabs.*`, `tauri-shell/src/preview/tabs`, B3-50 #439) with the agent's
+ * relay (`tabs/agent.rs`, B3-53 #444). The app's windows and viewers reach it through the core's `preview:*` channels;
+ * main calls it for Memory Saver's policy and clock, a paired tab's relay frames (`agentLink`), and (the stream e2e
+ * fixture, which has no core) commands. It asks main back for a paired tab's relay socket over the link
+ * (`previewAgent.link`, `.send`, `.close`), its port stand-ins (`previewTabs.tunnelled`), and, without a core, to deliver
+ * a viewer's state (`previewTabs.viewerState`).
  */
 export interface PreviewTabsHost {
 	call<T = unknown>(method: string, params: Record<string, unknown>): Promise<T>;
-	/** A Preview page the table made, as main's `WebContents` while the agent relay holds it. */
-	adopt(wc: number, partition: string): electron.WebContents;
-	release(page: electron.WebContents): void;
 	serve(handlers: {
-		agentStart(request: unknown): Promise<void>;
-		agentStop(link: number): void;
+		agentLink(request: unknown): Promise<void>;
+		agentSend(link: number, data: string): void;
+		agentClose(link: number): void;
 		tunnelled(url: string): boolean;
 		viewerState?(win: number, state: unknown): void;
 	}): void;

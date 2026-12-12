@@ -668,7 +668,8 @@ const ROUTES: Routes = Routes {
         ),
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
-        ("wc.cdp.message", crate::preview::routing::cdp_message),
+        ("wc.cdp.message", crate::preview::tabs::cdp_message),
+        ("wc.cdp.detached", crate::preview::tabs::cdp_detached),
         ("wc.event", crate::preview::tabs::page_event),
         ("wc.state", crate::preview::tabs::page_state),
         ("win.state", crate::preview::tabs::window_state),
@@ -2193,10 +2194,10 @@ mod node_owned {
             "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents keep their window-open handlers.",
         ),
         (
-            "previewAgent.start",
+            "previewAgent.link",
             Request,
             All,
-            "preview/agent-host.ts: stock's relay extension over the page's debugger and the relay socket (B3-50 phase 2).",
+            "preview/tabs.ts: a paired host tab's relay socket over main's link (remoteDevices.previewRelay, LinkRelaySocket); the extension itself is the shell's (preview/tabs/agent.rs, B3-53).",
         ),
         (
             "previewTabs.tunnelled",
@@ -2205,10 +2206,16 @@ mod node_owned {
             "remote/port-tunnels.ts: this computer's live stand-ins for a paired tab's ports.",
         ),
         (
-            "previewAgent.stop",
+            "previewAgent.send",
             Event,
             All,
-            "preview/agent-host.ts: ends the agent's relay and lets go of the page.",
+            "preview/tabs.ts: one text frame to a paired host tab's relay over main's link.",
+        ),
+        (
+            "previewAgent.close",
+            Event,
+            All,
+            "preview/tabs.ts: closes a paired host tab's relay socket over main's link.",
         ),
         (
             "previewTabs.viewerState",
@@ -2231,20 +2238,20 @@ mod node_owned {
         (
             "wc.cdp.detached",
             Event,
-            All,
-            "web-contents.ts clears debugger attachment; agent-relay.ts distinguishes its own detach, unbinds the local socket or resets the paired sessions checkpoint, posts to the active socket and updates the panel.",
+            Partial,
+            "web-contents.ts clears other WebContents' debugger attachments; a page the agent's relay holds is the shell's (preview/tabs/agent.rs).",
         ),
         (
             "wc.cdp.message",
             Event,
             Partial,
-            "The paired LinkRelaySocket and its announced sessions checkpoint belong to agent-relay.ts; other WebContents debuggers keep their message listeners. Local relay events go directly from the shell to the core socket.",
+            "Other WebContents debuggers keep their message listeners. A page the agent's relay holds is the shell's (preview/tabs/agent.rs): local relay events go from the shell to the core socket, a paired tab's prepared frames and Target checkpoint stay in the shell.",
         ),
         (
             "wc.event",
             Event,
             Partial,
-            "web-contents.ts settles load promises and destroys page mirrors; a Preview page's events are the shell's tab table's (preview/tabs, B3-50) unless main's agent relay holds it.",
+            "web-contents.ts settles load promises and destroys page mirrors; a Preview page's events are the shell's tab table's (preview/tabs, B3-50).",
         ),
         (
             "wc.paint",
@@ -2256,7 +2263,7 @@ mod node_owned {
             "wc.state",
             Event,
             Partial,
-            "web-contents.ts: the WebContents mirror; a Preview page's state is the shell's tab table's unless main's agent relay holds it.",
+            "web-contents.ts: the WebContents mirror; a Preview page's state is the shell's tab table's.",
         ),
         (
             "win.event",
@@ -2392,8 +2399,8 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
-        assert_eq!(partial, 9);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 12);
+        assert_eq!(partial, 10);
         for (name, kind) in NATIVE {
             let routed = match kind {
                 Request => ROUTES.request(name).is_some(),

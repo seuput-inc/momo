@@ -3,8 +3,8 @@
 //! The shell's own driver (`Shell`) reaches the pages the way main's `electron` shim did: each step is the same
 //! `view.*`, `win.*`, `wc.*` or `session.*` call, made as a local `host::Call` into `preview::dispatch`, so it waits its
 //! turn on the Preview queue in the order it was made and gets the same checks. Pushes go to the window's outbox (an
-//! app window) or through the core's router (a paired viewer); questions only main can answer still go to main
-//! (`native_sink::request`).
+//! app window) or through the core's router (a paired viewer); what only main can answer still goes to main
+//! (`native_sink::request`): a paired tab's relay socket over the link and its port stand-ins.
 
 use super::Tabs;
 use crate::registry::Identity;
@@ -51,11 +51,13 @@ pub(super) trait Driver: Send + Sync {
     fn spawn(&self, work: Pin<Box<dyn Future<Output = ()> + Send>>);
     /// `preview:state` to the owner: an app window's renderer (positive) or a paired viewer's window (negative).
     fn push(&self, owner: i64, state: Value);
-    /// A question to main (agent browsing and a paired tab's port stand-ins are still main's).
+    /// A question to main (a paired tab's relay socket over the link and its port stand-ins are still main's).
     fn main(&self, method: &str, params: Value) -> Reply;
     fn main_event(&self, name: &str, data: Value);
     /// A question to the core.
     fn core(&self, method: &'static str, params: Value) -> Reply;
+    /// One of the core's pushes (the agent's relay socket), in order with the questions.
+    fn core_push(&self, method: &'static str, params: Value);
     /// Wall time, epoch milliseconds.
     fn now(&self) -> f64;
     /// The app window whose renderer is `renderer`, while it is a live app page.
@@ -127,8 +129,8 @@ impl Driver for Shell {
         };
         // Each name main serves is spelled out, so `native_sink`'s ledger sees it.
         match method {
-            "previewAgent.start" => {
-                crate::native_sink::request("previewAgent.start", params, None, answer)
+            "previewAgent.link" => {
+                crate::native_sink::request("previewAgent.link", params, None, answer)
             }
             "previewTabs.tunnelled" => {
                 crate::native_sink::request("previewTabs.tunnelled", params, None, answer)
@@ -147,8 +149,10 @@ impl Driver for Shell {
     }
 
     fn main_event(&self, name: &str, data: Value) {
-        if name == "previewAgent.stop" {
-            crate::native_sink::emit("previewAgent.stop", data);
+        match name {
+            "previewAgent.send" => crate::native_sink::emit("previewAgent.send", data),
+            "previewAgent.close" => crate::native_sink::emit("previewAgent.close", data),
+            _ => {}
         }
     }
 
@@ -162,6 +166,10 @@ impl Driver for Shell {
                 .map(|value| value.unwrap_or(Value::Null))
                 .map_err(core_fault)
         })
+    }
+
+    fn core_push(&self, method: &'static str, params: Value) {
+        crate::core_ipc::push_method(method, params);
     }
 
     fn now(&self) -> f64 {

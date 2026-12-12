@@ -1,27 +1,26 @@
 /**
  * Agent browsing against the installed omp: the gui-bridge starts stock's own
  * browser relay inside the session, holds `browser.relay`/`browser.relayUrl`
- * as runtime overrides, and the preview's relay extension (main/preview/
- * agent-relay.ts) completes stock's extension handshake so the relay offers
- * the preview page as its one CDP target.
+ * as runtime overrides, and the core's extension frames (the rules the
+ * shell's agent plays on a Preview page, tauri-shell preview/tabs/agent.rs)
+ * complete stock's extension handshake so the relay offers the preview page as
+ * its one CDP target.
  */
-import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PreviewRelayExtension, type RelayDebugger, relayExtensionUrl } from "./preview/agent-relay";
+import { hub, sharedInstance } from "./core/hub";
+import { relayExtensionUrl } from "./preview/agent-relay";
 import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 import { type StockPreviewRelay, startStockBrowserSession } from "./test-stock-browser-session";
 
-class IdleDebugger extends EventEmitter {
-	attach(): void {}
-	detach(): void {}
-	isAttached(): boolean {
-		return false;
-	}
-	async sendCommand(): Promise<unknown> {
-		return {};
-	}
-}
+const relayRules = sharedInstance("previewRelay");
+const rule = <T>(method: string, params: unknown): T => hub().callOnce<T>(relayRules, method, params);
+const PAGE = {
+	id: 41,
+	url: "https://example.com/",
+	title: "Example Domain",
+	userAgent: "Mozilla/5.0 Chrome/138.0.0.0 Electron/36.9.5",
+};
 
 describe.skipIf(!existsSync(omp))("stock browser relay bridge", () => {
 	it("serves stock's relay for the session and lists the preview once its extension says hello", async () => {
@@ -55,26 +54,24 @@ describe.skipIf(!existsSync(omp))("stock browser relay bridge", () => {
 			expect(foreignOrigin.status).toBe(403);
 			if (relay.extensionUrl) expect((await fetch(`${relay.url}/ext?token=${relay.token}`)).status).toBe(404);
 
-			const extension = new PreviewRelayExtension(
-				{
-					id: 41,
-					url: () => "https://example.com/",
-					title: () => "Example Domain",
-					userAgent: () => "Mozilla/5.0 Chrome/138.0.0.0 Electron/36.9.5",
-					// Only the listener and attach surface is exercised before puppeteer connects.
-					debugger: new IdleDebugger() as unknown as RelayDebugger,
-					ensureRenderer: async () => {},
-				},
-				message => socket?.send(JSON.stringify(message)),
-				() => {},
-			);
 			const opened = Promise.withResolvers<void>();
 			socket = new WebSocket(target);
 			socket.addEventListener("open", () => opened.resolve());
 			socket.addEventListener("error", () => opened.reject(new Error("extension socket failed")));
-			socket.addEventListener("message", message => extension.handle(String(message.data)));
+			// Only the frames the core answers itself are exercised before puppeteer connects (no debugger step runs).
+			socket.addEventListener("message", message => {
+				const step = rule<{ post?: object } | null>("rpc", {
+					frame: String(message.data),
+					tab: PAGE.id,
+					sessions: [],
+					blockLoopback: false,
+					persistentProfile: false,
+					disposed: false,
+				});
+				if (step?.post) socket?.send(JSON.stringify(step.post));
+			});
 			await opened.promise;
-			socket.send(JSON.stringify(extension.hello("momo-preview-test")));
+			socket.send(JSON.stringify(rule("hello", { instanceId: "momo-preview-test", page: PAGE, attached: false })));
 			await expect.poll(async () => (await fetch(`${relay.url}/json/version`)).status, { timeout: 5_000 }).toBe(200);
 			expect(await (await fetch(`${relay.url}/json/list`)).json()).toEqual([
 				expect.objectContaining({ type: "page", title: "Example Domain", url: "https://example.com/" }),

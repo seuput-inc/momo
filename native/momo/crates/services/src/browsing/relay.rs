@@ -2,17 +2,20 @@
 //! (`relay/protocol.ts`, after stock's `extension-assets/background.js`), the CDP commands the agent may send to the
 //! one preview page, and the child sessions (frames, workers) that page's own debugger announced.
 //!
-//! Main's `preview/agent-relay.ts` drives the page's debugger (the shell's `wc.cdp.send` target) and asks this kind
-//! about incoming relay frames. A local attachment's shell events update its sessions and send straight to its socket
-//! here. For a paired attachment, main keeps the sessions checkpoint and posts the core's frames on the paired link.
+//! The shell's agent (`tauri-shell/src/preview/tabs/agent.rs`, B3-53 #444) drives the page's debugger and asks these
+//! rules about each relay frame (`preview.agentRelay`). A local attachment's shell events update its sessions and send
+//! straight to its socket here. For a paired attachment the shell keeps the sessions checkpoint and posts the core's
+//! frames on the paired link through main. Main asks only `endpoint` (the host end of a device's tunnel).
 //!
 //! Safety (AGENTS.md Preview rules): Electron's per-page debugger can reach other targets (`Target.attachToTarget`
 //! onto the app window answers `Runtime.evaluate` there), so only an allowlist of page domains is forwarded, and only
 //! to sessions this page's own debugger announced. Navigation off http(s), downloads, file pickers and other targets
 //! are refused before the page sees them; a persistent profile's cookies (the person's sign-ins) never reach the agent.
+use crate::server::Fault;
 use momo_base::hub::{Kind, Outcome, params};
 use momo_base::relock::Relock;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -22,12 +25,18 @@ pub const KIND: Kind = Kind {
     name: "previewRelay",
     open: |_, _, _| Ok(()),
     close: |_| {},
-    call: |_, method, raw| match method {
-        "bind" => Outcome::Now(params::<LocalRelay>(raw).map(|relay| {
+    call: |_, method, raw| Outcome::Now(ask(method, raw)),
+};
+
+/// One of the relay's rules, for main's hub kind (`relayExtensionUrl`) and for the shell's agent
+/// (`preview.agentRelay`, `tauri-shell/src/preview/tabs/agent.rs`), which plays the extension on a Preview page.
+pub fn ask(method: &str, raw: &RawValue) -> Result<Value, Fault> {
+    match method {
+        "bind" => params::<LocalRelay>(raw).map(|relay| {
             LOCAL_RELAYS.relock().insert(relay.tab, relay);
             Value::Null
-        })),
-        "unbind" => Outcome::Now(params::<Attachment>(raw).map(|a| {
+        }),
+        "unbind" => params::<Attachment>(raw).map(|a| {
             let mut relays = LOCAL_RELAYS.relock();
             if relays
                 .get(&a.tab)
@@ -36,26 +45,24 @@ pub const KIND: Kind = Kind {
                 relays.remove(&a.tab);
             }
             Value::Null
-        })),
-        "rpc" => Outcome::Now(params::<Rpc>(raw).map(|rpc| rpc.run())),
-        "history" => Outcome::Now(params::<History>(raw).map(|history| json!(history.refusal()))),
-        "answer" => Outcome::Now(params::<Answer>(raw).map(Answer::frame)),
-        "event" => Outcome::Now(params::<Event>(raw).map(Event::run)),
-        "detached" => Outcome::Now(params::<Detached>(raw).map(Detached::run)),
-        "hello" => Outcome::Now(params::<Hello>(raw).map(Hello::frame)),
-        "tabUpdated" => Outcome::Now(
-            params::<Page>(raw).map(|page| json!({ "t": "tabUpdated", "tab": page.snapshot() })),
-        ),
-        "endpoint" => Outcome::Now(
-            params::<Endpoint>(raw)
-                .map(|endpoint| json!(extension_url(&endpoint.url, &endpoint.token))),
-        ),
-        _ => Outcome::fault(
+        }),
+        "rpc" => params::<Rpc>(raw).map(|rpc| rpc.run()),
+        "history" => params::<History>(raw).map(|history| json!(history.refusal())),
+        "answer" => params::<Answer>(raw).map(Answer::frame),
+        "event" => params::<Event>(raw).map(Event::run),
+        "detached" => params::<Detached>(raw).map(Detached::run),
+        "hello" => params::<Hello>(raw).map(Hello::frame),
+        "tabUpdated" => {
+            params::<Page>(raw).map(|page| json!({ "t": "tabUpdated", "tab": page.snapshot() }))
+        }
+        "endpoint" => params::<Endpoint>(raw)
+            .map(|endpoint| json!(extension_url(&endpoint.url, &endpoint.token))),
+        _ => Err(Fault::new(
             "unknown_method",
             format!("Unknown Preview relay method: {method}"),
-        ),
-    },
-};
+        )),
+    }
+}
 
 /// Stock's `DISCARDED_TABS_PROTOCOL_VERSION`: required for the relay to list our tab.
 const DISCARDED_TABS_PROTOCOL: u8 = 1;
@@ -679,7 +686,7 @@ pub(super) fn local_event(call: crate::server::Call) -> crate::server::Answer {
 pub(super) fn frame(call: crate::server::Call) -> crate::server::Answer {
     crate::server::at_once(call.params::<Event>().and_then(|event| {
         if event.method.starts_with("Target.") {
-            return Err(crate::server::Fault::invalid_params(
+            return Err(Fault::invalid_params(
                 "target event needs the relay checkpoint",
             ));
         }

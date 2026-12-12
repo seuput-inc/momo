@@ -1,13 +1,16 @@
 //! The Preview's logical tab table (B3-50, #439): each app window's and paired viewer's tabs, which one is shown, and
 //! the rules a Preview page lives by. Main's `preview/host.ts` held this table until here; the core now asks it
 //! (`previewTabs.*`, `core_asks`) for `preview:command`, `preview:page`, the page a PDF, selection or stream is of, and a
-//! deleted profile's tabs. Main keeps only the agent's relay (`previewAgent.*`, one narrow boundary).
+//! deleted profile's tabs. The agent's browser relay on a page is the shell's too (`agent.rs`, B3-53 #444); main keeps
+//! only a paired host tab's relay socket over its link (`previewAgent.link`) and that tab's port stand-ins.
 //!
 //! The table is one actor: every change runs as a job on one task in the order it came, as main's single thread ran
 //! them. The shell's own events for the table's pages (`wc.event`, `wc.state`, `wc.navigate`, `wc.windowOpen`,
-//! `wc.login`, `session.download`) and for the owners' windows reach it through `native_sink`'s routes below; what
-//! waits (a page tool, a capture, main's relay) runs beside it and comes back as another job.
+//! `wc.login`, `session.download`, and `wc.cdp.*` of a page the agent holds) and for the owners' windows reach it
+//! through `native_sink`'s routes below; what waits (a page tool, a capture, the agent's relay) runs beside it and comes
+//! back as another job.
 
+mod agent;
 mod driver;
 mod layout;
 mod memory;
@@ -71,7 +74,7 @@ async fn with<T: Send + 'static>(
         .map_err(|_| WireError::new("gone", "Preview tabs stopped"))
 }
 
-/// Which contents the table made (and whether main's agent relay holds one), and the owners' renderers and windows:
+/// Which contents the table made (and whether the agent holds one), and the owners' renderers and windows:
 /// read synchronously by the routes, which may run under the registry's lock and so never wait on the table.
 mod owned {
     use super::driver::App;
@@ -97,16 +100,16 @@ mod owned {
     pub(super) fn forget(wc: u64) {
         owned().pages.remove(&wc);
     }
-    /// Main's agent relay holds `wc` (its events also go to main) or let it go.
-    pub(super) fn adopt(wc: u64, adopted: bool) {
+    /// The agent's relay holds `wc` (its debugger is the agent's) or let it go.
+    pub(super) fn hold(wc: u64, held: bool) {
         if let Some(entry) = owned().pages.get_mut(&wc) {
-            *entry = adopted;
+            *entry = held;
         }
     }
-    pub(super) fn adopted(wc: u64) -> bool {
+    pub(super) fn held(wc: u64) -> bool {
         owned().pages.get(&wc).copied().unwrap_or(false)
     }
-    /// None for contents the table did not make; else whether main's relay holds them.
+    /// None for contents the table did not make; else whether the agent's relay holds them.
     pub(super) fn page(wc: u64) -> Option<bool> {
         owned().pages.get(&wc).copied()
     }
@@ -152,7 +155,7 @@ pub(crate) fn page_event(data: Value) -> EventRoute {
         return EventRoute::Fallback(data);
     };
     let name = data["name"].as_str().unwrap_or_default().to_owned();
-    if let Some(adopted) = owned::page(wc) {
+    if owned::page(wc).is_some() {
         let leaves = name == "destroyed"
             || (name == "did-start-navigation"
                 && data.pointer("/args/0/isMainFrame") == Some(&json!(true))
@@ -161,12 +164,19 @@ pub(crate) fn page_event(data: Value) -> EventRoute {
             let _ = left().send(wc);
         }
         let args = data["args"].clone();
-        run(Box::new(move |tabs| tabs.on_event(wc, &name, &args)));
-        return if adopted {
-            EventRoute::Fallback(data)
-        } else {
-            EventRoute::Handled
-        };
+        run(Box::new(move |tabs| {
+            tabs.on_event(wc, &name, &args);
+            // The agent's relay hears the page's new address or title (stock's `tabUpdated`).
+            if matches!(
+                name.as_str(),
+                "did-navigate" | "did-navigate-in-page" | "page-title-updated"
+            ) && agent::holds(wc)
+            {
+                let mirror = tabs.mirror(Some(wc));
+                agent::page(wc, &mirror.url, &mirror.title, true);
+            }
+        }));
+        return EventRoute::Handled;
     }
     if owned::renderer(wc) && matches!(name.as_str(), "destroyed" | "did-start-navigation") {
         let args = data["args"].clone();
@@ -176,17 +186,48 @@ pub(crate) fn page_event(data: Value) -> EventRoute {
 }
 
 pub(crate) fn page_state(data: Value) -> EventRoute {
-    let Some(adopted) = wc_of(&data).and_then(owned::page) else {
+    let Some(wc) = wc_of(&data).filter(|wc| owned::page(*wc).is_some()) else {
         return EventRoute::Fallback(data);
     };
-    let wc = wc_of(&data).expect("wc");
-    let state = data.clone();
-    run(Box::new(move |tabs| tabs.on_state(wc, &state)));
-    if adopted {
-        EventRoute::Fallback(data)
-    } else {
-        EventRoute::Handled
+    run(Box::new(move |tabs| {
+        tabs.on_state(wc, &data);
+        if agent::holds(wc) {
+            let mirror = tabs.mirror(Some(wc));
+            agent::page(wc, &mirror.url, &mirror.title, false);
+        }
+    }));
+    EventRoute::Handled
+}
+
+/// A debugger event of a page the table made: the agent's when it holds the page, else the Preview's own routing.
+pub(crate) fn cdp_message(data: Value) -> EventRoute {
+    let data = match super::routing::cdp_message(data) {
+        EventRoute::Handled => return EventRoute::Handled,
+        EventRoute::Fallback(data) => data,
+    };
+    match wc_of(&data) {
+        Some(wc) if agent::holds(wc) => {
+            agent::cdp_message(&data);
+            EventRoute::Handled
+        }
+        _ => EventRoute::Fallback(data),
     }
+}
+
+/// The debugger of a page the agent holds let go (the page went away, or DevTools took it).
+pub(crate) fn cdp_detached(data: Value) -> EventRoute {
+    match wc_of(&data) {
+        Some(wc) if agent::holds(wc) => {
+            agent::cdp_detached(&data);
+            EventRoute::Handled
+        }
+        _ => EventRoute::Fallback(data),
+    }
+}
+
+/// `remotebytes.relay` on the shell's core connection: the agent's relay socket (`agent.rs`).
+pub(crate) fn relay_event(data: &Value) {
+    agent::core_socket_event(data);
 }
 
 pub(crate) fn window_state(data: Value) -> EventRoute {
@@ -620,6 +661,7 @@ pub(crate) fn core_asks(method: &str) -> bool {
             | "previewTabs.page"
             | "previewTabs.pageTarget"
             | "previewTabs.closeProfileTabs"
+            | "previewTabs.visual"
     )
 }
 
@@ -628,8 +670,8 @@ pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError>
     tokio::runtime::Handle::current().block_on(ask(method, params.clone()))
 }
 
-/// Main's calls on the table: its relay's word on an agent, the agent's pointer, Memory Saver's policy and clock, the
-/// visuals `gui_visualize` shows, and (the stream fixture, which has no core) the core's own asks.
+/// Main's calls on the table: a paired tab's relay socket on the link (`agentLink`), Memory Saver's policy and clock,
+/// and (the stream fixture, which has no core) the core's own asks.
 pub(crate) fn main_asks(method: &str) -> bool {
     method.starts_with("previewTabs.")
 }
@@ -668,26 +710,9 @@ async fn ask(method: &str, params: Value) -> Result<Value, WireError> {
             with(move |tabs| tabs.close_profile_tabs(&id)).await?;
             Ok(Value::Null)
         }
-        "previewTabs.agent" => {
-            let link = params["link"]
-                .as_u64()
-                .ok_or_else(|| invalid("Invalid agent link"))?;
-            let hold = params["hold"] == true;
-            with(move |tabs| tabs.agent_update(link, &params["agent"], hold)).await?;
+        "previewTabs.agentLink" => {
+            agent::link_event(&params);
             Ok(Value::Null)
-        }
-        "previewTabs.cursor" => {
-            let wc = params["wc"]
-                .as_u64()
-                .ok_or_else(|| invalid("Invalid page"))?;
-            let ours = with(move |tabs| {
-                tabs.by_wc
-                    .contains_key(&wc)
-                    .then(|| Arc::clone(&tabs.driver))
-            })
-            .await?;
-            let driver = ours.ok_or_else(|| WireError::new("gone", "No such Preview page"))?;
-            Ok(run_tool(driver, wc, "cursor", vec![params["point"].clone()]).await)
         }
         "previewTabs.memory" => memory_call(params).await,
         "previewTabs.visual" => visual(params).await,
@@ -739,7 +764,9 @@ async fn command(owner: i64, params: Value) -> Result<Value, WireError> {
             let started = with(move |tabs| tabs.agent_begin(owner, &request)).await??;
             let (link, mut relay) = started;
             relay["remote"] = json!(tab_remote);
-            if let Err(error) = driver.main("previewAgent.start", relay).await {
+            let start = serde_json::from_value::<agent::Start>(relay)
+                .map_err(|_| invalid("Invalid agent start"))?;
+            if let Err(error) = agent::start(driver, start, agent_reports()).await {
                 with(move |tabs| tabs.agent_failed(owner, link)).await?;
                 return Err(error);
             }
@@ -821,6 +848,23 @@ async fn command(owner: i64, params: Value) -> Result<Value, WireError> {
     with(move |tabs| tabs.window_state(owner)).await
 }
 
+/// What the agent's relay tells the table: its activity, its end, or a dropped link that holds the page.
+fn agent_reports() -> agent::Reporter {
+    Arc::new(|link, report| {
+        run(Box::new(move |tabs| match report {
+            agent::Report::Activity {
+                attached,
+                last_action,
+            } => tabs.agent_update(
+                link,
+                &json!({"attached":attached,"lastAction":last_action}),
+                false,
+            ),
+            agent::Report::Ended { hold } => tabs.agent_update(link, &Value::Null, hold),
+        }));
+    })
+}
+
 async fn page(owner: i64, raw: &Value) -> Result<Value, WireError> {
     let (action, args) =
         table::page_request(raw).ok_or_else(|| invalid("Invalid Preview page request"))?;
@@ -871,7 +915,8 @@ async fn page(owner: i64, raw: &Value) -> Result<Value, WireError> {
     Ok(json!({"image":image,"elements":result["elements"]}))
 }
 
-/// `VisualPages` for main's `gui_visualize` (`preview/visuals.ts`): close, inspect, choose, capture and flag.
+/// The pages showing a visual, for `gui_visualize` (the core's `preview.visualize`): close, inspect, choose, capture
+/// and flag.
 async fn visual(params: Value) -> Result<Value, WireError> {
     let id = params["visual"]
         .as_str()

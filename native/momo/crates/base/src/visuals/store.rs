@@ -689,76 +689,68 @@ pub fn register(registry: &mut Registry) {
         let TabCall { dir, request } = call.params()?;
         Reply::json(&tab_views(dir, request).await?)
     });
-    /// One step of a `gui_visualize` call (`runVisualizeTool`, and a person's "Open in Preview", `preview:open-file`,
-    /// as an `open` of the file): `args` as the agent gave them and, once main looked where a step asked, what it
-    /// `seen`.
     #[derive(Deserialize)]
     struct ToolCall {
         dir: PathBuf,
         tab: String,
         cwd: String,
         args: serde_json::Value,
-        seen: Option<tool::Seen>,
+        seen: Option<serde_json::Value>,
     }
     registry.add("visual.tool", |call| {
-        let parsed = call.params::<ToolCall>().map(|p| {
-            let action = tool::Action::parse(&p.args);
-            (p, action)
-        });
-        // Opens run one at a time in the order they came, reading the file included: a second open of the same target
-        // finds the first's visual in the tab and adds a version to it instead of a visual of its own. An open takes
-        // its place in that line here, in the order the calls came.
-        // A call with what main `seen` only words it, so it takes no turn.
-        let turn = matches!(&parsed, Ok((p, Ok(tool::Action::Open(_)))) if p.seen.is_none())
-            .then(open_turn);
-        Box::pin(async move {
-            let (p, action) = parsed?;
-            let action = match action {
-                Ok(action) => action,
-                Err(reason) => return Reply::json(&tool::invalid(&reason)),
-            };
-            if let Some(seen) = p.seen {
-                return Reply::json(&tool::seen(seen));
-            }
-            let tool::Action::Open(input) = action else {
-                let id = action.visual().unwrap_or_default().to_owned();
-                let tab = p.tab;
-                return with_catalog(p.dir, move |c| {
-                    Reply::json(&if !c.shown(&tab).contains(&id) {
-                        tool::not_in_tab(&id)
-                    } else if let tool::Action::Close(_) = action {
-                        c.hide(&tab, &id);
-                        tool::closed(&id)
-                    } else {
-                        tool::look(&action).unwrap_or_default()
-                    })
-                })
-                .await;
-            };
-            let open = Open {
-                cwd: p.cwd,
-                tab: p.tab,
-                input,
-            };
-            open_in_turn(turn.unwrap_or_else(open_turn), p.dir, open).await
-        })
+        let step = call
+            .params::<ToolCall>()
+            .map(|p| tool_step(p.dir, p.tab, p.cwd, &p.args, p.seen));
+        Box::pin(async move { Reply::json(&step?.await?) })
     });
+}
+
+/// One step of a `gui_visualize` call (the core's `preview.visualize`, and a person's "Open in Preview",
+/// `preview:open-file`, as an `open` of the file): `args` as the agent gave them and, once the core looked where a step
+/// asked, what it `seen`. The agent's text and what to do with it, or where to look first.
+pub fn tool_step(
+    dir: PathBuf,
+    tab: String,
+    cwd: String,
+    args: &serde_json::Value,
+    seen: Option<serde_json::Value>,
+) -> impl Future<Output = Result<serde_json::Value, Fault>> + Send + use<> {
+    let action = tool::Action::parse(args);
+    let seen = seen.map(serde_json::from_value::<tool::Seen>);
+    // Opens run one at a time in the order they came, reading the file included: a second open of the same target
+    // finds the first's visual in the tab and adds a version to it instead of a visual of its own. An open takes its
+    // place in that line here, in the order the calls came. A call with what was `seen` only words it, so it takes no
+    // turn.
+    let turn = (matches!(&action, Ok(tool::Action::Open(_))) && seen.is_none()).then(open_turn);
+    async move {
+        let action = match action {
+            Ok(action) => action,
+            Err(reason) => return Ok(tool::invalid(&reason)),
+        };
+        if let Some(seen) = seen {
+            return Ok(tool::seen(seen.map_err(Fault::invalid_params)?));
+        }
+        let tool::Action::Open(input) = action else {
+            let id = action.visual().unwrap_or_default().to_owned();
+            return with_catalog(dir, move |c| {
+                Ok(if !c.shown(&tab).contains(&id) {
+                    tool::not_in_tab(&id)
+                } else if let tool::Action::Close(_) = action {
+                    c.hide(&tab, &id);
+                    tool::closed(&id)
+                } else {
+                    tool::look(&action).unwrap_or_default()
+                })
+            })
+            .await;
+        };
+        let open = Open { cwd, tab, input };
+        opened_in_turn(turn.unwrap_or_else(open_turn), dir, open).await
+    }
 }
 
 /// Runs one open in its `turn` (`open_turn`, taken when the request came): waits for the open before it, reads the page
 /// and adds it to the catalog; the agent's text names the record it shows and whether its version is new.
-async fn open_in_turn(
-    turn: (
-        Option<tokio::sync::oneshot::Receiver<()>>,
-        tokio::sync::oneshot::Sender<()>,
-    ),
-    dir: PathBuf,
-    open: Open,
-) -> Result<Reply, Fault> {
-    Reply::json(&opened_in_turn(turn, dir, open).await?)
-}
-
-/// `open_in_turn`'s step itself (`tool::opened`), for a caller that reads it instead of passing it on.
 async fn opened_in_turn(
     (before, _turn): (
         Option<tokio::sync::oneshot::Receiver<()>>,
@@ -812,7 +804,7 @@ fn text_of(step: &serde_json::Value) -> String {
 }
 
 /// Direct core IPC `preview:visuals`, the one way to list the visuals ("All visuals"): `PreviewVisualRecord[]` of
-/// `<userData>/visuals`, the folder main's `VisualStore` is made with.
+/// `<userData>/visuals`, the folder main hands `preview.visualize`.
 pub fn ipc_visuals(ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
         let user_data = ctx
