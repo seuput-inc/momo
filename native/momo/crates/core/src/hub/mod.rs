@@ -68,6 +68,25 @@ pub fn install() {
     });
 }
 
+/// Install profile-wide owners before the pool restores any tabs. These instances
+/// live on the hub's one thread for the lifetime of the shell-owned process.
+pub(crate) fn open_desktop(
+    profile: &std::path::Path,
+    owner: Local,
+    tools: &serde_json::Value,
+) -> Result<(), crate::server::Fault> {
+    use serde_json::json;
+    open_local(
+        &crate::sessions::deleted::KIND,
+        1,
+        &json!({"current":profile.join("deleted-sessions.json")}),
+        owner,
+    )?;
+    open_local(&bridge_health::KIND, 2, &json!({"desktop":true}), owner)?;
+    open_local(&crate::tools::KIND, 3, tools, owner)?;
+    Ok(())
+}
+
 /// Serves one connection of main's ([`momo_base::hub::serve_conn`]) with this crate's kinds installed.
 pub async fn serve_conn<R, W>(reader: R, writer: W, token: Option<String>)
 where

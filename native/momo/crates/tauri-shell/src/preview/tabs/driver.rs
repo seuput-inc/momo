@@ -6,6 +6,7 @@
 //! app window) or through the core's router (a paired viewer). The core owns both local and paired relay sockets.
 
 use super::Tabs;
+use crate::host::Call;
 use crate::registry::Identity;
 use crate::wire::WireError;
 use serde_json::{Value, json};
@@ -74,7 +75,7 @@ fn gone() -> WireError {
 impl Driver for Shell {
     fn call(&self, method: &str, params: Value) -> Reply {
         let (send, receive) = tokio::sync::oneshot::channel();
-        let call = crate::node_host::Call::local(method, params, move |answer| {
+        let call = Call::local(method, params, move |answer| {
             let _ = send.send(answer.map(|(value, _)| value));
         });
         if let Some(call) = crate::preview::dispatch(call) {

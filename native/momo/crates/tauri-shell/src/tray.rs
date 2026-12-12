@@ -9,11 +9,11 @@
 //! The pages' run progress (`progress:set`) is gathered the same way for the Dock badge and the taskbar.
 
 use crate::entry::{self, Open};
+use crate::host::Call;
 use crate::ipc_router::Caller;
 use crate::labels::{Lang, fill, text};
 use crate::menu_model::{self, Item, Kind};
 use crate::native_sink;
-use crate::node_host::Call;
 use crate::tray_image;
 use crate::{log, quit_chain, ui};
 use serde_json::{Value, json};

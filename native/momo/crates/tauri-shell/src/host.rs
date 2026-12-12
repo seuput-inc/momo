@@ -1,5 +1,5 @@
-//! Node's side of the host protocol (PROTOCOL.md): the socket, the `hello` handshake, requests both ways and the
-//! writer that keeps frames from interleaving. Every handler gets a `Call` and answers it exactly once.
+//! A service gets a `Call` and answers it once. Local callers receive the answer directly. The host protocol
+//! (PROTOCOL.md) adapts the same calls to a socket with a `hello` handshake and one writer for all frames.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
@@ -11,13 +11,14 @@ use std::time::Duration;
 use crate::conn::{Conn, Listener};
 use crate::wire::{self, Incoming, WireError};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use crate::log::log;
 
 /// Node's answers to the shell's requests are JSON only (no `bin` tail; PROTOCOL.md).
 type Callback = Box<dyn FnOnce(Result<Value, WireError>) + Send>;
 
-/// An answer path shared by the writer queue; cloned into every `Call`.
+/// The host connection and its writer queue.
 pub struct Host {
     tx: Mutex<Sender<Vec<u8>>>,
     next_id: AtomicU64,
@@ -97,31 +98,41 @@ pub fn request_blocking(
 
 /// Runs `f` when Node cancels its request `id`.
 pub fn on_cancel(id: u64, f: impl FnOnce() + Send + 'static) {
-    if let Some(h) = host() {
+    if id & LOCAL_ID == 0
+        && let Some(h) = host()
+    {
         h.cancels.lock().unwrap().insert(id, Box::new(f));
     }
 }
 
 pub fn forget_cancel(id: u64) {
-    if let Some(h) = host() {
+    if id & LOCAL_ID == 0
+        && let Some(h) = host()
+    {
         h.cancels.lock().unwrap().remove(&id);
     }
 }
 
-/// A request from Node, answered once. Dropping it unanswered answers `failed`, so Node never waits for nothing.
-/// A `local` call is the shell's own (`Call::local`): the same work, answered to a closure instead of the wire.
+/// A service request. Taking the reply consumes its only answer, including on a dropped call.
 pub struct Call {
     pub method: String,
     pub params: Value,
     pub bin: Option<Vec<u8>>,
     id: u64,
-    answered: bool,
-    local: Option<LocalReply>,
-    kept: Option<Box<dyn std::any::Any + Send + Sync>>,
+    reply: Option<Reply>,
 }
 
-/// Where a local call's answer goes: the result, with its binary tail when it has one.
-pub type LocalReply = Box<dyn FnOnce(Result<(Value, Option<Vec<u8>>), WireError>) + Send + Sync>;
+pub type CallResult = Result<(Value, Option<Vec<u8>>), WireError>;
+
+enum Reply {
+    Wire {
+        cancellable: bool,
+    },
+    Local {
+        send: Box<dyn FnOnce(CallResult) + Send + Sync>,
+        cancel: Option<oneshot::Sender<()>>,
+    },
+}
 
 /// The bit every local call's id carries: Node's ids count up from 1 and never reach it, nor do the native router's
 /// (`native_sink::NATIVE_ID`, bit 63).
@@ -135,50 +146,64 @@ impl Call {
             params,
             bin,
             id,
-            answered: false,
-            local: None,
-            kept: None,
+            reply: Some(Reply::Wire { cancellable: false }),
         }
     }
 
-    /// A call the shell makes of its own services (the Preview's tab table driving its pages): it goes where Node's
-    /// would and `reply` gets its answer, once; dropped unanswered, `failed`.
+    /// A shell service calling another locally. No host connection is needed even for a binary reply.
     pub fn local(
         method: impl Into<String>,
         params: Value,
-        reply: impl FnOnce(Result<(Value, Option<Vec<u8>>), WireError>) + Send + Sync + 'static,
+        reply: impl FnOnce(CallResult) + Send + Sync + 'static,
     ) -> Self {
-        let id = LOCAL_ID | NEXT_LOCAL_ID.fetch_add(1, Ordering::Relaxed);
-        let mut call = Self::wire(method.into(), params, None, id);
-        call.local = Some(Box::new(reply));
-        call
+        Self {
+            method: method.into(),
+            params,
+            bin: None,
+            id: LOCAL_ID | NEXT_LOCAL_ID.fetch_add(1, Ordering::Relaxed),
+            reply: Some(Reply::Local {
+                send: Box::new(reply),
+                cancel: None,
+            }),
+        }
     }
 
-    pub fn is_local(&self) -> bool {
-        self.local.is_some()
-    }
-
-    /// Keeps `value` alive as long as the call is unanswered: what a local call's waiter holds open (its cancel), since
-    /// no Node cancel ever reaches a local id.
-    pub fn keep(&mut self, value: impl std::any::Any + Send + Sync) {
-        self.kept = Some(Box::new(value));
+    /// Register once before queueing. A locally submitted call has no remote canceller, so keep its
+    /// sender alive until the reply. A closed channel would wake the same wait as a cancellation.
+    pub fn cancellation(&mut self) -> oneshot::Receiver<()> {
+        let (sender, receiver) = oneshot::channel();
+        match self.reply.as_mut().expect("unanswered service call") {
+            Reply::Local { cancel, .. } => *cancel = Some(sender),
+            Reply::Wire { cancellable } => {
+                on_cancel(self.id, move || {
+                    let _ = sender.send(());
+                });
+                *cancellable = true;
+            }
+        }
+        receiver
     }
 
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    fn answer(&mut self, result: Result<(Value, Option<Vec<u8>>), WireError>) {
-        self.answered = true;
-        self.kept = None;
-        if let Some(reply) = self.local.take() {
-            reply(result);
-            return;
+    fn answer(&mut self, result: CallResult) {
+        match self.reply.take().expect("unanswered service call") {
+            Reply::Local { send, cancel } => {
+                drop(cancel);
+                send(result);
+            }
+            Reply::Wire { cancellable } => {
+                if cancellable {
+                    forget_cancel(self.id);
+                }
+                send_bytes(match result {
+                    Ok((value, bin)) => wire::answer_ok(self.id, value, bin.as_deref()),
+                    Err(error) => wire::answer_err(self.id, &error),
+                });
+            }
         }
-        send_bytes(match result {
-            Ok((value, bin)) => wire::answer_ok(self.id, value, bin.as_deref()),
-            Err(error) => wire::answer_err(self.id, &error),
-        });
     }
 
     pub fn ok(mut self, result: Value) {
@@ -209,7 +234,7 @@ impl Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        if !self.answered {
+        if self.reply.is_some() {
             let error = WireError::new(
                 "failed",
                 format!("{} was dropped without an answer", self.method),
@@ -334,4 +359,64 @@ fn read_loop<R: Read + std::io::BufRead>(mut reader: R, handlers: Handlers) {
         }
     }
     (handlers.closed)();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local() -> (Call, Receiver<CallResult>) {
+        let (send, replies) = mpsc::channel();
+        let call = Call::local("wc.op", json!({"wcId":7}), move |result| {
+            let _ = send.send(result);
+        });
+        (call, replies)
+    }
+
+    #[test]
+    fn local_calls_answer_their_own_waiters_once_in_any_order() {
+        let (mut first, first_reply) = local();
+        let (second, second_reply) = local();
+        assert_ne!(first.id(), second.id());
+        assert_eq!(first.id() >> 62, 1);
+        assert_eq!(first.params["wcId"], 7);
+        let mut cancellation = first.cancellation();
+        second.ok_bin(json!("frame"), &[0, 255]);
+        assert_eq!(
+            second_reply.try_recv().unwrap(),
+            Ok((json!("frame"), Some(vec![0, 255])))
+        );
+        assert_eq!(
+            cancellation.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        first.ok(json!(true));
+        assert_eq!(
+            cancellation.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+        assert_eq!(first_reply.try_recv().unwrap(), Ok((json!(true), None)));
+        for replies in [first_reply, second_reply] {
+            assert_eq!(replies.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        }
+    }
+
+    #[test]
+    fn local_refusal_and_unanswered_drop_both_release_the_waiter() {
+        let (refused, reply) = local();
+        refused.err("gone", "page closed");
+        assert_eq!(
+            reply.try_recv().unwrap(),
+            Err(WireError::new("gone", "page closed"))
+        );
+        let (abandoned, reply) = local();
+        drop(abandoned);
+        assert_eq!(
+            reply.try_recv().unwrap(),
+            Err(WireError::new(
+                "failed",
+                "wc.op was dropped without an answer"
+            ))
+        );
+    }
 }

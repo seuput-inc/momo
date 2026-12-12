@@ -146,6 +146,247 @@ pub(crate) async fn desktop_working() -> R<Option<bool>> {
     .await
 }
 
+pub(crate) async fn desktop_quit_check(resumes: bool) -> R<Value> {
+    on_pool(None, move |_| {
+        Box::pin(async move {
+            let risk = quit_risk();
+            json!({"risk":risk,"confirm":rules::quit_confirmation(risk, resumes, None)})
+        })
+    })
+    .await
+}
+
+/// Only this launch's owned local worktrees are candidates. A layout's binding alone
+/// has no creation root or base commit and cannot confer removal authority.
+fn owned_tree(entry: &state::Entry) -> Option<&Value> {
+    let tree = entry.worktree.as_ref()?;
+    (entry.owns_worktree
+        && !entry.hosted_view
+        && entry.device.is_none()
+        && tree["lifecycle"] == true
+        && tree["path"].as_str() == entry.cwd.as_deref()
+        && ["path", "branch", "sourceCwd", "root", "baseCommit"]
+            .iter()
+            .all(|key| tree[*key].as_str().is_some_and(|v| !v.is_empty())))
+    .then_some(tree)
+}
+
+#[test]
+fn only_a_live_owned_worktree_with_its_creation_identity_can_be_finalized() {
+    let mut entry = state::Entry::new(1, "t".into(), 2, "agent".into(), "ready".into());
+    let mut tree = json!({
+        "lifecycle":true, "branch":"wt/1","path":"/worktrees/one", "baseCwd":"/source",
+    });
+    entry.cwd = Some("/worktrees/one".into());
+    entry.worktree = Some(tree.clone());
+    entry.owns_worktree = true;
+    assert!(
+        owned_tree(&entry).is_none(),
+        "a binding cannot authorize a removal"
+    );
+    tree["sourceCwd"] = json!("/source");
+    tree["root"] = json!("/worktrees");
+    tree["baseCommit"] = json!("abc");
+    entry.worktree = Some(tree.clone());
+    assert_eq!(owned_tree(&entry), Some(&tree));
+    entry.owns_worktree = false;
+    assert!(owned_tree(&entry).is_none());
+    entry.owns_worktree = true;
+    entry.device = Some("host".into());
+    assert!(owned_tree(&entry).is_none());
+    entry.device = None;
+    entry.hosted_view = true;
+    assert!(owned_tree(&entry).is_none());
+    entry.hosted_view = false;
+    entry.cwd = Some("/another".into());
+    assert!(owned_tree(&entry).is_none());
+}
+
+/// Ordinary quit, before closing windows. Serializing the plans also keeps two removals
+/// from the same checkout from racing. An update quit never requests this step.
+pub(crate) async fn finalize_worktrees(call: crate::server::Call) -> R<()> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return };
+            let tabs: Vec<_> = ctx.with(|pool| {
+                pool.entries
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            entry.tab_id.clone(),
+                            entry.win_id,
+                            entry.seq,
+                            owned_tree(entry)?.clone(),
+                        ))
+                    })
+                    .collect()
+            });
+            for (tab, win, seq, tree) in tabs {
+                if call.scope.cancelled() || !ctx.out.open() {
+                    break;
+                }
+                if let Err(error) = finalize_tree(&call, &ctx, &tab, win, seq, &tree).await {
+                    crate::pages::send(
+                        &[win],
+                        "worktree-lifecycle:notice",
+                        &json!({
+                            "kind":"remove-failed","path":tree["path"],"message":error.message,
+                        }),
+                    );
+                }
+            }
+        })
+    })
+    .await
+}
+
+async fn finalize_tree(
+    call: &crate::server::Call,
+    ctx: &Ctx,
+    tab: &str,
+    win: i64,
+    seq: u64,
+    tree: &Value,
+) -> R<()> {
+    use crate::git::{project::default_git_runner, run::Git, worktree};
+    use std::time::Duration;
+    let lane = ctx.with(|pool| {
+        let entry = pool
+            .entry(tab)
+            .filter(|e| e.seq == seq && owned_tree(e) == Some(tree))?;
+        Some((
+            entry.local_lane.clone()?,
+            entry.page.lane.clone()?,
+            pool.stop_log.clone(),
+        ))
+    });
+    let Some((lane, id, log)) = lane else {
+        return Ok(());
+    };
+    let current = || {
+        !call.scope.cancelled()
+            && ctx.out.open()
+            && ctx.with(|pool| {
+                pool.entry(tab).is_some_and(|e| {
+                    e.seq == seq
+                        && e.win_id == win
+                        && e.page.lane.as_ref() == Some(&id)
+                        && owned_tree(e) == Some(tree)
+                })
+            })
+    };
+    let abort = json!({"type":"abort"});
+    if let Some(log) = log {
+        let _ = log
+            .record(json!({"command":"abort","tab":tab,"by":"quit","surface":"worktree-finalize"}));
+    }
+    if let Some(command) = crate::sidecar::LocalCommand::page_abort(&abort) {
+        let _ = lane.command(command, Duration::from_secs(3)).await;
+    }
+    let settings = crate::sidecar::worktree_lifecycle_settings(&id)
+        .await
+        .unwrap_or_default();
+    let policy = settings["onExit"]
+        .as_str()
+        .or_else(|| tree["onExit"].as_str());
+    let Some(policy @ ("ask" | "remove")) = policy else {
+        return Ok(());
+    };
+    if !current() {
+        return Ok(());
+    }
+    let git = Git::new(
+        default_git_runner()
+            .await
+            .ok_or_else(|| Fault::new("git", "git is unavailable"))?,
+        call.scope.clone(),
+    );
+    let lifecycle = serde_json::from_value(tree.clone()).map_err(Fault::invalid_params)?;
+    let snapshot = || async {
+        let policy = if policy == "ask" {
+            worktree::ExitPolicy::Ask
+        } else {
+            worktree::ExitPolicy::Remove
+        };
+        let result = worktree::snapshot(&git, &lifecycle, policy).await?;
+        serde_json::to_value(result).map_err(Fault::internal)
+    };
+    let plan = snapshot().await?;
+    if !current() {
+        return Ok(());
+    }
+    let approved = match plan["action"].as_str() {
+        Some("remove") => Value::Null,
+        Some("prompt") if ctx.with(|pool| pool.windows.contains_key(&win)) => {
+            // Use the window-scoped prompt book, including cancellation and withdrawal on close.
+            let mut prompts = crate::server::Registry::default();
+            crate::worktree_prompts::register(&mut prompts);
+            let ask = prompts.get("worktree.promptAsk").expect("worktree prompt");
+            let mut prompt = plan["state"].clone();
+            prompt["kind"] = json!("exit");
+            prompt["path"] = tree["path"].clone();
+            prompt["branch"] = tree["branch"].clone();
+            let answer = ask(crate::server::Call {
+                params: serde_json::value::to_raw_value(&json!({"win":win,"prompt":prompt}))
+                    .map_err(Fault::internal)?,
+                scope: call.scope.clone(),
+                events: call.events.clone(),
+                bin: None,
+            })
+            .await?;
+            if answer.result.get() != "true" {
+                return Ok(());
+            }
+            plan["work"].clone()
+        }
+        _ => return Ok(()),
+    };
+    if !current() {
+        return Ok(());
+    }
+    if !tokio::time::timeout(Duration::from_secs(10), lane.shutdown_confirmed(&id))
+        .await
+        .unwrap_or(false)
+    {
+        crate::pages::send(
+            &[win],
+            "worktree-lifecycle:notice",
+            &json!({"kind":"kept-running","path":tree["path"]}),
+        );
+        return Ok(());
+    }
+    if !current() {
+        return Ok(());
+    }
+    ctx.release(tab).await?;
+    let now = snapshot().await?;
+    if now["present"] == true && now["fingerprint"] != plan["fingerprint"] {
+        crate::pages::send(
+            &[win],
+            "worktree-lifecycle:notice",
+            &json!({"kind":"kept-changed","path":tree["path"]}),
+        );
+        return Ok(());
+    }
+    let pin = serde_json::from_value(json!({"expect":plan["expect"],"approved":approved}))
+        .map_err(Fault::internal)?;
+    let removal = serde_json::to_value(worktree::session_removal(&git, &lifecycle).await?)
+        .map_err(Fault::internal)?;
+    worktree::session_remove(
+        &git,
+        removal["primary"]
+            .as_str()
+            .ok_or_else(|| Fault::internal("missing primary checkout"))?,
+        tree["path"].as_str().expect("owned path"),
+        tree["branch"].as_str().expect("owned branch"),
+        tree["baseCommit"].as_str().expect("owned commit"),
+        removal["target"].as_str(),
+        now["state"]["moved"] != false,
+        pin,
+    )
+    .await
+}
+
 /// The shell supplies its live page ids in window creation order. Queue the snapshot as the frame arrives, before
 /// the server schedules the wait, so a following close cannot overtake the read on the hub.
 pub(crate) fn window_cwds(
@@ -294,6 +535,34 @@ pub(crate) fn main_reads_whole(pool: u64, tab: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// On reconnect, the remote client asks on the hub thread so it sees the current pool, including
+/// deferred tabs which will not otherwise contact the host. Before the pool opens the list is empty.
+pub(crate) fn device_session_files(device: &str) -> Value {
+    main_pool().map_or_else(|| json!([]), |ctx| ctx.device_session_files(device))
+}
+
+#[test]
+fn reconnect_reads_only_the_current_pools_own_sessions_on_that_host() {
+    let opts = serde_json::value::to_raw_value(&json!({})).unwrap();
+    assert_eq!(device_session_files("one"), json!([]));
+    open(1, &opts, Out::of(1)).unwrap();
+    ctx_of(1).unwrap().seed(&[
+        json!({"tab":"a","win":1,"device":"one","sessionFile":"/s/asleep.jsonl"}),
+        json!({"tab":"b","win":2,"device":"two","sessionFile":"/s/other.jsonl"}),
+        json!({"tab":"c","win":1,"device":"one","hosted":true,"sessionFile":"/s/hosted.jsonl"}),
+        json!({"tab":"d","win":2,"device":"one","status":"ready","sessionFile":"/s/live.jsonl"}),
+        json!({"tab":"e","win":2,"device":"one"}),
+    ]);
+    assert_eq!(
+        device_session_files("one"),
+        json!(["/s/asleep.jsonl", "/s/live.jsonl"])
+    );
+    open(2, &opts, Out::of(2)).unwrap();
+    assert_eq!(device_session_files("one"), json!([]));
+    close(1);
+    close(2);
+}
+
 fn close(id: u64) {
     if let Some(ctx) = POOLS.with(|pools| pools.borrow_mut().remove(&id)) {
         // A close waiting for a remote handle holds this pool alive; wake it when its hub is gone.
@@ -332,6 +601,387 @@ async fn on_pool<T: Send + 'static>(
     });
     rx.await
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
+}
+
+/// Reserved in a shell-owned process. Hosted launches continue to supply their own hub ids.
+pub(crate) const DESKTOP: u64 = 0;
+
+pub(super) struct Desktop {
+    events: crate::server::Events,
+    inputs: Value,
+    /// Only windows whose first tab was attached and whose WebView accepted the URL.
+    published: Vec<i64>,
+    saving: bool,
+    next: HashMap<String, u64>,
+    paired_folders: HashMap<String, Value>,
+}
+
+fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
+    let q = q.to_owned();
+    Box::pin(async move {
+        let ctx = ctx_of(id).ok_or_else(no_desktop)?;
+        let tab = item["tab"].as_str().unwrap_or_default();
+        match q.as_str() {
+            "window" => {
+                let win = item["win"].as_i64().unwrap_or_default();
+                if item["view"] == true {
+                    return crate::ipc::shell_request("win.facts", &item).await;
+                }
+                Ok(json!({"web":false,"destroyed":!ctx.with(|pool|pool.windows.contains_key(&win))}))
+            }
+            "blocked" => Ok(json!(ctx.with(|pool| {
+                item["sessionPath"].as_str().is_some_and(|path| !path.is_empty()
+                    && pool.find_owner(item["device"].as_str(),path).is_some())
+            }))),
+            "spawn" => ctx.desktop_lane(&item),
+            "facts" => Ok(ctx.with(|pool| {
+                let mut rows = serde_json::Map::new();
+                for tab in item["tabs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if let Some(entry) = pool.entry_any(tab) {
+                        let folder=pool.desktop.as_ref().and_then(|d|d.paired_folders.get(tab));
+                        rows.insert(tab.to_owned(),json!({"cwd":folder, "status":entry.status, "botChatId":entry.bot_chat_id}));
+                    }
+                }
+                Value::Object(rows)
+            })),
+            "start" | "restart" | "dispose" => ctx.with(|pool| {
+                let desktop = pool.desktop.as_mut().ok_or_else(no_desktop)?;
+                if q == "dispose" {
+                    desktop.paired_folders.remove(tab);
+                    let seq = desktop.next.remove(tab);
+                    return Ok(json!({"lane":tab,"seq":seq,"stdinGraceMs":2000}));
+                }
+                let seq = desktop.next.get_mut(tab).ok_or_else(|| Fault::new("tab_closed", "No local lane"))?;
+                let value = *seq;
+                *seq += 1;
+                if let Some(entry) = pool.entry_mut(tab) {
+                    entry.status = "starting".into();
+                    entry.local_status = Some(json!({"status":"starting"}));
+                }
+                Ok(json!(value))
+            }),
+            "onWindowTabsChanged" => {
+                ctx.save_desktop().await?;
+                Ok(Value::Null)
+            }
+            // The core already owns the entry, window listeners and session index. There is
+            // no second sidecar mirror to register or release.
+            "acquired" => Ok(json!(false)),
+            "onRunningChange" | "onSessionFilesChanged" | "announce" | "endViews" | "selfDevice" => Ok(Value::Null),
+            _ => Err(Fault::new("unsupported", format!("No desktop owner for {q}"))),
+        }
+    })
+}
+
+fn no_desktop() -> Fault {
+    Fault::new("no_instance", "The native desktop pool is not open")
+}
+
+fn desktop_push(id: u64, item: Value) {
+    if item["k"] == "desktopWindowCwd"
+        && let Some(ctx) = ctx_of(id)
+    {
+        ctx.with(|pool| {
+            if let Some(desktop) = &pool.desktop {
+                desktop.events.send("desktop.cwd", &item);
+            }
+        });
+    }
+}
+
+impl Ctx {
+    fn desktop_lane(&self, item: &Value) -> R<Value> {
+        let tab = item["tab"]
+            .as_str()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing tab"))?;
+        let win = item["win"]
+            .as_i64()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing window"))?;
+        if !self.with(|pool| pool.windows.contains_key(&win)) {
+            return Err(Fault::new("window_closed", "The desktop window closed"));
+        }
+        // Never reinterpret a paired path as a local one. Until the link binds, the
+        // descriptor participates in layout and held-file accounting on its original host.
+        if item["device"].is_string() {
+            self.with(|pool| {
+                if let Some(desktop) = &mut pool.desktop {
+                    desktop
+                        .paired_folders
+                        .insert(tab.into(), item["cwd"].clone());
+                }
+            });
+            return Ok(json!({"status":"awaiting_connection","cwd":item["cwd"]}));
+        }
+        let (events, prefs) = self.with(|pool| {
+            let desktop = pool.desktop.as_ref().ok_or_else(no_desktop)?;
+            Ok::<_, Fault>((desktop.events.clone(), desktop.inputs["prefs"].clone()))
+        })?;
+        let saved = &item["restoredAccount"];
+        let mut params = json!({
+            "tab":tab,"seq":1,"route":true,"cwd":item["cwd"],"fresh":item["fresh"],
+            "sessionPath":item["sessionPath"],"backend":item["backend"],"prefsFile":prefs,
+            "accountId":saved["accountId"],"model":saved["model"],"subProvider":saved["subProvider"],
+            "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
+            "sessionTitleSource":saved["sessionTitle"]["source"],
+        });
+        // A saved owner is a hard boundary. Do not rebind a missing account or start the
+        // host's unconfigured CLI. The lane and ensure_started enforce the same account gate.
+        if let Some(account) = saved["accountId"].as_str() {
+            let binding = crate::accounts::resolve_session_isolation(account)
+                .ok()
+                .filter(|binding| {
+                    item["backend"].is_null() || item["backend"] == json!(binding.backend)
+                });
+            let Some(binding) = binding else {
+                return Ok(json!({"status":"error","cwd":item["cwd"],"statusPayload":{
+                    "status":"error","failure":{"code":"needs_account"}
+                }}));
+            };
+            params["isolatedEnv"] = json!(binding.isolated_env);
+            params["backend"] = json!(binding.backend);
+        }
+        let call = crate::server::Call {
+            params: serde_json::value::to_raw_value(&params).map_err(Fault::internal)?,
+            bin: None,
+            scope: crate::server::Scope::detached(),
+            events,
+        };
+        let launch = crate::sidecar::PoolLaunch::from_call(&call, false)?;
+        let (_, exited) = launch.open(call.events)?;
+        spawn(async move {
+            let _ = exited.await;
+        });
+        self.with(|pool| {
+            if let Some(desktop) = &mut pool.desktop {
+                desktop.next.insert(tab.into(), 2);
+            }
+        });
+        Ok(
+            json!({"lane":tab,"cwd":item["cwd"],"status":"asleep","statusPayload":{"status":"asleep"},
+            "backend":params["backend"],"accountId":params["accountId"],"modelId":params["model"],
+            "subProvider":params["subProvider"],"botChatId":item["restoredBotId"]}),
+        )
+    }
+
+    async fn save_desktop(&self) -> R<()> {
+        let Some((wins, file, events)) = self.with(|pool| {
+            let owner = pool.desktop.as_ref().filter(|d| d.saving)?;
+            Some((
+                owner.published.clone(),
+                owner.inputs["prefs"].as_str()?.to_owned(),
+                owner.events.clone(),
+            ))
+        }) else {
+            return Ok(());
+        };
+        let stored = crate::prefs::get(&file, "tabLayouts")?.unwrap_or_default();
+        let layouts = self
+            .desktop_layouts_to_save(json!({"windows":wins,"quitApproved":false,"stored":stored}))
+            .await?;
+        if !layouts.is_null() {
+            crate::prefs::set(&file, "tabLayouts", layouts)?;
+            crate::prefs::delete(&file, "tabLayout")?;
+        }
+        for win in wins {
+            if let Some(cwd) = self.window_cwd(win) {
+                let layout = self.tab_layout_for_window(win).await?;
+                events.send(
+                    "desktop.snapshot",
+                    &json!({"win":win,"cwd":cwd,"layout":layout}),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Rebuild every surviving window before allowing another layout write. Reconnection
+/// uses the shell's last acknowledged snapshots, never a fresh copy of the startup list.
+pub(crate) async fn start_desktop(
+    events: crate::server::Events,
+    profile: std::path::PathBuf,
+    argv: Vec<String>,
+    windows: Vec<Value>,
+    recovering: bool,
+    tools: Value,
+) -> R<Value> {
+    on_pool(None, move |existing| {
+        Box::pin(async move {
+            if existing.is_some() {
+                return Err(Fault::new(
+                    "instance_open",
+                    "The desktop already has a pool",
+                ));
+            }
+            open_desktop_pool(events, profile, argv, windows, recovering, tools).await
+        })
+    })
+    .await?
+}
+
+async fn open_desktop_pool(
+    events: crate::server::Events,
+    profile: std::path::PathBuf,
+    argv: Vec<String>,
+    windows: Vec<Value>,
+    recovering: bool,
+    tools: Value,
+) -> R<Value> {
+    let prefs = profile.join("prefs.json").to_string_lossy().into_owned();
+    let home = momo_base::paths::momo_home();
+    let cwd = std::env::current_dir()
+        .map_err(Fault::internal)?
+        .to_string_lossy()
+        .into_owned();
+    let bots = json!({"root":momo_base::paths::bots_root(&home),"file":profile.join("bots.json")});
+    let owner = crate::hub::Local {
+        ask: desktop_ask,
+        push: desktop_push,
+    };
+    crate::hub::open_desktop(&profile, owner, &tools)?;
+    crate::hub::open_local(
+        &KIND,
+        DESKTOP,
+        &json!({
+            "accountsDir":profile, "channels":{"TAB_STATUS":"tab:status","SIDECAR_STATUS":"sidecar:status","TAB_LIST_CHANGED":"tab:list-changed"}
+        }),
+        owner,
+    )?;
+    let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
+    ctx.with(|pool| {
+        pool.window_tabs_hook = true;
+        pool.desktop = Some(Desktop {
+            events,
+            inputs: json!({"prefs":prefs,"bots":bots,"argv":argv,"processCwd":cwd,
+                    "home":std::env::home_dir().unwrap_or_else(||home.clone()),"momoHome":home}),
+            published: Vec::new(),
+            saving: false,
+            next: HashMap::new(),
+            paired_folders: HashMap::new(),
+        });
+    });
+    let mut requests = Vec::new();
+    let (path, explicit) = momo_base::fs::startup_cwd(&argv, None, &cwd, &home.to_string_lossy());
+    if !recovering {
+        if explicit {
+            requests.push(json!({"cwd":path}));
+        } else {
+            let saved = layout::saved_layouts(
+                &crate::prefs::get(&prefs, "tabLayouts")?.unwrap_or_default(),
+                &crate::prefs::get(&prefs, "tabLayout")?.unwrap_or_default(),
+                serde_json::from_value(bots).ok(),
+            )
+            .await?;
+            requests.extend(saved.into_iter().map(|layout| json!({"layout":layout})));
+            if requests.is_empty() {
+                requests.push(json!({"skipLayout":true}));
+            }
+        }
+    }
+    for window in windows {
+        let win = window["win"]
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| Fault::new("invalid_params", "Missing desktop window"))?;
+        let cwd = window["cwd"]
+            .as_str()
+            .ok_or_else(|| Fault::new("invalid_params", "Missing desktop cwd"))?;
+        ctx.set_window_cwd(&P(json!({"win":win,"cwd":cwd,"register":true})))?;
+        let mut restored = 0;
+        if window["layout"].is_object() {
+            restored = ctx.restore_layout(win, &window["layout"]).await?;
+        }
+        if restored == 0 {
+            ctx.with(|pool| {
+                pool.windows.get_mut(&win).expect("registered").spawn =
+                    Some(json!({"tab":{"cwd":cwd,"kind":"agent","fresh":true,"placeholder":true}}))
+            });
+            if !ctx.attach_desktop_window(win, None).await? {
+                return Err(Fault::new(
+                    "restore_failed",
+                    "Could not restore the window's tab",
+                ));
+            }
+        }
+        ctx.with(|pool| pool.desktop.as_mut().expect("desktop").published.push(win));
+    }
+    Ok(
+        json!({"windows":requests, "explicit":explicit, "language":crate::prefs::get(&prefs,"language")?}),
+    )
+}
+
+pub(crate) async fn desktop_request(request: Value) -> R<Value> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.ok_or_else(no_desktop)?;
+            ctx.with(|pool| {
+                let mut inputs = pool.desktop.as_ref().ok_or_else(no_desktop)?.inputs.clone();
+                for key in [
+                    "layout",
+                    "cwd",
+                    "skipLayout",
+                    "sessionPath",
+                    "page",
+                    "kind",
+                    "device",
+                ] {
+                    if let Some(v) = request.get(key) {
+                        inputs[key] = v.clone();
+                    }
+                }
+                Ok(inputs)
+            })
+        })
+    })
+    .await?
+}
+
+pub(crate) async fn desktop_window(action: String, win: i64, quitting: bool) -> R<Value> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.ok_or_else(no_desktop)?;
+            match action.as_str() {
+                "attach" => return Ok(json!(ctx.attach_desktop_window(win, None).await?)),
+                "close" => {
+                    ctx.with(|pool| {
+                        if let Some(d) = &mut pool.desktop {
+                            d.published.retain(|id| *id != win);
+                            if quitting {
+                                d.saving = false;
+                            }
+                        }
+                    });
+                    ctx.window_closed(win).await?;
+                }
+                "publish" => {
+                    if ctx.window_cwd(win).is_none() {
+                        return Err(Fault::new("window_closed", "The desktop window closed"));
+                    }
+                    ctx.with(|pool| {
+                        if let Some(d) = &mut pool.desktop
+                            && !d.published.contains(&win)
+                        {
+                            d.published.push(win)
+                        }
+                    });
+                }
+                "ready" => ctx.with(|pool| {
+                    if let Some(d) = &mut pool.desktop {
+                        d.saving = true
+                    }
+                }),
+                _ => {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        "Unknown desktop window operation",
+                    ));
+                }
+            }
+            ctx.save_desktop().await?;
+            Ok(Value::Null)
+        })
+    })
+    .await?
 }
 
 pub(crate) async fn prepare_desktop_window(pool: u64, win: i64, request: Value) -> R<Value> {

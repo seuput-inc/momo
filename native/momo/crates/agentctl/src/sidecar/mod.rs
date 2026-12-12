@@ -390,6 +390,18 @@ impl LocalLane {
         let (reply, _) = oneshot::channel();
         let _ = self.inbox.send(Msg::Shutdown(reply));
     }
+
+    /// A lifecycle removal must wait for this lane's exit, including a guest's stop receipt.
+    /// Lane::end retires the id before closing its inbox. A disconnected task without that
+    /// receipt cannot authorize removal. Closed lane ids are never reused.
+    pub async fn shutdown_confirmed(&self, id: &str) -> bool {
+        if !inbox_of(id).is_some_and(|inbox| self.inbox.same_channel(&inbox)) {
+            return false;
+        }
+        self.shutdown();
+        self.inbox.closed().await;
+        TABS.relock().closed.get(id) == Some(&true)
+    }
 }
 
 /// A command that the pool can submit directly. GUI commands carry their typed route

@@ -539,6 +539,7 @@ impl CoreIpc {
                 return;
             };
             runtime.block_on(this.connect_and_serve(generation, endpoint, config, stop));
+            crate::cores::disconnected(generation);
         });
     }
 
@@ -564,7 +565,13 @@ impl CoreIpc {
         let (read_half, mut write_half) = tokio::io::split(stream);
         let mut reader = BufReader::new(read_half);
 
-        let hello = json!({"token": endpoint.token, "client": "shell"}).to_string();
+        // Without a separate main connection this stream also owns disk-full events and service cleanup.
+        let client = if crate::cores::native() {
+            "main"
+        } else {
+            "shell"
+        };
+        let hello = json!({"token": endpoint.token, "client": client}).to_string();
         if write_line(&mut write_half, &hello, &mut stop).await != Step::Continue {
             self.ended(generation);
             return;
@@ -939,6 +946,21 @@ type PortAsk = fn(&str, &Value) -> Result<Value, crate::wire::WireError>;
 /// `unknown_method`.
 fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
     Some(match method {
+        "win.facts" => (AskThread::Ui, |_, params| {
+            let wc = crate::number(params, "win")?;
+            let Ok(window) = crate::window_for_wc(wc) else {
+                return Ok(json!({"destroyed":true}));
+            };
+            Ok(
+                json!({"destroyed":false,"web":false,"visible":window.is_visible().unwrap_or(false),
+                "focused":crate::window_focused(&window).unwrap_or(false),
+                "minimized":window.is_minimized().unwrap_or(true),"now":crate::wall_clock_ms()}),
+            )
+        }),
+        "desktop.quit" => (AskThread::Ui, |_, params| {
+            crate::quit_chain::asked("command", params, crate::quit_chain::Admission::Ask);
+            Ok(Value::Null)
+        }),
         "win.create" => (AskThread::Ui, |_, params| {
             crate::window_create::create(params).map(Value::Bool)
         }),
@@ -990,6 +1012,16 @@ impl CoreIpc {
     fn deliver_event(self: &Arc<Self>, generation: u64, frame: &Value) {
         let data = &frame["data"];
         match frame["event"].as_str() {
+            Some("desktop.snapshot" | "desktop.cwd") if crate::cores::native() => {
+                if matches!(self.lock().phase, Phase::Ready {generation: active,..} if active==generation)
+                {
+                    crate::window_create::update(data);
+                }
+            }
+            Some("diskFull.state") if crate::cores::native() => {
+                crate::ipc_router::set_disk_full(data);
+                crate::page_push::disk_full_state(data.clone());
+            }
             Some("prefs.changed") => crate::last_close::prefs_changed(data),
             Some("pages.broadcast") => crate::page_push::core_broadcast(data),
             // The relay socket the shell's agent opened (`remotebytes.relayOpen`): a frame or its end.

@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::netmap;
 use serde_json::Value;
 
-use crate::node_host::{self, Call};
+use crate::host::{self, Call};
 
 pub mod session;
 
@@ -39,7 +39,7 @@ fn resolve(call: Call) {
     let call_id = call.id();
     let slot = Arc::new(Mutex::new(Some(call)));
     let cancelled = slot.clone();
-    node_host::on_cancel(call_id, move || {
+    host::on_cancel(call_id, move || {
         if let Some(call) = cancelled.lock().unwrap().take() {
             call.err("cancelled", netmap::error_text(-3));
         }
@@ -51,7 +51,7 @@ fn resolve(call: Call) {
             let _ = send.send(netmap::resolve_system(&name));
         })
     {
-        node_host::forget_cancel(call_id);
+        host::forget_cancel(call_id);
         if let Some(call) = slot.lock().unwrap().take() {
             call.err("failed", error.to_string());
         }
@@ -64,7 +64,7 @@ fn resolve(call: Call) {
             let result = receive
                 .recv_timeout(Duration::from_secs(15))
                 .unwrap_or(Err(-105));
-            node_host::forget_cancel(call_id);
+            host::forget_cancel(call_id);
             let call = waiting.lock().unwrap().take();
             if let Some(call) = call {
                 match result {
@@ -74,7 +74,7 @@ fn resolve(call: Call) {
             }
         })
     {
-        node_host::forget_cancel(call_id);
+        host::forget_cancel(call_id);
         if let Some(call) = slot.lock().unwrap().take() {
             call.err("failed", error.to_string());
         }

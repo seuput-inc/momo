@@ -1,21 +1,14 @@
-//! The momo-core processes main asks for, owned by the shell and independent of Node (H final,
-//! docs/rust-node-removal.md §3): the `owner.rs` link (`crates/core/src/owner.rs`, the same file `momo-core --own`
-//! runs), the one owner that spawns the cores and holds their stdio, and the end of every core. A core's `core.*` events
-//! are logged, its end reaches `core_ipc`, and its page pushes go into the windows' outboxes (`core_pages`). Whoever
-//! asks for the cores (today main over `node_host::core_owner`) hears their events through `forward_events` and sends its
-//! requests through `handle`, whose `core.start` is `start`, a Rust call that needs no Node; the rest of the shell only
-//! ends them (`end_all`). Deleting `node_host` leaves this module whole. `start_own` is the Node-free start B4 (#361)
-//! calls once `node_host` is gone: the shell mints the generation, the clients endpoint and the environment main mints
-//! today (`CoreProcess.#start`, `src/main/core/process.ts`), and the same `start` hands the endpoint to `core_ipc`.
-//! It also keeps main's two other start rules: where the binary is (`core_binary`, `src/main/native-bin.ts`) and when
-//! a core that keeps dying is not started again (`Restarts`, `CoreProcess`'s failed-start rest).
+//! The shell owns the cores and their stdio, page pushes and private clients endpoints.
+//! Hosted launches ask for a core through `handle`. A native launch uses `start_own`
+//! and binds the desktop services itself, once per generation. The two launches keep
+//! separate generation ranges. See docs/rust-node-removal.md B3-67.
 
-use crate::{core_ipc, core_pages, log};
+use crate::{core_ipc, core_pages, log, wire::WireError};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -107,6 +100,7 @@ pub(crate) fn start(params: &Value, reply: owner::Reply) -> bool {
 
 /// Ends every core and waits until they and what they run are gone (the quit's last step, or a forced end).
 pub(crate) fn end_all() {
+    STOPPING.store(true, Ordering::Release);
     owner().end_all();
 }
 
@@ -225,7 +219,6 @@ fn own_start_params(
 /// Where the app's `momo-core` is (`nativeBinPath("momo-core")`, `src/main/native-bin.ts`): a packaged app's
 /// `<resources>/momo-bin/`, a checkout's `.cache/momo-bin/<platform>-<arch>/` beside its `resources` (where
 /// `bun run build:native` stages it), with Node's platform and arch names.
-#[allow(dead_code)] // B4 (#361) passes it to `start_own`.
 pub(crate) fn core_binary(resources: &Path, packaged: bool) -> PathBuf {
     core_binary_for(resources, packaged, node_platform(), node_arch())
 }
@@ -352,13 +345,24 @@ fn own_ended(generation: u64) {
             json!({ "failedStarts": MAX_FAILED_STARTS, "restMs": REST.as_millis() as u64 }),
         );
     }
+    if BOUND
+        .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        && !stopping()
+    {
+        // The owner is reporting an end. Never wait on its thread for the next start.
+        std::thread::spawn(|| {
+            if let Err(err) = ensure_desktop() {
+                log::log("desktop.reconnect_failed", json!({"error":err.message}));
+            }
+        });
+    }
 }
 
 /// Starts a core without Node: `binary` (the app's `momo-bin/momo-core`, `core_binary`) in `cwd`, for the profile at
 /// `user_data`, with the shell's environment. `core_ipc` connects once the owner answers; `reply` gets the owner's
 /// answer. The generation it started, or why no start was asked: resting after failed starts (`Restarts`), or no
 /// private place for the endpoint.
-#[allow(dead_code)] // B4 (#361) calls it when it deletes node_host.
 pub(crate) fn start_own(
     binary: &Path,
     cwd: &Path,
@@ -400,6 +404,199 @@ pub(crate) fn start_own(
         own_ended(generation);
     }
     Ok(generation)
+}
+
+/// A native launch has exactly one desktop owner. Hosted launches do not set it.
+pub(crate) struct Desktop {
+    pub binary: PathBuf,
+    pub cwd: PathBuf,
+    pub user_data: PathBuf,
+    pub bridge: PathBuf,
+    pub argv: Vec<String>,
+    pub locale: String,
+}
+
+static DESKTOP: OnceLock<Desktop> = OnceLock::new();
+static STOPPING: AtomicBool = AtomicBool::new(false);
+static BOUND: AtomicU64 = AtomicU64::new(0);
+// Only entry workers take this lock. The owner, UI and socket reader must remain free to answer.
+static BOOT: Mutex<Option<Value>> = Mutex::new(None);
+
+pub(crate) fn configure(desktop: Desktop) -> io::Result<()> {
+    DESKTOP
+        .set(desktop)
+        .map_err(|_| io::Error::other("desktop already configured"))
+}
+
+pub(crate) fn native() -> bool {
+    DESKTOP.get().is_some()
+}
+
+fn stopping() -> bool {
+    STOPPING.load(Ordering::Acquire)
+        || crate::RUNTIME
+            .get()
+            .is_some_and(|r| r.quit.lock().expect("quit").approved())
+}
+
+pub(crate) fn call(method: &'static str, params: Value) -> Result<Value, WireError> {
+    core_ipc::call_method(method, params)
+        .and_then(|pending| pending.wait_for(Duration::from_secs(60)))
+        .map(Option::unwrap_or_default)
+        .map_err(|e| {
+            WireError::new(
+                e["code"].as_str().unwrap_or("core_exited"),
+                e["message"].as_str().unwrap_or("The core did not answer"),
+            )
+        })
+}
+
+/// A broken clients connection must release its pool before the successor starts.
+/// The owner ignores a stop for an already ended generation.
+pub(crate) fn disconnected(generation: u64) {
+    if native() && generation >= OWN_GENERATIONS && !stopping() {
+        owner().handle(
+            "core.stop",
+            &json!({"generation":generation}),
+            Box::new(|_| {}),
+        );
+    }
+}
+
+fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
+    use crate::labels::{Lang, text};
+    call(
+        "prefs.bind",
+        json!({"prefsFile":d.user_data.join("prefs.json"),"locale":d.locale}),
+    )?;
+    call("stock.bind", json!({"bridgeDir":d.bridge}))?;
+    call(
+        "fs.configure",
+        json!({"listLocale":d.locale,"formatEnv":{}}),
+    )?;
+    let fallback = if d.locale.starts_with("ko") {
+        "ko"
+    } else {
+        "en"
+    };
+    call(
+        "terminal.history",
+        json!({"userData":d.user_data,"language":fallback,
+        "notices":{"en":text(Lang::En,"terminal.restored"),"ko":text(Lang::Ko,"terminal.restored")}}),
+    )?;
+    call(
+        "gh.authBind",
+        json!({"repo":"seuput-inc/momo","install":false}),
+    )?;
+    let windows = crate::window_create::snapshots();
+    // Bind the setup supervisor for native page commands. Automatic installs and scheduled
+    // updates remain the hosted launch's responsibility until the installer cutover.
+    let version = crate::RUNTIME
+        .get()
+        .map(|r| crate::ipc_router::app_version(&r.app_package))
+        .unwrap_or_default();
+    let tools = json!({
+        "platform":node_platform(),"arch":node_arch(),"appVersion":version,
+        "toolsDir":d.user_data.join("tools"),"userData":d.user_data,"cwd":d.cwd,"locale":d.locale,
+        "builtinDir":d.bridge.with_file_name("momo-builtin"),
+        "automatic":false,"scheduled":{"omp":false,"cli":false,"ext":false}
+    });
+    let mut result = call(
+        "desktop.start",
+        json!({"argv":d.argv,"windows":windows,"recovering":recovering,"tools":tools}),
+    )?;
+    if result["language"].as_str().and_then(Lang::parse).is_none() {
+        result["language"] = json!(fallback);
+    }
+    if recovering {
+        // A close during attachment may have reached the new connection before its pool existed.
+        for window in windows {
+            if !crate::window_create::published(window["win"].as_u64().unwrap_or_default()) {
+                call(
+                    "desktop.window",
+                    json!({"action":"close","win":window["win"]}),
+                )?;
+            }
+        }
+        call("desktop.window", json!({"action":"ready"}))?;
+        let restored = crate::window_create::snapshots();
+        let ids: Vec<_> = restored.iter().map(|w| &w["win"]).collect();
+        let cwds = call("pool.windowCwds", json!({"windows":ids}))?;
+        for (i, win) in restored.iter().enumerate() {
+            if cwds[i] != win["cwd"]
+                && crate::window_create::published(ids[i].as_u64().unwrap_or_default())
+            {
+                return Err(WireError::new(
+                    "restore_failed",
+                    "The pool lost a desktop project",
+                ));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Startup and entry after a loss share a single bind. Only a completely attached
+/// generation may trigger automatic recovery. Failed binds never form a restart loop.
+pub(crate) fn ensure_desktop() -> Result<Value, WireError> {
+    let d = DESKTOP
+        .get()
+        .ok_or_else(|| WireError::invalid("No native desktop"))?;
+    let mut boot = BOOT.lock().expect("desktop boot");
+    if stopping() {
+        return Err(WireError::new("quitting", "The desktop is quitting"));
+    }
+    if let Some(value) = boot.as_ref()
+        && BOUND.load(Ordering::Acquire) != 0
+    {
+        return Ok(value.clone());
+    }
+    let recovering = boot.is_some();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let generation = start_own(
+        &d.binary,
+        &d.cwd,
+        &d.user_data,
+        Box::new(move |answer| {
+            let _ = tx.send(answer);
+        }),
+    )
+    .map_err(crate::failed)?;
+    let result = (|| {
+        let started = rx
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(crate::failed)?
+            .map_err(|(code, message)| WireError::new(&code, message))?;
+        let mut value = bind(d, recovering)?;
+        value["generation"] = json!(generation);
+        value["pid"] = started["pid"].clone();
+        {
+            let restarts = own_restarts();
+            if restarts.current != Some((generation, true)) || stopping() {
+                return Err(WireError::new(
+                    "core_exited",
+                    "The desktop ended during startup",
+                ));
+            }
+            BOUND.store(generation, Ordering::Release);
+            *boot = Some(value.clone());
+        }
+        if recovering {
+            log::log(
+                "desktop.reconnected",
+                json!({"generation":generation,"pid":started["pid"],"windows":crate::window_create::snapshots().len()}),
+            );
+        }
+        Ok(value)
+    })();
+    if result.is_err() {
+        owner().handle(
+            "core.abandon",
+            &json!({"generation":generation}),
+            Box::new(|_| {}),
+        );
+    }
+    result
 }
 
 /// The real `momo-core` started without Node (`start_own`) and ended (`end_all`).

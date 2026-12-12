@@ -136,7 +136,7 @@ use crate::wire::WireError;
 use registry::{Identity, Registry, plugin_frame_url, trusted_url};
 use serde_json::{Value, json};
 use shell_core::{facts, startup};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -174,7 +174,6 @@ struct Runtime {
     registry: Mutex<Registry>,
     migration: Mutex<Migration>,
     app_initializations: Mutex<HashMap<u64, AppInitialization>>,
-    navigation_watch: Mutex<HashSet<u64>>,
     host_navigations: Mutex<HashMap<u64, String>>,
     notify_triage: Mutex<notify_triage::NotifyTriage>,
     preload: String,
@@ -649,6 +648,9 @@ fn page_load(wc: u64, url: &str, event: PageLoadEvent) {
 fn ready_to_show(wc: u64, win: u64) {
     #[cfg(windows)]
     boot_paint::page_painted(wc);
+    if cores::native() {
+        log::log("desktop.page_loaded", json!({"wcId":wc}));
+    }
     win_event(win, "ready-to-show");
     app_window::first_paint(wc);
 }
@@ -658,7 +660,7 @@ fn preload_error(wc: u64, path: &str, error: Value) {
     wc_event(wc, "preload-error", json!([path, error]));
 }
 /// Records a navigation the host itself starts (`loadURL`, the profile gate's hand-over, `reload`): Electron raises no
-/// `will-navigate` for those, so `node_prevents_navigation` tells them from the page's own by their URL.
+/// `will-navigate` for those, so `page_navigation_blocked` tells them from the page's own by their URL.
 fn expect_navigation(wc: u64, url: &str) -> Result<tauri::Url, String> {
     let parsed: tauri::Url = url
         .parse()
@@ -671,10 +673,8 @@ fn expect_navigation(wc: u64, url: &str) -> Result<tauri::Url, String> {
     Ok(parsed)
 }
 
-/// Whether Node's `will-navigate` listeners refuse a navigation the page started (not one inside its own document):
-/// asked only for a page whose Node side listens (`watchEvents`), held for the answer (2 s, then refused, as
-/// PROTOCOL.md `wc.navigate` says). The UI thread waits; Node answers from its own thread.
-fn node_prevents_navigation(wc: u64, url: &tauri::Url) -> bool {
+/// Only the shell may replace an app document. WebKit also reports same-document fragments here.
+fn page_navigation_blocked(wc: u64, url: &tauri::Url) -> bool {
     {
         let mut expected = runtime().host_navigations.lock().expect("host navigations");
         if expected.get(&wc).is_some_and(|own| own == url.as_str()) {
@@ -683,36 +683,15 @@ fn node_prevents_navigation(wc: u64, url: &tauri::Url) -> bool {
         }
     }
     // A move inside the document (a fragment) is not a navigation Electron's `will-navigate` reports.
-    let without_fragment = |url: &str| url.split('#').next().unwrap_or(url).to_owned();
-    if runtime()
+    fn without_fragment(url: &str) -> &str {
+        url.split_once('#').map_or(url, |(base, _)| base)
+    }
+    runtime()
         .registry
         .lock()
         .expect("registry")
         .page(wc)
-        .is_some_and(|page| without_fragment(&page.url) == without_fragment(url.as_str()))
-    {
-        return false;
-    }
-    if !runtime()
-        .navigation_watch
-        .lock()
-        .expect("navigation watch")
-        .contains(&wc)
-    {
-        return false;
-    }
-    let shown = if cfg!(windows) {
-        url.as_str()
-            .replacen("http://app.localhost", "app://momo", 1)
-    } else {
-        url.to_string()
-    };
-    let answer = native_sink::request_blocking(
-        "wc.navigate",
-        json!({"wcId":wc,"kind":"will-navigate","url":shown,"isMainFrame":true,"isSameDocument":false,"isRedirect":false}),
-        Duration::from_secs(2),
-    );
-    answer.map_or(true, |answer| answer["prevent"] != false)
+        .is_none_or(|page| without_fragment(&page.url) != without_fragment(url.as_str()))
 }
 fn close_record(wc: u64) {
     entry::forget(wc);
@@ -721,11 +700,6 @@ fn close_record(wc: u64) {
         .app_initializations
         .lock()
         .expect("app initialization")
-        .remove(&wc);
-    runtime()
-        .navigation_watch
-        .lock()
-        .expect("navigation watch")
         .remove(&wc);
     runtime()
         .host_navigations
@@ -841,12 +815,11 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
         if !allowed {
             log::log("navigation.denied", json!({"wcId":wc,"url":url.as_str()}));
         }
-        // Node's own handler (`will-navigate`) sees every navigation the page starts, as Electron's did, and may refuse it.
-        // WKWebView also asks here for subframes, which Electron never reported: the plugin editor's own frame is not
-        // Node's to refuse (`allowed` still requires a trusted origin and a finished profile move).
+        // WKWebView also asks about the plugin editor's subframe. It still needs a trusted origin
+        // and a finished profile move, but is not replacing the app document.
         let prevented = url.as_str() != "about:blank"
             && !plugin_frame_url(url.as_str())
-            && node_prevents_navigation(wc, url);
+            && page_navigation_blocked(wc, url);
         if profile_bootstrap(url.as_str()) {
             log::log(
                 "profile.migrate.navigation",
@@ -855,7 +828,10 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
         }
         allowed && !prevented
     })
-    .on_new_window(|_, _| NewWindowResponse::Deny)
+    .on_new_window(|url, _| {
+        native_sink::desktop_link(url.as_str());
+        NewWindowResponse::Deny
+    })
     .on_page_load(move |_, payload| page_load(wc, payload.url().as_str(), payload.event()))
     .on_document_title_changed(move |window, title| {
         if window
@@ -1039,9 +1015,20 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .close();
-            runtime().registry.lock().expect("registry").begin_close(wc);
+            // destroy_app already joined Preview's child cleanup before destroying the
+            // window. Only an unexpected destruction needs to ask the service here.
+            let closing = {
+                let mut registry = runtime().registry.lock().expect("registry");
+                let closing = registry
+                    .page(wc)
+                    .is_some_and(|page| page.state == registry::PageState::Closing);
+                if !closing {
+                    registry.begin_close(wc);
+                }
+                closing
+            };
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = runtime().preview.close_parent(win).await {
+                if !closing && let Err(error) = runtime().preview.close_parent(win).await {
                     log::log(
                         "window.children.close_failed",
                         json!({"wcId":wc,"code":error.code}),
@@ -1321,7 +1308,7 @@ fn load_app(wc: u64, window: &WebviewWindow, url: &str) -> Result<(), WireError>
         )
         .map_err(failed)
 }
-fn wc_op(call: node_host::Call) {
+fn wc_op(call: host::Call) {
     let Some(call) = defer_app_load(call) else {
         return;
     };
@@ -1364,13 +1351,7 @@ fn wc_apply(params: &Value) -> Result<Option<Later>, WireError> {
         "closeDevTools" => window.close_devtools(),
         "watchEvents" => {
             let names = a["names"].as_array().map(Vec::as_slice).unwrap_or_default();
-            if names.iter().any(|name| name == "will-navigate") {
-                runtime()
-                    .navigation_watch
-                    .lock()
-                    .expect("navigation watch")
-                    .insert(wc);
-            }
+            // Already enforced for every desktop page, even before a listener could be installed.
             let unwatched: Vec<&str> = names
                 .iter()
                 .filter_map(Value::as_str)
@@ -1390,7 +1371,15 @@ fn wc_apply(params: &Value) -> Result<Option<Later>, WireError> {
     }
     Ok(None)
 }
-fn dispatch_ui(call: node_host::Call) {
+fn init_app(params: &Value) -> Result<(), String> {
+    aumid::apply(params, "appUserModelId");
+    gpu::init(params);
+    #[cfg(feature = "test-automation")]
+    automation::remember_switches(params);
+    sessions::protocol::declare_schemes(params)
+}
+
+fn dispatch_ui(call: host::Call) {
     let Some(call) = network::dispatch(call) else {
         return;
     };
@@ -1444,11 +1433,7 @@ fn dispatch_ui(call: node_host::Call) {
     }
     let result = match call.method.as_str() {
         "app.init" => {
-            aumid::apply(&call.params, "appUserModelId");
-            gpu::init(&call.params);
-            #[cfg(feature = "test-automation")]
-            automation::remember_switches(&call.params);
-            if let Err(error) = sessions::protocol::declare_schemes(&call.params) {
+            if let Err(error) = init_app(&call.params) {
                 call.err("invalid", error);
                 return;
             }
@@ -1573,7 +1558,9 @@ fn end_on_signal(why: &'static str) {
     let groups = shell_preview::kill_process_groups();
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
     cores::end_all();
-    node_host::stop(Duration::from_secs(2));
+    if !cores::native() {
+        node_host::stop(Duration::from_secs(2));
+    }
     log::log("exit", json!({"code":1}));
     std::process::exit(1);
 }
@@ -1824,7 +1811,7 @@ async fn omp_ipc(
             match ipc_router::route(dir, channel) {
                 ipc_router::Route::Refused(error) => {
                     drop(order);
-                    return Err(error);
+                    Err(error)
                 }
                 // Answered here whatever the handler says: a native channel's call never reaches main.
                 ipc_router::Route::Native(handler) => {
@@ -1839,11 +1826,11 @@ async fn omp_ipc(
                     .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
                     ensure_current(identity)?;
                     let answer = answer?;
-                    return Ok(if kind == "invoke" {
+                    Ok(if kind == "invoke" {
                         Value::from_iter([("value", answer)])
                     } else {
                         json!({})
-                    });
+                    })
                 }
                 // Routed directly shell -> momo-core (H(c)): never reaches main, even on failure.
                 ipc_router::Route::Core => {
@@ -1882,55 +1869,9 @@ async fn omp_ipc(
                         preview::media::page_answer(channel, &mut answer)
                             .map_err(|error| json!({"code":error.code,"message":error.message}))?;
                     }
-                    return Ok(answer);
-                }
-                ipc_router::Route::Main => {
-                    drop(order);
+                    Ok(answer)
                 }
             }
-            #[cfg(windows)]
-            let args = {
-                let mut args = value["args"].clone();
-                preview::media::page_args(channel, &mut args)
-                    .map_err(|error| json!({"code":error.code,"message":error.message}))?;
-                args
-            };
-            #[cfg(not(windows))]
-            let args = value["args"].clone();
-            let params =
-                json!({"wcId":identity.wc,"frameUrl":url.as_str(),"channel":channel,"args":args});
-            if kind == "send" {
-                native_sink::emit("ipc.send", params);
-                return Ok(json!({}));
-            }
-            let started = std::time::Instant::now();
-            let answer = tauri::async_runtime::spawn_blocking(move || {
-                let mut answer =
-                    native_sink::request_blocking("ipc.invoke", params, Duration::from_secs(180));
-                core_pages::fence(&mut answer);
-                answer
-            })
-            .await
-            .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
-            // A page call main never answered, or answered late, held what the page awaited behind it: name it.
-            let ms = started.elapsed().as_millis() as u64;
-            if ms >= 10_000 {
-                let code = answer.as_ref().err().map(|e| e.code.clone());
-                log::log(
-                    "ipc.invoke.slow",
-                    json!({"wcId":identity.wc,"channel":channel,"ms":ms,"code":code}),
-                );
-            }
-            ensure_current(identity)?;
-            let answer = answer.map_err(|e| json!({"code":e.code,"message":e.message}))?;
-            #[cfg(windows)]
-            let answer = {
-                let mut answer = answer;
-                preview::media::page_answer(channel, &mut answer)
-                    .map_err(|error| json!({"code":error.code,"message":error.message}))?;
-                answer
-            };
-            Ok(answer)
         }
         _ => Err(json!({"code":"invalid","message":"unknown native bridge operation"})),
     }
@@ -2085,10 +2026,30 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     if dev_renderer.is_none() && !renderer.join("index.html").is_file() {
         return Err("React renderer is missing".into());
     }
-    // The Node host: its entry (a startup error when missing), program, token, bound host socket and served core-owner
-    // socket (node_host.rs); its request and event handlers are node_host/wire.rs.
-    let node =
-        node_host::Launch::prepare(&app_dir, packaged, &resources, &user_data, &instance_name)?;
+    // Select one desktop owner before binding any host sockets. A native launch never resolves the Node entry.
+    let node = if std::env::var("MOMO_NATIVE_BOOT").as_deref() == Ok("1") {
+        cores::configure(cores::Desktop {
+            binary: cores::core_binary(&resources, packaged),
+            cwd: std::env::current_dir()?,
+            user_data: user_data.clone(),
+            bridge: resources.join("gui-bridge"),
+            argv: args.clone(),
+            locale: args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--lang=").map(str::to_owned))
+                .or_else(|| std::env::var("LANG").ok())
+                .unwrap_or_else(|| "en".into()),
+        })?;
+        None
+    } else {
+        Some(node_host::Launch::prepare(
+            &app_dir,
+            packaged,
+            &resources,
+            &user_data,
+            &instance_name,
+        )?)
+    };
     if let Some(origin) = &dev_renderer {
         registry::allow_dev_origin(origin);
     }
@@ -2200,7 +2161,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                         failures: HashMap::new(),
                     }),
                     app_initializations: Mutex::new(HashMap::new()),
-                    navigation_watch: Mutex::new(HashSet::new()),
                     host_navigations: Mutex::new(HashMap::new()),
                     notify_triage: Mutex::default(),
                     preload,
@@ -2265,7 +2225,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             *runtime().instance_thread.lock().expect("instance thread") = Some(instance_thread);
             page_watch::run();
             notification_popup::window::install();
-            node.start(&args, facts)?;
+            if let Some(node) = node {
+                node.start(&args, facts)?;
+            } else {
+                entry::start_desktop()?;
+            }
             #[cfg(unix)]
             termination::watch(quit_on_signal, end_on_signal);
             Ok(())
@@ -2277,8 +2241,12 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         RunEvent::ExitRequested { code, api, .. } => {
             let ask = !lifecycle::EXITING.load(Ordering::SeqCst);
             log::log("exit.requested", json!({"code":code,"quitAsked":ask}));
-            if ask {
+            // Closing the last window can race exit_after_preview. Keep the event loop
+            // alive until that task has joined the core and supplies an explicit exit code.
+            if ask || code.is_none() {
                 api.prevent_exit();
+            }
+            if ask {
                 quit_chain::system_ask();
             }
         }
@@ -2291,7 +2259,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 "toast.released",
                 json!({"held": crate::sys::toast::release_all()}),
             );
-            node_host::stop(Duration::from_secs(5));
+            if cores::native() {
+                cores::end_all();
+            } else {
+                node_host::stop(Duration::from_secs(5));
+            }
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => urls.iter().for_each(entry::opened_url),
@@ -2327,7 +2299,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     Ok(code)
 }
 
-fn defer_app_load(call: node_host::Call) -> Option<node_host::Call> {
+fn defer_app_load(mut call: host::Call) -> Option<host::Call> {
     if call.params["op"].as_str() != Some("loadURL") {
         return Some(call);
     }
@@ -2363,11 +2335,7 @@ fn defer_app_load(call: node_host::Call) -> Option<node_host::Call> {
         call.err("gone", "app WebView ended");
         return None;
     };
-    let id = call.id();
-    let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
-    node_host::on_cancel(id, move || {
-        let _ = cancel.send(());
-    });
+    let mut cancelled = call.cancellation();
     tauri::async_runtime::spawn(async move {
         let result = loop {
             let current = ready.borrow_and_update().clone();
@@ -2376,21 +2344,20 @@ fn defer_app_load(call: node_host::Call) -> Option<node_host::Call> {
             }
             tokio::select! {
                 _=&mut cancelled=>{
-                    node_host::forget_cancel(id);call.err("cancelled","app navigation cancelled before native attachment");return;
+                    call.err("cancelled","app navigation cancelled before native attachment");return;
                 }
                 changed=ready.changed()=>{
-                    if changed.is_err(){node_host::forget_cancel(id);call.err("gone","app initialization ended");return;}
+                    if changed.is_err(){call.err("gone","app initialization ended");return;}
                 }
             }
         };
         if let Err(error) = result {
-            node_host::forget_cancel(id);
             call.err("preload", error);
             return;
         }
         if let Err(error) = runtime().app.run_on_main_thread(move || {
             let cancelled = cancelled.try_recv().is_ok();
-            node_host::forget_cancel(id);
+
             if cancelled {
                 call.err("cancelled", "app navigation cancelled before admission");
                 return;
@@ -2406,7 +2373,6 @@ fn defer_app_load(call: node_host::Call) -> Option<node_host::Call> {
             }
             wc_op(call);
         }) {
-            node_host::forget_cancel(id);
             log::log(
                 "app.attach.dispatch_failed",
                 json!({"error":error.to_string()}),
@@ -2424,7 +2390,7 @@ fn detach_app_window(window: &WebviewWindow) -> Result<(), WireError> {
     sessions::detach_app(&webview).map_err(failed)
 }
 
-fn destroy_app(wc: u64, call: Option<node_host::Call>) {
+fn destroy_app(wc: u64, call: Option<host::Call>) {
     let selected = (|| {
         let mut registry = runtime().registry.lock().expect("registry");
         let page = registry

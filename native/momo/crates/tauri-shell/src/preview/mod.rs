@@ -28,7 +28,8 @@ pub(crate) use profiles::profile_browser;
 use crate::preview_surface as native;
 use crate::wire::WireError;
 use crate::{
-    native_sink, node_host,
+    host::Call,
+    native_sink,
     registry::{Identity, Kind},
     runtime, wc_event, wc_state,
 };
@@ -278,7 +279,7 @@ enum NativeTask {
     },
 }
 enum Message {
-    Node(Queued),
+    Call(Queued),
     Native(NativeTask),
     CloseParent {
         win: u64,
@@ -291,16 +292,15 @@ enum Message {
     ProfileIdle(String),
 }
 struct Queued {
-    call: node_host::Call,
+    call: Call,
     cancelled: oneshot::Receiver<()>,
     identity: Option<Identity>,
     script: Option<ScriptDocument>,
 }
-struct PendingEvaluation(Option<node_host::Call>);
+struct PendingEvaluation(Option<Call>);
 impl Drop for PendingEvaluation {
     fn drop(&mut self) {
         if let Some(call) = self.0.take() {
-            node_host::forget_cancel(call.id());
             call.err("cancelled", "Preview evaluation ended before its reply");
         }
     }
@@ -312,7 +312,7 @@ struct ScriptDocument {
     context: Arc<str>,
 }
 impl ScriptDocument {
-    fn capture(pages: &Pages, call: &node_host::Call) -> Option<Self> {
+    fn capture(pages: &Pages, call: &Call) -> Option<Self> {
         if call.method != "wc.op" || call.params["op"].as_str() != Some("executeJavaScript") {
             return None;
         }
@@ -400,35 +400,24 @@ impl Service {
             joined: Mutex::new(Some(joined)),
         }
     }
-    pub fn submit(&self, mut call: node_host::Call) {
-        let id = call.id();
+    pub fn submit(&self, mut call: Call) {
         if call.method == "wc.op"
             && let (Some(wc), Some(op @ ("loadURL" | "stop"))) =
                 (call.params["wcId"].as_u64(), call.params["op"].as_str())
         {
             log_navigation("preview.navigation.queued", wc, op, None);
         }
-        let (cancel, cancelled) = oneshot::channel();
-        if call.is_local() {
-            // No Node cancel reaches the shell's own call: its sender lives as long as the call is unanswered.
-            call.keep(cancel);
-        } else {
-            node_host::on_cancel(id, move || {
-                let _ = cancel.send(());
-            });
-        }
+        let cancelled = call.cancellation();
         let identity = request_identity(&call);
         let script = ScriptDocument::capture(&self.pages, &call);
-        if let Err(error) = self.send.send(Message::Node(Queued {
+        if let Err(error) = self.send.send(Message::Call(Queued {
             call,
             cancelled,
             identity,
             script,
-        })) {
-            node_host::forget_cancel(id);
-            if let Message::Node(queued) = error.0 {
-                queued.call.err("gone", "Preview service stopped");
-            }
+        })) && let Message::Call(queued) = error.0
+        {
+            queued.call.err("gone", "Preview service stopped");
         }
     }
     /// Queues one `previewProfile.*` call, main's or the core's.
@@ -519,7 +508,7 @@ async fn serve(
             identity,
             script,
         } = match message {
-            Message::Node(queued) => queued,
+            Message::Call(queued) => queued,
             Message::Native(task) => {
                 native_task(&pages, task).await;
                 continue;
@@ -542,9 +531,7 @@ async fn serve(
                 continue;
             }
         };
-        let id = call.id();
         if cancelled.try_recv().is_ok() {
-            node_host::forget_cancel(id);
             if matches!(call.method.as_str(), "view.create" | "win.create")
                 && let Some(wc) = call.params["wcId"].as_u64()
             {
@@ -579,7 +566,6 @@ async fn serve(
                         Arc::clone(&runtime().gateway),
                     ) {
                         call.err("failed", error.clone());
-                        node_host::forget_cancel(id);
                         failure = Some(error);
                         break;
                     }
@@ -594,7 +580,6 @@ async fn serve(
                         .command("Target.setDiscoverTargets", json!({"discover":true}), None)
                         .await
                     {
-                        node_host::forget_cancel(id);
                         failure = Some(format!(
                             "target discovery: {}: {}",
                             error.code, error.message
@@ -604,7 +589,6 @@ async fn serve(
                     }
                 }
                 Err(error) => {
-                    node_host::forget_cancel(id);
                     if matches!(call.method.as_str(), "view.create" | "win.create")
                         && let Some(wc) = call.params["wcId"].as_u64()
                     {
@@ -616,7 +600,6 @@ async fn serve(
             }
         }
         if cancelled.try_recv().is_ok() {
-            node_host::forget_cancel(id);
             if matches!(call.method.as_str(), "view.create" | "win.create")
                 && let Some(wc) = call.params["wcId"].as_u64()
             {
@@ -629,11 +612,9 @@ async fn serve(
             let app = runtime().app.clone();
             if let Err(error) = app.run_on_main_thread(move || {
                 if let Some(call) = crate::sessions::dispatch_with_cancel(call, cancelled) {
-                    node_host::forget_cancel(call.id());
                     call.unsupported();
                 }
             }) {
-                node_host::forget_cancel(id);
                 crate::log::log(
                     "preview.session.dispatch",
                     json!({"error":error.to_string()}),
@@ -663,7 +644,7 @@ async fn serve(
     receive.close();
     while let Ok(message) = receive.try_recv() {
         let Queued { call, .. } = match message {
-            Message::Node(queued) => queued,
+            Message::Call(queued) => queued,
             Message::CloseParent { done, .. } => {
                 let _ = done.send(Err(WireError::new("gone", "Preview service is stopping")));
                 continue;
@@ -674,7 +655,6 @@ async fn serve(
             }
             Message::Native(_) | Message::ProfileIdle(_) => continue,
         };
-        node_host::forget_cancel(call.id());
         if matches!(call.method.as_str(), "view.create" | "win.create")
             && let Some(wc) = call.params["wcId"].as_u64()
         {
@@ -821,8 +801,7 @@ impl Evaluation {
     }
 }
 
-async fn answer_call(pages: &Pages, call: node_host::Call, result: Result<Answer, WireError>) {
-    node_host::forget_cancel(call.id());
+async fn answer_call(pages: &Pages, call: Call, result: Result<Answer, WireError>) {
     match result {
         Ok(Answer::Json(value)) => call.ok(value),
         Ok(Answer::Binary(value, bytes, page, ack)) => {
@@ -3025,7 +3004,7 @@ fn document_bound(method: &str, params: &Value) -> bool {
         _ => false,
     }
 }
-fn request_identity(call: &node_host::Call) -> Option<Identity> {
+fn request_identity(call: &Call) -> Option<Identity> {
     let registry = runtime().registry.lock().expect("registry");
     let page = match call.method.as_str() {
         "view.op" => registry.by_view(call.params["viewId"].as_u64()?),
@@ -3034,7 +3013,7 @@ fn request_identity(call: &node_host::Call) -> Option<Identity> {
     }?;
     Some(page.identity)
 }
-pub fn dispatch(call: node_host::Call) -> Option<node_host::Call> {
+pub fn dispatch(call: Call) -> Option<Call> {
     if stream::core_asks(&call.method) {
         stream::from_main(call);
         return None;
