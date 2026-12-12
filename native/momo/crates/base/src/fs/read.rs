@@ -196,6 +196,9 @@ pub struct ImageParams {
     pub(super) path: String,
     /// The caller's copy (`{ mtimeMs, size }`): while the file still has both, no bytes come.
     pub(super) known: Option<Value>,
+    /// A transport can lower the limit before the file is opened.
+    #[serde(skip)]
+    pub(super) cap: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -216,7 +219,7 @@ pub fn read_image(params: &ImageParams) -> Result<Reply, Fault> {
         return Err(not_a_file());
     }
     let size = meta.len();
-    if size > IMAGE_MAX_BYTES {
+    if size > IMAGE_MAX_BYTES || params.cap.is_some_and(|cap| size > cap) {
         return Err(Fault::new("image_too_large", "Image too large"));
     }
     let mtime_ms = disk::mtime_ms(&meta);

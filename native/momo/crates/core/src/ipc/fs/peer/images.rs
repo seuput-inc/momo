@@ -119,7 +119,7 @@ pub(super) async fn read(peer: &Peer<'_>, mut request: Value, mut failure: Value
         if let Some(known) = known {
             request["known"] = known;
         }
-        peer.call("fs.readImage", request, None)
+        peer.call(crate::fs::workspace::READ_IMAGE, request, None)
             .await
             .unwrap_or_else(|error| {
                 failure
