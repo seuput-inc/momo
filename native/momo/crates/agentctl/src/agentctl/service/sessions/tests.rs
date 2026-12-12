@@ -2218,8 +2218,8 @@ async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_
 
 #[tokio::test]
 async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_drive_root() {
-    // All spellings must produce the same snapshot, including the computed age.
-    let now = system_clock()();
+    // A fixed date makes any accidental wall-clock read visible in ageSeconds.
+    let now = 1_700_000_000_000.0;
     let recent = crate::agentctl::app::text::iso_ms(now - 60_000.0);
     let mut open = tab("a", "/s/x_1.jsonl");
     open["cwd"] = json!("C:\\Repo\\App");
