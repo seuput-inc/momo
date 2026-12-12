@@ -250,12 +250,12 @@ src/main/tailscale/cli.test.ts	exception	Test coverage for native Tailscale CLI 
 src/main/tailscale/cli.ts	native-client	Supplies main's environment and step cancellation to native tailscale methods. Rust starts the Windows tray app outside the core job.
 src/main/tailscale/locate.test.ts	exception	Test coverage for Tailscale executable lookup precedence.
 src/main/tailscale/locate.ts	native-client	Supplies platform, preferences and environment to tailscale.locate; Rust searches its own spawn PATH unless a caller names one and selects the executable.
-src/main/tailscale/service-restart.test.ts	exception	Test coverage for mobile web recovery after core exit.
+src/main/tailscale/service-restart.test.ts	exception	Tests the native desktop page, preference-only pushes, CLI and polling across core restart, and injected service recovery.
 src/main/tailscale/service.test.ts	exception	Test coverage for mobile web serve publication and cleanup.
-src/main/tailscale/service.ts	mixed	The core decides mobile web phases, actions and poll delays. state() joins the desktop setup snapshot and live preferences synchronously; dispose and coreLost clear the refresh timer before the server is stopped or reopened. Move that lifecycle with its desktop callers (§1.3a,c).
+src/main/tailscale/service.ts	mixed	The desktop binds native preferences and the CLI environment at start and after core exit. Rust owns page commands, pushes, timer, queue and CLI. Main mirrors the URL and bridges server, setup, serve secret and shell effects. Tests inject a clock and service ports.
 src/main/tailscale/status.ts	exception	Declares status and node wire types, a minimum version and fixed admin URLs; no status processing.
 src/main/tailscale/tailnet.test.ts	exception	Test coverage for tailnet identity cache expiry.
-src/main/tailscale/tailnet.ts	native-client	remote.tailnet owns status/whois, lookup caching and shareable reads. The client supplies the CLI launch arguments and invalidates process-local handles on core exit; a core that cannot answer gives a conservative result.
+src/main/tailscale/tailnet.ts	native-client	The desktop tailnet reads its CLI from the native Mobile web service even with sharing off. Main invalidates handles on core exit. Tests can inject status and whois.
 src/main/tailscale/test-fake-tailscale.ts	exception	Test substitute CLI models status, serve configuration and relay responses.
 src/main/tailscale/whois.ts	exception	Declares the TailnetPeer whois response type only.
 src/main/terminal/agent-tool.test.ts	tooling	Reads synthetic PTYs through the real stock lane and exercises both versions of the paired read contract.

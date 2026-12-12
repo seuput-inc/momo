@@ -18,8 +18,9 @@ use crate::sys;
 pub const TICKET_TTL_MS: i64 = 30_000;
 pub const COOKIE_MAX_AGE_SECONDS: i64 = 14 * 24 * 60 * 60;
 
-/// What the edge accepts (`RequestPolicy`). `allowed_users` is replaced by `configure` as the settings change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The publisher supplies the address and secret. Allowed accounts are read at each request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Policy {
     /// The published name, or `127.0.0.1` before serve is configured.
     pub host: String,
@@ -29,6 +30,7 @@ pub struct Policy {
     pub serve_prefix: Option<String>,
     /// The secret this host publishes under before serve's handler is confirmed: a request under it is a 503.
     pub pending_prefix: Option<String>,
+    #[serde(skip)]
     pub allowed_users: Vec<String>,
 }
 
@@ -566,6 +568,17 @@ mod tests {
 
     fn check(h: &HeaderMap, method: &str, kind: Kind, url: &str, p: &Policy) -> Check {
         check_request(h, method, kind, url, "127.0.0.1".parse().unwrap(), p)
+    }
+
+    #[test]
+    fn publishing_an_address_cannot_grant_access() {
+        let published: Policy = serde_json::from_value(serde_json::json!({
+            "host": HOST, "publicPort": 47831, "secure": true, "servePrefix": SECRET,
+            "allowedUsers": ["me@example.com"]
+        }))
+        .unwrap();
+        assert_eq!(published.serve_prefix.as_deref(), Some(SECRET));
+        assert!(published.allowed_users.is_empty());
     }
 
     #[test]

@@ -5,7 +5,12 @@
  * `WebHost`; Mobile web's service (src/main/tailscale/) starts and stops its server and tells it the published
  * address and the secret path of its serve handler.
  */
-import { WEB_DEVICE_CONNECTED, WEB_GRANT_PRESETS, WEB_PAIRING_REQUEST } from "../../shared/mobile-web";
+import {
+	WEB_DEVICE_CONNECTED,
+	WEB_GRANT_PRESETS,
+	WEB_PAIRING_REQUEST,
+	type WebPairingRequest,
+} from "../../shared/mobile-web";
 import { type UiLanguage, uiLanguageFromLocale } from "../../shared/ui-language";
 import type { WebFeatures } from "../../shared/web-protocol";
 import { core } from "../core/process";
@@ -14,7 +19,6 @@ import { readModelsText, writeModelsText } from "../models-config";
 import { PeerQuota } from "../remote/peer-quota";
 import type { TabActivity, TabFacts } from "../sidecar-pool";
 import { stockHelperRequest } from "../stock-helper";
-import type { TailnetPeer } from "../tailscale/whois";
 import { BlobStore } from "./blobs";
 import { WebBlocks } from "./blocks-store";
 import type { ClientWindow } from "./client-window";
@@ -24,7 +28,7 @@ import { createHostActions } from "./host-actions";
 import type { IpcRegistry } from "./ipc-registry";
 import { PairingConfirmations } from "./pairing";
 import { ServeSecretStore } from "./serve-secret";
-import { type RequestPolicy, WebServer, type WebServerDeps } from "./server";
+import { type RequestPolicy, type WebAccess, WebServer, type WebServerDeps } from "./server";
 import { UploadStore } from "./uploads";
 import { WebClientWindow, WebWindows } from "./web-client-window";
 import { type WebPushCapture, WebPushNotifier } from "./web-push-notifier";
@@ -33,7 +37,7 @@ import { type InlineImage, WsRouter } from "./ws-router";
 /** How often old uploads are looked for. */
 const UPLOAD_SWEEP_MS = 60 * 60_000;
 
-export interface WebHostDeps {
+export type WebHostDeps = WebAccess & {
 	/** The core's router recorded a paired page's Files-edit report. */
 	onFileEditReport?: () => void;
 	ipc: Pick<IpcRegistry, "handle" | "invoke" | "send">;
@@ -59,12 +63,6 @@ export interface WebHostDeps {
 		reveal(abs: string): void;
 		openPageExternal(url: string): Promise<void>;
 	};
-	/** Tailscale logins that may reach the page (Mobile web's service decides). */
-	allowedUsers: () => readonly string[];
-	/** Hold a new device until the desktop approves it (Settings › Mobile web, off by default). */
-	confirmNewDevices: () => boolean;
-	/** The node and user behind a tailnet address (`tailscale whois`); null when it cannot say. */
-	whois: (address: string) => Promise<TailnetPeer | null>;
 	onUnpairedAuth: (info: { address: string }) => void;
 	features?: Partial<WebFeatures>;
 	now?: () => number;
@@ -85,7 +83,7 @@ export interface WebHostDeps {
 	desktopAway?: () => boolean | undefined;
 	/** The tab's project has its notifications muted: phones hear nothing of it. */
 	notifyMuted?: (tabId: string) => boolean;
-}
+};
 
 export class WebHost {
 	readonly devices: WebDevices;
@@ -146,10 +144,8 @@ export class WebHost {
 			onFileEditReport: () => deps.onFileEditReport?.(),
 			onResync: deviceId => deps.tabs.resnapshot(this.windows.windowFor(deviceId)),
 		});
-		this.confirmations = new PairingConfirmations(this.router.host, {
-			notify: request => this.#toDesktop(WEB_PAIRING_REQUEST, request),
-			now,
-		});
+		const onPairingRequest = (request: WebPairingRequest) => this.#toDesktop(WEB_PAIRING_REQUEST, request);
+		this.confirmations = new PairingConfirmations(this.router.host, { notify: onPairingRequest, now });
 		this.notifier = new WebPushNotifier({
 			userData: deps.userData,
 			host: this.router.host,
@@ -168,14 +164,12 @@ export class WebHost {
 			publicPort: 0,
 			secure: false,
 			servePrefix: null,
-			allowedUsers: deps.allowedUsers,
 		};
 		this.server = new WebServer({
 			policy,
 			userData: deps.userData,
-			confirmations: this.confirmations,
-			confirmNewDevices: deps.confirmNewDevices,
-			whois: deps.whois,
+			access: deps,
+			onPairingRequest,
 			onDeviceConnected: device => this.#toDesktop(WEB_DEVICE_CONNECTED, device),
 			router: this.router,
 			staticRoot: () => deps.staticRoot(),

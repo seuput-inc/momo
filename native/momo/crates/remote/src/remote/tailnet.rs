@@ -5,9 +5,8 @@
 //! 3 s (one read in flight is shared by whoever asks meanwhile) and a successful whois for 60 s, up to 256 of them,
 //! then all of them start over (one per connection would cost a CLI call each).
 //!
-//! The CLI is found by asking main (`remote.ask` `locate` `{tailnet}`), which answers how to run it as it hands
-//! every `tailscale.*` request: `{bin, args, env, timeoutMs, maxBytes}`, or null when Tailscale is not installed. A
-//! found CLI is kept; a null answer is asked again next time (it may have been installed meanwhile).
+//! Sharing uses the same Tailscale lookup as Mobile web, even when the page is turned off. Only an injected test
+//! runner uses `remote.ask` `locate`. A found CLI is kept. A miss retries on the next lookup.
 //!
 //! Time is the caller's (`now`, ms: a TypeScript client built with a clock passes its own, so a test moves it) or,
 //! without one, `clock::now_ms()`. A cache entry is stamped when its read ends, as the TypeScript did, so a caller
@@ -289,15 +288,18 @@ impl<R: Reads> Tailnet<R> {
     }
 }
 
-/// The real world: main answers where the CLI is, `crate::tailscale` runs it.
+/// `crate::tailscale` locates and runs the CLI unless a test supplies its own locator.
 struct Live {
     id: u64,
-    events: Events,
+    locator: Option<Events>,
 }
 
 impl Reads for Live {
     async fn locate(&self) -> Option<Value> {
-        let answer = super::ask(&self.events, "locate", json!({"tailnet": self.id})).await?;
+        let Some(events) = &self.locator else {
+            return crate::tailscale::mobile_runner().await;
+        };
+        let answer = super::ask(events, "locate", json!({"tailnet": self.id})).await?;
         // A runner main could not make whole is no CLI.
         serde_json::from_value::<Runner>(answer.clone()).ok()?;
         Some(answer)
@@ -324,10 +326,10 @@ fn instance(id: u64) -> Option<Arc<Tailnet<Live>>> {
     instances().get(&id).cloned()
 }
 
-/// A new instance; `events` carries its `locate` asks to main.
-pub fn open(events: Events) -> u64 {
+/// A test instance can supply its own CLI.
+fn open(locator: Option<Events>) -> u64 {
     let id = super::next_id();
-    instances().insert(id, Tailnet::new(Live { id, events }));
+    instances().insert(id, Tailnet::new(Live { id, locator }));
     id
 }
 
@@ -365,7 +367,10 @@ fn known(params: &TailnetParams) -> Result<(), Fault> {
 
 pub fn register(registry: &mut Registry) {
     registry.add("remote.tailnet.open", |call: Call| {
-        Box::pin(async move { Reply::json(&json!({"tailnet": open(call.events)})) })
+        Box::pin(async move {
+            let native = call.params::<Value>()?["nativeAccess"] == true;
+            Reply::json(&json!({"tailnet": open((!native).then_some(call.events))}))
+        })
     });
     registry.add("remote.tailnet.status", |call: Call| {
         Box::pin(async move {

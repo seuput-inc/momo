@@ -871,13 +871,6 @@ fn base64_bytes(data: &str) -> Option<Vec<u8>> {
     engine.decode(clean.trim_end_matches('=')).ok()
 }
 
-/// `randomUUID()`.
-fn uuid() -> Option<String> {
-    let mut bytes = [0u8; 16];
-    crate::sys::random(&mut bytes).ok()?;
-    Some(crate::uuid_v4(bytes))
-}
-
 /// The router of `host`, made at its first start; a later start keeps it (resume entries outlive a stop) and takes
 /// the newer events and configuration's build.
 pub fn open(
@@ -980,7 +973,7 @@ impl Host {
         {
             return None;
         }
-        let conn_id = uuid()?;
+        let conn_id = super::uuid()?;
         state.next_conn += 1;
         let conn = state.next_conn;
         state.conns.insert(

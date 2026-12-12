@@ -73,7 +73,7 @@ import {
 } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
 import { LAUNCH_INCIDENT_PREF, launchIncidentOf } from "../shared/launch-incident";
-import { MOBILE_WEB_PORT, MOBILE_WEB_STATE } from "../shared/mobile-web";
+import { MOBILE_WEB_PORT } from "../shared/mobile-web";
 import type { OmpUpdateState } from "../shared/omp-update";
 import type { OrchestrationRoleKey, WorkerRoute } from "../shared/orchestration";
 import { VISUAL_SCHEME } from "../shared/preview";
@@ -260,8 +260,6 @@ import {
 	sanitizePersistedTabLayouts,
 	type TabLayoutDrop,
 } from "./tab-layout";
-import { startTailscaleApp } from "./tailscale/cli";
-import { locateTailscale } from "./tailscale/locate";
 import { MobileWebService } from "./tailscale/service";
 import { Tailnet } from "./tailscale/tailnet";
 import { configureTerminalHistory, saveTerminalsForQuit } from "./terminal/history";
@@ -487,10 +485,7 @@ function hostUploads(): UploadStore {
 }
 /** Paired web devices' tab layouts, by device (pref `webTabLayouts`). */
 const webTabLayouts = new WebTabLayouts(
-	{
-		get: () => prefsStore().get("webTabLayouts"),
-		set: value => prefsStore().set("webTabLayouts", value),
-	},
+	() => ({ userData: app.getPath("userData"), file: prefsStore().path }),
 	value => sanitizePersistedTabLayout(value, undefined, undefined, botStorage(app.getPath("userData"))),
 );
 let mobileWebService = null as MobileWebService | null;
@@ -1638,22 +1633,8 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	let hostOmpVersion: string | null = null;
 
-	// Tailscale, read-only: computer sharing (src/main/remote/) works over the tailnet only and asks Tailscale who
-	// connects. `MOMO_TAILSCALE` (tests) names a fake CLI; Mobile web below locates the same way.
-	const tailscaleOs = platform === "other" ? null : platform;
-	const stringPref = (key: string): string | null => {
-		const value = prefs.get(key);
-		return typeof value === "string" && value.trim() ? value : null;
-	};
-	const locateTs = async () =>
-		tailscaleOs
-			? locateTailscale({
-					platform: tailscaleOs,
-					pref: stringPref("mobileWeb.tailscaleBin"),
-					bundle: true,
-				})
-			: null;
-	const tailnet = new Tailnet({ locate: locateTs });
+	// Computer sharing uses the same native CLI lookup and profile as Mobile web, even while it is off.
+	const tailnet = new Tailnet({ nativeAccess: true });
 	// A test launch never changes the machine's power settings (a killed test app would leave them changed), and a
 	// second instance must not undo the running one's hold as a leftover.
 	lidAwake =
@@ -1671,6 +1652,7 @@ const appStartup = app.whenReady().then(async () => {
 		stop: (id: number) => powerSaveBlocker.stop(id),
 	};
 	const devices = new RemoteDevices({
+		nativeAccess: true,
 		userData: app.getPath("userData"),
 		identity: await remoteIdentity,
 		appVersion: app.getVersion(),
@@ -1714,18 +1696,6 @@ const appStartup = app.whenReady().then(async () => {
 		allowedUsers: () => mobileWebService?.allowedUsers() ?? [],
 		adoptLogin: login => mobileWebService?.adoptLogin(login),
 		blocks: () => webHost?.blocks ?? null,
-		confirm: async details => {
-			const confirmations = webHost?.confirmations;
-			if (!confirmations) return false;
-			const outcome = await confirmations.request({
-				kind: "computer",
-				name: details.name,
-				userAgent: details.nodeName ?? "",
-				tailscaleLogin: details.login,
-				ip: details.ip,
-			});
-			return outcome.approved;
-		},
 		loopback: !app.isPackaged && process.env.MOMO_TEST_REMOTE_LOOPBACK === "1",
 		log: (message, details) => writeRuntimeLog({ source: "remote", message, details }),
 		logLink: (message, details) => writeRuntimeLog({ source: "remote-link", message, details }),
@@ -2944,10 +2914,7 @@ const appStartup = app.whenReady().then(async () => {
 			reveal: abs => shell.showItemInFolder(abs),
 			openPageExternal,
 		},
-		allowedUsers: () => mobileWebService?.allowedUsers() ?? [],
-		// Off unless the user turned it on (Settings › Mobile web): a device Tailscale vouches for connects on its own.
-		confirmNewDevices: () => mobileWebService?.confirmNewDevices() ?? false,
-		whois: address => mobileWebService?.whois(address) ?? Promise.resolve(null),
+		nativeAccess: true,
 		onUnpairedAuth: () =>
 			new Notification({ title: mainT("web.unknownDevice.title"), body: mainT("web.unknownDevice.body") }).show(),
 		language: () => getMainLanguage(),
@@ -2994,6 +2961,7 @@ const appStartup = app.whenReady().then(async () => {
 	// for "start the Tailscale app" (the fake CLI of e2e/fixture/fake-tailscale.ts), never set by users.
 	let lastMobileWebUrl: string | null = null;
 	const mobileWeb = new MobileWebService({
+		desktopPrefs: prefs.path,
 		platform,
 		prefs: {
 			get: key => prefs.get(key),
@@ -3018,23 +2986,15 @@ const appStartup = app.whenReady().then(async () => {
 			installForConnection: item => toolsClient.installForConnection(item),
 			cancel: () => toolsClient.setupCancel(),
 		},
-		locate: locateTs,
-		startApp: located =>
-			tailscaleOs
-				? startTailscaleApp(located, tailscaleOs, process.env.MOMO_TEST_TAILSCALE_OPEN || null)
-				: Promise.reject(new Error("Mobile web needs macOS or Windows")),
 		openExternal: url => shell.openExternal(url),
 		openSystemSettings: () =>
 			shell.openExternal(
-				tailscaleOs === "darwin"
+				platform === "darwin"
 					? "x-apple.systempreferences:com.apple.preference.security"
 					: "ms-settings:network-vpn",
 			),
-		// Desktop windows only: a paired phone reads the state through its own call.
+		// The core pushes the full state to desktop windows.
 		onState: state => {
-			for (const win of BrowserWindow.getAllWindows()) {
-				if (!win.isDestroyed()) win.webContents.send(MOBILE_WEB_STATE, state);
-			}
 			// Paired devices show this computer's page to their phones (`HostView.webUrl`): tell them when it moves.
 			if (state.url !== lastMobileWebUrl) {
 				lastMobileWebUrl = state.url;
@@ -3043,21 +3003,9 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	});
 	mobileWebService = mobileWeb;
-	// `mobile-web:get-state` and `mobile-web:command` route directly from tauri-shell to momo-core (`web/ipc.rs`).
-	const mobileWebPort = new CorePort({
-		getState: () => mobileWeb.state(),
-		command: (call: { args?: unknown[] }) => mobileWeb.request(call.args?.[0]),
-	});
-	const connectMobileWebPort = () => {
-		void core()
-			.call("web.mobileIpcPort", { port: mobileWebPort.id })
-			.catch(() => {});
-	};
-	connectMobileWebPort();
-	core().on("ready", connectMobileWebPort);
-	app.once("will-quit", () => mobileWebPort.close());
-	// Switched on when the app last ran: published again (or found already in place) without a click.
-	void mobileWeb.start();
+	// Bind the profile before the first desktop or peer call. The core polls and restores
+	// an enabled switch in the background, independently of window creation.
+	await mobileWeb.start().catch(error => console.warn("[mobile-web] start failed:", error));
 	// Before the first window: a restored remote tab needs its host's link to exist.
 	devices.start();
 	sessionIndex.start();
@@ -3084,8 +3032,7 @@ const appStartup = app.whenReady().then(async () => {
 	const restoredLayouts = [...savedLayouts];
 	// Only from the core's list: an empty copy would forget every device's layout.
 	if (webHost?.storesReady) {
-		const paired = new Set(webHost.devices.list().map(device => device.deviceId));
-		for (const { deviceId, layout } of webTabLayouts.restorable(paired)) {
+		for (const { deviceId, layout } of webTabLayouts.restorable()) {
 			sidecarPool.restoreLayout(webHost.windows.windowFor(deviceId), layout);
 			restoredLayouts.push(layout);
 		}

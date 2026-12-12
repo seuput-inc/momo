@@ -1,16 +1,15 @@
 /**
  * The mobile web server's client: the core process serves HTTP and WebSocket on `127.0.0.1` (`native/momo/crates/
  * remote/src/web/`, native-rust ledger 8b): the static allowlist, the walls of every request, `/api/pair`,
- * `/api/session`, `/api/push`, `/upload`, `/blob/`, `/hooks/<id>` and the page's socket. Main keeps what the edge asks
- * for at each request (`web.ask`): the published address and the allowed logins (`RequestPolicy`, which Mobile web's
- * service configures), the desktop's say over a new device, `tailscale whois` and the schedule service's webhook. The
- * page sockets are the core's router's (8c); main's side of it is `WsRouter`, whose number is this host's.
+ * `/api/session`, `/api/push`, `/upload`, `/blob/`, `/hooks/<id>` and the page's socket. The core reads the Mobile web policy and
+ * runs approvals directly. Publication changes go to the current listener in order, with the last address sent at
+ * restart. A webhook still goes to the schedule service in main. Tests can inject their own Tailscale and desktop.
  */
+import type { WebPairingRequest } from "../../shared/mobile-web";
 import { WEB_BUILD_META } from "../../shared/web-protocol";
 import { CORE_EXITED, type CoreProcess, core } from "../core/process";
 import type { WebhookCallIn, WebhookOutcome } from "../schedules";
 import type { TailnetPeer } from "../tailscale/whois";
-import type { PairingConfirmations } from "./pairing";
 import { loadVapid } from "./vapid-store";
 import type { WsRouter } from "./ws-router";
 
@@ -34,18 +33,24 @@ export interface RequestPolicy {
 	 * web-no-reload: Settings opened empty after the host's update). A request without it still gets the bare 404.
 	 */
 	pendingPrefix?: string | null;
-	allowedUsers: () => readonly string[];
 }
+
+/** The app reads its live service. Test hosts can inject independent settings and Tailscale. */
+export type WebAccess =
+	| { nativeAccess: true }
+	| {
+			nativeAccess?: false;
+			allowedUsers: () => readonly string[];
+			confirmNewDevices: () => boolean;
+			whois: (address: string) => Promise<TailnetPeer | null>;
+	  };
 
 export interface WebServerDeps {
 	/** Mutable: `configure` changes the published address as Tailscale reports it; the edge reads it per request. */
 	policy: RequestPolicy;
 	userData: string;
-	confirmations: PairingConfirmations;
-	/** Hold a new device until the desktop approves it (Settings, off by default). */
-	confirmNewDevices: () => boolean;
-	/** The node and user behind a tailnet address (`tailscale whois`); null when it does not know. */
-	whois: (address: string) => Promise<TailnetPeer | null>;
+	access: WebAccess;
+	onPairingRequest: (request: WebPairingRequest) => void;
 	/** A device was just made without asking the desktop: it is told once, with the way to block it. */
 	onDeviceConnected: (device: { id: string; name: string; tailscaleLogin: string | null }) => void;
 	router: WsRouter;
@@ -60,23 +65,11 @@ export interface WebServerDeps {
 	log?: (message: string) => void;
 }
 
-interface ConfigurablePolicy {
-	host?: string;
-	publicPort?: number;
-	secure?: boolean;
-	servePrefix?: string | null;
-	pendingPrefix?: string | null;
-}
-
 /** The core's question about one request or socket (`web.ask`). */
 interface EdgeAsk {
 	call: number;
 	host: number;
-	kind: "policy" | "confirmNew" | "confirm" | "whois" | "hook";
-	name?: string;
-	userAgent?: string;
-	tailscaleLogin?: string;
-	ip?: string;
+	kind: "policy" | "confirmNew" | "whois" | "hook";
 	address?: string;
 	id?: string;
 	/** A webhook call: its bearer key (null when it carries a sender's signature), headers and body (base64). */
@@ -104,6 +97,10 @@ function route(process: CoreProcess): void {
 			answer(null);
 		});
 	});
+	process.on("web.pairing.requested", (data, _bin, generation) => {
+		const { host, request } = data as { host: number; request: WebPairingRequest };
+		if (generation === process.generation) servers.get(host)?.pairingRequested(request);
+	});
 	process.on("web.deviceConnected", data => {
 		const { host, device } = data as {
 			host: number;
@@ -124,6 +121,7 @@ export class WebServer {
 	readonly #deps: WebServerDeps;
 	readonly #id: number;
 	#port: number | null = null;
+	#generation = 0;
 	#stopping: Promise<unknown> | null = null;
 	/** The loopback port asked for at `start`, kept to start again on it after a core that ended. */
 	#asked = 0;
@@ -139,8 +137,13 @@ export class WebServer {
 	}
 
 	/** Change the address the server answers to (Tailscale reported a name, serve moved to another port). */
-	configure(change: ConfigurablePolicy): void {
-		Object.assign(this.#deps.policy, change);
+	configure(change: Partial<RequestPolicy>): void {
+		this.#deps.policy = { ...this.#deps.policy, ...change };
+		if (this.#port !== null) this.#publish();
+	}
+
+	#publish(): void {
+		core().push("web.configure", { host: this.#id, address: this.#deps.policy }, undefined, this.#generation);
 	}
 
 	/** Listen on the loopback; `port` 0 picks a free one. Rejects (`EADDRINUSE`) when the port is taken. */
@@ -155,9 +158,12 @@ export class WebServer {
 		servers.set(this.#id, this);
 		this.#asked = options.port ?? 0;
 		try {
+			const address = this.#deps.policy;
 			const { result, generation } = await process.call<{ port: number }>("web.start", {
 				host: this.#id,
 				userData: this.#deps.userData,
+				address,
+				nativeAccess: this.#deps.access.nativeAccess === true,
 				port: this.#asked,
 				staticRoot: this.#deps.staticRoot(),
 				archiveNow: this.#deps.now?.(),
@@ -165,7 +171,10 @@ export class WebServer {
 				router: this.#deps.router.config(),
 			});
 			this.#deps.router.started(generation);
+			this.#generation = generation;
 			this.#port = result.port;
+			// Replay a change that arrived during the bind, including a restart.
+			if (address !== this.#deps.policy) this.#publish();
 			return result;
 		} catch (error) {
 			servers.delete(this.#id);
@@ -189,29 +198,14 @@ export class WebServer {
 
 	/** One question of the edge (`web.ask`). */
 	async answerAsk(ask: EdgeAsk): Promise<unknown> {
-		const { policy } = this.#deps;
+		const { access } = this.#deps;
 		switch (ask.kind) {
 			case "policy":
-				return {
-					host: policy.host,
-					publicPort: policy.publicPort,
-					secure: policy.secure,
-					servePrefix: policy.servePrefix,
-					pendingPrefix: policy.pendingPrefix ?? null,
-					allowedUsers: [...policy.allowedUsers()],
-				};
+				return access.nativeAccess ? null : [...access.allowedUsers()];
 			case "confirmNew":
-				return this.#stopping ? null : this.#deps.confirmNewDevices();
-			case "confirm":
-				if (this.#stopping) return { approved: false, reason: "declined" };
-				return this.#deps.confirmations.request({
-					name: ask.name ?? "",
-					userAgent: ask.userAgent ?? "",
-					tailscaleLogin: ask.tailscaleLogin ?? null,
-					ip: ask.ip ?? null,
-				});
+				return access.nativeAccess || this.#stopping ? null : access.confirmNewDevices();
 			case "whois":
-				return this.#deps.whois(ask.address ?? "");
+				return access.nativeAccess ? null : access.whois(ask.address ?? "");
 			case "hook": {
 				const service = this.#deps.hooks?.();
 				if (!service) return "unavailable";
@@ -223,6 +217,10 @@ export class WebServer {
 				});
 			}
 		}
+	}
+
+	pairingRequested(request: WebPairingRequest): void {
+		if (!this.#stopping) this.#deps.onPairingRequest(request);
 	}
 
 	deviceConnected(device: { id: string; name: string; tailscaleLogin: string | null }): void {

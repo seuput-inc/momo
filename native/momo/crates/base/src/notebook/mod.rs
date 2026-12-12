@@ -1,7 +1,7 @@
 //! Notebook kernels (unit 5, F03; Orca's `src/main/notebook/notebook-kernel.ts` and
 //! `resources/notebook/kernel-bridge.py`, MIT): the core runs one Jupyter kernel per open notebook through `bridge.py`
-//! in the notebook's Python, and the Files panel's notebook view runs its cells there. Main asks (`notebook.*`) after
-//! it resolved the notebook inside its tab's folder; every kernel belongs to the page and tab that started it
+//! in the notebook's Python, and the Files panel's notebook view runs its cells there. `notebook:request` comes from the
+//! calling page with a workspace resolved in the pool. Every kernel belongs to the page and tab that started it
 //! (`owner`), and only that owner reaches it.
 //!
 //! The bridge speaks JSON lines: `{"op":"execute","run":n,"code":…}` and `{"op":"interrupt"}` in, `{"type":…}`
@@ -13,6 +13,9 @@
 //! a stop does, and its owner ends what is left of its process group (POSIX) or job (Windows), the bridge with it.
 //! Nothing of a kernel survives the app: a restart starts a new one on the next run; outputs already shown are in the
 //! notebook's text and saved with it.
+
+mod page;
+pub use page::PageRequest;
 
 use crate::handle;
 use std::collections::{HashMap, VecDeque};
@@ -106,10 +109,16 @@ struct Kernel {
     shared: Arc<Shared>,
 }
 
-static KERNELS: LazyLock<Mutex<HashMap<String, Kernel>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct Kernels {
+    live: HashMap<String, Kernel>,
+    /// Kernel id to owner while a page is still resolving the workspace or the spawn PATH.
+    starting: HashMap<String, String>,
+}
 
-fn kernels() -> Result<std::sync::MutexGuard<'static, HashMap<String, Kernel>>, Fault> {
+static KERNELS: LazyLock<Mutex<Kernels>> = LazyLock::new(Mutex::default);
+
+fn kernels() -> Result<std::sync::MutexGuard<'static, Kernels>, Fault> {
     KERNELS
         .lock()
         .map_err(|_| Fault::new("internal", "The notebook kernels' table is unavailable"))
@@ -229,12 +238,13 @@ struct StartParams {
     owner: String,
     /// The tab's folder; a virtual environment is looked for no higher.
     root: String,
-    /// The notebook, inside `root` (main resolved it).
+    /// The notebook, inside `root`.
     path: String,
-    /// A PATH to look in and run with; none (main's): the core's spawn PATH, the person's shell's
-    /// (`run::spawn_env_base`).
+    /// Only a trusted kernel test can supply a PATH. Pages always get the core's spawn PATH.
     #[serde(default)]
     path_env: String,
+    #[serde(skip)]
+    pending: Option<page::Pending>,
 }
 
 /// Retries a spawn briefly while the OS reports `ExecutableFileBusy` (`ETXTBSY`): on Linux, an
@@ -262,6 +272,16 @@ fn spawn_retrying_busy(command: &mut Command) -> std::io::Result<tokio::process:
     retry_busy(|| command.spawn())
 }
 
+async fn start_on_path(mut params: StartParams) -> Result<Value, Fault> {
+    if params.path_env.is_empty() {
+        params.path_env = crate::run::spawn_env_base()
+            .await
+            .remove("PATH")
+            .unwrap_or_default();
+    }
+    start(params)
+}
+
 fn start(params: StartParams) -> Result<Value, Fault> {
     let notebook = PathBuf::from(&params.path);
     let root = PathBuf::from(&params.root);
@@ -272,7 +292,16 @@ fn start(params: StartParams) -> Result<Value, Fault> {
         ));
     };
     let cwd = notebook.parent().unwrap_or(&root).to_path_buf();
-    let mut table = kernels()?;
+    let mut kernels = kernels()?;
+    // A release during lookup wins. From this check through insertion a release sees the live kernel.
+    let id = match &params.pending {
+        Some(ticket) if kernels.starting.remove(&ticket.0).as_ref() == Some(&params.owner) => {
+            ticket.0.clone()
+        }
+        Some(_) => return Err(not_found()),
+        None => format!("nb-{}", uuid_like()),
+    };
+    let table = &mut kernels.live;
     // Kernels that ended stay listed for their last poll only while there is room.
     if table.len() >= MAX_KERNELS {
         table.retain(|_, kernel| {
@@ -407,7 +436,6 @@ fn start(params: StartParams) -> Result<Value, Fault> {
         });
     });
 
-    let id = format!("nb-{}", uuid_like());
     table.insert(
         id.clone(),
         Kernel {
@@ -452,7 +480,7 @@ fn with_kernel<T>(
     params: &KernelParams,
     act: impl FnOnce(&Kernel) -> Result<T, Fault>,
 ) -> Result<T, Fault> {
-    let table = kernels()?;
+    let table = &kernels()?.live;
     match table.get(&params.id) {
         Some(kernel) if kernel.owner == params.owner => act(kernel),
         _ => Err(not_found()),
@@ -501,7 +529,7 @@ fn stop_kernel(kernel: Kernel) {
 }
 
 fn stop(params: &KernelParams) -> Result<Value, Fault> {
-    let mut table = kernels()?;
+    let table = &mut kernels()?.live;
     match table.get(&params.id) {
         Some(kernel) if kernel.owner == params.owner => {}
         _ => return Err(not_found()),
@@ -514,12 +542,19 @@ fn stop(params: &KernelParams) -> Result<Value, Fault> {
 
 /// Every kernel of `owner` (a tab released, a page gone): how many were stopped.
 pub fn stop_owner(owner: &str) -> usize {
-    let Ok(mut table) = KERNELS.lock() else {
+    release(|candidate| candidate == owner)
+}
+
+/// Close pending starts and live kernels together, even if a tab has several viewers.
+pub fn release(matches: impl Fn(&str) -> bool) -> usize {
+    let Ok(mut kernels) = KERNELS.lock() else {
         return 0;
     };
+    kernels.starting.retain(|_, owner| !matches(owner));
+    let table = &mut kernels.live;
     let ids: Vec<String> = table
         .iter()
-        .filter(|(_, kernel)| kernel.owner == owner)
+        .filter(|(_, kernel)| matches(&kernel.owner))
         .map(|(id, _)| id.clone())
         .collect();
     for id in &ids {
@@ -591,16 +626,7 @@ struct OwnerParams {
 
 pub fn register(registry: &mut Registry) {
     registry.add("notebook.start", |call| {
-        Box::pin(async move {
-            let mut params: StartParams = call.params()?;
-            if params.path_env.is_empty() {
-                params.path_env = crate::run::spawn_env_base()
-                    .await
-                    .remove("PATH")
-                    .unwrap_or_default();
-            }
-            Reply::json(&start(params)?)
-        })
+        Box::pin(async move { Reply::json(&start_on_path(call.params()?).await?) })
     });
     registry.add("notebook.execute", |call| {
         Box::pin(async move { Reply::json(&execute(&call.params()?)?) })

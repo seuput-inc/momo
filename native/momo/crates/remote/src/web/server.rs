@@ -462,16 +462,14 @@ impl Edge {
         (self.inner.deps.clock)()
     }
 
-    fn policy(&self) -> Policy {
-        self.inner.policy.relock().clone()
-    }
-
-    /// The policy as it stands for this request: main's, while main holds the published address and the settings.
+    /// The latest publication and the account list at this request, including WebSocket upgrades.
     async fn current_policy(&self) -> Policy {
-        match self.inner.deps.desktop.policy().await {
-            Some(policy) => policy,
-            None => self.policy(),
+        let allowed = self.inner.deps.desktop.allowed_users().await;
+        let mut policy = self.inner.policy.relock().clone();
+        if let Some(users) = allowed {
+            policy.allowed_users = users;
         }
+        policy
     }
 
     /// One request, from the walls to the answer.
@@ -1671,6 +1669,10 @@ pub struct Running {
 }
 
 impl Running {
+    pub(super) fn publish(&self, address: Policy) {
+        *self.edge.inner.policy.relock() = address;
+    }
+
     pub async fn stop(mut self) {
         self.stop.notify_one();
         if let Some(task) = self.task.take() {

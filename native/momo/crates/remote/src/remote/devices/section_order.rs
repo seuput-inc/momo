@@ -125,7 +125,7 @@ impl Devices {
         Ok(self.order.relock().wire())
     }
 
-    /// The device on host link `link`, while it is a pinned peer main's policy lets in (was `allowsPeer` and the
+    /// The device on host link `link`, while it is a pinned peer Mobile web's policy lets in (was `allowsPeer` and the
     /// allowed list in the host's `exchangeDeviceOrder`, devices.ts).
     async fn exchanging(&self, link: u64) -> Result<String, Fault> {
         let device = self.inner().host.peer(link).ok_or_else(refused)?;

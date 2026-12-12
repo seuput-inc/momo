@@ -1,6 +1,9 @@
 //! Resolve a filesystem request against the calling window's shown tab, once.
-//! Main handles the paired link's image cache and binary decoding, and page lifecycle work. The core tells every
-//! page what a write took away (`fs:changed`) and reveals the copies a save wrote (`fs:reveal-copy`).
+//! No page supplies a host, an owner id, the formatter environment or a dialog target.
+mod notebook;
+mod peer;
+pub(super) use notebook::request as notebook;
+
 use super::{Handled, HandledBin, IpcContext, shell, shell_request};
 use crate::fs::{
     self as files,
@@ -9,7 +12,7 @@ use crate::fs::{
 use crate::server::{Fault, Scope};
 use momo_base::relock::Relock;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 /// The copies "Save a copy" wrote on this computer: only these are revealed for `fs:reveal-copy` (its toast's "Reveal
@@ -162,19 +165,14 @@ async fn peer_file_call(
     device: &str,
     tab: &str,
     method: &str,
-    mut params: Value,
+    params: Value,
     mut failure: Value,
 ) -> Result<(Value, Option<String>), Fault> {
-    let cwd = match ctx.caller.window {
-        Some(win) => crate::pool::file_peer_cwd(win, device.to_owned(), tab.to_owned()).await?,
-        None => None,
-    };
-    let Some(cwd) = cwd else {
+    let Some(peer) = peer::Peer::resolve(ctx, device, tab).await? else {
         return Ok((failure, None));
     };
-    params["cwd"] = json!(cwd);
-    params["rtab"] = json!(tab);
-    let result = crate::remote::devices::host_call::page_result(device, method, params, None)
+    let result = peer
+        .call(method, params, None)
         .await
         .unwrap_or_else(|error| {
             let shape = failure.as_object_mut().expect("file failure is an object");
@@ -190,7 +188,7 @@ async fn peer_file_call(
             }
             failure
         });
-    Ok((result, Some(cwd)))
+    Ok((result, Some(peer.cwd)))
 }
 
 async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::BinOutcome {
@@ -217,20 +215,11 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
                     peer_file_call(&ctx, &device, &tab_id, op.method(), request, failure).await?;
                 return Ok((Some(result), None));
             }
-            let args = vec![
-                json!(op.method()),
-                request,
-                json!(device),
-                json!(tab_id),
-                failure,
-            ];
-            return files::ipc::PORT
-                .ask_value_bin("remoteRead", ctx, args, None)
-                .await;
+            return peer::read(&ctx, &device, &tab_id, op, request, failure).await;
         }
         Workspace::Local(root) => {
             let locale = if matches!(op, Read::List) {
-                files::ipc::list_locale()
+                CONFIG.relock().list_locale.clone()
             } else {
                 String::new()
             };
@@ -272,12 +261,7 @@ pub(super) fn format(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .as_ref()
             .ok_or_else(workspace::no_workspace)?
             .join("formatter-trust.json");
-        let env = async {
-            Ok(files::ipc::PORT
-                .connected()?
-                .ask("formatEnv", &json!({}))
-                .await?)
-        };
+        let env = CONFIG.relock().format_env.clone();
         Ok(Some(
             files::workspace_format(
                 root,
@@ -333,20 +317,19 @@ fn desktop_stock() -> Result<(&'static str, crate::server::Events), Fault> {
         .ok_or_else(|| Fault::new("fs_unavailable", "The desktop stock host is not connected"))
 }
 
-/// Literal queries need no JS engine. Match the paired host's searchPattern, including JS string lengths.
-fn literal_search(request: &Value) -> Option<Value> {
+/// Match the paired host's searchPattern and JS string lengths. The stock worker checks the
+/// resulting JavaScript regexp before invoking pi-natives, in the same request.
+fn search_params(request: &Value) -> Option<Value> {
     let query = request["query"].as_str()?;
     let glob = request["glob"].as_str()?;
-    if request["regex"] != false
-        || query.is_empty()
-        || query.encode_utf16().count() > 1000
-        || glob.encode_utf16().count() > 200
+    let regex = request["regex"].as_bool()?;
+    if query.is_empty() || query.encode_utf16().count() > 1000 || glob.encode_utf16().count() > 200
     {
         return None;
     }
     let mut pattern = String::with_capacity(query.len());
     for ch in query.chars() {
-        if r".*+?^${}()|[]\".contains(ch) {
+        if !regex && r".*+?^${}()|[]\".contains(ch) {
             pattern.push('\\');
         }
         pattern.push(ch);
@@ -387,19 +370,7 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
             ));
         };
         let request = &p["request"];
-        let mut params = if request["regex"] == true {
-            // The V8 syntax check supplies the same error text as the paired host's search.
-            let search: Value = files::ipc::PORT
-                .connected()?
-                .ask("prepareSearch", request)
-                .await?;
-            if search["ok"] != true {
-                return Ok(Some(search));
-            }
-            search["params"].clone()
-        } else if let Some(params) = literal_search(request) {
-            params
-        } else {
+        let Some(mut params) = search_params(request) else {
             return Ok(Some(
                 json!({"ok":false,"code":"invalid_path","error":"Invalid search","files":0,"matches":[],"limited":false}),
             ));
@@ -415,6 +386,9 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
         )
         .await
         {
+            Ok(result) if result["invalidRegex"].is_string() => Ok(Some(
+                json!({"ok":false,"code":"invalid_regex","error":result["invalidRegex"],"files":0,"matches":[],"limited":false}),
+            )),
             Ok(mut result) => {
                 result["ok"] = true.into();
                 Ok(Some(result))
@@ -471,40 +445,30 @@ pub(super) fn media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-pub(super) fn notebook(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let tab = args.first().and_then(Value::as_str);
-        let target = match workspace(&ctx, tab).await? {
-            Workspace::Remote { .. } => json!({"remote":true,"root":null}),
-            Workspace::Local(root) => json!({"remote":false,"root":tab.and(root.as_deref())}),
-        };
-        files::ipc::PORT
-            .ask_value(
-                "notebook",
-                ctx,
-                vec![
-                    args.first().cloned().unwrap_or_default(),
-                    args.get(1).cloned().unwrap_or_default(),
-                    target,
-                ],
-            )
-            .await
-    })
+pub(crate) fn window_closed(win: i64) {
+    notebook::window_closed(win);
+    peer::window_closed(win);
 }
 
-/// A paired download probes the remote source in main before showing the same sheet as a local copy.
-/// This is a core method on the trusted connection, never a page channel.
+pub(crate) fn tab_released(tab: &str) {
+    notebook::tab_released(tab);
+}
+
+/// The process's ICU locale and spawn overrides are supplied at attachment, never by the page.
+/// The core reads its live spawn PATH and login shell environment at each format.
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config {
+    list_locale: String,
+    format_env: BTreeMap<String, String>,
+}
+static CONFIG: LazyLock<Mutex<Config>> = LazyLock::new(Mutex::default);
+
 pub(super) fn register(registry: &mut crate::server::Registry) {
-    registry.add("fs.saveDestination", |call| {
-        #[derive(serde::Deserialize)]
-        struct Destination {
-            wc: i64,
-            name: String,
-        }
-        Box::pin(async move {
-            let Destination { wc, name } = call.params()?;
-            crate::server::Reply::json(&save_destination(wc, &name).await?)
-        })
+    peer::register(registry);
+    registry.add("fs.configure", |call| {
+        let configured = call.params().map(|config| *CONFIG.relock() = config);
+        Box::pin(async move { crate::server::Reply::json(&configured?) })
     });
 }
 
@@ -512,6 +476,13 @@ async fn save_destination(wc: i64, name: &str) -> Result<Option<String>, Fault> 
     let chosen: Option<String> =
         shell_request("fs.saveDestination", &json!({"wc":wc,"defaultPath":name})).await?;
     Ok(chosen.filter(|s| !s.is_empty()))
+}
+
+/// A paired host can use the other platform's separators.
+fn copy_name(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or("file")
 }
 
 /// Check the source before asking the person for a destination. Only the dialog needs a live native window.
@@ -530,10 +501,7 @@ async fn save_local(wc: i64, root: Option<String>, path: Value) -> Result<Value,
         "Checking the source file panicked",
     )
     .await??;
-    let name = source
-        .rsplit(['/', '\\'])
-        .find(|s| !s.is_empty())
-        .unwrap_or("file");
+    let name = copy_name(&source);
     let Some(dest) = save_destination(wc, name).await? else {
         return Ok(json!({"ok":false,"cancelled":true}));
     };
@@ -578,14 +546,7 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
                 None,
             ),
             Workspace::Remote { device, tab_id } => {
-                files::ipc::PORT
-                    .ask_value_bin(
-                        "saveRemote",
-                        ctx,
-                        vec![json!(path), json!({"device":device,"tabId":tab_id})],
-                        None,
-                    )
-                    .await?
+                peer::save(&ctx, &device, &tab_id, path).await?
             }
         };
         if let Some(saved) = value
@@ -633,10 +594,8 @@ pub(super) fn upload_to_host(
             ));
         };
         if let Workspace::Remote { device, tab_id } = workspace(&ctx, p["tabId"].as_str()).await? {
-            let target = json!({"tabId":tab_id,"device":device,"name":name,"data":{"$binRef":[0,bytes.len()]}});
-            return files::ipc::PORT
-                .ask_value_bin("uploadRemote", ctx, vec![target], Some(bytes))
-                .await;
+            let answer = peer::upload(&ctx, &device, &tab_id, name, bytes).await?;
+            return Ok((Some(answer), None));
         }
         let result = if ctx.caller.window.is_some_and(|win| win < 0) || ctx.caller.conn_id.is_some()
         {

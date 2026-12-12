@@ -9,7 +9,7 @@ use super::{list, path, read};
 use crate::server::{Fault, Reply};
 
 pub const WRITE_MAX: usize = 2_000_000;
-const BINARY_MAX: u64 = 100 * 1024 * 1024;
+pub const BINARY_MAX: u64 = 100 * 1024 * 1024;
 
 pub fn no_workspace() -> Fault {
     Fault::new("no_workspace", "No workspace")

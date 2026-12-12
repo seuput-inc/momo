@@ -4,14 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { THIS_COMPUTER_PATH_TAB } from "../shared/ipc-types";
 import { hub } from "./core/hub";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { existingLocalPath, isLauncherPath, openLocalPath, type PathTabs } from "./open-path";
 import { playShell } from "./preview/test-shell-port";
 import { DevicesRig } from "./remote/test-devices";
 import { itWithFileSymlinks } from "./test-symlinks";
 import { IPC_POLICY } from "./web/ipc-policy";
-import type { CoreIpcPortCall } from "./web/ipc-registry";
 import { mutateWorkspace } from "./workspace-fs";
 
 let dir: string;
@@ -245,9 +243,7 @@ describe("existingLocalPath", () => {
 it("resolves the shown local tab from the restored pool and keeps another window and a paired tab separate", async () => {
 	const id = hub().nextId();
 	const asks = vi.fn((method: string) => (method === "facts" ? { peer: { cwd: "/host/project" } } : null));
-	const remoteRead = vi.fn((call: CoreIpcPortCall) => call.args);
 	const native = vi.fn((_method: string, _args: Record<string, unknown>) => null);
-	const port = new CorePort({ remoteRead });
 	const own = path.join(dir, "own");
 	const other = path.join(dir, "other");
 	mkdirSync(own);
@@ -256,7 +252,6 @@ it("resolves the shown local tab from the restored pool and keeps another window
 	writeFileSync(path.join(own, "clip.wav"), "sound");
 	writeFileSync(path.join(other, "note"), "other");
 	const stopShell = await playShell(dir, native);
-	await core().call("fs.ipcPort", { port: port.id });
 	hub().open(id, "pool", {}, { ask: asks, item: () => {}, lost: () => {} });
 	try {
 		hub().call(id, "seed", {
@@ -299,14 +294,11 @@ it("resolves the shown local tab from the restored pool and keeps another window
 			code: "remote_unknown_device",
 			entries: [],
 		});
-		expect(remoteRead).not.toHaveBeenCalled();
-		await invoke(3, "fs:read-image", [{ path: "photo.png", cwd: other }]);
-		expect(remoteRead.mock.calls[0][0].args?.slice(0, 4)).toEqual([
-			"fs.readImage",
-			{ path: "photo.png" },
-			"peer",
-			"peer",
-		]);
+		expect(await invoke(3, "fs:read-image", [{ path: "photo.png", cwd: other }])).toMatchObject({
+			ok: false,
+			code: "remote_unknown_device",
+			dataUrl: null,
+		});
 		expect(await invoke(1, "fs:save-copy", [{ path: "missing.txt" }])).toMatchObject({
 			ok: false,
 			code: "file_not_found",
@@ -351,11 +343,12 @@ it("resolves the shown local tab from the restored pool and keeps another window
 		await expect(invoke(4, "fs:media-stream", [{ path: path.join(own, "clip.wav") }])).rejects.toThrow(
 			"The media window closed",
 		);
-		expect(asks.mock.calls.map(([method]) => method)).toEqual(["facts"]);
+		// Both listing and reading the image resolve the live folder of the seeded peer tab.
+		const peerFacts = ["facts", expect.objectContaining({ tabs: ["peer"] })];
+		expect(asks.mock.calls).toEqual([peerFacts, peerFacts]);
 	} finally {
 		stopShell();
 		hub().close(id);
-		port.close();
 	}
 });
 

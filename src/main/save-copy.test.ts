@@ -10,18 +10,74 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { codedError } from "../shared/ipc-error-codes";
-import { HOST_DOWNLOAD_MAX_BYTES, HOST_DOWNLOAD_PART_BYTES, type IpcFsReadBinaryResult } from "../shared/ipc-types";
-import { playShell } from "./preview/test-shell-port";
 import {
-	fileNameOf,
-	readRemoteFile,
-	SAVE_COPY_TEMP_SUFFIX,
-	type SaveCopyRemote,
-	saveCopy,
-	saveHostCopy,
-} from "./save-copy";
+	HOST_DOWNLOAD_MAX_BYTES,
+	HOST_DOWNLOAD_PART_BYTES,
+	type IpcFsReadBinaryResult,
+	type IpcFsSaveCopyResult,
+} from "../shared/ipc-types";
+import { CoreError, core } from "./core/process";
+import { playShell } from "./preview/test-shell-port";
+import { DevicesRig, showPeerTab } from "./remote/test-devices";
+
+interface SaveCopyRemote {
+	readRange(offset: number, length: number): Promise<IpcFsReadBinaryResult>;
+	readWhole(): Promise<IpcFsReadBinaryResult>;
+}
+
+const SAVE_COPY_TEMP_SUFFIX = ".momo-download";
+const rig = new DevicesRig();
+let peers: Awaited<ReturnType<DevicesRig["connected"]>>;
+let tab: Awaited<ReturnType<typeof showPeerTab>>;
+beforeAll(async () => {
+	peers = await rig.connected();
+	tab = await showPeerTab(peers.a.userData, peers.hostId, "/host/work");
+});
+afterAll(async () => {
+	tab?.close();
+	await rig.dispose();
+});
+
+/** The fake peer supplies the same base64 wire replies as a real host. Everything from
+ * the probe through the dialog and final rename runs in the core. */
+async function saveHostCopy(file: string, remote: SaveCopyRemote) {
+	peers.b.services.call.mockImplementation(async (_peer, method, params) => {
+		expect(params).toMatchObject({ rtab: "t1", cwd: "/host/work", path: file });
+		const part =
+			method === "host.fs.readRange"
+				? await remote.readRange(params.offset, params.length)
+				: await remote.readWhole();
+		return { ...part, data: Buffer.from(part.data).toString("base64") };
+	});
+	return (await tab.invoke<IpcFsSaveCopyResult>("fs:save-copy", file)).value;
+}
+
+async function saveCopy(request: {
+	name: string;
+	pickDestination(name: string): Promise<string | null>;
+	source: { kind: "local"; abs: string } | { kind: "remote"; remote: SaveCopyRemote };
+}) {
+	if (request.source.kind === "remote") {
+		const stop = await playShell(dir, (_, args) => request.pickDestination(String(args.defaultPath)));
+		try {
+			return await saveHostCopy(request.name, request.source.remote);
+		} finally {
+			stop();
+		}
+	}
+	// Local copy primitives also cover a source removed while the sheet was open.
+	const dest = await request.pickDestination(request.name);
+	if (dest === null) return { ok: false, cancelled: true };
+	try {
+		await core().call("fs.saveCopy", { abs: request.source.abs, dest });
+		return { ok: true, savedTo: dest };
+	} catch (error) {
+		if (!(error instanceof CoreError)) throw error;
+		return { ok: false, error: error.message, ...(error.code === "file_not_found" ? { code: error.code } : {}) };
+	}
+}
 
 let dir: string;
 let source: string;
@@ -77,22 +133,13 @@ it("asks the calling window through the shell port only after a successful paire
 	const dialog = vi.fn((_method: string, _args: Record<string, unknown>) => null);
 	onTestFinished(await playShell(dir, dialog));
 	host.readRange.mockResolvedValueOnce(refusal("file_not_found", "Missing"));
-	const save = () => saveHostCopy(42, "C:\\folder\\file.bin", host);
+	const save = () => saveHostCopy("C:\\folder\\file.bin", host);
 	expect(await save()).toMatchObject({ ok: false, code: "file_not_found" });
 	expect(dialog).not.toHaveBeenCalled();
 	expect(await save()).toEqual({ ok: false, cancelled: true });
 	expect(dialog.mock.calls).toEqual([["fs.saveDestination", { wc: 42, defaultPath: "file.bin" }]]);
 	expect(host.readRange).toHaveBeenCalledTimes(2);
 	expect(readdirSync(out)).toEqual([]);
-});
-
-describe("fileNameOf", () => {
-	it("takes the last segment of a path from either kind of computer", () => {
-		expect(fileNameOf("/home/me/out/report.pdf")).toBe("report.pdf");
-		expect(fileNameOf("C:\\Users\\me\\report.pdf")).toBe("report.pdf");
-		expect(fileNameOf("report.pdf")).toBe("report.pdf");
-		expect(fileNameOf("/home/me/folder/")).toBe("folder");
-	});
 });
 
 describe("saveCopy of a file on this computer", () => {
@@ -442,58 +489,5 @@ describe("saveCopy of a file on a paired host", () => {
 	});
 });
 
-describe("readRemoteFile, for a phone that saves a paired host's file in its own browser", () => {
-	const PART = HOST_DOWNLOAD_PART_BYTES;
-
-	it("reads a file past one link frame in parts, byte for byte", async () => {
-		const bytes = pattern(PART * 2 + 99);
-		const remote = hostOf(bytes);
-		const read = await readRemoteFile(remote, 100 * 1024 * 1024);
-		expect(read).toMatchObject({ ok: true, size: bytes.length });
-		expect(Buffer.compare(Buffer.from(read.data), Buffer.from(bytes))).toBe(0);
-		expect(remote.readRange.mock.calls).toEqual([
-			[0, PART],
-			[PART, PART],
-			[PART * 2, 99],
-		]);
-	});
-
-	it("refuses a file past what a page holds before reading more than its first part", async () => {
-		const remote = hostOf(pattern(PART + 1));
-		await expect(readRemoteFile(remote, PART)).resolves.toMatchObject({ ok: false, code: "file_too_large" });
-		expect(remote.readRange).toHaveBeenCalledTimes(1);
-	});
-
-	it("takes one whole read from a host that does not stream, and asks for an update past it", async () => {
-		const bytes = pattern(3000);
-		const older = (whole: IpcFsReadBinaryResult) => ({
-			readRange: vi.fn<SaveCopyRemote["readRange"]>(async () => {
-				throw codedError("unsupported", "Unknown method host.fs.readRange");
-			}),
-			readWhole: vi.fn<SaveCopyRemote["readWhole"]>(async () => whole),
-		});
-		await expect(readRemoteFile(older(slice(bytes, 0, bytes.length)), PART)).resolves.toMatchObject({
-			ok: true,
-			size: 3000,
-		});
-		await expect(
-			readRemoteFile(older(refusal("file_too_large", "too big", 50 * 1024 * 1024)), PART),
-		).resolves.toMatchObject({ ok: false, code: "unsupported", error: expect.stringContaining("Update Momo") });
-	});
-
-	it("fails rather than answering half a file when a part fails or the file changes", async () => {
-		const bytes = pattern(PART + 10);
-		const dropped = hostOf(bytes, async (offset, length) => {
-			if (offset > 0) throw codedError("remote_offline", "The link dropped");
-			return slice(bytes, offset, length);
-		});
-		await expect(readRemoteFile(dropped, 100 * 1024 * 1024)).resolves.toMatchObject({
-			ok: false,
-			code: "remote_offline",
-		});
-		const changed = hostOf(bytes, async (offset, length) =>
-			slice(bytes, offset, length, offset > 0 ? 5 : bytes.length),
-		);
-		await expect(readRemoteFile(changed, 100 * 1024 * 1024)).resolves.toMatchObject({ ok: false });
-	});
-});
+// Browser downloads (including the page byte cap and whole-read fallback) are covered by
+// crates/core/src/ipc/fs/peer/download/tests.rs, where the actual page sink is available.

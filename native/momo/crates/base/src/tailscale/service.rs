@@ -4,32 +4,19 @@
 //! `ready` back by itself; the user's clicks only start a step (install, start the app, sign in) or flip the switch.
 //! The CLI calls are 4a's functions of this module's parent, called in this process.
 //!
-//! Main keeps what is its own and asks the core's questions: the prefs, the setup item, the located CLI and the
-//! environment it runs in, the web server (`WebServerPort`), the browser and the OS's settings. A question is the
-//! event `mobileWeb.ask` `{service, token, call, op, …}` and main's answer the request `mobileWeb.answer` `{call, ok,
-//! result | message}`, as `remote.ask` and `remote.answer` are. The ops: `prefGet {key}` (`{value}`, none when unset),
-//! `prefSet {key, value}`, `prefDelete {key}`, `locate` (`null`, or `{located, env}`: the CLI found and main's whole
-//! environment with the CLI's own variables over it), `startApp {located}` (`{code, line}`), `openExternal {url}`,
-//! `openSystemSettings`, `serverStart` (`{port}`), `serverStop`, `serverConfigure {host, publicPort, secure,
-//! servePrefix}`, `serveSecret`, `install` (the setup item it ended in), `cancelInstall`.
-//!
-//! Main keeps the chain: the steps that run one at a time (`mobileWeb.step`: `enable`, `disable`, `startApp`, `login`,
-//! `retry`, `tick`) are serialized and bounded there by `SerialChain`, and the poll's sleep is main's timer; the core
-//! answers each step with what it ended in and the delay to the next poll (`pollMs`, none while off). A step main
-//! stopped is cancelled: its questions are dropped, no CLI starts in it, and it goes no further (`Step::check` before
-//! and after every call that reaches outside, as `fencedCall` did), so it neither starts the next call nor writes
-//! state the next step owns. Requests that were never in the chain (`mobileWeb.act`: install, cancel, the lists, the
-//! watch flag) run beside a step and interleave at its awaits, as they did in the one JavaScript thread.
-//!
-//! The state is pushed as the event `mobileWeb.state` `{service, state, pollMs, seq}` on every change, and answers
-//! carry it too; `seq` orders them. The state holds what only the core decides: `install`, `allowedUsers` and
-//! `confirmNewDevices` are main's (the setup item and the prefs it reads synchronously) and main adds them.
+//! The desktop binds its profile and event connection at start. Page commands and the poll timer share one
+//! serialized, cancellable step queue. Non-step actions (install, cancel, lists, watch) can run alongside it.
+//! The settings strip, computer gate and web server read the same policy. Main still mirrors state for
+//! synchronous clients and answers web host, setup and shell actions over `mobileWeb.ask`. An injected
+//! service can instead supply its own prefs, CLI, clock and serialized steps (the parity tests).
 //!
 //! The clock is the system's unless a request says what time it is (`now`: a test's), as `schedules`' manual clock.
 
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+use tokio::sync::watch;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -801,13 +788,21 @@ impl<P: WebServerPort> Service<P> {
     /// Pushes the whole state when it changed since the last push.
     fn emit(&self, events: &Events) {
         let mut inner = self.lock();
-        let Ok(text) = serde_json::to_string(&inner.state()) else {
+        // The shell receives the complete desktop snapshot, including setup and policy-only changes.
+        let page = desktop_for(self.id).and_then(|host| host.page_state(&inner).ok());
+        let Ok(text) = (match &page {
+            Some(state) => serde_json::to_string(state),
+            None => serde_json::to_string(&inner.state()),
+        }) else {
             return;
         };
         if text == inner.last_emitted {
             return;
         }
         inner.last_emitted = text;
+        if let Some(data) = page {
+            crate::ipc::pages::broadcast("mobile-web:state", data);
+        }
         let snapshot = inner.snapshot();
         events.send(
             "mobileWeb.state",
@@ -828,11 +823,19 @@ impl<P: WebServerPort> Service<P> {
     }
 
     async fn pref(&self, step: &Step, key: &str) -> Result<Option<Value>, Fault> {
+        if let Some(host) = desktop_for(self.id) {
+            step.check()?;
+            return host.pref(key);
+        }
         let answer = step.ask("prefGet", json!({"key": key})).await?;
         Ok(answer.get("value").cloned())
     }
 
     async fn set_pref(&self, step: &Step, key: &str, value: Value) -> Result<(), Fault> {
+        if let Some(host) = desktop_for(self.id) {
+            step.check()?;
+            return host.put(key, Some(value));
+        }
         step.ask("prefSet", json!({"key": key, "value": value}))
             .await
             .map(|_| ())
@@ -934,7 +937,11 @@ impl<P: WebServerPort> Service<P> {
                     inner.detail = Some(fault.message);
                 }),
             }
-            events.send("mobileWeb.refresh", &json!({"service": service.id}));
+            if let Some(host) = desktop_for(service.id) {
+                host.schedule(true);
+            } else {
+                events.send("mobileWeb.refresh", &json!({"service": service.id}));
+            }
         });
     }
 
@@ -963,9 +970,27 @@ impl<P: WebServerPort> Service<P> {
 
     async fn launch_app(&self, step: &Step, cli: &CliInfo) -> Result<(), Fault> {
         self.with(|inner| inner.app_started_at = Some(step.now()));
-        let started = step
-            .ask("startApp", json!({"located": cli.located}))
-            .await?;
+        let started = if let Some(host) = desktop_for(self.id) {
+            let params = super::StartParams {
+                platform: host.platform()?,
+                stand_in: host
+                    .env
+                    .get("MOMO_TEST_TAILSCALE_OPEN")
+                    .filter(|s| !s.is_empty())
+                    .cloned(),
+                app: cli.located["app"].as_str().map(String::from),
+                #[cfg(windows)]
+                path: cli.path.clone(),
+                rules: host.rules(),
+            };
+            step.check()?;
+            let started = super::start_app(params, step.scope.clone()).await?;
+            step.check()?;
+            json!(started)
+        } else {
+            step.ask("startApp", json!({"located": cli.located}))
+                .await?
+        };
         let ok = started.get("code").and_then(Value::as_i64) == Some(0);
         let line = started
             .get("line")
@@ -1552,7 +1577,12 @@ impl<P: WebServerPort> Service<P> {
             Unpublish::Failed { off, .. } => *off,
         };
         if forget {
-            step.ask("prefDelete", json!({"key": PREF_SERVE})).await?;
+            if let Some(host) = desktop_for(self.id) {
+                step.check()?;
+                host.put(PREF_SERVE, None)?;
+            } else {
+                step.ask("prefDelete", json!({"key": PREF_SERVE})).await?;
+            }
         }
         if matches!(
             outcome,
@@ -1579,9 +1609,16 @@ impl<P: WebServerPort> Service<P> {
         if let Some(cli) = self.with(|inner| inner.cli.clone()) {
             return Ok(Some(cli));
         }
-        let answer = step.ask("locate", json!({})).await?;
-        let found: Option<LocatedAnswer> = serde_json::from_value(answer)
-            .map_err(|error| Fault::new("ask_failed", format!("locate: {error}")))?;
+        let found: Option<LocatedAnswer> = if let Some(host) = desktop_for(self.id) {
+            step.check()?;
+            let found = host.locate(step.scope.clone()).await?;
+            step.check()?;
+            found
+        } else {
+            let answer = step.ask("locate", json!({})).await?;
+            serde_json::from_value(answer)
+                .map_err(|error| Fault::new("ask_failed", format!("locate: {error}")))?
+        };
         let cli = found.and_then(|found| {
             let path = found.located.get("path")?.as_str()?.to_owned();
             let variant = found.located.get("variant")?.as_str()?.to_owned();
@@ -1622,6 +1659,314 @@ impl<P: WebServerPort> Service<P> {
     }
 }
 
+// ── The desktop binding (only the main connection can select a profile) ──────
+
+pub struct MobilePrefs {
+    pub get: fn(&str, &str) -> Result<Option<Value>, Fault>,
+    pub put: fn(&str, &str, Option<Value>) -> Result<(), Fault>,
+}
+static PREFS: OnceLock<MobilePrefs> = OnceLock::new();
+
+pub fn install_mobile_prefs(prefs: MobilePrefs) {
+    let _ = PREFS.set(prefs);
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopParams {
+    desktop_prefs: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+struct Desktop {
+    service: Arc<Svc>,
+    events: Events,
+    file: String,
+    env: BTreeMap<String, String>,
+    steps: tokio::sync::Mutex<()>,
+    timer: watch::Sender<Option<tokio::time::Instant>>,
+    closed: Scope,
+}
+
+static DESKTOP: Mutex<Option<Arc<Desktop>>> = Mutex::new(None);
+
+fn unavailable() -> Fault {
+    Fault::new(
+        "mobile_web_unavailable",
+        "Mobile web service is not connected",
+    )
+}
+
+fn desktop() -> Result<Arc<Desktop>, Fault> {
+    DESKTOP.relock().as_ref().cloned().ok_or_else(unavailable)
+}
+
+fn desktop_for(service: u64) -> Option<Arc<Desktop>> {
+    desktop().ok().filter(|host| host.service.id == service)
+}
+
+impl Desktop {
+    fn bind(
+        service: Arc<Svc>,
+        events: Events,
+        file: String,
+        env: BTreeMap<String, String>,
+    ) -> Arc<Self> {
+        let (timer, receiver) = watch::channel(None);
+        let host = Arc::new(Self {
+            service,
+            events,
+            file,
+            env,
+            steps: tokio::sync::Mutex::new(()),
+            timer,
+            closed: Scope::detached(),
+        });
+        if let Some(old) = DESKTOP.relock().replace(host.clone()) {
+            old.closed.cancel();
+        }
+        tokio::spawn(Arc::clone(&host).poll(receiver));
+        host
+    }
+
+    fn pref(&self, key: &str) -> Result<Option<Value>, Fault> {
+        (PREFS.get().ok_or_else(unavailable)?.get)(&self.file, key)
+    }
+
+    fn put(&self, key: &str, value: Option<Value>) -> Result<(), Fault> {
+        (PREFS.get().ok_or_else(unavailable)?.put)(&self.file, key, value)
+    }
+
+    // Read both decisions from one preference snapshot. A failed read can never become the
+    // default account or an implicit permission to skip approval.
+    fn policy(&self, inner: &Inner) -> Result<(Vec<String>, bool), Fault> {
+        let prefs = self.pref("mobileWeb")?.unwrap_or_default();
+        let mut users = logins_of(&prefs.get("allowedUsers").cloned()).unwrap_or_default();
+        if users.is_empty() {
+            users.extend(inner.user.clone());
+        }
+        Ok((users, prefs["confirmNewDevices"] == true))
+    }
+
+    fn state(&self) -> Result<Value, Fault> {
+        self.page_state(&self.service.lock())
+    }
+
+    fn page_state(&self, inner: &Inner) -> Result<Value, Fault> {
+        let (users, confirm) = self.policy(inner)?;
+        let mut state = json!(inner.state());
+        state["allowedUsers"] = json!(users);
+        state["confirmNewDevices"] = json!(confirm);
+        state["install"] = if matches!(inner.phase, Phase::NotInstalled | Phase::Installing) {
+            let item = inner.setup_item.as_ref().unwrap_or(&Value::Null);
+            json!({
+                "progress": if item["phase"] == "running" { &item["progress"] } else { &Value::Null },
+                "failure": if item["phase"] == "failed" { &item["failure"] } else { &Value::Null },
+                "manualUrl": item["manualUrl"].as_str().filter(|s| !s.is_empty()).unwrap_or("https://tailscale.com/download")
+            })
+        } else {
+            Value::Null
+        };
+        Ok(state)
+    }
+
+    fn platform(&self) -> Result<super::locate::Platform, Fault> {
+        match self.service.os {
+            Os::Darwin => Ok(super::locate::Platform::Darwin),
+            Os::Win32 => Ok(super::locate::Platform::Win32),
+            Os::Other => Err(Fault::new(
+                "unsupported",
+                "Mobile web needs macOS or Windows",
+            )),
+        }
+    }
+
+    fn rules(&self) -> super::Rules {
+        super::Rules {
+            env: self.env.clone(),
+            timeout_ms: CLI_TIMEOUT_MS,
+            max_bytes: MAX_OUTPUT,
+        }
+    }
+
+    async fn locate(&self, scope: Scope) -> Result<Option<LocatedAnswer>, Fault> {
+        if self.service.os == Os::Other {
+            return Ok(None);
+        }
+        let pref = self.pref("mobileWeb.tailscaleBin")?;
+        let params = super::LocateParams {
+            platform: self.platform()?,
+            pref: pref
+                .as_ref()
+                .and_then(Value::as_str)
+                .filter(|s| !js_trim(s).is_empty())
+                .map(String::from),
+            forced: self.env.get("MOMO_TAILSCALE").cloned(),
+            program_files: ["ProgramFiles", "ProgramFiles(x86)"]
+                .map(|key| crate::run::env_any_case(&self.env, key).map(String::from)),
+            path_env: None,
+            bundle: true,
+            rules: self.rules(),
+        };
+        Ok(super::locate(params, scope).await?.map(|found| {
+            let mut env = self.env.clone();
+            env.extend(
+                found
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string())),
+            );
+            LocatedAnswer {
+                located: json!(found),
+                env,
+            }
+        }))
+    }
+
+    fn step(&self, scope: Scope) -> Step {
+        Step {
+            service: self.service.id,
+            token: 0,
+            scope,
+            events: self.events.clone(),
+            now: None,
+        }
+    }
+
+    fn schedule(&self, now: bool) {
+        let ms = self.service.with(|inner| inner.poll_ms());
+        let due = ms.map(|ms| {
+            tokio::time::Instant::now() + Duration::from_millis(if now { 0 } else { ms })
+        });
+        self.timer.send_replace(due);
+    }
+
+    async fn poll(self: Arc<Self>, mut timer: watch::Receiver<Option<tokio::time::Instant>>) {
+        loop {
+            let due = *timer.borrow_and_update();
+            tokio::select! {
+                biased;
+                () = self.closed.on_cancel() => return,
+                _ = timer.changed() => continue,
+                () = async { if let Some(due) = due { tokio::time::sleep_until(due).await; } }, if due.is_some() => {
+                    if self.run(StepAction::Tick).await.is_err() {
+                        self.schedule(false);
+                    }
+                }
+            }
+        }
+    }
+
+    // A poll and a click share the same queue. The ten-minute ceiling starts at admission.
+    // Drain cancelled CLI work before the next step starts.
+    async fn run(&self, action: StepAction) -> Result<(), Fault> {
+        let _turn = self.steps.lock().await;
+        self.step(self.closed.clone()).check()?;
+        let (scope, gone) = Scope::watched();
+        let step = self.step(scope);
+        let outcome = {
+            let work = run_step(&self.service, &step, action);
+            tokio::pin!(work);
+            tokio::select! {
+                result = &mut work => result,
+                () = self.closed.on_cancel() => {
+                    step.scope.cancel();
+                    let _ = work.await;
+                    Err(Fault::cancelled())
+                }
+                () = tokio::time::sleep(Duration::from_secs(600)) => {
+                    step.scope.cancel();
+                    let _ = work.await;
+                    Err(Fault::new("port_error", "Tailscale step timed out"))
+                }
+            }
+        };
+        drop(step);
+        gone.wait().await;
+        if outcome?.schedule {
+            self.schedule(false);
+        }
+        Ok(())
+    }
+}
+
+/// A listener can rebind before its desktop, or outlive it. A different profile, connection
+/// or failed preferences read must never supply either gate with an admission decision.
+pub fn mobile_policy(dir: &std::path::Path, owner: &Events) -> Option<(Vec<String>, bool)> {
+    let host = desktop().ok()?;
+    if !host.events.same_output(owner) || dir.join("prefs.json") != std::path::Path::new(&host.file)
+    {
+        return None;
+    }
+    let policy = host.policy(&host.service.lock()).ok()?;
+    (!host.closed.cancelled()).then_some(policy)
+}
+
+/// The web edge never passes anything but an IP to Tailscale.
+pub async fn mobile_whois(address: String) -> Option<Value> {
+    address.parse::<std::net::IpAddr>().ok()?;
+    let host = desktop().ok()?;
+    let peer = host
+        .service
+        .whois(&host.step(host.closed.clone()), address)
+        .await
+        .ok()??;
+    Some(json!(peer))
+}
+
+/// Computer sharing needs a CLI even with the mobile switch off. The tailnet owns its own cache.
+pub async fn mobile_runner() -> Option<Value> {
+    let host = desktop().ok()?;
+    let found = host.locate(host.closed.clone()).await.ok()??;
+    Some(
+        json!({"bin":found.located["path"], "args":[], "env":found.env, "timeoutMs":CLI_TIMEOUT_MS, "maxBytes":MAX_OUTPUT}),
+    )
+}
+
+pub fn mobile_state() -> Result<Value, Fault> {
+    desktop()?.state()
+}
+
+fn invalid_request() -> Fault {
+    Fault::new("port_error", "Invalid Mobile web request")
+}
+
+fn page_action(request: Value) -> Result<Act, Fault> {
+    let act = serde_json::from_value(request).map_err(|_| invalid_request())?;
+    if let Act::SetAllowedUsers { users } = &act
+        && (users.len() > 100 || users.iter().any(|s| s.encode_utf16().count() > 320))
+    {
+        return Err(invalid_request());
+    }
+    Ok(act)
+}
+
+/// The desktop page and the device strip both reach this same service. Never accept a
+/// caller-supplied service, profile, CLI path, clock, timer tick or setup item.
+pub async fn mobile_command(request: Value) -> Result<Value, Fault> {
+    let host = desktop()?;
+    let action = request["action"].as_str().ok_or_else(invalid_request)?;
+    if let Ok(step) = serde_json::from_value::<StepAction>(json!(action)) {
+        if matches!(step, StepAction::Tick) {
+            return Err(invalid_request());
+        }
+        host.run(step).await?;
+    } else {
+        let act = page_action(request)?;
+        let watch = if let Act::Watch { on } = &act {
+            Some(*on)
+        } else {
+            None
+        };
+        run_act(&host.service, &host.step(host.closed.clone()), act).await?;
+        if let Some(now) = watch {
+            host.schedule(now);
+        }
+    }
+    host.state()
+}
+
 // ── the methods ──────────────────────────────────────────────────────────────
 
 /// What every request carries: the service it is for (made with its first request), the platform it runs on, the
@@ -1633,7 +1978,7 @@ struct Common {
     token: u64,
     now: Option<f64>,
     /// The setup item `tailscale` as main has it now (`SetupItemState`), sent with every request.
-    #[serde(default)]
+    #[serde(default, rename = "setupItem")]
     setup_item: Option<Value>,
 }
 
@@ -1687,18 +2032,22 @@ async fn step(call: Call) -> Result<Reply, Fault> {
     let params: StepParams = call.params()?;
     let service = common.service();
     let step = common.step(&call);
-    let schedule = match params.action {
-        StepAction::Enable => service.enable(&step).await?,
-        StepAction::Disable => service.disable(&step).await?,
-        StepAction::StartApp => service.start_app(&step).await?,
-        StepAction::Login => service.login(&step).await?,
-        StepAction::Retry => service.retry(&step).await?,
+    Reply::json(&run_step(&service, &step, params.action).await?)
+}
+
+async fn run_step(service: &Svc, step: &Step, action: StepAction) -> Result<Done, Fault> {
+    let schedule = match action {
+        StepAction::Enable => service.enable(step).await?,
+        StepAction::Disable => service.disable(step).await?,
+        StepAction::StartApp => service.start_app(step).await?,
+        StepAction::Login => service.login(step).await?,
+        StepAction::Retry => service.retry(step).await?,
         StepAction::Tick => {
-            service.tick(&step).await?;
+            service.tick(step).await?;
             true
         }
     };
-    Reply::json(&service.done(schedule))
+    Ok(service.done(schedule))
 }
 
 #[derive(Deserialize)]
@@ -1723,24 +2072,29 @@ async fn act(call: Call) -> Result<Reply, Fault> {
     let params: ActParams = call.params()?;
     let service = common.service();
     let step = common.step(&call);
-    match params.request {
-        Act::Install => service.install(&step),
+    run_act(&service, &step, params.request).await?;
+    Reply::json(&service.done(false))
+}
+
+async fn run_act(service: &Arc<Svc>, step: &Step, request: Act) -> Result<(), Fault> {
+    match request {
+        Act::Install => service.install(step),
         Act::CancelInstall => {
             step.ask("cancelInstall", json!({})).await?;
         }
         Act::OpenSystemSettings => {
             step.ask("openSystemSettings", json!({})).await?;
         }
-        Act::SetAllowedUsers { users } => service.set_allowed_users(&step, &users).await?,
+        Act::SetAllowedUsers { users } => service.set_allowed_users(step, &users).await?,
         Act::SetConfirmNewDevices { on } => {
             service
-                .set_pref(&step, PREF_CONFIRM_NEW_DEVICES, Value::Bool(on))
+                .set_pref(step, PREF_CONFIRM_NEW_DEVICES, Value::Bool(on))
                 .await?;
             service.emit(&step.events);
         }
         Act::Watch { on } => service.with(|inner| inner.watching = on),
     }
-    Reply::json(&service.done(false))
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1754,7 +2108,14 @@ struct Started {
 async fn start(call: Call) -> Result<Reply, Fault> {
     let common: Common = call.params()?;
     let service = common.service();
+    let params: DesktopParams = call.params()?;
+    let desktop = params
+        .desktop_prefs
+        .map(|file| Desktop::bind(Arc::clone(&service), call.events.clone(), file, params.env));
     let started = service.start(&common.step(&call)).await?;
+    if let Some(host) = desktop {
+        host.schedule(started);
+    }
     Reply::json(&Started {
         started,
         snapshot: service.with(Inner::snapshot),
@@ -1794,6 +2155,10 @@ async fn adopt(call: Call) -> Result<Reply, Fault> {
 async fn dispose(call: Call) -> Result<Reply, Fault> {
     let common: Common = call.params()?;
     let service = common.service();
+    if let Some(host) = desktop_for(service.id) {
+        host.closed.cancel();
+        DESKTOP.relock().take_if(|bound| Arc::ptr_eq(bound, &host));
+    }
     service.dispose(&call.events);
     services().remove(&common.service);
     // What it still asks is not wanted any more.
@@ -1833,6 +2198,16 @@ async fn answer(call: Call) -> Result<Reply, Fault> {
 }
 
 pub fn register(registry: &mut Registry) {
+    registry.add("mobileWeb.setup", |call| {
+        let result = call.params::<Common>().map(|params| {
+            if let Some(host) = desktop_for(params.service) {
+                host.service
+                    .with(|inner| inner.setup_item = params.setup_item);
+                host.service.emit(&host.events);
+            }
+        });
+        Box::pin(async move { Reply::json(&result?) })
+    });
     registry.add("mobileWeb.step", |call| Box::pin(step(call)));
     registry.add("mobileWeb.act", |call| Box::pin(act(call)));
     registry.add("mobileWeb.start", |call| Box::pin(start(call)));

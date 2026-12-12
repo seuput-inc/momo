@@ -1,24 +1,16 @@
-//! What the edge asks of main while main still owns it (native-rust ledger 8b): the desktop's say over a new device
-//! (`pairing.ts`, which computer sharing's gate shares), `tailscale whois` through main's located CLI, the schedule
-//! service's webhook, and Settings' allowed logins. Each is an event main answers with `web.answer`, or an event main
-//! only hears. The page sockets are the core's router's (`router.rs`, 8c).
-//!
-//! Events: `web.ask {call, host, kind, ...}` with `kind` one of `policy` → `{host, publicPort, secure, servePrefix,
-//! pendingPrefix, allowedUsers}`, `confirmNew` → `bool | null` (null refuses enrollment),
-//! `confirm {name, userAgent, tailscaleLogin, ip}` → `{approved: true, grants} | {approved: false, reason}`,
-//! `whois {address}` → `TailnetPeer | null`, `hook {id, bearer, detail}` → `"fired"|"unknown"|"denied"|"off"|
-//! "unavailable"`. `web.deviceConnected {host, device: {id, name, tailscaleLogin}}`, `web.unpairedAuth {host,
-//! address}`.
+//! The desktop's side of the web edge. Real requests read the bound Mobile web policy and Tailscale
+//! directly. Only a webhook asks main (`web.ask`), where the schedule service is still installed.
+//! An injected test desktop can supply logins, its approval switch and whois answers independently.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use super::auth::Policy;
 use super::deps::{
     BoxFuture, Desktop, HookOutcome, HookRequest, Hooks, PairingDetails, PairingOutcome, Peer,
     Whois,
@@ -43,11 +35,24 @@ fn state() -> MutexGuard<'static, State> {
 pub struct Relay {
     events: Events,
     host: u64,
+    profile: Option<PathBuf>,
 }
 
 impl Relay {
-    pub fn new(events: Events, host: u64) -> Arc<Self> {
-        Arc::new(Self { events, host })
+    pub fn new(events: Events, host: u64, profile: Option<PathBuf>) -> Arc<Self> {
+        Arc::new(Self {
+            events,
+            host,
+            profile,
+        })
+    }
+
+    fn access(&self) -> Option<(Vec<String>, bool)> {
+        let profile = self.profile.as_deref()?;
+        if super::owner_host(profile, &self.events)? != self.host {
+            return None;
+        }
+        crate::tailscale::mobile_policy(profile, &self.events)
     }
 
     /// Asks main and waits for its `web.answer`; `None` when main never answers (it went).
@@ -90,6 +95,12 @@ fn text_of(value: Option<&Value>) -> Option<String> {
 impl Desktop for Relay {
     fn confirm_new_devices(&self) -> BoxFuture<'_, Option<bool>> {
         Box::pin(async move {
+            if !super::host::listening(self.host) {
+                return None;
+            }
+            if self.profile.is_some() {
+                return self.access().map(|(_, confirm)| confirm);
+            }
             self.ask("confirmNew", json!({}))
                 .await
                 .and_then(|v| v.as_bool())
@@ -97,70 +108,35 @@ impl Desktop for Relay {
     }
 
     fn confirm(&self, details: PairingDetails) -> BoxFuture<'_, PairingOutcome> {
-        Box::pin(async move {
-            let mut answer = self
-                .ask(
-                    "confirm",
-                    json!({
-                        "name": details.name,
-                        "userAgent": details.user_agent,
-                        "tailscaleLogin": details.tailscale_login,
-                        "ip": details.ip,
-                    }),
-                )
-                .await
-                .unwrap_or(Value::Null);
-            if answer.get("approved").and_then(Value::as_bool) == Some(true) {
-                let Some(grants) = answer
-                    .get_mut("grants")
-                    .and_then(|v| serde_json::from_value(v.take()).ok())
-                else {
-                    return PairingOutcome::Refused("declined");
-                };
-                return PairingOutcome::Approved { grants };
-            }
-            let reason = match answer.get("reason").and_then(Value::as_str) {
-                Some("timeout") => "timeout",
-                _ => "declined",
-            };
-            PairingOutcome::Refused(reason)
-        })
+        Box::pin(super::pairing::confirm(
+            self.host,
+            details,
+            false,
+            self.profile.is_none().then_some(&self.events),
+        ))
     }
 
     fn device_connected(&self, device: &Device) {
-        self.tell(
-            "web.deviceConnected",
-            json!({"device": {"id": device.device_id, "name": device.name, "tailscaleLogin": device.tailscale_login}}),
-        );
+        let info = json!({"id": device.device_id, "name": device.name, "tailscaleLogin": device.tailscale_login});
+        if self.profile.is_some() {
+            momo_base::ipc::pages::broadcast("mobile-web:device-connected", info);
+        } else {
+            self.tell("web.deviceConnected", json!({"device":info}));
+        }
     }
 
     fn unpaired_auth(&self, address: &str) {
         self.tell("web.unpairedAuth", json!({ "address": address }));
     }
 
-    fn policy(&self) -> BoxFuture<'_, Option<Policy>> {
+    fn allowed_users(&self) -> BoxFuture<'_, Option<Vec<String>>> {
         Box::pin(async move {
-            let policy = self.ask("policy", json!({})).await?;
-            let text = |key: &str| text_of(policy.get(key));
-            Some(Policy {
-                host: text("host")?,
-                public_port: policy
-                    .get("publicPort")
-                    .and_then(Value::as_u64)
-                    .and_then(|p| u16::try_from(p).ok())
-                    .unwrap_or(0),
-                secure: policy
-                    .get("secure")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                serve_prefix: text("servePrefix"),
-                pending_prefix: text("pendingPrefix"),
-                allowed_users: policy
-                    .get("allowedUsers")
-                    .and_then(Value::as_array)
-                    .map(|users| users.iter().filter_map(|u| text_of(Some(u))).collect())
-                    .unwrap_or_default(),
-            })
+            if self.profile.is_some() {
+                // On failure an empty list denies all users. Never reuse a previous request's accounts.
+                return Some(self.access().map(|(users, _)| users).unwrap_or_default());
+            }
+            let users = self.ask("policy", json!({})).await?;
+            serde_json::from_value(users).ok()
         })
     }
 }
@@ -169,7 +145,11 @@ impl Whois for Relay {
     fn peer(&self, address: &str) -> BoxFuture<'_, Option<Peer>> {
         let address = address.to_owned();
         Box::pin(async move {
-            let peer = self.ask("whois", json!({ "address": address })).await?;
+            let peer = if self.profile.is_some() {
+                crate::tailscale::mobile_whois(address).await?
+            } else {
+                self.ask("whois", json!({ "address": address })).await?
+            };
             peer.is_object().then(|| Peer {
                 node_id: text_of(peer.get("nodeId")),
                 node_name: text_of(peer.get("nodeName")),
