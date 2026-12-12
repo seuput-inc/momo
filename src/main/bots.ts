@@ -4,15 +4,7 @@
 
 import type { z } from "zod";
 import type { BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
-import type {
-	Bot,
-	BotsState,
-	ItemChangeRequest,
-	ItemChangeResult,
-	ItemsV2Change,
-	SharedBots,
-	SharedBotsDelta,
-} from "../shared/bots";
+import type { Bot, BotsState, ItemChangeRequest, ItemChangeResult, SharedBots, SharedBotsDelta } from "../shared/bots";
 import type { ItemsV2Reply, ItemsV2Request } from "../shared/items-v2";
 import type { BotsRoomPost, SharedBotsSchema } from "./remote/app-protocol";
 import type { PeerItemCheck, PeerItemStep, PeerItemVerdict } from "./remote/item-work";
@@ -65,83 +57,6 @@ export interface HostBots {
 	remote(update: HostBotsUpdate): Promise<{ applied: boolean }>;
 	/** A paired host's bot posted in one of this computer's groups. */
 	roomPost(post: HostBotsRoomPost): Promise<unknown>;
-}
-
-interface FeedReader {
-	send(change: ItemsV2Change): void;
-	active: boolean;
-	pending: number;
-	latest: number;
-	dirty: boolean | undefined;
-}
-
-/** Only a successful feed negotiates pushes. Keep changes racing its first read until it succeeds. */
-export class ItemFeedViewers<K> {
-	readonly #pages = new Map<K, Map<string | null, FeedReader>>();
-	readonly #legacy = new Set<K>();
-	readonly #onLegacyChange?: (active: boolean) => void;
-
-	constructor(onLegacyChange?: (active: boolean) => void) {
-		this.#onLegacyChange = onLegacyChange;
-	}
-
-	get hasLegacyReaders(): boolean {
-		return this.#legacy.size !== 0;
-	}
-
-	async read<T>(key: K, device: string | null, send: FeedReader["send"], query: () => Promise<T>): Promise<T> {
-		let sources = this.#pages.get(key);
-		if (!sources) {
-			sources = new Map();
-			this.#pages.set(key, sources);
-		}
-		let reader = sources.get(device);
-		if (!reader) {
-			reader = { send, active: false, pending: 0, latest: 0, dirty: undefined };
-			sources.set(device, reader);
-		}
-		const ticket = ++reader.latest;
-		reader.pending++;
-		try {
-			const reply = await query();
-			if (this.#pages.get(key) !== sources || reader.latest !== ticket)
-				throw new Error("Item feed read was superseded");
-			if (!reader.active) {
-				reader.active = true;
-				if (reader.dirty !== undefined) reader.send({ device, reseed: reader.dirty });
-				reader.dirty = undefined;
-			}
-			return reply;
-		} finally {
-			if (--reader.pending === 0 && !reader.active) {
-				sources.delete(device);
-				if (!sources.size && this.#pages.get(key) === sources) this.#pages.delete(key);
-			}
-		}
-	}
-
-	changed(device: string | null, reseed: boolean): void {
-		for (const sources of this.#pages.values()) {
-			const reader = sources.get(device);
-			if (reader?.active) reader.send({ device, reseed });
-			else if (reader) reader.dirty = reseed || (reader.dirty ?? false);
-		}
-	}
-
-	legacyRead(key: K): void {
-		const first = !this.hasLegacyReaders;
-		this.#legacy.add(key);
-		if (first) this.#onLegacyChange?.(true);
-	}
-
-	wantsLegacy(key: K): boolean {
-		return this.#legacy.has(key);
-	}
-
-	forget(key: K): void {
-		this.#pages.delete(key);
-		if (this.#legacy.delete(key) && !this.hasLegacyReaders) this.#onLegacyChange?.(false);
-	}
 }
 
 const quietFolders = new Map<string, Pick<Bot, "folder" | "quiet">>();
