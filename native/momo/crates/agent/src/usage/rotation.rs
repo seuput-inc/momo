@@ -22,6 +22,7 @@ use super::book::window_duration_ms;
 use super::{UsageBook, UsageEntry, UsageState, UsageWindow, WindowKind, WindowStatus};
 use crate::accounts::{AccountModelDescriptor, AccountStatus, RegisteredAccount, RotationStrategy};
 use crate::agent::types::{BackendId, ProviderCliKind};
+use crate::relock::Relock;
 use crate::server::{Answer, Call, Fault, Reply};
 
 /// Short (5h) window threshold above which an account is considered "hot" and demoted behind cooler
@@ -457,16 +458,86 @@ fn legacy_claude_reset(message: &str) -> Option<u64> {
         .and_then(|s| s.checked_mul(1000))
 }
 
+/// An explicit account rejection that another sign-in can resolve. The scheduled retry's
+/// `resume::is_billing_cap` also excludes unrelated billing and permission errors from timed
+/// retries, so it is too broad for rotating a working account.
+pub fn account_exhausted(code: &str, message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    if message.contains("all available accounts have exhausted") {
+        return false;
+    }
+    let exhausted = |text: &str| {
+        let text = text.replace(['_', '-'], " ");
+        [
+            "out of credit",
+            "http 402",
+            "status 402",
+            "add credits to continue",
+            "add more credits to continue",
+            "insufficient credit",
+            "not enough credits",
+            "credit balance is too low",
+            "credit balance too low",
+            "credits required",
+            "credits are required",
+            "no credits remaining",
+            "insufficient quota",
+            "exceeded your current quota",
+            "exceeded your quota",
+            "exceeded your billing limit",
+            "reached your billing limit",
+            "reached your specified api usage limits",
+            "reached your specified workspace api usage limits",
+            "usage pricing required",
+            "payment required",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+            || [
+                "credits",
+                "credit balance",
+                "prepaid balance",
+                "quota",
+                "billing",
+                "billing quota",
+                "billing limit",
+                "billing cap",
+                "billing hard limit",
+                "spend limit",
+                "spending limit",
+                "spending cap",
+                "spend cap",
+                "usage limit",
+            ]
+            .iter()
+            .any(|subject| {
+                text.match_indices(subject).any(|(at, _)| {
+                    let tail = text[at + subject.len()..].trim_start();
+                    let tail = ["are ", "is ", "has been ", "have been "]
+                        .iter()
+                        .find_map(|prefix| tail.strip_prefix(prefix))
+                        .unwrap_or(tail);
+                    ["exhausted", "exceeded", "depleted", "reached", "used up"]
+                        .iter()
+                        .any(|word| tail.starts_with(word))
+                })
+            })
+    };
+    code.trim() == "402" || exhausted(&code.to_ascii_lowercase()) || exhausted(&message)
+}
+
 pub fn explicit(error: &Value, backend: BackendId) -> bool {
     let code = error.get("code").and_then(Value::as_str).unwrap_or("");
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    explicit_reason(code, message, backend)
+}
+
+pub fn explicit_reason(code: &str, message: &str, backend: BackendId) -> bool {
+    if account_exhausted(code, message) {
+        return true;
+    }
     let code_lower = code.to_ascii_lowercase();
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
-        .replace('’', "'");
+    let message = message.trim().to_ascii_lowercase().replace('’', "'");
     if message.contains("all available accounts have exhausted") {
         return false;
     }
@@ -478,9 +549,6 @@ pub fn explicit(error: &Value, backend: BackendId) -> bool {
         "usage_limit_reached"
             | "usagelimitexceeded"
             | "usage_limit_exceeded"
-            | "account_quota_exhausted"
-            | "quota_exhausted"
-            | "insufficient_quota"
             | "resource_exhausted"
             | "rate_limit_error"
             | "rate_limit_exceeded"
@@ -496,9 +564,7 @@ pub fn explicit(error: &Value, backend: BackendId) -> bool {
             || message.contains("status 429")
             || message.contains("too many requests")
             || message.contains("rate_limit")
-            || message.contains("rate limit")
-            || message.contains("insufficient_quota")
-            || message.contains("quota"))
+            || message.contains("rate limit"))
     {
         return true;
     }
@@ -517,8 +583,6 @@ pub fn explicit(error: &Value, backend: BackendId) -> bool {
     .any(|text| message.starts_with(text))
         || [
             "resource_exhausted",
-            "insufficient_quota",
-            "quota exceeded",
             "rate_limit_error",
             "rate_limit_exceeded",
         ]
@@ -668,6 +732,9 @@ pub(super) fn decide(
     strategy: RotationStrategy,
     now: u64,
 ) -> Value {
+    // A decision is one operation per profile: the next worker must see the cooldown
+    // and the assignment together, even when both rejected the same account at once.
+    let _decision = book.rotation.relock();
     let mut entries = book
         .account_overview(accounts, Default::default(), now, Some(req))
         .entries;

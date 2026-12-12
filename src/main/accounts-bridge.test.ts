@@ -2031,6 +2031,17 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 	});
 });
 
+it.each([
+	"insufficient_quota",
+	"billing_hard_limit_reached",
+	"HTTP_402",
+	"payment_required",
+	"spend_limit_reached",
+	"usage_pricing_required",
+])("routes %s to the core quota decision", code => {
+	expect(classifyFallbackTrigger(code)).toBe("quota_exhausted");
+});
+
 it("resolves an older core's switch label from the registry and preserves it before the registry loads", async () => {
 	const bridge = new AccountsCoreBridge(makeTempDir());
 	const target = {
@@ -2062,9 +2073,38 @@ it("selects a fresh lane's registered account before launch and publishes the la
 		const current = await add("First");
 		const next = await add("Second");
 		for (const accountId of [current, next]) {
+			// A new isolated profile starts with just the Claude seed model. Advertise
+			// the matching Codex model as a real worker's live catalog would.
+			expect(
+				await bridge.syncOmpModels(
+					core,
+					[
+						{
+							id: "claude-sonnet-4-6",
+							name: "Claude Sonnet 4.6",
+							provider: "anthropic",
+							subProvider: "anthropic",
+							reasoning: true,
+						},
+						{
+							id: "gpt-6.3-astra",
+							name: "GPT 6.3 Astra",
+							provider: "openai-codex",
+							subProvider: "openai-codex",
+							reasoning: true,
+						},
+					],
+					accountId,
+				),
+			).toBe(true);
 			await core.call("usage.ingestStock", {
 				accountId,
 				reports: [
+					{
+						provider: "openai-codex",
+						fetchedAt: Date.now(),
+						limits: [{ id: "5h", windowId: "5h", usedFraction: 0.1, resetsAt: Date.now() + 3600000 }],
+					},
 					{
 						provider: "anthropic",
 						fetchedAt: Date.now(),
@@ -2084,6 +2124,19 @@ it("selects a fresh lane's registered account before launch and publishes the la
 			action: "switch",
 			accountId: next,
 		});
+		// Both profiles still have measured Codex headroom. A live credit rejection must
+		// override that reading without cooling down the same profile's Anthropic route.
+		const reject = (id: string) =>
+			bridge.quotaDecision(
+				core,
+				id,
+				"openai-codex",
+				{ message: "Your workspace is out of credits. Add credits to continue." },
+				{ model: "openai-codex/gpt-6.3-astra", phase: "error" },
+			);
+		const decisions = await Promise.all(Array.from({ length: 4 }, () => reject(current)));
+		for (const decision of decisions) expect(decision).toMatchObject({ action: "switch", accountId: next });
+		expect(await reject(next)).toMatchObject({ action: "stop" });
 		const desktop = { caller: { key: "w1", window: 1, connId: null, deviceId: null }, dir: "invoke" };
 		const readPolicy = () =>
 			core.call<{ value: { config: OrchestrationConfig; revision: number } }>("ipc.call", {

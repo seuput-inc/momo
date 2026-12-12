@@ -675,6 +675,15 @@ pub(super) fn project_events(events: &[Value]) -> Vec<Value> {
                 let status = event["goal"]["status"].as_str().map(str::to_owned);
                 kept.push(json!({"type": ty, "goal": {"status": status}}));
             }
+            "notice" if event["level"] == "error" => {
+                // A provider can reject the first request without producing any assistant text.
+                if let Some(reason) = ["message", "code"]
+                    .into_iter()
+                    .find_map(|key| event[key].as_str().filter(|s| !s.trim().is_empty()))
+                {
+                    kept.push(json!({"type": ty, "message": reason}));
+                }
+            }
             "message_end" => {
                 let message = &event["message"];
                 let mut out = Map::new();
@@ -684,6 +693,9 @@ pub(super) fn project_events(events: &[Value]) -> Vec<Value> {
                 }
                 if message["role"] == "assistant" && claude_retry_blocked(message) {
                     out.insert("retryBlocked".into(), json!(true));
+                }
+                if message["role"] == "assistant" && message["stopReason"] == "error" {
+                    defined(&mut out, "errorMessage", message.get("errorMessage"));
                 }
                 kept.push(json!({"type": ty, "message": out}));
             }

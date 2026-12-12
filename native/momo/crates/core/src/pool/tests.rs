@@ -1733,6 +1733,32 @@ async fn a_shell_line_typed_in_the_start_tab_makes_it_a_tab_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_failed_worker_is_continuing_while_its_account_switch_prepares_a_retry() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("child", 1, None, false).await;
+    main.feed_status("child", "ready", Value::Null).await;
+    let error = "Your workspace is out of credits. Add credits to continue.";
+    main.feed_events("child", json!([
+        {"type":"agent_start"},
+        {"type":"agent_end", "messages":[{"role":"assistant","stopReason":"error","errorMessage":error}]}
+    ])).await;
+    let token = main
+        .call("pendingStart", json!({"tab":"child","active":true}))
+        .await;
+    let snapshot = main.call("controlTabs", json!({})).await;
+    assert_eq!(snapshot[0]["tabs"][0]["resuming"], true);
+    assert_eq!(snapshot[0]["tabs"][0]["lastRun"]["errorMessage"], error);
+    main.call(
+        "pendingStart",
+        json!({"tab":"child","active":false,"token":token}),
+    )
+    .await;
+    let snapshot = main.call("controlTabs", json!({})).await;
+    assert_ne!(snapshot[0]["tabs"][0]["resuming"], true);
+    assert_eq!(snapshot[0]["tabs"][0]["lastRun"]["errorMessage"], error);
+}
+
+#[tokio::test]
 async fn the_control_snapshot_reads_every_window_s_tabs_and_their_facts_in_one_call() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, None, false).await;

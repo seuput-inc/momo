@@ -1969,6 +1969,17 @@ impl Ctx {
             let mut tabs = self.tabs_for_window(win).await?;
             for row in &mut tabs {
                 let tab = row["tabId"].as_str().unwrap_or_default().to_string();
+                // A failed worker can already be preparing its replay on a new account.
+                // Its opener must not report a terminal failure during that gap. Keep this
+                // local to the control snapshot, separate from relaunch continuation state.
+                if row["lastRun"]["stopReason"] == "error"
+                    && self.with(|pool| {
+                        pool.entry(&tab)
+                            .is_some_and(|entry| !entry.tracking.run.pending_starts.is_empty())
+                    })
+                {
+                    row["resuming"] = Value::Bool(true);
+                }
                 row["control"] = json!({
                     "facts": self.tab_facts(&tab),
                     "formerIds": self.former_tab_ids(&tab),
