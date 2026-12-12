@@ -33,7 +33,6 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { useBackLayer } from "../../hooks/use-back-layer";
 import { useShellInput } from "../../hooks/use-shell-mode";
 import { cx } from "../../lib/format";
@@ -44,6 +43,7 @@ import { isTopmostDialog, registerDialogLayer } from "./dialog-layer";
 import { focusNear, placeOf } from "./focus-place";
 import { IconButton, type IconButtonSize } from "./IconButton";
 import { Kbd } from "./Kbd";
+import { OverlayPortal } from "./OverlayPortal";
 import { SheetHandle } from "./Sheet";
 import { Tooltip, type TooltipSide } from "./Tooltip";
 
@@ -401,8 +401,8 @@ export function ContextMenu({
 
 	// A finger opened it (long press, ⋯): a bottom action sheet with 48 px rows, not a popover at the fingertip.
 	if (sheet) {
-		return createPortal(
-			<div
+		return (
+			<OverlayPortal
 				className="omp-action-sheet-overlay omp-fade-in"
 				ref={overlayRef}
 				data-action-sheet=""
@@ -419,12 +419,11 @@ export function ContextMenu({
 					<SheetHandle onClose={onClose} panelRef={menuRef} />
 					{list}
 				</div>
-			</div>,
-			document.body,
+			</OverlayPortal>
 		);
 	}
-	return createPortal(
-		<div
+	return (
+		<OverlayPortal
 			aria-label={ariaLabel}
 			className="omp-pop-in fixed z-(--sc-z-popover)"
 			onKeyDown={onMenuKeyDown}
@@ -433,8 +432,7 @@ export function ContextMenu({
 			style={{ left: 0, top: 0 }}
 		>
 			{list}
-		</div>,
-		document.body,
+		</OverlayPortal>
 	);
 }
 

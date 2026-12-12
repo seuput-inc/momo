@@ -360,6 +360,25 @@ fn describe(
     lines.join("\n")
 }
 
+pub async fn h_refresh_models<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
+    let device = target(&ctx, &args);
+    let answer = ctx
+        .accounts(
+            "accounts:verify",
+            vec![json!({"refreshCatalogs": true})],
+            device.as_deref(),
+        )
+        .await?;
+    let count = answer["scheduled"]
+        .as_u64()
+        .ok_or_else(|| refusal("The computer did not accept the model catalog refresh."))?;
+    let on = on_text(device.as_deref());
+    let noun = if count == 1 { "account" } else { "accounts" };
+    Ok(ActionResult::text(format!(
+        "Scheduled model catalog refresh for {count} {noun}{on}."
+    )))
+}
+
 pub async fn h_orchestration_get<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     let device = target(&ctx, &args);
     let (list, answer) = read(&ctx, device.as_deref()).await?;

@@ -471,7 +471,10 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("accounts:add-api", Risk::Never(ACCOUNTS)),
     ("accounts:add-omp", Risk::Never(ACCOUNTS)),
     ("accounts:update", Risk::Never(ACCOUNTS)),
-    ("accounts:verify", Risk::Never(ACCOUNTS)),
+    (
+        "accounts:verify",
+        Risk::Tier(Read, &["accounts.refresh_models"]),
+    ),
     ("accounts:remove", Risk::Never(ACCOUNTS)),
     ("remote:accounts", Risk::Never(ACCOUNTS)),
     ("accounts:changed", Risk::Never(PUSH)),

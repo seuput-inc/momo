@@ -137,6 +137,40 @@ describe("SidecarManager multi-backend wiring", () => {
 		coreState.mockCore.reset();
 	});
 
+	it("submits a prepared turn to its pool ticket and waits for its numbered answer", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = coreState.calls.find(c => c.method === "sidecar.open")!.params.tab;
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+		try {
+			const client = sidecar.rpcClient!;
+			const command = { type: "steer", id: "gui-m-19", message: "continue" } as const;
+			const ticket = { pool: 7, win: 3, tab: "pooled-tab", token: 11 };
+			const pending = sidecar.submitPoolTurn(client, command, 3123, ticket, 1);
+			const submitted = coreState.calls.find(c => c.method === "pool.submitTurn")!.params;
+			expect(submitted).toMatchObject({ tab, turn: ticket, command, timeoutMs: 3123 });
+			const response = { type: "response", command: "steer", id: command.id, success: true };
+			coreState.mockCore.emit(
+				"sidecar.answer",
+				{ tab, cmd: 2, seq: submitted.seq },
+				Buffer.from(JSON.stringify(response)),
+			);
+			await expect(pending).resolves.toMatchObject(response);
+			await expect(sidecar.submitPoolTurn(client, command, 3123, ticket, 2)).resolves.toMatchObject({
+				success: false,
+				code: "sidecar_not_connected",
+			});
+			expect(coreState.calls.filter(c => c.method === "pool.submitTurn")).toHaveLength(1);
+		} finally {
+			sidecar.dispose();
+		}
+	});
+
 	it("returns native turn refusals over RPC and preserves a lost connection as a transport error", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "not needed" }),

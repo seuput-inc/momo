@@ -348,6 +348,7 @@ pub struct AccountRegistry {
     vault: SecretVault,
     state: StdMutex<RegistryState>,
     claude_backfill_started: std::sync::atomic::AtomicBool,
+    catalog_timer: std::sync::Once,
     catalog_jobs: StdMutex<HashMap<String, (CatalogJob, bool)>>,
     cleanup_lock: StdMutex<()>,
     pending_logins: Arc<StdMutex<HashMap<String, PendingCliLogin>>>,
@@ -356,6 +357,7 @@ pub struct AccountRegistry {
     host_home_override: Option<PathBuf>,
 }
 
+const CATALOG_TTL: Duration = Duration::from_secs(15 * 60);
 const CATALOG_CHANGED: &str = "Account changed during model discovery.";
 
 type CatalogJob = watch::Receiver<Option<Result<(), String>>>;
@@ -400,6 +402,7 @@ impl AccountRegistry {
                 orchestration_loaded: false,
             }),
             claude_backfill_started: Default::default(),
+            catalog_timer: Default::default(),
             catalog_jobs: StdMutex::new(HashMap::new()),
             cleanup_lock: StdMutex::new(()),
             pending_logins: Arc::new(StdMutex::new(HashMap::new())),
@@ -1032,12 +1035,41 @@ impl AccountRegistry {
     }
 
     pub fn revalidate_catalogs(self: &Arc<Self>, accounts: &[RegisteredAccount]) {
+        self.schedule_catalogs(accounts, false);
+    }
+
+    pub(super) fn schedule_catalogs(
+        self: &Arc<Self>,
+        accounts: &[RegisteredAccount],
+        force: bool,
+    ) -> usize {
+        let mut scheduled = 0;
         for account in accounts
             .iter()
             .filter(|a| a.enabled && a.status == AccountStatus::Ready)
         {
-            self.start_catalog(account.id.clone(), false);
+            self.start_catalog(account.id.clone(), force);
+            scheduled += 1;
         }
+        scheduled
+    }
+
+    /// A core subscription survives closed pickers and windows. Reconnecting shares the registry's timer.
+    pub(super) fn start_catalog_timer(self: &Arc<Self>) {
+        self.catalog_timer.call_once(|| {
+            let registry = Arc::downgrade(self);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(CATALOG_TTL).await;
+                    let Some(registry) = registry.upgrade() else {
+                        return;
+                    };
+                    if let Ok(list) = registry.list() {
+                        registry.revalidate_catalogs(&list.accounts);
+                    }
+                }
+            });
+        });
     }
 
     /// The provider directory is the probe's working directory. Every CLI inherits the OS home.
@@ -1113,10 +1145,9 @@ impl AccountRegistry {
         }
         let fresh = !force
             && account.catalog.models_source == ModelsSource::Live
-            && account
-                .catalog
-                .models_refreshed_at
-                .is_some_and(|t| now_unix_ms().saturating_sub(t) < 15 * 60 * 1000);
+            && account.catalog.models_refreshed_at.is_some_and(|t| {
+                Duration::from_millis(now_unix_ms().saturating_sub(t)) < CATALOG_TTL
+            });
         let mut version = None;
         // Claude Code answered from its built-in list (its server catalog unreachable), not the account's catalog.
         let mut builtin = false;
@@ -1153,7 +1184,16 @@ impl AccountRegistry {
                     .ok_or("Provider CLI is missing.")?;
                 let semver = probe_agy_version(&binary, discovery.is_windows, &env).await;
                 version = semver.map(|(a, b, c)| format!("{a}.{b}.{c}"));
-                if fresh && version.is_some() && version == account.catalog.models_cli_version {
+                if fresh
+                    && version.is_some()
+                    && version == account.catalog.models_cli_version
+                    && !(backend == BackendId::ProviderCli(ProviderCliKind::Codex)
+                        && super::models::codex_cache_newer(
+                            &self.user_data,
+                            &home,
+                            account.catalog.models_refreshed_at,
+                        ))
+                {
                     return Ok(false);
                 }
                 let scratch;
@@ -1312,12 +1352,7 @@ impl AccountRegistry {
         let dir =
             resolve_isolated_dir_verified(&self.user_data, account.storage_spec.relative_dir()?)
                 .ok()?;
-        let cache =
-            verify_no_symlink_escape(&self.user_data, &dir.join("models_cache.json")).ok()?;
-        if !fs::symlink_metadata(&cache).ok()?.is_file() {
-            return None;
-        }
-        super::models::codex_cache_models(fs::File::open(cache).ok()?)
+        super::models::codex_cache_models(&self.user_data, &dir)
     }
 
     fn ensure_accounts_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {

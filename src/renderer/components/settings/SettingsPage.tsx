@@ -26,6 +26,7 @@ import { cx } from "../../lib/format";
 import { useLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { PLATFORM } from "../../lib/keymap";
+import { LOCAL_DEVICE, showSettingsOf } from "../../lib/settings-device";
 import { chromePlatform } from "../../lib/window-chrome";
 import { type FocusedHost, useFocusedHost } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
@@ -60,7 +61,7 @@ import { SchedulesSection } from "./SchedulesSection";
 import { SchemaSection } from "./SchemaField";
 import { SecuritySection } from "./SecuritySection";
 import { SettingsDeviceSwitch } from "./SettingsDeviceSwitch";
-import { SettingsScopeProvider, SettingsSection } from "./SettingsLayout";
+import { SettingsRow, SettingsScopeProvider, SettingsSection } from "./SettingsLayout";
 import { SshSection } from "./SshSection";
 import { schemaSettingText } from "./schema-i18n";
 import {
@@ -164,7 +165,7 @@ export function SettingsPage() {
 	// A slow start's stderr tail is no failure: the connection row reads it as still starting.
 	const sidecarError = useSessionStore(state => (state.sidecarSlow ? null : state.sidecarError));
 	const target = resolveSettingsTarget(settingsTab);
-	const host = useFocusedHost();
+	const focusedHost = useFocusedHost();
 	const viewerPlatform = chromePlatform();
 	const webHostPlatform = useAsyncRead(
 		() =>
@@ -172,12 +173,12 @@ export function SettingsPage() {
 		[viewerPlatform],
 	);
 	const localPlatform = viewerPlatform === "web" ? webHostPlatform : viewerPlatform;
-	const showDevicePermissions = (host ? host.platform : localPlatform) === "darwin";
+	const showDevicePermissions = (focusedHost ? focusedHost.platform : localPlatform) === "darwin";
 	const section = target.section === "devicePermissions" && !showDevicePermissions ? "general" : target.section;
 	const sub = section === target.section ? target.sub : undefined;
 	const botsAvailable = useBotsAvailable();
 	// An unreachable host's sections show its offline notice instead of the connection banners.
-	const hostOffline = host !== undefined && !host.online;
+	const hostOffline = focusedHost !== undefined && !focusedHost.online;
 	const agentSection = AGENT_SECTIONS.has(section) && !hostOffline;
 	const [query, setQuery] = useState("");
 	const [focusRowId, setFocusRowId] = useState<string | null>(null);
@@ -332,7 +333,32 @@ export function SettingsPage() {
 	const toolsTab: ExtensionsTab | PluginsTab =
 		[...EXTENSIONS_TABS, ...PLUGINS_TABS].find(id => id === sub) ?? "skills";
 
+	const open = detailOpen && results === null;
+	const { showList, showDetail } = useMasterDetail(open, () => setDetailOpen(false));
+	// Both sections use remote:accounts, which a paired web page cannot invoke, even for reads.
+	const localAccountsOnly =
+		showDetail &&
+		results === null &&
+		viewerPlatform === "web" &&
+		(section === "accounts" || section === "orchestration");
+	const host = localAccountsOnly ? undefined : focusedHost;
 	const renderSection = () => {
+		if (localAccountsOnly && focusedHost)
+			return (
+				<SettingsRow
+					compactControl
+					label={t("settings.device.switchLabel")}
+					control={
+						<Button
+							data-settings-device={LOCAL_DEVICE}
+							onClick={() => void showSettingsOf(undefined)}
+							variant="secondary"
+						>
+							{t("hostScope.thisDevice")}
+						</Button>
+					}
+				/>
+			);
 		const hostProps = { key: host?.deviceId ?? "local", device: host?.deviceId, deviceName: host?.name, sub };
 		switch (section) {
 			case "general":
@@ -445,8 +471,6 @@ export function SettingsPage() {
 		}
 	};
 
-	const open = detailOpen && results === null;
-	const { showList, showDetail } = useMasterDetail(open, () => setDetailOpen(false));
 	const searchField = (
 		<SearchField
 			label={t("settings.searchPlaceholder")}
@@ -491,7 +515,7 @@ export function SettingsPage() {
 		<SettingsDataProvider value={data}>
 			<SettingsNavigationProvider value={navigate}>
 				<div className="settings-root flex h-full min-h-0 w-full flex-col">
-					<SettingsDeviceSwitch />
+					{!localAccountsOnly && <SettingsDeviceSwitch />}
 					<div
 						className="settings-page flex min-h-0 w-full flex-1 bg-(--sc-surface-canvas) text-(--sc-text)"
 						data-settings-page="true"
@@ -656,7 +680,7 @@ export function SettingsPage() {
 											<SettingsScopeProvider value={SECTION_SCOPE[section]}>
 												{/* A section that fails on bad data shows its own error here, never takes the page down. */}
 												<PanelErrorBoundary key={section}>
-													{SECTION_SCOPE[section] === "host" ? (
+													{SECTION_SCOPE[section] === "host" && !localAccountsOnly ? (
 														<HostScoped>{renderSection()}</HostScoped>
 													) : (
 														renderSection()

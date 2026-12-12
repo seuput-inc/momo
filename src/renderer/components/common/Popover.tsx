@@ -19,13 +19,13 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { useBackLayer } from "../../hooks/use-back-layer";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { useShellInput, useShellMode } from "../../hooks/use-shell-mode";
 import { cx } from "../../lib/format";
 import { isImeKeyEvent } from "../../lib/ime";
 import { isTopmostDialog, registerDialogLayer } from "./dialog-layer";
+import { OverlayPortal } from "./OverlayPortal";
 import { POPOVER_FOCUSABLE, tabOutOfPopover } from "./popover-focus";
 import { SheetHandle } from "./Sheet";
 
@@ -172,8 +172,8 @@ export function Popover({
 	if (!mounted) return null;
 	// On a phone the popover is a bottom sheet: a panel anchored to a thumb-sized trigger has no room beside it.
 	if (sheet) {
-		return createPortal(
-			<div
+		return (
+			<OverlayPortal
 				className={cx("omp-action-sheet-overlay", closing ? "omp-fade-out" : "omp-fade-in")}
 				data-action-sheet=""
 				inert={closing}
@@ -190,12 +190,11 @@ export function Popover({
 					<SheetHandle onClose={onClose} panelRef={panelRef} />
 					<PopoverSurface className={cx("omp-action-sheet-surface", className)}>{children}</PopoverSurface>
 				</div>
-			</div>,
-			document.body,
+			</OverlayPortal>
 		);
 	}
-	return createPortal(
-		<div
+	return (
+		<OverlayPortal
 			aria-label={ariaLabel}
 			aria-modal={false}
 			className={cx(closing ? "omp-pop-out" : "omp-pop-in", "fixed z-(--sc-z-popover) outline-none")}
@@ -216,7 +215,6 @@ export function Popover({
 			tabIndex={-1}
 		>
 			<PopoverSurface className={className}>{children}</PopoverSurface>
-		</div>,
-		document.body,
+		</OverlayPortal>
 	);
 }

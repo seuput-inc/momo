@@ -24,7 +24,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
+use crate::server::{Answer, Call, Events, Fault, Registry, Reply, Scope};
 
 mod agent_lane;
 mod aside;
@@ -63,7 +63,7 @@ mod wsl_transport;
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
 pub use frames::strip_vt_control_characters;
 pub use lane::{COMMAND_TIMEOUT, stock_session_tail};
-use lane::{Command, Msg, OpenParams, Plan, StockReply};
+use lane::{Command, Msg, OpenParams, Plan};
 use launch::LaunchInputs;
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
 pub use process::omp_command;
@@ -422,10 +422,16 @@ impl LocalCommand {
         Some(Self(Value::Object(fields)))
     }
 
+    /// Stock omp uses the GUI bridge for these reads. Native adapters own their queue and transcript.
+    fn adapter_only_read(kind: &str) -> bool {
+        matches!(kind, "get_queue" | "get_transcript")
+    }
+
     /// Commands without GUI bookkeeping. Ordinary abort has its own admission and stop receipt.
     pub fn from_page(command: &Value) -> Option<Self> {
         let fields = command.as_object()?;
         let argument = match command["type"].as_str()? {
+            kind if Self::adapter_only_read(kind) => None,
             "get_messages"
             | "get_last_assistant_text"
             | "get_available_commands"
@@ -670,6 +676,31 @@ pub fn register_test_live_lane(
     handle
 }
 
+/// An ordered lane for pool admission tests. Report every delivered command and settle its receipt.
+#[cfg(any(test, feature = "test-support"))]
+pub fn register_test_command_lane(tab: &str) -> mpsc::UnboundedReceiver<Value> {
+    let (inbox, mut rx) = mpsc::unbounded_channel();
+    let (seen, requests) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Msg::Seq(_, Command::Stock { command, reply, .. }) = msg {
+                seen.send(serde_json::from_str(command.get()).unwrap())
+                    .unwrap();
+                let _ = reply.send(Ok(()));
+            }
+        }
+    });
+    TABS.relock().live.insert(
+        tab.into(),
+        Tab {
+            inbox: Some(inbox),
+            next: Some(1),
+            ..Default::default()
+        },
+    );
+    requests
+}
+
 /// A live lane whose omp's bridge takes every core-made request (`LocalLane::bridge`): each `(method, params)` it was
 /// sent, in order.
 #[cfg(any(test, feature = "test-support"))]
@@ -912,29 +943,102 @@ fn command(call: Call) -> Answer {
         Ok(params) => params,
         Err(fault) => return failed(fault),
     };
-    let (reply, answer): (StockReply, _) = oneshot::channel();
-    deliver(
-        &params.tab,
-        params.seq,
-        Command::Stock {
-            seq: params.seq,
-            command: params.command,
-            timeout: params.timeout_ms.map(Duration::from_millis),
-            reply,
-        },
-    );
-    let scope = call.scope;
-    Box::pin(async move {
-        // Main's own timeout cancels the call: the lane forgets the command, and omp's late answer is a frame.
-        tokio::select! {
-            answer = answer => match answer {
-                Ok(Ok(())) => Reply::json(&Done {}),
-                Ok(Err(fault)) => Err(fault),
-                Err(_) => Err(Fault::new("sidecar_disconnected", "Sidecar disconnected")),
-            },
-            () = scope.on_cancel() => Err(Fault::cancelled()),
+    let (id, seq, command, mut answer) = params.numbered();
+    deliver(&id, seq, command);
+    Box::pin(async move { wait_command(call.scope, &mut answer).await })
+}
+
+/// A sequence reserved by the mirror. A refusal or dropped call still consumes its position.
+pub struct PoolTurn {
+    lane_id: String,
+    seq: u64,
+    command: Option<Command>,
+    answer: oneshot::Receiver<Result<(), Fault>>,
+    pub request_id: String,
+}
+
+impl PoolTurn {
+    pub fn parse(call: &Call) -> Result<Self, Fault> {
+        let params: CommandParams = call.params()?;
+        #[derive(Deserialize)]
+        struct Input {
+            id: String,
+            #[serde(rename = "type")]
+            kind: String,
         }
-    })
+        let input =
+            serde_json::from_str::<Input>(params.command.get()).map_err(Fault::invalid_params);
+        let (lane_id, seq, command, answer) = params.numbered();
+        let mut turn = Self {
+            lane_id,
+            seq,
+            command: Some(command),
+            answer,
+            request_id: String::new(),
+        };
+        let input = input?;
+        if !matches!(input.kind.as_str(), "prompt" | "steer" | "follow_up") {
+            return Err(Fault::invalid_params("Expected a turn submission"));
+        }
+        turn.request_id = input.id;
+        Ok(turn)
+    }
+
+    pub fn lane_id(&self) -> &str {
+        &self.lane_id
+    }
+
+    pub fn submit(&mut self, lane: &LocalLane) {
+        if let Some(command) = self.command.take() {
+            lane.enqueue(&self.lane_id, self.seq, command);
+        }
+    }
+
+    pub async fn answered(mut self, scope: Scope) -> Result<Reply, Fault> {
+        wait_command(scope, &mut self.answer).await
+    }
+}
+
+impl Drop for PoolTurn {
+    fn drop(&mut self) {
+        if self.command.is_some()
+            && let Some(lane) = local_lane(&self.lane_id)
+        {
+            lane.enqueue(&self.lane_id, self.seq, Command::Refused);
+        }
+    }
+}
+
+impl CommandParams {
+    fn numbered(self) -> (String, u64, Command, oneshot::Receiver<Result<(), Fault>>) {
+        let (reply, answer) = oneshot::channel();
+        (
+            self.tab,
+            self.seq,
+            Command::Stock {
+                seq: self.seq,
+                command: self.command,
+                timeout: self.timeout_ms.map(Duration::from_millis),
+                reply,
+            },
+            answer,
+        )
+    }
+}
+
+async fn wait_command(
+    scope: Scope,
+    answer: &mut oneshot::Receiver<Result<(), Fault>>,
+) -> Result<Reply, Fault> {
+    // Main's own timeout cancels the call: the lane forgets the command, and omp's late answer is a frame.
+    tokio::select! {
+        answer = answer => match answer {
+            Ok(Ok(())) => Reply::json(&Done {}),
+            Ok(Err(fault)) => Err(fault),
+            Err(_) => Err(Fault::new("sidecar_disconnected", "Sidecar disconnected")),
+        },
+        () = scope.on_cancel() => Err(Fault::cancelled()),
+    }
 }
 
 #[derive(Deserialize)]

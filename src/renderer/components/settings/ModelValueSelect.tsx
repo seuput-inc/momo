@@ -1,6 +1,5 @@
 import { Check, ChevronDown, RefreshCw, Search, TriangleAlert } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProvidersResult } from "../../../shared/rpc-types";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -8,6 +7,7 @@ import { isImeKeyEvent } from "../../lib/ime";
 import { useModelStore } from "../../stores/model";
 import { Button, OptionRow, Spinner } from "../common";
 import { isTopmostDialog, registerDialogLayer } from "../common/dialog-layer";
+import { OverlayPortal } from "../common/OverlayPortal";
 import { ProviderMark } from "./providers/ProviderMark";
 import { modelDisplayName } from "./providers/provider-catalog";
 import {
@@ -112,12 +112,25 @@ function OptionLabel({ option }: { option: ModelValueOption }) {
 
 const PANEL_WIDTH = 320;
 const PANEL_MAX_HEIGHT = 288;
+const PANEL_MARGIN = 8;
 
-function panelPlacement(rect: DOMRect): { top: number; left: number } {
-	const openUp = window.innerHeight - rect.bottom < PANEL_MAX_HEIGHT + 16 && rect.top > PANEL_MAX_HEIGHT + 16;
+// A phone keyboard can shrink and pan the visual viewport without resizing the window.
+function panelPlacement(rect: DOMRect) {
+	const viewport = window.visualViewport;
+	const left = (viewport?.offsetLeft ?? 0) + PANEL_MARGIN;
+	const top = (viewport?.offsetTop ?? 0) + PANEL_MARGIN;
+	const width = Math.max(0, (viewport?.width ?? window.innerWidth) - 2 * PANEL_MARGIN);
+	const height = Math.max(0, (viewport?.height ?? window.innerHeight) - 2 * PANEL_MARGIN);
+	const panelWidth = Math.min(PANEL_WIDTH, width);
+	const maxHeight = Math.min(PANEL_MAX_HEIGHT, height);
+	const below = rect.bottom + 4;
+	const above = rect.top - maxHeight - 4;
+	const preferred = below + maxHeight > top + height && above >= top ? above : below;
 	return {
-		left: Math.max(8, Math.min(rect.right - PANEL_WIDTH, window.innerWidth - PANEL_WIDTH - 8)),
-		top: openUp ? Math.max(8, rect.top - PANEL_MAX_HEIGHT - 4) : rect.bottom + 4,
+		left: Math.max(left, Math.min(rect.right - panelWidth, left + width - panelWidth)),
+		top: Math.max(top, Math.min(preferred, top + height - maxHeight)),
+		width: panelWidth,
+		maxHeight,
 	};
 }
 
@@ -171,12 +184,12 @@ export function ModelValueSelect({
 	const t = useT();
 	const refreshProviders = useModelStore(state => state.refreshProviders);
 	const storeModels = useModelStore(state => state.availableModels);
-	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const [fetched, setFetched] = useState<readonly ModelValueGroup[]>([]);
 	const [fetchState, setFetchState] = useState<FetchState>("idle");
 	const [fetchError, setFetchError] = useState<string | null>(null);
-	const [placement, setPlacement] = useState<{ top: number; left: number } | null>(null);
+	const [placement, setPlacement] = useState<ReturnType<typeof panelPlacement> | null>(null);
+	const open = placement !== null;
 	const rootRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
@@ -251,7 +264,7 @@ export function ModelValueSelect({
 			if (event.key !== "Escape" || isImeKeyEvent(event) || !isTopmostDialog(panel)) return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
-			setOpen(false);
+			setPlacement(null);
 			triggerRef.current?.focus();
 		};
 		document.addEventListener("keydown", onKey, true);
@@ -264,7 +277,7 @@ export function ModelValueSelect({
 	// A control that becomes unusable (sidecar dropped) must not keep offering
 	// commits from an already-open panel.
 	useEffect(() => {
-		if (disabled) setOpen(false);
+		if (disabled) setPlacement(null);
 	}, [disabled]);
 
 	// Close on outside click. A scroll re-places the viewport-fixed panel under
@@ -278,26 +291,40 @@ export function ModelValueSelect({
 		const onMouseDown = (event: MouseEvent) => {
 			if (!(event.target instanceof Node)) return;
 			if (rootRef.current?.contains(event.target) || panelRef.current?.contains(event.target)) return;
-			setOpen(false);
+			setPlacement(null);
 		};
-		const onScroll = (event: Event) => {
-			if (listRef.current && event.target instanceof Node && listRef.current.contains(event.target)) return;
-			const rect = triggerRef.current?.getBoundingClientRect();
-			const bounds =
-				event.target instanceof Element
-					? event.target.getBoundingClientRect()
-					: { top: 0, bottom: window.innerHeight };
-			if (!rect || rect.bottom <= bounds.top || rect.top >= bounds.bottom) {
-				setOpen(false);
-				return;
+		const viewport = window.visualViewport;
+		const reposition = (event: Event) => {
+			const trigger = triggerRef.current;
+			// The transcript behind a sheet can scroll when the keyboard opens.
+			if (!trigger || (event.target instanceof Element && !event.target.contains(trigger))) return;
+			const rect = trigger.getBoundingClientRect();
+			// Panning the visual viewport to the focused search field can hide the trigger.
+			// Only scrolling the underlying page or sheet should dismiss the dropdown.
+			if (event.type === "scroll" && event.target !== viewport) {
+				const bounds =
+					event.target instanceof Element
+						? event.target.getBoundingClientRect()
+						: { top: 0, bottom: window.innerHeight };
+				if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) {
+					setPlacement(null);
+					return;
+				}
 			}
-			setPlacement(panelPlacement(rect));
+			const next = panelPlacement(rect);
+			setPlacement(current => current && next);
 		};
+		window.addEventListener("resize", reposition);
+		viewport?.addEventListener("resize", reposition);
+		viewport?.addEventListener("scroll", reposition);
 		document.addEventListener("mousedown", onMouseDown);
-		document.addEventListener("scroll", onScroll, true);
+		document.addEventListener("scroll", reposition, true);
 		return () => {
+			window.removeEventListener("resize", reposition);
+			viewport?.removeEventListener("resize", reposition);
+			viewport?.removeEventListener("scroll", reposition);
 			document.removeEventListener("mousedown", onMouseDown);
-			document.removeEventListener("scroll", onScroll, true);
+			document.removeEventListener("scroll", reposition, true);
 		};
 	}, [open]);
 
@@ -305,11 +332,10 @@ export function ModelValueSelect({
 		const rect = triggerRef.current?.getBoundingClientRect();
 		if (rect) setPlacement(panelPlacement(rect));
 		setQuery("");
-		setOpen(true);
 	};
 
 	const choose = (next: string) => {
-		setOpen(false);
+		setPlacement(null);
 		setQuery("");
 		triggerRef.current?.focus();
 		if (next !== value) onCommit(next);
@@ -358,7 +384,6 @@ export function ModelValueSelect({
 		const known = storeModels.find(model => `${model.provider}/${model.id}` === value);
 		return known ? modelValueOption(known, compactModelLabels(storeModels)) : undefined;
 	}, [currentOption, device, kind, storeModels, value]);
-	const portal = (panel: ReactNode) => (compact ? createPortal(panel, document.body) : panel);
 
 	const moveFocus = (direction: 1 | -1, edge?: "first" | "last") => {
 		const options = listRef.current
@@ -449,7 +474,7 @@ export function ModelValueSelect({
 				)}
 				data-notice={notice !== undefined ? "" : undefined}
 				disabled={disabled}
-				onClick={() => (open ? setOpen(false) : openPanel())}
+				onClick={() => (open ? setPlacement(null) : openPanel())}
 				ref={triggerRef}
 				title={title ?? notice ?? (shownOption ? optionTitle(shownOption) : undefined)}
 				type="button"
@@ -469,108 +494,97 @@ export function ModelValueSelect({
 				)}
 				<ChevronDown aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 			</button>
-			{open &&
-				placement !== null &&
-				portal(
-					<div
-						className="fixed z-(--sc-z-popover) flex flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md)"
-						onKeyDown={onListKeyDown}
-						ref={panelRef}
-						style={{ top: placement.top, left: placement.left, width: PANEL_WIDTH, maxHeight: PANEL_MAX_HEIGHT }}
-					>
-						<div className="flex items-center gap-2 border-b border-(--sc-line) px-2.5 py-2">
-							<Search aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
-							<input
-								aria-label={t("modelValue.searchAria", { noun })}
-								className="min-w-0 flex-1 bg-transparent text-sc-md text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle)"
-								onChange={event => setQuery(event.target.value)}
-								onKeyDown={onSearchKeyDown}
-								placeholder={t("modelValue.searchPlaceholder", { noun })}
-								ref={searchRef}
-								value={query}
-							/>
-						</div>
-						{notice !== undefined && (
-							<p
-								className="border-b border-(--sc-line) px-2.5 py-1.5 text-sc-md text-(--sc-warning)"
-								data-model-value-notice
-							>
-								{notice}
-							</p>
-						)}
-						<div
-							className="min-h-0 flex-1 overflow-y-auto p-1"
-							ref={listRef}
-							role={ready ? "listbox" : undefined}
+			{placement && (
+				<OverlayPortal
+					className="no-drag fixed z-(--sc-z-popover) flex flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md)"
+					onKeyDown={onListKeyDown}
+					ref={panelRef}
+					style={placement}
+				>
+					<div className="flex items-center gap-2 border-b border-(--sc-line) px-2.5 py-2">
+						<Search aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
+						<input
+							aria-label={t("modelValue.searchAria", { noun })}
+							className="min-w-0 flex-1 bg-transparent text-sc-md text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle)"
+							onChange={event => setQuery(event.target.value)}
+							onKeyDown={onSearchKeyDown}
+							placeholder={t("modelValue.searchPlaceholder", { noun })}
+							ref={searchRef}
+							value={query}
+						/>
+					</div>
+					{notice !== undefined && (
+						<p
+							className="border-b border-(--sc-line) px-2.5 py-1.5 text-sc-md text-(--sc-warning)"
+							data-model-value-notice
 						>
-							{!ready && fetchState === "error" ? (
-								<div className="flex flex-col items-center gap-2 py-6">
-									<span className="px-3 text-center text-sc-sm text-(--sc-danger)">
-										{fetchError ?? t("modelValue.loadFailed", { noun })}
-									</span>
-									<Button
-										icon={<RefreshCw />}
-										onClick={() => void fetchOptions()}
+							{notice}
+						</p>
+					)}
+					<div className="min-h-0 flex-1 overflow-y-auto p-1" ref={listRef} role={ready ? "listbox" : undefined}>
+						{!ready && fetchState === "error" ? (
+							<div className="flex flex-col items-center gap-2 py-6">
+								<span className="px-3 text-center text-sc-sm text-(--sc-danger)">
+									{fetchError ?? t("modelValue.loadFailed", { noun })}
+								</span>
+								<Button icon={<RefreshCw />} onClick={() => void fetchOptions()} size="sm" variant="secondary">
+									{t("common.retry")}
+								</Button>
+							</div>
+						) : !ready ? (
+							<div className="flex items-center justify-center py-6">
+								<Spinner label={t("modelValue.loading", { noun })} size="sm" />
+							</div>
+						) : (
+							<>
+								{currentIsCustom && (
+									<>
+										<div className={GROUP_LABEL_CLASS}>{t("modelValue.currentCustom")}</div>
+										{renderOption({ value })}
+									</>
+								)}
+								{filteredGroups.map(group => (
+									<div key={group.label || "options"} role="group" aria-label={group.label || undefined}>
+										{group.label && <div className={GROUP_LABEL_CLASS}>{group.label}</div>}
+										{group.options.map(renderOption)}
+									</div>
+								))}
+								{filteredCount === 0 && !queryIsCustom && (
+									<div className="px-2 py-6 text-center text-sc-sm text-(--sc-text-muted)">
+										{allOptions.length === 0
+											? t("modelValue.noneAvailable", { noun })
+											: t("modelValue.noMatch", { noun, query: trimmedQuery })}
+									</div>
+								)}
+								{queryIsCustom && (
+									<OptionRow
+										active={false}
+										className={ROW_CLASS}
+										onClick={() => choose(trimmedQuery)}
 										size="sm"
-										variant="secondary"
 									>
-										{t("common.retry")}
-									</Button>
-								</div>
-							) : !ready ? (
-								<div className="flex items-center justify-center py-6">
-									<Spinner label={t("modelValue.loading", { noun })} size="sm" />
-								</div>
-							) : (
-								<>
-									{currentIsCustom && (
-										<>
-											<div className={GROUP_LABEL_CLASS}>{t("modelValue.currentCustom")}</div>
-											{renderOption({ value })}
-										</>
-									)}
-									{filteredGroups.map(group => (
-										<div key={group.label || "options"} role="group" aria-label={group.label || undefined}>
-											{group.label && <div className={GROUP_LABEL_CLASS}>{group.label}</div>}
-											{group.options.map(renderOption)}
-										</div>
-									))}
-									{filteredCount === 0 && !queryIsCustom && (
-										<div className="px-2 py-6 text-center text-sc-sm text-(--sc-text-muted)">
-											{allOptions.length === 0
-												? t("modelValue.noneAvailable", { noun })
-												: t("modelValue.noMatch", { noun, query: trimmedQuery })}
-										</div>
-									)}
-									{queryIsCustom && (
-										<OptionRow
-											active={false}
-											className={ROW_CLASS}
-											onClick={() => choose(trimmedQuery)}
-											size="sm"
-										>
-											<span className="min-w-0 flex-1 truncate">
-												{t("modelValue.useCustom", { query: trimmedQuery })}
-											</span>
-										</OptionRow>
-									)}
-									{value !== "" && clearable && (
-										<OptionRow
-											active={false}
-											className={cx(ROW_CLASS, "mt-0.5 rounded-t-none border-t border-(--sc-line)")}
-											onClick={() => choose("")}
-											size="sm"
-										>
-											<span className="min-w-0 flex-1 text-(--sc-text-muted)">
-												{clearLabel ?? t("modelValue.clear")}
-											</span>
-										</OptionRow>
-									)}
-								</>
-							)}
-						</div>
-					</div>,
-				)}
+										<span className="min-w-0 flex-1 truncate">
+											{t("modelValue.useCustom", { query: trimmedQuery })}
+										</span>
+									</OptionRow>
+								)}
+								{value !== "" && clearable && (
+									<OptionRow
+										active={false}
+										className={cx(ROW_CLASS, "mt-0.5 rounded-t-none border-t border-(--sc-line)")}
+										onClick={() => choose("")}
+										size="sm"
+									>
+										<span className="min-w-0 flex-1 text-(--sc-text-muted)">
+											{clearLabel ?? t("modelValue.clear")}
+										</span>
+									</OptionRow>
+								)}
+							</>
+						)}
+					</div>
+				</OverlayPortal>
+			)}
 		</div>
 	);
 }
