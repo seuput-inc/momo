@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.13.8] - 2026-12-12
+
+작업 중에도 추가 지시를 바로 전달하고, 현재 턴이 끝나면 사용할 모델과 추론 강도를 미리 선택할 수 있습니다.
+
+- **다크·라이트 테마** — 배경부터 팝업까지 여섯 단계의 명암으로 구분하고, 공통 버튼과 채팅 안의 A2UI 카드에 피치색 강조와 일관된 상태별 색상을 적용했습니다. 컨텍스트 사용량은 링으로 표시하며, 모바일에서 드롭다운은 하단 시트 위에 열립니다. (#465, #466)
+- **추가 지시와 모델 전환** — 작업 중 보낸 메시지는 대기열에 쌓이지 않고 진행 중인 턴에 바로 전달됩니다. 모델이나 추론 강도를 바꾸면 현재 턴은 기존 설정으로 마치고, 선택한 설정으로 자동 전환해 대화를 이어갑니다. (#462, #455)
+- **봇 할 일** — 작업 보드의 각 항목에서 실시간 토큰 처리 속도(`tok/s`)와 누적 토큰 사용량을 확인할 수 있습니다. (#464)
+- **데스크톱과 모바일** — 설정에서 기기를 바꿀 때 이전 기기의 정보가 섞이던 문제를 포함해 26건을 개선했습니다. 확장 입력창, 상하 분할 화면, 좁은 Windows 창의 제목 표시줄 배치를 바로잡고 이미지 확대, 텍스트 선택 막대, 대화상자 포커스 동작을 다듬었습니다. 모바일 웹에서 연결된 기기의 계정을 볼 때 표시되던 오류와 하단 시트에 드롭다운이 가리던 문제도 고쳤습니다. (#449, #450, #452, #453, #454)
+- **CLI와 봇 안정성** — Windows에서 Codex CLI 자동 승인 시 샌드박스가 설정되지 않아 시작이 막히던 문제를 고쳤습니다. Antigravity에서 `gh pr`과 `gh issue`로 조회할 수 있고, 명령이 거절돼도 턴이 자동으로 이어집니다. 새 CLI 모델을 자동으로 감지하며, 봇 워커가 완료를 보고한 뒤 턴을 마치면 코디네이터에 다시 알립니다. (#463, #443, #448, #447)
+- **Rust 이관** — 세션과 탭 관리, 미리보기, 예약 작업, 기기 연결, 사이드바 프로젝트 관리 등 핵심 서비스를 Rust로 옮겼습니다. 작업 목록을 다시 열 때 간헐적으로 실패하던 문제도 고쳤습니다. (#436, #437, #438, #439, #440, #441, #444, #445, #446, #457, #458, #459, #460, #467, #468, #469)
+
+<!-- en -->
+
+You can send instructions while work is in progress and choose the model and reasoning effort to use when the current turn ends.
+
+- **Dark and light themes** — Six shades distinguish layers from the background to popovers. Shared controls and inline A2UI cards use peach accents and consistent colors for each status. A ring shows context usage, and mobile dropdowns open above bottom sheets. (#465, #466)
+- **Live instructions and model changes** — Messages go straight to the active turn without waiting in the queue. If you change the model or reasoning effort, the current turn finishes with its original settings and the conversation automatically continues with your new selection. (#462, #455)
+- **Bot tasks** — Each work board item shows its live token rate (`tok/s`) and total tokens used. (#464)
+- **Desktop and mobile** — The 26 improvements include keeping device details separate when switching devices in Settings, fixing layouts for the expanded composer, vertical splits and narrow Windows title bars, and refining image zoom, the text selection bar and dialog focus. We also fixed an error when viewing paired device accounts on the mobile web and made sure bottom sheets no longer cover dropdowns. (#449, #450, #452, #453, #454)
+- **CLI and bot reliability** — Codex CLI starts with Auto-approve on Windows even when the sandbox is unconfigured. Antigravity supports read-only `gh pr` and `gh issue` queries and resumes the turn automatically after denying a command. Momo detects new CLI models automatically and notifies the coordinator again when a bot worker finishes its turn after reporting completion. (#463, #443, #448, #447)
+- **Rust migration** — Moved more core services to Rust, including session and tab management, Preview, scheduled tasks, device connections and sidebar projects. We also fixed an intermittent failure when reopening the task list. (#436, #437, #438, #439, #440, #441, #444, #445, #446, #457, #458, #459, #460, #467, #468, #469)
+
 ## [0.13.7] - 2026-12-12
 
 봇 코디네이터의 조회·승인 오류를 고치고, 컨텍스트 사용량에 가장 최근 모델 호출의 실측값을 표시합니다.
