@@ -952,6 +952,9 @@ type PortAsk = fn(&str, &Value) -> Result<Value, crate::wire::WireError>;
 /// `unknown_method`.
 fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
     Some(match method {
+        "net.online" => (AskThread::Blocking, |_, _| {
+            Ok(json!(crate::native_services::system::online()))
+        }),
         "win.focus" => (AskThread::Ui, |_, params| {
             let Ok(window) = crate::window_for_wc(crate::number(params, "win")?) else {
                 return Ok(json!(false));
@@ -1347,7 +1350,6 @@ static GLOBAL_ORDER: LazyLock<Arc<DispatchOrder>> = LazyLock::new(DispatchOrder:
 
 pub(crate) fn set_policy(policy: Value, user_data: &Path) {
     GLOBAL.set_policy(policy, user_data);
-    crate::last_close::load();
 }
 
 pub(crate) fn starting(generation: u64) {
@@ -1356,7 +1358,6 @@ pub(crate) fn starting(generation: u64) {
 
 pub(crate) fn started(generation: u64, address: String, token: String) {
     GLOBAL.started(generation, address, token);
-    crate::last_close::load();
 }
 
 pub(crate) fn ended(generation: u64) {
@@ -1517,6 +1518,7 @@ mod tests {
         for method in [
             "shell.trashItem",
             "fs.saveDestination",
+            "net.online",
             "macPermissions.status",
             "macPermissions.request",
             "diagnostics.facts",

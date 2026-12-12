@@ -1,0 +1,564 @@
+//! Local owner for the turn-resume and connectivity machines. The pool owns the live
+//! lanes. Only the machine derives markers and decides which interrupted turns continue.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::state::{Ctx, Pool, R};
+use super::{DESKTOP, ctx_of, desktop_control, desktop_gui, no_desktop, windows::Acquire};
+use crate::hub::{self, Outcome};
+use crate::resume::{CONNECTIVITY_KIND, RESUME_KIND};
+use crate::server::Fault;
+
+const RESUME: u64 = 6;
+const NETWORK: u64 = 7;
+
+#[derive(Default)]
+struct Owner {
+    profile: PathBuf,
+    link: bool,
+    launched: bool,
+    // A peer's marker belongs to its host service, never to a local tab with the same path.
+    peers: Vec<Value>,
+    listeners: HashMap<u64, u64>,
+    pending: HashMap<u64, oneshot::Sender<Value>>,
+    timers: HashMap<(u64, u64), oneshot::Sender<()>>,
+    saved: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static OWNER: RefCell<Owner> = RefCell::default();
+}
+
+pub(super) fn open(profile: PathBuf, link: bool) -> R<()> {
+    OWNER.with_borrow_mut(|o| {
+        *o = Owner {
+            profile,
+            link,
+            ..Default::default()
+        }
+    });
+    let owner = hub::Local { ask, push };
+    hub::open_local(&CONNECTIVITY_KIND, NETWORK, &json!({}), owner)?;
+    hub::open_local(
+        &RESUME_KIND,
+        RESUME,
+        &json!({
+            "delays":[30000,120000,600000],"limitLookMs":600000,"quotaFallbackMs":900000,
+            "commandTimeoutMs":120000,"launchAttempts":3
+        }),
+        owner,
+    )
+}
+
+async fn call(id: u64, method: &str, value: Value) -> R<Value> {
+    let kind = if id == NETWORK {
+        &CONNECTIVITY_KIND
+    } else {
+        &RESUME_KIND
+    };
+    let params = serde_json::value::to_raw_value(&value).map_err(Fault::internal)?;
+    match (kind.call)(id, method, &params) {
+        Outcome::Now(result) => result,
+        Outcome::Later(future) => future.await,
+    }
+}
+
+fn enabled() -> R<bool> {
+    let prefs = OWNER.with_borrow(|o| o.profile.join("prefs.json"));
+    Ok(crate::prefs::get(&prefs.to_string_lossy(), "resumeInterrupted")? != Some(json!(false)))
+}
+
+fn frozen(ctx: &Ctx) -> bool {
+    ctx.with(|p| p.desktop.as_ref().is_some_and(|d| !d.saving))
+}
+
+async fn env(ctx: &Ctx, tab: &str) -> R<Value> {
+    let mut facts = ctx.resume_facts().await?;
+    // A device tab may still be resolving its folder. Its host owns resumption.
+    if let Some(rows) = facts.as_array_mut() {
+        rows.retain(|row| row["device"].is_null());
+    }
+    let fact = facts
+        .as_array()
+        .and_then(|fs| fs.iter().find(|f| f["tabId"] == tab));
+    let now = momo_base::clock::now_ms();
+    let online = call(NETWORK, "online", json!({})).await?;
+    let wait = call(NETWORK, "shouldWait", json!({"now":now})).await?;
+    Ok(
+        json!({"enabled":enabled()?, "frozen":frozen(ctx), "now":now, "facts":facts,"fact":fact,
+        "online":online,"shouldWait":wait}),
+    )
+}
+
+pub(super) async fn launch() -> R<()> {
+    if OWNER.with_borrow_mut(|o| std::mem::replace(&mut o.launched, true)) {
+        return Ok(());
+    }
+    // Feed the initial link as an edge so an offline start arms recovery
+    // even if the renderer misses the first online event.
+    if !OWNER.with_borrow(|o| o.link) {
+        call(NETWORK, "report", json!({"online":false, "isOnline":false})).await?;
+    }
+    call(RESUME, "launch", json!({})).await.map(|_| ())
+}
+
+pub(super) async fn sync(ctx: &Ctx) -> R<()> {
+    if !frozen(ctx) {
+        call(RESUME, "sync", json!({"env":env(ctx,"").await?})).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn status(ctx: &Ctx, tab: &str) -> R<()> {
+    let Some((seq, status, held)) = ctx.with(|p| {
+        p.entry(tab)
+            .map(|e| (e.seq, e.status.clone(), e.session_held))
+    }) else {
+        return Ok(());
+    };
+    let listeners = OWNER.with_borrow(|o| {
+        o.listeners
+            .iter()
+            .filter_map(|(&k, &v)| (v == seq).then_some(k))
+            .collect::<Vec<_>>()
+    });
+    for listener in listeners {
+        call(
+            RESUME,
+            "status",
+            json!({"listener":listener,"status":status,"sessionHeld":held}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn marker_file() -> PathBuf {
+    OWNER.with_borrow(|o| o.profile.join("interrupted-turns.json"))
+}
+
+fn store(markers: &Value) -> R<()> {
+    let mut rows = markers.as_array().cloned().unwrap_or_default();
+    if OWNER.with_borrow(|o| !o.peers.is_empty()) {
+        if enabled()? {
+            OWNER.with_borrow(|o| rows.extend_from_slice(&o.peers));
+        } else {
+            OWNER.with_borrow_mut(|o| o.peers.clear());
+        }
+    }
+    let bytes = serde_json::to_vec(&rows).map_err(Fault::internal)?;
+    if OWNER.with_borrow(|o| o.saved.as_ref() == Some(&bytes)) {
+        return Ok(());
+    }
+    crate::disk::saves::write_kept(&marker_file(), &bytes, Some(0o600), 0o700)?;
+    OWNER.with_borrow_mut(|o| o.saved = Some(bytes));
+    Ok(())
+}
+
+async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
+    if !m["peer"].is_null() {
+        return Ok(Value::Null);
+    }
+    let Some(win) = ctx.with(|p| p.desktop.as_ref()?.published.first().copied()) else {
+        return Ok(Value::Null);
+    };
+    let tab = ctx.with(Pool::mint_tab_id);
+    let args = Acquire {
+        win,
+        tab: tab.clone(),
+        agent_opened: true,
+        cwd: m["cwd"].as_str().unwrap_or_default().to_owned(),
+        session_path: m["sessionPath"].as_str().map(str::to_owned),
+        kind: m["kind"].as_str().unwrap_or("agent").to_owned(),
+        backend: serde_json::from_value(m["backend"].clone()).ok(),
+        resume_handle: serde_json::from_value(m["resumeHandle"].clone()).ok(),
+        ..Default::default()
+    };
+    Ok(json!(
+        Box::pin(ctx.acquire(args, None)).await?.0.then_some(tab)
+    ))
+}
+
+async fn command(ctx: &Ctx, item: &Value) -> R<Value> {
+    let tab = if let Some(seq) = item["sidecar"].as_u64() {
+        // A detached entry can already have a different tab reusing its id.
+        ctx.with(|p| {
+            p.entries
+                .iter()
+                .find(|e| e.seq == seq)
+                .map(|e| e.tab_id.clone())
+        })
+    } else if let Some(tab) = item["tab"].as_str() {
+        ctx.start_tab(tab).await?.then(|| tab.to_owned())
+    } else {
+        None
+    };
+    let Some(tab) = tab else {
+        return Ok(json!({"none":true}));
+    };
+    if !ctx.with(|p| p.entry(&tab).is_some_and(|e| e.local_lane.is_some())) {
+        return Ok(json!({"none":true}));
+    }
+    let timeout = item["timeoutMs"]
+        .as_f64()
+        .map(|ms| Duration::from_millis(ms as u64))
+        .unwrap_or(crate::sidecar::COMMAND_TIMEOUT);
+    let result = match item["command"]["type"].as_str() {
+        Some("restore_interrupted" | "retry" | "get_settings" | "get_usage" | "set_goal") => {
+            Box::pin(desktop_gui::page(
+                ctx,
+                &tab,
+                &json!({"command":item["command"], "timeoutMs":timeout.as_millis()}),
+            ))
+            .await
+        }
+        _ => {
+            Box::pin(desktop_control::command(
+                ctx,
+                &tab,
+                item["command"].clone(),
+                timeout,
+            ))
+            .await
+        }
+    };
+    Ok(match result {
+        Ok(response) => json!({"response":response}),
+        Err(e) => json!({"error":e.message,"text":e.message,"timeout":e.code=="timeout"}),
+    })
+}
+
+fn ask(_id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
+    let q = q.to_owned();
+    Box::pin(async move {
+        let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
+        let tab = item["tab"].as_str().unwrap_or_default();
+        match q.as_str() {
+            "launchRead" => {
+                let file = marker_file();
+                let rows = crate::disk::saves::waiting_content(&file)
+                    .or_else(|| std::fs::read(file).ok())
+                    .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+                    .unwrap_or_default();
+                let (peers, markers): (Vec<_>, Vec<_>) =
+                    rows.into_iter().partition(|m| m["peer"].is_string());
+                OWNER.with_borrow_mut(|o| o.peers = peers);
+                Ok(json!({"enabled":enabled()?,"markers":markers}))
+            }
+            "look" | "settled" => env(&ctx, tab).await,
+            "hostWait" => Ok(json!({"handled":false,"env":env(&ctx,tab).await?})),
+            "noteStopped" => ctx.note_stopped(tab).await.map(|_| Value::Null),
+            "tabForSession" if item["peer"].is_null() => Ok(ctx
+                .session_owner(item["session"].as_str().unwrap_or_default(), None)["tabId"]
+                .clone()),
+            "tabForSession" => Ok(Value::Null),
+            "openTab" => open_tab(&ctx, &item["marker"]).await,
+            "resumeRank" => Ok(Value::Array(
+                item["tabs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|t| json!(ctx.resume_rank(t)))
+                    .collect(),
+            )),
+            "canonical" => Ok(Value::Array(
+                item["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|p| json!(std::fs::canonicalize(p).unwrap_or_else(|_| p.into())))
+                    .collect(),
+            )),
+            "startTab" => {
+                if !ctx.start_tab(tab).await? {
+                    return Ok(Value::Null);
+                }
+                Ok(ctx.with(|p| {
+                    let Some(e) = p.entry(tab) else { return Value::Null };
+                    let payload = e.local_status.as_ref()
+                        .and_then(|s|s["status"].as_str()).unwrap_or(&e.status);
+                    let ended = payload == "exited" || (payload == "error" && !e.session_held);
+                    let listener = item["listener"].as_u64().filter(|_| e.status!="ready" && !ended);
+                    if let Some(key) = listener {
+                        OWNER.with_borrow_mut(|o|o.listeners.insert(key,e.seq));
+                    }
+                    json!({"sidecar":e.seq,"status":e.status,"payloadStatus":payload,"sessionHeld":e.session_held,
+                        "rpc":e.local_lane.is_some(),"listening":listener.is_some()})
+                }))
+            }
+            "command" => command(&ctx, &item).await,
+            "verify" => {
+                let result = call(
+                    NETWORK,
+                    "verify",
+                    json!({"host":item["host"],"isOnline":link_online().await}),
+                )
+                .await?;
+                let token = result.as_u64().ok_or_else(no_desktop)?;
+                let (tx, rx) = oneshot::channel();
+                OWNER.with_borrow_mut(|o| o.pending.insert(token, tx));
+                rx.await.map_err(Fault::internal)
+            }
+            "isOnline" => Ok(json!(link_online().await)),
+            "probe" => probe(item["host"].as_str().unwrap_or("example.com")).await,
+            _ => Err(Fault::new(
+                "unsupported",
+                format!("Unknown resume request {q}"),
+            )),
+        }
+    })
+}
+
+// Startup uses the link state supplied by the shell. Only a later network
+// failure or recovery attempt asks again, never a window waiting for startup.
+async fn link_online() -> bool {
+    if let Ok(Ok(link)) = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::ipc::shell_request::<bool>("net.online", &json!({})),
+    )
+    .await
+    {
+        OWNER.with_borrow_mut(|o| o.link = link);
+    }
+    OWNER.with_borrow(|o| o.link)
+}
+
+async fn probe(host: &str) -> R<Value> {
+    let proxy = if let Some(tools) = crate::tools::active_instance() {
+        tools
+            .proxy()
+            .await
+            .url
+            .and_then(|s| url::Url::parse(&s).ok())
+    } else {
+        None
+    };
+    let (host, port) = proxy
+        .as_ref()
+        .and_then(|url| Some((url.host_str()?, url.port_or_known_default().unwrap_or(1080))))
+        .unwrap_or((host, 443));
+    let ips = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await;
+    let Ok(Ok(mut ips)) = ips else {
+        return Ok(json!(false));
+    };
+    let Some(first) = ips.next() else {
+        return Ok(json!(false));
+    };
+    let second = ips
+        .find(|addr| addr.is_ipv4() != first.is_ipv4())
+        .map(|addr| addr.ip());
+    hub::call_desktop(
+        "resume.probe",
+        json!({"first":first.ip(),"second":second,"port":port,"timeoutMs":5000}),
+    )
+    .await
+}
+
+fn push(id: u64, item: Value) {
+    let timer = item["timer"].as_u64().unwrap_or_default();
+    let listener = item["listener"].as_u64().unwrap_or_default();
+    match item["k"].as_str() {
+        Some("log" | "warn") => crate::tools::desktop_log(
+            "turn-resume",
+            item["message"].as_str().unwrap_or_default(),
+            &item["details"],
+        ),
+        Some("storeWrite") => {
+            if let Some(ctx) = ctx_of(DESKTOP)
+                && !frozen(&ctx)
+                && let Err(e) = store(&item["markers"])
+            {
+                eprintln!("[resume] {}", e.message);
+            }
+        }
+        Some("listen") => {
+            if let Some(seq) = item["sidecar"].as_u64() {
+                OWNER.with_borrow_mut(|o| o.listeners.insert(listener, seq));
+            }
+        }
+        Some("unlisten") => {
+            OWNER.with_borrow_mut(|o| o.listeners.remove(&listener));
+        }
+        Some("done") if id == NETWORK => {
+            if let Some(token) = item["token"].as_u64()
+                && let Some(tx) = OWNER.with_borrow_mut(|o| o.pending.remove(&token))
+            {
+                let _ = tx.send(item["value"].clone());
+            }
+        }
+        Some("schedule") => {
+            let ms = item["ms"].as_f64().unwrap_or_default() as u64;
+            let (tx, rx) = oneshot::channel();
+            OWNER.with_borrow_mut(|o| o.timers.insert((id, timer), tx));
+            hub::spawn(async move {
+                if tokio::time::timeout(Duration::from_millis(ms), rx)
+                    .await
+                    .is_err()
+                {
+                    OWNER.with_borrow_mut(|o| o.timers.remove(&(id, timer)));
+                    let mut params = json!({"timer":timer});
+                    if id == NETWORK {
+                        params["isOnline"] = json!(link_online().await);
+                    }
+                    let _ = call(id, "timer", params).await;
+                }
+            });
+        }
+        Some("cancelTimer" | "forgetTimer") => {
+            OWNER.with_borrow_mut(|o| o.timers.remove(&(id, timer)));
+        }
+        Some(
+            "changed" | "setResuming" | "setCutOff" | "setScheduled" | "setAwaiting" | "abortRetry",
+        ) => {
+            hub::spawn(async move {
+                if let Err(e) = update(item).await {
+                    eprintln!("[resume] {}", e.message);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+async fn update(item: Value) -> R<()> {
+    let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
+    let tab = item["tab"].as_str().unwrap_or_default();
+    match item["k"].as_str() {
+        Some("changed") if item["online"] == true => {
+            call(RESUME, "flush", json!({"env":env(&ctx,"").await?})).await?;
+        }
+        Some("setResuming") => ctx.set_resuming(tab, item["resuming"] == true).await?,
+        Some("setCutOff") => {
+            ctx.set_cut_off(tab, item["cutOff"].as_str().map(str::to_owned))
+                .await?
+        }
+        Some("setScheduled") => {
+            ctx.set_scheduled_retry(tab, item.get("retry").filter(|r| !r.is_null()).cloned())
+                .await?
+        }
+        Some("setAwaiting") => {
+            ctx.set_awaiting_connection(tab, item["awaiting"] == true)
+                .await?
+        }
+        Some("abortRetry") => {
+            desktop_control::command(
+                &ctx,
+                tab,
+                json!({"type":"abort_retry"}),
+                crate::sidecar::COMMAND_TIMEOUT,
+            )
+            .await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::{self, Desktop, desktop_slot, state::Entry};
+
+    fn desktop() -> (tempfile::TempDir, Ctx) {
+        let profile = tempfile::tempdir().unwrap();
+        let owner = hub::Local {
+            ask: pool::desktop_ask,
+            push: pool::desktop_push,
+        };
+        hub::open_local(&pool::KIND, DESKTOP, &json!({}), owner).unwrap();
+        let ctx = ctx_of(DESKTOP).unwrap();
+        let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+        entry.cwd = Some("/work".into());
+        let (frames, _) = tokio::sync::mpsc::unbounded_channel();
+        ctx.with(|p| {
+            p.desktop = Some(Desktop {
+                slot: desktop_slot::Host::new(),
+                events: crate::server::Events::new(&frames),
+                inputs: Value::Null,
+                profile: profile.path().to_owned(),
+                published: vec![6],
+                saving: true,
+                bridge: Default::default(),
+                next: Default::default(),
+                paired_folders: Default::default(),
+                removing: Default::default(),
+            });
+            p.entries.push(entry);
+        });
+        open(profile.path().to_owned(), true).unwrap();
+        (profile, ctx)
+    }
+
+    #[tokio::test]
+    async fn the_desktop_keeps_a_running_marker_through_quit_but_clears_a_stopped_turn() {
+        let (profile, ctx) = desktop();
+        launch().await.unwrap();
+        ctx.with(|p| p.entries[0].tracking.run.running = true);
+        ctx.on_running_change().await.unwrap();
+        // Stock can supply the new file after agent_start.
+        ctx.register_session_file("held", "/work/example.jsonl")
+            .await
+            .unwrap();
+        let markers = || {
+            serde_json::from_slice::<Value>(
+                &std::fs::read(profile.path().join("interrupted-turns.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        let running = markers();
+        assert_eq!(running[0]["reason"], "running");
+        assert_eq!(running[0]["sessionPath"], "/work/example.jsonl");
+        assert_eq!(
+            ask(RESUME, "launchRead", json!({})).await.unwrap()["markers"],
+            running
+        );
+
+        ctx.with(|p| {
+            p.desktop.as_mut().unwrap().saving = false;
+            p.entries[0].tracking.run.running = false;
+        });
+        ctx.on_running_change().await.unwrap();
+        assert_eq!(markers(), running);
+        ctx.with(|p| {
+            p.desktop.as_mut().unwrap().saving = true;
+            p.entries[0].tracking.stopped = true;
+        });
+        ctx.on_running_change().await.unwrap();
+        assert_eq!(markers(), json!([]));
+    }
+
+    #[tokio::test]
+    async fn relaunch_waits_once_for_the_existing_tab_and_keeps_peer_markers_separate() {
+        let (_profile, ctx) = desktop();
+        let marker = json!({"window":6,"tab":"old","cwd":"/work","kind":"agent",
+            "sessionPath":"/work/example.jsonl","reason":"running","startedAt":1.0});
+        let mut peer = marker.clone();
+        peer["peer"] = json!("another-computer");
+        store(&json!([marker, peer])).unwrap();
+        ctx.with(|p| p.entries[0].status = "starting".into());
+        ctx.register_session_file("held", "/work/example.jsonl")
+            .await
+            .unwrap();
+        launch().await.unwrap();
+        launch().await.unwrap();
+        assert_eq!(OWNER.with_borrow(|o| o.listeners.len()), 1);
+        let saved =
+            serde_json::from_slice::<Value>(&std::fs::read(marker_file()).unwrap()).unwrap();
+        assert_eq!(saved[0]["tab"], "held");
+        assert_eq!(saved[1], peer);
+        ctx.with(|p| p.entries[0].status = "ready".into());
+        status(&ctx, "held").await.unwrap();
+        assert!(OWNER.with_borrow(|o| o.listeners.is_empty()));
+    }
+}

@@ -7,7 +7,7 @@
 //! A watch reads and registers under the file's one lock, so no change lands between its answer and its first event;
 //! `values` always carries every watched key. A connection's second watch of the same file replaces its first; one
 //! whose connection ended goes with the next watch of that file. Changes are told under the file's lock too, so the
-//! events keep the order of the changes.
+//! events keep the order of the changes. The shell's `themeSource` is derived from both saved theme keys.
 
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -32,7 +32,17 @@ static WATCHERS: LazyLock<Mutex<Vec<Watcher>>> = LazyLock::new(Mutex::default);
 
 fn values(store: &Map<String, Value>, keys: &[String]) -> Result<Map<String, Value>, Fault> {
     keys.iter()
-        .map(|key| Ok((key.clone(), read_key(store, key)?.unwrap_or(Value::Null))))
+        .map(|key| {
+            let value = if key == "themeSource" {
+                json!(super::theme::source(
+                    store.get("themeName").unwrap_or(&Value::Null),
+                    store.get("theme").unwrap_or(&Value::Null),
+                ))
+            } else {
+                read_key(store, key)?.unwrap_or(Value::Null)
+            };
+            Ok((key.clone(), value))
+        })
         .collect()
 }
 
@@ -147,6 +157,29 @@ mod tests {
             vec![
                 json!({"file": file, "values": {"closeToTray": true, "closeToTrayNoticeShown": true}}),
                 json!({"file": file, "values": {"closeToTray": null, "closeToTrayNoticeShown": true}}),
+            ]
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_shell_gets_the_saved_scheme_then_only_effective_source_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("prefs.json");
+        std::fs::write(&file, r#"{"themeName":"github-dark","theme":"light"}"#).unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let (events, _keep, mut frames) = Events::capture();
+        let answer = watch(&file, vec!["themeSource".into()], events).unwrap();
+        assert_eq!(answer["themeSource"], "dark");
+        super::super::set(&file, "themeName", json!("gruvbox-dark")).unwrap();
+        assert!(told(&mut frames).is_empty());
+        super::super::set(&file, "themeName", json!("system")).unwrap();
+        super::super::delete(&file, "themeName").unwrap();
+        assert_eq!(
+            told(&mut frames),
+            vec![
+                json!({"file":file,"values":{"themeSource":"system"}}),
+                json!({"file":file,"values":{"themeSource":"light"}})
             ]
         );
         super::super::flush(std::time::Duration::from_secs(5));

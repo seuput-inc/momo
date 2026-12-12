@@ -204,6 +204,8 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         };
         let desktop = [
             super::host_view::MOBILE_WEB_LINK_METHOD,
+            "fs.listDirs",
+            "workspace.default",
             "host.memory.pull",
             "host.memory.push",
             "host.memory.conclusions.pull",

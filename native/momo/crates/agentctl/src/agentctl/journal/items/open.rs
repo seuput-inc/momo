@@ -8,7 +8,9 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde_json::value::RawValue;
 
 use super::{invalid, save_row, sql, stamp};
-use crate::agentctl::journal::items::{BoardNumbers, EVENTS_KEPT, ItemRecord, Items, STATUSES};
+use crate::agentctl::journal::items::{
+    BoardNumbers, EVENTS_KEPT, ItemRecord, Items, MarkerLock, STATUSES,
+};
 
 const SCHEMA: &str = include_str!("../items_v1.sql");
 const MAIL_INDEXES: &str = include_str!("../items_v2.sql");
@@ -213,7 +215,7 @@ fn verify(db: &Connection, path: &Path) -> io::Result<i64> {
     Ok(version)
 }
 
-fn load(db: Connection, writer: Option<File>) -> io::Result<Items> {
+fn load(db: Connection, writer: Option<MarkerLock>) -> io::Result<Items> {
     let mut items = Vec::new();
     let mut by_id = HashMap::new();
     {
@@ -280,20 +282,17 @@ fn load(db: Connection, writer: Option<File>) -> io::Result<Items> {
     })
 }
 
-/// A marker lock the previous owner just dropped can still read as held for a moment: a process spawned meanwhile
-/// (from any thread) holds a copy of every descriptor between its fork and its exec, and a `flock` belongs to the
-/// open file, not to the descriptor (release run 48831687409: reopen right after `drop(items)` refused with
-/// WouldBlock). A writer that is really live keeps the lock far longer than this, so it is still refused, only a
-/// little later. SQLite's own fcntl locks are per process and never inherited, so they need no settling.
+/// A previous owner killed before MarkerLock dropped can still leave an inherited flock
+/// until its child execs. SQLite's own fcntl locks are per process and never inherited.
 const MARKER_SETTLE: Duration = Duration::from_millis(500);
 
-fn lock_marker(writer: &File) -> io::Result<()> {
+fn lock_marker(writer: File, mut wait: impl FnMut(Duration)) -> io::Result<MarkerLock> {
     let deadline = std::time::Instant::now() + MARKER_SETTLE;
     loop {
         match writer.try_lock() {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(MarkerLock(writer)),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+                wait(Duration::from_millis(10));
             }
             Err(e) => return Err(e.into()),
         }
@@ -355,9 +354,8 @@ pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
         use std::os::unix::fs::OpenOptionsExt;
         marker_options.mode(0o600);
     }
-    let writer = marker_options.open(marker)?;
-    lock_marker(&writer)?;
-    writer.sync_all()?;
+    let writer = lock_marker(marker_options.open(marker)?, std::thread::sleep)?;
+    writer.0.sync_all()?;
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     if version < 3 {

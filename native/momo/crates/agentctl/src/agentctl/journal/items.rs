@@ -391,11 +391,21 @@ pub(super) struct BoardNumbers {
     pub(super) last_issued: BTreeMap<String, u32>,
 }
 
+struct MarkerLock(File);
+
+impl Drop for MarkerLock {
+    fn drop(&mut self) {
+        // A child between fork and exec still has the same open file description.
+        // Closing our descriptor alone would leave its flock held until the child execs.
+        let _ = self.0.unlock();
+    }
+}
+
 /// The items.
 pub struct Items {
     db: rusqlite::Connection,
-    // Held through connection close: another process must never serve a stale cache.
-    _writer: Option<File>,
+    // Fields drop in order. Keep the writer lock through SQLite connection close.
+    _writer: Option<MarkerLock>,
     file: Option<PathBuf>,
     numbers: BoardNumbers,
     items: Vec<ItemRecord>,

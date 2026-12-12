@@ -84,7 +84,26 @@ pub fn window_background() -> Option<tauri::window::Color> {
     hex(&background_hex()?)
 }
 
-fn apply() -> Result<(), String> {
+/// Each accepted watch snapshot is queued in order, including the initial one before window creation.
+pub(crate) fn from_prefs(values: &Value) {
+    let Some(source) = values["themeSource"].as_str().and_then(ThemeSource::parse) else {
+        return;
+    };
+    // The standalone native core boot test runs without a WebView.
+    if crate::RUNTIME.get().is_none() {
+        return;
+    }
+    crate::ui::run(move || {
+        if STATE.with(|state| state.borrow().source != source)
+            && let Err(error) = apply(source)
+        {
+            crate::log::log("theme.apply_failed", json!({"error":error}));
+        }
+    });
+}
+
+fn apply(source: ThemeSource) -> Result<(), String> {
+    STATE.with(|state| state.borrow_mut().source = source);
     let theme = for_new_window();
     let app = &crate::runtime().app;
     app.set_theme(theme);
@@ -117,8 +136,7 @@ fn set_source(call: Call) {
         );
     };
     crate::ui::run(move || {
-        STATE.with(|state| state.borrow_mut().source = source);
-        if let Err(error) = apply() {
+        if let Err(error) = apply(source) {
             call.err("failed", error);
             return;
         }

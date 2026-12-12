@@ -40,10 +40,24 @@ pub fn register(registry: &mut Registry) {
     registry.add("prefs.bind", |call| {
         Box::pin(async move {
             let profile = call.params::<Profile>()?;
+            // Seed before a window can read its first-visit tours. A spotlight would
+            // otherwise cover the controls a headless run is exercising.
+            seed_test_guide(&profile.prefs_file, |key| {
+                std::env::var(key).as_deref() == Ok("1")
+            })?;
             *PROFILE.relock() = Some((call.events, profile));
             Reply::json(&())
         })
     });
+}
+
+fn seed_test_guide(file: &str, enabled: impl Fn(&str) -> bool) -> Result<(), Fault> {
+    if enabled("MOMO_HEADLESS") && !enabled("MOMO_TEST_TOURS") {
+        super::update(file, "starterGuide", |saved| {
+            saved.is_none().then(|| json!({"seenAll":true}))
+        })?;
+    }
+    Ok(())
 }
 
 fn profile_fact<T>(read: impl FnOnce(&Profile) -> T) -> Option<T> {
@@ -447,6 +461,24 @@ mod tests {
     use super::*;
     use crate::server::Events;
     use crate::test_ipc_context as ctx;
+
+    #[test]
+    fn only_a_fresh_headless_profile_skips_tours_unless_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = resolve_prefs_file(dir.path()).unwrap();
+        let guide = || super::super::get(&file, "starterGuide").unwrap();
+        seed_test_guide(&file, |_| false).unwrap();
+        assert_eq!(guide(), None);
+        seed_test_guide(&file, |_| true).unwrap();
+        assert_eq!(guide(), None);
+        let headless = |key: &str| key == "MOMO_HEADLESS";
+        seed_test_guide(&file, headless).unwrap();
+        assert_eq!(guide(), Some(json!({"seenAll":true})));
+        let saved = json!({"toursSeen":["shell"]});
+        super::super::set(&file, "starterGuide", saved.clone()).unwrap();
+        seed_test_guide(&file, headless).unwrap();
+        assert_eq!(guide(), Some(saved));
+    }
 
     #[tokio::test]
     async fn publishes_commits_and_browser_changes_without_a_port() {

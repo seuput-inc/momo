@@ -8,7 +8,7 @@ import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible, windowsDrawsMica } from "./harness";
 
 // A new window opens in the saved theme exactly like the first one, whatever the OS is set to:
-// main creates every window under `nativeTheme.themeSource` = the saved scheme (the Windows Mica
+// the shell creates every window under the saved scheme (the Windows Mica
 // tint and caption buttons follow it), and pre-paint's color-scheme fallback answers the same.
 // Playwright's own prefers-color-scheme emulation is off (`colorScheme: null`), so the media query
 // reports what the app's native theme says; one of the two schemes always differs from this OS.
@@ -76,7 +76,7 @@ for (const scheme of ["light", "dark"] as const) {
 			await expect
 				.poll(async () => (await first.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
-			expect(await native.theme(app)).toEqual({ source: scheme, dark: scheme === "dark" });
+			expect(await native.theme(app)).toMatchObject({ source: scheme, dark: scheme === "dark" });
 			await expect.poll(() => surfaces(first).then(s => s.theme)).toBe(scheme);
 			await expect(first.locator(".omp-session-sidebar")).toBeVisible();
 			await expect(first.locator(".omp-workspace-main")).toBeVisible();

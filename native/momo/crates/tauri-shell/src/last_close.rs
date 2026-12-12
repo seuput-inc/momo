@@ -72,43 +72,39 @@ fn take_notice(prefs: &mut Prefs, macos: bool) -> bool {
     true
 }
 
-/// `prefs.changed {file, values}` from the core (`core_ipc`'s read loop): both prefs as now stored, after any change.
+/// Only watch snapshots contain `values`. A page edit's separate `{window, effect}` event must not reset them.
 pub fn prefs_changed(data: &Value) {
-    told(&PREFS, &CHANGES, &data["values"]);
+    if let Some(values) = data.get("values") {
+        told(&PREFS, &CHANGES, values);
+    }
 }
 
 fn told(prefs: &Mutex<Prefs>, changes: &AtomicU64, values: &Value) {
     let mut prefs = prefs.lock().expect("close prefs");
     changes.fetch_add(1, Ordering::SeqCst);
     *prefs = Prefs::parse(values);
+    crate::theme::from_prefs(values);
 }
 
 /// `closeToTray` (`src/shared/desktop-prefs.ts` `CLOSE_TO_TRAY_PREF`).
 const CLOSE_TO_TRAY_PREF: &str = "closeToTray";
 
-/// Watches both prefs in the core's store (`prefs.watch`: their values now, then `prefs.changed` on each change),
-/// answered off the caller's thread. Called whenever the shell's core connection may have opened (`core_ipc`'s
-/// `set_policy` and `started`): without `<userData>` or a running core it does nothing, a call held while the core
-/// starts is answered once it is ready, and a second watch on the same connection replaces the first.
+/// The core keeps one watch per file and connection. Read all shell prefs together on the desktop
+/// startup worker at each bind, so the saved scheme reaches the UI queue before window creation.
 pub fn load() {
     let Some(file) = crate::core_ipc::prefs_file() else {
         return;
     };
     let before = CHANGES.load(Ordering::SeqCst);
-    let started = crate::core_ipc::call_method(
+    match crate::cores::call(
         "prefs.watch",
-        json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF]}),
-    );
-    let Ok(started) = started else {
-        return;
-    };
-    std::thread::spawn(move || match started.wait() {
-        Ok(Some(read)) => {
+        json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF, "themeSource"]}),
+    ) {
+        Ok(read) => {
             read_answered(&PREFS, &CHANGES, before, &read);
         }
-        Ok(None) => {}
-        Err(error) => crate::log::log("closeToTray.read_failed", json!({"error": error})),
-    });
+        Err(error) => crate::log::log("prefs.watch_failed", json!({"error": error.message})),
+    }
 }
 
 /// The core's answer to a watch sent after `before` change events: kept unless one came since (its values are newer:
@@ -119,6 +115,7 @@ fn read_answered(prefs: &Mutex<Prefs>, changes: &AtomicU64, before: u64, read: &
         return false;
     }
     *prefs = Prefs::parse(read);
+    crate::theme::from_prefs(read);
     true
 }
 
