@@ -12,7 +12,7 @@
  *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), the latest
  *   done first. In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
- *   progress or model, elapsed clock, tokens and output rate) with integrated Open (↗), Stop (■) and Merge actions.
+ *   progress or model, elapsed clock, tokens and output rate) with integrated Open (↗) and Stop (■) actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
  *   with Schedules ↗ when local.
  *   Left out while the bot has none (#164).
@@ -33,7 +33,6 @@ import {
 	CircleAlert,
 	Clock,
 	FileText,
-	GitMerge,
 	ListChecks,
 	ListTodo,
 	Repeat,
@@ -51,7 +50,6 @@ import {
 } from "../../hooks/use-bot-home";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import type { ItemLiveLine } from "../../hooks/use-items-live";
-import { handToTab } from "../../lib/composer-handoff";
 import { cx, formatClock, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
@@ -227,16 +225,6 @@ function WorkerActions({ bot, worker, online }: { bot: Bot; worker: BotWorker; o
 	);
 }
 
-/** Merge for a finished worker with a branch (`useWorkerMerge`). */
-function MergeButton({ onClick, className }: { onClick: () => void; className: string }) {
-	const t = useT();
-	return (
-		<Button className={className} icon={<GitMerge />} onClick={onClick} size="sm" variant="secondary">
-			{t("bots.inspector.workerMerge")}
-		</Button>
-	);
-}
-
 /**
  * A section of the phone's sheet folded to one line (C2): its mark, its name, what it holds in a word or two, and a
  * chevron; a tap opens its rows under it.
@@ -322,7 +310,7 @@ function HomeSection({
 	);
 }
 
-/** The bot's chat the panel follows: a worker's merge is asked in its message box. */
+/** The bot's chat the panel follows for questions. */
 function useBotChatTab(): string | null {
 	const runtimeTab = useRuntimeTabId();
 	const activeTab = useTabsStore(state => state.activeTabId);
@@ -344,18 +332,6 @@ function useWorkerStop(
 		stop: () => void run(() => stopBotWorker(worker, bot), t("bots.inspector.workerStopFailed")),
 		stopping,
 	};
-}
-
-/**
- * Merge for a finished worker with a branch: the ask goes into the bot chat's message box, so the bot lands it with
- * `momo_merge`. `title` is what the worker is shown by.
- */
-function useWorkerMerge(worker: BotWorker | undefined, title: string): (() => void) | undefined {
-	const t = useT();
-	const chatTab = useBotChatTab();
-	const branch = worker?.state === "idle" ? worker.branch : null;
-	if (!branch || !chatTab) return undefined;
-	return () => handToTab(chatTab, { text: t("bots.inspector.workerMergeAsk", { title, branch }), mode: "append" });
 }
 
 /** Known active turn phases from `botHome` that map to dedicated status strings. */
@@ -395,7 +371,6 @@ function WorkerRow({
 	const model = modelRefOf(working ? (worker.live?.model ?? "") : "");
 	const label = useModelLabel(model.provider, model.id);
 	const compactModel = model.id ? compactModelText(label) : null;
-	const merge = useWorkerMerge(worker, title);
 	return (
 		<li
 			className="flex min-h-11 min-w-0 items-center gap-1 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
@@ -424,7 +399,6 @@ function WorkerRow({
 					) : null}
 				</span>
 			</span>
-			{merge && <MergeButton className="mr-0.5" onClick={merge} />}
 			<WorkerActions bot={bot} online={online} worker={worker} />
 		</li>
 	);
@@ -566,7 +540,7 @@ const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefine
  * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
  * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
  * and its plan's progress or its model. A worker that finished with a branch turns the row to the done mark, "Ready to
- * review and merge" and Merge, with no clock. While it is at work its background carries `ItemParticles`, a field
+ * review and merge", with no clock. While it is at work its background carries `ItemParticles`, a field
  * that moves by the row's tok/s and fills by its token total; a row ready to merge has none.
  */
 function WorkingItemRow({
@@ -601,7 +575,6 @@ function WorkingItemRow({
 	const label = useModelLabel(model.provider, model.id);
 	const compactModel = model.id ? compactModelText(label) : null;
 	const name = `#${item.number} ${item.title}`;
-	const merge = useWorkerMerge(worker, name);
 	const atWork = worker?.state === "working";
 	const review = worker?.state === "idle" && Boolean(worker.branch);
 	const meter = line ?? (atWork ? workerLive : undefined);
@@ -696,7 +669,6 @@ function WorkingItemRow({
 						</span>
 					)}
 					<ItemTokens total={total} rate={rate} estimated={meter?.estimatedRate} />
-					{review && merge && <MergeButton className="relative z-(--sc-z-raised)" onClick={merge} />}
 				</span>
 			</span>
 		</li>

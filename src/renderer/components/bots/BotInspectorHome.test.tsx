@@ -463,7 +463,7 @@ describe("the bot Home's operations", () => {
 		expect(workers.map(row => row.getAttribute("data-bot-worker"))).toEqual(["working", "idle"]);
 		expect(workers[0]?.querySelector('button[aria-label="Stop"]')).not.toBeNull();
 		expect(workers[0]?.textContent).not.toContain("Merge");
-		expect(workers[1]?.textContent).toContain("Merge");
+		expect(workers[1]?.textContent).not.toContain("Merge");
 		expect(workers[1]?.textContent).toContain("agent-done");
 	});
 
@@ -1402,21 +1402,22 @@ describe("the bot Home's items in progress (#79)", () => {
 		);
 	});
 
-	it("turns to the done mark, Ready to review and merge and Merge once its worker finished with a branch, and has no actions in the phone's sheet", async () => {
+	it.each([false, true])("keeps review status and tokens without a Merge button (sheet=%s)", async sheet => {
 		const owner: Bot = { ...bot, workers: [{ ...runner, state: "idle" }] };
-		const row = await show(owner, [linked]);
+		const row = await show(owner, [{ ...linked, usageTotal: 18_400 }], sheet);
+		if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
 		const line = row("work-2");
 		expect(line?.getAttribute("data-inspector-item-state")).toBe("review");
 		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Ready to review and merge");
-		// Nothing runs: no clock. Merge sits on the second line; Open stays under the pointer.
+		expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("18.4k");
 		expect(line?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
 		const buttons = [...(line?.querySelectorAll("button") ?? [])].map(
 			button => button.getAttribute("aria-label") ?? button.textContent,
 		);
-		expect(buttons).toEqual(["#2 Tidy the changelog", "Open", "Merge"]);
+		expect(buttons).toEqual(sheet ? ["#2 Tidy the changelog"] : ["#2 Tidy the changelog", "Open"]);
+	});
 
-		await act(async () => root.unmount());
-		root = createRoot(globalThis.document.body);
+	it("keeps running worker actions out of the phone sheet", async () => {
 		await show({ ...bot, workers: [{ ...runner, state: "working" }] }, [linked], true);
 		await click('[data-panel-section="items"] [data-row-hit]');
 		const folded = globalThis.document.querySelector('[data-inspector-open-item="work-2"]');
