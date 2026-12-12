@@ -5,7 +5,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::server::Fault;
 
 use super::process::Start;
 use crate::fs::path::host_join;
@@ -55,36 +59,52 @@ impl Serialize for Open {
     }
 }
 
+/// A native pool opens its lanes with a launch owner. The host only supplies machine facts:
+/// the lane still owns its argv, account check, restart clock and authority to spawn.
+pub trait DesktopHost: Send + Sync {
+    fn resolve(&self, session: Option<String>) -> BoxFuture<'_, Result<bool, Fault>>;
+    fn free(&self, session: String) -> BoxFuture<'_, bool>;
+    fn launch(
+        &self,
+        cwd: String,
+        address: Option<String>,
+        account: Option<String>,
+        shell_no_title: Option<String>,
+    ) -> BoxFuture<'_, Result<(LaunchInputs, Value), Fault>>;
+    fn exit_plan(&self, stderr: String, fallback: bool, boot: bool) -> BoxFuture<'_, super::Plan>;
+    fn log(&self, pid: u32, spawned: u64) -> BoxFuture<'_, Vec<String>>;
+}
+
 /// Machine-specific inputs read by main in response to this generation's launch ask. The environment is the lane's to
 /// lay out ([`tab_env`]): main names only its own variables and the session's.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchInputs {
-    bin: String,
-    cwd: String,
+    pub bin: String,
+    pub cwd: String,
     /// Main's own variables over the spawn environment: what main set since the core started (`envSinceStart`).
     #[serde(default)]
-    own: BTreeMap<String, String>,
+    pub own: BTreeMap<String, String>,
     /// Momo's proxy policy (the GUI proxy pref, else the system's) over the login shell's proxy exports.
     #[serde(default)]
-    proxy: BTreeMap<String, String>,
+    pub proxy: BTreeMap<String, String>,
     /// The variables the tab's omp gets from Momo (`sessionEnv`; each in [`SESSION_OWNED_ENV`]).
     #[serde(default)]
-    session: BTreeMap<String, String>,
+    pub session: BTreeMap<String, String>,
     /// The control socket's variables for this Momo (`controlEnv`).
     #[serde(default)]
-    control: BTreeMap<String, String>,
+    pub control: BTreeMap<String, String>,
     /// Folders the session's PATH gets after omp's and Bun's (ego-browser's).
     #[serde(default)]
-    path_extra: Vec<String>,
-    bridge_dir: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
+    pub path_extra: Vec<String>,
+    pub bridge_dir: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     /// Built-in extension arguments followed by the user's flags, filtered with the renderer's shared denylist.
-    flags: Vec<String>,
+    pub flags: Vec<String>,
     /// The lane fixture starts a libtest function in place of stock omp.
     #[cfg(test)]
-    fixture_args: Option<Vec<String>>,
+    pub fixture_args: Option<Vec<String>>,
 }
 
 impl LaunchInputs {
@@ -153,6 +173,7 @@ pub const SESSION_OWNED_ENV: &[&str] = &[
     "MOMO_NEXT_PROMPT",
     "MOMO_AUTO_TITLE",
     "MOMO_BOT_TITLE_HOME",
+    "MOMO_BOT_HOST_MCP",
     "MOMO_JUDGE_ASSIST",
     "MOMO_PROMPT_ORIGIN",
     "MOMO_DELEGATION",
@@ -225,13 +246,13 @@ pub fn tab_env(
     windows: bool,
 ) -> BTreeMap<String, String> {
     let mut inherited = momo_base::run::over_env(base.clone(), tab.own);
-    for key in SESSION_OWNED_ENV {
-        inherited.remove(*key);
-    }
     inherited.retain(|key, _| {
-        !CONTROL_ENV
+        !SESSION_OWNED_ENV
             .iter()
-            .any(|name| key.eq_ignore_ascii_case(name))
+            .any(|name| key == *name || (windows && key.eq_ignore_ascii_case(name)))
+            && !CONTROL_ENV
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
     });
     let mut env = BTreeMap::new();
     if windows {
@@ -421,6 +442,7 @@ mod tests {
             ("NO_PROXY", ".internal.invalid"),
             ("GIT_DIR", "/elsewhere/.git"),
             ("MOMO_BRIDGE", "another-session"),
+            ("MOMO_BOT_HOST_MCP", "null"),
             ("MOMO_SOCKET", "/parent/socket"),
             ("momo_cli_command", "parent-momo"),
             ("OTEL_SDK_DISABLED", "false"),
@@ -456,6 +478,7 @@ mod tests {
         assert_eq!(env["BUN_RUNTIME_TRANSPILER_CACHE_PATH"], "/own/cache");
         for gone in [
             "GIT_DIR",
+            "MOMO_BOT_HOST_MCP",
             "MOMO_SOCKET",
             "momo_cli_command",
             "MOMO_TEST_SWITCH",
@@ -483,7 +506,11 @@ mod tests {
             .contains_key("BUN_RUNTIME_TRANSPILER_CACHE_PATH")
         );
         let windows = tab_env(
-            &map(&[("Path", "/win/bin"), ("HOME", "/home/me")]),
+            &map(&[
+                ("Path", "/win/bin"),
+                ("HOME", "/home/me"),
+                ("momo_bot_host_mcp", "null"),
+            ]),
             &TabEnv {
                 own: &BTreeMap::new(),
                 ..tab
@@ -492,6 +519,7 @@ mod tests {
         );
         assert_eq!(windows["BUN_RUNTIME_TRANSPILER_CACHE_PATH"], "0");
         assert!(!windows.contains_key("Path"));
+        assert!(!windows.contains_key("momo_bot_host_mcp"));
         assert!(windows["PATH"].contains("/win/bin"));
     }
 

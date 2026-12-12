@@ -6,8 +6,22 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
-use super::{Coordinator, instance, open};
+use super::{Coordinator, Host, instance, open};
+use crate::autopilot::MainPort;
 use crate::server::Call;
+
+// The hosted parity harness (including AgentBackend's integration tests) drives
+// port answers directly. The native tests provide their callbacks at open.
+impl std::ops::Deref for Host {
+    type Target = MainPort;
+
+    fn deref(&self) -> &Self::Target {
+        let Self::Hosted(port) = self else {
+            panic!("Only a hosted test has a port to drive")
+        };
+        port
+    }
+}
 
 pub async fn open_test_coordinator(
     id: u64,

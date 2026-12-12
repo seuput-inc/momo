@@ -1,12 +1,23 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import contracts from "../../native/momo/crates/autopilot/src/autopilot/desktop-contracts.json";
+import log from "../../native/momo/crates/autopilot/src/autopilot/desktop-log.fixture.json";
 import {
 	AUTOPILOT_BRIDGE_METHODS,
+	AUTOPILOT_CHILD_TAG,
+	AUTOPILOT_GUIDE_COMMIT_MAX_BYTES,
+	AUTOPILOT_GUIDE_FILE,
 	AUTOPILOT_OBJECTIVE,
+	type AutopilotCycleRecord,
 	type AutopilotStatus,
 	DEFAULT_SHIP_POLICY,
+	NO_LIMITS,
+	shipPolicyForPreset,
 } from "../../resources/gui-bridge/modes/autopilot-contracts";
+import { autopilotLogTitle, formatAutopilotLog } from "../shared/autopilot-log";
+import { QUOTA_FALLBACK_MS } from "../shared/quota-reset";
+
 import { localDate } from "./autopilot";
 import {
 	autopilot,
@@ -26,6 +37,32 @@ import { gitSync } from "./local/git/test-repos";
 import type { SidecarLike } from "./sidecar-types";
 
 installAutopilotRig();
+
+describe("native desktop", () => {
+	it("the native desktop starts its coordinator with the bridge's contracts", () => {
+		expect(contracts).toEqual({
+			bridge: AUTOPILOT_BRIDGE_METHODS,
+			objective: AUTOPILOT_OBJECTIVE,
+			guideFile: AUTOPILOT_GUIDE_FILE,
+			guideCommitMaxBytes: AUTOPILOT_GUIDE_COMMIT_MAX_BYTES,
+			quotaFallbackMs: QUOTA_FALLBACK_MS,
+			childTag: AUTOPILOT_CHILD_TAG,
+			defaultShipPolicy: DEFAULT_SHIP_POLICY,
+			noLimits: NO_LIMITS,
+			presets: Object.fromEntries(
+				(["local", "push", "release"] as const).map(preset => [preset, shipPolicyForPreset(preset)]),
+			),
+		});
+	});
+
+	it("the native draft PR and the copyable Markdown share their log", () => {
+		const { branch, cycles } = log.request;
+		expect(log.expected).toEqual({
+			title: autopilotLogTitle(branch, cycles.length),
+			body: formatAutopilotLog({ branch, cycles: cycles as AutopilotCycleRecord[] }),
+		});
+	});
+});
 
 describe("pure helpers", () => {
 	it("localDate is the local YYYY-MM-DD", () => {

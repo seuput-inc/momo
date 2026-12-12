@@ -26,11 +26,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use super::desktop::Host;
 use crate::fs::disk;
 use crate::fs::error::Codes;
 use crate::git::read::blocking;
 use crate::git::run::Git;
-use crate::ports::Port;
 use crate::run::Opts;
 use crate::server::{Fault, Scope};
 
@@ -500,7 +500,7 @@ fn finish(output: &[u8], error: Option<&str>, code: Option<i32>, timed_out: bool
 /// The git calls and the hook around the run; `None` is a check that failed before it ran.
 async fn prepare(
     git: &Git,
-    port: &Port<()>,
+    port: &Host,
     input: &Input,
     scratch: &Scratch,
 ) -> Result<Result<(String, String), Outcome>, Fault> {
@@ -560,7 +560,7 @@ async fn prepare(
 /// that could not run is a failed one with the reason in its tail.
 pub async fn check_candidate(
     git: &Git,
-    port: &Port<()>,
+    port: &Host,
     input: &Input,
     stop_grace: Duration,
     scope: &Scope,

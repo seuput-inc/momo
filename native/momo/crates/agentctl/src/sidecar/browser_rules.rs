@@ -83,6 +83,23 @@ pub(super) fn section(browser: &AgentBrowser) -> String {
     }
 }
 
+/// The same selection for the stock bridge and the PATH of an omp spawn.
+pub fn launch_browser(pref: Option<&Value>) -> (String, Vec<String>) {
+    let ego = crate::browsers::ego_installed_now(crate::usage::active::home_dir());
+    let folders = ego
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|path| path.to_string_lossy().into_owned())
+        .into_iter()
+        .collect();
+    let browser = match resolve(pref, ego.as_deref()) {
+        AgentBrowser::Builtin => "builtin".to_owned(),
+        AgentBrowser::Ego(_) => "ego".to_owned(),
+        AgentBrowser::Unavailable(name) => format!("unavailable:{name}"),
+    };
+    (browser, folders)
+}
+
 /// This turn's section: the pref in `prefs_file` (Automatic when unset) met with ego-browser as this computer has it
 /// now.
 pub(super) fn current_section(prefs_file: &Path) -> String {

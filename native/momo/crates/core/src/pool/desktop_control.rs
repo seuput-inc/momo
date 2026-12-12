@@ -1,0 +1,305 @@
+//! One desktop AgentControl service. Its observations are built on the hub thread,
+//! including the verified lane id that the CLI and native tool resolver require.
+use super::{
+    DESKTOP, ctx_of, no_desktop, on_pool,
+    state::{Ctx, R},
+};
+use crate::agentctl::{
+    runtime,
+    service::{self, desktop, types::ToolOutcome},
+};
+use crate::server::Events;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod callbacks;
+mod stored;
+pub(super) use callbacks::command;
+
+pub(super) static IPC: std::sync::LazyLock<crate::server::Registry> =
+    std::sync::LazyLock::new(|| {
+        let mut registry = crate::server::Registry::default();
+        crate::ipc::register(&mut registry);
+        crate::web::uploads::register(&mut registry);
+        registry
+    });
+pub(super) use desktop::PORT;
+
+pub(super) async fn open(events: &Events, profile: &Path) -> R<()> {
+    let initial = json!({"prefsFile":profile.join("prefs.json")});
+    desktop::open(events, profile, &initial, callbacks::invoke)?;
+    crate::control::desktop::start(events, profile).await;
+    Ok(())
+}
+
+/// The page route has already admitted the owning window. It can only ask for the
+/// calling tab's review. Its arguments never select a different session.
+pub(super) async fn page(tab: &str, command: &Value) -> R<Value> {
+    let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
+    if !ctx.with(|p| {
+        p.entry(tab)
+            .is_some_and(|e| e.device.is_none() && !e.hosted_view)
+    }) {
+        return Err(no_desktop());
+    }
+    refresh(&ctx).await?;
+    let rt = runtime::runtime_of(PORT)?;
+    let result = match command["type"].as_str() {
+        Some("agent_control_review") if command["live"] == true => {
+            rt.live_review(tab).await;
+            Ok(Value::Null)
+        }
+        Some("agent_control_review") => rt.review(tab).await,
+        Some("agent_control_family_edits") => rt.family_edits(tab, command["since"].as_f64()).await,
+        _ => return Err(no_desktop()),
+    };
+    let mut response =
+        json!({"type":"response","command":command["type"],"success":result.is_ok()});
+    if let Some(id) = command.get("id") {
+        response["id"] = id.clone();
+    }
+    match result {
+        Ok(data) => response["data"] = data,
+        Err(failure) => {
+            response["error"] = json!(failure.message());
+            response["code"] = json!(format!(
+                "{}_failed",
+                command["type"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    Ok(response)
+}
+
+pub(super) fn host_tools() -> Value {
+    desktop::host_tools(service::instance(PORT).is_ok_and(|control| control.host.state().enabled))
+}
+
+pub(super) fn control_env() -> Value {
+    let name = if cfg!(windows) { "momo.exe" } else { "momo" };
+    let cli = std::env::current_exe()
+        .map(|exe| exe.with_file_name(name).to_string_lossy().into_owned())
+        .unwrap_or_else(|_| name.to_owned());
+    json!(crate::control::spawn_env(cli))
+}
+
+/// A sign-in prompt cannot be answered through another tab's tools.
+fn questions(group: &Value, tab: &str) -> Vec<Value> {
+    group["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|ask| ask["tabId"] == tab && ask.get("signIn").is_none())
+        .filter_map(|ask| {
+            let request = &ask["request"];
+            let id = request["id"].as_str()?;
+            // A future stock card may add fields or use a different question layout.
+            serde_json::from_value::<service::types::UiRequest>(request.clone()).ok()?;
+            Some(json!({"id":id,"request":request}))
+        })
+        .collect()
+}
+
+/// Read ownership from the entry, never from the launcher, page, or tool arguments.
+async fn snapshot(ctx: &Ctx) -> R<Value> {
+    let groups = ctx.control_tabs().await?;
+    let prefs = ctx
+        .with(|pool| pool.desktop.as_ref().map(|d| d.inputs["prefs"].clone()))
+        .ok_or_else(no_desktop)?;
+    let mut observed = Vec::new();
+    let mut outside = None;
+    for group in groups.as_array().into_iter().flatten() {
+        let Some(win) = group["win"].as_i64() else {
+            continue;
+        };
+        if win > 0 {
+            outside.get_or_insert_with(|| win.to_string());
+        }
+        for row in group["tabs"].as_array().into_iter().flatten() {
+            let Some(id) = row["tabId"].as_str() else {
+                continue;
+            };
+            let Some(mut entry) = ctx.with(|pool| {
+                let e = pool.entry(id)?;
+                if e.win_id != win {
+                    return None;
+                }
+                let handle = e.resume_handle.as_ref().filter(|h| {
+                    Some(h.backend) == e.backend
+                        && e.session_file.as_deref() == Some(h.native_id.as_str())
+                });
+                Some(
+                    json!({"window":win.to_string(),"opener":e.opened_by, "prompted":e.prompted!=0,
+                    "laneTab":e.page.lane,"viewing":e.hosted_view,"nativeHandle":handle,
+                    "sessionHeld":e.local_status.as_ref().is_some_and(|v|v["sessionHeld"]==true),
+                    "parentKnown":e.opened_by.is_some() && e.agent_opened}),
+                )
+            }) else {
+                continue;
+            };
+            let mut row = row.clone();
+            if let Some(control) = row.as_object_mut().and_then(|o| o.remove("control")) {
+                for k in ["facts", "formerIds", "hasDraft", "sessionMoved"] {
+                    row[k] = control[k].clone();
+                }
+            }
+            if row["status"] == "awaiting_connection" {
+                row["status"] = json!("waiting");
+            }
+            entry["row"] = row;
+            entry["asks"] = json!(questions(group, id));
+            entry["autopilot"] = json!(super::desktop_autopilot::run_root(id).is_some());
+            entry["stopping"] = json!(super::desktop_autopilot::stopping(id));
+            observed.push(entry);
+        }
+    }
+    let file = prefs.as_str().ok_or_else(no_desktop)?;
+    let labels = crate::prefs::ipc::ui_language(stored::profile(ctx)?)
+        .await
+        .unwrap_or("en");
+    let korean = labels == "ko";
+    use super::desktop_autopilot::LABELS;
+    let texts = Value::Object(
+        LABELS
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, values)| {
+                Some((
+                    key.strip_prefix("agentControl.")?.to_owned(),
+                    values.get(labels)?.clone(),
+                ))
+            })
+            .collect(),
+    );
+    let closed = stored::children(crate::prefs::get(file, stored::CLOSED)?.as_ref());
+    Ok(
+        json!({"prefsFile":prefs,"observed":observed,"outsideCallers":crate::control::desktop::outside(),
+        "outsideWindow":outside,"app":{"korean":korean},"scheduleDevices":[""],"texts":texts,"closedChildren":closed}),
+    )
+}
+
+pub(super) async fn refresh(ctx: &Ctx) -> R<()> {
+    static REVISION: AtomicU64 = AtomicU64::new(1);
+    let seq = REVISION.fetch_add(1, Ordering::Relaxed);
+    desktop::publish(seq, snapshot(ctx).await?).await
+}
+
+/// Never borrow the pool in the synchronous part of a push. The writer can still hold it.
+pub(super) fn push(id: u64, item: &Value) {
+    if id != DESKTOP
+        || !matches!(
+            item["k"].as_str(),
+            Some("announce" | "sessionFile" | "acquired" | "opener" | "released")
+        )
+    {
+        return;
+    }
+    let mut activity = item["activity"].clone();
+    super::spawn(async move {
+        let Some(ctx) = ctx_of(DESKTOP) else { return };
+        if refresh(&ctx).await.is_err() {
+            return;
+        }
+        if let Some(tab) = activity["tabId"].as_str().map(str::to_owned)
+            && let Ok(runtime) = runtime::runtime_of(PORT)
+            && let Ok(service) = service::instance(PORT)
+        {
+            if let Some(parent) = service.host.state().parent_of(&tab) {
+                activity["parent"] = json!(parent);
+                activity["announce"] = json!(super::desktop_autopilot::run_root(&tab).is_none());
+            }
+            crate::control::desktop::activity(&activity);
+            if let Ok(parsed) = serde_json::from_value(activity) {
+                runtime.activity(parsed);
+            }
+        }
+    });
+}
+
+pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &Value) {
+    let Some(spawn) = data["laneSpawn"].as_u64() else {
+        return;
+    };
+    let Some((sender, session)) = ctx.with(|pool| {
+        let entry = pool.entry(tab).filter(|e| {
+            e.page.lane.as_deref() == Some(lane) && e.device.is_none() && !e.hosted_view
+        })?;
+        Some((entry.local_lane.clone()?, entry.session_file.clone()))
+    }) else {
+        return;
+    };
+    let trusted_bot = data["botCallSpawn"].as_u64() == Some(spawn);
+    let tab = tab.to_owned();
+    let ctx = ctx.clone();
+    let request = frame.clone();
+    // A tool may wait for a second frame (or a person's reply). Never block the lane reader.
+    super::spawn(async move {
+        if sender.local_spawn().await != Some(spawn) {
+            return;
+        }
+        let id = request["id"].as_str().unwrap_or_default();
+        let name = request["toolName"].as_str().unwrap_or_default();
+        if id.is_empty() {
+            return;
+        }
+        let args = request["arguments"].clone();
+        let result = async {
+            // The bridge can revoke a previously bound bot at any time. Only the
+            // lane's private witness and its still-live spawn confer provenance.
+            let local_session = if trusted_bot && sender.recheck_bot(spawn).await.is_some() {
+                session.clone()
+            } else {
+                None
+            };
+            refresh(&ctx).await?;
+            let ctl = service::instance(PORT)?;
+            if sender.local_spawn().await != Some(spawn) {
+                return Err(no_desktop());
+            }
+            if matches!(name, "gui_terminal_read" | "gui_visualize") {
+                return match session.as_deref() {
+                    Some(session) => {
+                        Ok(ctl.gui_tool_call(&tab, session, name, args, Some(id)).await)
+                    }
+                    None => callbacks::gui(&tab, name, args).await,
+                };
+            }
+            Ok(ctl
+                .run(
+                    &tab,
+                    name,
+                    args,
+                    Some(service::CallId {
+                        id: id.into(),
+                        resent: false,
+                        local_session,
+                    }),
+                )
+                .await)
+        }
+        .await
+        .unwrap_or_else(|e| ToolOutcome {
+            text: e.message,
+            is_error: true,
+        });
+        let response = json!({"type":"host_tool_result","id":id,"result":{"content":[{"type":"text","text":result.text}]},"isError":result.is_error});
+        if sender.side_channel(response, spawn).await.is_ok()
+            && let Ok(rt) = runtime::runtime_of(PORT)
+        {
+            rt.acknowledge(id);
+            rt.push_review(&tab);
+            rt.sweep_soon(&tab);
+        }
+    });
+}
+
+#[test]
+fn control_tools_never_see_sign_in_or_another_tabs_card() {
+    let group = json!({"asks":[{"tabId":"x","request":{"id":"a","method":"confirm"}},{"tabId":"x","signIn":{},"request":{"id":"s","method":"input"}},{"tabId":"y","request":{"id":"z","method":"form"}}]});
+    assert_eq!(
+        questions(&group, "x"),
+        vec![json!({"id":"a","request":{"id":"a","method":"confirm"}})]
+    );
+}

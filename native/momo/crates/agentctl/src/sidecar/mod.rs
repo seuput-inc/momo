@@ -61,10 +61,12 @@ mod wsl_page;
 mod wsl_transport;
 
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
+pub use browser_rules::launch_browser;
 pub use frames::strip_vt_control_characters;
+pub use lane::Plan;
 pub use lane::{COMMAND_TIMEOUT, stock_session_tail};
-use lane::{Command, Msg, OpenParams, Plan};
-use launch::LaunchInputs;
+use lane::{Command, Msg, OpenParams};
+pub use launch::{DesktopHost, LaunchInputs};
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
 pub use process::omp_command;
 pub use tab_commands::typed_note;
@@ -444,6 +446,11 @@ impl LocalLane {
 pub struct LocalCommand(Value, Option<lane::PageGui>);
 
 impl LocalCommand {
+    /// The desktop's own commands only. A page must always enter through from_page.
+    pub fn internal(command: Value) -> Self {
+        Self(command, None)
+    }
+
     /// The settle diagnostics need the raw stock state. A page's get_state also needs bridge and session facts.
     pub fn stock_state() -> Self {
         Self(serde_json::json!({"type": "get_state"}), None)
@@ -587,6 +594,26 @@ impl LocalLane {
             .map_err(|_| lane::no_bridge())?
     }
 
+    /// A native host answer bypasses the mirror's sequence numbers. Only the process
+    /// that raised this request can receive it, even if the same tab has restarted.
+    pub async fn side_channel(&self, frame: Value, expected_spawn: u64) -> Result<(), Fault> {
+        if !matches!(
+            frame["type"].as_str(),
+            Some("extension_ui_response" | "host_tool_result")
+        ) {
+            return Err(Fault::invalid_params("Expected a host answer"));
+        }
+        let (reply, answer) = oneshot::channel();
+        self.inbox
+            .send(Msg::HostAnswer {
+                frame: serde_json::value::to_raw_value(&frame).map_err(Fault::internal)?,
+                expected_spawn,
+                reply,
+            })
+            .map_err(|_| lane::disconnected())?;
+        answer.await.map_err(|_| lane::disconnected())?
+    }
+
     pub async fn local_spawn(&self) -> Option<u64> {
         let (reply, result) = oneshot::channel();
         self.inbox.send(Msg::LocalSpawn(reply)).ok()?;
@@ -595,8 +622,17 @@ impl LocalLane {
 
     /// Revalidate the bot grant held by this exact lane, including a revoked or switched chat.
     pub async fn current_bot(&self) -> Option<String> {
+        self.bot_query(None).await
+    }
+
+    /// Check the live session for a host call from this particular bot process.
+    pub async fn recheck_bot(&self, spawn_id: u64) -> Option<String> {
+        self.bot_query(Some(spawn_id)).await
+    }
+
+    async fn bot_query(&self, spawn_id: Option<u64>) -> Option<String> {
         let (reply, result) = oneshot::channel();
-        self.inbox.send(Msg::CurrentBot(reply)).ok()?;
+        self.inbox.send(Msg::CurrentBot(spawn_id, reply)).ok()?;
         result.await.ok().flatten()
     }
 
@@ -1672,9 +1708,34 @@ impl PoolLaunch {
         &self.params.tab
     }
 
+    pub fn desktop_inputs(&self) -> (Option<&str>, Option<&str>, bool) {
+        (
+            self.params.prefs_file.as_deref(),
+            self.params.effort.as_deref(),
+            self.bot.is_some(),
+        )
+    }
+
+    /// The owner is installed before even the first provisional start is allowed to run.
+    pub fn open_desktop(
+        self,
+        events: Events,
+        host: std::sync::Arc<dyn DesktopHost>,
+    ) -> Result<(LocalLane, Answer), Fault> {
+        self.open_with(events, Some(host))
+    }
+
     /// Bind the exact inbox before returning. The answer keeps the opening connection informed
     /// until disposal and process exit, just as it does for a standalone sidecar.
     pub fn open(self, events: Events) -> Result<(LocalLane, Answer), Fault> {
+        self.open_with(events, None)
+    }
+
+    fn open_with(
+        self,
+        events: Events,
+        desktop: Option<std::sync::Arc<dyn DesktopHost>>,
+    ) -> Result<(LocalLane, Answer), Fault> {
         let Self {
             params,
             bot,
@@ -1695,7 +1756,7 @@ impl PoolLaunch {
         if params.route {
             crate::hooks::route(&params.tab);
         }
-        let inbox = lane::Lane::open(params, bot, events.clone(), reply);
+        let inbox = lane::Lane::open(params, bot, events.clone(), reply, desktop);
         entry.inbox = Some(inbox.clone());
         entry.events = Some(events);
         entry.next = Some(seq + 1);

@@ -1,0 +1,174 @@
+//! Local control service, including the same journals, runtime and tool list as agentControl.open.
+//! Port retains the authenticated desktop lifetime and ordered snapshots. No method leaves the core.
+use super::{HostState, OpenParams};
+use crate::ports::{Port, PortError};
+use crate::server::{Call, Events, Fault, Registry, Scope};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{
+    Value, json,
+    value::{RawValue, to_raw_value},
+};
+use std::{
+    future::Future,
+    ops::Deref,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, LazyLock, OnceLock},
+};
+
+#[path = "desktop_args.rs"]
+mod args;
+
+pub const PORT: u64 = u64::MAX - 1;
+pub type Response = Pin<Box<dyn Future<Output = Result<Value, Fault>> + Send>>;
+pub type Invoke = fn(&str, Value) -> Response;
+
+static TOOLS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("desktop_tools.json")).expect("control catalog")
+});
+
+pub fn host_tools(enabled: bool) -> Value {
+    let mut tools = TOOLS["guiTools"].as_array().expect("GUI tools").clone();
+    if enabled {
+        tools.extend_from_slice(TOOLS["hostTools"].as_array().expect("control tools"));
+    }
+    Value::Array(tools)
+}
+
+/// Commit the same single-use worker reservation checked by agentControl.acceptItemOpen.
+pub fn accept_item(caller: &str, effect: Value, tab: &str) -> Result<(), Fault> {
+    let effect = serde_json::from_value(effect).map_err(Fault::invalid_params)?;
+    let accepted = super::instance(PORT)?
+        .accept_item_open(caller, &effect, tab)
+        .map_err(|e| super::fault_of(&e))?;
+    if !accepted {
+        return Err(Fault::new(
+            "already_open",
+            "This managed open was already accepted.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) -> Result<(), Fault> {
+    let options = json!({
+        "port":PORT, "state":initial,
+        "hostTools":TOOLS["hostTools"], "guiTools":TOOLS["guiTools"],
+        "caps":{"services":"desktop","autopilot":true,"beforeFirstPrompt":true,"reviewChanged":true,"appPorts":true,"sentMarks":true},
+        "files":{
+            "fates":profile.join("agent-session-fates.json"),
+            "cleanups":profile.join("agent-pending-cleanups.json"),
+            "calls":profile.join("agent-control-calls.json"),
+            "sendOutbox":profile.join("send-outbox.json"),
+            "mailOutbox":profile.join("mail-outbox.json"),
+            "attachments":profile.join("agent-attachments"),
+            "bots":profile.join("bots.json"),
+            "items":profile.join("items.json"),
+            "botsRoot":crate::paths::bots_root(&crate::paths::momo_home()),
+        },
+        "runtime":{}
+    });
+    let options: OpenParams =
+        serde_json::from_str(&options.to_string()).map_err(Fault::internal)?;
+    let port = Port::open_raw(events, PORT, &options.state)?;
+    super::start(options, port, Some(invoke))
+}
+
+/// Apply the pool's revision through the same ordered state/snapshot path as a hosted window.
+pub async fn publish(seq: u64, state: Value) -> Result<(), Fault> {
+    static PORTS: LazyLock<Registry> = LazyLock::new(|| {
+        let mut registry = Registry::default();
+        crate::ports::register(&mut registry);
+        registry
+    });
+    let control = super::instance(PORT)?;
+    let params =
+        to_raw_value(&json!({"port":PORT, "seq":seq, "state":state})).map_err(Fault::internal)?;
+    PORTS.get("ports.push").expect("ports.push")(Call {
+        events: control.host.port().connection().clone(),
+        params,
+        bin: None,
+        scope: Scope::detached(),
+    })
+    .await?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct HostPort {
+    inner: Arc<Port<HostState>>,
+    local: Arc<OnceLock<Invoke>>,
+}
+impl Deref for HostPort {
+    type Target = Arc<Port<HostState>>;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+fn invalid(err: serde_json::Error) -> PortError {
+    PortError {
+        message: err.to_string(),
+        code: Some("port_answer".into()),
+    }
+}
+
+impl HostPort {
+    pub(super) fn new(inner: Arc<Port<HostState>>) -> Self {
+        Self {
+            inner,
+            local: Arc::default(),
+        }
+    }
+    pub(super) fn attach(&self, invoke: Invoke) {
+        self.local.set(invoke).expect("one desktop host")
+    }
+    pub(super) async fn fresh(&self) -> Result<Arc<HostState>, PortError> {
+        self.ask_raw("state", &()).await?;
+        Ok(self.state())
+    }
+    pub(super) async fn ask<T: DeserializeOwned, A: Serialize>(
+        &self,
+        method: &str,
+        args: &A,
+    ) -> Result<T, PortError> {
+        let value = self.ask_raw(method, args).await?;
+        serde_json::from_str(value.get()).map_err(invalid)
+    }
+    pub(super) async fn ask_raw<A: Serialize>(
+        &self,
+        method: &str,
+        args: &A,
+    ) -> Result<Box<RawValue>, PortError> {
+        let Some(invoke) = self.local.get() else {
+            return self.inner.ask_raw(method, args).await;
+        };
+        let value = serde_json::to_value(args).map_err(invalid)?;
+        let result = if method == "args.parse" {
+            args::parse(&value)
+        } else {
+            tokio::select! {
+                biased;
+                ()=self.inner.until_closed()=>return Err(PortError{message:"The desktop closed".into(),code:Some("port_closed".into())}),
+                result=invoke(method,value)=>result.map_err(|e|PortError{message:e.message,code:Some(e.code.into_owned())})?,
+            }
+        };
+        to_raw_value(&result).map_err(invalid)
+    }
+    pub fn tell<A: Serialize>(&self, method: &str, args: &A) {
+        let Some(invoke) = self.local.get() else {
+            return self.inner.tell(method, args);
+        };
+        let Ok(value) = serde_json::to_value(args) else {
+            return;
+        };
+        let job = invoke(method, value);
+        let port = self.inner.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                ()=port.until_closed()=>{}
+                result=job=>if let Err(error)=result{eprintln!("agent control: {}",error.message)}
+            }
+        });
+    }
+}

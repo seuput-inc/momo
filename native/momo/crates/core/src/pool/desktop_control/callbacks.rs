@@ -1,0 +1,736 @@
+//! The desktop host boundary. Resolve the target on the pool's thread for every call.
+//! Work that waits on omp or on another thread must never hold a borrow of the pool.
+use super::{
+    Ctx, DESKTOP, IPC, PORT, R, ToolOutcome, desktop, no_desktop, on_pool, refresh, runtime,
+    service, stored,
+};
+use crate::pool::{self, PageTarget, desktop_autopilot, windows::Acquire};
+use crate::server::{Call, Fault, PushCall, Scope};
+use crate::sidecar::LocalCommand;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn gone() -> Fault {
+    Fault::new("tab_closed", service::TAB_GONE)
+}
+
+fn window(ctx: &Ctx, tab: &str) -> R<i64> {
+    if runtime::is_outside(tab) {
+        return service::instance(PORT)?
+            .host
+            .state()
+            .outside_window
+            .as_deref()
+            .and_then(|w| w.parse().ok())
+            .ok_or_else(gone);
+    }
+    ctx.window_of_tab(tab).as_i64().ok_or_else(gone)
+}
+
+fn unsupported(method: &str) -> Fault {
+    Fault::new(
+        "unsupported",
+        format!("This desktop cannot handle {method}."),
+    )
+}
+
+pub(super) fn invoke(method: &str, args: Value) -> desktop::Response {
+    let method = method.to_string();
+    Box::pin(async move {
+        on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move {
+                let ctx = ctx.ok_or_else(no_desktop)?;
+                let value = dispatch(&ctx, &method, &args).await?;
+                if matches!(
+                    method.as_str(),
+                    "state"
+                        | "start"
+                        | "setTask"
+                        | "setOpener"
+                        | "spawn"
+                        | "answer"
+                        | "release"
+                        | "appPorts.setPref"
+                        | "recordClosed"
+                        | "closedChildren"
+                ) {
+                    refresh(&ctx).await?;
+                }
+                Ok(value)
+            })
+        })
+        .await?
+    })
+}
+
+async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
+    let tab = args["tabId"].as_str().unwrap_or_default();
+    let caller = args["callerTabId"].as_str().unwrap_or_default();
+    match method {
+        "state" => {}
+        // The bot registry owns quiet folders in this process. Only page updates cross
+        // a window boundary, and they never leave the desktop's local windows.
+        "botQuietFolders" => {}
+        "botsChanged" | "itemsV2Changed" | "sessionFatesChanged" => {
+            let wins = ctx.with(|p| {
+                p.windows
+                    .keys()
+                    .copied()
+                    .filter(|w| *w > 0)
+                    .collect::<Vec<_>>()
+            });
+            let (channel, data) = match method {
+                "botsChanged" => ("bots:state", args["state"].clone()),
+                "itemsV2Changed" => ("bots:itemsV2Changed", json!({"device":null,"reseed":false})),
+                _ => ("sessions:changed", json!({})),
+            };
+            crate::pages::send(&wins, channel, &data);
+        }
+        "nextPromptChildren" => {
+            if backend(ctx, tab)? == crate::agent::BackendId::Omp {
+                command(
+                    ctx,
+                    tab,
+                    json!({"type":"set_next_prompt_children","children":args["children"]}),
+                    Duration::from_secs(30),
+                )
+                .await?;
+            }
+        }
+        "land" => {
+            use base64::Engine;
+            if !runtime::is_outside(tab) {
+                backend(ctx, tab)?;
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(args["dataBase64"].as_str().ok_or_else(gone)?)
+                .map_err(Fault::invalid_params)?;
+            let profile = stored::profile(ctx)?;
+            return local_call(
+                ctx,
+                "web.uploads.attachHere",
+                json!({"userData":profile.user_data,"name":args["name"]}),
+                Some(bytes),
+            )
+            .await;
+        }
+        "stored" => return stored::list(ctx, args).await,
+        "storedMessages" => return stored::messages(ctx, &args["session"]).await,
+        "recordClosed" | "closedChildren" => stored::record(ctx, args)?,
+        "exited" => {
+            if let Some(path) = args["session"].as_str() {
+                pool::windows_lifecycle::exited(DESKTOP, path, None).await?;
+            }
+        }
+        "guiTool" => {
+            return Ok(json!(
+                gui(
+                    tab,
+                    args["tool"].as_str().ok_or_else(gone)?,
+                    args["args"].clone()
+                )
+                .await?
+            ));
+        }
+        "notify" => {
+            let win = window(ctx, caller)?;
+            let events = ctx
+                .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
+                .ok_or_else(no_desktop)?;
+            let notice =
+                json!({"tabId":caller,"windowId":win,"title":args["title"],"body":args["body"]});
+            IPC.push("procs.tabNotice").expect("desktop notices")(PushCall {
+                events,
+                params: serde_json::value::to_raw_value(&notice).map_err(Fault::internal)?,
+                bin: None,
+            });
+        }
+        "escalateAsk" => {
+            let chat = args["chatTabId"].as_str().map(str::to_owned);
+            let escalate = chat.is_some();
+            return Ok(json!(
+                ctx.route_ask(
+                    tab,
+                    args["requestId"].as_str().ok_or_else(gone)?,
+                    chat,
+                    escalate
+                )
+                .await?
+            ));
+        }
+        "start" => {
+            ctx.start_tab(tab).await?;
+        }
+        "setTask" => {
+            ctx.set_tab_task(tab, args["task"].as_str().unwrap_or_default())
+                .await?
+        }
+        "setOpener" => {
+            ctx.set_tab_opener(tab, args["openerTabId"].as_str())
+                .await?
+        }
+        "view" => {
+            let event = &args["event"];
+            let id = event["tabId"].as_str().ok_or_else(gone)?;
+            crate::pages::send(
+                &[window(ctx, id).or_else(|_| window(ctx, caller))?],
+                "agent-control:view",
+                event,
+            );
+        }
+        "release" => {
+            let win = window(ctx, tab)?;
+            if win <= 0 {
+                return Ok(json!(false));
+            }
+            let closed = pool::ipc_close_tab(
+                Some(DESKTOP),
+                win,
+                tab.into(),
+                args.get("expectedTurn").cloned(),
+                None,
+                false,
+                false,
+            )
+            .await?;
+            return Ok(json!(closed == pool::TabClose::Released));
+        }
+        "command" | "appPorts.rpc" => {
+            let ms = args["timeoutMs"]
+                .as_u64()
+                .unwrap_or(if args["noDeadline"] == true {
+                    86_400_000
+                } else {
+                    30_000
+                });
+            return command(ctx, tab, args["command"].clone(), Duration::from_millis(ms)).await;
+        }
+        "confirm" => {
+            if runtime::is_outside(caller) {
+                return Ok(json!(false));
+            }
+            let answer=command(ctx,caller,json!({"type":"agent_control_confirm","title":args["title"],"message":args["message"]}),Duration::from_secs(86_400)).await?;
+            return Ok(json!(
+                answer["success"] == true && answer["data"]["approved"] == true
+            ));
+        }
+        "answer" => {
+            let frame = &args["response"];
+            let id = args["requestId"].as_str().ok_or_else(gone)?;
+            if frame["id"] != id
+                || frame["type"] != "extension_ui_response"
+                || !ctx.is_request_open(tab, id)
+            {
+                return Err(gone());
+            }
+            // Agent answers have no responding window. Every viewer, including the
+            // owner's window, must receive the notification that the card closed.
+            let (send, recv) = tokio::sync::oneshot::channel();
+            ctx.route_side_channel(
+                move |_, result| {
+                    let _ = send.send(result);
+                },
+                id,
+                frame,
+                Some(tab),
+                None,
+                None,
+                None,
+                false,
+            );
+            if !recv.await.map_err(|_| gone())?? {
+                return Err(gone());
+            }
+        }
+        "deleteSession" | "deleteStored" => {
+            let target = if method == "deleteSession" {
+                ctx.with(|pool| {
+                    let e = pool.entry(tab)?;
+                    Some(
+                        json!({"sessionPath":e.session_file.as_ref()?,"device":e.device,
+                        "backend":e.backend,"resumeHandle":e.resume_handle}),
+                    )
+                })
+                .ok_or_else(gone)?
+            } else {
+                let session = &args["session"];
+                json!({"sessionPath":session["path"],"device":session["device"],
+                    "backend":session["nativeHandle"]["backend"],"resumeHandle":session["nativeHandle"],
+                    "onlyIfClosed":args["onlyIfClosed"]})
+            };
+            crate::sessions::ipc::ipc_sessions_delete(stored::profile(ctx)?, vec![target]).await?;
+        }
+        "reviewChanged" => {
+            runtime::runtime_of(PORT)?.push_review(args["parentTabId"].as_str().ok_or_else(gone)?)
+        }
+        "reviewSent" => {
+            let mut review = args["review"].clone();
+            review["tabId"] = json!(tab);
+            let wins = serde_json::from_value::<Vec<i64>>(ctx.windows_showing_tab(tab))
+                .map_err(Fault::internal)?;
+            crate::pages::send(&wins, "agent-control:review", &review);
+        }
+        "appPorts.send" => {
+            crate::pages::send(&[window(ctx, tab)?], "agent-control:app", &args["event"])
+        }
+        "appPorts.note" | "markAnswered" => {
+            let text = if method == "markAnswered" {
+                json!(service::instance(PORT)?.host.state().text(
+                    "answeredBy",
+                    &[("by", args["byTitle"].as_str().unwrap_or_default())]
+                ))
+            } else {
+                args["text"].clone()
+            };
+            let value = command(
+                ctx,
+                tab,
+                json!({"type":"agent_control_note","text":text}),
+                Duration::from_secs(30),
+            )
+            .await?;
+            success(value)?;
+        }
+        "appPorts.setPref" | "appPorts.invoke" | "appPorts.fire" => {
+            let win = window(ctx, tab)?;
+            let (channel, params) = if method == "appPorts.setPref" {
+                (
+                    "prefs:set",
+                    json!([{"key":args["key"],"value":args["value"]}]),
+                )
+            } else {
+                (
+                    args["channel"].as_str().ok_or_else(gone)?,
+                    args["args"].clone(),
+                )
+            };
+            let dir = if method == "appPorts.fire" {
+                "send"
+            } else {
+                "invoke"
+            };
+            let value=ipc(ctx,"ipc.call",json!({"caller":{"key":format!("agent-{win}"),"window":win,"nativeWindow":false},"dir":dir,"channel":channel,"args":params})).await?;
+            return Ok(value["value"].clone());
+        }
+        "mail" => {
+            if runtime::is_outside(tab) {
+                crate::control::desktop::mail(
+                    tab.into(),
+                    args["content"].as_str().ok_or_else(gone)?.into(),
+                );
+                return Ok(json!({}));
+            }
+            let mut mail = json!({"type":"agent_control_mail","content":args["content"],"details":args["details"]});
+            if let Some(delivery) = args["delivery"].as_object() {
+                mail.as_object_mut().unwrap().extend(delivery.clone());
+            }
+            return success(command(ctx, tab, mail, Duration::from_secs(30)).await?);
+        }
+        "sentMarks" => {
+            return success(
+                command(
+                    ctx,
+                    tab,
+                    json!({"type":"agent_control_sent","marks":args["marks"]}),
+                    Duration::from_secs(30),
+                )
+                .await?,
+            );
+        }
+        "beforeFirstPrompt" => {
+            desktop_autopilot::before_first_prompt(args["child"].clone()).await?
+        }
+        "autopilot.start" | "autopilot.stop" | "autopilot.status" | "autopilot.plan" => {
+            let source = args["sourceTabId"].as_str().unwrap_or(tab);
+            let request = match method {
+                "autopilot.start" => {
+                    let mut options = args["options"].clone();
+                    options["type"] = json!("set_autopilot");
+                    options["action"] = json!("start");
+                    options
+                }
+                "autopilot.stop" => {
+                    json!({"type":"set_autopilot","action":if args["now"]==true{"abort"}else{"stop"}})
+                }
+                _ => json!({"type":"get_autopilot"}),
+            };
+            let data = success(
+                desktop_autopilot::command(window(ctx, source)?, source.into(), request).await?,
+            )?;
+            if method == "autopilot.plan" {
+                return Ok(json!({"defaultBranch":data["branches"]["defaultBranch"]}));
+            }
+            if method == "autopilot.start"
+                && !runtime::is_outside(caller)
+                && let Some(child) = data["tabId"].as_str()
+            {
+                ctx.set_tab_opener(child, Some(caller)).await?;
+            }
+            return Ok(data);
+        }
+        "discardWorktree" if args["device"].is_null() => {
+            return discard(ctx, &args["worktree"]).await;
+        }
+        "spawnBackend" => return Ok(json!(worker_backend(ctx, caller, &args["workerRoute"])?)),
+        "spawn" => return spawn(ctx, caller, &args["request"]).await,
+        _ => return Err(unsupported(method)),
+    }
+    Ok(Value::Null)
+}
+
+fn success(mut reply: Value) -> R<Value> {
+    if reply["success"] != true {
+        return Err(Fault::new(
+            "command_failed",
+            reply["error"]
+                .as_str()
+                .unwrap_or("The command was refused."),
+        ));
+    }
+    Ok(reply["data"].take())
+}
+
+fn backend(ctx: &Ctx, caller: &str) -> R<crate::agent::BackendId> {
+    if runtime::is_outside(caller) {
+        return Ok(crate::agent::BackendId::Omp);
+    }
+    ctx.with(|p| {
+        p.entry(caller)
+            .filter(|e| e.device.is_none() && !e.hosted_view)
+            .map(|e| e.backend.unwrap_or(crate::agent::BackendId::Omp))
+    })
+    .ok_or_else(gone)
+}
+
+fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::BackendId> {
+    let current = backend(ctx, caller)?;
+    let role = route["role"].as_str().unwrap_or("worker");
+    let selected = pool::selection::launch_account(&json!({"fresh":true,
+        "restoredAccount":{"role":role,"workerRoute":route}}))?;
+    let Some(id) = selected["accountId"].as_str() else {
+        return Ok(current);
+    };
+    crate::accounts::resolve_session_isolation(id)
+        .map(|v| v.backend)
+        .map_err(|_| gone())
+}
+
+async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
+    let win = window(ctx, caller)?;
+    let backend = worker_backend(ctx, caller, &request["workerRoute"])?;
+    if !request["backend"].is_null() && request["backend"] != json!(backend) {
+        return Ok(json!({"backendChanged":"The session backend changed."}));
+    }
+    let caller_cwd = ctx
+        .with(|p| p.entry(caller)?.cwd.clone())
+        .or_else(|| {
+            crate::control::desktop::outside()[caller]["cwd"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .ok_or_else(gone)?;
+    let folder = crate::agentctl::spawn_folder::desktop(caller_cwd, request).await?;
+    let role = request
+        .get("workerRoute")
+        .map(|r| r["role"].as_str().unwrap_or("worker").to_owned());
+    let opener =
+        (!runtime::is_outside(caller) && request["join"] != true && request.get("tag").is_none())
+            .then(|| caller.to_owned());
+    if request["device"].is_string() || request["sessionPath"].is_string() {
+        if request["itemOpen"].is_object() || request["worktree"].is_object() {
+            return Err(unsupported("a paired managed launch"));
+        }
+        let path = request["sessionPath"].as_str();
+        let device = request["device"].as_str();
+        let mut descriptor = pool::PageTab {
+            cwd: folder,
+            session_path: path.map(str::to_owned),
+            device: device.map(str::to_owned),
+            restore_saved: request["restoreSaved"] == true,
+            role,
+            ..Default::default()
+        };
+        if let Some(path) = path
+            && device.is_none()
+        {
+            let row = stored::visible(ctx, path).await?;
+            if let Some(tab) = row["tabId"].as_str() {
+                return Ok(json!({"tabId":tab}));
+            }
+            if !path.ends_with(".jsonl") {
+                return Err(unsupported("reopening this backend"));
+            }
+            let cwd = row["cwd"].as_str().ok_or_else(gone)?;
+            if !tokio::fs::metadata(cwd).await.is_ok_and(|m| m.is_dir()) {
+                return Ok(json!({"folderMissing":{"folder":cwd}}));
+            }
+            descriptor.cwd = Some(cwd.into());
+            descriptor.chat = row["kind"] == "chat";
+        }
+        let reply = pool::spawn_page_tab(Some(DESKTOP), win, descriptor)
+            .await?
+            .ok_or_else(gone)?;
+        if reply["refusal"] == "folder-missing" {
+            return Ok(json!({"folderMissing":reply}));
+        }
+        let id = reply["tabId"].as_str().ok_or_else(gone)?;
+        if let Some(parent) = opener {
+            ctx.set_tab_opener(id, Some(&parent)).await?;
+        }
+        return Ok(reply);
+    }
+    let tab = ctx.with(|p| p.mint_tab_id());
+    if let Some(effect) = request.get("itemOpen") {
+        desktop::accept_item(caller, effect.clone(), &tab)?;
+    }
+    let mut cwd = folder.ok_or_else(gone)?;
+    let mut reply = json!({"tabId":tab});
+    if let Some(tree) = request.get("worktree") {
+        let (prefix, name) = split_branch(tree["branch"].as_str(), &tab);
+        let made = desktop_autopilot::create_agent(
+            &json!({"name":name,"baseCwd":cwd,"branchPrefix":prefix,"baseRef":tree["base"]}),
+        )
+        .await?;
+        cwd = made["path"].as_str().ok_or_else(gone)?.into();
+        reply["worktree"] =
+            json!({"name":name,"path":cwd,"branch":made["branch"],"baseCwd":made["baseCwd"]});
+        if made["setup"]["ok"] == false {
+            reply["prepared"] = json!(format!(
+                "Worktree setup failed: {}",
+                made["setup"]["outputTail"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    let acquire = Acquire {
+        win,
+        tab,
+        cwd,
+        kind: "agent".into(),
+        fresh: true,
+        agent_opened: true,
+        opener,
+        worktree: reply.get("worktree").cloned(),
+        role,
+        backend: Some(backend),
+        worker_route: request.get("workerRoute").cloned(),
+        task: request["task"].as_str().map(str::to_owned),
+        ..Default::default()
+    };
+    match ctx.acquire(acquire, None).await {
+        Ok((true, _)) => Ok(reply),
+        result => {
+            if reply["worktree"].is_object() {
+                let _ = discard(ctx, &reply["worktree"]).await;
+            }
+            Err(result.err().unwrap_or_else(gone))
+        }
+    }
+}
+
+fn split_branch(branch: Option<&str>, id: &str) -> (String, String) {
+    match branch.filter(|s| !s.is_empty()) {
+        Some(branch) => {
+            let (prefix, name) = branch.split_at(branch.rfind('/').map_or(0, |i| i + 1));
+            (prefix.into(), name.into())
+        }
+        None => ("momo/agent/".into(), format!("agent-{id}")),
+    }
+}
+
+async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
+    use crate::git::{branches, project, run::Git};
+    let tree: branches::WorktreeRef =
+        serde_json::from_value(worktree.clone()).map_err(Fault::invalid_params)?;
+    let runner = project::default_git_runner()
+        .await
+        .ok_or_else(|| unsupported("git"))?;
+    let git = Git::new(runner, Scope::detached());
+    let _lock = crate::autopilot::checkout::lock(&tree.base_cwd).await;
+    let Some(checked) = branches::discard_check(&git, &tree).await? else {
+        return Ok(Value::Null);
+    };
+    // A tab could have claimed this folder in the time since the failed open.
+    let taken = stored::list(ctx, &Value::Null).await?;
+    let held = |cwd: &str| std::path::Path::new(cwd).starts_with(&tree.path);
+    if taken
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["cwd"].as_str().is_some_and(held))
+        || ctx.with(|p| {
+            p.entries
+                .iter()
+                .any(|e| e.device.is_none() && e.cwd.as_deref().is_some_and(held))
+        })
+    {
+        return Ok(Value::Null);
+    }
+    let facts = json!(checked);
+    Ok(json!(
+        branches::discard_remove(&git, &tree, facts["tip"].as_str().ok_or_else(gone)?).await?
+    ))
+}
+
+pub(in crate::pool) async fn command(
+    ctx: &Ctx,
+    tab: &str,
+    mut request: Value,
+    timeout: Duration,
+) -> R<Value> {
+    let kind = request["type"].as_str().ok_or_else(gone)?.to_owned();
+    let (win, lane, profile, stock) = ctx
+        .with(|p| {
+            let e = p
+                .entry(tab)
+                .filter(|e| e.device.is_none() && !e.hosted_view)?;
+            Some((
+                e.win_id,
+                e.local_lane.clone()?,
+                p.desktop.as_ref()?.profile.clone(),
+                e.backend.unwrap_or(crate::agent::BackendId::Omp) == crate::agent::BackendId::Omp,
+            ))
+        })
+        .ok_or_else(gone)?;
+    if matches!(kind.as_str(), "prompt" | "steer" | "follow_up") {
+        let Some(PageTarget::Turn(ticket)) =
+            pool::page_target(Some(DESKTOP), win, Some(tab.into()), Some(request.clone())).await?
+        else {
+            return Err(gone());
+        };
+        let delegated = request["message"]
+            .as_str()
+            .map(str::to_owned)
+            .filter(|_| kind == "prompt");
+        if let Some(text) = &delegated {
+            ctx.delegated_prompt(tab, text.clone(), false);
+        }
+        let result = ticket.send(request, timeout, Some(profile), None).await;
+        let refused = match &result {
+            Ok(response) => {
+                response["success"] != true || response["data"]["agentInvoked"] == false
+            }
+            Err(error) => error.code != "timeout",
+        };
+        if refused && let Some(text) = delegated {
+            ctx.delegated_prompt(tab, text, true);
+        }
+        ticket.finish(refused).await?;
+        return result;
+    }
+    if stock
+        && (kind.starts_with("agent_control_")
+            || matches!(
+                kind.as_str(),
+                "agent_turn_scope" | "set_next_prompt_children"
+            ))
+    {
+        request.as_object_mut().unwrap().remove("type");
+        let method = match kind.as_str() {
+            "agent_control_mail" if request["details"].get("itemSession").is_some() => {
+                "agent_control.item_notice".to_owned()
+            }
+            "agent_control_bot" => {
+                let mut bot = request["context"].clone();
+                if let Some(kickoff) = request.get("kickoff") {
+                    bot["kickoff"] = kickoff.clone();
+                }
+                request = bot;
+                "agent_control.bot".to_string()
+            }
+            "set_next_prompt_children" => "next_prompt_children".into(),
+            "agent_turn_scope" => {
+                let action = request
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("action")
+                    .ok_or_else(gone)?;
+                format!("turn_scope.{}", action.as_str().ok_or_else(gone)?)
+            }
+            _ => kind.replacen("agent_control_", "agent_control.", 1),
+        };
+        let raw = lane.bridge(&method, &request, timeout).await?;
+        let data = raw
+            .map(|r| serde_json::from_str::<Value>(r.get()))
+            .transpose()
+            .map_err(Fault::internal)?;
+        return Ok(json!({"type":"response","command":kind,"success":true,"data":data}));
+    }
+    lane.command(LocalCommand::internal(request), timeout)
+        .await?
+        .ok_or_else(gone)
+}
+
+async fn ipc(ctx: &Ctx, key: &str, args: Value) -> R<Value> {
+    local_call(ctx, key, args, None).await
+}
+
+async fn local_call(ctx: &Ctx, key: &str, args: Value, bin: Option<Vec<u8>>) -> R<Value> {
+    let events = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
+        .ok_or_else(no_desktop)?;
+    let result = IPC.get(key).ok_or_else(|| unsupported(key))?(Call {
+        events,
+        params: serde_json::value::to_raw_value(&args).map_err(Fault::internal)?,
+        bin,
+        scope: Scope::detached(),
+    })
+    .await?;
+    serde_json::from_str(result.result.get()).map_err(Fault::internal)
+}
+
+pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
+    let ctx = pool::ctx_of(DESKTOP).ok_or_else(no_desktop)?;
+    let (win, cwd, profile) = ctx
+        .with(|pool| {
+            let e = pool
+                .entry(tab)
+                .filter(|e| !e.hosted_view && e.device.is_none())?;
+            Some((
+                e.win_id,
+                e.cwd.clone()?,
+                pool.desktop.as_ref()?.profile.clone(),
+            ))
+        })
+        .ok_or_else(gone)?;
+    if tool == "gui_terminal_read" {
+        let owner = format!("{win}:{tab}");
+        let empty = "The user has no terminal open in this tab's Terminal panel.";
+        let text = if crate::terminal::local().owners().contains(&owner) {
+            let (host, events) = crate::stock::desktop().ok_or_else(no_desktop)?;
+            let value=crate::stock::request_in_process(&events,host,"terminal.request",&json!({"owner":owner,"cwd":cwd,"operation":{"action":"list"},"read":{"pick":args["terminal"].as_i64().unwrap_or(1).to_string(),"lines":args["lines"].as_i64().unwrap_or(200).clamp(1,2000)}}),Duration::from_secs(30)).await?;
+            value.as_str().unwrap_or(empty).to_string()
+        } else {
+            empty.to_string()
+        };
+        return Ok(ToolOutcome {
+            text,
+            is_error: false,
+        });
+    }
+    let data = ipc(
+        &ctx,
+        "preview.visualize",
+        json!({"dir":profile.join("visuals"),"tab":tab,"win":win,"cwd":cwd,"args":args}),
+    )
+    .await?;
+    Ok(ToolOutcome {
+        text: data["text"].as_str().ok_or_else(gone)?.into(),
+        is_error: data["isError"] == true,
+    })
+}
+
+#[test]
+fn worker_branch_preserves_the_last_component_and_custom_prefix() {
+    assert_eq!(
+        split_branch(Some("fix/desk/chat"), "id"),
+        ("fix/desk/".into(), "chat".into())
+    );
+    assert_eq!(
+        split_branch(Some("launch"), "id"),
+        ("".into(), "launch".into())
+    );
+    assert_eq!(
+        split_branch(None, "x"),
+        ("momo/agent/".into(), "agent-x".into())
+    );
+}

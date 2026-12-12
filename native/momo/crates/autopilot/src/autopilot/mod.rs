@@ -19,8 +19,10 @@
 mod approval;
 pub mod audit;
 pub mod branches;
+pub mod checkout;
 pub mod coordinator;
 mod cycle;
+pub mod desktop;
 pub mod guard;
 pub mod land_check;
 pub mod release;

@@ -15,6 +15,7 @@
 
 mod cli_install;
 pub mod conn;
+pub mod desktop;
 mod endpoint;
 mod events;
 mod frame;
@@ -427,6 +428,10 @@ fn ask_event(server: u64, ask: &Ask) -> AskEvent<'_> {
 
 async fn listen(call: Call) -> Result<Reply, Fault> {
     let params: ListenParams = call.params()?;
+    start(call, params, None).await
+}
+
+async fn start(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Result<Reply, Fault> {
     let managed = match &params.binding {
         Binding::Managed { endpoint, .. } => {
             launch::restore(params.server, endpoint);
@@ -435,7 +440,7 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
         Binding::Private { .. } => None,
     };
     let server = params.server;
-    let result = bind(call, params).await;
+    let result = bind(call, params, local).await;
     if let Some(dir) = managed {
         let failure = result.as_ref().err().map(|fault| fault.message.clone());
         launch::started(server, &failure);
@@ -449,7 +454,7 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
     result
 }
 
-async fn bind(call: Call, params: ListenParams) -> Result<Reply, Fault> {
+async fn bind(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Result<Reply, Fault> {
     let (path, token, publish) = blocking(move || params.binding.prepare()).await?;
     if call.scope.cancelled() {
         return Err(Fault::cancelled());
@@ -471,7 +476,10 @@ async fn bind(call: Call, params: ListenParams) -> Result<Reply, Fault> {
     let server = params.server;
     let link = Link::new(tuning, {
         let events = events.clone();
-        move |ask| events.send("control", &ask_event(server, &ask))
+        move |ask| match local {
+            Some(dispatch) => dispatch(ask),
+            None => events.send("control", &ask_event(server, &ask)),
+        }
     });
     // The request journal lives beside the endpoint it serves, in the user's own control folder.
     if let Some(publish) = &publish {
