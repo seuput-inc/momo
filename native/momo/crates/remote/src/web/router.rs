@@ -742,6 +742,51 @@ pub fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     router.drain_test();
 }
 
+/// The live connection `conn_id` names, on whichever host's router holds it, and its device.
+fn connection_of(conn_id: &str) -> Option<(Arc<Host>, String)> {
+    let routers: Vec<Arc<Host>> = hosts().values().cloned().collect();
+    routers.into_iter().find_map(|router| {
+        let device = router
+            .state()
+            .conns
+            .values()
+            .find(|conn| conn.conn_id == conn_id && !conn.closed)
+            .map(|conn| conn.device.clone());
+        device.map(|device| (router, device))
+    })
+}
+
+/// Whether a paired page with this connection id is connected.
+pub fn connected(conn_id: &str) -> bool {
+    connection_of(conn_id).is_some()
+}
+
+/// A push the core made to one paired page (`connId`), under the rules of main's (`deliver_push`). False: no live
+/// page has that id.
+pub fn deliver_connection(conn_id: &str, ch: &str, text: Vec<u8>) -> bool {
+    let Some((router, device)) = connection_of(conn_id) else {
+        return false;
+    };
+    let params = DeliverParams {
+        host: router.host,
+        device,
+        conn_id: Some(conn_id.to_owned()),
+        ch: ch.to_owned(),
+        missed: false,
+    };
+    router.deliver_push(params, Some(text));
+    router.drain_test();
+    true
+}
+
+/// Told each connection id that ends, under the router's lock: it must not push to a page.
+static CONNECTION_ENDED: OnceLock<fn(&str)> = OnceLock::new();
+
+/// What hears each ended connection (the core's item feeds, which forget the page).
+pub fn on_connection_end(hook: fn(&str)) {
+    let _ = CONNECTION_ENDED.set(hook);
+}
+
 /// Base64 characters of a picture from which it goes behind a blob (about 190 KB of image; `page-images.ts`).
 const PAGE_IMAGE_MIN_CHARS: usize = 256 * 1024;
 
@@ -1072,6 +1117,9 @@ impl Host {
         // Under the same lock as `receive`: a report read before this end lands before it, none after.
         state.file_edits.forget(&conn_id);
         self.tell_conns(state, &device, "end", &conn_id);
+        if let Some(ended) = CONNECTION_ENDED.get() {
+            ended(&conn_id);
+        }
         true
     }
 

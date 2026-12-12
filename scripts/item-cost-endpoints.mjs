@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
-import { ItemFeedViewers } from "../src/main/bots";
 import { core } from "../src/main/core/process";
 import {
 	BOTS_EVENT,
@@ -22,6 +21,59 @@ import { BOTS_COMMAND, BOTS_STATE, ITEMS_V2_CHANGE, ITEMS_V2_CHANGED, ITEMS_V2_Q
 import { parseItemsV2Reply } from "../src/shared/items-v2";
 
 const sharing = {}; // One host at a time, as in the app's process-wide device-to-host routing table.
+
+/** The feed and legacy readers of one endpoint, as the core keeps them (`crates/agentctl/src/routines/item_feeds.rs`). */
+class ItemFeedViewers {
+	#pages = new Map();
+	#legacy = new Set();
+
+	async read(key, device, send, query) {
+		let sources = this.#pages.get(key);
+		if (!sources) {
+			sources = new Map();
+			this.#pages.set(key, sources);
+		}
+		let reader = sources.get(device);
+		if (!reader) {
+			reader = { send, active: false, pending: 0, latest: 0, dirty: undefined };
+			sources.set(device, reader);
+		}
+		const ticket = ++reader.latest;
+		reader.pending++;
+		try {
+			const reply = await query();
+			if (this.#pages.get(key) !== sources || reader.latest !== ticket)
+				throw new Error("Item feed read was superseded");
+			if (!reader.active) {
+				reader.active = true;
+				if (reader.dirty !== undefined) reader.send({ device, reseed: reader.dirty });
+				reader.dirty = undefined;
+			}
+			return reply;
+		} finally {
+			if (--reader.pending === 0 && !reader.active) {
+				sources.delete(device);
+				if (!sources.size && this.#pages.get(key) === sources) this.#pages.delete(key);
+			}
+		}
+	}
+
+	changed(device, reseed) {
+		for (const sources of this.#pages.values()) {
+			const reader = sources.get(device);
+			if (reader?.active) reader.send({ device, reseed });
+			else if (reader) reader.dirty = reseed || (reader.dirty ?? false);
+		}
+	}
+
+	legacyRead(key) {
+		this.#legacy.add(key);
+	}
+
+	wantsLegacy(key) {
+		return this.#legacy.has(key);
+	}
+}
 
 async function accept(dial) {
 	const server = createServer();

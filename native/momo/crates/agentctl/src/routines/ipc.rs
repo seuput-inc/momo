@@ -4,9 +4,8 @@
 //! The open agent-control and schedules services serve their own journals; a call that comes before main opened them
 //! waits for the opening here. A paired schedule call uses the host's link. The shell opens a bot package's and a
 //! connector's file sheet and Google's sign-in page; the pool names a window's active tab (`BotsShell`, installed by
-//! `momo-core`). `routines.ipcPort` keeps only what lives with main's windows and pages: the item feed subscriptions
-//! (`readItemsFeed`, `legacyItemsRead`: per window and paired page, forgotten on reload or disconnect) and the
-//! sidebar's live project service (`sidebarProjectsCommand`, with its request and reply validators).
+//! `momo-core`). Who reads the bot items, and the pushes that keep them current, are `item_feeds`'; the sidebar's
+//! project list command and its contracts are `sidebar_projects`'. Main binds no `routines.ipcPort` any more.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -15,19 +14,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::accounts;
-use crate::ipc::port::IpcPort;
+use super::{accounts, item_feeds};
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
-
-static PORT: IpcPort = IpcPort::new(
-    "routines_unavailable",
-    "Routines, bots, trackers and projects service is not connected",
-);
-
-pub fn register(registry: &mut Registry) {
-    registry.add("routines.ipcPort", |call| PORT.open_call(call));
-}
+use crate::server::Fault;
 
 pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
@@ -192,8 +181,11 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
                 }
                 request = params;
             }
+            // The reader hears every later whole state until its window reloads or its page goes.
             Some("get") => {
-                PORT.ask("legacyItemsRead", ctx.clone(), vec![]).await?;
+                if let Some(viewer) = item_feeds::viewer_of(&ctx) {
+                    item_feeds::legacy_read(viewer)?;
+                }
             }
             Some("update") if !native && request.get("reach").is_some() => {
                 request["pairedWeb"] = Value::Bool(true);
@@ -231,22 +223,26 @@ pub fn ipc_bots_items_v2(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let invalid = || Fault::invalid_params("Invalid protocol 2 item query.");
         let device = args.next().ok_or_else(invalid)?;
         let mut request = args.next().filter(Value::is_object).ok_or_else(invalid)?;
-        if request["action"] == "itemsFeed" {
-            // The first successful read subscribes this specific live window/page. Main owns its close/reload events.
-            return PORT
-                .ask_value("readItemsFeed", ctx, vec![device, request])
-                .await;
-        }
-        if request.get("device").is_some() {
+        if request.get("device").is_some() || !(device.is_null() || device.is_string()) {
             return Err(invalid());
         }
+        let source = device.as_str().map(str::to_owned);
         request["device"] = device;
-        bot_service(&ctx)
-            .await?
-            .items_query(request)
-            .await
-            .map(Some)
-            .map_err(|e| crate::agentctl::service::fault_of(&e))
+        let feed = request["action"] == "itemsFeed";
+        let query = async {
+            bot_service(&ctx)
+                .await?
+                .items_query(request)
+                .await
+                .map_err(|e| crate::agentctl::service::fault_of(&e))
+        };
+        if !feed {
+            return query.await.map(Some);
+        }
+        // The first successful read subscribes this specific window or page (`item_feeds`).
+        let viewer = item_feeds::viewer_of(&ctx)
+            .ok_or_else(|| Fault::new("failed", "The requesting window closed"))?;
+        item_feeds::read(viewer, source, query).await.map(Some)
     })
 }
 
@@ -325,7 +321,7 @@ pub fn ipc_trackers_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sidebar_projects_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("sidebarProjectsCommand", ctx, args)
+    super::sidebar_projects::ipc_command(ctx, args)
 }
 
 #[cfg(test)]
@@ -584,36 +580,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_window_feed_and_project_service_calls() {
+    async fn a_feed_read_needs_a_viewer_and_a_project_list_its_main_port() {
         let _guard = crate::TEST_LOCK.lock().await;
+        let mut agent = ctx(Some(2), None);
+        agent.caller.native_window = Some(false);
+        let feed = vec![Value::Null, json!({"protocol":2,"action":"itemsFeed"})];
+        assert_eq!(
+            ipc_bots_items_v2(agent, feed.clone())
+                .await
+                .unwrap_err()
+                .message,
+            "The requesting window closed"
+        );
+        // A paired page the router does not know is gone before any read.
+        assert_eq!(
+            ipc_bots_items_v2(ctx(Some(-1), Some("web-9")), feed)
+                .await
+                .unwrap_err()
+                .message,
+            "The requesting page disconnected"
+        );
+        for bad in [
+            vec![
+                json!("host"),
+                json!({"protocol":2,"action":"itemsFeed","device":"x"}),
+            ],
+            vec![json!(3), json!({"protocol":2,"action":"itemsFeed"})],
+        ] {
+            assert_eq!(
+                ipc_bots_items_v2(ctx(Some(2), None), bad)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "invalid_params"
+            );
+        }
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 92_003, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-        let caller = ctx(Some(-1), Some("web-9"));
-        let feed = vec![Value::Null, json!({"protocol":2,"action":"itemsFeed"})];
-        for (method, args, call) in [
-            (
-                "readItemsFeed",
-                feed.clone(),
-                ipc_bots_items_v2(caller.clone(), feed),
-            ),
-            (
-                "sidebarProjectsCommand",
-                vec![json!({"action":"get"})],
-                ipc_sidebar_projects_command(caller, vec![json!({"action":"get"})]),
-            ),
-        ] {
-            let waiting = tokio::spawn(call);
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            let data = &parsed["data"];
-            assert_eq!(data["method"], method);
-            assert_eq!(data["args"]["caller"]["connId"], "web-9");
-            assert_eq!(data["args"]["args"], json!(args));
-            apply_answer(&port, data["ask"].as_u64().unwrap(), Ok("1"));
-            assert_eq!(waiting.await.unwrap().unwrap(), Some(json!(1)));
-        }
-        PORT.replace(None);
+        crate::routines::sidebar_projects::test_port(Some(Arc::clone(&port)));
+        assert_eq!(
+            ipc_sidebar_projects_command(ctx(Some(2), None), vec![json!({"action":"drop"})])
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_params"
+        );
+        let waiting = tokio::spawn(ipc_sidebar_projects_command(
+            ctx(Some(2), None),
+            vec![json!({"action":"get","extra":1})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        let data = &parsed["data"];
+        assert_eq!(data["method"], "command");
+        assert_eq!(data["args"]["args"], json!([{"action":"get"}]));
+        apply_answer(&port, data["ask"].as_u64().unwrap(), Ok("1"));
+        assert_eq!(waiting.await.unwrap().unwrap(), Some(json!(1)));
+        crate::routines::sidebar_projects::test_port(None);
+        // A paired host's list goes over that host's link: none is paired here.
+        assert_eq!(
+            ipc_sidebar_projects_command(
+                ctx(Some(2), None),
+                vec![json!({"action":"get"}), json!("missing-b3-54-peer")]
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "remote_unknown_device"
+        );
     }
 
     #[tokio::test]
