@@ -618,10 +618,6 @@ pub(crate) fn desktop_link(url: &str) {
     }
 }
 
-fn quit_hook(params: Value, answer: Answer) -> RequestRoute {
-    crate::quit_chain::native_hook(params, answer)
-}
-
 fn spawn_window(params: Value, answer: Answer) -> RequestRoute {
     // This blocking call runs on the serial entry thread. UI work goes back to the event loop.
     answer(crate::window_create::spawn(params));
@@ -680,7 +676,6 @@ fn login(params: Value, answer: Answer) -> RequestRoute {
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[
-        ("app.quitHook", quit_hook),
         ("session.spawnWindow", spawn_window),
         ("session.restoreWindowCwds", restore_cwds),
         ("wc.navigate", navigate),
@@ -946,7 +941,7 @@ mod tests {
         let id = route_request_in(
             &TEST_ROUTES,
             &HOST_REQUESTS,
-            "app.quitHook",
+            "test.unrouted",
             json!({"phase": "before"}),
             Some(&[1, 2]),
             Box::new(move |result| {
@@ -970,7 +965,7 @@ mod tests {
             take(),
             vec![
                 Seen::HostRequest(
-                    "app.quitHook".into(),
+                    "test.unrouted".into(),
                     json!({"phase": "before"}),
                     Some(vec![1, 2])
                 ),

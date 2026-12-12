@@ -47,6 +47,7 @@ export function copyMathAsTex(event: ClipboardEvent): void {
 	holder.style.cssText = "position:fixed;left:-100000px;top:0;width:60rem;white-space:normal";
 	holder.append(fragment);
 	document.body.append(holder);
+	// biome-ignore lint/performance/useDomNodeTextContent: copying needs rendered line breaks and table separators.
 	const text = holder.innerText;
 	holder.remove();
 	event.clipboardData.setData("text/html", html.innerHTML);

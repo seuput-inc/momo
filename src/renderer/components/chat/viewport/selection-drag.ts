@@ -27,7 +27,7 @@ export const MAX_PINNED_ROWS = 400;
 export function edgeScrollStep(y: number, top: number, bottom: number): number {
 	const above = top + EDGE_BAND_PX - y;
 	const below = y - (bottom - EDGE_BAND_PX);
-	const depth = above > 0 ? above : below > 0 ? below : 0;
+	const depth = above > 0 ? above : Math.max(below, 0);
 	if (depth === 0) return 0;
 	const step = Math.max(
 		1,

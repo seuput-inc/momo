@@ -1,5 +1,5 @@
 //! The types of the core's IPC channels (the channel table and its lanes are `momo-core`'s `ipc`): who called, what
-//! a handler receives and answers, a port a channel forwards over, and the pushes to every desktop window (`pages`).
+//! a handler receives and answers, and the pushes to every desktop window (`pages`).
 
 pub mod pages;
 
@@ -29,9 +29,21 @@ pub struct Caller {
     /// Paired web page's scoped schedule reservation id, forwarded to `schedules:command`.
     #[serde(default)]
     pub schedule_reservation_id: Option<String>,
-    /// Explicitly `Some(false)` when a main-delegated caller (e.g. `momo_app`) has no native `BrowserWindow`.
+    /// Delegated callers such as `momo_app` explicitly set this to false.
     #[serde(default)]
     pub native_window: Option<bool>,
+}
+
+impl Caller {
+    /// Excludes paired and delegated calls. Check the window id separately where a live window is required.
+    pub fn is_desktop_origin(&self) -> bool {
+        self.conn_id.is_none() && self.device_id.is_none() && self.native_window != Some(false)
+    }
+
+    pub fn desktop_window(&self) -> Option<i64> {
+        self.window
+            .filter(|win| *win > 0 && self.is_desktop_origin())
+    }
 }
 
 /// What a core IPC channel handler receives alongside its JSON arguments.

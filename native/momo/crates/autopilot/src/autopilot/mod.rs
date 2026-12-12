@@ -1,20 +1,5 @@
-//! Autopilot (was `src/main/autopilot*.ts`; docs/rust-remaining-units.md §2.4, units 9m and 9n): the run state machine
-//! that drives a stock Goal, its steps and timers, the ship queue, the post-cycle git audit and the land check.
-//!
-//! - `coordinator`, `start`, `cycle`: the `Autopilot` class's logic. Main's `Autopilot` (`src/main/autopilot.ts`) is its
-//!   typed client and keeps what a synchronous caller reads (`isStopping`, `runRootOf`, `holdsLimitWait`, the status
-//!   overlay): a mirror written only from this side's `mirror` and `childRun` tells.
-//! - `ship`, `audit`, `land_check` (9n): what main did to git on the run's behalf.
-//! - `branches`: the start's branch rules and reads. `steps`: the run's bounded pipeline.
-//!
-//! What it reaches in main goes through one `Port` (`crate::ports`): the omp of a tab (stock commands and the bridge),
-//! the pool's facts, the windows (`dispatch`, `spawnTab`), notices, text, and the few rules that stay TypeScript because
-//! the page and bridge share them (the log's Markdown). Main forwards remaining stock cards to `autopilot.decideApproval`
-//! and `autopilot.decideQuestion`. The wire is `autopilot.open {port, seq, state, config}` and then the events `frame`, `status`,
-//! `ready`, `released`, `activity`, `aborted`, `resumeSettled` (applied in the order they came, as main
-//! sent them), and the calls `command`, `resumeGoal`, `beforeFirstPrompt`, `idle`. The stateless requests the parity suites
-//! of `audit`, `ship`, `land_check` and `branches` drive are `autopilot.snapshot`, `autopilot.audit`,
-//! `autopilot.branchEntries`, `autopilot.branchInfo`, `autopilot.landCheck` and `autopilot.ship.*`.
+//! Autopilot drives stock Goals, the ordered run inbox, shipping and post-cycle audits.
+//! The desktop calls the coordinator directly and reads live run state for page overlays.
 
 mod approval;
 pub mod audit;
@@ -31,18 +16,15 @@ pub mod ship;
 mod start;
 pub mod steps;
 mod util;
-mod wire;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use serde::Deserialize;
 
 use crate::git::run::Git;
-use crate::ports::Port;
-use crate::server::{Fault, Registry};
+use crate::server::Fault;
 
 pub use coordinator::page_status;
-pub use coordinator::register as register_coordinator;
 
 /// The same quota rule as TurnResume. `momo-agentctl` installs this when wiring the
 /// two lower layers together, so neither needs to depend on the other.
@@ -115,11 +97,3 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
 }
-
-pub fn register(registry: &mut Registry) {
-    coordinator::register(registry);
-    wire::register(registry);
-}
-
-/// Shared handle on a port to main.
-pub type MainPort = Arc<Port<()>>;

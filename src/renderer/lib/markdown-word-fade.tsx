@@ -17,7 +17,7 @@ import type { ComponentProps } from "react";
 import type { ExtraProps } from "react-markdown";
 
 /** Scripts written without spaces: each character is a word. */
-const SPACELESS_SCRIPT_RANGES = String.raw`⺀-퟿豈-￯`;
+const SPACELESS_SCRIPT_RANGES = "⺀-퟿豈-￯";
 const WORD_PATTERN = new RegExp(`\\s+|[${SPACELESS_SCRIPT_RANGES}]|[^\\s${SPACELESS_SCRIPT_RANGES}]+`, "gu");
 
 /** Elements whose renderers read their text, or that appear as a whole. */

@@ -1,6 +1,6 @@
 //! `momo-autopilot`: the core's (`momo-core`) Autopilot runs (`autopilot`), split out so that no one `rustc` holds the
 //! whole core. It stands on the lower layer alone (`momo-base`); `momo-core` re-exports it under the same name
-//! (`crate::autopilot::…` reads the same in both crates) and registers its methods.
+//! (`crate::autopilot::…` reads the same in both crates).
 
 pub mod autopilot;
 
