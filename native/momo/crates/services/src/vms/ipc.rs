@@ -1,11 +1,5 @@
-//! `vms:command` (H(c), routed `tauri-shell -> momo-core`): the Settings page's local VM recipes and the VMs they
-//! own, served from the files and the runner in `mod.rs`. Every change is pushed as `vms:changed` to every desktop
-//! window through the shell (`momo_base::ipc::pages`; was main's `vms.ipcPort` `vmsChanged`), so no window acts on a
-//! list it read before.
-//!
-//! Only this computer's own windows may call it: a paired page's connection, a paired device and a caller main acts
-//! for (an agent's `momo_app`, `nativeWindow: false`) are refused here as well as by the page policy (`mode:
-//! "boundary"` in `ipc-policy.ts`), so nothing but the person at this computer runs a recipe's commands.
+//! Local VM recipes and instances. Check the desktop origin again at dispatch and
+//! publish changes to every desktop window through `momo_base::ipc::pages`.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -96,10 +90,8 @@ pub enum Request {
     },
 }
 
-/// Only the person at this computer: never a paired page or device, never a caller main acts for.
 pub fn refuse_remote(caller: &Caller) -> Result<(), Fault> {
-    if caller.conn_id.is_some() || caller.device_id.is_some() || caller.native_window == Some(false)
-    {
+    if !caller.is_desktop_origin() {
         return Err(refusal(
             "vm_remote_refused",
             "Local VM recipes run only from this computer's own windows",
@@ -113,7 +105,6 @@ pub fn ipc_vms_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
         refuse_remote(&ctx.caller)?;
         let user_data = ctx
             .user_data
-            .clone()
             .ok_or_else(|| Fault::new("vms_unavailable", "No userData for VMs"))?;
         let request: Request =
             serde_json::from_value(args.into_iter().next().unwrap_or(Value::Null))

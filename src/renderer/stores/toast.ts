@@ -108,7 +108,7 @@ export const useToastStore = create<ToastStore>()(set => ({
 			// waits for a dismissal must not vanish because newer notices arrived.
 			while (toasts.length > 8) {
 				const timed = toasts.findIndex(item => Number.isFinite(item.expiresAt));
-				toasts.splice(timed >= 0 ? timed : 0, 1);
+				toasts.splice(Math.max(timed, 0), 1);
 			}
 			return { toasts };
 		});

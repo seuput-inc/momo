@@ -200,15 +200,12 @@ impl Coordinator {
         if let Some(end) = locked(&self.start_waits).remove(tab) {
             let _ = end.send("The Autopilot tab is gone.".to_owned());
         }
-        if locked(&self.child_runs).remove(tab).is_some() {
-            self.touch_child(tab, None);
-        }
+        locked(&self.child_runs).remove(tab);
         locked(&self.awaiting_resume).remove(tab);
         locked(&self.continued_on_ready).remove(tab);
         let Some(run) = locked(&self.runs).remove(tab) else {
             return;
         };
-        self.port.tell("mirror", &json!({"tab": tab, "gone": true}));
         let (polling, wake, children) = {
             let mut state = run.lock();
             (
@@ -229,7 +226,6 @@ impl Coordinator {
         }
         for child in children {
             locked(&self.child_runs).remove(&child);
-            self.touch_child(&child, None);
             let (this, port) = (self.clone(), self.port.clone());
             self.track(async move {
                 let _ = port
@@ -272,18 +268,6 @@ impl Coordinator {
     // ---- the repository ---------------------------------------------------------------------------------------
 
     async fn probe_repo(&self, root: &str) -> RepoProbe {
-        if self.probe_override {
-            return match self
-                .port
-                .ask::<String, _>("probeRepo", &json!({"root": root}))
-                .await
-                .as_deref()
-            {
-                Ok("present") => RepoProbe::Present,
-                Ok("gone") => RepoProbe::Gone,
-                _ => RepoProbe::Unknown,
-            };
-        }
         match self.git().await {
             Ok(git) => probe(&git, root).await,
             Err(_) => RepoProbe::Unknown,
@@ -352,14 +336,12 @@ impl Coordinator {
             .collect();
         if kinds.contains(&"release") {
             run.lock().release_requested = true;
-            self.touch(run);
         }
         let violations = self.audit(run).await?;
         if !violations.is_empty() {
             return self.violation(run, &violations).await;
         }
         run.lock().release_requested = false;
-        self.touch(run);
         if let Some(ship) = record.get("ship").filter(|ship| !ship.is_null()) {
             self.release_reported(run, ship).await;
         }
@@ -435,7 +417,6 @@ impl Coordinator {
                 }
                 None => {
                     run.lock().end_after_ship = None;
-                    self.touch(run);
                     self.begin_stop(run, "user").await;
                 }
                 Some(gap) => {
@@ -673,7 +654,6 @@ impl Coordinator {
                     landing["url"] = json!(url);
                 }
                 run.lock().landing = Some(landing);
-                self.touch(run);
                 let shown = url.clone().unwrap_or_else(|| "a pull request".to_owned());
                 self.log(&format!(
                     "{}: {remote}/{dest} refused the land ({reason}); lands go to {shown}",
@@ -950,7 +930,6 @@ impl Coordinator {
             }
             state.stopping = true;
         }
-        self.touch(run);
         let _ = self
             .stock(&run.tab, json!({"type": "set_goal", "action": "pause"}))
             .await;
@@ -1001,7 +980,6 @@ impl Coordinator {
                 state.ship_stop_waits_release = false;
                 state.release_owed = false;
             }
-            self.touch(run);
             let _ = self
                 .bridge(
                     &run.tab,
@@ -1019,7 +997,6 @@ impl Coordinator {
             }
             state.end_after_ship = Some(chosen_at.unwrap_or_else(|| self.now()));
         }
-        self.touch(run);
         self.bridge(&run.tab, note, json!({"text": STOP_AFTER_SHIP_NOTE}), None)
             .await?;
         let status = self.fetch_status(run).await.ok();
@@ -1038,7 +1015,6 @@ impl Coordinator {
         if let Some(cancel) = wake {
             cancel.cancel();
         }
-        self.touch(run);
         let status = self.fetch_status(run).await?;
         self.arm(run, &status, true).await?;
         let response = self
@@ -1262,15 +1238,7 @@ impl Coordinator {
             .get("settings")
             .filter(|settings| settings.is_object())
         {
-            let changed = {
-                let mut state = run.lock();
-                let changed = state.settings.0.get("ship") != settings.get("ship");
-                state.settings = Settings(settings.clone());
-                changed
-            };
-            if changed {
-                self.touch(run);
-            }
+            run.lock().settings = Settings(settings.clone());
         }
         Ok(())
     }
@@ -1441,7 +1409,6 @@ impl Coordinator {
             self.set_state(run, json!({"state": "paused", "reason": reason}))
                 .await?;
             run.lock().stopping = false;
-            self.touch(run);
             self.report_stop(run, reason, None).await;
             return Ok(());
         }
@@ -1463,8 +1430,6 @@ impl Coordinator {
         self.notify(run, "completion", title, line);
         let root = run.lock().root.clone();
         locked(&self.runs).remove(&run.tab);
-        self.port
-            .tell("mirror", &json!({"tab": run.tab, "gone": true}));
         self.port.tell("runEnded", &json!({"root": root}));
         Ok(())
     }
@@ -1528,8 +1493,7 @@ impl Coordinator {
             parent: run.tab.clone(),
             root: root.clone(),
         };
-        locked(&self.child_runs).insert(tab.clone(), child_run.clone());
-        self.touch_child(&tab, Some(&child_run));
+        locked(&self.child_runs).insert(tab.clone(), child_run);
         {
             let mut state = run.lock();
             state.children.push(Child {
@@ -1544,7 +1508,6 @@ impl Coordinator {
                 state.child_branches.insert(branch);
             }
         }
-        self.touch(&run);
         let (this, again) = (self.clone(), run.clone());
         self.track(async move { this.refresh(&again).await });
         Ok(())
@@ -1561,7 +1524,6 @@ impl Coordinator {
             state.children = kept;
             ended
         };
-        self.touch(run);
         let (mut tokens, mut usd) = (0f64, 0f64);
         for child in &children {
             let stats = self
@@ -1587,9 +1549,7 @@ impl Coordinator {
                 );
                 let _ = self.stock(&child.tab, json!({"type": "abort"})).await;
             }
-            if locked(&self.child_runs).remove(&child.tab).is_some() {
-                self.touch_child(&child.tab, None);
-            }
+            locked(&self.child_runs).remove(&child.tab);
             let _ = self
                 .port
                 .ask::<Value, _>("release", &json!({"tab": child.tab}))
@@ -1732,13 +1692,7 @@ impl Coordinator {
 
     async fn check_release(self: &Arc<Self>, run: &Arc<Run>, version: &str, url: &str) -> R<()> {
         let root = run.lock().root.clone();
-        let info: Option<Value> = if self.gh_run_override {
-            self.port
-                .ask("ghRun", &json!({"cwd": root, "url": url}))
-                .await?
-        } else {
-            release_status(&root, url).await
-        };
+        let info = release_status(&root, url).await;
         let Some(info) = info.filter(|info| text(info, "status") == Some("completed")) else {
             return Ok(());
         };
@@ -1795,7 +1749,6 @@ impl Coordinator {
                 }
                 waited && ok
             };
-            self.touch(run);
             if waited {
                 self.begin_stop(run, "user").await;
             }

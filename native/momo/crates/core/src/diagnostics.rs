@@ -7,9 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
-use momo_base::relock::Relock;
-use std::sync::Mutex;
+use crate::server::Fault;
 
 /// In particular, unredacted conclusions never leave the core.
 pub(crate) async fn redact(texts: &[&str]) -> Result<Vec<String>, Fault> {
@@ -24,20 +22,6 @@ fn redaction_failure() -> Fault {
         "redaction_failed",
         "The diagnostics redactor did not return text",
     )
-}
-
-// Only a hosted launch has these counters. No log text or credentials cross
-// this boundary. Discard a detached launcher's contribution on its next read.
-static HOST: Mutex<Option<(crate::server::Events, Host)>> = Mutex::new(None);
-
-pub(crate) fn register(registry: &mut Registry) {
-    registry.add("diagnostics.hostFacts", |call| {
-        crate::server::at_once((|| {
-            let facts: Host = call.params()?;
-            *HOST.relock() = Some((call.events, facts));
-            crate::server::Reply::json(&Value::Null)
-        })())
-    });
 }
 
 #[derive(Deserialize)]
@@ -70,17 +54,7 @@ struct Display {
     reduced_motion: Option<bool>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[derive(Default, Clone)]
-struct Host {
-    node: String,
-    cut_off_callers: u64,
-    #[serde(skip)]
-    paired: Paired,
-}
-
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct Paired {
     hosts: Vec<String>,
     devices: Vec<String>,
@@ -189,7 +163,7 @@ fn paired_line(label: &str, versions: &[String]) -> String {
 
 // Mark log lines so the shared redactor can remove secrets *before* applying its per-entry clip.
 // A PEM block or credential extending beyond the clip must never be partially exposed.
-fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec<Value> {
+fn lines(generated: &str, facts: Shell, peers: Paired, setup: Option<Value>) -> Vec<Value> {
     let s = facts.system;
     let setup = setup.as_ref().filter(|state| state.is_object());
     let items = setup
@@ -216,14 +190,7 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
         "## Versions".into(),
         format!("Momo: {}{dev}", s.app_version),
         format!("omp: {omp}"),
-        if host.node.is_empty() {
-            format!("Shell: {}, Chrome {}", s.electron, s.chrome)
-        } else {
-            format!(
-                "Shell: {}, Chrome {}, Node {}",
-                s.electron, s.chrome, host.node
-            )
-        },
+        format!("Shell: {}, Chrome {}", s.electron, s.chrome),
         format!(
             "OS: {} {} (kernel {}), {}",
             s.platform, s.os_version, s.os_release, s.arch
@@ -237,12 +204,6 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
     .into_iter()
     .map(Value::String)
     .collect();
-    if host.cut_off_callers != 0 {
-        lines.push(json!(format!(
-            "Hub calls given up that cut off their caller (core kept): {}",
-            host.cut_off_callers
-        )));
-    }
     lines.extend([json!(""), json!("## Machine setup")]);
     if let Some(state) = setup {
         let omp = if state["ompReady"] == true {
@@ -265,11 +226,8 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
     lines.extend([
         json!(""),
         json!("## Paired computers"),
-        json!(paired_line("Hosts this computer uses", &host.paired.hosts)),
-        json!(paired_line(
-            "Devices using this computer",
-            &host.paired.devices
-        )),
+        json!(paired_line("Hosts this computer uses", &peers.hosts)),
+        json!(paired_line("Devices using this computer", &peers.devices)),
         json!(""),
     ]);
     if !facts.probe_lines.is_empty() {
@@ -296,22 +254,17 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
 pub(crate) fn build(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let generated = momo_base::clock::iso(momo_base::clock::wall_ms());
-        let mut host = HOST
-            .relock()
-            .as_ref()
-            .filter(|(events, _)| events.same_output(events))
-            .map(|(_, facts)| facts.clone())
-            .unwrap_or_default();
-        // A diagnostic must still work during setup or if the device service is unavailable.
-        if let Ok(Some(state)) = crate::remote::ipc_get_state(ctx.clone(), vec![]).await {
-            host.paired = paired(&state);
-        }
+        // Diagnostics also work before the device service is available.
+        let peers = match crate::remote::ipc_get_state(ctx.clone(), vec![]).await {
+            Ok(Some(state)) => paired(&state),
+            _ => Paired::default(),
+        };
         let shell: Shell = crate::ipc::shell_request("diagnostics.facts", &Value::Null).await?;
-        let setup = match crate::tools::ipc::ipc_setup_get_state(ctx.clone(), vec![]).await {
+        let setup = match crate::tools::ipc::ipc_setup_get_state(ctx, vec![]).await {
             Err(e) if e.code == "closed" => None,
             result => result?,
         };
-        let lines = lines(&generated, shell, host, setup);
+        let lines = lines(&generated, shell, peers, setup);
         let report = tokio::task::spawn_blocking(move || redact::report(&lines))
             .await
             .map_err(|_| redaction_failure())?;
@@ -331,20 +284,15 @@ mod tests {
             "logLines": ["recent"], "probeLines": ["probe"]
         })).unwrap()
     }
-    fn host() -> Host {
-        Host {
-            node: "22.16.0".into(),
-            cut_off_callers: 3,
-            paired: paired(&json!({
+    fn peers() -> Paired {
+        paired(&json!({
                 "hosts":[{"state":"online","appVersion":"0.52.7"},{"state":"offline","appVersion":"0.51.0"},
                          {"state":"online","appVersion":"0.50.0"},{"state":"online","appVersion":""}],
                 "host":{"peers":[{"online":false,"appVersion":"0.52.1"},{"online":true}]}
-            })),
-        }
+        }))
     }
 
-    /// Exercise the page entry with distinct shell/main outputs. The shell only sees a fixed
-    /// request (the page's args never choose a path). Raw logs never reach the hosted client.
+    /// The page cannot choose a path. Only the shell receives a request for raw logs.
     #[tokio::test]
     async fn the_report_is_redacted_before_leaving_the_core() {
         use crate::server::{Call, Events, Scope};
@@ -352,7 +300,6 @@ mod tests {
 
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         let registry = crate::registry();
-        let (main, _main_output, mut main_frames) = Events::capture();
         let (shell, _shell_output, mut shell_frames) = Events::capture();
         let send = |name: &str, events: &Events, params: Value| {
             registry.get(name).unwrap()(Call {
@@ -369,13 +316,7 @@ mod tests {
         )
         .await
         .unwrap();
-        send(
-            "diagnostics.hostFacts",
-            &main,
-            json!({"node":"24","cutOffCallers":0}),
-        )
-        .await
-        .unwrap();
+        assert!(registry.get("diagnostics.hostFacts").is_none());
         let page = tokio::spawn(send(
             "ipc.call",
             &shell,
@@ -403,8 +344,7 @@ mod tests {
         let text = report["value"].as_str().unwrap();
         assert!(text.contains("token=<secret>"));
         assert!(!text.contains("private-marker"));
-        assert!(main_frames.try_recv().is_err());
-        *HOST.relock() = None;
+        assert!(text.contains("Shell: shell, Chrome ?\n"));
         crate::ports::close_all(&shell);
     }
 
@@ -415,14 +355,14 @@ mod tests {
             {"id":"omp","phase":"present","presence":{"kind":"outdated","version":"18.11.1","minimum":"19.2.0"}},
             {"id":"gh","phase":"failed","presence":{"kind":"missing"},"failure":{"reason":"network","exitCode":6}}
         ]});
-        let report = lines("2026-10-18T05:00:00.000Z", shell(), host(), Some(setup));
+        let report = lines("2026-10-18T05:00:00.000Z", shell(), peers(), Some(setup));
         assert_eq!(
             json!(report),
             json!([
                 "Momo diagnostics","Redacted on this computer; nothing was uploaded. Check it before you share it.",
                 "Generated: 2026-10-18T05:00:00.000Z","","## Versions","Momo: 0.35.1","omp: 18.11.1",
-                "Shell: 36.4.0, Chrome 136.0.7103.113, Node 22.16.0","OS: darwin 26.0.1 (kernel 25.0.0), arm64",
-                "Language: ko","Display: software rendering, Reduce motion on","Hub calls given up that cut off their caller (core kept): 3",
+                "Shell: 36.4.0, Chrome 136.0.7103.113","OS: darwin 26.0.1 (kernel 25.0.0), arm64",
+                "Language: ko","Display: software rendering, Reduce motion on",
                 "","## Machine setup","Machine setup: omp ready, automatic install off",
                 "- bun (required): present; present 1.2.19 (/Users/example/.bun/bin/bun)",
                 "- omp: present; outdated 18.11.1 < 19.2.0","- gh: failed; missing; failed: network exit 6",
@@ -442,9 +382,7 @@ mod tests {
         facts.display.reduced_motion = None;
         facts.log_lines.clear();
         facts.probe_lines.clear();
-        let mut host = host();
-        host.cut_off_callers = 0;
-        let report = lines("now", facts, host, None);
+        let report = lines("now", facts, peers(), None);
         let text = report
             .iter()
             .filter_map(Value::as_str)

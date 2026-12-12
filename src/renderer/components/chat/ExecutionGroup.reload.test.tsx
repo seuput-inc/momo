@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act, type ReactElement } from "react";
+import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../shared/rpc-types";
@@ -41,7 +41,7 @@ function setLanguage(lang: "en" | "ko"): void {
 	};
 }
 
-async function mount(element: ReactElement): Promise<void> {
+async function mount(element: ReactNode): Promise<void> {
 	container = document.createElement("div") as unknown as HTMLElement;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
@@ -493,22 +493,20 @@ describe("todo row after a reload", () => {
 		const turns = workTurns(rows, false, messages);
 		const groups = rows.filter(row => row.kind === "process");
 		await mount(
-			<>
-				{groups.map(row => (
-					<ExecutionGroup
-						key={row.toolCallIds[0]}
-						expanded={false}
-						onExpandedChange={() => {}}
-						stepCount={row.stepCount}
-						toolCallIds={row.toolCallIds}
-						stoppedAt={row.stoppedAt}
-						turn={turns.get(row)?.turn}
-						endsTurn={turns.get(row)?.last}
-					>
-						<div />
-					</ExecutionGroup>
-				))}
-			</>,
+			groups.map(row => (
+				<ExecutionGroup
+					key={row.toolCallIds[0]}
+					expanded={false}
+					onExpandedChange={() => {}}
+					stepCount={row.stepCount}
+					toolCallIds={row.toolCallIds}
+					stoppedAt={row.stoppedAt}
+					turn={turns.get(row)?.turn}
+					endsTurn={turns.get(row)?.last}
+				>
+					<div />
+				</ExecutionGroup>
+			)),
 		);
 		const heads = [...container.querySelectorAll(".omp-execution-group")].map(card => [
 			card.getAttribute("data-state"),

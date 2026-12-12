@@ -1,20 +1,6 @@
-//! The command entry (unit 9a, H(c)): the channels of the page's `invoke`/`send` the core serves itself. The Tauri
-//! shell (`crates/tauri-shell/src/core_ipc.rs`) hands `IPC_POLICY` and `<userData>` once per core (`ipc.start`) and
-//! sends every call of a channel listed in `channels.json` here over its `client: "shell"` connection (`ipc.call`):
-//! desktop page calls directly from `omp_ipc`, and main's own callers (paired pages, agents) through the shell's
-//! `ipc.call`, keeping one writer per lane.
-//!
-//! The table names channels and their handlers, nothing else: a channel's direction and web permission are
-//! `IPC_POLICY`'s (`src/main/web/ipc-policy.ts`, typed over the channel union), which the shell hands over as data in
-//! `ipc.start`. A channel served here that the policy does not list as `invoke` or `send` refuses the start.
-//!
-//! Order: a page's calls reach a handler in the order the page made them, as Electron runs them. Each caller (a
-//! window's page, a paired page's connection) has a lane that takes its calls in the order their lines came (the
-//! server calls `ipc.call`'s handler before it reads the next line). A `send` runs to its end before the lane takes
-//! the next call; an `invoke` is started (its handler called) in turn and then answers on its own, as an async
-//! Electron handler does.
-//!
-//! The web permission check of a paired page's call stays in main's `ws-router.ts` until the web router moves (8c).
+//! Desktop and paired page IPC. At `ipc.start` the shell provides the profile and channel directions.
+//! Each caller has an ordered lane. A send finishes before the next call starts. Invokes begin in
+//! order and answer independently. The web router checks paired page grants before dispatch.
 
 pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext};
 use momo_base::relock::Relock;
@@ -46,15 +32,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::server::{Answer, Call, Fault, Registry, Reply};
 
-/// The shell supplies a desktop
-/// page's id; WebWindows registers its negative id with the router for the lifetime of a paired device's window.
+/// Desktop windows have positive ids. A paired window must still be registered with the web router.
 fn local_read_window(ctx: &IpcContext) -> Option<i64> {
     let caller = &ctx.caller;
     let win = caller.window?;
     let page = if win > 0 {
-        caller.conn_id.is_none()
-            && caller.device_id.is_none()
-            && caller.native_window != Some(false)
+        caller.is_desktop_origin()
     } else {
         win < 0
             && caller.conn_id.as_deref().is_some_and(|id| !id.is_empty())
@@ -365,7 +348,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "diagnostics:build",
-        handler: crate::diagnostic_bundle::ipc_diagnostics_build,
+        handler: crate::diagnostics::build,
     },
     Owned {
         channel: "disk-care:get-state",

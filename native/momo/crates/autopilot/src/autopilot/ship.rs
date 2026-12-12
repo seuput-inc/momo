@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::desktop::Host;
-use super::land_check::{self, Input as CheckInput, LandCheck};
+use super::land_check::{self, Input as CheckInput};
 use super::steps::{Ended, Steps};
 use crate::fs::order::{is_js_space, js_trim};
 use crate::git::run::Git;
@@ -255,25 +255,17 @@ pub struct PrInput {
     pub draft: bool,
 }
 
-/// What a ship queue needs of whoever owns it (the run, or a parity suite's stand-ins).
+/// Notifications and journal operations supplied by the owning run.
 pub trait Hooks: Send + Sync {
-    /// The standalone ship parity harness can hold a runner to exercise a stalled step.
-    fn git(&self) -> Fut<Result<Git, Fault>> {
-        Box::pin(super::git_from())
-    }
     /// Journal a ref move the audit must allow (`modes.autopilot_ship_action`).
     fn journal(&self, action: Value) -> Fut<Result<(), String>>;
     /// The queue changed: broadcast it.
-    fn changed(&self, queue: Vec<QueueItem>);
+    fn changed(&self);
     /// A revert went through: mark the cycle (`modes.autopilot_mark_reverted`).
     fn reverted(&self, cycle: i64) -> Fut<Result<(), String>>;
     /// The pull request's title and body: the cycle log.
     fn pr_text(&self) -> Fut<Result<(String, String), String>>;
     fn pr_create(&self, cwd: String, input: PrInput) -> Fut<Result<(String, i64), String>>;
-    /// A check of a land candidate when the owner brings its own (a parity suite's); none: the temporary checkout's.
-    fn check_candidate(&self, _input: &CheckInput) -> Option<Fut<LandCheck>> {
-        None
-    }
 }
 
 pub type Accept = Arc<dyn Fn(&QueueItem) -> bool + Send + Sync>;
@@ -536,7 +528,7 @@ impl ShipRunner {
     }
 
     fn broadcast(&self) {
-        self.hooks.changed(self.queue());
+        self.hooks.changed();
     }
 
     fn update(&self, id: &str, change: impl FnOnce(&mut QueueItem)) {
@@ -666,7 +658,7 @@ impl ShipRunner {
                 pushed: None,
                 land: None,
             };
-            let done = match self.hooks.git().await {
+            let done = match super::git_from().await {
                 Ok(git) => self.run_item(&git, &target, &item, &mut result).await,
                 Err(fault) => Err(fault.into()),
             };
@@ -944,19 +936,14 @@ impl ShipRunner {
                         command: check.clone(),
                         timeout_ms: None,
                     };
-                    let checked = match self.hooks.check_candidate(&input) {
-                        Some(custom) => custom.await,
-                        None => {
-                            land_check::check_candidate(
-                                git,
-                                &self.port,
-                                &input,
-                                self.stop_grace,
-                                &super::steps::step_scope(),
-                            )
-                            .await
-                        }
-                    };
+                    let checked = land_check::check_candidate(
+                        git,
+                        &self.port,
+                        &input,
+                        self.stop_grace,
+                        &super::steps::step_scope(),
+                    )
+                    .await;
                     if !checked.ok {
                         let why = if checked.timed_out {
                             "timed out".to_owned()

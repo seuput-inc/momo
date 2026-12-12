@@ -4,6 +4,17 @@ The shell starts the desktop through `entry::start_desktop` and owns each genera
 
 Run `bun scripts/rust-runtime-scope.ts --check-inventory` to check the preload and installed-stock boundaries. The remaining mixed rows describe code in Bun workers and the bridge. For each installed platform, run `bun scripts/verify-no-node.ts package <path>` on the app bundle or installation directory. This samples descendants, checks the page-load log and checks shutdown. It cannot prove the absence of very short-lived processes. Use `bun scripts/e2e-native-inventory.ts --require-native` for the separate Playwright migration gate.
 
+## Stage 3 Wave C · Native cleanup complete (#97)
+
+After the Stage 2 B4 cutover (`2adc4dd7`), the desktop has one owner for each operation.
+
+- Autopilot receives ordered events in the core. The page overlay and approval checks read live run state. The old coordinator and shipping RPCs are gone. Only the Rust test harness uses a port to simulate callbacks.
+- The shell runs quit steps directly on worker threads. Tickets still reject late answers. Window entry and reconnects share the launch snapshot. Diagnostics read shell facts and peer versions directly.
+- The native IPC caller identifies desktop origins independently of window availability. Local operations that require a window also check its positive id. The shared port protocol still carries shell requests and live service events.
+- `momo-core --own` serves the tooling client in `scripts/tooling/core/process.ts`. The page's `system:info` response keeps `node` set to `"none"` for compatibility.
+
+The inventory check covers the source boundary. Installed-package checks and the Playwright migration gate above remain separate.
+
 ## Historical migration ledger
 
 The following notes describe the implementation at each landing. References to the old main tree, Node boot option and former inventory tables are historical.
