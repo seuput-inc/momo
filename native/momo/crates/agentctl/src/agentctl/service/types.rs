@@ -859,6 +859,11 @@ impl SessionSummary {
     pub fn is_unsaved(&self) -> bool {
         self.session_path.starts_with("tab:")
     }
+
+    /// A saved session this computer is running on behalf of another device.
+    pub fn is_hosted(&self) -> bool {
+        self.open_for.is_some() && !self.is_unsaved()
+    }
 }
 
 /// `runningAgentCount`: the subagents of a summary that run now (not waiting, not failed).
@@ -876,7 +881,7 @@ pub fn running_agent_count(summary: Option<&SessionSummary>) -> usize {
 pub fn hosted_summaries(sessions: &[SessionSummary]) -> Vec<SessionSummary> {
     sessions
         .iter()
-        .filter(|summary| summary.open_for.is_some() && !summary.is_unsaved())
+        .filter(|summary| summary.is_hosted())
         .cloned()
         .collect()
 }

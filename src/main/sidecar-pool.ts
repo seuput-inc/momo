@@ -301,6 +301,7 @@ interface PendingAcquire {
 
 /** The facts the core asks of a sidecar (`facts`): what only the live object can say. */
 interface SidecarFacts {
+	statusPayload?: SidecarStatusPayload;
 	stockSpawn?: number;
 	controlPort?: number;
 	botChatId?: string;
@@ -865,6 +866,7 @@ export class SidecarPool {
 					if (!handle) continue;
 					const sidecar = handle.sidecar;
 					facts[id] = {
+						...(item.includeStatus === true && { statusPayload: sidecar.statusPayload }),
 						stockSpawn: sidecar instanceof SidecarManager ? sidecar.stockSpawn : undefined,
 						controlPort: this.controlPort,
 						botChatId: handle.botChat?.botChatId ?? sidecar.restoredBotId,
@@ -892,7 +894,8 @@ export class SidecarPool {
 				const sidecar = this.#handles.get(tab)?.sidecar;
 				const file = (item.sessionFile as string | null) ?? undefined;
 				if (!sidecar) return null;
-				if (q === "start" && !file) sidecar.start();
+				if (typeof item.cwd === "string") sidecar.restart(item.cwd);
+				else if (q === "start" && !file) sidecar.start();
 				else if (typeof item.lane === "string" && sidecar instanceof SidecarManager)
 					return sidecar.restartForPool(item.lane, file);
 				else sidecar.restart(undefined, file);

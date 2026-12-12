@@ -171,7 +171,6 @@ pub(crate) async fn ipc_restart(
     win: i64,
     tab: Option<String>,
     session: Option<String>,
-    include_external: bool,
 ) -> Result<bool, Fault> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
@@ -179,16 +178,12 @@ pub(crate) async fn ipc_restart(
                 return Ok(false);
             };
             let target = ctx.with(|pool| {
-                Ctx::entry_for_window(pool, win, tab.as_deref())
-                    .filter(|entry| {
-                        include_external || (entry.device.is_none() && !entry.hosted_view)
-                    })
-                    .map(|entry| {
-                        (
-                            entry.tab_id.clone(),
-                            session.or_else(|| entry.session_file.clone()),
-                        )
-                    })
+                Ctx::entry_for_window(pool, win, tab.as_deref()).map(|entry| {
+                    (
+                        entry.tab_id.clone(),
+                        session.or_else(|| entry.session_file.clone()),
+                    )
+                })
             });
             let Some((tab, file)) = target else {
                 return Ok(false);
