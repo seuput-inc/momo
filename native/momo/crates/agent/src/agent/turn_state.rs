@@ -187,6 +187,17 @@ impl TurnObserver {
         self.phase
     }
 
+    /// Text can arrive between parallel tools, so the most recent phase alone
+    /// is insufficient. A starting turn has yet to take its original input.
+    pub fn can_interrupt_for_steer(&self, generation: u64) -> bool {
+        self.turn_active
+            && self.turn_gen == Some(generation)
+            && matches!(self.phase, TurnPhase::Responding | TurnPhase::Thinking)
+            && self.running_tools.is_empty()
+            && self.announced_tools.is_empty()
+            && self.pending_approvals.is_empty()
+    }
+
     pub fn is_compacting(&self) -> bool {
         self.compacting
     }
