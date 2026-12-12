@@ -45,12 +45,13 @@ export function useThinkingSelector(): ThinkingSelector {
 }
 
 /** The model picker's effort row: its label over the radio row, nothing under it (the labels say each level). */
-export function ThinkingLevelField() {
+export function ThinkingLevelField({ levels }: { levels?: readonly ThinkingLevel[] }) {
 	const t = useT();
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 
-	const available = useModelStore(pickerLevels);
+	const reported = useModelStore(pickerLevels);
+	const available = levels ?? reported;
 	const current = useThinkingSelector();
 	const picked = useModelStore(pickerEffort);
 	const nativeBackend = useModelStore(pickerNative);
@@ -80,8 +81,12 @@ export function ThinkingLevelField() {
 			</span>
 			<SegmentedChoice
 				aria-labelledby={labelId}
-				className="w-full"
-				fit="equal"
+				className={
+					options.length > 5
+						? "w-full flex-wrap [&>button]:min-w-max [&>button]:basis-1/5"
+						: "w-full flex-wrap [&>button]:min-w-max"
+				}
+				fit="auto"
 				onChange={select}
 				optionAttr="data-thinking-option"
 				reselect={held !== null && held !== selected}

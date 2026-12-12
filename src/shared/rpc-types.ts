@@ -2565,7 +2565,8 @@ export type ThinkingLevel =
 	| "high"
 	| "xhigh"
 	| "max"
-	| "ultra";
+	| "ultra"
+	| "persistent";
 
 /**
  * Extension-UI methods that block until the user responds — the "waiting for
@@ -2605,6 +2606,7 @@ export const THINKING_LEVEL_VALUES: readonly ThinkingLevel[] = [
 	"xhigh",
 	"max",
 	"ultra",
+	"persistent",
 ];
 
 /** Runtime narrowing for wire values (thinking_level_changed.configured, get_state). */

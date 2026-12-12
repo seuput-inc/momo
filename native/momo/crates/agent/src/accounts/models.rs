@@ -208,6 +208,17 @@ pub(super) fn collapse_effort_variants(
             .reasoning_efforts
             .sort_by_key(|level| ladder_rank(level));
     }
+    // Some agy snapshots list just the Neon family without thought_level options.
+    // Its ACP selector offers these four levels (see the agy session/new fixture in live.rs).
+    // Never expand a narrower advertised set or infer support for unrelated models.
+    for row in &mut out {
+        if row.id == "gemini-4-neon" && row.reasoning_efforts.is_empty() {
+            row.reasoning_efforts = ["low", "medium", "high", "xhigh"]
+                .map(String::from)
+                .to_vec();
+            row.reasoning = true;
+        }
+    }
     out
 }
 
@@ -766,6 +777,29 @@ mod tests {
         AccountModelDescriptor {
             reasoning_efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
             ..model(id, name, "google", None, !efforts.is_empty(), None)
+        }
+    }
+
+    #[test]
+    fn neon_recovers_missing_efforts_without_overriding_advertised_levels() {
+        for (levels, expected) in [
+            (vec![], vec!["low", "medium", "high", "xhigh"]),
+            (vec!["low", "high"], vec!["low", "high"]),
+        ] {
+            let rows = collapse_effort_variants(
+                vec![
+                    tagged("gemini-4-neon", "Neon", &levels),
+                    tagged("other", "Other", &[]),
+                ],
+                &[],
+            );
+            assert!(rows[0].reasoning);
+            assert_eq!(rows[0].reasoning_efforts, expected);
+            assert!(rows[1].reasoning_efforts.is_empty());
+            assert_eq!(
+                effort_variant_of(&rows, "gemini-4-neon-high").unwrap().1,
+                "high"
+            );
         }
     }
 
