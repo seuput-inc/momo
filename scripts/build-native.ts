@@ -76,6 +76,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"resources/gui-bridge/worker-contract.json",
 		"src/shared/native-agent-templates.json",
 		"src/shared/omp-minimum.json",
+		"src/shared/ipc-error-codes.ts",
 		"src/shared/ipc-types.ts",
 		"native/momo/crates/shell/src/idle_time.rs",
 		"native/momo/crates/tauri-shell/src/native_labels.json",
