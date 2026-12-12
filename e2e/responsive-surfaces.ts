@@ -3605,7 +3605,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "composer-queue",
 		area: "A",
-		title: "Inline queue with a promoted message and a follow-up waiting behind a running turn",
+		title: "Inline queue with a steer and a follow-up waiting behind a running turn",
 		open: async page => {
 			const input = page.locator("[data-composer-input]").first();
 			const send = page.getByRole("button", { name: "Send", exact: true }).first();
@@ -3624,8 +3624,7 @@ export const SURFACES: readonly Surface[] = [
 				.first()
 				.waitFor({ state: "visible", timeout: 30_000 });
 			await type("Check the failing test first");
-			await page.locator("[data-queue-primary]").click();
-			await type("Then write the release note");
+			await type("-> Then write the release note");
 			const header = page.locator("[data-queue-toggle]").first();
 			await header.filter({ hasText: "2" }).waitFor({ state: "visible", timeout: 15_000 });
 		},

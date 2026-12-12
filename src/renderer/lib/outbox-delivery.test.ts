@@ -102,7 +102,7 @@ describe("outbox delivery", () => {
 			{ message: "two", deliveryId: ids[1] },
 		]);
 		expect(commandForTab.mock.calls.find(([, command]) => command.type === "prompt")?.[1]).toMatchObject({
-			streamingBehavior: "followUp",
+			streamingBehavior: "steer",
 		});
 	});
 

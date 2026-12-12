@@ -539,15 +539,15 @@ describe("InputArea queue shorthand submit", () => {
 		expect(steer).not.toHaveBeenCalled();
 	});
 
-	it("queues a plain message while streaming", async () => {
+	it("steers a running turn with plain Enter", async () => {
 		await mount();
 		await typeInto(findTextarea(), "plain guidance");
 		await pressEnter(findTextarea());
 		await flush();
 		await flush();
 
-		expect(followUp).toHaveBeenCalledWith("plain guidance", []);
-		expect(steer).not.toHaveBeenCalled();
+		expect(steer).toHaveBeenCalledWith("plain guidance", []);
+		expect(followUp).not.toHaveBeenCalled();
 	});
 
 	it("renders an idle prompt before its RPC settles and replaces the local echo on delivery", async () => {
@@ -594,14 +594,16 @@ describe("InputArea queue shorthand submit", () => {
 		await flush();
 	});
 
-	it("queues a follow-up from Send and each send chord", async () => {
+	it("steers from Send and each send chord", async () => {
 		await mount();
 		expect(document.querySelector("[data-send-mode]")).toBeNull();
 		await typeInto(findTextarea(), "do this now");
-		expect(document.querySelector('[data-slot="send"] button')?.getAttribute("data-send-lane")).toBe("followUp");
-		await pressEnter(findTextarea());
+		const send = document.querySelector('[data-slot="send"] button');
+		if (!send) throw new Error("Send missing");
+		expect(send.getAttribute("data-send-lane")).toBe("steer");
+		await click(send as unknown as TestElement);
 		await flush();
-		expect(followUp).toHaveBeenLastCalledWith("do this now", []);
+		expect(steer).toHaveBeenLastCalledWith("do this now", []);
 
 		for (const [text, modifiers] of [
 			["by ctrl enter", { ctrlKey: true }],
@@ -610,9 +612,9 @@ describe("InputArea queue shorthand submit", () => {
 			await typeInto(findTextarea(), text);
 			await pressEnter(findTextarea(), modifiers);
 			await flush();
-			expect(followUp).toHaveBeenLastCalledWith(text, []);
+			expect(steer).toHaveBeenLastCalledWith(text, []);
 		}
-		expect(steer).not.toHaveBeenCalled();
+		expect(followUp).not.toHaveBeenCalled();
 	});
 
 	it("does not dispatch a deferred prompt through a tab selected after Enter", async () => {
@@ -2420,10 +2422,10 @@ describe("InputArea composer audit", () => {
 		// Shift+Enter: the field's own newline, never the completion.
 		expect((await pressKey({ key: "Enter", shiftKey: true })).defaultPrevented).toBe(false);
 		expect(draft()).toBe("check /rev");
-		// ⌘↵ sends what is typed (a follow-up while the turn runs).
+		// ⌘↵ sends what is typed (a steer while the turn runs).
 		await pressKey({ key: "Enter", metaKey: true });
 		await flush();
-		expect(followUp).toHaveBeenCalledWith("check /rev", []);
+		expect(steer).toHaveBeenCalledWith("check /rev", []);
 	});
 
 	it("L1: a menu closed with Esc or ← stays closed while the caret moves in its token, until an edit", async () => {
@@ -2643,7 +2645,7 @@ describe("InputArea composer audit", () => {
 			const stopAndSend = document.querySelector("button[data-dictation-send]") as unknown as TestElement | null;
 			if (!stopAndSend) throw new Error("Stop and send missing");
 			await click(stopAndSend);
-			await vi.waitFor(() => expect(followUp).toHaveBeenCalledWith("hello there", [image("AQ==").content]));
+			await vi.waitFor(() => expect(steer).toHaveBeenCalledWith("hello there", [image("AQ==").content]));
 		} finally {
 			uninstallFakeMic();
 		}

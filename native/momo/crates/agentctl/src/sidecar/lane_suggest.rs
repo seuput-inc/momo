@@ -646,6 +646,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn instructions_before_admission_reach_the_first_request_but_follow_ups_wait() {
+        let mut rig = judge_rig(Answer::Level, true);
+        for command in [
+            json!({"type":"prompt","message":"first task","streamingBehavior":"steer"}),
+            json!({"type":"follow_up","message":"later task"}),
+            json!({"type":"steer","message":"check tests","images":[{"type":"image","mimeType":"image/png","data":"AQ=="}]}),
+            json!({"type":"prompt","message":"also lint","streamingBehavior":"steer"}),
+        ] {
+            let ack = immediate(&mut rig.lane, command.clone());
+            assert_eq!(ack["command"], command["type"]);
+        }
+        let queue = rig.lane.agent.queue_snapshot();
+        assert_eq!(queue["steering"].as_array().unwrap().len(), 2);
+        assert_eq!(queue["followUp"][0]["text"], "later task");
+        drain_turns(&mut rig).await;
+        let inputs = rig.fake.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 4);
+        assert_eq!(inputs[1].prompt, "first task\n\ncheck tests\n\nalso lint");
+        assert_eq!(inputs[1].attachments.len(), 1);
+        assert_eq!(inputs[3].prompt, "later task");
+        assert!(inputs[3].attachments.is_empty());
+    }
+
+    #[tokio::test]
     async fn concurrent_prompts_are_acknowledged_before_judging_and_delivered_in_order() {
         let mut rig = judge_rig(Answer::Level, true);
         for text in ["first task", "second task"] {

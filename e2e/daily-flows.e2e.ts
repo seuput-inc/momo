@@ -840,13 +840,10 @@ test("daily flow d: a notification click opens its tab on the phone, a steer arr
 			// its echo), never twice, and the record holds one frame.
 			await phone.waitForTimeout(1500);
 			expect(await steerRows.count()).toBeLessThanOrEqual(1);
-			// A web page's composer leaves the choice to the host: the host queues the prompt if a turn runs.
-			expect((await dFrames(record)).filter(dSent)).toMatchObject([
-				{ type: "prompt", streamingBehavior: "followUp" },
-			]);
+			// A web page's composer leaves the choice to the host: stock's steer is a prompt with `streamingBehavior: "steer"`.
+			expect((await dFrames(record)).filter(dSent)).toMatchObject([{ type: "prompt", streamingBehavior: "steer" }]);
 			// The running loop takes the steer in as its own user message: it stays on the page as the person's bubble
 			// and the record still holds the one frame.
-			await phone.locator("[data-queue-primary]").click();
 			expect(await dBash(phone, tabA, "fixture:steer-next")).toMatchObject({ success: true });
 			await expect
 				.poll(() => phone.getByText("steer from the phone", { exact: true }).count(), { timeout: 30_000 })

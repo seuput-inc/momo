@@ -244,7 +244,7 @@ impl AgentCapabilities {
                     streaming_thinking: true,
                     structured_tool_calls: true,
                     tool_approvals: true,
-                    mid_turn_steer: true,
+                    mid_turn_steer: !matches!(cli, ProviderCliKind::Antigravity),
                     interrupt: true,
                     resume: true,
                     idle_hibernation: true,

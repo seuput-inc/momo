@@ -4,7 +4,7 @@
  *   bash badge), and ↑ sends the paste's text again, never the bare `[Paste #N]` marker;
  * - "+ › Use a skill…" puts the keys in the picker's search (they went to the composer, and Enter
  *   sent the draft);
- * - a message sent while a turn runs is a follow-up (no lane chip exists), and Stop leaves typing in the field;
+ * - a message sent while a turn runs is a steer (no lane chip exists), and Stop leaves typing in the field;
  * - Stop and Esc withdraw a prompt the automatic mode choice still holds back: nothing reaches
  *   omp, the plan it picked ends, the draft returns (there was no Stop, and Esc Esc opened the
  *   rewind picker);
@@ -105,7 +105,7 @@ async function pasteText(page: Page, text: string): Promise<void> {
 	}, text);
 }
 
-test("+ › Use a skill… takes the keys; a running turn offers no lane chip and Send queues a follow-up; Stop keeps typing in the field", async () => {
+test("+ › Use a skill… takes the keys; a running turn offers no lane chip and Send steers it; Stop keeps typing in the field", async () => {
 	test.setTimeout(120_000);
 	const dirs = await profile("focus");
 	const { app, page, errors } = await launch(dirs);
@@ -134,8 +134,8 @@ test("+ › Use a skill… takes the keys; a running turn offers no lane chip an
 		await expect(running(page)).toBeVisible();
 		await input.fill("steer again");
 		await input.press("Enter");
-		await expect.poll(() => sentOfType(dirs.record, "follow_up")).toEqual(["steer again"]);
-		expect(await sentOfType(dirs.record, "steer")).toEqual([]);
+		await expect.poll(() => sentOfType(dirs.record, "steer")).toEqual(["steer again"]);
+		expect(await sentOfType(dirs.record, "follow_up")).toEqual([]);
 		expect(errors).toEqual([]);
 	} finally {
 		await exitApp(app);
@@ -311,7 +311,7 @@ test("removing an attachment, a card or a queued message, or cancelling a paste,
 		await input.fill("queued one");
 		await input.press("Enter");
 		const header = page.locator("[data-queue-toggle]");
-		await expect(header).toContainText("1 queued");
+		await expect(header).toContainText("Instructions (1)");
 		await page.getByRole("button", { name: "Edit: queued one" }).click();
 		// The field itself edits the queued message; Enter saves it.
 		await expect(input).toHaveValue("queued one");
@@ -439,7 +439,7 @@ test("Stop with queued messages pauses the queue: separate chips in one row, the
 			await input.press("Enter");
 			await expect(input).toHaveValue("");
 		}
-		await expect(page.locator("[data-queue-toggle]")).toContainText("2 queued");
+		await expect(page.locator("[data-queue-toggle]")).toContainText("Instructions (2)");
 		await input.fill("my half-typed draft");
 		// With a draft the button is Send: its right click offers the Stop that keeps the draft.
 		await page.locator('[data-slot="send"] button').click({ button: "right" });

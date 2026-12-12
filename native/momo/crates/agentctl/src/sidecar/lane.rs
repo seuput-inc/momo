@@ -463,7 +463,7 @@ pub enum Msg {
         title: Option<String>,
         answer: Option<TitleAnswer>,
     },
-    /// A prompt-suggestion request of a tab on another backend ended (`lane_suggest.rs`).
+    /// The transport could not inject an instruction. Recheck the turn on the lane before admitting it.
     AgentSteerReplacement {
         request: Value,
         generation: u64,
@@ -2031,12 +2031,28 @@ impl Lane {
                 turn_gen,
             } => {
                 if self.is_live(generation) {
-                    self.agent
-                        .transcript
-                        .assign_prompt_turn(&entry_id, turn_gen);
-                    // A `steer` the backend ran as a new turn: what the replaced turn left open closes now.
-                    let closed = self.agent.sync_turn_observer();
-                    self.emit_agent_frames(&closed);
+                    let mut frames = self.agent.sync_turn_observer();
+                    // An accepted instruction is visible even while a long tool produces no events.
+                    if self.agent.active_turn_in_flight()
+                        && self.agent.current_turn_gen() == turn_gen
+                    {
+                        self.agent
+                            .transcript
+                            .assign_prompt_turn(&entry_id, turn_gen);
+                        let session = self
+                            .agent
+                            .resume_handle
+                            .as_ref()
+                            .map_or(self.tab.as_str(), |h| h.native_id.as_str());
+                        self.agent
+                            .transcript
+                            .deliver_prompts(session, turn_gen, &mut frames);
+                    } else {
+                        self.agent
+                            .transcript
+                            .deliver_late_instruction(&entry_id, &mut frames);
+                    }
+                    self.emit_agent_frames(&frames);
                 }
             }
             Msg::AgentPromptUnsent {
@@ -2088,6 +2104,15 @@ impl Lane {
                         reply,
                         Err(Fault::new("busy", "Steer was superseded")),
                     );
+                } else if self.agent.active_turn_in_flight() {
+                    let response = json!({
+                        "type":"response", "command":request["type"], "success":true,
+                        "id":request["id"].as_str().map_or_else(|| format!("gui-{seq}"), str::to_owned),
+                    });
+                    self.agent.enqueue_instruction(request, seq, now_ms());
+                    let frames = self.agent.take_outbox();
+                    self.emit_agent_frames(&frames);
+                    self.on_agent_command_done(generation, seq, reply, Ok(response));
                 } else if !self.agent.start_judge(
                     &request,
                     seq,
@@ -3290,6 +3315,32 @@ impl Lane {
                     self.agent_judged(judged);
                 } else if judge_boot {
                     self.start_next_prompt();
+                } else if self.agent.active_turn_in_flight() {
+                    // A lazy start sent its initial prompt before the lane had a session to steer.
+                    // Reuse promotion's lossless fallback if the transport cannot take it yet.
+                    let pending: Vec<_> = self
+                        .agent
+                        .judge
+                        .queue
+                        .iter()
+                        .take_while(|item| item.steering())
+                        .map(|item| (item.seq, item.id()))
+                        .collect();
+                    for (seq, id) in pending {
+                        let _ = self.agent.dispatch_request(
+                            &json!({"type":"queue_move","queueId":id,"toLane":"steering"}),
+                            &self.tab,
+                            &self.cwd,
+                            seq,
+                            self.generation,
+                            now_ms(),
+                            self.inbox.clone(),
+                            &mut None,
+                            true,
+                        );
+                    }
+                    let frames = self.agent.take_outbox();
+                    self.emit_agent_frames(&frames);
                 }
                 // R9 P1-2: Reply `success` to `set_model` ONLY AFTER final attachment has committed!
                 if let Some(sr) = switch_reply {
@@ -3395,6 +3446,8 @@ impl Lane {
             &mut reply,
             false,
         );
+        let frames = self.agent.take_outbox();
+        self.emit_agent_frames(&frames);
         match result {
             Ok(DispatchOutcome::Deferred) => {}
             Ok(DispatchOutcome::Immediate(value)) => {
@@ -3761,7 +3814,7 @@ impl Lane {
                 self.emit_agent_frames(&frames);
             }
             let (seq, next) = (item.seq, item.request);
-            match self.agent.dispatch_request(
+            let dispatched = self.agent.dispatch_request(
                 &next,
                 &self.tab,
                 &self.cwd,
@@ -3771,7 +3824,10 @@ impl Lane {
                 self.inbox.clone(),
                 &mut None,
                 true,
-            ) {
+            );
+            let frames = self.agent.take_outbox();
+            self.emit_agent_frames(&frames);
+            match dispatched {
                 Ok(_) => break,
                 Err(fault) => {
                     let notice = json!({"type":"notice","level":"error","code":fault.code,"message":fault.message});
