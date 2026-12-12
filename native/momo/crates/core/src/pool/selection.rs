@@ -229,7 +229,7 @@ pub(super) async fn apply_selection(
     win: i64,
     request: &SetTabSelectionRequest,
     token: Option<u64>,
-) -> R<R<()>> {
+) -> R<()> {
     let tab = &request.tab_id;
     let _selection = queue(ctx, win, tab, token).await?;
     let registry = ctx

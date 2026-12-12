@@ -324,7 +324,7 @@ impl TurnTicket {
                     },
                     Some(self.token),
                 )
-                .await?;
+                .await;
             }
             if ctx
                 .set_tab_selection(self.win, &self.tab, account, model, provider)
