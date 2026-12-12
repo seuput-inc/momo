@@ -1,0 +1,69 @@
+{
+	"bridge": {
+		"arm": "modes.autopilot_arm",
+		"status": "modes.autopilot_status",
+		"configure": "modes.autopilot_configure",
+		"note": "modes.autopilot_note",
+		"dismiss": "modes.autopilot_dismiss",
+		"setState": "modes.autopilot_set_state",
+		"shipAction": "modes.autopilot_ship_action",
+		"markReverted": "modes.autopilot_mark_reverted",
+		"takeShipRequests": "modes.autopilot_take_ship_requests",
+		"cycleAmend": "modes.autopilot_cycle_amend",
+		"disarm": "modes.autopilot_disarm",
+		"guide": "modes.autopilot_guide"
+	},
+	"objective": "Autopilot: keep developing this project across all areas. Run one autopilot cycle per turn exactly as the autopilot section says. NEVER call goal complete; the user ends this.",
+	"guideFile": "AUTOPILOT.md",
+	"guideCommitMaxBytes": 262144,
+	"quotaFallbackMs": 900000,
+	"childTag": "autopilot-child",
+	"defaultShipPolicy": {
+		"autoPush": false,
+		"autoRelease": {
+			"on": false,
+			"cadence": {
+				"kind": "agent"
+			}
+		},
+		"remote": "origin"
+	},
+	"noLimits": {
+		"tokens": null,
+		"minutes": null,
+		"cycles": null,
+		"usd": null
+	},
+	"presets": {
+		"local": {
+			"autoPush": false,
+			"autoRelease": {
+				"on": false,
+				"cadence": {
+					"kind": "agent"
+				}
+			},
+			"remote": "origin"
+		},
+		"push": {
+			"autoPush": true,
+			"autoRelease": {
+				"on": false,
+				"cadence": {
+					"kind": "agent"
+				}
+			},
+			"remote": "origin"
+		},
+		"release": {
+			"autoPush": true,
+			"autoRelease": {
+				"on": true,
+				"cadence": {
+					"kind": "agent"
+				}
+			},
+			"remote": "origin"
+		}
+	}
+}

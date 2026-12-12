@@ -1,0 +1,128 @@
+//! Use the desktop's existing numbered session index and its tombstones. Even if the caller
+//! resolved a name earlier, a hidden session may not be read or restored under a retained id.
+use super::{Ctx, R, no_desktop, service};
+use crate::ipc::{Caller, IpcContext};
+use crate::server::Fault;
+use crate::sessions::ipc;
+use serde_json::{Value, json};
+
+pub(super) const CLOSED: &str = "agentClosedChildren";
+
+pub(super) fn profile(ctx: &Ctx) -> R<IpcContext> {
+    let root = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
+        .ok_or_else(no_desktop)?;
+    Ok(IpcContext {
+        caller: Caller {
+            key: "agentControl".into(),
+            window: None,
+            conn_id: None,
+            device_id: None,
+            schedule_reservation_id: None,
+            native_window: None,
+        },
+        user_data: Some(root),
+    })
+}
+
+fn prefs(ctx: &Ctx) -> R<String> {
+    ctx.with(|pool| {
+        pool.desktop.as_ref()?.inputs["prefs"]
+            .as_str()
+            .map(str::to_owned)
+    })
+    .ok_or_else(no_desktop)
+}
+
+pub(super) fn children(value: Option<&Value>) -> Vec<service::types::ClosedChild> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| serde_json::from_value(r.clone()).ok())
+        .collect()
+}
+
+pub(super) fn record(ctx: &Ctx, req: &Value) -> R<()> {
+    let child = req
+        .get("child")
+        .map(|v| serde_json::from_value::<service::types::ClosedChild>(v.clone()))
+        .transpose()
+        .map_err(Fault::internal)?;
+    crate::prefs::update(&prefs(ctx)?, CLOSED, |current| {
+        let mut rows = if let Some(child) = child {
+            let mut rows = children(current);
+            rows.retain(|r| r.path != child.path || r.device != child.device);
+            rows.push(child);
+            rows
+        } else {
+            children(req.get("rows"))
+        };
+        rows.drain(..rows.len().saturating_sub(200));
+        Some(json!(rows))
+    })?;
+    Ok(())
+}
+
+pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
+    let profile = profile(ctx)?;
+    let device = req["device"].as_str();
+    let payload = json!({"scope":"global","device":device});
+    let mut list = ipc::ipc_sessions_list(profile.clone(), vec![payload])
+        .await?
+        .ok_or_else(no_desktop)?;
+    let snippets = if let Some(query) = req["query"].as_str() {
+        let hits = ipc::ipc_sessions_search(
+            profile,
+            vec![json!({"scope":"global","device":device,"query":query})],
+        )
+        .await?;
+        hits.iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|hit| Some((hit["path"].as_str()?.to_owned(), hit["snippet"].clone())))
+            .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
+    let hidden = crate::prefs::get(&prefs(ctx)?, "sidebar.agentHidden")?;
+    let paths = hidden
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    for row in list.as_array_mut().ok_or_else(no_desktop)? {
+        let Some(path) = row["path"].as_str() else {
+            return Err(no_desktop());
+        };
+        let hidden = row["agentHidden"] == true || device.is_none() && paths.contains(path);
+        let owner = ctx.session_owner(path, device);
+        let snippet = snippets.get(path).cloned();
+        row["hidden"] = json!(hidden);
+        row["tabId"] = owner["tabId"].clone();
+        if !hidden && let Some(hit) = snippet {
+            row["snippet"] = hit;
+        }
+    }
+    Ok(list)
+}
+
+pub(super) async fn visible(ctx: &Ctx, path: &str) -> R<Value> {
+    let rows = list(ctx, &Value::Null).await?;
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["path"] == path && r["hidden"] == false)
+        .cloned()
+        .ok_or_else(|| Fault::new("session_not_found", "No visible session for this caller."))
+}
+
+pub(super) async fn messages(ctx: &Ctx, session: &Value) -> R<Value> {
+    let path = session["path"].as_str().ok_or_else(no_desktop)?;
+    visible(ctx, path).await?;
+    ipc::ipc_sessions_messages(profile(ctx)?, vec![json!({"sessionPath":path})])
+        .await?
+        .ok_or_else(no_desktop)
+}

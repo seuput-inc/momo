@@ -304,6 +304,16 @@ impl Ctx {
                 return Begin::Unknown;
             };
             let (seq, tab_id) = (entry.seq, entry.tab_id.clone());
+            if self.out.id() == super::DESKTOP && entry.device.is_none() {
+                if pool.request_owners.get(&id.to_owned()) != Some(&seq)
+                    || (proxy.is_none() && responder.is_some_and(|win| !entry.shown_in(win)))
+                {
+                    return Begin::Unknown;
+                }
+                if pool.answering.contains(id) {
+                    return Begin::Refused;
+                }
+            }
             if submitted {
                 let key = id.to_owned();
                 let valid = responder.is_some()
@@ -362,6 +372,9 @@ impl Ctx {
             frame["id"] = json!(id);
         }
         let (id, choice) = (id.to_string(), describe_answer(&frame));
+        // Capture the sender before yielding. A replacement can reuse the same tab and request id.
+        let native = (ctx.out.id() == super::DESKTOP)
+            .then(|| super::desktop_events::answer_target(&ctx, &tab, &frame));
         super::spawn(async move {
             // The holder's answer ends its claim whether or not it was delivered (the question reopens to anyone).
             struct EndClaim(Ctx, String, Option<u64>);
@@ -378,13 +391,18 @@ impl Ctx {
                 None if submitted => "person".to_owned(),
                 None => "unknown".to_owned(),
             };
-            let delivered = ctx
-                .out
-                .ask_later(
-                    "sideChannelLater",
-                    &json!({"tab": tab, "frame": frame, "actor": actor}),
-                )
-                .await;
+            let delivered = match native {
+                Some(Ok((lane, spawn))) => lane.side_channel(frame.clone(), spawn).await,
+                Some(Err(error)) => Err(error),
+                None => ctx
+                    .out
+                    .ask_later(
+                        "sideChannelLater",
+                        &json!({"tab": tab, "frame": frame, "actor": actor}),
+                    )
+                    .await
+                    .map(|_| ()),
+            };
             ctx.with(|pool| {
                 if delivered.is_err() && shared {
                     // Not delivered: the card stays open everywhere and any window may answer again.

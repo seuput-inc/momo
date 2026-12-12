@@ -89,6 +89,8 @@ struct LaneStream {
     main: Slimmer,
     armed: Option<Instant>,
     events: Option<Events>,
+    /// A native switch waits on this same ordered stream until the candidate owns its tab.
+    candidate: Option<tokio::sync::mpsc::UnboundedSender<crate::sidecar::LaneEvent>>,
 }
 
 thread_local! {
@@ -157,6 +159,14 @@ fn owner_of(lane: &str) -> Option<(Ctx, String)> {
     .then_some((ctx, tab))
 }
 
+pub(super) fn candidate_events(
+    lane: &str,
+) -> tokio::sync::mpsc::UnboundedReceiver<crate::sidecar::LaneEvent> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    with_stream(lane, |stream| stream.candidate = Some(tx));
+    rx
+}
+
 /// An event of a routed lane, on the hub thread in the lane's order. `bin` is omp's line as it wrote it; `agent`: the
 /// frame is one of the lane's agent events.
 pub(crate) fn lane_event(
@@ -167,8 +177,61 @@ pub(crate) fn lane_event(
     agent: bool,
     events: &Events,
 ) {
-    with_stream(lane, |stream| stream.events = Some(events.clone()));
     let owner = owner_of(lane);
+    if owner.is_none()
+        && with_stream(lane, |stream| {
+            let Some(tx) = &stream.candidate else {
+                return false;
+            };
+            if matches!(
+                name,
+                "sidecar.status"
+                    | "sidecar.session"
+                    | "sidecar.resumeHandle"
+                    | "sidecar.tabSession"
+            ) {
+                let _ = tx.send(crate::sidecar::LaneEvent {
+                    name: name.to_owned(),
+                    data: data.clone(),
+                    bin: None,
+                });
+            }
+            true
+        })
+    {
+        return;
+    }
+    let desktop = owner
+        .as_ref()
+        .filter(|(ctx, _)| ctx.out.id() == super::DESKTOP);
+    if let Some((ctx, tab)) = desktop {
+        ctx.with(|pool| pool.now = momo_base::clock::now_ms() as i64);
+        if matches!(
+            name,
+            "sidecar.status"
+                | "sidecar.resumeHandle"
+                | "sidecar.session"
+                | "sidecar.tabSession"
+                | "sidecar.agentBackend"
+        ) {
+            let (ctx, tab, lane) = (ctx.clone(), tab.clone(), lane.to_owned());
+            let event = crate::sidecar::LaneEvent {
+                name: name.to_owned(),
+                data: data.clone(),
+                bin: None,
+            };
+            super::spawn(async move {
+                if let Err(error) = super::selection::feed_desktop(&ctx, &tab, &lane, &event).await
+                {
+                    eprintln!("momo-core: desktop lane: {}", error.message);
+                }
+            });
+        }
+    }
+    with_stream(lane, |stream| {
+        stream.candidate = None;
+        stream.events = desktop.is_none().then(|| events.clone());
+    });
     match name {
         "sidecar.frame" if data.get("desktopSpawnId").is_none() => {
             let frame = bin
@@ -177,6 +240,9 @@ pub(crate) fn lane_event(
                 .filter(Value::is_object);
             if let Some(frame) = frame {
                 if agent {
+                    if let Some((_, tab)) = desktop {
+                        super::desktop_autopilot::frame(tab, &frame);
+                    }
                     let cmd = data.get("cmd").cloned().unwrap_or(Value::Null);
                     with_stream(lane, |stream| {
                         stream.cmd.get_or_insert(cmd);
@@ -193,6 +259,9 @@ pub(crate) fn lane_event(
                         && matches!(frame["method"].as_str(), Some("ask" | "form")))
                 {
                     flush_lane(lane);
+                }
+                if let Some((ctx, tab)) = desktop {
+                    super::desktop_events::frame(ctx, tab, lane, &data, &frame);
                 }
                 if let Some((ctx, tab)) = &owner {
                     ctx.page_frame(tab, frame);
@@ -218,7 +287,9 @@ pub(crate) fn lane_event(
         }
         _ => {}
     }
-    send(events, name, &data, bin);
+    if desktop.is_none() {
+        send(events, name, &data, bin);
+    }
 }
 
 fn send(events: &Events, name: &str, data: &Value, bin: Option<Vec<u8>>) {
@@ -288,6 +359,10 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
         .as_ref()
         .is_none_or(|(ctx, tab)| ctx.with(|pool| pool.entry(tab).is_some_and(main_reads_whole)));
     let (out, cmd, events) = with_stream(lane, |stream| {
+        if stream.events.is_none() {
+            stream.cmd = None;
+            return (Vec::new(), Value::Null, None);
+        }
         let out = main_copy(full, &mut stream.main, &batch);
         let cmd = stream.cmd.take().unwrap_or(Value::Null);
         (out, cmd, stream.events.clone())

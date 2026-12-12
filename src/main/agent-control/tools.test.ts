@@ -1,8 +1,35 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { AGENT_CONTROL_TOOLS, isAgentControlTool } from "../../shared/agent-control";
+import { GUI_TOOL_DEFINITIONS } from "../gui-tools";
 import { AGENT_CONTROL_DEFINITIONS, ARGS, looseArgs } from "./tools";
 
 describe("Momo control tool definitions", () => {
+	it("keeps the native desktop tool catalog and argument schemas aligned", () => {
+		const file = new URL(
+			"../../../native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json",
+			import.meta.url,
+		);
+		const catalog = {
+			hostTools: AGENT_CONTROL_DEFINITIONS,
+			guiTools: GUI_TOOL_DEFINITIONS,
+			arguments: z.toJSONSchema(z.object(ARGS), {
+				override: ({ zodSchema, jsonSchema }) => {
+					// The one overwrite in these string schemas is trim(). JSON Schema has no standard annotation for it.
+					if (
+						zodSchema instanceof z.ZodString &&
+						zodSchema._zod.def.checks?.some(check => check._zod.def.check === "overwrite")
+					) {
+						jsonSchema["x-trim"] = true;
+					}
+				},
+			}).properties,
+		};
+		if (process.env.MOMO_WRITE_CONTROL_TOOLS === "1") writeFileSync(file, `${JSON.stringify(catalog, null, 2)}\n`);
+		expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(catalog);
+	});
+
 	it("registers one definition per tool, each with a JSON schema stock accepts and a strict argument parser", () => {
 		const names = Object.values(AGENT_CONTROL_TOOLS);
 		expect(AGENT_CONTROL_DEFINITIONS.map(definition => definition.name).sort()).toEqual([...names].sort());

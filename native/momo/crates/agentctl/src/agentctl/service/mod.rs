@@ -19,6 +19,7 @@
 
 pub mod a2ui;
 pub mod attach;
+pub mod desktop;
 pub mod fail;
 mod gui_tools;
 pub mod host;
@@ -1874,55 +1875,6 @@ pub(crate) fn for_items_file(file: &std::path::Path) -> Option<AgentControl> {
         .find(|control| control.items().stored_at(file))
 }
 
-/// The shell-owned desktop has no main process to open this profile's bot registry.
-/// Keep its selector tied to the lifetime of the same desktop connection as its
-/// stock worker. All bot-home reads and creates use Host's in-process services.
-pub(crate) fn desktop_bot_service(
-    events: &crate::server::Events,
-    profile: &std::path::Path,
-    root: PathBuf,
-) -> Result<u64, Fault> {
-    let items = profile.join("items.json");
-    if let Some(service) = for_items_file(&items) {
-        return Ok(service.host.port().id());
-    }
-    // The shell owns a single desktop in this process. Never use the shell's
-    // own port (zero) or an id a JavaScript client could supply.
-    const DESKTOP_BOTS: u64 = u64::MAX - 1;
-    let state = HostState {
-        prefs_file: Some(profile.join("prefs.json").to_string_lossy().into_owned()),
-        ..Default::default()
-    };
-    let port = Port::open(events, DESKTOP_BOTS, state)?;
-    let files = Files {
-        items: Some(items),
-        bots: Some(profile.join("bots.json")),
-        bots_root: Some(root),
-        ..Default::default()
-    };
-    let service = AgentControl::new(
-        port,
-        Caps {
-            services: host::Services::Desktop,
-            ..Default::default()
-        },
-        &files,
-        Tuning::default(),
-        system_clock(),
-    )
-    .map_err(Fault::internal)?;
-    crate::agentctl::runtime::start(
-        service.clone(),
-        DESKTOP_BOTS,
-        crate::agentctl::runtime::RuntimeConfig {
-            sweep_ms: 0,
-            ..Default::default()
-        },
-    );
-    INSTANCES.relock().insert(DESKTOP_BOTS, service);
-    Ok(DESKTOP_BOTS)
-}
-
 pub fn instance(port: u64) -> Result<AgentControl, Fault> {
     INSTANCES.relock().get(&port).cloned().ok_or_else(|| {
         Fault::new(
@@ -1947,6 +1899,11 @@ pub fn test_unregister(port: u64) {
 struct Audience {
     local: bool,
     peer: bool,
+}
+
+/// Only a stock one-call approval is eligible for the desktop's Autopilot policy.
+pub fn approval_once(request: &Value) -> Option<String> {
+    messages::approval_once(&serde_json::from_value(request.clone()).ok()?)
 }
 
 /// The control tools (behind their switch) and the GUI tools (always offered) a service serves. `momo_a2ui` goes with
@@ -1999,6 +1956,16 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             .get_or_insert_with(JournalFile::default);
     }
     let port = Port::<HostState>::open_raw(&call.events, params.port, &params.state)?;
+    start(params, port, None)?;
+    Reply::json(&())
+}
+
+/// Both desktop owners use one set of journals, hooks, tool filters and shutdown rules.
+fn start(
+    params: OpenParams,
+    port: Arc<Port<HostState>>,
+    invoke: Option<desktop::Invoke>,
+) -> Result<(), Fault> {
     let control = AgentControl::new(
         port.clone(),
         params.caps,
@@ -2013,6 +1980,9 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             format!("Could not open the items store: {error}"),
         )
     })?;
+    if let Some(invoke) = invoke {
+        control.host.port().attach(invoke);
+    }
     control.items_legacy_audience(params.items_audience.local, params.items_audience.peer);
     let (host_tools, gui_tools) = split_host_tools(params.host_tools, params.gui_tools);
     let _ = control.native_tools.set(host_tools);
@@ -2020,7 +1990,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     control.tell_quiet_folders();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {
-            let port = port.clone();
+            let port = control.host.port().clone();
             Box::new(move || port.tell("sessionFatesChanged", &()))
         };
         control.fates().changed = Some(invalidate());
@@ -2041,7 +2011,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             sessions::queue::clear_for(&control);
         }
     });
-    Reply::json(&())
+    Ok(())
 }
 
 #[derive(Deserialize)]

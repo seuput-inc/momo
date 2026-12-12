@@ -180,19 +180,19 @@ struct QuitCheck {
 /// Ordered, lazy account probes for the synchronous lane factory. A saved CLI/API account or
 /// resume owner is a boundary: a missing owner must not open its thread on another account.
 #[derive(Deserialize)]
-struct LaunchAccounts {
-    routed: bool,
-    pinned: bool,
-    worker: bool,
-    saved: bool,
-    stock: bool,
-    owner: bool,
-    role: bool,
-    existing: bool,
+pub(super) struct LaunchAccounts {
+    pub(super) routed: bool,
+    pub(super) pinned: bool,
+    pub(super) worker: bool,
+    pub(super) saved: bool,
+    pub(super) stock: bool,
+    pub(super) owner: bool,
+    pub(super) role: bool,
+    pub(super) existing: bool,
 }
 
 impl LaunchAccounts {
-    fn order(&self) -> Vec<&'static str> {
+    pub(super) fn order(&self) -> Vec<&'static str> {
         if self.routed || self.pinned {
             let first = if self.routed {
                 "routedWorker"

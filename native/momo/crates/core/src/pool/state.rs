@@ -317,6 +317,8 @@ impl Kinds {
 /// A blocking request held for a reloaded page, with what main worked out of it.
 #[derive(Clone, Debug)]
 pub(super) struct Held {
+    /// Desktop lane and spawn that raised this request. Never read from page input.
+    pub source: Option<(String, u64)>,
     pub request: Value,
     pub kinds: Kinds,
     pub label: String,

@@ -95,7 +95,11 @@ pub(super) fn withdraw(server: u64) {
     }
 }
 
-fn endpoint(user_data: &str, windows: bool, uid: Option<u32>) -> Result<Endpoint, Fault> {
+pub(super) fn endpoint(
+    user_data: &str,
+    windows: bool,
+    uid: Option<u32>,
+) -> Result<Endpoint, Fault> {
     let dir = crate::fs::path::host_join(&[user_data, "control"]);
     let mut socket_dir = None;
     let socket = if windows {
