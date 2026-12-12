@@ -3737,7 +3737,8 @@ impl AgentBackend {
                 let (start_mode, start_allow) = *policy_shared.relock();
                 spec.approval_mode = start_mode;
                 spec.allow_session_grants = start_allow;
-                crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
+                crate::agent::backends::detect::with_workspace_tool_env(&spec.cwd, &mut spec.env)
+                    .await;
                 let mut session = match resume_handle {
                     Some(handle) if handle.backend == backend => adapter.resume(handle, spec).await,
                     _ => adapter.start(spec).await,
@@ -4215,8 +4216,7 @@ impl AgentBackend {
                                 .relock();
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
-                            crate::agent::backends::detect::with_host_tool_env(&mut spec.env)
-                                .await;
+                            crate::agent::backends::detect::with_workspace_tool_env(&spec.cwd, &mut spec.env).await;
                             let mut session = adapter
                                 .start(spec)
                                 .await
@@ -4575,7 +4575,11 @@ impl AgentBackend {
                             let (start_mode, start_allow) = *policy_shared.relock();
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
-                            crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
+                            crate::agent::backends::detect::with_workspace_tool_env(
+                                &spec.cwd,
+                                &mut spec.env,
+                            )
+                            .await;
                             match adapter.start(spec).await {
                                 Ok(mut session) => {
                                     if *latest_epoch.borrow() != my_epoch {

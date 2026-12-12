@@ -1163,7 +1163,8 @@ impl AgentControl {
                     .or_else(|| work.accepted_tab.clone())
             };
             if let Some(tab_id) = tab_id {
-                self.mem().collected.insert(tab_id);
+                self.mem().collected.insert(tab_id.clone());
+                self.retire_worker(caller, &tab_id).await;
             }
         }
         if !changed.is_open() && is_open(&found.status) {

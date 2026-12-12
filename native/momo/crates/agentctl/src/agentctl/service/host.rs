@@ -1352,12 +1352,14 @@ impl Host {
         &self,
         worktree: &WorktreeRef,
         device: Option<&str>,
+        session: Option<&str>,
     ) -> R<Option<SafeRemoval>> {
-        self.ask(
-            "removeSafeWorktree",
-            json!({ "worktree": worktree, "device": device }),
-        )
-        .await
+        let mut args = json!({ "worktree": worktree, "device": device });
+        // The desktop's exit receipt is keyed by saved session, not by the now absent tab.
+        if self.native_services() && device.is_none() {
+            args["session"] = json!(session);
+        }
+        self.ask("removeSafeWorktree", args).await
     }
 
     /// `discardWorktree(worktree, device)`.

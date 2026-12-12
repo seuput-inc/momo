@@ -193,14 +193,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Fault> {
 /// The regenerable entries of a worktree to drop, each with the rule that proved it.
 #[derive(Deserialize)]
 pub struct Droppable {
-    path: String,
-    reason: String,
+    pub(super) path: String,
+    pub(super) reason: String,
 }
 
 #[derive(Serialize)]
 pub struct Dropped {
     path: String,
-    bytes: u64,
+    pub(super) bytes: u64,
     reason: String,
 }
 
