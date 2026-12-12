@@ -6,9 +6,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron, type Page } from "playwright";
-import { AI_MEMORY_REQUIREMENT, MAC_STAGE_KEY } from "../src/main/ai-memory/staging";
+import macSigning from "../scripts/mac-signing.json" with { type: "json" };
 import { AI_MEMORY_VERSION } from "../src/shared/ai-memory";
+import { isPackaged } from "./fixture/shell-launch";
 import { exitApp, fixtureOmp } from "./harness";
+
+const AI_MEMORY_REQUIREMENT = `identifier "ai-memory" and certificate root = H"${macSigning.certificateSha1}"`;
 
 // A new macOS user's first launch of the PACKAGED app (dist/mac-arm64, from `bun run package:mac -- --publish never`;
 // MOMO_E2E_APP points at another Momo binary, e.g. /Applications/Momo.app/Contents/MacOS/Momo) sets its
@@ -88,7 +91,7 @@ test("@smoke macOS: the packaged app's first launch stages the shipped ai-memory
 		Reflect.deleteProperty(env, key);
 	}
 	// One stable folder on macOS: TCC keys the launchd server's privacy grants by its path.
-	const staged = path.join(userData, "tools", "ai-memory", MAC_STAGE_KEY, "ai-memory");
+	const staged = path.join(userData, "tools", "ai-memory", "current", "ai-memory");
 	const rootDir = path.join(userData, "ai-memory", "omp-ext");
 	const runtimeLog = path.join(userData, "logs", "gui-runtime.jsonl");
 	const memoryLines = async () =>
@@ -103,8 +106,8 @@ test("@smoke macOS: the packaged app's first launch stages the shipped ai-memory
 		app = await electron.launch({ executablePath: executable, args: [`--user-data-dir=${userData}`], env });
 		app.process().stdout?.on("data", chunk => mainOutput.push(String(chunk)));
 		app.process().stderr?.on("data", chunk => mainOutput.push(String(chunk)));
-		expect(await app.evaluate(({ app }) => app.isPackaged)).toBe(true);
 		const page: Page = await app.firstWindow({ timeout: 60_000 });
+		expect(await isPackaged(page)).toBe(true);
 		const state = () => page.evaluate(() => window.omp.aiMemory.getState());
 		// Settled: ready, or a failure that will not change by itself (the 0.38.x Macs sat in `failed` from the start).
 		await expect

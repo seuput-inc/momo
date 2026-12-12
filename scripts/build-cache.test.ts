@@ -32,6 +32,7 @@ beforeEach(() => {
 	put("electron.vite.config.ts", "export default {};\n");
 	put("tsconfig.json", "{}\n");
 	put("scripts/check-main-bundle.ts", "check();\n");
+	put("scripts/process-alive.ts", "export const processAlive = () => true;\n");
 	put("src/main/index.ts", "export const a = 1;\n");
 	put("src/main/index.test.ts", "test();\n");
 	put("src/renderer/App.tsx", 'export const App = () => <div className="p-2" />;\n');
@@ -61,6 +62,7 @@ describe("build cache", () => {
 		"electron.vite.config.ts",
 		"tsconfig.json",
 		"scripts/check-main-bundle.ts",
+		"scripts/process-alive.ts",
 	])("rebuilds after %s is edited", file => {
 		const before = built();
 		put(file, `${fs.readFileSync(path.join(root, file), "utf8")}// edit\n`);

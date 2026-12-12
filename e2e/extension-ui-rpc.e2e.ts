@@ -80,7 +80,7 @@ async function launch(
 		},
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -142,10 +142,10 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(card).toContainText("Notify the team?");
 				await expect(card.locator("[data-prompt-waiting]")).toHaveCount(0);
 				await expect(card.locator("[data-prompt-countdown]")).toBeVisible();
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(720, 860));
+				await page.setViewportSize({ width: 720, height: 860 });
 				await expect(status).toBeVisible();
 				await capture(page, `ext-countdown-narrow-${language}-${theme}`);
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+				await page.setViewportSize({ width: 1280, height: 860 });
 				await card.press("1");
 				await expect(card).toHaveCount(0);
 				// The error notice waits for its dismissal.

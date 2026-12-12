@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type TestInfo, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron, type Page } from "playwright";
-import { exitApp, fixtureOmp, windowsDrawsMica } from "./harness";
+import { isPackaged, requestPageQuit, shellPid } from "./fixture/shell-launch";
+import { desktopWindowState, exitApp, fixtureOmp, setWindowMaximized, windowsDrawsMica } from "./harness";
 import {
 	descendantsIn,
 	describeProcess,
@@ -42,6 +43,7 @@ interface Bounds {
 }
 
 interface Launched {
+	desktop: string;
 	app: ElectronApplication;
 	page: Page;
 }
@@ -95,37 +97,10 @@ async function pixelStats(file: string): Promise<PixelStats> {
 	};
 }
 
-function windowState(app: ElectronApplication) {
-	return app.evaluate(({ BrowserWindow, screen }) => {
-		const windows = BrowserWindow.getAllWindows();
-		const win = windows[0];
-		const bounds = win?.getContentBounds() ?? { x: 0, y: 0, width: 0, height: 0 };
-		// The part of the content on its display's work area: what the user can see of it.
-		const { workArea } = screen.getDisplayMatching(bounds);
-		const x = Math.max(bounds.x, workArea.x);
-		const y = Math.max(bounds.y, workArea.y);
-		const shown = {
-			x,
-			y,
-			width: Math.min(bounds.x + bounds.width, workArea.x + workArea.width) - x,
-			height: Math.min(bounds.y + bounds.height, workArea.y + workArea.height) - y,
-		};
-		return {
-			count: windows.length,
-			visible: win?.isVisible() ?? false,
-			minimized: win?.isMinimized() ?? false,
-			maximized: win?.isMaximized() ?? false,
-			opacity: win?.getOpacity() ?? 0,
-			onScreen: shown.width >= 400 && shown.height >= 300,
-			bounds,
-			shown,
-		};
-	});
-}
-
 /** The window is on screen and the screen shows the app inside it, not one flat (black) surface. */
-async function expectDrawn({ app, page }: Launched, info: TestInfo, name: string): Promise<void> {
-	const state = await windowState(app);
+async function expectDrawn(launched: Launched, info: TestInfo, name: string): Promise<void> {
+	const { page } = launched;
+	const state = await desktopWindowState(launched);
 	expect(state, name).toMatchObject({ count: 1, visible: true, minimized: false, opacity: 1, onScreen: true });
 	// Inset by the resize border, so pixels around the window never count as its content.
 	const { x, y, width, height } = state.shown;
@@ -189,22 +164,20 @@ function handleReport(service: WinProcess[]): string | null {
  * Quit the app the way `how` says, and wait until its process is closed: Playwright (like any parent reading the
  * app's output) waits for the app's stdio pipes to close, so a descendant that inherited them keeps it waiting.
  * Then nothing Momo started may still run — the setup supervisor (`momo-core --supervise`), an `ai-memory`
- * command it ran, omp — while ai-memory's own per-user service may, since it is designed to outlive the app. What the
- * app started is what descends from its main process: an unpackaged run is `node_modules/electron/dist/electron.exe`
- * for every spec's app, and a worker killed mid-test leaves its app running, so the binary names no process of this one.
+ * command it ran, omp — while ai-memory's own per-user service may, since it is designed to outlive the app. The shell's
+ * process tree identifies this launch even when other tests run the same binary.
  */
 async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: string, info: TestInfo): Promise<void> {
 	const launcher = app.process();
 	const closed = Promise.withResolvers<"closed">();
 	launcher.once("close", () => closed.resolve("closed"));
-	const mainPid = await app.evaluate(() => process.pid);
+	const hostPid = shellPid(app);
 	const before = windowsProcesses();
-	const owned = processTree(before, mainPid).filter(process => !isAiMemoryService(process));
+	const owned = processTree(before, hostPid).filter(process => !isAiMemoryService(process));
 	const roles = [
 		`Playwright worker ${process.pid}`,
-		`launcher ${launcher.pid ?? "?"}`,
-		`main ${mainPid}`,
-		...owned.filter(process => process.pid !== mainPid).map(process => `owned ${describeProcess(process)}`),
+		`Tauri shell ${hostPid}`,
+		...owned.filter(process => process.pid !== hostPid).map(process => `owned ${describeProcess(process)}`),
 		...before.filter(isAiMemoryService).map(process => `ai-memory service ${describeProcess(process)}`),
 	];
 	await fs.writeFile(info.outputPath(`processes-before-${how}.txt`), roles.join("\n"));
@@ -213,11 +186,8 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 	if (how === "update") {
 		await fs.mkdir(path.dirname(setup), { recursive: true });
 		await fs.copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), setup);
-	}
-	await app.evaluate(
-		(electron, { how, setup }) => {
+		await app.evaluate((electron, setup) => {
 			setImmediate(() => {
-				if (how !== "update") return electron.app.quit();
 				const host = (
 					electron as unknown as {
 						updateHost: {
@@ -227,9 +197,10 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 				).updateHost;
 				void host.restartWithSetup({ file: setup, silent: true, retryFailed: false });
 			});
-		},
-		{ how, setup },
-	);
+		}, setup);
+	} else {
+		await requestPageQuit(await app.firstWindow());
+	}
 	// A real bound on a real process: its pipes close within moments of the quit, or never.
 	const timer = Promise.withResolvers<"open">();
 	const timeout = setTimeout(() => timer.resolve("open"), 30_000);
@@ -244,7 +215,7 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 		const now = windowsProcesses();
 		throw new Error(
 			`${how}: the app's process never closed (its stdio pipes stayed open) within 30 s\n${roles.join("\n")}\nnow running:\n${now
-				.filter(process => process.pid !== mainPid && /omp|ai-memory/i.test(process.name))
+				.filter(process => process.pid !== hostPid && /omp|ai-memory/i.test(process.name))
 				.map(describeProcess)
 				.join("\n")}`,
 		);
@@ -364,16 +335,10 @@ async function withPackagedApp(
 		});
 		app.process().stdout?.on("data", chunk => mainOutput.push(String(chunk)));
 		app.process().stderr?.on("data", chunk => mainOutput.push(String(chunk)));
-		await app.evaluate(({ app, BrowserWindow }) => {
-			const gone: string[] = [];
-			Reflect.set(globalThis, "__processesGone", gone);
-			const watch = (win: Electron.BrowserWindow) =>
-				win.webContents.on("render-process-gone", (_event, details) =>
-					gone.push(`renderer: ${details.reason} (${details.exitCode})`),
-				);
-			for (const win of BrowserWindow.getAllWindows()) watch(win);
-			app.on("browser-window-created", (_event, win) => watch(win));
-		});
+		const gone: string[] = [];
+		const watch = (target: Page) => target.on("crash", () => gone.push(target.url()));
+		app.context().on("page", watch);
+		app.windows().forEach(watch);
 		const page = await app.firstWindow({ timeout: 60_000 });
 		page.on("console", message => {
 			const line = `[${message.type()}] ${message.text()}`;
@@ -383,11 +348,12 @@ async function withPackagedApp(
 		page.on("pageerror", error => pageErrors.push(error.stack ?? error.message));
 		// The renderer mounted the app: the page shows text (the setup takeover, onboarding or a session).
 		await page.waitForFunction(() => (document.body.innerText ?? "").trim().length > 0, null, { timeout: 60_000 });
-		await expect.poll(async () => (await windowState(launchedApp)).visible).toBe(true);
+		const launched = { app, page, desktop: userData };
+		await expect.poll(async () => (await desktopWindowState(launched)).visible).toBe(true);
 
-		await body({ app, page }, info);
+		await body(launched, info);
 
-		expect(await app.evaluate(() => Reflect.get(globalThis, "__processesGone"))).toEqual([]);
+		expect(gone).toEqual([]);
 		// A helper's end (WebView2's GPU process) is the shell's `child-process` line in the runtime log, not a main event.
 		const runtimeLog = await fs.readFile(path.join(userData, "logs", "gui-runtime.jsonl"), "utf8").catch(() => "");
 		expect(
@@ -395,7 +361,7 @@ async function withPackagedApp(
 				.split("\n")
 				.filter(line => line.includes('"source":"child-process"') && !line.includes('"reason":"clean-exit"')),
 		).toEqual([]);
-		if (await app.evaluate(({ app }) => app.isPackaged)) {
+		if (await isPackaged(page)) {
 			// The packaged app's memory: the staged ai-memory.exe, ai-memory's own `setup` (its logon entry and its
 			// service host, which outlives the app by design) and Momo's extension root.
 			const state = () => page.evaluate(() => window.omp.aiMemory.getState());
@@ -441,8 +407,8 @@ test("@smoke Windows: the packaged app's first launch shows the app on screen, m
 			expect(mica).toBe(windowsDrawsMica() ? "true" : undefined);
 			await expectDrawn(launched, info, "first-launch");
 			// A Mica window maximized after its first show draws fine; only one shown maximized went blank.
-			await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.maximize());
-			await expect.poll(async () => (await windowState(launched.app)).maximized).toBe(true);
+			await setWindowMaximized(launched.page, true);
+			await expect.poll(async () => (await desktopWindowState(launched)).maximized).toBe(true);
 			await expectDrawn(launched, info, "maximized");
 		},
 	);
@@ -460,12 +426,12 @@ test("@smoke Windows: a window saved maximized opens drawn on screen, not blank,
 			),
 		"update",
 		async (launched, info) => {
-			expect((await windowState(launched.app)).maximized).toBe(true);
+			expect((await desktopWindowState(launched)).maximized).toBe(true);
 			await expectDrawn(launched, info, "saved-maximized");
 			// The fix: a window that opens maximized has no Mica, so its renderer paints the whole canvas.
 			expect(await launched.page.evaluate(() => document.documentElement.dataset.mica)).toBeUndefined();
-			await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.unmaximize());
-			await expect.poll(async () => (await windowState(launched.app)).maximized).toBe(false);
+			await setWindowMaximized(launched.page, false);
+			await expect.poll(async () => (await desktopWindowState(launched)).maximized).toBe(false);
 			await expectDrawn(launched, info, "restored");
 		},
 	);

@@ -45,7 +45,7 @@ import {
 	test,
 } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
-import type { SummaryFacts } from "../src/main/session-summaries";
+import type { SessionSummary } from "../src/shared/session-summary";
 
 const SHOTS = process.env.MOMO_MOTION_SHOTS;
 const VIDEO = process.env.MOMO_MOTION_VIDEO === "1";
@@ -220,7 +220,10 @@ async function patchTabs(page: Page, patch: Record<string, Record<string, unknow
 }
 
 /** Tabs' run facts as the pool reports them: the sidebar's rows read them from the harness's summaries. */
-async function setSummaries(page: Page, change: Record<string, Partial<SummaryFacts>>): Promise<void> {
+async function setSummaries(
+	page: Page,
+	change: Record<string, Partial<Omit<SessionSummary, "agents">>>,
+): Promise<void> {
 	await page.evaluate(change => {
 		const summaries = window.__harness?.summaries;
 		if (!summaries) throw new Error("no harness summaries");

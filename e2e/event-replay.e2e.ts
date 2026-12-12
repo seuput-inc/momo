@@ -33,7 +33,7 @@ test("a work run whose frames arrive late and twice ends without phantom or dupl
 	});
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 			.toBe("ready");

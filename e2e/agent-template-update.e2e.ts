@@ -94,7 +94,7 @@ for (const language of variants(["en", "ko"] as const))
 				});
 			};
 			try {
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+				await page.setViewportSize({ width: 1280, height: 860 });
 				await expect
 					.poll(() => page.evaluate(() => window.omp.sidecar.getStatus()), { timeout: 60_000 })
 					.toMatchObject({ status: "ready" });

@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
-import { writeFakeSsh } from "../src/main/ssh/test-fake-ssh";
+import { writeFakeSsh } from "./fixture/test-fake-ssh";
 import { countIpc, measure, measureTree, PROBE, type Ready } from "./frame-probe";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { tinyPdf } from "./tiny-pdf";
@@ -224,10 +224,7 @@ async function launch(
 	const windowMs = Math.round(performance.now() - started);
 	// MOMO_FLOW_WIDTH: a wider window (e.g. 1600, where the side panel opens beside the transcript).
 	const width = Number(process.env.MOMO_FLOW_WIDTH ?? 1440);
-	await app.evaluate(
-		({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]?.setContentSize(width, 900),
-		width,
-	);
+	await page.setViewportSize({ width, height: 900 });
 	return { app, page, launchedMs, windowMs };
 }
 
@@ -1589,7 +1586,7 @@ test.describe("flow performance", () => {
 				env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 			});
 			try {
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 1000));
+				await page.setViewportSize({ width: 1600, height: 1000 });
 				await sidecarReady(page);
 				await countIpc(app);
 				await reloadToTail(page, key);

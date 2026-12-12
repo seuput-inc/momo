@@ -8,8 +8,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { DIES_WITH_TEST } from "../../src/main/test-fake-omp";
 import { fixtureAiMemory, stopFakeServer } from "./fake-ai-memory-install";
+import { DIES_WITH_TEST } from "./test-fake-omp";
 
 const homes: string[] = [];
 const roots: string[] = [];

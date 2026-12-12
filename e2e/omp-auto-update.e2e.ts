@@ -19,7 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
-import { writeFakeOmp } from "../src/main/test-fake-omp";
+import { writeFakeOmp } from "./fixture/test-fake-omp";
 import { FIXTURE_MIN_OMP_VERSION as FLOOR, FIXTURE_NEWER_OMP_VERSION as NEWER } from "./fixture/version";
 import { exitApp, fixtureOmp, launchApp, pressShortcutUntilVisible } from "./harness";
 
@@ -149,7 +149,7 @@ async function launch(name: string, prefs: Record<string, unknown>, options: Lau
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page, root, errors, omp };
 }

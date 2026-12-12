@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,11 +14,18 @@ import {
 } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { assertAppBuilt } from "../scripts/e2e-app-entry";
-import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import type { SetupItemId } from "../src/shared/setup";
 import { seedOmpAccount, writeFixtureSettings } from "./fixture/account-seed";
-import { exitShellApp, launchShell, testMomoHome } from "./fixture/shell-launch";
+import {
+	exitShellApp,
+	externalOpenLog,
+	isAppPageUrl,
+	launchShell,
+	requestPageQuit,
+	testMomoHome,
+} from "./fixture/shell-launch";
+import { writeFakeOmp } from "./fixture/test-fake-omp";
 
 /** Whether this computer draws the Mica backdrop (Windows 11 22H2, build 22621): only there does a window get it. */
 export function windowsDrawsMica(): boolean {
@@ -140,7 +148,7 @@ export const E2E_GIT_IDENTITY = {
 } as const;
 
 /**
- * What `launchApp` hands the shell's launcher (`electron.launch`'s options; `fixture/shell-launch.ts`): the built app (`out/main/index.js`) on `project` with its own userData, omp
+ * What `launchApp` hands the shell's launcher (`electron.launch`'s options; `fixture/shell-launch.ts`): the pinned build on `project` with its own userData, omp
  * agent and config dirs, no omp profile, and the fake omp (`fixtureOmp`) unless `env` names `MOMO_OMP`.
  * `ELECTRON_RUN_AS_NODE`, which an Electron-hosted runner exports, never reaches the app.
  */
@@ -179,7 +187,7 @@ export async function appLaunchOptions(
 	// Momo's own folders stay in the test's home, as `launchShell` keeps them; a launch that skips it gets the same.
 	launchEnv.MOMO_TEST_MOMO_HOME = testMomoHome(launchEnv, options.desktop);
 	await writeFixtureSettings(options.desktop, launchEnv);
-	const entry = assertAppBuilt();
+	const entry = assertAppBuilt(launchEnv);
 	return {
 		args: [entry, options.project, `--user-data-dir=${options.desktop}`, ...(options.args ?? [])],
 		env: launchEnv,
@@ -187,7 +195,7 @@ export async function appLaunchOptions(
 }
 
 /**
- * Launch the built app as {@link appLaunchOptions} describes: the Tauri host (`momo-shell`, WebView2) running `out/main/index.js` under Node,
+ * Launch the built app as {@link appLaunchOptions} describes: the Tauri host (`momo-shell`, WebView2) in native or hosted mode,
  * connected to as `fixture/shell-launch.ts` says. The result has the surface the specs use of `ElectronApplication`.
  */
 export async function launchApp(options: LaunchOptions): Promise<ElectronApplication> {
@@ -200,8 +208,7 @@ export async function launchApp(options: LaunchOptions): Promise<ElectronApplica
  * `automation.rs`), whoever asked: a page's link (`system:open-external`) or main's `shell.openExternal`.
  */
 export async function watchExternalOpens(app: ElectronApplication): Promise<() => Promise<string[]>> {
-	const file = await app.evaluate(() => process.env.MOMO_TEST_OPEN_EXTERNAL);
-	if (!file) throw new Error("watchExternalOpens: the app was not started with MOMO_TEST_OPEN_EXTERNAL (launchShell)");
+	const file = externalOpenLog(app);
 	const read = async (): Promise<string[]> => {
 		const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
 			if (error.code === "ENOENT") return "";
@@ -683,11 +690,52 @@ export async function walkRemotePicker(picker: Locator, folder: string): Promise
 	}
 }
 
-/**
- * Exit the app, bypassing the production quit confirmation, and wait until the process tree is gone so Chromium
- * stops writing the profile before it is removed (`exitShellApp`, `fixture/shell-launch.ts`: main's own
- * `app.exit(0)`, a stuck main killed after a grace period, on Windows every process the app started waited for).
- */
+/** Single-window Windows tests read the actual HWND, including while hidden. The helper verifies
+ * it belongs to this shell before reading the client bounds in physical screen pixels. */
+export async function desktopWindowState({ app, desktop }: { app: ElectronApplication; desktop: string }) {
+	const records = await readRecords(path.join(desktop, "tauri-shell.jsonl"));
+	const hwnd = Number(records.find(row => row.event === "window.boot_shell")?.hwnd);
+	if (!Number.isSafeInteger(hwnd) || hwnd <= 0) throw new Error("Missing window.boot_shell HWND");
+	const args = JSON.stringify({ hwnd, pid: app.process().pid, state: true });
+	const state: {
+		visible: boolean;
+		minimized: boolean;
+		maximized: boolean;
+		width: number;
+		opacity: number;
+		onScreen: boolean;
+		shown: { x: number; y: number; width: number; height: number };
+	} = JSON.parse(
+		execFileSync("bun", [path.join(import.meta.dirname, "fixture/win-chrome-hit.ts"), args], {
+			encoding: "utf8",
+			timeout: 10_000,
+			windowsHide: true,
+		}),
+	);
+	const count = app.windows().filter(page => isAppPageUrl(page.url())).length;
+	return { ...state, count };
+}
+
+/** Exercise a normal, prompt-free quit. A confirmation or a crash must fail the test, so never force exit here. */
+export async function quitApp(app: ElectronApplication): Promise<void> {
+	const child = app.process();
+	await requestPageQuit(await app.firstWindow());
+	await expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 30_000 }).toBe(0);
+}
+
+/** Set the actual desktop window's state through the same native controls the title bar uses. */
+export async function setWindowMaximized(page: Page, maximized: boolean): Promise<void> {
+	await page.evaluate(async target => {
+		const chrome = window.omp.windowChrome.native;
+		if (!chrome) throw new Error("Desktop window controls unavailable");
+		if ((await chrome.getState()).maximized !== target) await chrome.toggleMaximize();
+	}, maximized);
+	await expect
+		.poll(() => page.evaluate(async () => (await window.omp.windowChrome.native?.getState())?.maximized))
+		.toBe(maximized);
+}
+
+/** Test cleanup waits for the process tree and bounds even an unresponsive shell's exit. */
 export async function exitApp(app: ElectronApplication): Promise<void> {
 	await exitShellApp(app as unknown as Parameters<typeof exitShellApp>[0]);
 }

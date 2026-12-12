@@ -28,7 +28,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 	});
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+		await page.setViewportSize({ width: 1440, height: 900 });
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
 		await page.waitForFunction(() => window.omp?.rpc != null);
@@ -258,7 +258,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 
 		// Welcome panes own their scroll: shrinking a five-pane workspace must
 		// keep the heading at the top instead of tail-pinning to its last card.
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1000, 720));
+		await page.setViewportSize({ width: 1000, height: 720 });
 		await expect
 			.poll(() =>
 				page.locator(".omp-empty-canvas").evaluateAll(elements =>
@@ -274,7 +274,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			await welcome.locator(".omp-starter-card").last().focus();
 			await expect(welcome.locator(".omp-starter-card").last()).toBeInViewport();
 		}
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+		await page.setViewportSize({ width: 1440, height: 900 });
 
 		// A tall question in a quarter pane while its composer is at its tallest (a
 		// multiline draft plus an attached image): the card shrinks to the room left,

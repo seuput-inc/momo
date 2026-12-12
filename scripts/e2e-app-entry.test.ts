@@ -26,6 +26,19 @@ describe("assertAppBuilt", () => {
 		expect(assertAppBuilt({ MOMO_E2E_OUT: dir })).toBe(path.join(dir, "main/index.js"));
 	});
 
+	it("native boot requires both page assets and works without a main bundle", () => {
+		const env = { MOMO_NATIVE_BOOT: "1", MOMO_E2E_OUT: dir };
+		const page = path.join(dir, "renderer/index.html");
+		fs.mkdirSync(path.dirname(page));
+		fs.writeFileSync(page, "");
+		expect(() => assertAppBuilt(env)).toThrow("tauri.js");
+		fs.mkdirSync(path.join(dir, "preload"));
+		fs.writeFileSync(path.join(dir, "preload/tauri.js"), "");
+		expect(assertAppBuilt(env)).toBe(page);
+		expect(() => assertAppBuilt({ ...env, MOMO_NATIVE_BOOT: "0" })).toThrow("index.js");
+		fs.unlinkSync(page);
+		expect(() => assertAppBuilt(env)).toThrow("index.html");
+	});
 	it("defaults to out/", () => {
 		expect(appEntry({})).toBe(path.resolve("out", "main/index.js"));
 	});

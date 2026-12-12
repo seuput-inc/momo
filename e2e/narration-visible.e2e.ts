@@ -28,7 +28,7 @@ test("text a reply writes beside its tool calls stays visible in the chat, live,
 	const app = await launchApp({ project, desktop, agent, profile });
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await page.setViewportSize({ width: 1280, height: 860 });
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 			.toBe("ready");
@@ -79,7 +79,7 @@ test("the text shows once after coming back to a run that went on with a reply t
 	const app = await launchApp({ project, desktop, agent, profile });
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await page.setViewportSize({ width: 1280, height: 860 });
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 			.toBe("ready");

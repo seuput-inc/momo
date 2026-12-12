@@ -208,7 +208,7 @@ test("queued messages appear above the input with both lanes, Send now and Edit"
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
 	try {
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await page.setViewportSize({ width: 1280, height: 860 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })

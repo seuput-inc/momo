@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { windowsProcesses } from "../e2e/process-tree";
-import { processAlive } from "../src/main/process-alive";
+import { processAlive } from "./process-alive";
 
 /** The run's own temp folder, set once by the runner and inherited by everything it starts. */
 export const RUN_TEMP_ENV = "MOMO_RUN_TEMP";

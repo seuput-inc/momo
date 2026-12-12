@@ -239,11 +239,7 @@ for (const language of ["en", "ko"] as const)
 					["wide", 1280],
 					["narrow", 820],
 				] as const) {
-					await app.evaluate(
-						({ BrowserWindow }, size) =>
-							BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-						{ width, height: 860 },
-					);
+					await page.setViewportSize({ width, height: 860 });
 					await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
 					await page.keyboard.press("Meta+,");
 					const settings = page.locator("[data-settings-page]");

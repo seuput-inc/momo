@@ -75,7 +75,7 @@ async function launch(root: string, language: string, theme: string, restore = f
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -344,7 +344,7 @@ for (const [language, theme] of variants(RUNS)) {
 				}
 			};
 			await fits();
-			await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(820, 860));
+			await launched.page.setViewportSize({ width: 820, height: 860 });
 			await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(820);
 			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 			await fits();

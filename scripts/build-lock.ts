@@ -30,7 +30,6 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { processAlive } from "../src/main/process-alive";
 import { appendLockLog, commandKind } from "./lock-log";
 import {
 	acquireHold,
@@ -46,6 +45,7 @@ import {
 	workersFor,
 } from "./lock-slots";
 import { pinSnapshot, touchSnapshot } from "./out-snapshot";
+import { processAlive } from "./process-alive";
 
 const HELD_ENV = "MOMO_BUILD_LOCK_HELD";
 /** Worker-count variables this process set itself (not the caller): each new hold sets them again. */

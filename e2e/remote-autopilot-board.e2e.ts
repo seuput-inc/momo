@@ -89,8 +89,7 @@ test("a paired device's view of a run's work board shows the run's follow-ups an
 	});
 	host = await launchRemote(hostProfile);
 	client = await launchRemote(clientProfile);
-	for (const instance of [host, client])
-		await instance.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1700, 1000));
+	for (const instance of [host, client]) await instance.page.setViewportSize({ width: 1700, height: 1000 });
 	await connectHost(host.page, client.page, "PC-B");
 	const call = await controlToolCaller(client.page, clientProfile.record);
 	const started = await call("momo_autopilot", { action: "start", device: "PC-B", folder: repo, ship: "commit" });

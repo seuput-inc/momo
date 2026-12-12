@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
+import { shellPid } from "./fixture/shell-launch";
 import { controlToolCaller, exitApp, launchApp, openedSessions } from "./harness";
 import { corePids } from "./process-tree";
 
@@ -64,11 +65,11 @@ test("a child's close takes its tab out of the window after the app's core was l
 	expect(closedBefore).toMatchObject({ isError: false });
 	await expect.poll(listedIds).not.toContain(before);
 
-	const mainPid = await app.evaluate(() => process.pid);
-	const [core] = corePids(mainPid);
+	const hostPid = shellPid(app);
+	const [core] = corePids(hostPid);
 	if (core === undefined) throw new Error("expected the app's core");
 	process.kill(core, "SIGKILL");
-	await expect.poll(() => corePids(mainPid).filter(pid => pid !== core).length, { timeout: 60_000 }).toBe(1);
+	await expect.poll(() => corePids(hostPid).filter(pid => pid !== core).length, { timeout: 60_000 }).toBe(1);
 	await expect
 		.poll(
 			async () =>

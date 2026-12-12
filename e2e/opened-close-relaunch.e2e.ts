@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { cssString, exitApp, fixtureOmp, readRecords } from "./harness";
+import { cssString, exitApp, fixtureOmp, quitApp, readRecords } from "./harness";
 
 interface Profile {
 	root: string;
@@ -55,26 +55,12 @@ async function launch(profile: Profile): Promise<{ app: ElectronApplication; pag
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+	await page.setViewportSize({ width: 1600, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 		.toBe("ready");
 	return { app, page };
-}
-
-/** A normal quit (Continue interrupted work is on, so it asks nothing). */
-async function quit(app: ElectronApplication): Promise<void> {
-	const child = app.process();
-	const exited = new Promise<void>(resolve => {
-		if (child.exitCode !== null || child.signalCode !== null) resolve();
-		else child.once("exit", () => resolve());
-	});
-	await app.evaluate(({ app, dialog }) => {
-		dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as never;
-		setImmediate(() => app.quit());
-	});
-	await exited;
 }
 
 const tabs = (page: Page) => page.evaluate(() => window.omp.tabs.list());
@@ -110,7 +96,7 @@ test("a finished child restored by a relaunch leaves the open list by itself and
 		await expect.poll(async () => (await child(first.page))?.lastRun?.stopReason, { timeout: 60_000 }).toBe("stop");
 		const childPath = (await child(first.page))?.sessionPath ?? "";
 		expect(childPath).not.toBe("");
-		await quit(first.app);
+		await quitApp(first.app);
 		current = undefined;
 
 		const second = await launch(profile);
@@ -128,7 +114,7 @@ test("a finished child restored by a relaunch leaves the open list by itself and
 		await fold.click();
 		const row = second.page.locator(`[data-board-opened=${cssString(childPath)}]`);
 		await expect(row).toHaveAttribute("data-status", "done");
-		await quit(second.app);
+		await quitApp(second.app);
 		current = undefined;
 
 		const third = await launch(profile);

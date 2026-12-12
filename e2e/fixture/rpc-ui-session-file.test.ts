@@ -5,14 +5,15 @@
  * sidebar listed the one conversation twice (the README resume scene).
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
-import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "../../src/main/bridge-client";
 import { createSettingsStore } from "../../src/renderer/stores/settings";
 import type { RpcCommand, RpcResponse } from "../../src/shared/rpc-types";
+import { bridgeRequest, newBridgeAddress, removeBridgeAddress } from "./bridge";
 
 const FIXTURE = path.resolve("e2e/sidecar-fixture.ts");
 
@@ -31,7 +32,15 @@ const children: ChildProcess[] = [];
 const dirs: string[] = [];
 
 afterEach(async () => {
-	for (const child of children.splice(0)) child.kill();
+	// Windows holds each child's working directory until exit.
+	await Promise.all(
+		children.splice(0).map(async child => {
+			if (child.exitCode !== null || child.signalCode !== null) return;
+			const exited = once(child, "exit");
+			child.kill();
+			await exited;
+		}),
+	);
 	await Promise.all(
 		dirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })),
 	);
@@ -155,17 +164,15 @@ describe("fake omp settings", () => {
 	it("provides the authoritative display and approval values required by recovery", async () => {
 		const { agent, cwd } = await profile();
 		const address = newBridgeAddress();
-		const bridge = new GuiBridgeClient(address);
 		try {
 			await start(agent, cwd, ["-e", FIXTURE], address);
-			await bridge.connect();
 			const command = async (request: RpcCommand): Promise<RpcResponse> => {
 				if (request.type !== "get_settings") throw new Error(`Unexpected command ${request.type}`);
 				return {
 					type: "response",
 					command: request.type,
 					success: true,
-					data: await bridge.request("settings_get", { paths: request.paths }),
+					data: await bridgeRequest(address, "settings_get", { paths: request.paths }),
 				};
 			};
 			const store = createSettingsStore(command);
@@ -178,7 +185,6 @@ describe("fake omp settings", () => {
 				pasteMenuThreshold: 100,
 			});
 		} finally {
-			bridge.close();
 			removeBridgeAddress(address);
 		}
 	});

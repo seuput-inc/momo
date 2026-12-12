@@ -69,7 +69,7 @@ test.beforeAll(async () => {
 	a.on("pageerror", error => errors.push(error.message));
 	await a.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await a.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1100, 760));
+	await a.setViewportSize({ width: 1100, height: 760 });
 	// Count the desktop notifications main would show instead of showing them: everything above the dedupe in the
 	// SYSTEM_NOTIFY handler stays real.
 	await app.evaluate(({ Notification }) => {
@@ -111,7 +111,7 @@ test("two windows view one tab: echo, first answer wins, drafts, one notificatio
 	b.on("pageerror", error => errors.push(error.message));
 	await b.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await b.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[1]?.setContentSize(1100, 760));
+	await b.setViewportSize({ width: 1100, height: 760 });
 	const spawned = await b.evaluate(([cwd, sessionPath]) => window.omp.tabs.spawn({ cwd, sessionPath }), [
 		tab.cwd,
 		tab.file,

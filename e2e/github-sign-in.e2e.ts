@@ -1,5 +1,5 @@
 /**
- * In-app GitHub sign-in end to end: a fake gh (src/main/github-auth/test-fake-gh.ts)
+ * In-app GitHub sign-in end to end: a fake gh (e2e/fixture/test-fake-gh.ts)
  * first on PATH, run by `gh auth login --web` inside the installed omp's real
  * stock PtySession, on a temp HOME and GIT_CONFIG_GLOBAL (the user's gh login
  * and git config are never read or written).
@@ -15,8 +15,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { seedFakeGh } from "../src/main/github-auth/test-fake-gh";
 import { fixtureGhDir } from "./fixture/fake-gh-install";
+import { seedFakeGh } from "./fixture/test-fake-gh";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible, variants, watchExternalOpens } from "./harness";
 
 for (const [language, theme] of variants([
@@ -79,9 +79,7 @@ for (const [language, theme] of variants([
 		try {
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
-			await app.evaluate(({ BrowserWindow }) => {
-				BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 900);
-			});
+			await page.setViewportSize({ width: 1180, height: 900 });
 			const opened = await watchExternalOpens(app);
 			await page.waitForFunction(() => window.omp?.rpc != null);
 

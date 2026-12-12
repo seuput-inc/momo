@@ -37,10 +37,10 @@ async function shoot(instance: RemoteInstance, name: string): Promise<void> {
 	if (!SHOTS) return;
 	await fs.mkdir(SHOTS, { recursive: true });
 	await instance.page.screenshot({ path: path.join(SHOTS, `${name}-${THEME}-desktop.png`) });
-	await instance.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(390, 844));
+	await instance.page.setViewportSize({ width: 390, height: 844 });
 	await instance.page.waitForTimeout(300); // a resize settles over a few frames; nothing to await
 	await instance.page.screenshot({ path: path.join(SHOTS, `${name}-${THEME}-390.png`) });
-	await instance.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await instance.page.setViewportSize({ width: 1280, height: 860 });
 }
 
 test("renames the host from the device, the host itself and the device from the host", async () => {

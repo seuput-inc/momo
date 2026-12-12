@@ -5,12 +5,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	artifactProblems,
 	classify,
+	executableOf,
 	isNodeFile,
+	launchAndTrace,
 	launchEnv,
 	ProcessTrace,
 	parseProcessTable,
 	pathWithoutNode,
 	resourcesOf,
+	shellProblems,
 	verdict,
 } from "./verify-no-node";
 
@@ -58,6 +61,37 @@ describe("parseProcessTable", () => {
 });
 
 describe("ProcessTrace", () => {
+	it("remembers a Node exec between two other programs under the same pid", () => {
+		const trace = new ProcessTrace(10);
+		trace.add([
+			{ pid: 10, ppid: 1, program: "Momo" },
+			{ pid: 11, ppid: 10, program: "sh" },
+		]);
+		trace.add([{ pid: 11, ppid: 1, program: "/opt/homebrew/bin/node" }]);
+		trace.add([{ pid: 11, ppid: 1, program: "git" }]);
+		expect(verdict(trace.rows(), 10, true, []).node).toEqual([
+			{ pid: 11, ppid: 1, program: "/opt/homebrew/bin/node" },
+		]);
+	});
+
+	it("does not follow a reused Windows pid or a child older than its parent", () => {
+		const trace = new ProcessTrace(10);
+		trace.add([
+			{ pid: 10, ppid: 1, program: "Momo.exe", created: "100" },
+			{ pid: 11, ppid: 10, program: "bun.exe", created: "110" },
+			{ pid: 12, ppid: 10, program: "node.exe", created: "90" },
+		]);
+		const after = [
+			{ pid: 11, ppid: 8, program: "bun.exe", created: "130" },
+			{ pid: 13, ppid: 11, program: "node.exe", created: "140" },
+		];
+		trace.add(after);
+		expect(verdict(trace.rows(), 10, true, after).problems).toEqual([]);
+		// The same pid later assigned to one of the app's own children still belongs in the trace.
+		trace.add([{ pid: 11, ppid: 10, program: "node.exe", created: "160" }]);
+		expect(verdict(trace.rows(), 10, true, []).node.map(row => row.pid)).toEqual([11]);
+	});
+
 	it("keeps every descendant seen across samples, even after it ended, and nothing else", () => {
 		const trace = new ProcessTrace(10);
 		trace.add([
@@ -101,6 +135,10 @@ describe("verdict", () => {
 		expect(result.webview.map(row => row.pid)).toEqual([13]);
 	});
 
+	it("fails closed when the launcher was never sampled", () => {
+		expect(verdict([], 10, true, []).problems).toEqual(["the app (pid 10) was never observed"]);
+	});
+
 	it("refuses Node, an app that did not end and an orphan; a reused pid is not an orphan", () => {
 		const result = verdict([...traced, { pid: 14, ppid: 10, program: "/opt/node/bin/node" }], 10, false, [
 			{ pid: 10, ppid: 1, program: "Momo" },
@@ -118,17 +156,59 @@ describe("verdict", () => {
 	});
 });
 
+describe("launch evidence", () => {
+	it("requires a native page and catches the shell starting Node even between samples", () => {
+		const page = JSON.stringify({ event: "desktop.page_loaded", wcId: 1 });
+		expect(shellProblems("")).toEqual(["the shell did not load a native desktop page"]);
+		expect(shellProblems(`${page}\n`)).toEqual([]);
+		expect(shellProblems(`{"event":"node.spawned","pid":12}\r\n${page}\n`)).toEqual([
+			"the shell started Node (pid 12)",
+		]);
+	});
+
+	it("rejects a process that exits on the app's first switch", async () => {
+		// Node rejects --user-data-dir immediately, before our quit request.
+		const result = await launchAndTrace(process.execPath, { runMs: 10_000, sampleMs: 10, settleMs: 1 });
+		expect(result.ok).toBe(false);
+		expect(result.problems).toContain("the app ended before it was asked to quit");
+	});
+});
+
 describe("artifactProblems", () => {
 	it("finds the resources of a .app and of a Windows folder", () => {
 		expect(resourcesOf("/x/Momo.app")).toBe(path.join("/x/Momo.app", "Contents", "Resources"));
+		expect(executableOf("/x/Momo.app")).toBe(path.join("/x/Momo.app", "Contents", "MacOS", "momo-shell"));
 		const win = folder();
 		expect(resourcesOf(win)).toBe(path.join(win, "resources"));
+		expect(executableOf(win)).toBe(path.join(win, "Momo.exe"));
+	});
+
+	it("checks Windows artifact names without relying on the verifier's filesystem case rules", () => {
+		const root = folder();
+		const resources = path.join(root, "resources");
+		fs.mkdirSync(resources);
+		expect(artifactProblems(root)).toEqual([`missing app executable: ${path.join(root, "Momo.exe")}`]);
+		file(path.join(root, "Momo.exe"));
+		file(path.join(resources, "momo-bin", "momo-core.exe"));
+		expect(artifactProblems(root)).toEqual([]);
+		file(path.join(resources, "app", "Out", "MAIN", "index.js"));
+		fs.mkdirSync(path.join(resources, "NoDe"));
+		expect(artifactProblems(root).sort()).toEqual(
+			[
+				`Node's runtime folder is packed: ${path.join(resources, "NoDe")}`,
+				`the main bundle is packed: ${path.join(resources, "app", "Out", "MAIN")}`,
+			].sort(),
+		);
 	});
 
 	it("passes a macOS package with no Node and no main bundle", () => {
 		const app = path.join(folder(), "Momo.app");
-		file(path.join(app, "Contents", "MacOS", "Momo"));
+		const launcher = path.join(app, "Contents", "MacOS", "Momo");
 		file(path.join(app, "Contents", "Resources", "momo-bin", "momo-core"));
+		expect(artifactProblems(app)).toContain(`missing app executable: ${executableOf(app)}`);
+		file(executableOf(app));
+		expect(artifactProblems(app)).toEqual([`missing app executable: ${launcher}`]);
+		file(launcher);
 		file(path.join(app, "Contents", "Resources", "app", "out", "preload", "tauri.js"));
 		file(path.join(app, "Contents", "Resources", "app", "out", "renderer", "index.html"));
 		// Stock code's own node_modules folders are not Node.
@@ -164,6 +244,8 @@ describe("artifactProblems", () => {
 		expect(isNodeFile("Node.exe")).toBe(true);
 		expect(isNodeFile("libnode.127.dylib")).toBe(true);
 		expect(isNodeFile("libnode.dll")).toBe(true);
+		expect(isNodeFile("node.dll")).toBe(true);
+		expect(isNodeFile("nodejs.exe")).toBe(true);
 		expect(isNodeFile("node.js")).toBe(false);
 		expect(isNodeFile("nodes")).toBe(false);
 	});
@@ -179,6 +261,7 @@ describe("launch environment", () => {
 		expect(pathWithoutNode(String.raw`C:\Windows;C:\nodejs;C:\bun`, "win32", at => winHas.has(at))).toBe(
 			String.raw`C:\Windows;C:\bun`,
 		);
+		expect(pathWithoutNode(String.raw`"C:\nodejs";C:\bun`, "win32", at => winHas.has(at))).toBe(String.raw`C:\bun`);
 		expect(pathWithoutNode(undefined, "linux", () => false)).toBe("");
 	});
 
@@ -188,6 +271,13 @@ describe("launch environment", () => {
 				Path: "",
 				HOME: "/Users/a",
 				MOMO_TAURI_TEST_NODE: "/x/node",
+				MOMO_NODE: "/x/node",
+				MOMO_TEST_NODE_INSPECT: "1",
+				MOMO_TEST_USER_DATA_DIR: "/x/profile",
+				MOMO_TEST_WEBVIEW2_DEBUG_PORT: "9000",
+				MOMO_NATIVE_BOOT: "1",
+				MOMO_CLIENTS_TOKEN: "fixture",
+				MOMO_SHELL_TOKEN: "fixture",
 				MOMO_APP_ENTRY: "/x/out/main/index.js",
 				MOMO_SOCKET: "/tmp/s",
 				NODE_OPTIONS: "--inspect",
@@ -196,6 +286,6 @@ describe("launch environment", () => {
 			},
 			"win32",
 		);
-		expect(env).toEqual({ Path: "", HOME: "/Users/a", MOMO_PROFILE_TEST_ROOT: "/tmp/p" });
+		expect(env).toEqual({ Path: "", HOME: "/Users/a", MOMO_PROFILE_TEST_ROOT: "/tmp/p", MOMO_NATIVE_BOOT: "1" });
 	});
 });

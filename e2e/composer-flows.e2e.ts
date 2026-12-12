@@ -69,7 +69,7 @@ async function launch(dirs: Profile, env: Record<string, string> = {}, args: str
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await ready(page);
 	return { app, page, errors };
 }
@@ -341,7 +341,7 @@ test("the field fits its draft again when it gets narrower", async () => {
 		await input.fill(
 			Array.from({ length: 5 }, () => "a long line of words that wraps once the composer gets narrower").join(" "),
 		);
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(720, 860));
+		await page.setViewportSize({ width: 720, height: 860 });
 		await expect
 			.poll(() => input.evaluate(el => el.scrollHeight - el.clientHeight), { timeout: 5_000 })
 			.toBeLessThanOrEqual(1);

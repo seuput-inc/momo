@@ -12,7 +12,6 @@ import { fileURLToPath } from "node:url";
 import { HIDDEN_ROLES, ROLE_ORDER } from "../../resources/gui-bridge/model-role-contracts";
 import { VISUALS_TEMPLATE_VARIABLES } from "../../resources/gui-bridge/modes/visuals-core";
 import { MOMO_ROLES } from "../../resources/gui-bridge/momo-role-contracts";
-import { bunBin } from "../../src/main/test-bun";
 import {
 	FALLBACK_PROVIDER_IDS,
 	PROVIDER_BRANDS,
@@ -23,6 +22,7 @@ import { KO_SCHEMA_OPTION_TEXT } from "../../src/renderer/components/settings/sc
 import { isSettingSupportedInGui } from "../../src/renderer/components/settings/settings-schema-utils";
 import { en } from "../../src/renderer/locales/en";
 import { ko } from "../../src/renderer/locales/ko";
+import { bunBin } from "../test-bun";
 import type { StockFacts, StockSettingFacts } from "./stock-facts";
 
 /** The global Bun install of omp, which the completeness tests and CI read. */

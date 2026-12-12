@@ -19,7 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
-import { writeFakeOmp } from "../src/main/test-fake-omp";
+import { writeFakeOmp } from "./fixture/test-fake-omp";
 import { capture, exitApp, fixtureOmp, launchApp, variants } from "./harness";
 
 test.describe.configure({ mode: "parallel" });
@@ -141,7 +141,7 @@ async function launch(
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
 	await recordTrouble(page);
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	return {
 		app,
 		page,

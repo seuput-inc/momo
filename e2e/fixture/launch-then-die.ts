@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // Plain Node resolves a TypeScript file only by its extension, which `tsc` refuses in a static import.
-const { launchShell } = (await import(
+const { launchShell, desktopPid } = (await import(
 	new URL("./shell-launch.ts", import.meta.url).href
 )) as typeof import("./shell-launch");
 
@@ -25,5 +25,5 @@ while ((await page.evaluate(() => window.omp.sidecar.getStatus())).status !== "r
 	if (Date.now() > deadline) throw new Error("the app's omp never became ready");
 	await sleep(200);
 }
-const pid = await app.evaluate(() => process.pid);
+const pid = await desktopPid(app);
 process.stdout.write(`APP_PID ${pid}\n`, () => process.kill(process.pid, "SIGKILL"));

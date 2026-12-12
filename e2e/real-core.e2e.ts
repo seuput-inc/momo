@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import type { RpcSessionState } from "../src/shared/rpc-types";
+import { runtimeSelection } from "./fixture/shell-launch";
 import { exitApp, openDestination, watchExternalOpens } from "./harness";
 
 test("system omp persists settings and sessions and serves every stats route", async () => {
@@ -126,14 +127,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 		await expect(setup.getByRole("heading", { name: "Other providers", exact: true })).toBeVisible();
 		await setup.getByRole("button", { name: "Set up later", exact: true }).click();
 		await expect(setup).toHaveCount(0);
-		const runtime = await app.evaluate(({ app }) => ({
-			isPackaged: app.isPackaged,
-			appPath: app.getAppPath(),
-			executable: process.execPath,
-			resourcesPath: process.resourcesPath,
-			pid: process.pid,
-			sidecarOverride: process.env.MOMO_OMP ?? null,
-		}));
+		const runtime = await runtimeSelection(app, page);
 		if (executablePath) {
 			expect(runtime.isPackaged).toBe(true);
 			expect(runtime.sidecarOverride).toBeNull();
@@ -350,23 +344,28 @@ test("system omp persists settings and sessions and serves every stats route", a
 		expect(backgrounds[0]).not.toBe(backgrounds[1]);
 		await page.keyboard.press("Escape");
 		// Delay the real IPC boot snapshot while the user makes a newer choice.
-		const bootPrefs = await page.evaluate(async () => {
-			await window.omp.prefs.set("fontSize", 18);
-			return window.omp.prefs.get();
+		await page.evaluate(() => window.omp.prefs.set("fontSize", 18));
+		await page.addInitScript(() => {
+			if (window !== window.top) return;
+			const install = () => {
+				const prefs = window.omp.prefs;
+				const get = prefs.get;
+				const pending = Promise.withResolvers<void>();
+				Reflect.set(window, "releaseAuditPrefs", pending.resolve);
+				prefs.get = async key => {
+					const value = await get(key);
+					if (!key) {
+						Reflect.set(window, "auditPrefsRequested", true);
+						await pending.promise;
+					}
+					return value;
+				};
+			};
+			if (window.omp) install();
+			else document.addEventListener("readystatechange", install, { once: true });
 		});
-		await app.evaluate(({ ipcMain }, prefs) => {
-			const pending = Promise.withResolvers<void>();
-			Reflect.set(globalThis, "releaseAuditPrefs", pending.resolve);
-			ipcMain.removeHandler("prefs:get");
-			ipcMain.handle("prefs:get", async (_event, payload: { key?: string }) => {
-				if (payload.key) return (prefs as Record<string, unknown>)[payload.key];
-				Reflect.set(globalThis, "auditPrefsRequested", true);
-				await pending.promise;
-				return prefs;
-			});
-		}, bootPrefs);
 		await page.reload();
-		await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "auditPrefsRequested"))).toBe(true);
+		await page.waitForFunction(() => Reflect.get(window, "auditPrefsRequested") === true);
 		await dismissSetupIfPresent("Momo 시작하기", "나중에 설정");
 		await page.keyboard.press("ControlOrMeta+Comma");
 		const freshSettings = page.locator("[data-settings-page]");
@@ -388,7 +387,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 		await font.selectOption(chosenFont);
 		await expect(page.locator("body")).toHaveCSS("font-size", initialSize);
 		await page.keyboard.press("Escape");
-		await app.evaluate(() => Reflect.get(globalThis, "releaseAuditPrefs")());
+		await page.evaluate(() => Reflect.get(window, "releaseAuditPrefs")());
 		await page.evaluate(async () => {
 			await window.omp.prefs.get();
 			const { promise, resolve } = Promise.withResolvers<void>();
