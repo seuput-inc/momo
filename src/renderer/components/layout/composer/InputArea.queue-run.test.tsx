@@ -238,6 +238,19 @@ afterEach(async () => {
 });
 
 describe("Esc and Stop in the composer", () => {
+	it("takes a withdrawn steer back out of chat when Stop restores it", async () => {
+		await mount({ streaming: true });
+		await typeInto("please pause");
+		await press("Enter");
+		await flush();
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([{ optimistic: true, steering: true }]);
+		await act(async () =>
+			restoreAbortedQueue(useComposerStore.getState(), { steering: [{ text: "please pause" }], followUp: [] }),
+		);
+		expect(useComposerStore.getState().restoredQueue).toMatchObject([{ text: "please pause" }]);
+		expect(useMessagesStore.getState().liveMessages).toEqual([]);
+	});
+
 	it("shows Press Esc again to stop while the first Esc of a stop waits, and drops it with an edit", async () => {
 		await mount({ streaming: true });
 		await typeInto("my draft");
@@ -292,11 +305,11 @@ describe("⌘↵ on an empty field", () => {
 });
 
 describe("the field's placeholder, by priority", () => {
-	it("goes idle, then steer while a turn runs", async () => {
+	it("invites a message during a run and restores the idle prompt afterwards", async () => {
 		await mount({ streaming: true });
-		expect(placeholder()).toBe("Add an instruction…");
+		expect(placeholder()).toBe(translate("input.placeholder.streaming"));
 		await act(async () => useSessionStore.setState({ isStreaming: false }));
-		expect(placeholder()).not.toBe("Add an instruction…");
+		expect(placeholder()).not.toBe(translate("input.placeholder.streaming"));
 	});
 
 	it("puts a pending question above everything, a queued edit above the lane", async () => {

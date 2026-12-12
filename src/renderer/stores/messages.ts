@@ -71,7 +71,7 @@ export interface MessagesStore {
 	sharedTab: boolean;
 	setSharedTab: (shared: boolean) => void;
 	/**
-	 * Texts this window sent on a shared tab without a local echo (a steer or follow-up): their deliveries
+	 * Texts this window sent on a shared tab without a local echo (an explicit follow-up): their deliveries
 	 * are this window's own, not another viewer's (`appendLiveMessages`).
 	 */
 	ownSends: string[];
@@ -123,7 +123,7 @@ function isOptimisticUser(message: AgentMessage): boolean {
 	return message.role === "user" && message.optimistic === true;
 }
 
-function isWaitingEcho(message: AgentMessage): boolean {
+export function isWaitingEcho(message: AgentMessage): boolean {
 	return isOptimisticUser(message) && !message.optimisticDelivered;
 }
 
@@ -159,20 +159,17 @@ function withViewerOrigins(committed: AgentMessage[], live: readonly AgentMessag
 }
 
 /** The typed text of a user message: a string, or the text blocks of a block list (attachments are not text). */
-function userText(message: AgentMessage): string {
+export function userText(message: AgentMessage): string {
 	const { content } = message;
 	if (typeof content === "string") return content;
 	return (content ?? []).map(block => (block.type === "text" ? block.text : "")).join("");
 }
 
 /**
- * The delivery of a user message claims this window's oldest echo still waiting for it. On a tab no other
- * window shows, that is the next non-steering user message (the host may have expanded the text, so
- * nothing else is compared). On a shared tab another viewer's prompt can arrive first, so only the
- * delivery with the echo's own text claims it, steering or not (a window whose view of the run was a beat
- * behind echoed a prompt that the host queued as steering). A delivery nothing claims and this window did not
- * send (`ownSends`: texts it sent without an echo, e.g. a steer) is another viewer's prompt: it appends,
- * marked `fromOtherViewer`. `ownSends` is consumed in place.
+ * Match a steer by text. Stock marks its delivery as steering, while a host that restarted the
+ * request delivers a plain user message. Neither a follow-up nor another viewer's prompt should
+ * claim that echo. A private tab's opening prompt can still be expanded by the host.
+ * `ownSends` holds explicit follow-ups sent without echoes and is consumed in place.
  */
 function appendLiveMessages(
 	messages: AgentMessage[],
@@ -182,16 +179,13 @@ function appendLiveMessages(
 ): AgentMessage[] {
 	let next = messages;
 	for (const message of delivered) {
-		const text = shared && message.role === "user" ? userText(message) : "";
-		const waiting = (entry: AgentMessage) => isOptimisticUser(entry) && !entry.optimisticDelivered;
-		const optimisticIndex =
-			message.role !== "user"
-				? -1
-				: shared
-					? next.findIndex(entry => waiting(entry) && userText(entry) === text)
-					: message.steering
-						? -1
-						: next.findIndex(waiting);
+		const text = message.role === "user" ? userText(message) : "";
+		let optimisticIndex = -1;
+		if (message.role === "user") {
+			optimisticIndex = next.findIndex(entry => isWaitingEcho(entry) && userText(entry) === text);
+			if (optimisticIndex < 0 && !shared && !message.steering)
+				optimisticIndex = next.findIndex(entry => isWaitingEcho(entry) && !entry.steering);
+		}
 		if (optimisticIndex >= 0) {
 			const optimistic = next[optimisticIndex];
 			next = [...next];

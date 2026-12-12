@@ -37,6 +37,14 @@ while IFS= read -r line; do
             echo '{"type":"agent_start"}'
             printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"agentInvoked":true}}\n' "$id"
             continue ;;
+        *'"message":"Redirect now"'*)
+            case "$line" in
+                *'"type":"steer"'*) kind=steer ;;
+                *'"type":"prompt"'*) case "$line" in *'"streamingBehavior":"steer"'*) kind=prompt ;; *) exit 29 ;; esac ;;
+                *) exit 30 ;;
+            esac
+            printf '{"type":"response","id":"%s","command":"%s","success":true}\n' "$id" "$kind"
+            continue ;;
         *'"type":"abort_and_restore_queue"'*)
             case "$line" in *'"origin":'*) exit 28 ;; esac
             echo '{"type":"agent_end","messages":[]}'
@@ -344,6 +352,21 @@ async fn chat(profile: &Path) {
             assert_eq!(run["success"], true, "{run}");
             let tabs = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
             assert_eq!(tabs[0]["status"], "running", "{tabs}");
+            // The fake process never finishes this turn. Both local steer and
+            // host-decided prompt must reach stock before Stop can release it.
+            let steer = if explicit {
+                super::ipc_command_for_tab(
+                    page(),
+                    vec![json!({"tabId":tabs[0]["tabId"],"command":{"type":"prompt","streamingBehavior":"steer","message":"Redirect now"}})],
+                )
+            } else {
+                super::ipc_command(page(), vec![json!({"command":{"type":"steer","message":"Redirect now"}})])
+            }
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(steer["command"], if explicit { "prompt" } else { "steer" });
+            assert_eq!(steer["success"], true);
             let command =
                 json!({"type":"abort_and_restore_queue","origin":{"surface":"stop-button"}});
             let stop = if explicit {

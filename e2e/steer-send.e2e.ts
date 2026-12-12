@@ -6,10 +6,12 @@
  * follow-up lane (the owner, 15 Nov 2026: "지금지시 말고는 없애버려"); only the `->` list
  * shorthand still queues for after the turn.
  */
+
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { expectRunningSteer, lanes } from "./fixture/steer";
 import { exitApp, launchApp } from "./harness";
 
 const WINDOWS = process.platform === "win32";
@@ -30,14 +32,6 @@ async function frames(file: string): Promise<Array<{ type: string; message?: unk
 				typeof frame === "object" && frame !== null && "type" in frame && typeof frame.type === "string",
 		)
 		.filter(frame => frame.type === "steer" || frame.type === "follow_up");
-}
-
-async function lanes(page: Page): Promise<{ steering: string[]; followUp: string[] }> {
-	return page.evaluate(async () => {
-		const response = await window.omp.rpc.getQueue();
-		const data = response.data as { steering: { text: string }[]; followUp: { text: string }[] };
-		return { steering: data.steering.map(item => item.text), followUp: data.followUp.map(item => item.text) };
-	});
 }
 
 test("@smoke a message sent while a turn runs steers it from Enter, the Send button, the send chord and the retired follow-up chord", async () => {
@@ -88,28 +82,29 @@ test("@smoke a message sent while a turn runs steers it from Enter, the Send but
 		};
 
 		/** The stock command the fake omp received for `message`. */
-		const sentAs = async (message: string, type: "steer" | "follow_up") => {
+		const sentAsSteer = async (message: string) => {
 			await expect(input).toHaveValue("");
 			await expect
 				.poll(async () => (await frames(record)).find(frame => frame.message === message)?.type)
-				.toBe(type);
+				.toBe("steer");
+			await expectRunningSteer(page, message);
 		};
 
 		await draft("steer by enter");
 		await input.press("Enter");
-		await sentAs("steer by enter", "steer");
+		await sentAsSteer("steer by enter");
 
 		await draft("steer by button");
 		await send.click();
-		await sentAs("steer by button", "steer");
+		await sentAsSteer("steer by button");
 
 		await draft("steer by chord");
 		await input.press(SEND_CHORD);
-		await sentAs("steer by chord", "steer");
+		await sentAsSteer("steer by chord");
 
 		await draft("steer by old chord");
 		await input.press(RETIRED_FOLLOW_UP_CHORD);
-		await sentAs("steer by old chord", "steer");
+		await sentAsSteer("steer by old chord");
 
 		// The four sends retain their order in the steering lane.
 		expect(await lanes(page)).toEqual({
@@ -148,6 +143,8 @@ for (const language of ["en", "ko"] as const) {
 			await input.press("Enter");
 			await expect(page.locator(RUNNING)).toBeVisible();
 
+			await expect(input).toHaveAttribute("placeholder", language === "en" ? "Send a message…" : "메시지 입력…");
+
 			const rows = page.locator("[data-queue-row]");
 			const queued = async () =>
 				page.evaluate(async () => {
@@ -177,8 +174,8 @@ for (const language of ["en", "ko"] as const) {
 				await expect.poll(queued).toBe(rowsAfter);
 			};
 
-			await paste("look at this picture", 1);
-			await paste("", 2);
+			await paste("-> look at this picture", 1);
+			await paste("->", 2);
 			const counts = language === "en" ? "1 image" : "이미지 1개";
 			const wordOnly = language === "en" ? "Image only" : "이미지만";
 			// The stock queue lane carries text only; the list shows the attachment count for each message.
@@ -236,10 +233,15 @@ test("queued messages appear above the input with both lanes, Send now and Edit"
 				const data = (await window.omp.rpc.getQueue()).data as { steering: unknown[]; followUp: unknown[] };
 				return data.steering.length + data.followUp.length;
 			});
-		/** Send `text` while the turn runs: plain text or an explicit follow-up through the `->` shorthand. */
+		/** Seed pending steers from outside this composer. Queue follow-ups with the explicit shorthand. */
 		const queue = async (text: string, later = false) => {
 			const before = await queueCount();
-			await input.fill(later ? `-> ${text}` : text);
+			if (!later) {
+				await page.evaluate(message => window.omp.rpc.command({ type: "steer", message }), text);
+				await expect.poll(queueCount).toBe(before + 1);
+				return;
+			}
+			await input.fill(`-> ${text}`);
 			// Send stays disabled while the previous message is being delivered, and Enter and the chords read the same state.
 			await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
 			await input.press("Enter");

@@ -159,12 +159,17 @@ it("offers a different model in Korean without assuming other keys share the org
 });
 
 describe("ko steer wording", () => {
-	// Stock's "steer" is one concept in the composer, the transcript, the queue, subagents and Settings.
+	it("describes an ordinary running send as a message in both languages", () => {
+		expect(en["input.placeholder.streaming"]).toBe("Send a message…");
+		expect(ko["input.placeholder.streaming"]).toBe("메시지 입력…");
+		expect(en["input.send.tipSteer"]).toBe("Send message now");
+		expect(ko["input.send.tipSteer"]).toBe("지금 메시지 보내기");
+		expect(ko["chat.steering"]).toBe("실행 중 전송");
+	});
+
 	it("calls a steer 추가 지시 wherever en mentions one, and never 스티어링", () => {
-		const steerKeys = Object.keys(en).filter(
-			key => /steer/i.test(en[key]) || /^(input|subagent)\.(placeholder\.streaming|steer\.placeholder)$/.test(key),
-		);
-		expect(steerKeys.length).toBeGreaterThan(10);
+		const steerKeys = Object.keys(en).filter(key => /steer/i.test(en[key]));
+		expect(steerKeys).toEqual(expect.arrayContaining(["settings.field.steeringMode", "subagent.steer.failed"]));
 		for (const key of steerKeys) {
 			expect(ko[key], `ko["${key}"] (en: ${en[key]})`).toContain("추가 지시");
 		}

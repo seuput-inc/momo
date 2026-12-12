@@ -301,17 +301,17 @@ test("removing an attachment, a card or a queued message, or cancelling a paste,
 		await page.keyboard.press("Enter");
 		await expect(input).toHaveValue(/^\[Paste #\d+, \+120 lines\]$/);
 
-		// A queued steer's edit and removal.
+		// An explicit follow-up's edit and removal.
 		await input.fill("fixture running");
 		await input.press("Enter");
 		await expect(stop(page)).toBeVisible();
 		// Queue once the turn runs: the composer takes one submission at a time (Stop also shows for a prompt the
 		// automatic mode choice still holds back).
 		await expect(running(page)).toBeVisible();
-		await input.fill("queued one");
+		await input.fill("-> queued one");
 		await input.press("Enter");
 		const header = page.locator("[data-queue-toggle]");
-		await expect(header).toContainText("Instructions (1)");
+		await expect(header).toContainText("1 queued");
 		await page.getByRole("button", { name: "Edit: queued one" }).click();
 		// The field itself edits the queued message; Enter saves it.
 		await expect(input).toHaveValue("queued one");
@@ -439,7 +439,9 @@ test("Stop with queued messages pauses the queue: separate chips in one row, the
 			await input.press("Enter");
 			await expect(input).toHaveValue("");
 		}
-		await expect(page.locator("[data-queue-toggle]")).toContainText("Instructions (2)");
+		await expect.poll(() => sentOfType(dirs.record, "steer")).toEqual(["queued one", "queued two"]);
+		await expect(page.locator(".omp-user-bubble").filter({ hasText: "queued" })).toHaveCount(2);
+		await expect(page.locator("[data-composer-queue]")).toHaveCount(0);
 		await input.fill("my half-typed draft");
 		// With a draft the button is Send: its right click offers the Stop that keeps the draft.
 		await page.locator('[data-slot="send"] button').click({ button: "right" });

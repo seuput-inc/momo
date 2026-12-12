@@ -280,6 +280,7 @@ afterEach(async () => {
 	container.remove();
 	useSessionStore.getState().reset();
 	useMessagesStore.getState().reset();
+	useMessagesStore.getState().setSharedTab(false);
 	useModelStore.getState().reset();
 	useComposerStore.getState().reset();
 	useInputHistoryStore.setState({ entries: [], navIndex: -1, navDraft: "", navContext: undefined });
@@ -539,15 +540,102 @@ describe("InputArea queue shorthand submit", () => {
 		expect(steer).not.toHaveBeenCalled();
 	});
 
-	it("steers a running turn with plain Enter", async () => {
+	it.each([false, true])("echoes Enter in the running chat before the RPC settles (shared %s)", async shared => {
 		await mount();
+		if (shared) {
+			await act(async () => {
+				useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, shared })) }));
+				useMessagesStore.getState().setSharedTab(true);
+			});
+		}
+		const deferred = Promise.withResolvers<RpcResponse>();
+		(shared ? prompt : steer).mockReturnValueOnce(deferred.promise);
 		await typeInto(findTextarea(), "plain guidance");
 		await pressEnter(findTextarea());
 		await flush();
-		await flush();
 
-		expect(steer).toHaveBeenCalledWith("plain guidance", []);
+		if (shared) expect(prompt).toHaveBeenCalledWith("plain guidance", [], "steer");
+		else expect(steer).toHaveBeenCalledWith("plain guidance", []);
 		expect(followUp).not.toHaveBeenCalled();
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([
+			{ role: "user", content: [{ type: "text", text: "plain guidance" }], optimistic: true, steering: true },
+		]);
+		// Stock reports a steer in its queue even after it has injected it into the streaming response.
+		const chip = { id: "s1", text: "plain guidance", editable: true, timestamp: 1 };
+		await act(async () => useQueueStore.getState().setFromFrame({ steering: [chip], followUp: [] }));
+		expect(document.querySelector("[data-composer-queue]")).toBeNull();
+		await act(async () =>
+			useQueueStore.getState().setFromFrame({ steering: [chip], followUp: [{ ...chip, id: "f1" }] }),
+		);
+		expect(document.querySelectorAll("[data-queue-row]")).toHaveLength(1);
+		expect(document.querySelector("[data-queue-row]")?.getAttribute("data-lane")).toBe("followUp");
+
+		const delivered: AgentMessage = {
+			role: "user",
+			content: chip.text,
+			steering: true,
+			timestamp: 2,
+			entryId: "steered",
+		};
+		await act(async () => {
+			useQueueStore.getState().setFromFrame({ steering: [], followUp: [] });
+			useMessagesStore.getState().applyEvents([{ type: "message_end", message: delivered }]);
+		});
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([{ ...delivered, optimisticDelivered: true }]);
+		expect(useMessagesStore.getState().liveMessages[0].fromOtherViewer).toBeUndefined();
+		await act(async () => useMessagesStore.getState().applyEvents([{ type: "agent_end", messages: [delivered] }]));
+		expect(useMessagesStore.getState().messages).toEqual([delivered]);
+		expect(useMessagesStore.getState().liveMessages).toEqual([]);
+		deferred.resolve(ok());
+		await flush();
+	});
+
+	it("removes only the rejected steer echo and restores its draft", async () => {
+		await mount();
+		await typeInto(findTextarea(), "already sent");
+		await pressEnter(findTextarea());
+		await flush();
+		steer.mockResolvedValueOnce({ type: "response", command: "steer", success: false, error: "busy" });
+		await typeInto(findTextarea(), "try again");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(useComposerStore.getState().draft).toBe("try again");
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([{ content: [{ text: "already sent" }] }]);
+	});
+
+	it("keeps a repeated steer across an interrupted native turn until its own untagged delivery", async () => {
+		await mount();
+		const before: AgentMessage = { role: "user", content: "continue", timestamp: 1, entryId: "old" };
+		const after = { ...before, timestamp: 3, entryId: "replacement" };
+		const partial: AgentMessage = {
+			role: "assistant",
+			content: "working",
+			timestamp: 2,
+			entryId: "interrupted",
+			stopReason: "aborted",
+		};
+		await act(async () => useMessagesStore.getState().applyEvents([{ type: "message_end", message: before }]));
+		await typeInto(findTextarea(), "continue");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer).toHaveBeenCalledWith("continue", []);
+		await act(async () =>
+			useMessagesStore.getState().applyEvents([{ type: "agent_end", messages: [before, partial] }]),
+		);
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([{ optimistic: true, steering: true }]);
+		await act(async () =>
+			useMessagesStore
+				.getState()
+				.applyEvents([
+					{ type: "agent_start" },
+					{ type: "message_start", message: after },
+					{ type: "message_end", message: after },
+				]),
+		);
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([{ ...after, optimisticDelivered: true }]);
+		await act(async () => useMessagesStore.getState().applyEvents([{ type: "agent_end", messages: [after] }]));
+		expect(useMessagesStore.getState().messages).toEqual([before, partial, after]);
+		expect(useMessagesStore.getState().liveMessages).toEqual([]);
 	});
 
 	it("steers consecutive instructions in order and queues only explicit arrows", async () => {
@@ -561,6 +649,37 @@ describe("InputArea queue shorthand submit", () => {
 		expect(steer.mock.calls.map(([text]) => text)).toEqual(["first instruction", "second instruction"]);
 		expect(followUp.mock.calls.map(([text]) => text)).toEqual(["later", "queued"]);
 		expect(prompt).not.toHaveBeenCalled();
+	});
+
+	it("accepts a steer once the initial prompt arrived even if its RPC reply is still in flight", async () => {
+		await mount();
+		await act(async () => useSessionStore.setState({ isStreaming: false }));
+		const initial = Promise.withResolvers<RpcResponse>();
+		const redirect = Promise.withResolvers<RpcResponse>();
+		prompt.mockReturnValueOnce(initial.promise);
+		steer.mockReturnValueOnce(redirect.promise);
+		await typeInto(findTextarea(), "first");
+		await pressEnter(findTextarea());
+		await flush();
+		await act(async () => {
+			useSessionStore.setState({ isStreaming: true });
+			useMessagesStore
+				.getState()
+				.applyEvents([
+					{ type: "agent_start" },
+					{ type: "message_end", message: { role: "user", content: "first", timestamp: 1 } },
+				]);
+		});
+		await typeInto(findTextarea(), "change course");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer).toHaveBeenCalledWith("change course", []);
+		initial.resolve(ok());
+		await flush();
+		expect(useComposerStore.getState().sending).toBe(true);
+		redirect.resolve(ok());
+		await flush();
+		expect(useComposerStore.getState().sending).toBe(false);
 	});
 
 	it("renders an idle prompt before its RPC settles and replaces the local echo on delivery", async () => {
@@ -2779,6 +2898,26 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 	const png = (data: string) => ({
 		content: { type: "image" as const, data, mimeType: "image/png" },
 		preview: `data:image/png;base64,${data}`,
+	});
+
+	it.each(["", "look"])("shows a running picture send with caption %j only in chat", async text => {
+		await mount();
+		const picture = png("AQ==");
+		await act(async () => useComposerStore.getState().setImages([picture]));
+		if (text) await typeInto(findTextarea(), text);
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer).toHaveBeenCalledWith(text, [picture.content]);
+		await act(async () =>
+			useQueueStore.getState().setFromFrame({
+				steering: [{ id: "pic", text: text || "[Image]", editable: !!text, timestamp: 1 }],
+				followUp: [],
+			}),
+		);
+		expect(document.querySelector("[data-composer-queue]")).toBeNull();
+		expect(useMessagesStore.getState().liveMessages).toMatchObject([
+			{ role: "user", steering: true, content: [{ type: "text", text }, picture.content] },
+		]);
 	});
 
 	it.each(["", "look"])("sends an ordered strip of twenty pictures with text %j", async text => {

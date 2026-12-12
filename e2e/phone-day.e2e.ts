@@ -17,6 +17,7 @@
  * (`iphone,pixel,ipad-portrait,ipad-landscape`); MOMO_PHONE_DAY_LOOKS=1 adds en/ko × light/dark captures of the
  * main screens on the phones.
  */
+
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -34,6 +35,7 @@ import {
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
+import { expectRunningSteer } from "./fixture/steer";
 import { closeBrowser, exitApp, fixtureOmp, launchBrowser } from "./harness";
 import { type Issue, type Look, measure, safeInsets } from "./responsive-audit";
 
@@ -616,9 +618,8 @@ async function runDay(browser: Browser, rig: Rig, device: DeviceSpec): Promise<S
 		const sendLabel = await sendButton(p).filter({ visible: true }).first().getAttribute("aria-label");
 		notes.sendLabelWhileRunning = sendLabel;
 		await send(live, "Also check the lane order");
-		await expect(p.locator("[data-queue-toggle]")).toBeVisible({ timeout: 10_000 });
-		notes.queued = await p.locator("[data-queue-toggle]").innerText();
-		await expect(p.locator('[data-queue-row][data-lane="steering"]')).toHaveCount(1);
+		await expectRunningSteer(p, "Also check the lane order");
+		notes.sent = "Also check the lane order";
 		await fixture(p, "fixture:steer-next");
 		await fixture(p, "fixture:steer-finish");
 		await expect(p.locator('.omp-live-step[data-outcome="true"]').last()).toBeVisible({ timeout: 20_000 });

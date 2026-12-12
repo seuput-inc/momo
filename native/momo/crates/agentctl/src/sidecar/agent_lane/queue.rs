@@ -61,22 +61,31 @@ impl AgentBackend {
         self.yield_to_instruction();
     }
 
-    /// A steering request can shorten a reply. Explicit follow-ups cannot.
-    /// Never hold a delayed interrupt across a generation change or decline
-    /// the person's approval. A busy adapter is retried on its next safe event.
-    pub(super) fn yield_to_instruction(&mut self) {
-        if !self.judge.queue.front().is_some_and(QueuedPrompt::steering)
-            || self.waits_on_person()
+    /// The adapter confirms ownership of the prompt and checks for permissions
+    /// still in transit. Never let a delayed cancel cross into a newer turn.
+    pub(super) fn interrupt_for_instruction(&self) -> bool {
+        let generation = self.current_turn_gen();
+        if self.waits_on_person()
             || self.judge.waiting()
             || self.judge.booting
+            || !self.active_turn_in_flight()
+            || !self.turn_observer.can_interrupt_for_steer(generation)
         {
-            return;
+            return false;
         }
-        let generation = self.current_turn_gen();
-        if self.turn_observer.can_interrupt_for_steer(generation)
-            && let Some(active) = &self.active
-            && let Ok(session) = active.session.try_lock()
-            && active.adapter.interrupt_for_steer(&session, generation)
+        let Some(active) = &self.active else {
+            return false;
+        };
+        let Ok(session) = active.session.try_lock() else {
+            return false;
+        };
+        active.adapter.interrupt_for_steer(&session, generation)
+    }
+
+    /// Retry an instruction that raced startup or an approval.
+    pub(super) fn yield_to_instruction(&mut self) {
+        if self.judge.queue.front().is_some_and(QueuedPrompt::steering)
+            && self.interrupt_for_instruction()
         {
             self.turn_observer.request_cancel();
         }

@@ -202,7 +202,7 @@ test("real omp work scenarios on the small model", async () => {
 				const input = page.locator("textarea").first();
 				await input.fill(scenario.prompt);
 				await input.press("Enter");
-				await expect(page.getByPlaceholder(/Add an instruction/)).toBeVisible({ timeout: 60_000 });
+				await expect(page.getByPlaceholder(/Send a message/)).toBeVisible({ timeout: 60_000 });
 				await scenario.during?.(page, tab.tabId);
 				await expect(page.getByPlaceholder(/Ask anything ·/)).toBeVisible({ timeout: 300_000 });
 				if (scenario.name === "agent-cancelled") {
@@ -216,7 +216,7 @@ test("real omp work scenarios on the small model", async () => {
 				if (scenario.name === "agent-cancelled") {
 					// The agent's completion notice starts a follow-up turn; let it finish first.
 					await page
-						.getByPlaceholder(/Add an instruction/)
+						.getByPlaceholder(/Send a message/)
 						.waitFor({ timeout: 20_000 })
 						.catch(() => undefined);
 					await expect(page.getByPlaceholder(/Ask anything ·/)).toBeVisible({ timeout: 300_000 });

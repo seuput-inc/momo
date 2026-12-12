@@ -148,6 +148,7 @@ function QueueList({
 }) {
 	const t = useT();
 	const actions = useQueueActions();
+	const hasChatSteers = useQueueStore(state => state.steering.length > steering.length);
 	const [open, setOpen] = useState(true);
 	const listId = useId();
 	const total = steering.length + followUp.length;
@@ -156,7 +157,11 @@ function QueueList({
 		{ lane: "followUp", items: followUp },
 	] as const;
 	const clearAll = () => {
-		for (const { lane, items } of lanes) if (items.length) actions.clearLane(lane);
+		for (const { lane, items } of lanes) {
+			if (lane === "steering" && hasChatSteers) {
+				for (const item of items) actions.remove(lane, item.id);
+			} else if (items.length) actions.clearLane(lane);
+		}
 		onSettled();
 	};
 	return (

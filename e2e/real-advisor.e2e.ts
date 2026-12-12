@@ -54,7 +54,7 @@ test("real omp advisor note appears live and is recorded", async () => {
 		]) {
 			await input.fill(prompt);
 			await input.press("Enter");
-			await expect(page.getByPlaceholder(/Add an instruction/)).toBeVisible({ timeout: 60_000 });
+			await expect(page.getByPlaceholder(/Send a message/)).toBeVisible({ timeout: 60_000 });
 			await expect(page.getByPlaceholder(/Ask anything ·/)).toBeVisible({ timeout: 300_000 });
 		}
 		const sessionPath = (await page.evaluate(() => window.omp.tabs.list())).find(

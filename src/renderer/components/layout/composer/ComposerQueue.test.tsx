@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { RpcQueuedMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { useComposerStore } from "../../../stores/composer";
+import { useMessagesStore } from "../../../stores/messages";
 import { useQueueStore } from "../../../stores/queue";
 import { useSessionStore } from "../../../stores/session";
 import { ComposerQueue, ComposerQueueLive } from "./ComposerQueue";
@@ -112,6 +113,7 @@ afterEach(async () => {
 	useQueueStore.getState().setFromFrame({ steering: [], followUp: [] });
 	useQueueStore.setState({ moved: null });
 	useComposerStore.getState().reset();
+	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
 	vi.restoreAllMocks();
 });
@@ -120,6 +122,24 @@ describe("ComposerQueue", () => {
 	it("hides the list while the queue is empty", async () => {
 		await mount([], []);
 		expect(toggle()).toBeNull();
+	});
+
+	it("clears only the visible rows when a steer in chat has the same text", async () => {
+		await mount([queued("older", "same")], []);
+		await act(async () => {
+			useMessagesStore
+				.getState()
+				.appendLiveMessage({ role: "user", content: "same", optimistic: true, steering: true });
+			useQueueStore.getState().setFromFrame({
+				steering: [queued("older", "same"), queued("in-chat", "same")],
+				followUp: [queued("later", "same")],
+			});
+		});
+		expect(toggle()?.textContent).toContain("2 queued");
+		await click(document.querySelector("[data-queue-clear]") as unknown as TestElement);
+		expect(queueClear.mock.calls).toEqual([["followUp"]]);
+		expect(queueRemove.mock.calls).toEqual([["older"]]);
+		expect(useQueueStore.getState().steering.map(item => item.id)).toEqual(["in-chat"]);
 	});
 
 	it("shows the tab's queue as its hydrate and frames left it, reading nothing itself on mount", async () => {
