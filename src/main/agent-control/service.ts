@@ -181,7 +181,7 @@ export interface ControlTab {
 	 * computer runs for a paired device; `SidecarLike.shared`): closing it only leaves, that tab stays open.
 	 */
 	viewing?: true;
-	/** The tab's window's latest answer to an agent close (`AgentControlViewEvent.closeId`). */
+	/** Synthetic hosts can supply a close answer in a snapshot. Desktop windows answer the core directly. */
 	closeAnswer?: { closeId: number; outcome: AgentCloseOutcome };
 	/** Its turn ended and stock's background work (subagents, async jobs) still runs (`IpcTabInfo.settling`). */
 	settling?: true;
@@ -345,7 +345,6 @@ export interface ObservedTab extends TabPlacement {
 	processTag?: string;
 	ompPid?: number;
 	webEdits?: FileEdits;
-	closeAnswer?: ControlTab["closeAnswer"];
 }
 
 type TabSnapshot = { observed: ObservedTab[] } | { hosted: (TabPlacement & { tab: ControlTab })[] };

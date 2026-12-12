@@ -234,6 +234,7 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
              "window": "1", "opener": "parent", "parentKnown": true, "tag": "autopilot-child",
              "deviceName": "Laptop", "viewing": true, "laneTab": "wrong", "ompPid": 99,
              "reconnecting": true, "sessionHeld": true, "prompted": true,
+             // A legacy observation cannot supply an answer to a pending close.
              "closeAnswer": {"closeId": 1, "outcome":"in-use"}}
         ]
     }));
@@ -247,7 +248,7 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
              "window": "2", "opener": "parent", "peers": ["other"], "stopping":true},
             {"tab": {"tabId":"peer", "title":"Far", "device":"d", "deviceName":"Laptop", "status":"error",
                      "sessionPath":"/s", "failure":"lost", "looked":true, "reconnecting":true,
-                     "viewing":true, "sessionHeld":true, "userTouched":true, "closeAnswer":{"closeId":1,"outcome":"in-use"}},
+                     "viewing":true, "sessionHeld":true, "userTouched":true},
              "window":"1", "opener":"parent", "tag":"autopilot-child"}
         ]
     }));

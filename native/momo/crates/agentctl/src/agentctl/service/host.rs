@@ -1545,7 +1545,7 @@ impl Host {
     }
 
     /// `view(callerTabId, event)` with `how: "close"`: the window holding the tab closes it as the person's close
-    /// would and answers `close_id` with what it did (main's `answerClose`, read back as `ControlTab.close_answer`).
+    /// would and answers `close_id` through the pool's owner check and agent control's pending close.
     /// `auto`: a close the app decided on itself, which the window refuses for a tab the person is at.
     pub fn close_view(
         &self,

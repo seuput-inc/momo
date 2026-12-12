@@ -3,12 +3,12 @@
 //! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
 //! pool owns, so the core answers them itself. `tab:set-view`, `tab:set-active` and `tab:get-session-owner` (#204)
 //! are the pool's too: main is asked only what it alone knows, after the pool answered (`lookedAt`: whether the window
-//! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file).
+//! is looked at, then its banners and summaries).
 //! `tab:set-backend` and `tab:close` (#208) are judged by the pool too; main is asked only for its sidecar's part (the
 //! switch itself: `switchSidecar`). Both `tab:close` and an agent's
 //! `tabs.agentClose` run the same pool transaction, including the live lane's exit policy and a paired host's close.
 //! The rest still ask main over
-//! `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat, a window's answer to an agent's close).
+//! `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat).
 
 use serde_json::{Value, json};
 
@@ -18,10 +18,23 @@ use crate::server::{Answer, Call, Registry, Reply};
 
 static PORT: IpcPort = IpcPort::new("tabs_unavailable", "Tab IPC service is not connected");
 
+/// A delegated command may act on its selected window, but never owns a desktop sheet.
+/// Paired pages must still have a live window in the router.
+pub(super) fn pool_window(ctx: &IpcContext) -> Option<i64> {
+    let caller = &ctx.caller;
+    if caller.native_window == Some(false) && caller.conn_id.is_none() {
+        return caller.window.filter(|win| {
+            (*win > 0 && caller.device_id.is_none())
+                || (*win < 0 && crate::web::router::names(*win))
+        });
+    }
+    super::local_read_window(ctx)
+}
+
 pub(super) fn register(registry: &mut Registry) {
     crate::sessions::ipc::install_peer_cwd(|ctx, device| {
         Box::pin(async move {
-            let Some(win) = super::local_read_window(&ctx) else {
+            let Some(win) = pool_window(&ctx) else {
                 return Ok(None);
             };
             crate::pool::ipc_peer_cwd(win, device).await
@@ -32,7 +45,18 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(super) fn ipc_agent_close_answer(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("agentCloseAnswer", ctx, args)
+    Box::pin(async move {
+        if let Some(win) = pool_window(&ctx)
+            && let Some(payload) = args.into_iter().next()
+            && let Some(tab) = payload["tabId"].as_str().map(str::to_owned)
+            && let Ok(answer) =
+                serde_json::from_value::<crate::agentctl::service::types::CloseAnswer>(payload)
+            && answer.close_id <= 9_007_199_254_740_991
+        {
+            crate::pool::ipc_answer_close(win, tab, answer).await?;
+        }
+        Ok(None)
+    })
 }
 
 /// `{tabId, expectedTurn?, rejectIfBusy?}`: false without a window or a tab id, else the window's close (`close`).
@@ -155,7 +179,7 @@ pub(super) fn ipc_sessions_remote_opened(_: IpcContext, _: Vec<Value>) -> Handle
 }
 
 /// `{sessionPath, device?}`: the pool's tab and window holding the file; on this computer, a paired device's tab here
-/// running it reads `{tabId: "", winId: 0, hosted: true}` (main's `hostedHolds`). Null otherwise.
+/// running it reads `{tabId: "", winId: 0, hosted: true}` (agent control's local summaries). Null otherwise.
 pub(super) fn ipc_get_session_owner(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().cloned().unwrap_or(Value::Null);
@@ -172,14 +196,13 @@ pub(super) fn ipc_get_session_owner(ctx: IpcContext, args: Vec<Value>) -> Handle
         if !owner.is_null() || !local {
             return Ok(Some(owner));
         }
-        let held = PORT
-            .ask_value("hostedHolds", ctx, vec![json!({"sessionPath": path})])
-            .await?;
-        Ok(Some(if held == Some(Value::Bool(true)) {
-            json!({"tabId": "", "winId": 0, "hosted": true})
-        } else {
-            Value::Null
-        }))
+        Ok(Some(
+            if crate::sessions::ipc::hosted_holds(ctx, path).await? {
+                json!({"tabId": "", "winId": 0, "hosted": true})
+            } else {
+                Value::Null
+            },
+        ))
     })
 }
 
@@ -389,16 +412,32 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
         {
             return Ok(Some(result));
         }
-        if let Some(win) = super::local_read_window(&ctx).filter(|win| *win > 0)
+        if let Some(win) = pool_window(&ctx)
             && let Some(fields) = payload.as_object()
             && fields.keys().all(|k| {
                 matches!(
                     k.as_str(),
-                    "cwd" | "kind" | "backend" | "placeholder" | "defaultWorkspace"
+                    "cwd"
+                        | "kind"
+                        | "backend"
+                        | "placeholder"
+                        | "defaultWorkspace"
+                        | "device"
+                        | "task"
+                        | "worktree"
                 )
             })
         {
             let request = crate::pool::FreshTab {
+                device: payload["device"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                worktree: payload.get("worktree").filter(|v| !v.is_null()).cloned(),
+                task: payload["task"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 cwd: payload["cwd"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -425,6 +464,15 @@ fn open_home(
     session: Option<&str>,
 ) -> Handled {
     PORT.ask_value("openBotChat", ctx, vec![json!({"id":id,"rotate":rotate,"device":device,"dedicated":dedicated,"session":session})])
+}
+
+/// Inspector-only interception of the selected tab's restart. An absent override
+/// leaves the normal pool dispatch in charge.
+pub(super) async fn restart_overridden(
+    ctx: IpcContext,
+    args: Vec<Value>,
+) -> Result<bool, crate::server::Fault> {
+    Ok(PORT.ask("restartOverride", ctx, args).await? == true)
 }
 
 /// After a core restart the sidecar handles and window folders that seed the replacement still live in main.
@@ -522,15 +570,18 @@ mod tests {
             Some(json!({"tabId": "tab-1"}))
         );
 
-        let close_answer = tokio::spawn(ipc_agent_close_answer(
-            ctx(Some(2), None),
-            vec![json!({"closeId": "c1", "allow": true})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "agentCloseAnswer");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(close_answer.await.unwrap().unwrap(), None);
+        for reply in [
+            json!({"closeId": "c1", "allow": true}),
+            json!({"tabId":"gone","closeId":1,"outcome":"closing"}),
+            json!({"tabId":"gone","closeId":1,"outcome":"bad"}),
+        ] {
+            assert_eq!(
+                ipc_agent_close_answer(ctx(Some(2), None), vec![reply])
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
 
         for (call, expected) in [
             (
@@ -598,13 +649,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_owner_asks_main_only_whether_a_hosted_tab_runs_a_file_no_tab_owns() {
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_202, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
+    async fn a_foreign_or_missing_path_never_consults_local_summaries() {
         // No sessionPath: null, main never asked.
         assert_eq!(
             ipc_get_session_owner(ctx(Some(2), None), vec![json!({})])
@@ -622,26 +667,15 @@ mod tests {
             .unwrap(),
             Some(Value::Null)
         );
-        for (held, expected) in [
-            ("true", json!({"tabId": "", "winId": 0, "hosted": true})),
-            ("false", Value::Null),
-        ] {
-            let call = tokio::spawn(ipc_get_session_owner(
+        assert_eq!(
+            ipc_get_session_owner(
                 ctx(Some(2), None),
-                vec![json!({"sessionPath": "/s/tabs-rs-none.jsonl", "device": ""})],
-            ));
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], "hostedHolds");
-            assert_eq!(
-                parsed["data"]["args"]["args"][0]["sessionPath"],
-                "/s/tabs-rs-none.jsonl"
-            );
-            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok(held));
-            assert_eq!(call.await.unwrap().unwrap(), Some(expected));
-        }
-
-        PORT.replace(None);
+                vec![json!({"sessionPath":"tab:unwritten"})]
+            )
+            .await
+            .unwrap(),
+            Some(Value::Null)
+        );
     }
 
     #[tokio::test]

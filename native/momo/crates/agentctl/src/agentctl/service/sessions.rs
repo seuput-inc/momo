@@ -25,6 +25,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 pub use open::OpenResult;
+pub use stop::answer_close;
 pub(super) use stop::{CloseHow, TabClose};
 
 use super::AgentControl;

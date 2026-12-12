@@ -148,7 +148,7 @@ struct List {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Lookup {
+pub(super) struct Lookup {
     #[serde(flatten)]
     scope: Scope,
     session_ref: String,
@@ -577,20 +577,23 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
     Ok((audience, store, header))
 }
 
-fn lookup(input: Lookup, history: bool) -> Result<Reply, Fault> {
+pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
     let missing = || unavailable("Saved conversation unavailable");
-    let (audience, store, header) = verified(input)?;
-    let id = &header.journal_id;
-    if history {
-        let snapshot = store.catalog_history(id).map_err(|_| missing())?;
-        if snapshot.backend != Some(header.backend) || snapshot.cwd != header.cwd {
-            return Err(missing());
-        }
-        return Reply::json(&conversation_messages_to_omp_transcript_with_timestamps(
-            snapshot.messages,
-            &snapshot.message_timestamps,
-        ));
+    let (_, store, header) = verified(input)?;
+    let snapshot = store
+        .catalog_history(&header.journal_id)
+        .map_err(|_| missing())?;
+    if snapshot.backend != Some(header.backend) || snapshot.cwd != header.cwd {
+        return Err(missing());
     }
+    Ok(conversation_messages_to_omp_transcript_with_timestamps(
+        snapshot.messages,
+        &snapshot.message_timestamps,
+    ))
+}
+
+fn native_resume(input: Lookup) -> Result<Reply, Fault> {
+    let (audience, _, header) = verified(input)?;
     Reply::json(
         &resume(&header, &audience.accounts).map(
             |handle| json!({"backend":header.backend,"resumeHandle":handle,"model":header.model}),
@@ -824,10 +827,12 @@ pub(super) fn register(registry: &mut Registry) {
         Box::pin(super::blocking(move || list(call.params()?)))
     });
     registry.add("sessions.nativeHistory", |call| {
-        Box::pin(super::blocking(move || lookup(call.params()?, true)))
+        Box::pin(super::blocking(move || {
+            Reply::json(&history(call.params()?)?)
+        }))
     });
     registry.add("sessions.nativeResume", |call| {
-        Box::pin(super::blocking(move || lookup(call.params()?, false)))
+        Box::pin(super::blocking(move || native_resume(call.params()?)))
     });
 }
 
@@ -900,11 +905,10 @@ mod tests {
         assert!(!catalog.to_string().contains("private fixture detail"));
         let mut query = scope(root);
         query["sessionRef"] = row["sessionRef"].clone();
-        let answer = lookup(serde_json::from_value(query.clone()).unwrap(), true).unwrap();
-        let messages: Value = serde_json::from_str(answer.result.get()).unwrap();
+        let messages = history(serde_json::from_value(query.clone()).unwrap()).unwrap();
         assert_eq!(messages[0]["role"], "user");
         query["sessionRef"] = json!("momo-journal:../other");
-        assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+        assert!(history(serde_json::from_value(query).unwrap()).is_err());
     }
 
     #[test]
@@ -982,7 +986,7 @@ mod tests {
             let mut query = scope(root);
             query["sessionRef"] = confirmed["path"].clone();
             query["hidden"] = json!([hidden]);
-            assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+            assert!(history(serde_json::from_value(query).unwrap()).is_err());
         }
         recorder
             .record_not_sent("Synthetic cancel", TurnCheckpointOutcome::Aborted, Some(2))
@@ -1125,7 +1129,7 @@ mod tests {
         assert_eq!(read(d.path(), json!([]), json!([]))["sessions"], json!([]));
         let mut query = scope(d.path());
         query["sessionRef"] = json!("momo-journal:openai:outside");
-        assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+        assert!(history(serde_json::from_value(query).unwrap()).is_err());
     }
 
     #[test]
