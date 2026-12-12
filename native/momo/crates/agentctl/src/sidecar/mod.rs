@@ -471,9 +471,14 @@ impl LocalCommand {
         )
     }
 
-    /// Strip GUI-only provenance before stock sees an ordinary Stop.
+    pub fn is_page_abort(kind: &str) -> bool {
+        matches!(kind, "abort" | "abort_and_restore_queue")
+    }
+
+    /// Strip GUI-only provenance before stock sees a Stop. Keep the queue
+    /// variant intact so the composer gets the withdrawn messages back.
     pub fn page_abort(command: &Value) -> Option<Self> {
-        if command["type"] != "abort" {
+        if !Self::is_page_abort(command["type"].as_str()?) {
             return None;
         }
         let mut fields = command.as_object()?.clone();
@@ -492,7 +497,7 @@ impl LocalCommand {
         Some(Self(Value::Object(fields), None))
     }
 
-    /// Commands without main's bookkeeping. Ordinary abort has its own admission and stop receipt.
+    /// Commands without main's bookkeeping. Stops have their own admission and receipt.
     pub fn from_page(command: &Value) -> Option<Self> {
         let fields = command.as_object()?;
         // A gui-m id belongs to the issuing dispatcher. A cancelled local waiter must never claim its late answer.

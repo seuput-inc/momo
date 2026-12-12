@@ -1003,7 +1003,10 @@ async fn open_desktop_pool(
         push: desktop_push,
     };
     crate::hub::open_desktop(&profile, owner, &tools)?;
-    crate::hub::open_local(&KIND, DESKTOP, &turn::desktop_options(&profile), owner)?;
+    let mut options = turn::desktop_options(&profile);
+    let (file, context) = crate::hub::desktop::runtime_log(&profile, &tools);
+    options["stopLog"] = json!({"file":file,"context":context});
+    crate::hub::open_local(&KIND, DESKTOP, &options, owner)?;
     let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
     desktop_control::open(&events, &profile).await?;
     crate::routines::sidebar_projects::start_desktop(

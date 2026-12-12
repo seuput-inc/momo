@@ -253,9 +253,10 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             )));
         }
         let result = if !peer && let Some(command) = LocalCommand::page_abort(requested) {
+            let device_key = if owner.is_some() { "peer" } else { "webDevice" };
             let stop = json!({
-                "command":"abort", "origin": requested["origin"], "window":win,
-                "webDevice": ctx.caller.device_id,
+                "command":kind, "origin": requested["origin"], "window":win,
+                (device_key): ctx.caller.device_id,
                 "channel": if for_tab { "rpc:command-for-tab" } else { "rpc:command" }
             });
             crate::pool::ipc_abort(win, Some(tab.clone()), stop, command, timeout).await
@@ -343,7 +344,9 @@ fn peer_command(command: &Value) -> bool {
     }
     match command["type"].as_str() {
         None | Some("agent_control_item_mail") => false,
-        Some("abort") => LocalCommand::page_abort(command).is_some(),
+        Some(kind) if LocalCommand::is_page_abort(kind) => {
+            LocalCommand::page_abort(command).is_some()
+        }
         Some(
             "get_transcript_page"
             | "get_subagent_messages"
@@ -785,6 +788,19 @@ mod tests {
         assert!(!peer_command(
             &json!({"type":"read_image_blob","origin":"forged"})
         ));
+    }
+
+    #[test]
+    fn paired_stops_use_the_same_shape_as_local_stops() {
+        for kind in ["abort", "abort_and_restore_queue"] {
+            assert!(peer_command(
+                &json!({"type":kind,"origin":{"surface":"stop-button"}})
+            ));
+            assert!(!peer_command(&json!({"type":kind,"sessionPath":"/other"})));
+            assert!(!peer_command(
+                &json!({"type":kind,"origin":{"surface":false}})
+            ));
+        }
     }
 
     #[test]
