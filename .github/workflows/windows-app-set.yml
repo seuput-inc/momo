@@ -14,6 +14,10 @@ jobs:
   win-e2e:
     runs-on: windows-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.release_set && '[1,2,3]' || '[1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -25,61 +29,70 @@ jobs:
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
         with:
-          native: "true"
+          native: ${{ inputs.release_set && 'false' || 'true' }}
           builder: "true"
           policy: "true"
-      # The Tauri host (system WebView) and native core: the packaged app and every e2e launch them (the tauri-shell
-      # action: a cached build). Built with test-automation: Playwright attaches to WebView2's DevTools port, which only
-      # that build leaves open (a released host removes the WEBVIEW2_* variables). installer-check above stays on the
-      # release host: it installs and launches the app, attaching nothing.
-      - uses: ./.github/actions/tauri-shell
+      # A diagnostic grep is self-contained. Only release.yml produces the four same-run artifacts.
+      - if: "!inputs.release_set"
+        uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
+      - if: "!inputs.release_set"
+        uses: ./.github/actions/memory
       - if: inputs.release_set
         uses: ./.github/actions/install-omp
-      # Build out/ concurrently with Preview browser staging, agent-desktop unpack and Playwright Chromium install
-      # (none depends on another; overlaps ~31 s of network/unpack I/O with the ~89 s Windows bundle build).
-      - name: Build app bundle and stage browsers and agent-desktop
+      - if: inputs.release_set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: out
+          path: out
+      - if: inputs.release_set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-app-core
+          path: .cache/momo-bin
+      - if: inputs.release_set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-app-test-automation
+          path: resources/momo-tauri
+      - if: inputs.release_set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-app-memory
+          path: resources/ai-memory-bin
+      - name: Verify release inputs before agent-desktop can call ensureNative
+        if: inputs.release_set
         shell: bash
         run: |
           set -euo pipefail
-          bun scripts/stage-preview-browser.ts &
-          pid_preview=$!
+          bun scripts/build-native.ts --check
+          bun run build:tauri -- --check --test-automation
+          bun run build:memory -- --check
+      - uses: ./.github/actions/stage-preview-browser
+      - name: Stage Chromium and agent-desktop while selecting the release tests
+        shell: bash
+        env:
+          RELEASE_SET: ${{ inputs.release_set }}
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ strategy.job-total }}
+          MOMO_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
+          MOMO_REAL_AI_MEMORY_SERVICE: "1"
+        run: |
+          set -euo pipefail
           bun run build:agent-desktop &
           pid_agent=$!
           bunx playwright install chromium &
           pid_pw=$!
           status=0
-          bun run build || status=$?
-          wait "$pid_preview" || status=$?
+          if [[ "$RELEASE_SET" == true ]]; then
+            bun scripts/e2e-shard.ts "$SHARD/$TOTAL" --smoke > smoke.txt || status=$?
+          else
+            bun run build || status=$?
+          fi
           wait "$pid_agent" || status=$?
           wait "$pid_pw" || status=$?
           exit "$status"
-      # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
-      - id: memory-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
-        with:
-          toolchain: "1.95"
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        name: Build the memory binary
-        run: bun run build:memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
-      - if: steps.memory-cache.outputs.cache-hit == 'true'
-        name: Check the cached memory binary
-        run: bun run build:memory -- --check
       # e2e/first-launch-window.e2e.ts launches dist/win-unpacked/Momo.exe, the packaged app whose memory sets its
       # real ai-memory service up (an unpacked dev run only reports), as release.yml's win job does after packaging.
       - name: Package (unpacked)
@@ -120,14 +133,47 @@ jobs:
           # Fail rather than falling back to the staged development app in the packaged first-launch tests.
           MOMO_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
           MOMO_REAL_AI_MEMORY_SERVICE: "1"
-        run: bunx playwright test --grep @smoke --forbid-only --reporter=list,./scripts/windows-release-reporter.mjs
+          MOMO_WINDOWS_REPORT: windows-report-${{ matrix.shard }}.json
+        run: bunx playwright test --grep @smoke --forbid-only --test-list smoke.txt --reporter=list,./scripts/windows-release-reporter.mjs
+      - if: "!cancelled() && inputs.release_set"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-report-${{ matrix.shard }}
+          path: windows-report-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - if: failure() || (always() && !inputs.release_set)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-windows-captures
+          name: ${{ inputs.release_set && format('e2e-windows-captures-{0}', matrix.shard) || 'e2e-windows-captures' }}
+          overwrite: true
           path: |
             captures/
             test-results/
             playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  verify-windows-set:
+    needs: win-e2e
+    if: "!cancelled() && inputs.release_set"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/windows-release-reporter.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-report-*
+          path: reports
+          merge-multiple: true
+      - name: Require every shard and the complete Windows app set
+        env:
+          SHARDS: ${{ needs.win-e2e.result }}
+        run: |
+          node scripts/windows-release-reporter.mjs reports 3
+          test "$SHARDS" = success

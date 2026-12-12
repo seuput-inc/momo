@@ -3,13 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { JSONReport, JSONReportSuite } from "@playwright/test/reporter";
+import type { JSONReport } from "@playwright/test/reporter";
 import { expect, it } from "vitest";
-import { planShards } from "./e2e-shard";
-
-function testIds(suite: JSONReportSuite): string[] {
-	return [...suite.specs.map(spec => spec.id), ...(suite.suites ?? []).flatMap(testIds)];
-}
+import { planShards, testIds } from "./e2e-shard";
 
 it("partitions Playwright test IDs exactly once, including skipped and same-line tests", () => {
 	const require = createRequire(import.meta.url);

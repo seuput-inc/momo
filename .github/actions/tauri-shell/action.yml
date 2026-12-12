@@ -22,14 +22,16 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: resources/momo-tauri
-        key: momo-tauri-${{ runner.os }}-${{ runner.arch }}-${{ inputs.test-automation == 'true' && 'test-automation' || 'release' }}-${{ steps.inputs.outputs.digest }}
+        key: momo-tauri-${{ runner.os }}-${{ runner.arch }}-${{ inputs.test-automation == 'true' && 'test-automation-no-lto' || 'release' }}-${{ steps.inputs.outputs.digest }}
     - if: steps.shell-cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/native-toolchain
       with:
         workspaces: |
           native/momo/crates/tauri-shell
           native/momo/crates/shell-preview
-        shared-key: tauri-shell
+        # WebDriver changes Cargo's resolved features. The shipping cache made the
+        # automation build recompile dependencies even on a full cache hit.
+        shared-key: ${{ inputs.test-automation == 'true' && 'tauri-shell-automation-no-lto' || 'tauri-shell' }}
     - name: Build the Tauri shell and rollback launcher
       if: steps.shell-cache.outputs.cache-hit != 'true'
       shell: bash
@@ -43,7 +45,11 @@ runs:
         # from source every time; the dependencies stay cached.
         (cd native/momo/crates/tauri-shell && cargo clean -p momo-shell -p momo-shell-preview -p momo-shellenv)
         FLAG=""
-        if [ "$TEST_AUTOMATION" = "true" ]; then FLAG="--test-automation"; fi
+        if [ "$TEST_AUTOMATION" = "true" ]; then
+          # Skip cross-crate link optimization only for the unshipped WebDriver host.
+          export CARGO_PROFILE_RELEASE_LTO=off
+          FLAG="--test-automation"
+        fi
         bun run build:tauri -- $FLAG
     - if: steps.shell-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

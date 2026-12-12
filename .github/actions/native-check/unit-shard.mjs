@@ -16,6 +16,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import * as path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 /** Stay well under Windows CreateProcessW's 32,767-char command-line limit while keeping batch count small. */
@@ -39,8 +40,7 @@ export function parseShardSpec(spec) {
 }
 
 /** Test executables from `cargo test --no-run --message-format=json*` stdout, sorted by manifest path then name. */
-export function discoverTestBinaries(cargoJsonStdout) {
-	const seen = new Set();
+export function discoverTestBinaries(cargoJsonStdout, seen = new Set()) {
 	const targets = [];
 	for (const line of cargoJsonStdout.split(/\r?\n/)) {
 		if (!line.trim().startsWith("{")) continue;
@@ -143,17 +143,22 @@ export function orderPlans(plans) {
 	);
 }
 
-/** Runs `tasks` (async functions) with at most `limit` at once, in order of start. */
+/** Pull tasks from a shared iterator so a completed binary can run while Cargo links the rest. */
 export async function runPool(tasks, limit) {
-	const results = new Array(tasks.length);
-	let next = 0;
+	const results = [];
+	const queue = tasks[Symbol.asyncIterator]?.() ?? tasks[Symbol.iterator]();
 	const worker = async () => {
-		while (next < tasks.length) {
-			const index = next++;
-			results[index] = await tasks[index]();
+		for (;;) {
+			const { done, value: task } = await queue.next();
+			if (done) return;
+			const index = results.length;
+			results.push(undefined);
+			results[index] = await task();
 		}
 	};
-	await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, tasks.length)) }, worker));
+	// A late compiler error must fail the job without abandoning already running binaries.
+	const workers = await Promise.allSettled(Array.from({ length: Math.max(1, limit) }, worker));
+	for (const outcome of workers) if (outcome.status === "rejected") throw outcome.reason;
 	return results;
 }
 
@@ -185,70 +190,91 @@ function cargo(args) {
 	return result.stdout;
 }
 
+// macOS spent 442 s building and then 122 s running tests in 48996019640. Cargo emits
+// compiler-artifact only once a test executable is ready. Keep the full workspace feature
+// graph and one compile, without making earlier crates wait for momo-core.
+async function* buildBinaries() {
+	const args = ["test", "--locked", "--workspace", "--lib", "--no-run", "--message-format=json-render-diagnostics"];
+	if (process.platform !== "darwin") {
+		yield* discoverTestBinaries(cargo(args));
+		return;
+	}
+	const child = spawn("cargo", args, { stdio: ["ignore", "pipe", "inherit"] });
+	const finished = new Promise(resolve => {
+		child.on("error", resolve);
+		child.on("close", resolve);
+	});
+	const seen = new Set();
+	try {
+		for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+			yield* discoverTestBinaries(line, seen);
+		}
+		const code = await finished;
+		if (code !== 0) throw new Error(`cargo test --no-run failed: ${code}`);
+	} finally {
+		if (child.exitCode === null) child.kill();
+	}
+}
+
+async function execute(plan, tag) {
+	const runStarted = Date.now();
+	let output = "";
+	let failed = false;
+	for (const batch of plan.batches) {
+		const run = await runBinary(plan.target, batch);
+		output += run.output;
+		if (run.status !== 0) failed = true;
+	}
+	const seconds = Math.round((Date.now() - runStarted) / 1000);
+	const header = `${tag}: ${plan.target.name} ran ${plan.mine.length}/${plan.tests.length} unit tests in ${plan.batches.length} batch(es), ${seconds}s${failed ? " — FAILED" : ""}`;
+	console.log(`::group::${header}\n${output}::endgroup::`);
+	if (failed) console.log(`${header}\n${output}`);
+	return failed;
+}
+
 async function main() {
 	const { shard, total } = parseShardSpec(process.argv[2] ?? process.env.SHARD_SPEC);
 	const parallel = Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || DEFAULT_PARALLEL_BINARIES;
 	const tag = `[native-check] shard ${shard}/${total}`;
 
 	const started = Date.now();
-	const targets = discoverTestBinaries(
-		cargo(["test", "--locked", "--workspace", "--lib", "--no-run", "--message-format=json-render-diagnostics"]),
-	);
-	console.log(
-		`${tag}: built ${targets.length} workspace --lib test binaries in ${Math.round((Date.now() - started) / 1000)}s`,
-	);
-
 	const libManifests = workspaceLibManifests(cargo(["metadata", "--locked", "--format-version", "1", "--no-deps"]));
-	const missing = missingLibBinaries(libManifests, targets);
-	if (targets.length === 0 || missing.length > 0) {
-		console.error(`${tag}: workspace lib crates without a unit-test binary: ${missing.join(", ") || "(all)"}`);
-		process.exit(1);
-	}
-
+	const targets = [];
 	let discoveredTotal = 0;
 	let shardTotal = 0;
-	const plans = [];
-	for (const target of targets) {
-		const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
-			cwd: path.dirname(target.manifestPath),
-			encoding: "utf8",
-			maxBuffer: 64 << 20,
-		});
-		if (listed.error) throw listed.error;
-		if (listed.status !== 0) {
-			if (listed.stderr) process.stderr.write(listed.stderr);
-			process.exit(listed.status ?? 1);
-		}
-		const tests = parseTestList(listed.stdout);
-		const mine = selectShard(tests, shard, total);
-		discoveredTotal += tests.length;
-		shardTotal += mine.length;
-		if (mine.length > 0) plans.push({ target, tests, mine, batches: invocationBatches(mine, total) });
-	}
-	if (discoveredTotal === 0) {
-		console.error("Zero unit tests discovered across workspace --lib binaries");
-		process.exit(1);
-	}
-
-	const orderedPlans = orderPlans(plans);
-	const results = await runPool(
-		orderedPlans.map(plan => async () => {
-			const runStarted = Date.now();
-			let output = "";
-			let failed = false;
-			for (const batch of plan.batches) {
-				const run = await runBinary(plan.target, batch);
-				output += run.output;
-				if (run.status !== 0) failed = true;
+	async function* tasks() {
+		const plans = [];
+		for await (const target of buildBinaries()) {
+			targets.push(target);
+			const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
+				cwd: path.dirname(target.manifestPath),
+				encoding: "utf8",
+				maxBuffer: 64 << 20,
+			});
+			if (listed.error) throw listed.error;
+			if (listed.status !== 0) {
+				if (listed.stderr) process.stderr.write(listed.stderr);
+				throw new Error(`Listing ${target.name} failed: ${listed.status}`);
 			}
-			const seconds = Math.round((Date.now() - runStarted) / 1000);
-			const header = `${tag}: ${plan.target.name} ran ${plan.mine.length}/${plan.tests.length} unit tests in ${plan.batches.length} batch(es), ${seconds}s${failed ? " — FAILED" : ""}`;
-			console.log(`::group::${header}\n${output}::endgroup::`);
-			if (failed) console.log(`${header}\n${output}`);
-			return failed;
-		}),
-		parallel,
-	);
+			const tests = parseTestList(listed.stdout);
+			const mine = selectShard(tests, shard, total);
+			discoveredTotal += tests.length;
+			shardTotal += mine.length;
+			if (mine.length === 0) continue;
+			const plan = { target, tests, mine, batches: invocationBatches(mine, total) };
+			if (process.platform === "darwin") yield () => execute(plan, tag);
+			else plans.push(plan);
+		}
+		console.log(
+			`${tag}: built ${targets.length} workspace --lib test binaries in ${Math.round((Date.now() - started) / 1000)}s`,
+		);
+		const missing = missingLibBinaries(libManifests, targets);
+		if (targets.length === 0 || missing.length > 0)
+			throw new Error(`${tag}: workspace lib crates without a unit-test binary: ${missing.join(", ") || "(all)"}`);
+		if (discoveredTotal === 0) throw new Error("Zero unit tests discovered across workspace --lib binaries");
+		for (const plan of orderPlans(plans)) yield () => execute(plan, tag);
+	}
+	const results = await runPool(tasks(), parallel);
 
 	console.log(
 		`${tag}: completed ${shardTotal}/${discoveredTotal} workspace unit tests in ${Math.round((Date.now() - started) / 1000)}s`,

@@ -398,6 +398,7 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install
         with:
+          packages: "false"
           native: "true"
       - if: failure()
         run: bash scripts/ci-failure.sh
@@ -419,7 +420,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      - uses: ./.github/actions/install
       - uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
@@ -428,9 +428,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Single Windows producers for `momo-bin`, the release Tauri host + memory binary, and the
-  # test-automation Tauri host, running in parallel on Windows so `win` and `win-smoke`
-  # never compile duplicate copies or fight over `actions/cache`.
+  # These Bun build scripts use only built-ins and this checkout. Keep package installation
+  # on the consumers. Give the app tests checked artifacts even if a cache save is evicted.
   bins-win:
     name: bins-win (${{ matrix.name }})
     needs: prepare
@@ -446,56 +445,42 @@ jobs:
         include:
           - name: windows, core
             kind: core
-            test_automation: "false"
-            memory: false
+            path: .cache/momo-bin
           - name: windows, release
-            kind: tauri
-            test_automation: "false"
-            memory: true
+            kind: release
           - name: windows, test-automation
-            kind: tauri
-            test_automation: "true"
-            memory: false
+            kind: test-automation
+            path: resources/momo-tauri
+          - name: windows, memory
+            kind: memory
+            path: resources/ai-memory-bin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      - name: Put bun's cache on the workspace volume
-        shell: bash
-        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/install
+      - if: matrix.kind == 'core'
+        uses: ./.github/actions/install
         with:
-          native: ${{ matrix.kind == 'core' && 'true' || 'false' }}
-      - if: matrix.kind == 'tauri'
+          packages: "false"
+          native: "true"
+          policy: "true"
+      - if: matrix.kind == 'release' || matrix.kind == 'test-automation'
         uses: ./.github/actions/tauri-shell
         with:
-          test-automation: ${{ matrix.test_automation }}
-      # The same key and build as the memory step of `win` (checked on the release leg only).
-      - id: memory-cache
-        if: matrix.memory
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          test-automation: ${{ matrix.kind == 'test-automation' && 'true' || 'false' }}
+      - if: matrix.kind == 'memory'
+        uses: ./.github/actions/memory
+      - if: matrix.path
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: resources/ai-memory-bin
-          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
-          lookup-only: true
-      - if: matrix.memory && steps.memory-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
-        with:
-          toolchain: "1.95"
-      - if: matrix.memory && steps.memory-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/memory
-      - if: matrix.memory && steps.memory-cache.outputs.cache-hit != 'true'
-        name: Build the memory binary
-        shell: bash
-        run: bun run build:memory
-      - if: matrix.memory && steps.memory-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
+          name: windows-app-${{ matrix.kind }}
+          path: ${{ matrix.path }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+          compression-level: 1
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -528,39 +513,7 @@ jobs:
           builder: "true"
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
       - uses: ./.github/actions/stage-preview-browser
-      # The memory binary is built from native/memory (Momo's own source) right here, while the build job
-      # produces out/: the upstream's release build (`cargo build --locked --release -p ai-memory-cli`, scripts/build-memory.ts)
-      # puts the binary and its build record in the gitignored resources/ai-memory-bin/; after-pack fails the package without them.
-      # Both are cached by everything that decides their bytes (native/memory with its Cargo.lock and rust-toolchain.toml,
-      # scripts/build-memory.ts, and resources/gui-bridge/memory-prompt.ts and redactor.ts, which the CLI embeds with include_str! into the omp
-      # extension it generates) per OS and arch: a hit skips the 7-9 min build, `--check` then recomputes the binary's
-      # SHA-256 against the record and runs its --version, and after-pack checks the packaged bytes again. Saved right
-      # after the build, so a later failing step still keeps it. `bins` builds the same key beside this job's momo-core
-      # build, so on a release this is normally a hit.
-      - id: memory-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
-        with:
-          toolchain: "1.95"
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        name: Build the memory binary
-        run: bun run build:memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
-      - if: steps.memory-cache.outputs.cache-hit == 'true'
-        name: Check the cached memory binary
-        run: bun run build:memory -- --check
+      - uses: ./.github/actions/memory
       # The release Tauri host (system WebView), rollback launcher : built/restored right here in
       # parallel with `build` (out/) and `bins-mac` (momo-bin) because `mac` is its sole consumer on macOS.
       - uses: ./.github/actions/tauri-shell
@@ -1069,38 +1022,13 @@ jobs:
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       # The packaged app runs the Tauri host (no test fixture needed);
       # `builder: "true"` keeps electron-builder's NSIS downloads cached. `native: "false"` defers `momo-bin`
-      # until after pre-staging (`stage-preview-browser`, `memory`, `agent-desktop`, `ci-fetch-out`) to hide
+      # until after pre-staging (`stage-preview-browser`, `ci-fetch-out`) to hide
       # the wait behind `bins-win (windows, core)`.
       - uses: ./.github/actions/install
         with:
           builder: "true"
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
       - uses: ./.github/actions/stage-preview-browser
-      # The memory binary, built or restored from its cache and checked, as in the mac job.
-      - id: memory-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
-        with:
-          toolchain: "1.95"
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        name: Build the memory binary
-        run: bun run build:memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
-      - if: steps.memory-cache.outputs.cache-hit == 'true'
-        name: Check the cached memory binary
-        run: bun run build:memory -- --check
       # `build` uploads out/ about when this install ends; `needs: build`
       # would instead start this job only once the build job is done too.
       - name: Wait for out/ from the build job
@@ -1122,8 +1050,16 @@ jobs:
       # of compiling `momo-core` cold without rust-cache (335 s in run 48348669944).
       - name: Unpack the pinned agent-desktop
         run: bun run build:agent-desktop
-      # The Tauri host (system WebView) : wait briefly if `bins-win` is still saving its cache,
-      # then restore and `--check` without recompiling.
+      - name: Wait for the checked Windows memory binary
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, memory)" 900
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-app-memory
+          path: resources/ai-memory-bin
+      - run: bun run build:memory -- --check
       - name: Wait for release Tauri shell cache from bins-win
         shell: bash
         env:
@@ -1340,17 +1276,19 @@ jobs:
           mode: ${{ matrix.mode }}
           expected-version: ${{ needs.prepare.outputs.version }}
 
-  # Every core build/package/tauri job must succeed; the 5 duplicate test groups must either all succeed (and
-  # `readers` be skipped) or all be skipped under `ci_verified == 'true'`, with `readers` skipped for the exact SHA's
-  # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
-  # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
+  # Start all three shards together once the workflow has the checked Windows inputs.
+  # The called workflow also checks the union of their Playwright results.
   windows-app-set:
-    needs: prepare
+    needs: [prepare, build, bins-win]
     if: needs.prepare.outputs.release == 'true'
     uses: ./.github/workflows/windows-app-set.yml
     with:
       release_set: true
 
+  # Every core build/package/tauri job must succeed; the duplicate test groups must either all succeed (and
+  # `readers` be skipped) or all be skipped under `ci_verified == 'true'`, with `readers` skipped for the exact SHA's
+  # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
+  # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
     needs: [prepare, build, static, check, readers, mac, mac-smoke, native, tauri, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-

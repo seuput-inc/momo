@@ -3,10 +3,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
+	discoverTestBinaries,
 	HEAVY_FIRST_CRATES,
 	invocationBatches,
 	MAX_BATCH_CHARS,
+	missingLibBinaries,
 	orderPlans,
+	runPool,
 } from "../.github/actions/native-check/unit-shard.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -169,5 +172,45 @@ describe("native-check parallel unit binary execution (#202)", () => {
 			"momo_autopilot",
 			"momo_shellenv",
 		]);
+	});
+});
+
+describe("streaming workspace unit tests", () => {
+	it("starts tests before the last artifact and keeps all failures", async () => {
+		let signalStart!: () => void;
+		const started = new Promise<void>(resolve => {
+			signalStart = resolve;
+		});
+		async function* binaries() {
+			yield async () => {
+				signalStart();
+				return "failed";
+			};
+			await started;
+			yield async () => "passed";
+		}
+		expect(await runPool(binaries(), 2)).toEqual(["failed", "passed"]);
+	});
+
+	it("deduplicates streamed compiler artifacts and still rejects missing crates", () => {
+		const line = JSON.stringify({
+			reason: "compiler-artifact",
+			profile: { test: true },
+			target: { name: "first" },
+			executable: "first",
+			manifest_path: "first/Cargo.toml",
+		});
+		const seen = new Set<string>();
+		const targets = [line, line].flatMap(message => discoverTestBinaries(message, seen));
+		expect(targets).toHaveLength(1);
+		expect(missingLibBinaries(["first/Cargo.toml", "second/Cargo.toml"], targets)).toEqual(["second/Cargo.toml"]);
+	});
+
+	it("propagates a late compiler failure after a test starts", async () => {
+		async function* binaries() {
+			yield async () => true;
+			throw new Error("cargo failed");
+		}
+		await expect(runPool(binaries(), 2)).rejects.toThrow("cargo failed");
 	});
 });
